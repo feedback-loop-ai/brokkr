@@ -123,7 +123,7 @@ pub(crate) fn create_run(
         .get("created_at")
         .and_then(Value::as_str)
         .unwrap_or("");
-    insert_run_row(client, run_id, manifest, feature, created_at, None)
+    client.in_guarded_write(|tx| insert_run_row(tx, run_id, manifest, feature, created_at, None))
 }
 
 pub(crate) fn create_run_with_events(

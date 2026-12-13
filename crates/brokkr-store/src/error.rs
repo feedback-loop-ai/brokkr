@@ -153,6 +153,18 @@ pub enum StoreError {
     /// A symlink was encountered where a regular file or directory was required.
     #[error("refusing symlink at '{}'", .0.display())]
     SymlinkRefused(PathBuf),
+    /// A SQLite journal file has more than one hard link (`st_nlink > 1`),
+    /// which gives each name its own WAL and can corrupt the database
+    /// (decision 0156 ruling 7).
+    #[error(
+        "refusing hard-linked SQLite journal '{}' ({links} links): SQLite gives each name its own WAL and can corrupt the database",
+        path.display()
+    )]
+    HardLinkRefused { path: PathBuf, links: u64 },
+    /// The backend session holding an acquired advisory lock was lost; nothing
+    /// was written (decision 0156 ruling 4).
+    #[error("the backend lock session was lost; nothing was written")]
+    LockLost,
     /// A storage path was empty or held a NUL byte and could not be bound.
     #[error("invalid storage path '{}'", .0.display())]
     InvalidPath(PathBuf),

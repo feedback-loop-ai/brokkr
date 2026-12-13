@@ -144,7 +144,7 @@ fn exposed(stat: &Stat, user: u32) -> Option<Unopened> {
 /// A link count as the one width its words carry: `st_nlink` is a `u64`
 /// here, a `u32` or a `u16` elsewhere, and a conversion written against
 /// one of them is useless or missing on the others.
-fn widened(count: impl Into<u64>) -> u64 {
+pub(crate) fn widened(count: impl Into<u64>) -> u64 {
     count.into()
 }
 

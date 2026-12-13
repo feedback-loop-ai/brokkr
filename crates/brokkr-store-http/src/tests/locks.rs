@@ -433,7 +433,7 @@ fn live_dispatch_lease_and_run_lock_check_backend_liveness_by_subject() {
 }
 
 fn assert_lost_run_a_subject_refusals(client: &HttpStore) {
-    let checks: [(&'static str, brokkr_store::StoreError); 4] = [
+    let checks: [(&'static str, brokkr_store::StoreError); 3] = [
         ("run", client.try_lock_run("run-a").unwrap_err()),
         (
             "sync-pending",
@@ -445,17 +445,6 @@ fn assert_lost_run_a_subject_refusals(client: &HttpStore) {
             "end-probe",
             client
                 .end_probe(None, true, time::OffsetDateTime::UNIX_EPOCH)
-                .unwrap_err(),
-        ),
-        (
-            "spawn-port",
-            client
-                .queue_spawn_port(
-                    brokkr_store::EntryId(1),
-                    "w1",
-                    brokkr_store::Generation(1),
-                    "spawn",
-                )
                 .unwrap_err(),
         ),
     ];
@@ -661,7 +650,6 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
         )
         | Op::Lift(
             LiftOp::EffectLifts
-            | LiftOp::LiftHighWater
             | LiftOp::MarkLiftHandled
             | LiftOp::IsLiftHandled
             | LiftOp::GrantLifts,
@@ -670,7 +658,6 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
         Op::Log(LogOp::CreateRunWithEventsFenced)
         | Op::Claim(ClaimOp::LinkPort | ClaimOp::ReconcileLink) => (true, false, true, false),
         Op::Projection(ProjectionOp::RebuildFrom) => (false, false, true, true),
-        Op::Claim(ClaimOp::SpawnPort) => (true, false, true, true),
         Op::Claim(
             ClaimOp::ClaimCandidates
             | ClaimOp::ClaimNext
@@ -679,7 +666,8 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
             | ClaimOp::ReclaimPort
             | ClaimOp::FailPort
             | ClaimOp::ReconcileReclaim
-            | ClaimOp::AdoptPort,
+            | ClaimOp::AdoptPort
+            | ClaimOp::SpawnPort,
         )
         | Op::Entry(EntryOp::Latch)
         | Op::Lock(LockOp::Dispatch) => (true, false, false, false),
@@ -706,9 +694,8 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
             | EntryOp::ClaimLease
             | EntryOp::Spawned,
         )
-        | Op::Cooldown(CooldownOp::ActiveCooldowns | CooldownOp::PendingRuns) => {
-            (false, false, false, false)
-        }
+        | Op::Cooldown(CooldownOp::ActiveCooldowns | CooldownOp::PendingRuns)
+        | Op::Lift(LiftOp::LiftHighWater) => (false, false, false, false),
     }
 }
 
@@ -823,9 +810,66 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
     assert_eq!(status, Status::Ok);
 }
 
+struct DeadSessionLog(Arc<AtomicBool>);
+
+impl brokkr_store::ports::EventLog for DeadSessionLog {
+    fn create_run(&self, _: &str, _: &serde_json::Value) -> Result<(), brokkr_store::StoreError> {
+        self.0.store(false, Ordering::SeqCst);
+        Err(brokkr_store::StoreError::LockLost)
+    }
+    fn create_run_with_events(
+        &self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), brokkr_store::StoreError> {
+        Err(brokkr_store::StoreError::LockLost)
+    }
+    fn append_envelopes(
+        &self,
+        _: &str,
+        _: (u64, &str),
+        _: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), brokkr_store::StoreError> {
+        Err(brokkr_store::StoreError::LockLost)
+    }
+    fn import_run_stream(
+        &self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), brokkr_store::StoreError> {
+        Err(brokkr_store::StoreError::LockLost)
+    }
+    fn head(&self, _: &str) -> Result<(u64, String), brokkr_store::StoreError> {
+        Err(brokkr_store::StoreError::LockLost)
+    }
+    fn read_stream(
+        &self,
+        _: &str,
+        _: u64,
+    ) -> Result<Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError> {
+        Err(brokkr_store::StoreError::LockLost)
+    }
+    fn manifest(&self, _: &str) -> Result<serde_json::Value, brokkr_store::StoreError> {
+        Err(brokkr_store::StoreError::LockLost)
+    }
+    fn run_metadata(
+        &self,
+        _: &str,
+    ) -> Result<Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError> {
+        Err(brokkr_store::StoreError::LockLost)
+    }
+    fn list_run_ids(&self) -> Result<Vec<String>, brokkr_store::StoreError> {
+        Err(brokkr_store::StoreError::LockLost)
+    }
+}
+
 #[test]
-fn server_post_write_recheck_refuses_when_lock_drops_during_call() {
+fn committed_write_is_not_misreported_and_session_lock_loss_commits_nothing() {
     use std::sync::atomic::AtomicUsize;
+
+    use brokkr_store::ports::{PortLock, SessionPorts};
 
     use crate::server::http::{Request, Status};
     use crate::server::Server;
@@ -837,27 +881,326 @@ fn server_post_write_recheck_refuses_when_lock_drops_during_call() {
 
     let calls = Arc::new(AtomicUsize::new(0));
     let check_calls = Arc::clone(&calls);
-    let (run_proof, run_closed) = server
-        .insert_checked_lock_for_test(LockSubject::Run("run-toctou".into()), move || {
+    let (run_proof, _) = server
+        .insert_checked_lock_for_test(LockSubject::Run("run-committed".into()), move || {
             check_calls.fetch_add(1, Ordering::SeqCst) == 0
         });
     let req_body = serde_json::to_vec(&crate::body::ManifestReq {
-        run_id: "run-toctou".into(),
-        manifest: super::manifest("toctou"),
+        run_id: "run-committed".into(),
+        manifest: super::manifest("committed"),
+    })
+    .unwrap();
+    let (status, _) = whole(server.answer(&Request {
+        path: "/v1/event-log/create-run".into(),
+        token: tok.clone(),
+        locks: vec![run_proof],
+        body: req_body,
+    }));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(status, Status::Ok);
+
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive_check = Arc::clone(&alive);
+    let session = SessionPorts {
+        event_log: Some(Box::new(DeadSessionLog(Arc::clone(&alive)))),
+        projections: None,
+        coordination: None,
+    };
+    let (sess_proof, sess_closed) = server.insert_lock_for_test(
+        LockSubject::Run("run-lost-session".into()),
+        PortLock::with_session(|| {}, move || alive_check.load(Ordering::SeqCst), session),
+    );
+    let req_body = serde_json::to_vec(&crate::body::ManifestReq {
+        run_id: "run-lost-session".into(),
+        manifest: super::manifest("lost"),
     })
     .unwrap();
     let (status, body) = whole(server.answer(&Request {
         path: "/v1/event-log/create-run".into(),
-        token: tok,
-        locks: vec![run_proof],
+        token: tok.clone(),
+        locks: vec![sess_proof],
         body: req_body,
     }));
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body).unwrap(),
         WireError::LockLost
     );
-    assert!(run_closed.load(Ordering::SeqCst));
-    assert!(!server.has_active_proof_for_test(run_proof));
+    assert!(sess_closed.load(Ordering::SeqCst));
+    assert!(!server.has_active_proof_for_test(sess_proof));
+    let (check_status, check_body) = whole(
+        server.answer(&Request {
+            path: "/v1/event-log/head".into(),
+            token: tok,
+            locks: vec![],
+            body: serde_json::to_vec(&crate::body::RunReq {
+                run_id: "run-lost-session".into(),
+            })
+            .unwrap(),
+        }),
+    );
+    assert_eq!(check_status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&check_body).unwrap(),
+        WireError::RunNotFound("run-lost-session".into())
+    );
+}
+
+fn step_req_body(entry: i64, gen: i64, reason: &str) -> Vec<u8> {
+    serde_json::to_vec(&crate::body::StepReq {
+        lease: crate::body::LeaseReq {
+            entry,
+            worker: "w1".into(),
+            generation: gen,
+        },
+        reason: reason.into(),
+    })
+    .unwrap()
+}
+
+fn seed_linked_entries(
+    ports: &brokkr_store::ports::OwnedSqlitePorts,
+) -> (
+    brokkr_store::Generation,
+    brokkr_store::EntryId,
+    brokkr_store::EntryId,
+) {
+    use brokkr_store::ports::{ClaimOutcome, ClaimRequest, CoordinationStore, Judgement};
+    use brokkr_store::NewEntry;
+
+    ports.create_run("run-a", &super::manifest("a")).unwrap();
+    ports.create_run("run-b", &super::manifest("b")).unwrap();
+    let gen = ports.dispatch_hold(1).unwrap();
+    let entry_a = ports
+        .enqueue(
+            &NewEntry {
+                payload: "job-a",
+                priority: 1,
+                waits: &[],
+            },
+            "2026-12-13T00:00:00Z",
+        )
+        .unwrap();
+    let entry_b = ports
+        .enqueue(
+            &NewEntry {
+                payload: "job-b",
+                priority: 1,
+                waits: &[],
+            },
+            "2026-12-13T00:00:00Z",
+        )
+        .unwrap();
+    let ask = ClaimRequest {
+        worker: "w1",
+        generation: gen,
+        now: "2026-12-13T00:00:01Z",
+    };
+    for (entry, run_id) in [(entry_a, "run-a"), (entry_b, "run-b")] {
+        let ClaimOutcome::Claimed(c) = ports.claim_next(&ask, &mut |_| Judgement::Admit).unwrap()
+        else {
+            panic!("expected entry claimed");
+        };
+        assert_eq!(c.id, entry);
+        ports
+            .queue_link_port(entry, "w1", gen, run_id, "link")
+            .unwrap();
+    }
+    (gen, entry_a, entry_b)
+}
+
+#[test]
+fn spawn_port_and_lift_high_water_scope_subjects_accurately_on_server() {
+    use crate::server::http::{Request, Status};
+    use crate::server::Server;
+    use crate::wire::WireError;
+
+    let local = super::Local::new();
+    let (gen, entry_a, entry_b) = seed_linked_entries(&local.ports);
+    let server = Server::new(local.ports, config()).unwrap();
+    let tok = Some(super::secret(Scope::Worker).into_bytes());
+    let (disp_proof, _) = server.insert_checked_dispatch_for_test(Arc::new(AtomicBool::new(true)));
+    let (run_a_proof, _) =
+        server.insert_checked_lock_for_test(LockSubject::Run("run-a".into()), || false);
+
+    let (status_b, _) = whole(server.answer(&Request {
+        path: "/v1/queue/spawn-port".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof, run_a_proof],
+        body: step_req_body(entry_b.0, gen.0, "spawn b"),
+    }));
+    assert_eq!(status_b, Status::Ok);
+
+    let (status_hw, _) = whole(server.answer(&Request {
+        path: "/v1/lift/high-water".into(),
+        token: tok.clone(),
+        locks: vec![run_a_proof],
+        body: b"{}".to_vec(),
+    }));
+    assert_eq!(status_hw, Status::Ok);
+
+    let (status_a, body_a) = whole(server.answer(&Request {
+        path: "/v1/queue/spawn-port".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof, run_a_proof],
+        body: step_req_body(entry_a.0, gen.0, "spawn a"),
+    }));
+    assert_eq!(status_a, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&body_a).unwrap(),
+        WireError::LockLost
+    );
+
+    let (bad_status, _) = whole(server.answer(&Request {
+        path: "/v1/queue/spawn-port".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof],
+        body: b"{not-json".to_vec(),
+    }));
+    assert_eq!(bad_status, Status::BadRequest);
+
+    let (unk_status, _) = whole(server.answer(&Request {
+        path: "/v1/queue/spawn-port".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof],
+        body: step_req_body(999, gen.0, "unknown"),
+    }));
+    assert_eq!(unk_status, Status::Conflict);
+
+    let (enq_status, _) = whole(
+        server.answer(&Request {
+            path: "/v1/queue/enqueue".into(),
+            token: Some(super::secret(Scope::Admin).into_bytes()),
+            locks: vec![],
+            body: serde_json::to_vec(&crate::body::EnqueueReq {
+                payload: "job-c".into(),
+                priority: 1,
+                waits: vec![],
+                now: "2026-12-13T00:00:02Z".into(),
+            })
+            .unwrap(),
+        }),
+    );
+    assert_eq!(enq_status, Status::Ok);
+    let (unl_status, _) = whole(server.answer(&Request {
+        path: "/v1/queue/spawn-port".into(),
+        token: tok,
+        locks: vec![disp_proof],
+        body: step_req_body(3, gen.0, "unlinked"),
+    }));
+    assert_eq!(unl_status, Status::Conflict);
+}
+
+fn sqlite_session_ports(
+    dir: &tempfile::TempDir,
+    prefix: &str,
+    seed_run: Option<&str>,
+) -> brokkr_store::ports::SessionPorts {
+    use brokkr_store::ports::{EventLog, OwnedSqlitePorts, SessionPorts};
+
+    let open = |name: &str| {
+        OwnedSqlitePorts::new(brokkr_store::Store::open(&dir.path().join(name)).unwrap())
+    };
+    let proj = open(&format!("{prefix}-p.db"));
+    if let Some(run_id) = seed_run {
+        EventLog::create_run(&proj, run_id, &super::manifest("proj")).unwrap();
+    }
+    SessionPorts {
+        event_log: Some(Box::new(open(&format!("{prefix}-l.db")))),
+        projections: Some(Box::new(proj)),
+        coordination: Some(Box::new(open(&format!("{prefix}-c.db")))),
+    }
+}
+
+#[test]
+fn server_routes_fenced_create_projection_and_cooldown_through_session_ports() {
+    use brokkr_store::ports::{EventLog, OwnedSqlitePorts, PortLock};
+
+    use crate::server::http::{Request, Status};
+    use crate::server::Server;
+
+    let base = super::Local::new();
+    let server = Server::new(base.ports, config()).unwrap();
+    let tok = Some(super::secret(Scope::Worker).into_bytes());
+
+    let disp_dir = tempfile::tempdir().unwrap();
+    let (disp_proof, _) = server.insert_lock_for_test(
+        LockSubject::Dispatch,
+        PortLock::with_session(
+            || {},
+            || true,
+            sqlite_session_ports(&disp_dir, "disp", None),
+        ),
+    );
+    let run_dir = tempfile::tempdir().unwrap();
+    let (run_proof, _) = server.insert_lock_for_test(
+        LockSubject::Run("run-s".into()),
+        PortLock::with_session(
+            || {},
+            || true,
+            sqlite_session_ports(&run_dir, "run", Some("run-s")),
+        ),
+    );
+
+    let fenced_body = serde_json::to_vec(&crate::body::FencedCreateReq {
+        stream: crate::body::StreamReq {
+            run_id: "run-fenced".into(),
+            manifest: super::manifest("fenced"),
+            envelopes: vec![],
+        },
+        lease: crate::body::LeaseReq {
+            entry: 1,
+            worker: "w1".into(),
+            generation: 1,
+        },
+    })
+    .unwrap();
+    let (fenced_status, _) = whole(server.answer(&Request {
+        path: "/v1/event-log/create-run-with-events-fenced".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof],
+        body: fenced_body,
+    }));
+    assert_eq!(fenced_status, Status::Ok);
+    let disp_ro = OwnedSqlitePorts::new(
+        brokkr_store::Store::open_read_only(&disp_dir.path().join("disp-l.db")).unwrap(),
+    );
+    assert_eq!(EventLog::head(&disp_ro, "run-fenced").unwrap().0, 0);
+
+    let (proj_status, _) = whole(
+        server.answer(&Request {
+            path: "/v1/projection/apply-envelopes".into(),
+            token: tok.clone(),
+            locks: vec![disp_proof, run_proof],
+            body: serde_json::to_vec(&crate::body::ApplyReq {
+                run_id: "run-s".into(),
+                manifest: Some(super::manifest("proj")),
+                envelopes: vec![],
+            })
+            .unwrap(),
+        }),
+    );
+    assert_eq!(proj_status, Status::Ok);
+
+    let (mark_status, _) = whole(
+        server.answer(&Request {
+            path: "/v1/cooldown/mark-pending".into(),
+            token: tok.clone(),
+            locks: vec![disp_proof, run_proof],
+            body: serde_json::to_vec(&crate::body::MarkReq {
+                run_id: "run-s".into(),
+                seq: 1,
+            })
+            .unwrap(),
+        }),
+    );
+    assert_eq!(mark_status, Status::Ok);
+
+    let (hold_status, _) = whole(server.answer(&Request {
+        path: "/v1/queue/dispatch-hold".into(),
+        token: tok,
+        locks: vec![disp_proof],
+        body: br#"{"pid":7}"#.to_vec(),
+    }));
+    assert_eq!(hold_status, Status::Ok);
 }

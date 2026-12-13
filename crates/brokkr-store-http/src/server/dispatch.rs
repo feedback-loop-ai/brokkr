@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use super::http::Status;
-use super::lock::{self, Locks};
+
 use super::shipped::ShippedLog;
 use super::{Ports, Reply};
 use crate::body::{
@@ -24,7 +24,7 @@ use crate::body::{
     LeaseReq, LinkReq, ManifestReq, MarkReq, NowReq, PendingReadReq, PidReq, ReadReq, RebuildReq,
     RoundReq, RunReq, SettleReq, StepReq, StreamReq, WriterMarkReq, WriterReq,
 };
-use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, Op, ProjectionOp};
+use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, ProjectionOp};
 use crate::wire::{
     cooldowns_of, waits_from, PortRefusal, Text, WireCandidate, WireCooldownApply, WireDisposal,
     WireEffectLifts, WireError, WireHeld, WireQueueEntry, WireRoundAppend,
@@ -70,22 +70,26 @@ fn journal(
     Journal::new(ports.event_log, ports.projections, ports.coordination)
 }
 
-/// Answer `op` over `ports`.
-pub(crate) fn dispatch(
-    ports: Ports<'_>,
-    locks: Locks<'_>,
-    log_id: uuid::Uuid,
-    op: Op,
-    body: &[u8],
-) -> Reply {
+/// Every `/v1` operation other than lock acquisition (`Op::Lock`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkOp {
+    Log(LogOp),
+    Projection(ProjectionOp),
+    Claim(ClaimOp),
+    Entry(EntryOp),
+    Cooldown(CooldownOp),
+    Lift(LiftOp),
+}
+
+/// Answer a non-lock `op` over `ports`.
+pub(crate) fn dispatch(ports: Ports<'_>, log_id: uuid::Uuid, op: WorkOp, body: &[u8]) -> Reply {
     match op {
-        Op::Log(op) => log(ports, op, body, log_id),
-        Op::Projection(op) => projection(ports, op, body, log_id),
-        Op::Claim(op) => claim(ports.coordination, op, body),
-        Op::Entry(op) => entry(ports.coordination, op, body),
-        Op::Cooldown(op) => cooldown(ports, op, body),
-        Op::Lift(op) => lift(ports.coordination, op, body),
-        Op::Lock(op) => lock::lock(ports, locks, op, body),
+        WorkOp::Log(op) => log(ports, op, body, log_id),
+        WorkOp::Projection(op) => projection(ports, op, body, log_id),
+        WorkOp::Claim(op) => claim(ports.coordination, op, body),
+        WorkOp::Entry(op) => entry(ports.coordination, op, body),
+        WorkOp::Cooldown(op) => cooldown(ports, op, body),
+        WorkOp::Lift(op) => lift(ports.coordination, op, body),
     }
 }
 

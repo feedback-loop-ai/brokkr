@@ -24,7 +24,6 @@ use uuid::Uuid;
 
 use crate::body::{FenceReq, LockReply, Refusal, LOCK_HEADER};
 use crate::endpoint::Endpoint;
-use crate::lock_subject::{self, LockSubject};
 use crate::op::{LockOp, Op};
 use crate::wire::WireError;
 use crate::{HttpStoreError, Token};
@@ -64,7 +63,7 @@ struct Client {
     token: Token,
     agent: Agent,
     fences: Mutex<Vec<Fence>>,
-    locks: Mutex<Vec<(Uuid, LockSubject)>>,
+    locks: Mutex<Vec<Uuid>>,
 }
 
 /// A route fence standing on one thread while its fenced append runs.
@@ -162,13 +161,11 @@ impl HttpStore {
             .post(self.inner.endpoint.url(&op.path()))
             .header("Authorization", self.inner.token.bearer())
             .content_type("application/json");
-        let subjects = lock_subject::subjects_of(op, &body);
         let proofs = self
             .inner
             .locks()
             .iter()
-            .filter(|(_, subject)| subjects.covers(subject))
-            .map(|(proof, _)| proof.to_string())
+            .map(Uuid::to_string)
             .collect::<Vec<_>>();
         if !proofs.is_empty() {
             request = request.header(LOCK_HEADER, proofs.join(","));
@@ -199,12 +196,7 @@ impl HttpStore {
     /// Ask for `op`'s lock, holding the answer's connection open for as
     /// long as the lock is held: the server releases it when the
     /// connection closes, so a client that dies releases it too.
-    fn lock<Q: Serialize>(
-        &self,
-        op: LockOp,
-        req: &Q,
-        subject: LockSubject,
-    ) -> Result<Locked, StoreError> {
+    fn lock<Q: Serialize>(&self, op: LockOp, req: &Q) -> Result<Locked, StoreError> {
         let op = Op::Lock(op);
         let mut response = self.post(op, req)?;
         let status = response.status().as_u16();
@@ -228,10 +220,10 @@ impl HttpStore {
                     return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
                 }
                 let proof = proof.ok_or(HttpStoreError::LockProof)?;
-                self.inner.locks().push((proof, subject));
+                self.inner.locks().push(proof);
                 let client = Arc::clone(&self.inner);
                 Locked::Acquired(PortLock::new(move || {
-                    client.locks().retain(|(held, _)| *held != proof);
+                    client.locks().retain(|held| *held != proof);
                     drop(held);
                 }))
             }
@@ -291,7 +283,7 @@ impl HttpStore {
 }
 
 impl Client {
-    fn locks(&self) -> std::sync::MutexGuard<'_, Vec<(Uuid, LockSubject)>> {
+    fn locks(&self) -> std::sync::MutexGuard<'_, Vec<Uuid>> {
         self.locks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

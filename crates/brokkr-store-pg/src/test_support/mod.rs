@@ -14,12 +14,18 @@ use brokkr_store::{Generation, StoreError};
 use serde_json::{json, Value};
 
 pub(crate) mod dispatch_sql;
+mod lock_table;
 pub(crate) mod schema_sql;
 mod store_sql;
 pub(crate) mod wire_frame;
 pub(crate) mod worktree_sql;
 
 use crate::PgConfig;
+use lock_table::{
+    acquire_advisory_lock, release_all_conn_locks, release_conn_locks, release_session_lock,
+    take_kill_after_check_hook, try_acquire_session_lock, wait_lock_table_until, LockTable,
+    MOCK_LOCK_TIMEOUT,
+};
 use schema_sql::{drop_mock_index, exec_schema};
 use store_sql::exec_event_log;
 use wire_frame::{
@@ -183,14 +189,6 @@ pub struct MockDb {
 }
 
 #[derive(Default)]
-struct LockTable {
-    held: BTreeMap<i64, (u64, usize)>,
-    session_held: BTreeMap<i64, (u64, usize)>,
-    session_streams: BTreeMap<u64, TcpStream>,
-    waiters: BTreeMap<i64, usize>,
-}
-
-#[derive(Default)]
 struct ConnTx {
     active: bool,
     repeatable_read: bool,
@@ -263,9 +261,32 @@ impl MockPgServer {
     /// Close only the TCP connection holding the PostgreSQL session advisory
     /// lock for `(namespace, subject)`, leaving all other lock and query
     /// sessions live.
+    #[cfg(test)]
+    pub(crate) fn clear_session_lock_without_closing(&self, namespace: &str, subject: &str) {
+        let target = crate::locks::advisory_key(namespace, subject);
+        let mut table = self.locks.0.lock().unwrap();
+        table.session_held.remove(&target);
+    }
+
     pub fn close_advisory_lock_session_for(&self, namespace: &str, subject: &str) {
         let target = crate::locks::advisory_key(namespace, subject);
         self.close_advisory_lock_owners(|key| key == target);
+    }
+
+    /// Arm a one-shot hook that fires immediately AFTER the next
+    /// `CHECK_ADVISORY_LOCK_SQL` for `(namespace, subject)` answers `"t"`:
+    /// it releases the session lock, closes the advisory session TCP socket,
+    /// and invokes `on_killed` so a local peer can take the lock before any
+    /// subsequent write on that session runs.
+    pub fn kill_session_after_next_advisory_check(
+        &self,
+        namespace: &str,
+        subject: &str,
+        on_killed: impl FnOnce() + Send + 'static,
+    ) {
+        let target = crate::locks::advisory_key(namespace, subject);
+        let mut table = self.locks.0.lock().unwrap();
+        table.kill_after_check.insert(target, Box::new(on_killed));
     }
 
     fn close_advisory_lock_owners(&self, matches: impl Fn(i64) -> bool) {
@@ -353,96 +374,6 @@ fn parse_startup_options(body: &[u8]) -> Option<String> {
     None
 }
 
-const MOCK_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn wait_lock_table_until<'a>(
-    cvar: &Condvar,
-    mut table: std::sync::MutexGuard<'a, LockTable>,
-    limit: std::time::Duration,
-    ready: &mut dyn FnMut(&LockTable) -> bool,
-) -> (std::sync::MutexGuard<'a, LockTable>, bool) {
-    let deadline = std::time::Instant::now() + limit;
-    while !ready(&table) {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let (guard, res) = cvar.wait_timeout(table, remaining).unwrap();
-        table = guard;
-        if res.timed_out() {
-            let ok = ready(&table);
-            return (table, ok);
-        }
-    }
-    (table, true)
-}
-
-fn acquire_advisory_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: i64) {
-    let (lock, cvar) = locks;
-    let mut table = lock.lock().unwrap();
-    let is_held_by_other =
-        |t: &LockTable| matches!(t.held.get(&key), Some(&(o, _)) if o != conn_id);
-    if is_held_by_other(&table) {
-        *table.waiters.entry(key).or_insert(0) += 1;
-        cvar.notify_all();
-        let (guard, acquired) = wait_lock_table_until(cvar, table, MOCK_LOCK_TIMEOUT, &mut |t| {
-            !is_held_by_other(t)
-        });
-        table = guard;
-        *table.waiters.get_mut(&key).expect("waiter registered") -= 1;
-        assert!(acquired, "timed out waiting for mock advisory lock");
-    }
-    table
-        .held
-        .entry(key)
-        .and_modify(|(_, count)| *count += 1)
-        .or_insert((conn_id, 1));
-}
-
-fn try_acquire_session_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: i64) -> bool {
-    let (lock, _) = locks;
-    let mut table = lock.lock().unwrap();
-    if matches!(table.session_held.get(&key), Some(&(o, _)) if o != conn_id) {
-        return false;
-    }
-    table
-        .session_held
-        .entry(key)
-        .and_modify(|(_, count)| *count += 1)
-        .or_insert((conn_id, 1));
-    true
-}
-
-fn release_session_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: i64) -> bool {
-    let (lock, cvar) = locks;
-    let mut table = lock.lock().unwrap();
-    let unlocked = match table.session_held.get_mut(&key) {
-        Some((owner, count)) if *owner == conn_id => {
-            *count -= 1;
-            if *count == 0 {
-                table.session_held.remove(&key);
-            }
-            true
-        }
-        _ => false,
-    };
-    cvar.notify_all();
-    unlocked
-}
-
-fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
-    let (lock, cvar) = locks;
-    let mut table = lock.lock().unwrap();
-    table.held.retain(|_, (owner, _)| *owner != conn_id);
-    cvar.notify_all();
-}
-
-fn release_all_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
-    let (lock, cvar) = locks;
-    let mut table = lock.lock().unwrap();
-    table.held.retain(|_, (owner, _)| *owner != conn_id);
-    table.session_held.retain(|_, (owner, _)| *owner != conn_id);
-    table.session_streams.remove(&conn_id);
-    cvar.notify_all();
-}
-
 fn serve_conn(
     mut stream: TcpStream,
     db: Arc<Mutex<MockDb>>,
@@ -497,6 +428,22 @@ fn serve_conn(
                             let refs: Vec<Option<&str>> =
                                 row.iter().map(|c| c.as_deref()).collect();
                             send_frame(&mut stream, b'D', &data_row_payload(&refs));
+                        }
+                        if let Some(on_killed) = take_kill_after_check_hook(
+                            &locks,
+                            tx.active,
+                            &pending_sql,
+                            &pending_params,
+                            &rows,
+                        ) {
+                            release_all_conn_locks(&locks, conn_id);
+                            on_killed();
+                            let mut ctag = cmd.into_bytes();
+                            ctag.push(0);
+                            send_frame(&mut stream, b'C', &ctag);
+                            send_frame(&mut stream, b'Z', b"I");
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            break;
                         }
                         let mut ctag = cmd.into_bytes();
                         ctag.push(0);

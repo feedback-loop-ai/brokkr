@@ -29,6 +29,10 @@ pub(crate) struct ServeArgs {
     /// Journal to serve (sqlite:<path>, fs:<dir>, or postgres://).
     #[arg(long)]
     store: Option<String>,
+    /// Operator-side secrets store (accepted on every `--store` verb; `serve`
+    /// still refuses remote HTTP backends).
+    #[arg(long)]
+    secrets_file: Option<PathBuf>,
     /// Address and port to bind. An address outside loopback requires TLS.
     #[arg(long, default_value = "127.0.0.1:8431")]
     listen: SocketAddr,
@@ -77,6 +81,7 @@ enum ServeError {
 }
 
 pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
+    let _ = &args.secrets_file;
     if let Some(ServeCommand::Token { scope }) = args.command {
         mint(scope)?;
         return Ok(Exit::Completed.into());

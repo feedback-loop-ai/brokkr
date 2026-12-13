@@ -496,7 +496,9 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::RunIdUnnameable(_)
         | StoreError::RunIdTooLong { .. }
         | StoreError::RunExists(_)
-        | StoreError::RunNotFound(_) => false,
+        | StoreError::RunNotFound(_)
+        | StoreError::HardLinkRefused { .. }
+        | StoreError::LockLost => false,
     }
 }
 

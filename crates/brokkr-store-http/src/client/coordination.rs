@@ -23,7 +23,6 @@ use crate::body::{
     FenceReq, GrantReq, MarkReq, NewGrantReq, NowReq, PidReq, RoundReq, SettleReq, SiteReq,
     WriterMarkReq, WriterReq,
 };
-use crate::lock_subject::LockSubject;
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, Op};
 use crate::wire::{
     cooldowns_from, waits_of, WireCooldownApply, WireDisposal, WireEffectLifts, WireHeld,
@@ -185,17 +184,11 @@ impl CoordinationStore for HttpStore {
     }
 
     fn try_lock_run(&self, run_id: &str) -> Result<PortLockOutcome, StoreError> {
-        self.lock(
-            LockOp::Run,
-            &run(run_id),
-            LockSubject::Run(run_id.to_string()),
-        )
-        .map(port_lock)
+        self.lock(LockOp::Run, &run(run_id)).map(port_lock)
     }
 
     fn try_lock_dispatch(&self) -> Result<PortLockOutcome, StoreError> {
-        self.lock(LockOp::Dispatch, &Empty {}, LockSubject::Dispatch)
-            .map(port_lock)
+        self.lock(LockOp::Dispatch, &Empty {}).map(port_lock)
     }
 
     fn cooldown_rounds(
@@ -458,11 +451,7 @@ impl CoordinationStore for HttpStore {
     /// A shared lock a contended answer cannot stand for, so one is
     /// refused as contention rather than read as no lock needed.
     fn lock_cooldown_append(&self) -> Result<Option<PortLock>, StoreError> {
-        match self.lock(
-            LockOp::CooldownAppend,
-            &Empty {},
-            LockSubject::CooldownAppend,
-        )? {
+        match self.lock(LockOp::CooldownAppend, &Empty {})? {
             Locked::Acquired(lock) => Ok(Some(lock)),
             Locked::Unneeded => Ok(None),
             Locked::Contended => Err(StoreError::Contended {

@@ -795,3 +795,20 @@ fn init_refuses_a_folder_it_cannot_list() {
         assert_eq!(refused.to_string(), denied);
     }
 }
+
+#[test]
+fn workspace_secrets_refuses_regular_file_at_brokkr_state() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".brokkr")).unwrap();
+    std::fs::write(dir.path().join(".brokkr/state"), "not a directory").unwrap();
+
+    let err = super::workspace_secrets(dir.path()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            super::FolderError::Unreadable { ref source, .. }
+                if source.kind() == std::io::ErrorKind::NotADirectory
+        ),
+        "expected Unreadable(NotADirectory) for regular file .brokkr/state, got {err:?}"
+    );
+}

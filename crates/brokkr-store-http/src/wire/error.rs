@@ -202,6 +202,7 @@ impl From<StoreError> for WireError {
                 source: Box::new(Self::from(*source)),
             },
             StoreError::Queue(refusal) => queue::wire_of(refusal),
+            StoreError::LockLost => Self::LockLost,
             other => log_of(other),
         }
     }
