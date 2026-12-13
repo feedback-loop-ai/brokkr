@@ -268,7 +268,7 @@ fn a_projection_is_rebuilt_from_a_shipped_log_as_directly() {
     };
     let local = Local::new();
     start(&journal(&local.ports), "run-shipped");
-    assert_eq!(local.ports.remote_address(), None);
+    assert_eq!(local.ports.remote_log_id().unwrap(), None);
     super::split_parity(|j| rebuild(j, &local.ports));
 
     let remote = Served::start();
@@ -276,10 +276,7 @@ fn a_projection_is_rebuilt_from_a_shipped_log_as_directly() {
     start(&journal(&source), "run-shipped");
     let target = Served::split();
     let source = Box::new(source);
-    assert_eq!(
-        EventLog::remote_address(&source),
-        Some(remote.url().as_str())
-    );
+    assert!(EventLog::remote_log_id(&source).unwrap().is_some());
     rebuild(&journal(&target.client(Scope::Admin)), &source);
 }
 
@@ -389,19 +386,23 @@ fn the_shipped_log_reads_its_runs_and_refuses_every_write() {
     }
 }
 
+fn assert_null_manifest_refused(j: &Dyn<'_>, run_id: &str) {
+    let err = j
+        .projections()
+        .apply_envelopes(run_id, Some(&serde_json::Value::Null), &[])
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::InvalidManifest { run_id: refused, reason: ManifestRefusal::NotAnObject }
+            if refused == run_id
+    ));
+}
+
 #[test]
 fn a_null_projection_manifest_is_refused_without_creating_a_listing() {
     super::split_parity(|j| {
-        let projections = j.projections();
-        let err = projections
-            .apply_envelopes("run-null", Some(&serde_json::Value::Null), &[])
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            StoreError::InvalidManifest { run_id, reason: ManifestRefusal::NotAnObject }
-                if run_id == "run-null"
-        ));
-        assert_eq!(projections.list_runs().unwrap(), Vec::new());
+        assert_null_manifest_refused(j, "run-null");
+        assert_eq!(j.projections().list_runs().unwrap(), Vec::new());
     });
 }
 
@@ -461,24 +462,14 @@ fn reindex_retains_a_run_projected_by_a_peer_during_the_request() {
     let (projected, peer_done) = mpsc::channel();
     let served = Served::split_after(Some((
         1,
-        Box::new(move |server, mut stream| {
-            let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
-            let read = request.path == Op::Log(LogOp::ListRunIds).path();
-            let answer = || server.answer(&request);
-            let old_snapshot = read.then(answer);
-            received.send(()).unwrap();
-            peer_done.recv().unwrap();
-            let Reply::Whole(status, body) = old_snapshot.unwrap_or_else(answer) else {
-                panic!("expected a whole response");
-            };
-            crate::server::http::write_answer(&mut stream, status, &body).unwrap();
+        Box::new(move |server, stream| {
+            hold_snapshot_request(server, stream, received, peer_done);
         }),
     )));
     let reindexing = served.client(Scope::Admin);
     let alias = served.url().replace("127.0.0.1", "localhost");
     let source = crate::HttpStore::connect(&alias, super::token(Scope::Read)).unwrap();
-    assert_eq!(EventLog::remote_address(&&source), Some(alias.as_str()));
-    assert_eq!(reindexing.remote_address(), Some(served.url().as_str()));
+    assert_ne!(alias, served.url());
     let rebuilding = thread::spawn(move || {
         Journal::new(&source, &reindexing, &reindexing)
             .reindex()
@@ -536,5 +527,178 @@ fn a_settled_member_refusal_preserves_the_tag_the_caller_can_retry() {
             (marker.seq, marker.event_hash)
         );
         record
+    });
+}
+
+fn hold_snapshot_request(
+    server: &crate::Server<super::Split>,
+    mut stream: std::net::TcpStream,
+    received: std::sync::mpsc::Sender<()>,
+    peer_done: std::sync::mpsc::Receiver<()>,
+) {
+    let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
+    let answer = || server.answer(&request, uuid::Uuid::new_v4());
+    let old_snapshot = (request.path == Op::Log(LogOp::ListRunIds).path()).then(answer);
+    received.send(()).unwrap();
+    peer_done.recv().unwrap();
+    let Reply::Whole(status, body) = old_snapshot.unwrap_or_else(answer) else {
+        panic!("expected a whole response");
+    };
+    crate::server::http::write_answer(&mut stream, status, &body).unwrap();
+}
+
+#[test]
+fn reindex_after_a_server_restart_rebuilds_inside_the_projection_transaction() {
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://127.0.0.1:{}", addr.port());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let (saw_fallback, fallback_seen) = mpsc::channel();
+    let (peer_projected, peer_done) = mpsc::channel();
+    let path = dir.path().to_path_buf();
+
+    let serving = thread::spawn(move || {
+        let first = crate::Server::with_ports(
+            super::Split::open(&path),
+            super::split_ports,
+            super::config(),
+        )
+        .unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        first.connection(stream);
+        drop(first);
+
+        let restarted = crate::Server::with_ports(
+            super::Split::open(&path),
+            super::split_ports,
+            super::config(),
+        )
+        .unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        restarted.connection(stream);
+
+        thread::scope(|scope| {
+            let restarted = &restarted;
+            let (third, _) = listener.accept().unwrap();
+            scope.spawn(move || hold_snapshot_request(restarted, third, saw_fallback, peer_done));
+            restarted.serve(&listener, &stopping);
+        });
+    });
+
+    let client = crate::HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
+    let rebuilding = thread::spawn(move || journal(&client).reindex().unwrap());
+    fallback_seen.recv().unwrap();
+
+    let peer = crate::HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+    let event = start(&journal(&peer), "run-after-restart");
+    peer.apply_envelopes("run-after-restart", Some(&manifest("feat")), &[event])
+        .unwrap();
+    peer_projected.send(()).unwrap();
+
+    let rebuilt = rebuilding.join().unwrap();
+    let listed = peer.list_runs().unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    serving.join().unwrap();
+
+    assert_eq!(rebuilt, 1);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].0, "run-after-restart");
+}
+
+struct RotatingIdentityLog;
+
+impl EventLog for RotatingIdentityLog {
+    fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
+        Ok(Some(uuid::Uuid::new_v4()))
+    }
+
+    fn create_run(&self, _: &str, _: &serde_json::Value) -> Result<(), StoreError> {
+        unreachable!("rotating log must not be written")
+    }
+
+    fn create_run_with_events(
+        &self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        unreachable!("rotating log must not be written")
+    }
+
+    fn append_envelopes(
+        &self,
+        _: &str,
+        _: (u64, &str),
+        _: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        unreachable!("rotating log must not be written")
+    }
+
+    fn import_run_stream(
+        &self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        unreachable!("rotating log must not be written")
+    }
+
+    fn head(&self, _: &str) -> Result<(u64, String), StoreError> {
+        unreachable!("rotating log must not be shipped")
+    }
+
+    fn read_stream(
+        &self,
+        _: &str,
+        _: u64,
+    ) -> Result<Vec<brokkr_core::envelope::EventEnvelope>, StoreError> {
+        unreachable!("rotating log must not be shipped")
+    }
+
+    fn manifest(&self, _: &str) -> Result<serde_json::Value, StoreError> {
+        unreachable!("rotating log must not be shipped")
+    }
+
+    fn run_metadata(
+        &self,
+        _: &str,
+    ) -> Result<Option<brokkr_store::ports::RunMetadata>, StoreError> {
+        unreachable!("rotating log must not be shipped")
+    }
+
+    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
+        unreachable!("rotating log must not be shipped")
+    }
+}
+
+#[test]
+fn reindex_ends_contended_if_the_remote_log_identity_keeps_rotating() {
+    let target = Served::split();
+    let admin = target.client(Scope::Admin);
+    let err = admin.rebuild_from(&RotatingIdentityLog).unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::Contended {
+            operation: "rebuild_from",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_null_projection_manifest_is_refused_on_owned_sqlite_ports() {
+    parity(|j| {
+        assert_null_manifest_refused(j, "run-null");
+        assert_eq!(j.projections().list_runs().unwrap(), Vec::new());
+        start(j, "run-existing");
+        assert_null_manifest_refused(j, "run-existing");
     });
 }

@@ -213,11 +213,21 @@ fn a_claim_whose_queue_grows_under_every_round_ends_contended_without_latching()
         client.call::<_, crate::body::ClaimReply>(op, &invalid),
         Err(StoreError::Queue(QueueRefusal::BlankWorker))
     ));
-    let failure = std::io::Error::other("read failed");
+    let failure = std::io::Error::new(
+        std::io::ErrorKind::BrokenPipe,
+        crate::HttpStoreError::ShippedLogWrite,
+    );
     let reply = crate::server::dispatch::claim_reply(Err(failure.into()));
     assert!(matches!(
         reply,
-        Err(StoreError::Io(error)) if error.to_string() == "read failed"
+        Err(StoreError::Io(error))
+            if error.kind() == std::io::ErrorKind::BrokenPipe
+                && matches!(
+                    error
+                        .get_ref()
+                        .and_then(|source| source.downcast_ref::<crate::HttpStoreError>()),
+                    Some(crate::HttpStoreError::ShippedLogWrite)
+                )
     ));
 }
 

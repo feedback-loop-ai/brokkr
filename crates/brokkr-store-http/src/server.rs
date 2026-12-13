@@ -194,8 +194,9 @@ impl<B: Send> Server<B> {
         );
         match http::read_request(&mut reader, self.config.body_max) {
             Ok(request) => {
-                let reply = self.answer(&request);
-                let _ = send(self, &mut stream, reply);
+                let proof = Uuid::new_v4();
+                let reply = self.answer(&request, proof);
+                let _ = send(self, &mut stream, reply, proof);
             }
             Err(unread) => {
                 let (status, text) = unread.answer();
@@ -206,7 +207,7 @@ impl<B: Send> Server<B> {
 
     /// The answer to one request: its token first, then its path, then its
     /// scope, so a caller without a token learns nothing of the contract.
-    pub(crate) fn answer(&self, request: &http::Request) -> Reply {
+    pub(crate) fn answer(&self, request: &http::Request, issued: Uuid) -> Reply {
         let Some(scope) = request
             .token
             .as_deref()
@@ -237,13 +238,15 @@ impl<B: Send> Server<B> {
         {
             return Reply::json(Status::Conflict, &WireError::LockLost);
         }
-        dispatch::dispatch(
-            (self.ports)(&backend.value),
-            &self.leases,
-            self.log_id,
-            op,
-            &request.body,
-        )
+        crate::client::with_lock_scope(&request.locks, issued, || {
+            dispatch::dispatch(
+                (self.ports)(&backend.value),
+                &self.leases,
+                self.log_id,
+                op,
+                &request.body,
+            )
+        })
     }
 
     fn backend(&self) -> std::sync::MutexGuard<'_, Backend<B>> {
@@ -310,11 +313,15 @@ fn refuse(mut stream: TcpStream, status: Status, text: &str) {
 }
 
 /// Send the response. A held connection lives until the transport closes.
-fn send<B: Send>(server: &Server<B>, stream: &mut TcpStream, reply: Reply) -> io::Result<()> {
+fn send<B: Send>(
+    server: &Server<B>,
+    stream: &mut TcpStream,
+    reply: Reply,
+    proof: Uuid,
+) -> io::Result<()> {
     match reply {
         Reply::Whole(status, body) => http::write_answer(stream, status, &body),
         Reply::Held(hold) => {
-            let proof = Uuid::new_v4();
             server.backend().locks.insert(proof);
             let result = hold_connection(stream, proof);
             let mut backend = server.backend();

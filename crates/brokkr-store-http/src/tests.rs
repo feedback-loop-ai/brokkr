@@ -81,17 +81,23 @@ pub(crate) struct Split {
     log: FsEventLog,
     projections: SqliteProjectionStore,
     coordination: SqliteCoordinationStore,
-    _dir: TempDir,
+    _dir: Option<TempDir>,
 }
 
 impl Split {
     pub(crate) fn new() -> Split {
         let dir = tempfile::tempdir().unwrap();
+        let mut split = Split::open(dir.path());
+        split._dir = Some(dir);
+        split
+    }
+
+    pub(crate) fn open(dir: &std::path::Path) -> Split {
         Split {
-            log: FsEventLog::open(dir.path().join("runs")).unwrap(),
-            projections: SqliteProjectionStore::open(dir.path().join("index.db")).unwrap(),
-            coordination: SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap(),
-            _dir: dir,
+            log: FsEventLog::open(dir.join("runs")).unwrap(),
+            projections: SqliteProjectionStore::open(dir.join("index.db")).unwrap(),
+            coordination: SqliteCoordinationStore::open(dir.join("queue.db")).unwrap(),
+            _dir: None,
         }
     }
 
@@ -100,7 +106,7 @@ impl Split {
     }
 }
 
-fn split_ports(split: &Split) -> Ports<'_> {
+pub(crate) fn split_ports(split: &Split) -> Ports<'_> {
     Ports {
         event_log: &split.log,
         projections: &split.projections,
@@ -141,7 +147,7 @@ impl Served {
 
     fn split_after(first: Option<(usize, FirstRequest<Split>)>) -> Served {
         let split = Split::new();
-        let path = split._dir.path().join("queue.db");
+        let path = split._dir.as_ref().unwrap().path().join("queue.db");
         let server = Server::with_ports(split, split_ports, config()).unwrap();
         Served::serving(server, (), path, first)
     }

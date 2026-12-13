@@ -373,12 +373,11 @@ fn a_fence_stands_only_for_the_thread_that_stood_it() {
     assert_eq!(http.head("run-t").unwrap().0, 2);
 }
 
-#[test]
-fn settling_a_probe_over_http_leaves_the_local_hold_standing() {
-    let served = Served::start();
-    let http = served.client(Scope::Worker);
-    waiting(&journal(&http), "run-cd");
-    let beside = served.beside();
+fn assert_settle_leaves_local_hold_standing(
+    http: &crate::HttpStore,
+    beside: &brokkr_store::ports::OwnedSqlitePorts,
+) {
+    waiting(&journal(http), "run-cd");
     let hold = probe_hold(2);
     let held = beside.hold_probe(&hold, None, now()).unwrap();
     let settled = ["att-p1".to_owned()];
@@ -394,6 +393,12 @@ fn settling_a_probe_over_http_leaves_the_local_hold_standing() {
     beside.end_probe(Some(held), false, now()).unwrap();
     http.settle_probe_holds("run-cd", &settled, now()).unwrap();
     http.check_probe_holds("run-cd", &settled).unwrap();
+}
+
+#[test]
+fn settling_a_probe_over_http_leaves_the_local_hold_standing() {
+    let served = Served::start();
+    assert_settle_leaves_local_hold_standing(&served.client(Scope::Worker), &served.beside());
 }
 
 #[test]
@@ -418,4 +423,12 @@ fn unwinding_a_fenced_append_leaves_the_next_append_unfenced() {
         j.event_log().head("run-cd").unwrap(),
         (next.seq, next.event_hash)
     );
+}
+
+#[test]
+fn settling_a_probe_through_two_servers_keeps_probe_hold_unserved_typed() {
+    let upstream = Served::start();
+    let proxy_server = crate::Server::new(upstream.client(Scope::Admin), super::config()).unwrap();
+    let proxy = Served::serving(proxy_server, (), std::path::PathBuf::new(), None);
+    assert_settle_leaves_local_hold_standing(&proxy.client(Scope::Worker), &upstream.beside());
 }

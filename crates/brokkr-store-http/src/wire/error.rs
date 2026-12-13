@@ -237,15 +237,26 @@ fn log_of(err: StoreError) -> WireError {
             WireLogRefusal::AlreadyAcknowledged { run_id, seq }
         }
         other => {
-            return match PortRefusal::of(&other) {
-                Some(port) => WireError::Port(port),
-                None => WireError::Other {
+            return PortRefusal::of(&other)
+                .map(WireError::Port)
+                .or_else(|| http_wire(&other))
+                .unwrap_or_else(|| WireError::Other {
                     message: other.to_string(),
-                },
-            };
+                });
         }
     };
     WireError::Log(refusal)
+}
+
+fn http_wire(err: &StoreError) -> Option<WireError> {
+    let StoreError::Io(io) = err else {
+        return None;
+    };
+    match io.get_ref()?.downcast_ref::<HttpStoreError>() {
+        Some(HttpStoreError::ProbeHoldUnserved) => Some(WireError::ProbeHoldUnserved),
+        Some(HttpStoreError::LockLost(_)) => Some(WireError::LockLost),
+        _ => None,
+    }
 }
 
 impl WireError {

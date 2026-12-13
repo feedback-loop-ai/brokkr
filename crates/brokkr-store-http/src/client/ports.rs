@@ -25,6 +25,10 @@ use crate::wire::{OwnedCandidate, PortRefusal, Text, WireCandidate, WireJudgemen
 /// ends as contended.
 const CLAIM_ROUNDS: u32 = 8;
 
+/// How many times a served rebuild retries after a restarted server's
+/// identity moves before ending as contended.
+const REBUILD_ROUNDS: u32 = 8;
+
 fn stream(run_id: &str, manifest: &Value, envelopes: &[EventEnvelope]) -> StreamReq {
     StreamReq {
         run_id: run_id.to_string(),
@@ -77,10 +81,6 @@ pub(super) fn port_lock(locked: Locked) -> PortLockOutcome {
 }
 
 impl EventLog for HttpStore {
-    fn remote_address(&self) -> Option<&str> {
-        Some(self.inner.endpoint.base())
-    }
-
     fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
         let id: Text<uuid::Uuid> = self.call(Op::Log(LogOp::Identity), &Empty {})?;
         Ok(Some(id.0))
@@ -212,14 +212,24 @@ impl ProjectionStore for HttpStore {
     /// from another store ships its verified runs whole.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
         let op = Op::Projection(ProjectionOp::RebuildFrom);
-        if let Some(id) = log.remote_log_id()? {
+        let started = Instant::now();
+        let mut previous = None;
+        for _ in 0..REBUILD_ROUNDS {
+            let Some(id) = log.remote_log_id()? else {
+                return self.ship_rebuild(op, log);
+            };
+            if previous == Some(id) {
+                return self.ship_rebuild(op, log);
+            }
             match self.call(op, &RebuildReq::Served { id: Text(id) }) {
-                Err(err) if PortRefusal::DifferentLog.matches(&err) => {}
+                Err(err) if PortRefusal::DifferentLog.matches(&err) => previous = Some(id),
                 result => return result,
             }
         }
-        let runs = shipped_runs(log)?;
-        self.call(op, &RebuildReq::Shipped { runs })
+        Err(StoreError::Contended {
+            operation: "rebuild_from",
+            waited_ms: started.elapsed().as_millis(),
+        })
     }
 }
 
@@ -255,6 +265,11 @@ fn judge_all(
 }
 
 impl HttpStore {
+    fn ship_rebuild(&self, op: Op, log: &dyn EventLog) -> Result<u64, StoreError> {
+        let runs = shipped_runs(log)?;
+        self.call(op, &RebuildReq::Shipped { runs })
+    }
+
     /// A judged claim over HTTP (decision 0156 ruling 4): the server
     /// offers the queue as a claim would read it, the client judges it,
     /// and the server claims only while what it offers inside the claim's

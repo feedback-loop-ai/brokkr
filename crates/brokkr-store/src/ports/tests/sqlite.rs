@@ -589,6 +589,14 @@ fn colocated_apply_envelopes_verifies_local_stream_and_heals_projections() {
     assert_eq!(status.as_deref(), Some("completed"));
     assert_eq!(head_hash.as_deref(), Some(completed.event_hash.as_str()));
 
+    // Explicit null manifest refuses as InvalidManifest(NotAnObject) on co-located SQLite ports.
+    assert!(matches!(
+        ports.apply_envelopes("ca-1", Some(&serde_json::Value::Null), &[]),
+        Err(StoreError::InvalidManifest {
+            ref run_id,
+            reason: crate::ManifestRefusal::NotAnObject,
+        }) if run_id == "ca-1"
+    ));
     // Divergent manifest or batch still refuses after fold; terminal fence stays intact.
     assert!(matches!(
         ports.apply_envelopes("ca-1", Some(&sample_manifest("other")), &[]),
