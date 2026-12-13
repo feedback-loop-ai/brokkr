@@ -378,7 +378,7 @@ where
         return Ok(());
     };
     passed.unstarted = unstarted;
-    record_waits(passed, &mut judged);
+    let waits = record_waits(passed, &mut judged);
     let shared = start::Shared {
         bound,
         host_path: &host_path,
@@ -389,6 +389,7 @@ where
         demand: &mut demand,
         shared: &shared,
         passed,
+        waits,
         observe,
     };
     start_turns(store, dispatcher, judged, &mut seams, &mut turns)
@@ -399,6 +400,7 @@ struct TurnContext<'a, O> {
     demand: &'a mut crate::admission::demand::Judge,
     shared: &'a start::Shared<'a>,
     passed: &'a mut Passed,
+    waits: Vec<Option<Waiting>>,
     observe: &'a mut O,
 }
 
@@ -414,7 +416,7 @@ where
     P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
     O: FnMut(Stage),
 {
-    let mut turns = TurnQueue::new(judged.into_iter().map(|judged| {
+    let mut turns = TurnQueue::new(judged.into_iter().enumerate().map(|(index, judged)| {
         let Judged {
             entry,
             launch,
@@ -422,56 +424,86 @@ where
             ..
         } = judged;
         let realm = entry.realm.clone();
-        let admitted = room.map(|room| start::Admitted {
-            entry,
-            launch,
-            room,
+        let admitted = room.map(|room| {
+            (
+                index,
+                start::Admitted {
+                    entry,
+                    launch,
+                    room,
+                },
+            )
         });
         (realm, admitted)
     }));
-    while let Some(admitted) = turns.next(|admitted| (admitted.entry.priority, admitted.entry.id)) {
+    let mut stopped = false;
+    let mut ending = None;
+    while let Some((index, admitted)) =
+        turns.next(|(_, admitted)| (admitted.entry.priority, admitted.entry.id))
+    {
         let reservation = match ctx.demand.check(admitted.entry.id, admitted.room.recipe()) {
             Ok(reservation) => reservation,
             Err(unfit) => {
-                ctx.passed.waits.push(Waiting {
+                ctx.waits[index] = Some(Waiting {
                     entry: admitted.entry.id,
                     reasons: vec![Reason::Demand(unfit)],
                 });
                 continue;
             }
         };
+        if stopped {
+            continue;
+        }
         (ctx.observe)(Stage::Start);
         let left = &mut ctx.passed.left;
-        let outcome = start::start(store, dispatcher, admitted, ctx.shared, seams, left)?;
-        let started = matches!(outcome, start::Outcome::Started(_));
-        match record_start(ctx.passed, outcome) {
-            NextTurn::Advance => {
-                if started {
-                    ctx.demand.commit(reservation);
+        match start::start(store, dispatcher, admitted, ctx.shared, seams, left) {
+            Ok(outcome) => {
+                let started = matches!(outcome, start::Outcome::Started(_));
+                match record_start(ctx.passed, outcome) {
+                    NextTurn::Advance => {
+                        if started {
+                            ctx.demand.commit(reservation);
+                        }
+                        turns.finish_turn();
+                    }
+                    NextTurn::Retain => {}
+                    NextTurn::Stop => stopped = true,
                 }
-                turns.finish_turn();
             }
-            NextTurn::Retain => {}
-            NextTurn::Stop => break,
+            Err(err) => {
+                ending = Some(err);
+                stopped = true;
+            }
         }
+    }
+    ctx.passed.waits.extend(ctx.waits.drain(..).flatten());
+    if let Some(ending) = ending {
+        return Err(ending);
     }
     Ok(())
 }
 
-/// Keep the queue's waits and held count from the verdicts it already read.
-fn record_waits(passed: &mut Passed, judged: &mut [Judged]) {
-    for judged in judged {
-        if let Some(verdict) = judged.verdict.take() {
+/// Keep the queue's waits (by listing position) and held count from the
+/// verdicts it already read, leaving slots for demand waits found during
+/// the turn-ordered start loop.
+fn record_waits(passed: &mut Passed, judged: &mut [Judged]) -> Vec<Option<Waiting>> {
+    judged
+        .iter_mut()
+        .map(|judged| {
+            let verdict = judged.verdict.take()?;
             match verdict.standing() {
-                Standing::Waiting => passed.waits.push(Waiting {
+                Standing::Waiting => Some(Waiting {
                     entry: judged.entry.id,
                     reasons: verdict.reasons,
                 }),
-                Standing::Held => passed.held_entries += 1,
-                Standing::Admissible => {}
+                Standing::Held => {
+                    passed.held_entries += 1;
+                    None
+                }
+                Standing::Admissible => None,
             }
-        }
-    }
+        })
+        .collect()
 }
 
 /// Reconcile what a dispatcher left mid-start. A contention is reported and

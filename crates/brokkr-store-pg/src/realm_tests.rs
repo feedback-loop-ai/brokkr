@@ -394,6 +394,15 @@ fn postgres_refuses_to_guess_an_overwritten_realm_without_a_historical_latch() {
         Some(
             r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":"alpha","extra":1}}]}"#,
         ),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":"alpha","now":"beta"}},{"realm":{"was":"gamma","now":"beta"}}]}"#,
+        ),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":"alpha","now":"beta"}},{"realm":{"was":null,"now":"beta"}}]}"#,
+        ),
+        Some(
+            r#"{"encoding":"realm-drift/v1","realm":"beta","differences":[{"realm":{"was":"alpha","now":"beta"}},{"realm":{"was":"alpha","now":"beta"}}]}"#,
+        ),
     ] {
         let srv = version_four_repin(finding);
         let refused = PgStore::connect(&srv.config())

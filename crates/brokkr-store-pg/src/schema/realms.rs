@@ -168,11 +168,16 @@ fn original_realm(id: &str, finding: Option<&str>) -> Result<Option<String>, PgE
     if differences.is_empty() {
         return Err(unknown());
     }
-    let original = match differences
+    let mut realm_differences = differences
         .into_iter()
-        .find_map(LegacyDifference::original_realm)
-    {
-        Some(selection) => selection,
+        .filter_map(LegacyDifference::original_realm);
+    let original = match realm_differences.next() {
+        Some(selection) => {
+            if realm_differences.next().is_some() {
+                return Err(unknown());
+            }
+            selection
+        }
         None => (!realm.is_empty()).then_some(realm),
     };
     if original.as_deref().is_some_and(|realm| !is_name(realm)) {
