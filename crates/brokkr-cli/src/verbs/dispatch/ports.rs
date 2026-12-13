@@ -335,6 +335,9 @@ fn configure_driver_target(command: &mut Command, target: &PortTarget) {
         }
         PortTarget::Http(remote) => {
             command.arg(format!("--store={}", remote.endpoint.base()));
+            if let Some(secrets_file) = remote.secrets_file.as_deref() {
+                command.arg("--secrets-file").arg(secrets_file);
+            }
             command.current_dir(&remote.workspace);
         }
         PortTarget::Postgres(cfg) => {

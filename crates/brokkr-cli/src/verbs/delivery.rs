@@ -282,6 +282,7 @@ pub(crate) fn conclude(
         by_ref,
         mut journal,
         store,
+        secrets_file,
     }: ConcludeArgs,
 ) -> Result<ExitCode> {
     let by = (by_run, by_realm, by_ref);
@@ -291,7 +292,7 @@ pub(crate) fn conclude(
         store.as_deref(),
         journal.db.clone(),
         journal.realms.is_some(),
-        None,
+        secrets_file.as_deref(),
     )?;
     let operator = operator_name();
     let named = Named {

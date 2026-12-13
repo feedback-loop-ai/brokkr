@@ -9,6 +9,7 @@ use brokkr_store::ports::{CoordinationStore, EventLog, PortLock, PortLockOutcome
 use brokkr_store::StoreError;
 
 use super::{config, http_refusal, Served};
+use crate::lock_subject::LockSubject;
 use crate::server::http::Status;
 use crate::server::lock::{appending, outcome};
 use crate::server::{Leases, Reply};
@@ -113,15 +114,28 @@ fn a_backends_own_lock_is_held_and_its_contention_answered() {
     let released = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&released);
     let lock = PortLock::new(move || flag.store(true, Ordering::SeqCst));
-    let reply = outcome(&leases, Ok(PortLockOutcome::Acquired(lock)), "run:a".into()).unwrap();
+    let reply = outcome(
+        &leases,
+        Ok(PortLockOutcome::Acquired(lock)),
+        LockSubject::Run("a".into()),
+        "run:a".into(),
+    )
+    .unwrap();
     assert!(matches!(reply, Reply::Held(_)));
     drop(reply);
     assert!(released.load(Ordering::SeqCst));
-    let reply = outcome(&leases, Ok(PortLockOutcome::Contended), "run:a".into()).unwrap();
+    let reply = outcome(
+        &leases,
+        Ok(PortLockOutcome::Contended),
+        LockSubject::Run("a".into()),
+        "run:a".into(),
+    )
+    .unwrap();
     assert_eq!(whole(reply), (Status::Ok, "\"contended\"".to_string()));
     let err = outcome(
         &leases,
         Err(StoreError::RunNotFound("a".into())),
+        LockSubject::Run("a".into()),
         "run:a".into(),
     );
     assert!(matches!(err, Err(StoreError::RunNotFound(_))));
@@ -265,8 +279,258 @@ fn for_journal_uses_real_run_lock_hook_and_refuses_lost_dispatch_lock() {
     });
 
     // `lock_from_backend` fails closed if a served backend returns LocalFilesystem.
-    let err = crate::server::lock::lock_from_backend(Ok(PortLockOutcome::LocalFilesystem))
-        .err()
-        .expect("LocalFilesystem must fail closed for served journals");
+    let err = crate::server::lock::lock_from_backend(
+        LockSubject::Run("r".into()),
+        Ok(PortLockOutcome::LocalFilesystem),
+    )
+    .err()
+    .expect("LocalFilesystem must fail closed for served journals");
     assert!(err.to_string().contains("does not hold its own run locks"));
+}
+
+struct LivenessBackend {
+    local: super::Local,
+    run_alive: std::sync::Mutex<std::collections::BTreeMap<String, Arc<AtomicBool>>>,
+    held: std::sync::Mutex<std::collections::BTreeMap<String, bool>>,
+}
+
+fn liveness_ports(b: &LivenessBackend) -> crate::Ports<'_> {
+    crate::Ports {
+        event_log: &b.local.ports,
+        projections: &b.local.ports,
+        coordination: &b.local.ports,
+    }
+}
+
+fn liveness_run_lock(b: &LivenessBackend, run_id: &str) -> Result<PortLockOutcome, StoreError> {
+    let mut held = b.held.lock().unwrap();
+    if held.get(run_id).copied().unwrap_or(false) {
+        return Ok(PortLockOutcome::Contended);
+    }
+    held.insert(run_id.to_owned(), true);
+    let alive = Arc::clone(
+        b.run_alive
+            .lock()
+            .unwrap()
+            .entry(run_id.to_owned())
+            .or_insert_with(|| Arc::new(AtomicBool::new(true))),
+    );
+    let release_alive = Arc::clone(&alive);
+    Ok(PortLockOutcome::Acquired(PortLock::checked(
+        move || release_alive.store(false, Ordering::SeqCst),
+        move || alive.load(Ordering::SeqCst),
+    )))
+}
+
+struct StopOnDrop<'a>(&'a AtomicBool);
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn live_dispatch_lease_and_run_lock_check_backend_liveness_by_subject() {
+    use std::collections::BTreeMap;
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    use brokkr_store::ports::{ClaimCandidate, ClaimRequest, Judgement};
+    use brokkr_store::Generation;
+
+    use crate::{Server, TokenDigests};
+
+    let dispatch_alive = Arc::new(AtomicBool::new(true));
+    let dispatch_check = Arc::clone(&dispatch_alive);
+    let dispatch_guard = PortLock::checked(|| {}, move || dispatch_check.load(Ordering::SeqCst));
+    let digests =
+        TokenDigests::parse(&super::token(Scope::Worker).digest_line(Scope::Worker)).unwrap();
+    let run_a_alive = Arc::new(AtomicBool::new(true));
+    let run_b_alive = Arc::new(AtomicBool::new(true));
+    let map = BTreeMap::from([
+        ("run-a".to_owned(), Arc::clone(&run_a_alive)),
+        ("run-b".to_owned(), Arc::clone(&run_b_alive)),
+    ]);
+    let backend = LivenessBackend {
+        local: super::Local::new(),
+        run_alive: Mutex::new(map),
+        held: Mutex::new(BTreeMap::new()),
+    };
+    let server = Server::for_journal(
+        backend,
+        liveness_ports,
+        digests,
+        dispatch_guard,
+        liveness_run_lock,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let stop = Arc::new(AtomicBool::new(false));
+
+    thread::scope(|scope| {
+        scope.spawn(|| server.serve(&listener, &stop));
+        let _stop_guard = StopOnDrop(&stop);
+
+        let client = HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+        let dispatch_lease = acquired(|| client.try_lock_dispatch().unwrap());
+        let run_a_lock = acquired(|| client.try_lock_run("run-a").unwrap());
+        let run_b_lock = acquired(|| client.try_lock_run("run-b").unwrap());
+
+        assert_eq!(client.dispatch_hold(1).unwrap(), Generation(1));
+        client.create_run("run-b", &super::manifest("b")).unwrap();
+
+        // Drop ONLY the server's dispatch guard while `dispatch_lease` stays OPEN.
+        dispatch_alive.store(false, Ordering::SeqCst);
+        let ask = ClaimRequest {
+            worker: "w1",
+            generation: Generation(1),
+            now: "2026-12-13T12:00:00Z",
+        };
+        let err = client
+            .claim_next(&ask, &mut |_: &ClaimCandidate<'_>| Judgement::Admit)
+            .unwrap_err();
+        assert!(matches!(
+            http_refusal(&err),
+            Some(HttpStoreError::LockLost(_))
+        ));
+        let err2 = client.dispatch_hold(2).unwrap_err();
+        assert!(matches!(
+            http_refusal(&err2),
+            Some(HttpStoreError::LockLost("dispatch-hold"))
+        ));
+        // Unrelated subjects still pass.
+        assert_eq!(client.list_run_ids().unwrap(), vec!["run-b".to_owned()]);
+        assert_eq!(client.head("run-b").unwrap().0, 0);
+
+        // Drop ONLY run-a's backend lock while both run locks stay OPEN.
+        run_a_alive.store(false, Ordering::SeqCst);
+        let err_a = client
+            .create_run("run-a", &super::manifest("a"))
+            .unwrap_err();
+        assert!(matches!(
+            http_refusal(&err_a),
+            Some(HttpStoreError::LockLost("create-run"))
+        ));
+        assert_eq!(client.head("run-b").unwrap().0, 0);
+        let err_new = client.try_lock_dispatch().unwrap_err();
+        assert!(matches!(
+            http_refusal(&err_new),
+            Some(HttpStoreError::Status { status: 503, refusal, .. })
+                if refusal == "the server lost its journal dispatch lock"
+        ));
+
+        drop((dispatch_lease, run_a_lock, run_b_lock));
+        stop.store(true, Ordering::SeqCst);
+    });
+}
+
+#[test]
+fn lock_subjects_classify_every_operation_for_client_and_server() {
+    use crate::lock_subject::subjects_of;
+    use crate::op::Op;
+
+    let run_body = br#"{"run_id":"r1"}"#;
+    let fenced_body = br#"{"stream":{"run_id":"r2"}}"#;
+    let mark_body = br#"{"mark":{"run_id":"r3"}}"#;
+    let site_body = br#"{"site":{"run_id":"r4"}}"#;
+    let grants_body = br#"{"grants":[{"run_id":"r5"}]}"#;
+
+    for op in Op::all() {
+        let body: &[u8] = match op {
+            Op::Log(crate::op::LogOp::CreateRunWithEventsFenced) => fenced_body,
+            Op::Cooldown(crate::op::CooldownOp::MarkPendingWriter) => mark_body,
+            Op::Cooldown(crate::op::CooldownOp::AppendRound) => site_body,
+            Op::Lift(crate::op::LiftOp::GrantLifts) => grants_body,
+            _ => run_body,
+        };
+        let subjects = subjects_of(op, body);
+        let _ = subjects.covers(&LockSubject::Dispatch);
+        let _ = subjects.covers(&LockSubject::CooldownAppend);
+        let _ = subjects.covers(&LockSubject::Run("r1".into()));
+    }
+    let fenced = subjects_of(
+        Op::Log(crate::op::LogOp::CreateRunWithEventsFenced),
+        fenced_body,
+    );
+    assert!(fenced.covers(&LockSubject::Dispatch));
+    assert!(fenced.covers(&LockSubject::Run("r2".into())));
+    assert!(!fenced.covers(&LockSubject::Run("other".into())));
+    let list = subjects_of(Op::Log(crate::op::LogOp::ListRunIds), b"{}");
+    assert!(!list.covers(&LockSubject::Dispatch));
+    assert!(!list.covers(&LockSubject::Run("r1".into())));
+}
+
+#[test]
+fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch_locks() {
+    use crate::server::http::{Request, Status};
+    use crate::server::Server;
+    use crate::wire::WireError;
+
+    let local = super::Local::new();
+    let server = Server::new(local.ports, config()).unwrap();
+    let tok = Some(super::secret(Scope::Worker).into_bytes());
+
+    // 1. Direct backend dispatch lock (`DispatchGuard::None`) checks `is_held()` on claim steps
+    //    and closes + invalidates its proof when the backend lock drops.
+    let alive = Arc::new(AtomicBool::new(true));
+    let (disp_proof, disp_closed) = server.insert_checked_dispatch_for_test(Arc::clone(&alive));
+    let (status, _) = whole(server.answer(&Request {
+        path: "/v1/queue/dispatch-hold".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof],
+        body: br#"{"pid":1}"#.to_vec(),
+    }));
+    assert_eq!(status, Status::Ok);
+    assert!(!disp_closed.load(Ordering::SeqCst));
+
+    alive.store(false, Ordering::SeqCst);
+    let (status, body) = whole(server.answer(&Request {
+        path: "/v1/queue/dispatch-hold".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof],
+        body: br#"{"pid":2}"#.to_vec(),
+    }));
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&body).unwrap(),
+        WireError::LockLost
+    );
+    assert!(disp_closed.load(Ordering::SeqCst));
+    assert!(!server.has_active_proof_for_test(disp_proof));
+
+    // 2. Lost dispatch proof sent on an unrelated subject (`list-run-ids`) passes; unknown proof
+    //    fails closed.
+    let (status, _) = whole(server.answer(&Request {
+        path: "/v1/event-log/list-run-ids".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof],
+        body: b"{}".to_vec(),
+    }));
+    assert_eq!(status, Status::Ok);
+
+    let (status, body) = whole(server.answer(&Request {
+        path: "/v1/event-log/list-run-ids".into(),
+        token: tok.clone(),
+        locks: vec![uuid::Uuid::new_v4()],
+        body: b"{}".to_vec(),
+    }));
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&body).unwrap(),
+        WireError::LockLost
+    );
+
+    // 3. Active proof sent on an unrelated subject passes.
+    let live = Arc::new(AtomicBool::new(true));
+    let (live_proof, _) = server.insert_checked_dispatch_for_test(live);
+    let (status, _) = whole(server.answer(&Request {
+        path: "/v1/event-log/list-run-ids".into(),
+        token: tok,
+        locks: vec![live_proof],
+        body: b"{}".to_vec(),
+    }));
+    assert_eq!(status, Status::Ok);
+
+    // 4. Lost-locks ring evicts cleanly past capacity.
+    server.fill_lost_locks_for_test();
 }

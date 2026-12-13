@@ -58,6 +58,11 @@ pub(super) struct ReadViewArgs {
     /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(super) store: Option<String>,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(super) secrets_file: Option<PathBuf>,
     /// Emit the view model verbatim — this is what scripts read.
     #[arg(long)]
     pub(super) json: bool,
@@ -325,6 +330,11 @@ pub(super) struct ConcludeArgs {
     /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
     #[arg(long, value_name = "TARGET")]
     pub(super) store: Option<String>,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(super) secrets_file: Option<PathBuf>,
     /// Why the run is closed, recorded with the stop conclusion.
     #[arg(long)]
     pub(super) reason: String,

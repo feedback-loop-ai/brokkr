@@ -19,14 +19,31 @@ use super::dispatch::answer_with;
 use super::http::Status;
 use super::{Ports, Reply};
 use crate::body::{Empty, LockReply, RunReq};
+use crate::lock_subject::LockSubject;
 use crate::op::LockOp;
 
 /// A lock the server holds for a client's connection.
 pub(crate) enum Hold {
     /// The backend's own lock.
-    Backend { _held: PortLock },
+    Backend { held: PortLock },
     /// A lock the server holds by name for a backend of local file locks.
     Lease { _held: Lease },
+}
+
+impl Hold {
+    /// Whether the underlying backend lock is still held.
+    pub(crate) fn is_held(&mut self) -> bool {
+        match self {
+            Hold::Backend { held } => held.is_held(),
+            Hold::Lease { .. } => true,
+        }
+    }
+}
+
+/// An acquired lock together with the subject its proof guards.
+pub(crate) struct HeldLock {
+    pub(crate) subject: LockSubject,
+    pub(crate) hold: Hold,
 }
 
 type Named = Arc<Mutex<BTreeSet<String>>>;
@@ -88,8 +105,11 @@ fn contended() -> Reply {
     Reply::json(Status::Ok, &LockReply::Contended)
 }
 
-fn held(lock: PortLock) -> Reply {
-    Reply::Held(Hold::Backend { _held: lock })
+fn held(subject: LockSubject, lock: PortLock) -> Reply {
+    Reply::Held(HeldLock {
+        subject,
+        hold: Hold::Backend { held: lock },
+    })
 }
 
 fn unneeded() -> Reply {
@@ -101,21 +121,25 @@ fn unneeded() -> Reply {
 pub(crate) fn outcome(
     leases: &Leases,
     outcome: Result<PortLockOutcome, StoreError>,
+    subject: LockSubject,
     name: String,
 ) -> Result<Reply, StoreError> {
     Ok(match outcome? {
-        PortLockOutcome::Acquired(lock) => held(lock),
+        PortLockOutcome::Acquired(lock) => held(subject, lock),
         PortLockOutcome::Contended => contended(),
-        PortLockOutcome::LocalFilesystem => leases
-            .take(name)
-            .map_or_else(contended, |lease| Reply::Held(Hold::Lease { _held: lease })),
+        PortLockOutcome::LocalFilesystem => leases.take(name).map_or_else(contended, |lease| {
+            Reply::Held(HeldLock {
+                subject,
+                hold: Hold::Lease { _held: lease },
+            })
+        }),
     })
 }
 
 /// The backend's answer to a cool-down append lock request: a lock to
 /// hold, or none needed.
 pub(crate) fn appending(lock: Option<PortLock>) -> Reply {
-    lock.map_or_else(unneeded, held)
+    lock.map_or_else(unneeded, |lock| held(LockSubject::CooldownAppend, lock))
 }
 
 fn dispatch_lost() -> Reply {
@@ -126,10 +150,11 @@ fn dispatch_lost() -> Reply {
 /// (file `flock` or PostgreSQL advisory lock), failing closed rather than
 /// falling back to an in-memory lease.
 pub(crate) fn lock_from_backend(
+    subject: LockSubject,
     outcome: Result<PortLockOutcome, StoreError>,
 ) -> Result<Reply, StoreError> {
     Ok(match outcome? {
-        PortLockOutcome::Acquired(lock) => held(lock),
+        PortLockOutcome::Acquired(lock) => held(subject, lock),
         PortLockOutcome::Contended => contended(),
         PortLockOutcome::LocalFilesystem => {
             return Err(StoreError::Io(std::io::Error::other(
@@ -144,17 +169,24 @@ pub(super) fn lock(ports: Ports<'_>, locks: Locks<'_>, op: LockOp, body: &[u8]) 
     let coordination = ports.coordination;
     match op {
         LockOp::Run => answer_with(body, |req: RunReq| {
+            let subject = LockSubject::Run(req.run_id.clone());
             if let Some(try_lock_run) = locks.run_lock {
-                lock_from_backend(try_lock_run(&req.run_id))
+                lock_from_backend(subject, try_lock_run(&req.run_id))
             } else {
                 let name = format!("run:{}", req.run_id);
-                outcome(locks.leases, coordination.try_lock_run(&req.run_id), name)
+                outcome(
+                    locks.leases,
+                    coordination.try_lock_run(&req.run_id),
+                    subject,
+                    name,
+                )
             }
         }),
         LockOp::Dispatch => answer_with(body, |_: Empty| match locks.dispatch_guard {
             DispatchGuard::None => outcome(
                 locks.leases,
                 coordination.try_lock_dispatch(),
+                LockSubject::Dispatch,
                 "dispatch".to_string(),
             ),
             DispatchGuard::Held(guard) => {
@@ -162,6 +194,7 @@ pub(super) fn lock(ports: Ports<'_>, locks: Locks<'_>, op: LockOp, body: &[u8]) 
                     outcome(
                         locks.leases,
                         Ok(PortLockOutcome::LocalFilesystem),
+                        LockSubject::Dispatch,
                         "dispatch".to_string(),
                     )
                 } else {

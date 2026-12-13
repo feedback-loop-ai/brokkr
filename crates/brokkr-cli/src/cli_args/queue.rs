@@ -1,5 +1,7 @@
 //! The queue verb's arguments (decision 0068 ruling 1).
 
+use std::path::PathBuf;
+
 use super::{JournalArgs, LaunchArgs};
 
 /// The queue's operator commands (decision 0068 ruling 1). Each one that
@@ -112,6 +114,11 @@ pub(crate) struct QueueShowArgs {
     pub(crate) list: QueueListArgs,
     #[command(flatten)]
     pub(crate) backend: QueueStoreArg,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
 }
 
 /// `queue cooldowns` over the journal or a storage backend.
@@ -122,6 +129,11 @@ pub(crate) struct QueueCooldownsArgs {
     pub(crate) journal: JournalArgs,
     #[command(flatten)]
     pub(crate) backend: QueueStoreArg,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
     /// Emit the cool-downs verbatim — this is what scripts read.
     #[arg(long)]
     pub(crate) json: bool,
@@ -187,4 +199,9 @@ pub(crate) struct QueueRepinArgs {
     pub(crate) core: QueueEntryCore,
     #[command(flatten)]
     pub(crate) backend: QueueStoreArg,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
 }

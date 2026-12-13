@@ -250,13 +250,14 @@ fn repin(workspace: &Path, args: QueueRepinArgs, stderr: &mut impl Write) -> Res
             journal,
         },
         backend,
+        secrets_file,
     } = args;
     let (realms, store, db) = (
         journal.realms.as_deref(),
         backend.store.as_deref(),
         journal.db.clone(),
     );
-    let accepted = match route(workspace, realms, store, db, None)? {
+    let accepted = match route(workspace, realms, store, db, secrets_file.as_deref())? {
         Route::Journal(db) => {
             let journal = JournalArgs { db, ..journal }.journal(workspace)?;
             let mut store = open_journal(&journal, Access::Append)?;
@@ -275,7 +276,11 @@ fn repin(workspace: &Path, args: QueueRepinArgs, stderr: &mut impl Write) -> Res
 /// unjudged, and `stderr` says so (decision 0131 R5).
 fn list(
     workspace: &Path,
-    QueueShowArgs { list, backend }: QueueShowArgs,
+    QueueShowArgs {
+        list,
+        backend,
+        secrets_file,
+    }: QueueShowArgs,
     out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
@@ -285,7 +290,7 @@ fn list(
         journal.realms.as_deref(),
         backend.store.as_deref(),
         journal.db.clone(),
-        None,
+        secrets_file.as_deref(),
     )?;
     let coordination = match named {
         Route::Journal(db) => {

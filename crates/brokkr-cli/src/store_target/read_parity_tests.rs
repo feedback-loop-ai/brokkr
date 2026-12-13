@@ -967,6 +967,7 @@ fn runs_verb_returns_early_for_fs_store_target() {
                     db: None,
                 },
                 store: Some(format!("fs:{}", split.display())),
+                secrets_file: None,
                 json: true,
             },
             limit: None,

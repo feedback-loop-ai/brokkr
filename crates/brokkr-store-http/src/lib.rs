@@ -16,6 +16,7 @@ mod body;
 mod client;
 mod endpoint;
 mod error;
+mod lock_subject;
 mod op;
 mod server;
 mod token;

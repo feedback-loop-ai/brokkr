@@ -12,7 +12,6 @@ pub(super) fn validate(command: &str, args: &MemberRetryArgs) -> Result<()> {
         (args.delivery.bundle.is_some(), "--bundle"),
         (args.delivery.recipe.is_some(), "--recipe"),
         (args.delivery.recipes_dir.is_some(), "--recipes-dir"),
-        (args.delivery.secrets_file.is_some(), "--secrets-file"),
     ]
     .into_iter()
     .filter_map(|(present, name)| present.then_some(name))

@@ -29,6 +29,7 @@ mod spawn;
 mod standing;
 mod start;
 
+pub use crate::lock_identity::resolve_lock_root;
 pub use lock::{
     dispatched, take_dispatch, take_port_dispatch, try_lock_run_file, Dispatcher, PortDispatcher,
 };
