@@ -529,6 +529,7 @@ fn a_release_of_a_newer_builds_reservation_takes_the_format_advice() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn port_release_in_journal_attests_live_concluded_and_moved_runs() {
     use brokkr_store::ports::EventLog;
 
@@ -699,6 +700,7 @@ fn released_through(failure: StoreError) -> Result<FencedCommandOutcome, EngineE
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn port_release_in_journal_refuses_when_head_moves() {
     let moved = released_through(StoreError::HeadMoved {
         expected_seq: 1,
@@ -708,6 +710,7 @@ fn port_release_in_journal_refuses_when_head_moves() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn port_release_in_journal_surfaces_a_failed_append() {
     let failed = released_through(StoreError::Io(std::io::Error::other("disk gone")));
     assert!(

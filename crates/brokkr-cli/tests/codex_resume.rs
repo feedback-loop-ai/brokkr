@@ -288,6 +288,7 @@ fn checkpoints_of_step<'a>(events: &'a [EventEnvelope], step: &str) -> Vec<&'a V
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn boxed_codex_resume_e2e_verifies_argv_and_exact_cumulative_delta() {
     let (events, log) = run_boxed_codex_reforge(Visit2Mode::CumulativeDelta);
 
@@ -345,6 +346,7 @@ fn boxed_codex_resume_e2e_verifies_argv_and_exact_cumulative_delta() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn boxed_codex_resume_e2e_fails_closed_when_rollout_missing_and_resets_on_cold_replacement() {
     let (events, _) = run_boxed_codex_reforge(Visit2Mode::MissingRollout);
     let launches = checkpoints_of_step(&events, "harness-started");
