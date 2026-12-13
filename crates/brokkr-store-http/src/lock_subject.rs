@@ -1,12 +1,17 @@
 //! Subject scoping for HTTP lock proofs (decision 0156 ruling 4, decision 0071
-//! rulings 2 and 5): one table classifies every `/v1` operation by which lock
-//! subjects it touches, so both client proof attachment and server proof
-//! verification refuse a lost lock only on its own subject while unrelated
-//! subjects pass.
+//! rulings 2, 3 and 5): one table classifies every `/v1` operation by which
+//! lock subjects it touches, decoding the closed request types from
+//! [`crate::body`] directly so classification can never drift from the server
+//! handlers.
 
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
-use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, Op, ProjectionOp};
+use crate::body::{
+    AppendReq, ApplyReq, CommandReq, EffectReq, EnvelopesReq, FencedCreateReq, GrantReq, LinkReq,
+    ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq, SiteReq, StreamReq,
+    WriterMarkReq, WriterReq,
+};
+use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, ProjectionOp};
 
 /// What a held HTTP lock proof stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +26,7 @@ pub(crate) enum LockSubject {
 pub(crate) struct RequestSubjects {
     pub(crate) dispatch: bool,
     pub(crate) cooldown: bool,
+    pub(crate) any_run: bool,
     pub(crate) runs: Vec<String>,
 }
 
@@ -30,63 +36,48 @@ impl RequestSubjects {
         match subject {
             LockSubject::Dispatch => self.dispatch,
             LockSubject::CooldownAppend => self.cooldown,
-            LockSubject::Run(run_id) => self.runs.iter().any(|run| run == run_id),
+            LockSubject::Run(run_id) => self.any_run || self.runs.iter().any(|run| run == run_id),
         }
     }
 }
 
-#[derive(Deserialize)]
-struct RunIdField {
-    run_id: String,
-}
-
-#[derive(Deserialize)]
-struct FencedStreamField {
-    stream: RunIdField,
-}
-
-#[derive(Deserialize)]
-struct MarkField {
-    mark: RunIdField,
-}
-
-#[derive(Deserialize)]
-struct SiteField {
-    site: RunIdField,
-}
-
-#[derive(Deserialize)]
-struct GrantsField {
-    grants: Vec<RunIdField>,
-}
-
-fn run_field(body: &[u8]) -> Vec<String> {
-    serde_json::from_slice::<RunIdField>(body)
-        .map(|req| vec![req.run_id])
+fn one_run<Q: DeserializeOwned>(body: &[u8], run_id: fn(Q) -> String) -> Vec<String> {
+    serde_json::from_slice::<Q>(body)
+        .map(|req| vec![run_id(req)])
         .unwrap_or_default()
+}
+
+fn run_only(runs: Vec<String>) -> RequestSubjects {
+    RequestSubjects {
+        runs,
+        ..RequestSubjects::default()
+    }
+}
+
+fn cooldown_run(runs: Vec<String>) -> RequestSubjects {
+    RequestSubjects {
+        cooldown: true,
+        runs,
+        ..RequestSubjects::default()
+    }
 }
 
 fn log_subjects(op: LogOp, body: &[u8]) -> RequestSubjects {
     match op {
-        LogOp::CreateRun
-        | LogOp::CreateRunWithEvents
-        | LogOp::AppendEnvelopes
-        | LogOp::ImportRunStream
-        | LogOp::Head
-        | LogOp::ReadStream
-        | LogOp::ReadPendingCooldownStream
-        | LogOp::Manifest
-        | LogOp::RunMetadata
-        | LogOp::RunClaimLease => RequestSubjects {
-            runs: run_field(body),
-            ..RequestSubjects::default()
-        },
+        LogOp::CreateRun => run_only(one_run::<ManifestReq>(body, |r| r.run_id)),
+        LogOp::CreateRunWithEvents | LogOp::ImportRunStream => {
+            run_only(one_run::<StreamReq>(body, |r| r.run_id))
+        }
+        LogOp::AppendEnvelopes => run_only(one_run::<AppendReq>(body, |r| r.run_id)),
+        LogOp::Head | LogOp::Manifest | LogOp::RunMetadata | LogOp::RunClaimLease => {
+            run_only(one_run::<RunReq>(body, |r| r.run_id))
+        }
+        LogOp::ReadStream => run_only(one_run::<ReadReq>(body, |r| r.run_id)),
+        LogOp::ReadPendingCooldownStream => run_only(one_run::<PendingReadReq>(body, |r| r.run_id)),
         LogOp::CreateRunWithEventsFenced => RequestSubjects {
             dispatch: true,
-            cooldown: false,
-            runs: serde_json::from_slice::<FencedStreamField>(body)
-                .map(|req| vec![req.stream.run_id])
-                .unwrap_or_default(),
+            runs: one_run::<FencedCreateReq>(body, |r| r.stream.run_id),
+            ..RequestSubjects::default()
         },
         LogOp::ListRunIds | LogOp::Identity => RequestSubjects::default(),
     }
@@ -105,10 +96,15 @@ fn claim_subjects(op: ClaimOp, body: &[u8]) -> RequestSubjects {
             dispatch: true,
             ..RequestSubjects::default()
         },
-        ClaimOp::LinkPort | ClaimOp::ReconcileLink | ClaimOp::SpawnPort => RequestSubjects {
+        ClaimOp::LinkPort | ClaimOp::ReconcileLink => RequestSubjects {
             dispatch: true,
-            cooldown: false,
-            runs: run_field(body),
+            runs: one_run::<LinkReq>(body, |r| r.run_id),
+            ..RequestSubjects::default()
+        },
+        ClaimOp::SpawnPort => RequestSubjects {
+            dispatch: true,
+            any_run: true,
+            ..RequestSubjects::default()
         },
         ClaimOp::DispatchHolder => RequestSubjects::default(),
     }
@@ -116,56 +112,55 @@ fn claim_subjects(op: ClaimOp, body: &[u8]) -> RequestSubjects {
 
 fn cooldown_subjects(op: CooldownOp, body: &[u8]) -> RequestSubjects {
     match op {
-        CooldownOp::ApplyCooldowns
-        | CooldownOp::ApplyCooldownsCounted
-        | CooldownOp::MarkPending
-        | CooldownOp::ClearPending
-        | CooldownOp::ClearPendingWriter => RequestSubjects {
-            dispatch: false,
-            cooldown: true,
-            runs: run_field(body),
-        },
-        CooldownOp::MarkPendingWriter => RequestSubjects {
-            dispatch: false,
-            cooldown: true,
-            runs: serde_json::from_slice::<MarkField>(body)
-                .map(|req| vec![req.mark.run_id])
-                .unwrap_or_default(),
-        },
-        CooldownOp::AppendRound => RequestSubjects {
-            dispatch: false,
-            cooldown: true,
-            runs: serde_json::from_slice::<SiteField>(body)
-                .map(|req| vec![req.site.run_id])
-                .unwrap_or_default(),
-        },
+        CooldownOp::ApplyCooldowns | CooldownOp::ApplyCooldownsCounted => {
+            cooldown_run(one_run::<EnvelopesReq>(body, |r| r.run_id))
+        }
+        CooldownOp::MarkPending | CooldownOp::ClearPending => {
+            cooldown_run(one_run::<MarkReq>(body, |r| r.run_id))
+        }
+        CooldownOp::MarkPendingWriter => {
+            cooldown_run(one_run::<WriterMarkReq>(body, |r| r.mark.run_id))
+        }
+        CooldownOp::ClearPendingWriter => cooldown_run(one_run::<WriterReq>(body, |r| r.run_id)),
+        CooldownOp::AppendRound => cooldown_run(one_run::<RoundReq>(body, |r| r.site.run_id)),
         CooldownOp::SyncPending | CooldownOp::EndProbe => RequestSubjects {
             cooldown: true,
+            any_run: true,
             ..RequestSubjects::default()
         },
-        CooldownOp::CooldownRounds
-        | CooldownOp::CooldownHeldRounds
-        | CooldownOp::SettleProbeHolds => RequestSubjects {
-            runs: run_field(body),
-            ..RequestSubjects::default()
-        },
+        CooldownOp::CooldownRounds | CooldownOp::CooldownHeldRounds => {
+            run_only(one_run::<SiteReq>(body, |r| r.run_id))
+        }
+        CooldownOp::SettleProbeHolds => run_only(one_run::<SettleReq>(body, |r| r.run_id)),
         CooldownOp::ActiveCooldowns | CooldownOp::PendingRuns => RequestSubjects::default(),
     }
 }
 
 fn lift_subjects(op: LiftOp, body: &[u8]) -> RequestSubjects {
     match op {
-        LiftOp::EffectLifts
-        | LiftOp::LiftHighWater
-        | LiftOp::MarkLiftHandled
-        | LiftOp::IsLiftHandled => RequestSubjects {
-            runs: run_field(body),
-            ..RequestSubjects::default()
-        },
-        LiftOp::GrantLifts => RequestSubjects {
-            runs: serde_json::from_slice::<GrantsField>(body)
+        LiftOp::EffectLifts | LiftOp::LiftHighWater => {
+            run_only(one_run::<EffectReq>(body, |r| r.run_id))
+        }
+        LiftOp::MarkLiftHandled | LiftOp::IsLiftHandled => {
+            run_only(one_run::<CommandReq>(body, |r| r.run_id))
+        }
+        LiftOp::GrantLifts => run_only(
+            serde_json::from_slice::<GrantReq>(body)
                 .map(|req| req.grants.into_iter().map(|g| g.run_id).collect())
                 .unwrap_or_default(),
+        ),
+    }
+}
+
+fn lock_subjects(op: LockOp, body: &[u8]) -> RequestSubjects {
+    match op {
+        LockOp::Run => run_only(one_run::<RunReq>(body, |r| r.run_id)),
+        LockOp::Dispatch => RequestSubjects {
+            dispatch: true,
+            ..RequestSubjects::default()
+        },
+        LockOp::CooldownAppend => RequestSubjects {
+            cooldown: true,
             ..RequestSubjects::default()
         },
     }
@@ -175,13 +170,14 @@ fn lift_subjects(op: LiftOp, body: &[u8]) -> RequestSubjects {
 pub(crate) fn subjects_of(op: Op, body: &[u8]) -> RequestSubjects {
     match op {
         Op::Log(op) => log_subjects(op, body),
-        Op::Projection(ProjectionOp::ApplyEnvelopes) => RequestSubjects {
-            runs: run_field(body),
+        Op::Projection(ProjectionOp::ApplyEnvelopes) => {
+            run_only(one_run::<ApplyReq>(body, |r| r.run_id))
+        }
+        Op::Projection(ProjectionOp::RebuildFrom) => RequestSubjects {
+            any_run: true,
             ..RequestSubjects::default()
         },
-        Op::Projection(ProjectionOp::ListRuns | ProjectionOp::RebuildFrom) => {
-            RequestSubjects::default()
-        }
+        Op::Projection(ProjectionOp::ListRuns) => RequestSubjects::default(),
         Op::Claim(op) => claim_subjects(op, body),
         Op::Entry(EntryOp::Latch) => RequestSubjects {
             dispatch: true,
@@ -198,6 +194,6 @@ pub(crate) fn subjects_of(op: Op, body: &[u8]) -> RequestSubjects {
         ) => RequestSubjects::default(),
         Op::Cooldown(op) => cooldown_subjects(op, body),
         Op::Lift(op) => lift_subjects(op, body),
-        Op::Lock(_) => RequestSubjects::default(),
+        Op::Lock(op) => lock_subjects(op, body),
     }
 }

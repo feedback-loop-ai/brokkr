@@ -68,6 +68,19 @@ pub(crate) enum DispatchGuard {
     Lost,
 }
 
+impl DispatchGuard {
+    /// Mark a held guard lost once and report the loss on stderr so the
+    /// operator sees that remote dispatch leases are refused until restart.
+    pub(crate) fn mark_lost(&mut self) {
+        if matches!(self, DispatchGuard::Held(_)) {
+            *self = DispatchGuard::Lost;
+            eprintln!(
+                "brokkr serve: lost journal dispatch lock; refusing remote dispatch leases until restart"
+            );
+        }
+    }
+}
+
 pub(crate) type RunLockFn<'a> = &'a dyn Fn(&str) -> Result<PortLockOutcome, StoreError>;
 
 /// Lock state and optional backend run-lock hook passed to `lock::lock`.
@@ -198,7 +211,7 @@ pub(super) fn lock(ports: Ports<'_>, locks: Locks<'_>, op: LockOp, body: &[u8]) 
                         "dispatch".to_string(),
                     )
                 } else {
-                    *locks.dispatch_guard = DispatchGuard::Lost;
+                    locks.dispatch_guard.mark_lost();
                     Ok(dispatch_lost())
                 }
             }

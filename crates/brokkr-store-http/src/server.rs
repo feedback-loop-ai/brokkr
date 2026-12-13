@@ -211,9 +211,7 @@ impl<B> Backend<B> {
                     DispatchGuard::None => active.hold.is_held(),
                 };
                 if !alive {
-                    if matches!(self.dispatch_guard, DispatchGuard::Held(_)) {
-                        self.dispatch_guard = DispatchGuard::Lost;
-                    }
+                    self.dispatch_guard.mark_lost();
                     self.invalidate_dispatch();
                     return false;
                 }
@@ -423,9 +421,10 @@ impl<B: Send> Server<B> {
             );
         }
         let mut backend = self.backend();
-        if !request.locks.is_empty() {
-            let subjects = lock_subject::subjects_of(op, &request.body);
-            if !backend.verify_locks(&request.locks, &subjects) {
+        let subjects =
+            (!request.locks.is_empty()).then(|| lock_subject::subjects_of(op, &request.body));
+        if let Some(subjects) = subjects.as_ref() {
+            if !backend.verify_locks(&request.locks, subjects) {
                 return Reply::json(Status::Conflict, &WireError::LockLost);
             }
         }
@@ -447,6 +446,11 @@ impl<B: Send> Server<B> {
         let reply = dispatch::dispatch(ports, locks, self.log_id, op, &request.body);
         if matches!(backend.dispatch_guard, DispatchGuard::Lost) {
             backend.invalidate_dispatch();
+        }
+        if let Some(subjects) = subjects.as_ref() {
+            if !backend.verify_locks(&request.locks, subjects) {
+                return Reply::json(Status::Conflict, &WireError::LockLost);
+            }
         }
         reply
     }
@@ -478,11 +482,32 @@ impl<B: Send> Server<B> {
     }
 
     #[cfg(test)]
-    pub(crate) fn fill_lost_locks_for_test(&self) {
+    pub(crate) fn insert_checked_lock_for_test(
+        &self,
+        subject: LockSubject,
+        check: impl FnMut() -> bool + Send + 'static,
+    ) -> (Uuid, Arc<AtomicBool>) {
+        let proof = Uuid::new_v4();
+        let closed = Arc::new(AtomicBool::new(false));
+        let held = HeldLock {
+            subject,
+            hold: Hold::Backend {
+                held: PortLock::checked(|| {}, check),
+            },
+        };
+        self.backend().insert_lock(proof, held, Arc::clone(&closed));
+        (proof, closed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fill_lost_locks_for_test(&self) -> Uuid {
         let mut backend = self.backend();
+        let mut last = Uuid::nil();
         for _ in 0..=LOST_LOCKS_MAX {
-            backend.record_lost(Uuid::new_v4(), LockSubject::Dispatch);
+            last = Uuid::new_v4();
+            backend.record_lost(last, LockSubject::Dispatch);
         }
+        last
     }
 }
 

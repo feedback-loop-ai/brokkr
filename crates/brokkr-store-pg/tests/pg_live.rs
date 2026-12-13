@@ -448,13 +448,29 @@ fn verify_live_advisory_lock_liveness(cfg: &PgConfig, coord: &PgCoordinationStor
         PortLockOutcome::Contended
     ));
 
+    let advisory_key = |ns: &str, subj: &str| -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"brokkr:pg-lock:v1:");
+        h.update(ns.as_bytes());
+        h.update([0u8]);
+        h.update(subj.as_bytes());
+        i64::from_be_bytes(h.finalize()[..8].try_into().unwrap()).to_string()
+    };
+    let disp_key = advisory_key("dispatch", "store");
+    let run_key = advisory_key("run", "pg-live-lock-c");
     let mut observer = PgClient::connect(cfg).expect("connect observer");
-    observer
+    let terminated = observer
         .query(
-            "SELECT pg_terminate_backend(pid) FROM pg_locks              WHERE locktype = 'advisory' AND objsubid = 1 AND granted              AND pid <> pg_backend_pid()",
-            &[],
+            "SELECT pg_terminate_backend(pid) FROM pg_locks              WHERE locktype = 'advisory' AND objsubid = 1 AND granted              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())              AND ((classid::bigint << 32) | objid::bigint) IN ($1::bigint, $2::bigint)              AND pid <> pg_backend_pid()",
+            &[Some(disp_key.as_str()), Some(run_key.as_str())],
         )
         .expect("terminate advisory lock sessions");
+    assert_eq!(
+        terminated.rows.len(),
+        2,
+        "expected exactly the two test advisory lock sessions to terminate"
+    );
 
     assert!(
         !dispatch_lock.is_held(),
