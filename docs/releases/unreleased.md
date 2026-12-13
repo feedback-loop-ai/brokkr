@@ -28,6 +28,10 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Changed
 
+- **Example `agy` adapter no longer offers `agy-argon`** (#1563).
+  Antigravity CLI 1.5.30 no longer lists Argon, so
+  `docs/examples/adapters/agy.json` drops the `agy-argon` alias.
+
 - **Codex `astra` now maps to `gpt-6.3-astra`** (#1675).
   With a ChatGPT login, hosts need `codex-cli 0.177.1` or later to use it.
 

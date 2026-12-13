@@ -839,16 +839,16 @@ its site boxes its hands: there it is boxed at level 3 (#1224), as
 it runs under is the engine's for one turn; the paragraph on kept transcripts
 and rejoin state, further down, states when it now rejoins the conversation it
 kept (#1227). Its trust tier is `trusted`; on
-2026-11-22 the operator ruled `agy` trusted, promoted the four Gemini 4
-aliases it named (`agy-neon`, `agy-carbon`, `agy-hydrogen` and
-`agy-argon`), and named `agy-neon` and `agy-carbon` its judges, recorded
+2026-11-22 the operator ruled `agy` trusted, promoted the Gemini 4
+aliases (`agy-neon`, `agy-carbon` and `agy-hydrogen` remain in the example
+adapter), and named `agy-neon` and `agy-carbon` its judges, recorded
 in decision 0021's
 [addendum](../decisions/0021-model-policy.md#addendum--2026-11-22-operator-ruled-agy-is-trusted-its-four-models-are-promoted-and-neon-and-carbon-are-its-judges)
 (#1252). `agy-claude-opus` and `agy-claude-sonnet` are work models
 (#1382), and promoting either needs its own ruling after an eval. None of
-the six is held to `provisional_offices`; which offices a seat holds is
+the five is held to `provisional_offices`; which offices a seat holds is
 ruled by its gates, realms and capabilities, and a gate refuses
-`agy-hydrogen`, `agy-argon`, `agy-claude-opus` and `agy-claude-sonnet`,
+`agy-hydrogen`, `agy-claude-opus` and `agy-claude-sonnet`,
 which are not in `judges`. A judge's seat may be boxed or unboxed, and
 unboxed, agy's write tools are on and an edit it leaves uncommitted is not
 caught, as for a claude gate under `acceptEdits`
@@ -864,15 +864,15 @@ stdin. Which fact is from which version is
 
 The adapter ships as an example, `docs/examples/adapters/agy.json`, for
 the reason Qoder's does: `brokkr init` does not write it, and a world
-copies it into its adapters directory. It maps the four Gemini 4 models
-and the two Claude 5.5 models to their base slugs:
+copies it into its adapters directory. It maps the three Gemini 4 models
+and the two Claude 5.5 models to their base slugs (Antigravity CLI 1.5.30
+no longer lists Argon):
 
 | Alias | Agy model | Efforts |
 |---|---|---|
 | `agy-neon` | `gemini-4-neon` | `low`, `medium`, `high`, `xhigh` |
 | `agy-carbon` | `gemini-4-carbon` | `low`, `medium`, `high` |
 | `agy-hydrogen` | `gemini-4-hydrogen` | `low`, `medium`, `high`, `xhigh` |
-| `agy-argon` | `gemini-4-argon` | `low`, `medium`, `high` |
 | `agy-claude-opus` | `claude-opus-5-5` | `low`, `medium`, `high` |
 | `agy-claude-sonnet` | `claude-sonnet-5-5` | `low`, `medium`, `high` |
 
@@ -882,7 +882,7 @@ and promotion is a separate ruling under decision
 
 The model flag is `--model` and the effort flag `--effort`. The adapter
 declares `low`, `medium`, `high` and `xhigh`, because an adapter's
-efforts are one list for all its models. Carbon, Argon, Claude Opus and
+efforts are one list for all its models. Carbon, Claude Opus and
 Claude Sonnet have no `xhigh`: the CLI refuses it with exit 1, and the
 seat is refused as a launch refusal. A slug that already names an effort,
 such as `gemini-4-neon-high`, beside a different `--effort`, is refused
@@ -1097,8 +1097,8 @@ office's grants.
 
 The boxed seat stands as the unboxed one does since decision 0021's
 [addendum](../decisions/0021-model-policy.md#addendum--2026-11-22-operator-ruled-agy-is-trusted-its-four-models-are-promoted-and-neon-and-carbon-are-its-judges):
-trusted, the four Gemini 4 aliases it named (`agy-neon`, `agy-carbon`,
-`agy-hydrogen` and `agy-argon`) promoted (while `agy-claude-opus` and
+trusted, the Gemini 4 aliases (`agy-neon`, `agy-carbon` and
+`agy-hydrogen`) promoted (while `agy-claude-opus` and
 `agy-claude-sonnet` are work models whose promotion needs its own ruling
 after an eval, #1382), and a gate open to Neon and Carbon alone. Like the unboxed work seat, the boxed work seat (`boundary: "namespace"`,
 `hands: "boxed"`) rejoins on 1.5.20 under its
