@@ -663,11 +663,6 @@ pub fn has_wait_event(envelopes: &[EventEnvelope]) -> bool {
 /// optimistic `(seq, hash)` head fence and serve streams in sequence order;
 /// domain validation and hashing remain in [`Journal`].
 pub trait EventLog {
-    /// A remote log's normalized store URL for inspection.
-    fn remote_address(&self) -> Option<&str> {
-        None
-    }
-
     /// The serving instance's identity for a remote log, used to rebuild
     /// projections inside a transaction on that instance. Local logs have none.
     fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {

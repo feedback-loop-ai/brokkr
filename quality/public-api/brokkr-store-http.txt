@@ -94,7 +94,6 @@ pub fn brokkr_store_http::HttpStore::list_run_ids(&self) -> core::result::Result
 pub fn brokkr_store_http::HttpStore::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
-pub fn brokkr_store_http::HttpStore::remote_address(&self) -> core::option::Option<&str>
 pub fn brokkr_store_http::HttpStore::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::error::StoreError>
