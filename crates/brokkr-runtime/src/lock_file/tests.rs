@@ -51,6 +51,38 @@ fn a_lock_file_opens_only_as_this_users_own_single_file() {
     );
 }
 
+/// Exclusive lock creation makes a missing lock owner-only on the first call
+/// and yields `Ok(None)` when a valid `0600` lock already stands, so callers
+/// that split creation from opening (such as `root::locked`) take
+/// `open_existing` on the existing lock.
+#[test]
+fn exclusive_creation_returns_some_once_and_none_on_an_existing_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::File::open(dir.path()).unwrap();
+
+    let first = created(&root, "x.lock")
+        .unwrap()
+        .expect("first exclusive create must return the new lock");
+    let made = fstat(&first).unwrap();
+    assert_eq!(made.st_mode & 0o777, 0o600);
+    assert_eq!(judged(&first, user()), Ok(()));
+    drop(first);
+
+    assert_eq!(
+        created(&root, "x.lock").map(|lock| lock.map(drop)),
+        Ok(None),
+        "second exclusive create on an existing valid lock must return Ok(None)"
+    );
+
+    let existing = open_existing(&root, "x.lock").unwrap();
+    let opened = fstat(&existing).unwrap();
+    assert_eq!((opened.st_dev, opened.st_ino), (made.st_dev, made.st_ino));
+    assert_eq!(
+        open_existing(&root, "absent.lock").map(drop),
+        Err(Unopened::Open(Errno::NOENT))
+    );
+}
+
 /// A descriptor that is not a regular file is refused as such wherever it
 /// came from: an open that found a directory or a device, which `open`
 /// itself meets as an errno, is judged by `judged` as the clause it is.

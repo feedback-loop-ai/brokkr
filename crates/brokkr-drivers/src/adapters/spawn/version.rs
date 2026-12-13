@@ -172,7 +172,7 @@ pub(crate) fn observed_version_in(
 }
 
 /// Probe a launch whose environment is built from scratch, through the same
-/// command builder as its session. OpenCode has only one version consumer.
+/// command builder as its session. The caller shares the observed answer.
 pub(crate) fn observed_version_clean(
     command: &[String],
     workdir: &Path,
