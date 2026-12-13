@@ -94,7 +94,6 @@ pub(crate) struct Request {
     /// The bearer token, when the request presents one.
     pub(crate) token: Option<Vec<u8>>,
     pub(crate) body: Vec<u8>,
-    pub(crate) locks: Vec<Uuid>,
 }
 
 impl fmt::Debug for Request {
@@ -113,7 +112,6 @@ struct Head {
     path: String,
     length: Option<usize>,
     token: Option<Vec<u8>>,
-    locks: Option<Vec<Uuid>>,
 }
 
 fn cut(_: io::Error) -> Unread {
@@ -132,7 +130,6 @@ pub(crate) fn read_request(stream: &mut impl Read, body_max: usize) -> Result<Re
         path: head.path,
         token: head.token,
         body: read_body(stream, rest, length)?,
-        locks: head.locks.unwrap_or_default(),
     })
 }
 
@@ -172,7 +169,6 @@ fn parse_head(bytes: &[u8]) -> Result<Head, Unread> {
         path,
         length: None,
         token: None,
-        locks: None,
     };
     for header in request.headers.iter() {
         read_header(&mut head, header.name, header.value)?;
@@ -195,15 +191,6 @@ fn read_header(head: &mut Head, name: &str, value: &[u8]) -> Result<(), Unread> 
     if name.eq_ignore_ascii_case("authorization") {
         let token = value.strip_prefix(b"Bearer ").unwrap_or_default().to_vec();
         return once(&mut head.token, token);
-    }
-    if name.eq_ignore_ascii_case(LOCK_HEADER) {
-        let proofs = std::str::from_utf8(value).map_err(|_| Unread::Malformed)?;
-        let proofs = proofs
-            .split(',')
-            .map(Uuid::parse_str)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| Unread::Malformed)?;
-        return once(&mut head.locks, proofs);
     }
     Ok(())
 }
