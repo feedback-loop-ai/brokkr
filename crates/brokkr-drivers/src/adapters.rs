@@ -125,6 +125,7 @@ use crate::drivers::dsh::{dsh_argv, dsh_command};
 use crate::drivers::dsh::{dsh_control_conflict, dsh_launch_command};
 #[cfg(test)]
 use crate::drivers::exec::resolve_exec_part;
+use crate::drivers::secret_mask::AttemptSecrets;
 use crate::drivers::{Driver, DriverRun, LaunchContext, PromptStageError, SeatArgv};
 // The served-home decision's public names, which doctor reads beside the
 // driver that serves them.
@@ -422,9 +423,6 @@ pub(crate) struct Invocation {
     /// (#1227 Y5). `None` for every other adapter, which observes `result_path`
     /// once in `run_seat_with` as on main.
     pub(crate) result_exists: Option<bool>,
-    /// File-backed secrets staged by the driver (such as pi's Ultra entry)
-    /// that must join every post-invocation masking path in `run_seat_with`.
-    pub(crate) staged_secrets: Vec<secret::BoundSecret>,
 }
 
 /// Provider-reported model ids are journal data, so admit only the
@@ -2703,9 +2701,10 @@ pub(crate) fn dsh_launch_for_driver(
     ctx: &crate::drivers::LaunchContext<'_>,
     probe: bool,
 ) -> Result<DshLaunch, crate::drivers::DriverError> {
+    let bindings = ctx.secrets.current();
     let input = dsh_launch::DshLaunchInput {
         input: ctx.input,
-        bindings: ctx.bindings,
+        bindings: &bindings,
         probe,
     };
     dsh_launch_resolving(
@@ -2716,7 +2715,7 @@ pub(crate) fn dsh_launch_for_driver(
         input,
         |home| DshSeams::resolve_declared(ctx.bin, home),
     )
-    .map_err(|error| error.driver_error(ctx.bindings))
+    .map_err(|error| error.driver_error(&bindings))
 }
 
 #[cfg(test)]
@@ -3202,7 +3201,6 @@ fn finish_dsh(
             refusal,
             launch: LaunchTerminal::Cold,
             result_exists: None,
-            staged_secrets: Vec::new(),
         },
         startup,
     })
@@ -3230,7 +3228,7 @@ fn invoke_with_stager(
     prompt: &str,
     start: &SeatStart,
     session: Option<&str>,
-    bindings: &[secret::BoundSecret],
+    secrets: AttemptSecrets,
     emit: &mut impl FnMut(&Emitted),
     mut stage: impl FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
 ) -> Result<Invocation, String> {
@@ -3251,7 +3249,7 @@ fn invoke_with_stager(
         workdir: start.site.workdir.as_deref().unwrap_or_default(),
         input,
         session,
-        bindings,
+        secrets,
         idempotency_key,
     };
     let mut probe = ProbeAnswer::new(start.probe);
@@ -3685,7 +3683,7 @@ fn run_seat(
                     prompt,
                     start,
                     session,
-                    bound,
+                    bound.clone(),
                     &mut emit,
                     |prompt| stage_prompt_for(prompt, workdir, scratch),
                 )
@@ -3709,7 +3707,7 @@ fn run_seat_with(
     invoke: impl FnOnce(
         &str,
         &SeatStart,
-        &[secret::BoundSecret],
+        &AttemptSecrets,
         &mut dyn FnMut(&Emitted),
     ) -> Result<Invocation, String>,
 ) {
@@ -3761,8 +3759,8 @@ fn run_seat_with(
     // argv-side spelling. A missing name (or unreadable store) refuses
     // the attempt determinately, naming the secret and the store path,
     // never an empty-string injection.
-    let mut bindings = match route_credential::resolve_attempt_bindings(kind, input) {
-        Ok(bindings) => bindings,
+    let secrets = match route_credential::resolve_attempt_bindings(kind, input) {
+        Ok(bindings) => AttemptSecrets::new(bindings),
         Err(error) => {
             // A missing secret or unreadable store is a determinate
             // configuration refusal, not a provider's. It keeps the attempt's
@@ -3789,7 +3787,7 @@ fn run_seat_with(
     // Streamed telemetry: each seat-turn the claude arm folds out of
     // stream-json becomes a live protocol checkpoint on this attempt.
     lost::invoking();
-    let mut invocation = match invoke(&prompt, &start, &bindings, &mut |data: &Emitted| {
+    let invocation = match invoke(&prompt, &start, &secrets, &mut |data: &Emitted| {
         // A probe's rows are not streamed: its one answer is reported
         // after the invocation, as the checkpoint that answer emitted
         // (decision 0103 ruling 4(a)). Streaming a `turn.started` here
@@ -3798,7 +3796,7 @@ fn run_seat_with(
             return;
         }
         let starts = begins_work(data.step);
-        let row = seat_checkpoint(kind, &bindings, data);
+        let row = seat_checkpoint(kind, &secrets.current(), data);
         if began_work || starts {
             began_work = true;
             probe::accept_and_flush(
@@ -3839,7 +3837,7 @@ fn run_seat_with(
             return;
         }
     };
-    bindings.extend(std::mem::take(&mut invocation.staged_secrets));
+    let bindings = secrets.current();
     // A probe reports its one answer, its typed refusal, or neither. Its
     // refusal travels exactly as an ordinary attempt's does (decision 0103
     // rulings 1(a) and 4(a)).
@@ -3868,7 +3866,6 @@ fn run_seat_with(
         answer: _,
         launch,
         result_exists,
-        staged_secrets: _,
     } = invocation;
     // The same choke point for what the folds kept aside: the session
     // record and a provider's refusal prose both come from the child's

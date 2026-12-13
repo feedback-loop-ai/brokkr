@@ -114,7 +114,6 @@ mod tests {
             refusal: None,
             launch: LaunchTerminal::Cold,
             result_exists: None,
-            staged_secrets: Vec::new(),
         }
     }
 

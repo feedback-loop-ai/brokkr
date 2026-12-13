@@ -65,7 +65,7 @@ impl Stream {
                 prompt,
                 &SeatStart::for_invocation(input, false),
                 None,
-                bindings,
+                bindings.clone(),
                 &mut emit,
                 stage_prompt,
             )
@@ -78,15 +78,16 @@ impl Stream {
         invoke: impl FnOnce(
             &str,
             &Value,
-            &[secret::BoundSecret],
+            &crate::drivers::secret_mask::AttemptSecrets,
             &mut dyn FnMut(&Emitted),
         ) -> Result<Invocation, String>,
     ) -> Driven {
         let mut driven = Driven::default();
-        run_seat_with(
+        let start = crate::adapters::start::SeatStart::read(&self.start).unwrap();
+        crate::adapters::run_seat_with(
             kind,
             Ok(()),
-            &self.start,
+            start,
             &mut |body| driven.bodies.push(body),
             |prompt, input, bindings, emit| {
                 let invocation = invoke(prompt, &input.input, bindings, &mut |item: &Emitted| {
@@ -290,15 +291,15 @@ fn claude_id(event: Value) {
 
 pub(super) fn claude_launch(stream: &Stream, offer: Option<&str>) -> (LaunchTerminal, Vec<Value>) {
     let mut hold = hold(stream, "claude-session", offer);
-    let bindings = bindings(stream);
+    let secrets = crate::drivers::secret_mask::AttemptSecrets::new(bindings(stream));
     let mut wire = Vec::new();
     crate::drivers::claude::run_claude_on_hold(
         "prompt",
         stream.dir.path().to_str().unwrap(),
-        &bindings,
+        secrets.clone(),
         &mut hold,
         &mut ProbeAnswer::new(false),
-        &mut |item| wire.push(seat_row(AdapterKind::Claude, &bindings, &item.row)),
+        &mut |item| wire.push(seat_row(AdapterKind::Claude, &secrets.current(), &item.row)),
     )
     .unwrap();
     (hold.terminal(), wire)
@@ -375,17 +376,17 @@ fn codex_id(home: &Path, bound: bool) {
         &[json!({"type":"thread.started","thread_id":id})],
         if bound { &values } else { &[] },
     );
-    let bindings = bindings(&stream);
+    let secrets = crate::drivers::secret_mask::AttemptSecrets::new(bindings(&stream));
     let mut hold = hold(&stream, "codex-thread", None);
     let mut rows = Vec::new();
     let done = run_codex_on_hold(
         None,
         "prompt",
         stream.dir.path().to_str().unwrap(),
-        &bindings,
+        secrets.clone(),
         &mut hold,
         &mut ProbeAnswer::new(false),
-        &mut |item| rows.push(seat_row(AdapterKind::Codex, &bindings, &item.row)),
+        &mut |item| rows.push(seat_row(AdapterKind::Codex, &secrets.current(), &item.row)),
     )
     .unwrap();
     assert_eq!(done.session_meta["model"], "from-rollout");

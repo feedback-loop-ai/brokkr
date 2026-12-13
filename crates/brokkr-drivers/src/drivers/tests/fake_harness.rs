@@ -300,7 +300,7 @@ printf '{{"type":"result","prompt_bytes":%s}}\n' "$bytes"
             let large_prompt = "P".repeat(256 * 1024);
             let ctx = LaunchContext {
                 prompt: &large_prompt,
-                bindings: &secrets,
+                secrets: crate::drivers::secret_mask::AttemptSecrets::new(secrets.into()),
                 ..launch_ctx(&bin, &seat, &workdir, &input)
             };
             invoke_custom(&FakeHarnessDriver, &ctx, false).unwrap()
@@ -370,7 +370,7 @@ fn fake_fifth_harness_stops_on_probe_answer_and_classifies_refusals() {
         ),
     );
     let refusal_ctx = LaunchContext {
-        bindings: &secrets,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(secrets.into()),
         ..launch_ctx(&refusal_bin, &seat, workdir, &input)
     };
     let (refusal_inv, _) = invoke_custom(&FakeHarnessDriver, &refusal_ctx, false).unwrap();

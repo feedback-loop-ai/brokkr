@@ -724,7 +724,6 @@ pub(crate) fn invoke_on(
         answer: None,
         launch: LaunchTerminal::Cold,
         result_exists: None,
-        staged_secrets: Vec::new(),
     })
 }
 

@@ -43,7 +43,9 @@ impl HarnessDriver for QoderDriver {
     ) -> Result<Self::Plan, DriverError> {
         let (_staged, launch) =
             qoder::plan_turn(ctx.bin, ctx.seat.raw(), ctx.session.is_some(), ctx.input).map_err(
-                |err| DriverError::MaskedQoder(secret::mask_projected(&err, ctx.bindings)),
+                |err| {
+                    DriverError::MaskedQoder(secret::mask_projected(&err, &ctx.secrets.current()))
+                },
             )?;
         Ok(QoderPlan { _staged, launch })
     }
@@ -70,9 +72,10 @@ impl HarnessDriver for QoderDriver {
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
         let mut emit = |data: &crate::adapters::step::Emitted| (run.emit)(data);
+        let bindings = ctx.secrets.current();
         Self::finish_turn(
-            qoder::invoke(&plan.launch, ctx.prompt, ctx.input, ctx.bindings, &mut emit),
-            ctx.bindings,
+            qoder::invoke(&plan.launch, ctx.prompt, ctx.input, &bindings, &mut emit),
+            &bindings,
         )
     }
 }

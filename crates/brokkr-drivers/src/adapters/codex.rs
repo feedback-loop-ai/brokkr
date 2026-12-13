@@ -251,7 +251,7 @@ pub(crate) fn launch_on_host_seat(
         ctx.seat,
         ctx.workdir,
         ctx.session,
-        (ctx.input, ctx.bindings),
+        (ctx.input, &ctx.secrets.current()),
         exists,
         HOST,
     )

@@ -11,6 +11,7 @@ use crate::adapters::stderr::StderrEnd;
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::stream_turn::{Line, Observed, Turn, STOPPED_AT_REFUSAL};
 use crate::adapters::{Invocation, LaunchTerminal};
+use crate::drivers::secret_mask::AttemptSecrets;
 use crate::drivers::DriverError;
 use crate::secret::{self, BoundSecret};
 use crate::{PreSessionRefusal, RefusalClass, REFUSAL_WORDS_LIMIT};
@@ -176,35 +177,10 @@ enum Refusal {
     UnexpectedTool { tool: String, expected: String },
 }
 
-/// Mask raw evidence bytes against both declared seat bindings and staged
-/// file-backed credentials (such as pi's Ultra entry).
-fn mask_evidence(raw: &[u8], declared: &[BoundSecret], staged: &[BoundSecret]) -> String {
-    let words = plain_evidence(raw, declared);
-    if staged.is_empty() {
-        return words;
-    }
-    plain_evidence(words.as_bytes(), staged)
-}
-
-/// Mask projected text against staged file-backed credentials only, leaving
-/// declared seat bindings to the single downstream checkpoint choke point.
-fn mask_staged(text: String, staged: &[BoundSecret]) -> String {
-    if staged.is_empty() {
-        return text;
-    }
-    secret::mask_projected(&text, staged)
-}
-
-/// Mask projected text against both declared seat bindings and staged
-/// file-backed credentials.
-fn mask_text_with(text: &str, declared: &[BoundSecret], staged: &[BoundSecret]) -> String {
-    mask_staged(secret::mask_projected(text, declared), staged)
-}
-
 impl Refusal {
-    fn masked(self, declared: &[BoundSecret], staged: &[BoundSecret]) -> PreSessionRefusal {
-        let words = mask_evidence(self.to_string().as_bytes(), declared, staged);
-        let words = mask_text_with(&words, declared, staged);
+    fn masked(self, bindings: &[BoundSecret]) -> PreSessionRefusal {
+        let words = plain_evidence(self.to_string().as_bytes(), bindings);
+        let words = secret::mask_projected(&words, bindings);
         let words = bounded_wire_line(&words, REFUSAL_WORDS_LIMIT);
         let (class, status) = if matches!(self, Self::Quota(_)) {
             (RefusalClass::RateLimit, Some(429))
@@ -230,15 +206,27 @@ fn provider_error(pin: &str, words: String) -> Refusal {
     Refusal::Provider(words)
 }
 
-/// Provider API-key environment variables from pi 1.9's `--help` record.
-const PROVIDER_API_KEY_VARS: &[(&str, &str)] = &[
-    ("anthropic", "ANTHROPIC_API_KEY"),
+/// Provider API-key environment variables from pi 1.9's `--help` record
+/// (`docs/evidence/adapters/pi-cli-1-9/help.ndjson` lines 138, 140-142,
+/// 147-166, 169-176 and 180).
+pub(super) const PROVIDER_API_KEY_VARS: &[(&str, &str)] = &[
+    ("ai-gateway", "AI_GATEWAY_API_KEY"),
+    ("amazon-bedrock", "AWS_BEARER_TOKEN_BEDROCK"),
     ("ant-ling", "ANT_LING_API_KEY"),
+    ("anthropic", "ANTHROPIC_API_KEY"),
+    ("azure-openai", "AZURE_OPENAI_API_KEY"),
+    ("azure-openai-responses", "AZURE_OPENAI_API_KEY"),
     ("baseten", "BASETEN_API_KEY"),
     ("cerebras", "CEREBRAS_API_KEY"),
+    ("cloudflare", "CLOUDFLARE_API_KEY"),
+    ("cloudflare-ai-gateway", "CLOUDFLARE_API_KEY"),
+    ("cloudflare-workers-ai", "CLOUDFLARE_API_KEY"),
     ("deepseek", "DEEPSEEK_API_KEY"),
     ("fireworks", "FIREWORKS_API_KEY"),
+    ("google", "GEMINI_API_KEY"),
     ("groq", "GROQ_API_KEY"),
+    ("kimi-coding", "KIMI_API_KEY"),
+    ("kimi-for-coding", "KIMI_API_KEY"),
     ("meta", "META_API_KEY"),
     ("minimax", "MINIMAX_API_KEY"),
     ("mistral", "MISTRAL_API_KEY"),
@@ -246,6 +234,7 @@ const PROVIDER_API_KEY_VARS: &[(&str, &str)] = &[
     ("nvidia", "NVIDIA_API_KEY"),
     ("openai", "OPENAI_API_KEY"),
     ("opencode", "OPENCODE_API_KEY"),
+    ("opencode-go", "OPENCODE_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
     ("qwen-token-plan", "QWEN_TOKEN_PLAN_TEAM_API_KEY"),
     ("qwen-token-plan-cn", "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY"),
@@ -258,6 +247,7 @@ const PROVIDER_API_KEY_VARS: &[(&str, &str)] = &[
         "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
     ),
     ("together", "TOGETHER_API_KEY"),
+    ("vercel-ai-gateway", "AI_GATEWAY_API_KEY"),
     ("xai", "XAI_API_KEY"),
     ("xiaomi", "XIAOMI_API_KEY"),
     ("xiaomi-token-plan-ams", "XIAOMI_TOKEN_PLAN_AMS_API_KEY"),
@@ -372,8 +362,7 @@ pub(super) struct Fold<'a> {
     pin: &'a str,
     effort: &'a str,
     shape: Shape<'a>,
-    declared: &'a [BoundSecret],
-    staged: &'a [BoundSecret],
+    secrets: &'a AttemptSecrets,
     pub(super) header: Option<Header>,
     position: Position,
     usage: Usage,
@@ -389,15 +378,13 @@ impl<'a> Fold<'a> {
         pin: &'a str,
         effort: &'a str,
         shape: Shape<'a>,
-        declared: &'a [BoundSecret],
-        staged: &'a [BoundSecret],
+        secrets: &'a AttemptSecrets,
     ) -> Self {
         Self {
             pin,
             effort,
             shape,
-            declared,
-            staged,
+            secrets,
             header: None,
             position: Position::Opening,
             usage: Usage::default(),
@@ -464,12 +451,9 @@ impl<'a> Fold<'a> {
                     args,
                 },
             ) => {
-                let mut row = json!({
-                    "tool_use_id": mask_staged(tool_call_id, self.staged),
-                    "tool": mask_staged(tool_name, self.staged),
-                });
+                let mut row = json!({"tool_use_id": tool_call_id, "tool": tool_name});
                 if let Some(path) = args.path {
-                    row["target"] = Value::String(mask_staged(path, self.staged));
+                    row["target"] = Value::String(path);
                 }
                 self.tool(Step::ItemStarted, row, emit);
             }
@@ -481,11 +465,8 @@ impl<'a> Fold<'a> {
                     is_error,
                 },
             ) => {
-                let row = json!({
-                    "tool_use_id": mask_staged(tool_call_id, self.staged),
-                    "tool": mask_staged(tool_name, self.staged),
-                    "is_error": is_error,
-                });
+                let row =
+                    json!({"tool_use_id": tool_call_id, "tool": tool_name, "is_error": is_error});
                 self.tool(Step::ItemCompleted, row, emit);
             }
             (_, Event::AgentSettled { aborted: true }) => return Err(Refusal::Aborted),
@@ -649,7 +630,7 @@ impl<'a> Fold<'a> {
             _ => self.refusal.or(end),
         };
         let definitive = matches!(refusal, Some(Refusal::Identity(_)));
-        let refusal = refusal.map(|refusal| refusal.masked(self.declared, self.staged));
+        let refusal = refusal.map(|refusal| refusal.masked(&self.secrets.current()));
         if let Some(late) = refusal
             .as_ref()
             .filter(|_| definitive || self.worked || rejoining)
@@ -665,7 +646,7 @@ impl<'a> Fold<'a> {
                 turn.exit_code,
                 meta,
                 Some(json!({
-                    "text": mask_text_with(&self.answer, self.declared, self.staged)
+                    "text": secret::mask_projected(&self.answer, &self.secrets.current())
                 })),
             )
         };
@@ -675,13 +656,12 @@ impl<'a> Fold<'a> {
             notes: String::new(),
             stderr: turn
                 .captured
-                .evidence(|raw| mask_evidence(raw, self.declared, self.staged)),
+                .evidence(|raw| plain_evidence(raw, &self.secrets.current())),
             state: None,
             refusal,
             answer,
             launch: LaunchTerminal::Cold,
             result_exists: None,
-            staged_secrets: Vec::new(),
         })
     }
 }

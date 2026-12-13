@@ -176,7 +176,7 @@ fn dsh_driver_executes_and_names_pinned_route_on_nonzero_exit() {
         workdir,
         input: &input,
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     };
     let mut probe = ProbeAnswer::new(false);
@@ -222,7 +222,7 @@ fn dsh_driver_executes_and_names_pinned_route_on_nonzero_exit() {
         workdir,
         input: &input,
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     };
     let mut plan = DshDriver.plan_launch(&stream_ctx, false).unwrap();

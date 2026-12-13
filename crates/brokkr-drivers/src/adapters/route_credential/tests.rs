@@ -422,7 +422,6 @@ fn route_credential_is_masked_in_result_stderr_and_checkpoint() {
             answer: None,
             launch: LaunchTerminal::Cold,
             result_exists: Some(true),
-            staged_secrets: Vec::new(),
         })
     });
     assert!(
@@ -487,7 +486,6 @@ fn route_credential_is_masked_in_provider_refusal() {
             answer: None,
             launch: LaunchTerminal::Cold,
             result_exists: Some(false),
-            staged_secrets: Vec::new(),
         })
     });
     let refusal_text = failed_error(&refusal_sent);

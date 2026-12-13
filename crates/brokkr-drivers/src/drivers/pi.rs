@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::durable_home::DurableHome;
 use super::kept_rejoin::{checked_retraction, publish_decline, track_launch, Decline, Rule};
+use super::secret_mask::AttemptSecrets;
 use super::version_check::VersionProbeTarget;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
 use crate::adapters::mcp::{self, Edge};
@@ -227,7 +228,6 @@ pub(crate) struct PiPlan {
     workdir: String,
     controls: Controls,
     turn: TurnPlan,
-    staged_secrets: Vec<secret::BoundSecret>,
 }
 
 enum TurnPlan {
@@ -323,7 +323,7 @@ impl KeptTurn {
     fn early_cold(
         &self,
         header: Option<&session::Header>,
-        bindings: &[secret::BoundSecret],
+        secrets: &AttemptSecrets,
         emit: &mut dyn FnMut(&crate::adapters::step::Emitted),
     ) -> Option<retain::Published> {
         let (true, session::Start::Cold { home, .. }, Some(header)) =
@@ -332,7 +332,7 @@ impl KeptTurn {
             return None;
         };
         self.retained
-            .cold(home, header, bindings, emit)
+            .cold(home, header, secrets, emit)
             .ok()
             .flatten()
     }
@@ -407,15 +407,18 @@ impl HarnessDriver for PiDriver {
                 .and_then(|()| plan.run_turn(ctx, emit))
         });
         if !started {
+            let bindings = ctx.secrets.current();
             publish_decline(
                 AdapterKind::Pi,
                 PI_TRANSCRIPT_KIND,
                 plan.turn.decline(),
-                ctx.bindings,
+                &bindings,
                 &mut *run.emit,
                 LaunchError::MaskedAddress,
             )?;
         }
+        // Capture any final in-turn credential refresh before `_engine_dir` drops.
+        ctx.secrets.refresh();
         outcome
     }
 }
@@ -459,23 +462,20 @@ impl PiPlan {
                     PI_TRANSCRIPT_KIND,
                     id,
                     VERSION,
-                    ctx.bindings,
+                    &ctx.secrets.current(),
                     LaunchError::MaskedAddress,
                 )
             })
             .transpose()?;
-        let fed = spawn_fed_in(
-            &self.command,
-            ctx.prompt,
-            (&self.workdir, &env),
-            ctx.bindings,
-        )?;
+        let fed = {
+            let bindings = ctx.secrets.current();
+            spawn_fed_in(&self.command, ctx.prompt, (&self.workdir, &env), &bindings)?
+        };
         let mut fold = fold::Fold::new(
             &self.controls.pin,
             &self.controls.effort,
             shape,
-            ctx.bindings,
-            &self.staged_secrets,
+            &ctx.secrets,
         );
         let mut early = None;
         let turn = streamed_lines(
@@ -484,7 +484,7 @@ impl PiPlan {
             |fold, bytes| {
                 fold.read(bytes, &mut |header, event| {
                     if early.is_none() {
-                        early = kept.and_then(|kept| kept.early_cold(header, ctx.bindings, emit));
+                        early = kept.and_then(|kept| kept.early_cold(header, &ctx.secrets, emit));
                     }
                     emit(event);
                 })
@@ -492,7 +492,7 @@ impl PiPlan {
             fold::Fold::observed,
         )?;
         let header = fold.header.take();
-        let mut invocation = fold.finish(turn, || {
+        let invocation = fold.finish(turn, || {
             if let Some(early) = early.as_mut() {
                 early.invalidate(emit);
             } else if let Some(row) = retraction.as_ref() {
@@ -500,7 +500,6 @@ impl PiPlan {
             }
         })?;
         let Some(kept) = kept else {
-            invocation.staged_secrets = std::mem::take(&mut self.staged_secrets);
             return Ok(invocation);
         };
         kept.retained.settle(
@@ -508,7 +507,7 @@ impl PiPlan {
             header.as_ref(),
             early,
             invocation,
-            ctx.bindings,
+            &ctx.secrets,
             emit,
         )
     }
@@ -529,12 +528,16 @@ fn plan_with(
         models::check_effort(&controls.pin, &controls.effort).map_err(LaunchError::from)?;
     }
     hands.check_turn(ctx.session.is_some(), controls.grants.is_some())?;
-    let dir = stage_host(ctx, &hands)?;
-    let staged_secrets = if ultra {
-        auth::stage(dir.path()).map_err(LaunchError::from)?
-    } else {
-        Vec::new()
-    };
+    let dir = stage_host(ctx, &hands, ultra)?;
+    if ultra {
+        let staged = auth::stage(dir.path()).map_err(LaunchError::from)?;
+        ctx.secrets.watch_staged(
+            staged.path,
+            staged.digest,
+            staged.secrets,
+            auth::read_refreshed_secrets,
+        );
+    }
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
     let workdir = launch_workdir(ctx.workdir)?;
     let turn = TurnPlan::plan(ctx, probe, &isolated, hands, &workdir, new_id)?;
@@ -552,7 +555,6 @@ fn plan_with(
         workdir,
         controls,
         turn,
-        staged_secrets,
     })
 }
 
@@ -590,7 +592,9 @@ fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError>
     let edge = Edge::new(ctx.input);
     let isolated = mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), ctx.session.is_some())?;
     let composed = crate::adapters::composed_launch(PROVIDER, ctx.seat.raw(), ctx.input).map_err(
-        |reason| DriverError::LaunchComposition(secret::mask_projected(&reason, ctx.bindings)),
+        |reason| {
+            DriverError::LaunchComposition(secret::mask_projected(&reason, &ctx.secrets.current()))
+        },
     )?;
     // Opaque composition preserves the authored and managed input
     // arguments in order, as unadmitted_hands_or_extra_native_flags_cannot_reach_pi
@@ -623,8 +627,17 @@ fn agent_environment(agent_dir: &str) -> [(&str, &str); 1] {
     [(AGENT_DIR_ENV, agent_dir)]
 }
 
-fn stage_host(ctx: &LaunchContext<'_>, hands: &Hands) -> Result<tempfile::TempDir, LaunchError> {
-    let root = mcp::host_stage_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?;
+fn stage_host(
+    ctx: &LaunchContext<'_>,
+    hands: &Hands,
+    ultra: bool,
+) -> Result<tempfile::TempDir, LaunchError> {
+    let root = if ultra {
+        mcp::host_stage_root(ctx.workdir, ctx.input)
+    } else {
+        mcp::host_config_root(ctx.workdir, ctx.input)
+    }
+    .map_err(LaunchError::Stage)?;
     stage(&root, hands)
 }
 

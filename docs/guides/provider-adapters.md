@@ -773,7 +773,9 @@ catalogue and the token-plan prices there are zero.
 Sign in with `pi auth login google-ai-ultra`. Before each launch, the driver
 copies only the `google-ai-ultra` entry from the parent's `$PI_CODING_AGENT_DIR/auth.json`
 or, when that setting is empty or unset, `$HOME/.pi/agent/auth.json`. The
-copy is mode 0600 in the private agent directory. Pi can refresh the
+copy is mode 0600 in the private agent directory, which is staged inside
+`scratch_dir` only when `scratch_dir` lies outside the workdir and seat-reachable
+paths and otherwise under the host root. Pi can refresh the
 copy in place and retains the refresh token, so the operator's file
 needs no write-back.
 
