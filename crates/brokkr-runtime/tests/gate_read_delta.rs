@@ -1814,7 +1814,12 @@ else:
         .iter()
         .find(|event| event.event_type == EventType::EffectIndeterminate)
         .unwrap_or_else(|| panic!("missing refusal in {events:?}"));
-    assert!(failure.payload["reason"].as_str().unwrap().contains(
-        "declared max_residual_severity 'low' is below blocking finding severity 'high' (decision 0109 ruling 5)"
-    ), "{:?}", failure.payload);
+    assert_eq!(
+        failure.payload["reason"],
+        "sequence step 'lint': reported a word that was refused: declared max_residual_severity \
+         'low' is below blocking finding severity 'high' (decision 0109 ruling 5); site \
+         'verify:lint' reach is not proven to be its worktree (seat has no boxed hands in the \
+         pinned manifest), so automatic retry is refused to avoid repeating external side effects; \
+         driver stderr: empty",
+    );
 }

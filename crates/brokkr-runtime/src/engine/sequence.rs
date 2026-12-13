@@ -699,7 +699,7 @@ impl Engine {
                 record: evidence.record,
                 start_failures: &[],
             };
-            return self.end_refused_step(run, at, carried, vocab, problem);
+            return self.end_refused_step(run, at, carried, vocab, problem.to_string());
         }
         // A deterministic dialect check's failure is recorded before any
         // ending is decided, so an early ending passes the same

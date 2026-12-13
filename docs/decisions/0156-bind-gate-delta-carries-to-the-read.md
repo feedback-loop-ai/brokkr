@@ -17,14 +17,17 @@ request time.
 1. Count each verified object once per plan, including both available versions
    of every changed path. The runtime verifies these blobs before it places
    findings and reuses the same cache and budget for ancestry and locators.
-   The planner preserves a current or prior dirty-worktree trigger when the
-   ancestry walk reaches the limit.
+   A clean worktree still supplies changed paths and patch completeness when
+   the ancestry walk reaches the limit. The planner applies the trigger order
+   in decision 0154 ruling 2 before recording the byte limit, which forces a
+   full read.
 2. Include carried keys and translated locators in the typed input hashed at
    request time. Dispatch refuses a recovered input whose digest differs.
 3. Before publishing a regenerated delta, check located carries against their
    original positions in the old-side hunks. The publisher refuses if the patch
    covers a carried line or translates it to a different position. It verifies
-   each checked file patch against the bytes it will publish.
+   each complete file section against the bytes it will publish. Git may
+   interleave sections selected by a literal directory-prefix pathspec.
 
 ## Consequences
 
