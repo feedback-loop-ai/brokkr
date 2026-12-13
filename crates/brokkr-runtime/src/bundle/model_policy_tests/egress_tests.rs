@@ -73,19 +73,29 @@ fn hands_egress_is_strict_typed_and_pinned_on_resume() {
         matches!(refused, Err(EngineError::ManifestMismatch { run_id, detail })
         if run_id == run && detail == "hands.egress differs from the policy digest pinned at run start")
     );
+}
 
-    let file = fixture.bundle_dir().join("bundle.json");
+#[test]
+fn duplicate_egress_rules_name_the_bundle_and_source_position() {
+    let fixture = fixture();
+    let bundle = fixture.stage(seat(json!({"rules": []})), None);
+    let bundle = bundle.canonicalize().unwrap();
+    let file = bundle.join("bundle.json");
     let text = std::fs::read_to_string(&file)
         .unwrap()
-        .replace(r#""rules": ["#, r#""rules": [], "rules": ["#);
+        .replace(r#""rules": []"#, r#""rules": [], "rules": []"#);
     std::fs::write(&file, text).unwrap();
-    let refused = Bundle::compile_with(
-        &fixture.bundle_dir(),
-        &fixture.agents(),
-        &fixture.adapters(),
+    let refusal = Bundle::compile_with(&bundle, &fixture.agents(), &fixture.adapters());
+    let Err(CompileError::Invalid(reason)) = refusal else {
+        panic!("expected duplicate egress rules to refuse with CompileError::Invalid");
+    };
+    assert_eq!(
+        reason,
+        format!(
+            "{}: key 'rules' is written twice at line 38 column 9",
+            file.display()
+        )
     );
-    assert!(matches!(refused, Err(CompileError::Invalid(reason))
-        if reason.contains("key 'rules' is written twice")));
 }
 
 #[test]
@@ -224,7 +234,23 @@ fn identical_egress_match_criteria_cannot_shadow_a_different_header_binding() {
     let mut scheme_conflict = policy.clone();
     scheme_conflict["rules"][1]["credential"] = policy["rules"][0]["credential"].clone();
     scheme_conflict["rules"][1]["credential"]["scheme"] = json!("Different");
-    for conflicting in [policy.clone(), scheme_conflict] {
+    let with_selectors = |selectors: Value| {
+        let mut policy = policy.clone();
+        let rules = policy["rules"].as_array_mut().unwrap();
+        rules[0].as_object_mut().unwrap().remove("path_prefixes");
+        let later = rules[1].as_object_mut().unwrap();
+        later.remove("path_prefixes");
+        later.extend(selectors.as_object().unwrap().clone());
+        policy
+    };
+    let all_methods = json!(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+    for conflicting in [
+        policy.clone(),
+        scheme_conflict,
+        with_selectors(json!({"methods": all_methods})),
+        with_selectors(json!({"path_prefixes": ["/"]})),
+        with_selectors(json!({"methods": all_methods, "path_prefixes": ["/", "/v1"]})),
+    ] {
         let refused = fixture.compile(seat(conflicting));
         assert!(
             matches!(refused, Err(CompileError::EgressCredential {
@@ -235,9 +261,13 @@ fn identical_egress_match_criteria_cannot_shadow_a_different_header_binding() {
         );
     }
 
-    policy["rules"][1]["path_prefixes"] = json!(["/different"]);
-    let bundle = fixture.compile(seat(policy)).unwrap();
-    assert_eq!(bundle.hands["work"].egress.as_ref().unwrap().rules.len(), 2);
+    for distinct in [
+        with_selectors(json!({"methods": ["POST"], "path_prefixes": ["/"]})),
+        with_selectors(json!({"methods": all_methods, "path_prefixes": ["/v1"]})),
+    ] {
+        let bundle = fixture.compile(seat(distinct)).unwrap();
+        assert_eq!(bundle.hands["work"].egress.as_ref().unwrap().rules.len(), 2);
+    }
 }
 
 #[test]

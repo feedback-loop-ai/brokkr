@@ -958,13 +958,10 @@ fn inspect_shows_egress_totals_in_both_formats_on_an_indexed_run() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("forge.db");
     let mut store = Store::open(&db).unwrap();
-    let digest = brokkr_core::egress::EgressPolicy { rules: Vec::new() }
-        .canonical_digest()
-        .unwrap();
     seed_capability_call(
         &mut store,
         "egress",
-        json!({"egress": {"s": digest}}),
+        json!({}),
         json!({"step": "seat-turn"}),
     );
     use crate::run_pages::{console, Console};

@@ -84,8 +84,7 @@ pub(crate) fn prepare(
         }
         resolve_bindings_typed(store.place(), &names.into_iter().collect::<Vec<_>>())?
     };
-    // Within a composite attempt each compiled site can run once. Give each
-    // policy an equal share of the attempt's record budget.
+    // Give each adopting site an equal share of this attempt's record budget.
     let mut config = ProxyConfig::default();
     config.max_decision_records /= spawn.egress_site_count.unwrap_or(NonZeroUsize::MIN);
     let proxy = EgressProxy::start(policy.clone(), secrets, ProxyListen::Unix, config)?;
@@ -95,15 +94,14 @@ pub(crate) fn prepare(
     Ok(Some((proxy, env)))
 }
 
-/// Count the adopting sites in the compiled body for this exact seat and
-/// selected case. Labels are derived for lookup, never split into owners:
-/// a phase can itself contain a colon.
+/// Count the adopting sites in this attempt's selected body, after any
+/// member carry has narrowed it. Derive the labels for lookup so colons
+/// in phase names keep their meaning.
 pub(super) fn attempt_site_count(
     bundle: &Bundle,
     at: &super::dispatch::Dispatch<'_>,
 ) -> Option<NonZeroUsize> {
-    let (body, _) = bundle.seats.get(at.seat_name)?.body.selected(at.case)?;
-    let count = super::invocation_sites(body)
+    let count = super::invocation_sites(at.body)
         .into_iter()
         .filter(|(site, _)| {
             let label = super::site_label(at.site_name, site);

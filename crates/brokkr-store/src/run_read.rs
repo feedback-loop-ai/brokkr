@@ -27,7 +27,7 @@
 //! | `phases`: `columns`, `plain` | the newest effect's checkpoints: its finished sequence steps' names and its members in first order | `seat::row::inner`; each node's cells the facts' and its own model, its state the facts' and the word its rows' `pin` keeps |
 //! | `journal` | every event | the journal page; each row's model and boundary from its own payload, the trail's starts and the facts |
 //! | `journal`: `causation_seq` | every event's id | the causes, by `event_index`'s ids |
-//! | `egress` | every egress checkpoint of a run that pins the policy | the verified opening’s compact tally |
+//! | `egress` | every applicable egress checkpoint | the verified opening’s compact tally |
 //! | `event_count` | every event, counted | the opened head's seq, a position from 1 |
 //! | `dashboard`: path, decision, last seat, last review | phases, rulings, terminals | the trail, the last visit ending at the head's stamp, which the summary row keeps whole |
 //! | `dashboard`: a visit's `model` | every model its checkpoints and terminals reported | `seat::row::models` |
@@ -237,13 +237,7 @@ impl Store {
         }
         let trail = self.envelopes_at(run_id, &trail)?;
         let state = (!refused).then(|| folded(&trail, opened)).flatten();
-        let egress = state.as_ref().and_then(|state| {
-            trail[0]
-                .payload
-                .get("manifest")?
-                .get(brokkr_core::egress::MANIFEST_FIELD)?;
-            opened.egress.totals(Some(state))
-        });
+        let egress = opened.egress.totals(state.as_ref());
         Ok(RunRead::Current {
             egress,
             state: state.map(Box::new),

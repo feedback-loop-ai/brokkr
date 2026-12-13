@@ -1,6 +1,6 @@
 //! Exercise the engine's driver runner and journal with a stand-in for the
 //! host-side namespace launcher. The hands suite checks the real namespace.
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -188,6 +188,74 @@ fn driver_handoff_records_egress_and_stops_the_proxy_after_timeout_and_kill() {
             ErrorKind::NotFound
         );
     }
+}
+
+#[test]
+fn a_member_retry_gives_its_lone_proxy_the_full_attempt_record_budget() {
+    use crate::engine::carry::fixture_tests::{body, events, parked, retry};
+    use crate::engine::dispatch::Dispatch;
+    use crate::engine::{FencedCommandOutcome, MemberRetryOutcome};
+    use brokkr_hands::egress::ProxyEndpoint;
+
+    let (dir, mut engine) = parked(body(), false);
+    assert!(matches!(
+        retry(&mut engine, &["b"]),
+        MemberRetryOutcome::Disposed(FencedCommandOutcome::Accepted { .. })
+    ));
+    engine.drive_once().unwrap();
+    let events = events(&engine);
+    let state = brokkr_core::fold::fold(&events).unwrap();
+    let effect = events.last().unwrap().payload["effect_id"]
+        .as_str()
+        .unwrap();
+    let plan = engine
+        .carry_selection(&events, &state, effect)
+        .unwrap()
+        .unwrap();
+    let mut body = engine.bundle.seats["work"].body.clone();
+    plan.narrow(&mut body, None);
+    let at = Dispatch {
+        effect_id: effect,
+        attempt_id: "retry",
+        seat_name: "work",
+        case: None,
+        site_name: "work",
+        body: body.selected(None).unwrap().0,
+        gate: false,
+        events: &events,
+    };
+    let spec = without_credentials();
+    for site in ["work:a", "work:b"] {
+        set_site_hands(&mut engine.bundle, site, spec.clone());
+    }
+    let repo = dir.path().join("work");
+    let mut spawn = SiteSpawn::inherit(vec!["unused".into()]);
+    spawn.egress_site_count = attempt_site_count(&engine.bundle, &at);
+    spawn.egress_reach = Some(Box::new(seal(
+        &spec,
+        &dir.path().join("home"),
+        &repo,
+        &git_facts(&repo),
+        None,
+    )));
+    let (proxy, _) = prepare(&engine.bundle, "work:b", &spawn).unwrap().unwrap();
+    let ProxyEndpoint::UnixSocket(socket) = proxy.endpoint() else {
+        panic!("the namespace proxy must listen on a Unix socket");
+    };
+    for _ in 0..1025 {
+        let mut peer = UnixStream::connect(socket).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.write_all(b"GET / HTTP/1.1\r\nHost: unlisted.example.test\r\n\r\n")
+            .unwrap();
+        let mut status = [0; 12];
+        peer.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 403");
+    }
+    let evidence = proxy.shutdown_evidence();
+    assert_eq!(
+        (evidence.decisions.len(), evidence.dropped.denied),
+        (1024, 1)
+    );
 }
 
 #[test]

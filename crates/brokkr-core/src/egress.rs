@@ -50,18 +50,19 @@ pub enum HttpMethod {
 }
 
 impl HttpMethod {
+    const ALL: [Self; 7] = [
+        Self::Get,
+        Self::Head,
+        Self::Post,
+        Self::Put,
+        Self::Patch,
+        Self::Delete,
+        Self::Options,
+    ];
+
     /// Parse an exact uppercase HTTP method token.
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "GET" => Some(Self::Get),
-            "HEAD" => Some(Self::Head),
-            "POST" => Some(Self::Post),
-            "PUT" => Some(Self::Put),
-            "PATCH" => Some(Self::Patch),
-            "DELETE" => Some(Self::Delete),
-            "OPTIONS" => Some(Self::Options),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|method| method.as_str() == raw)
     }
 
     /// Canonical uppercase wire spelling.
@@ -393,13 +394,22 @@ impl EgressPolicy {
 }
 
 impl EgressRule {
-    /// Key for comparing request selectors independently of set order.
+    /// Key for comparing request selectors independently of set order and
+    /// explicit spellings of unrestricted methods and paths.
     pub fn request_key(&self) -> impl Ord + '_ {
+        let methods = self
+            .methods
+            .as_ref()
+            .filter(|methods| methods.len() != HttpMethod::ALL.len());
+        let prefixes = self
+            .path_prefixes
+            .as_deref()
+            .filter(|prefixes| !prefixes.iter().any(|prefix| prefix == "/"));
         (
             &self.host,
-            &self.methods,
+            methods,
             sorted(&self.ports),
-            self.path_prefixes.as_deref().map(sorted),
+            prefixes.map(sorted),
         )
     }
 }

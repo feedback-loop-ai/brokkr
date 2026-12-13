@@ -502,19 +502,23 @@ fn connection_header_smuggling_tokens_refused_before_dialing_upstream() {
         );
     }
 
-    let summary = proxy.shutdown();
+    let evidence = proxy.shutdown_evidence();
     let (hits, _) = upstream.join();
     assert_eq!(hits, 0, "smuggled request must never dial upstream");
-    assert_eq!(summary.decisions.len(), 7);
-    for decision in &summary.decisions {
-        assert_eq!(
-            decision,
-            &EgressDecision::Denied {
-                target: Some(up_target()),
-                reason: EgressDenyReason::MalformedRequest,
-            }
-        );
-    }
+    let methods = [HttpMethod::Post].into_iter().chain([HttpMethod::Get; 6]);
+    assert_eq!(
+        evidence.decisions,
+        methods
+            .map(|method| EgressRecord {
+                decision: EgressDecision::Denied {
+                    target: Some(up_target()),
+                    reason: EgressDenyReason::MalformedRequest,
+                },
+                denied_method: Some(method),
+                matched: None,
+            })
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
