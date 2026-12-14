@@ -366,3 +366,106 @@ fn a_blank_worker_or_a_bad_instant_is_refused_before_the_transaction() {
     assert!(matches!(err, StoreError::Clock { ref now } if now == "later"));
     assert_eq!(srv.db.lock().unwrap().queries.len(), queries);
 }
+
+#[test]
+fn competing_claims_lock_before_selecting_and_marking_a_realm() {
+    let (srv, first_conn) = store();
+    let first = put(&first_conn, 0, &[]);
+    let same_realm = put(&first_conn, 0, &[]);
+    let other_realm = first_conn
+        .enqueue(
+            &NewEntry {
+                payload: r#"{"map":{"named":{"realm":"beta"}}}"#,
+                priority: 0,
+                waits: &[],
+            },
+            NOW,
+        )
+        .unwrap();
+    let second_conn = PgStore::connect(&srv.config()).unwrap();
+    let mut gate = crate::wire::PgClient::connect(&srv.config()).unwrap();
+    let key = crate::locks::advisory_key("queue-claim-mark", "public");
+    gate.query("BEGIN", &[]).unwrap();
+    crate::locks::lock_advisory_xact(&mut gate, key).unwrap();
+
+    let (send, receive) = mpsc::channel();
+    thread::scope(|scope| {
+        for (conn, worker) in [(first_conn, "first"), (second_conn, "second")] {
+            let send = send.clone();
+            scope.spawn(move || {
+                let mut judge = |candidate: &ClaimCandidate<'_>| {
+                    send.send(candidate.id).unwrap();
+                    Judgement::Admit
+                };
+                let outcome = conn.claim_next(&ask(worker, 1), &mut judge).unwrap();
+                assert!(matches!(outcome, ClaimOutcome::Claimed(_)));
+            });
+        }
+        let waited = srv.wait_for_advisory_waiter_within(key, Duration::from_secs(2));
+        let before_commit = receive.try_recv();
+        let marks_before_commit = srv.db.lock().unwrap().queue_claim_marks.clone();
+        gate.query("COMMIT", &[]).unwrap();
+        assert!(waited, "a claim should wait for the turn lock");
+        assert_eq!(before_commit, Err(mpsc::TryRecvError::Empty));
+        assert_eq!(marks_before_commit, Default::default());
+    });
+    let offered: Vec<_> = receive.try_iter().collect();
+    assert_eq!(offered, [first, other_realm]);
+    let db = srv.db.lock().unwrap();
+    assert_eq!(
+        db.queue_claim_marks,
+        [(first.0, 1), (other_realm.0, 2)].into()
+    );
+    assert_eq!(db.queue_entries[&same_realm.0].2, "pending");
+}
+
+#[test]
+fn claims_in_different_schemas_do_not_serialize_their_turn_lock() {
+    let srv = MockPgServer::start();
+    let cfg_one = crate::PgConfig::parse(&format!("{}?search_path=one", srv.url())).unwrap();
+    let cfg_two =
+        crate::PgConfig::parse(&format!("{}?search_path=two&io_timeout=1", srv.url())).unwrap();
+    let store_one = PgStore::connect(&cfg_one).unwrap();
+    let store_two = PgStore::connect(&cfg_two).unwrap();
+    let first = put(&store_one, 0, &[]);
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (two_outcome, two_saw) = thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let mut judge = |candidate: &ClaimCandidate<'_>| {
+                entered_tx.send(candidate.id).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                Judgement::Admit
+            };
+            store_one.claim_next(&ask("worker-one", 1), &mut judge)
+        });
+        assert_eq!(
+            entered_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            first
+        );
+        let mut saw = Vec::new();
+        let outcome = store_two.claim_next(&ask("worker-two", 1), &mut |candidate| {
+            saw.push(candidate.id);
+            Judgement::Defer
+        });
+        let _ = release_tx.send(());
+        let one_outcome = handle.join().unwrap().unwrap();
+        assert!(matches!(one_outcome, ClaimOutcome::Claimed(claim) if claim.id == first));
+        (outcome, saw)
+    });
+    assert!(
+        matches!(two_outcome, Ok(ClaimOutcome::Deferred { judged: 1 })),
+        "{two_outcome:?}"
+    );
+    assert_eq!(two_saw, [first]);
+
+    // An empty search_path (NULL current_schema()) fails closed before taking the lock.
+    let empty_srv = MockPgServer::start();
+    let empty_store = PgStore::connect(&empty_srv.config()).unwrap();
+    empty_srv.db.lock().unwrap().search_path = crate::test_support::MockSearchPath::Schemas(vec![]);
+    let refused = empty_store
+        .claim_next(&ask("worker-empty", 1), &mut |_| Judgement::Admit)
+        .unwrap_err();
+    assert!(matches!(refused, StoreError::Io(_)), "{refused:?}");
+}

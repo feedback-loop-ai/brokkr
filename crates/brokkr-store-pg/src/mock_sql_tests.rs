@@ -3,6 +3,7 @@
 //! for rows its `WHERE` clause must skip, and the mock refuses statements it
 //! does not model (`#1455` Slice 2B).
 
+use crate::claim::NEXT_PENDING_SQL as CLAIM_WALK;
 use crate::test_support::{CooldownDbRow, LatchDbRow, MockPgServer, QueueRow};
 use crate::{PgClient, PgError};
 
@@ -86,20 +87,35 @@ fn two_pending_latched(
 }
 
 #[test]
-fn mock_queue_position_counts_only_active_entries_ahead() {
-    let (_srv, mut client) = seeded(vec![
+fn mock_queue_position_counts_only_active_entries_ahead_in_one_realm() {
+    let (srv, mut client) = seeded(vec![
         (1, entry("pending", None, None)),
         (2, entry("claimed", Some(LEASE), None)),
         (3, entry("claimed", Some(LEASE), Some("run-3"))),
         (4, entry("done", None, Some("run-4"))),
         (5, entry("claimed", Some(LEASE), Some(""))),
+        (6, entry("pending", None, None)),
     ]);
+    srv.db
+        .lock()
+        .unwrap()
+        .queue_realms
+        .insert(6, "other".into());
     let position = "SELECT COUNT(*) + 1 FROM brokkr_queue_entries
      WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = ''))
+       AND realm IS NOT DISTINCT FROM $3
        AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))";
     assert_eq!(
-        rows(&mut client, position, &[Some("5"), Some("9")]),
+        rows(&mut client, position, &[Some("5"), Some("9"), None]),
         vec![vec![Some("4".to_string())]]
+    );
+    assert_eq!(
+        rows(
+            &mut client,
+            position,
+            &[Some("5"), Some("9"), Some("other")]
+        ),
+        vec![vec![Some("2".to_string())]]
     );
 }
 
@@ -326,22 +342,53 @@ fn mock_schema_bump_and_alter_model_only_what_postgres_would_do() {
     }
 }
 
+fn assert_walk_refused(client: &mut PgClient, sql: &str) {
+    let refused = client
+        .in_transaction(
+            |tx| tx.query(sql, &[None, None, None, Some("2")]),
+            std::convert::identity,
+        )
+        .unwrap_err();
+    assert!(matches!(refused, PgError::Server { .. }), "{refused:?}");
+}
+
 #[test]
 fn mock_claim_walk_skips_only_the_entry_a_standing_latch_names() {
     let (_srv, mut client) = two_pending_latched([(1, latch(1, false))]);
-    let walk = "SELECT id, payload, priority, added_at,
-            (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = brokkr_queue_entries.id)
-     FROM brokkr_queue_entries
-     WHERE status = 'pending'
-       AND NOT EXISTS (SELECT 1 FROM brokkr_queue_latches l WHERE l.entry_id = brokkr_queue_entries.id AND l.released_at IS NULL)
-       AND ($1::bigint IS NULL OR priority < $1::bigint
-            OR (priority = $1::bigint AND id > $2::bigint))
-     ORDER BY priority DESC, id ASC
-     FOR UPDATE SKIP LOCKED
-     LIMIT 1";
-    let found = rows(&mut client, walk, &[None, None]);
+    let found = rows(&mut client, CLAIM_WALK, &[None, None, None, Some("2")]);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0][0].as_deref(), Some("2"));
+
+    let predicate = "AND NOT EXISTS (SELECT 1 FROM brokkr_queue_latches l WHERE l.entry_id = brokkr_queue_entries.id AND l.released_at IS NULL)";
+    for broken in [
+        CLAIM_WALK.replace(predicate, ""),
+        CLAIM_WALK.replace("AND l.released_at IS NULL", "AND l.released_at IS NOT NULL"),
+    ] {
+        assert_walk_refused(&mut client, &broken);
+    }
+}
+
+#[test]
+fn mock_claim_walk_reads_one_realm_and_refuses_a_walk_that_names_none() {
+    let (srv, mut client) = seeded(vec![
+        (1, entry("pending", None, None)),
+        (2, entry("pending", None, None)),
+    ]);
+    srv.db
+        .lock()
+        .unwrap()
+        .queue_realms
+        .insert(1, "alpha".into());
+    let first =
+        |client: &mut PgClient, realm| rows(client, CLAIM_WALK, &[None, None, realm, Some("2")]);
+    assert_eq!(
+        first(&mut client, Some("alpha"))[0][0].as_deref(),
+        Some("1")
+    );
+    assert_eq!(first(&mut client, None)[0][0].as_deref(), Some("2"));
+    assert!(first(&mut client, Some("beta")).is_empty());
+    let unscoped = CLAIM_WALK.replace("AND realm IS NOT DISTINCT FROM $3", "");
+    assert_walk_refused(&mut client, &unscoped);
 }
 
 #[test]
@@ -439,7 +486,7 @@ fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence(
 }
 
 const INFO_SCHEMA_COLS_SQL: &str = "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1";
-const MERGE_SNAPSHOT_PREFIX_SQL: &str = "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id, (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id), l.seq, l.finding, (EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int FROM brokkr_queue_entries e LEFT JOIN LATERAL ( SELECT seq, finding FROM brokkr_queue_latches WHERE entry_id = e.id AND released_at IS NULL ORDER BY seq DESC LIMIT 1 ) l ON TRUE";
+const MERGE_SNAPSHOT_PREFIX_SQL: &str = "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id, (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id), l.seq, l.finding, e.realm, (EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int FROM brokkr_queue_entries e LEFT JOIN LATERAL ( SELECT seq, finding FROM brokkr_queue_latches WHERE entry_id = e.id AND released_at IS NULL ORDER BY seq DESC LIMIT 1 ) l ON TRUE";
 
 #[test]
 fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {

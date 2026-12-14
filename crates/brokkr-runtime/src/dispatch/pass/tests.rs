@@ -14,6 +14,7 @@ use super::*;
 use crate::admission::capacity::tests::{ceilings, Fixture};
 use crate::dispatch::{take_dispatch, Dispatcher};
 
+mod realms;
 pub(crate) mod support;
 
 use support::{
@@ -140,6 +141,17 @@ fn linked_claimed(root: &Path) -> (crate::launch::tests::claimed::Claimed, Strin
 /// Queue one launch under the named map `realms` writes at `root`, and
 /// answer its entry.
 fn queue_named(store: &mut Store, root: &Path, realms: serde_json::Value) -> EntryId {
+    queue_named_entry(store, root, &realms, None, "bundle", &[])
+}
+
+fn queue_named_entry(
+    store: &mut Store,
+    root: &Path,
+    realms: &serde_json::Value,
+    repo: Option<&Path>,
+    bundle: &str,
+    waits: &[brokkr_store::Wait],
+) -> EntryId {
     use crate::launch::{BundleSource, LaunchRequest, NewRun, QueuedLaunch, RunMap};
     use crate::realms::World;
     use brokkr_store::{Attribution, NewEntry};
@@ -148,10 +160,10 @@ fn queue_named(store: &mut Store, root: &Path, realms: serde_json::Value) -> Ent
     std::fs::write(&map, realms.to_string()).unwrap();
     let request = LaunchRequest {
         workspace: root.to_path_buf(),
-        bundle: BundleSource::Dir("bundle".into()),
+        bundle: BundleSource::Dir(bundle.into()),
         shelf: None,
         journal: root.join("forge.db"),
-        repo: None,
+        repo: repo.map(Path::to_path_buf),
         secrets: None,
         host_path: OsString::new(),
         crew: None,
@@ -169,7 +181,7 @@ fn queue_named(store: &mut Store, root: &Path, realms: serde_json::Value) -> Ent
             NewEntry {
                 payload: &payload,
                 priority: 0,
-                waits: &[],
+                waits,
             },
             Attribution {
                 operator: "vy",
@@ -1002,37 +1014,49 @@ fn every_start_outcome_is_reported_and_only_three_stop_the_claims() {
         run: "r".into(),
         spawned: Ok(crate::dispatch::Spawned { pid: 1 }),
     };
-    assert!(record_start(
-        &mut passed,
-        crate::dispatch::start::Outcome::Started(started)
-    ));
+    assert_eq!(
+        record_start(
+            &mut passed,
+            crate::dispatch::start::Outcome::Started(started)
+        ),
+        NextTurn::Advance
+    );
     assert_eq!(passed.started.len(), 1);
 
-    assert!(record_start(
-        &mut passed,
-        crate::dispatch::start::Outcome::Reclaimed(Reclaimed {
-            claim,
-            refused: None,
-            count: 0,
-            reason: "r".into(),
-        })
-    ));
-    assert!(record_start(
-        &mut passed,
-        crate::dispatch::start::Outcome::Held(Held {
-            claim,
-            refusal: StartRefusal::Compile,
-            count: 1,
-            reason: "compile: c".into(),
-        })
-    ));
-    assert!(record_start(
-        &mut passed,
-        crate::dispatch::start::Outcome::ClaimRefused(ClaimRefused {
-            entry: EntryId(1),
-            reason: crate::admission::Reason::OperatorHold,
-        })
-    ));
+    assert_eq!(
+        record_start(
+            &mut passed,
+            crate::dispatch::start::Outcome::Reclaimed(Reclaimed {
+                claim,
+                refused: None,
+                count: 0,
+                reason: "r".into(),
+            })
+        ),
+        NextTurn::Advance
+    );
+    assert_eq!(
+        record_start(
+            &mut passed,
+            crate::dispatch::start::Outcome::Held(Held {
+                claim,
+                refusal: StartRefusal::Compile,
+                count: 1,
+                reason: "compile: c".into(),
+            })
+        ),
+        NextTurn::Advance
+    );
+    assert_eq!(
+        record_start(
+            &mut passed,
+            crate::dispatch::start::Outcome::ClaimRefused(ClaimRefused {
+                entry: EntryId(1),
+                reason: crate::admission::Reason::OperatorHold,
+            })
+        ),
+        NextTurn::Retain
+    );
     assert_eq!(passed.reclaimed.len(), 1);
     assert_eq!(passed.held.len(), 1);
     assert_eq!(passed.claims_refused.len(), 1);
@@ -1048,7 +1072,7 @@ fn every_start_outcome_is_reported_and_only_three_stop_the_claims() {
             },
         }),
     );
-    assert!(!stop);
+    assert_eq!(stop, NextTurn::Stop);
     assert_eq!(passed.contended.len(), 1);
 
     let stop = record_start(
@@ -1057,11 +1081,11 @@ fn every_start_outcome_is_reported_and_only_three_stop_the_claims() {
             EntryId(1),
         )),
     );
-    assert!(!stop);
+    assert_eq!(stop, NextTurn::Stop);
     assert!(passed.admission_refused.is_some());
 
     let stop = record_start(&mut passed, crate::dispatch::start::Outcome::Stopped);
-    assert!(!stop);
+    assert_eq!(stop, NextTurn::Stop);
 }
 
 #[test]

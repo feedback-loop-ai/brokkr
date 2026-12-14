@@ -29,7 +29,7 @@ pub(super) fn own_host() -> (EnvGuard, tempfile::TempDir) {
 }
 
 /// The exit a command that succeeded leaves with.
-fn completed() -> ExitCode {
+pub(super) fn completed() -> ExitCode {
     ExitCode::from(Exit::Completed)
 }
 
@@ -41,7 +41,7 @@ pub(super) fn library(dir: &tempfile::TempDir) -> (&Path, std::path::PathBuf) {
 }
 
 /// `brokkr queue <words>` against `db`, parsed.
-fn parsed(db: &Path, words: &[&str]) -> QueueCmd {
+pub(super) fn parsed(db: &Path, words: &[&str]) -> QueueCmd {
     let tail = ["--db", db.to_str().unwrap()];
     let argv = ["brokkr", "queue"].iter().chain(words).chain(&tail);
     let Cmd::Queue { command } = Cli::try_parse_from(argv).unwrap().command else {
@@ -51,7 +51,7 @@ fn parsed(db: &Path, words: &[&str]) -> QueueCmd {
 }
 
 /// Parse `brokkr queue <words>` against `db` and run it in `workspace`.
-fn queue_in(workspace: &Path, db: &Path, words: &[&str]) -> Result<ExitCode> {
+pub(super) fn queue_in(workspace: &Path, db: &Path, words: &[&str]) -> Result<ExitCode> {
     queue(workspace, parsed(db, words))
 }
 
@@ -63,10 +63,7 @@ fn stderr_of(workspace: &Path, db: &Path, words: &[&str]) -> String {
         QueueCmd::List(args) => list(workspace, args, &mut std::io::sink(), &mut stderr),
         QueueCmd::Judge(args) => judge(workspace, args, &mut std::io::sink(), &mut stderr),
         QueueCmd::Repin(args) => repin(workspace, args, &mut stderr),
-        QueueCmd::Move(args) => {
-            let command = QueueCommand::Move { to: args.to };
-            change(workspace, args.entry, command, &mut stderr)
-        }
+        QueueCmd::Move(args) => move_within(workspace, args, &mut stderr),
         QueueCmd::Merged(args) => change(workspace, args, QueueCommand::Merged, &mut stderr),
         _ => unreachable!("only list, judge, repin, move and merged are read on stderr here"),
     };
@@ -75,13 +72,13 @@ fn stderr_of(workspace: &Path, db: &Path, words: &[&str]) -> String {
 }
 
 /// How `brokkr queue <words>`, refused, leaves: its failure line and exit.
-fn refused_in(workspace: &Path, db: &Path, words: &[&str]) -> (String, ExitCode) {
+pub(super) fn refused_in(workspace: &Path, db: &Path, words: &[&str]) -> (String, ExitCode) {
     let error = queue_in(workspace, db, words).unwrap_err();
     (failure_line(&error), report(&error))
 }
 
 /// A refusal that says `line` and leaves as failed.
-fn failed(line: &str) -> (String, ExitCode) {
+pub(super) fn failed(line: &str) -> (String, ExitCode) {
     (line.to_string(), ExitCode::from(Exit::Failed))
 }
 
@@ -97,6 +94,18 @@ pub(super) fn map_of(workspace: &Path, boundary: &str) {
 /// admission's verdict.
 fn listed(db: &Path) -> Vec<Judged> {
     admission::pass(&Store::open(db).unwrap()).unwrap()
+}
+
+fn move_all<'a>(entry: &'a str, to: &'a str, reason: &'a str) -> [&'a str; 7] {
+    [
+        "move",
+        entry,
+        "--to",
+        to,
+        "--reason",
+        reason,
+        "--all-realms",
+    ]
 }
 
 #[test]
@@ -136,7 +145,7 @@ fn the_queue_keeps_order_holds_and_runs_across_invocations() {
             "--reason",
             "r",
         ],
-        &["move", "3", "--to", "1", "--reason", "first now"],
+        &move_all("3", "1", "first now"),
         &["hold", "2", "--reason", "not yet"],
         &["drop", "1", "--reason", "not wanted"],
     ];
@@ -163,7 +172,7 @@ fn the_queue_keeps_order_holds_and_runs_across_invocations() {
     let w = shown.len();
     let dropped = "waits on 1:completed, which can never hold: entry 1 was dropped";
     assert_eq!(
-        table(&rows(&entries)),
+        table(&rows(&entries), false),
         format!(
             "PLACE  ENTRY  STATE    PRIORITY  AFTER        RUN    {:w$}  FEATURE    ADMISSION\n\
              1      2      held     -2        1:completed  -      {:w$}  second[2J  held: held by \
@@ -234,8 +243,11 @@ fn an_unstarted_run_is_named_on_stderr_with_its_id_made_safe() {
         )
     };
     let named = [said("legacy-[2Jhidden"), said("legacy-<U+202E>123")].concat();
-    assert_eq!(stderr_of(ws, &db, &["list"]), named);
-    assert_eq!(stderr_of(ws, &db, &["judge", "--reason", "r"]), named);
+    assert_eq!(stderr_of(ws, &db, &["list", "--all-realms"]), named);
+    assert_eq!(
+        stderr_of(ws, &db, &["judge", "--reason", "r", "--all-realms"]),
+        format!("judge checks realm drift across every realm\n{named}")
+    );
 }
 
 #[test]
@@ -389,7 +401,7 @@ fn a_higher_priority_entry_lists_first_with_its_place() {
     let add = ["add", "--bundle", "b", "--feature", "f", "--reason", "r"];
     let lists_b_first = || {
         let entries = listed(&db);
-        let painted = table(&rows(&entries));
+        let painted = table(&rows(&entries), false);
         let columns: Vec<Vec<&str>> = (painted.lines())
             .map(|line| line.split_whitespace().take(4).collect())
             .collect();
@@ -423,7 +435,7 @@ fn a_higher_priority_entry_lists_first_with_its_place() {
         assert_eq!(queue_in(ws, &db, words).unwrap(), completed(), "{words:?}");
     }
     lists_b_first();
-    let above = ["move", "1", "--to", "1", "--reason", "first?"];
+    let above = move_all("1", "1", "first?");
     let held = "moved queue entry 1 to place 2\n";
     assert_eq!(stderr_of(ws, &db, &above), held);
     lists_b_first();
@@ -441,14 +453,14 @@ fn a_move_down_past_its_priority_says_the_place_held() {
         let words = [&words[..], &["--priority", priority, "--reason", "r"]].concat();
         assert_eq!(queue_in(ws, &db, &words).unwrap(), completed());
     }
-    let below = ["move", "1", "--to", "3", "--reason", "last?"];
+    let below = move_all("1", "3", "last?");
     let held = "moved queue entry 1 to place 2\n";
     assert_eq!(stderr_of(ws, &db, &below), held);
 }
 
 #[test]
 fn an_empty_queue_says_so() {
-    assert_eq!(table(&[]), "the queue is empty\n");
+    assert_eq!(table(&[], false), "the queue is empty\n");
     assert_eq!(serde_json::to_value(rows(&[])).unwrap(), json!([]));
 }
 
@@ -501,8 +513,11 @@ fn each_refusal_leaves_with_its_own_words() {
         failed("error: queue entry 1 is already held")
     );
     assert_eq!(
-        refused(&["move", "1", "--to", "2", "--reason", "r"]),
-        failed("error: queue entry 1 cannot move to place 2: the queue's places run 1 to 1")
+        refused(&move_all("1", "2", "r")),
+        failed(
+            "error: queue entry 1 cannot move to place 2: the places of its realm's queue run 1 \
+             to 1"
+        )
     );
     assert_eq!(
         refused(&["drop", "7", "--reason", "r"]),

@@ -46,6 +46,7 @@ use thiserror::Error;
 
 use super::demand::{Judge, Machine};
 use super::host::{self, At, HostConfig, Hosting, Place, Provider, Route, RouteClass};
+use super::turns::TurnQueue;
 use super::{awaiting, came_to, AdmissionError, Judged, Reason};
 use crate::capabilities::manifest::ModelPins;
 use crate::launch::{LaunchError, QueuedLaunch};
@@ -207,34 +208,94 @@ pub(super) fn sized(
     store: &Store,
     host: &Host<'_>,
     now: Stamp,
-    mut queue: Vec<Judged>,
+    queue: Vec<Judged>,
 ) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
-    let unstopped = |judged: &&mut Judged| {
-        judged
-            .verdict
-            .as_ref()
-            .is_some_and(|verdict| verdict.reasons.is_empty())
-    };
-    if !queue.iter_mut().any(|judged| unstopped(&judged)) {
-        return Ok((queue, census(store, false)?.unstarted));
+    let (queue, named, _) = sized_queue(store, host, now, queue, true)?;
+    Ok((queue, named))
+}
+
+/// Measure static machine room for a dispatch pass and return the live
+/// demand judge so reservations commit only after a claim succeeds.
+pub(super) fn sized_for_dispatch(
+    store: &Store,
+    host: &Host<'_>,
+    now: Stamp,
+    queue: Vec<Judged>,
+) -> Result<(Vec<Judged>, Vec<Reason>, Judge), AdmissionError> {
+    sized_queue(store, host, now, queue, false)
+}
+
+fn unstopped(judged: &Judged) -> bool {
+    judged
+        .verdict
+        .as_ref()
+        .is_some_and(|verdict| verdict.reasons.is_empty())
+}
+
+fn sized_queue(
+    store: &Store,
+    host: &Host<'_>,
+    now: Stamp,
+    mut queue: Vec<Judged>,
+    reserve_demand: bool,
+) -> Result<(Vec<Judged>, Vec<Reason>, Judge), AdmissionError> {
+    if !queue.iter().any(unstopped) {
+        return Ok((queue, census(store, false)?.unstarted, Judge::unmeasured()));
     }
     let measure = Measure::take(store, host, now)?;
     let mut demand = Judge::take(store, host, &measure.hosting)?;
-    for judged in queue.iter_mut().filter(unstopped) {
-        let room = measure.room(&judged.entry, &judged.launch, demand.measured());
-        let room = room.map_err(Reason::Capacity).and_then(|room| {
-            let (sized, fits) = demand.admit(judged.entry.id, &room.recipe);
-            judged.demand = sized;
-            fits.map(|()| room).map_err(Reason::Demand)
-        });
-        match (&mut judged.verdict, room) {
-            (Some(verdict), Err(unmet)) => verdict.reasons.push(unmet),
-            (_, room) => judged.room = room.ok(),
+    if reserve_demand {
+        size_turns(&mut queue, &measure, &mut demand);
+    } else {
+        for judged in queue.iter_mut().filter(|judged| unstopped(judged)) {
+            let room = measure
+                .room(&judged.entry, &judged.launch, demand.measured())
+                .map_err(Reason::Capacity);
+            record_room(judged, room);
         }
     }
     let unread = demand.unreadable().into_iter().map(Reason::Demand);
     let named = measure.unstarted.into_iter().chain(unread);
-    Ok((queue, named.collect()))
+    Ok((queue, named.collect(), demand))
+}
+
+/// Each realm gets its first turn where it first appears in the listing.
+/// On its turn an entry without room leaves the turn to its own realm.
+fn size_turns(queue: &mut [Judged], measure: &Measure<'_>, demand: &mut Judge) {
+    let mut turns = TurnQueue::new(queue.iter().enumerate().map(|(index, judged)| {
+        (
+            judged.entry.realm.clone(),
+            unstopped(judged).then_some(index),
+        )
+    }));
+    while let Some(index) = turns.next(|&i| (queue[i].entry.priority, queue[i].entry.id)) {
+        let judged = &mut queue[index];
+        size_entry(judged, measure, demand);
+        if judged.room.is_some() {
+            turns.finish_turn();
+        }
+    }
+}
+
+fn size_entry(judged: &mut Judged, measure: &Measure<'_>, demand: &mut Judge) {
+    let room = measure.room(&judged.entry, &judged.launch, demand.measured());
+    let room = room.map_err(Reason::Capacity).and_then(|room| {
+        let (sized, fits) = demand.admit(judged.entry.id, &room.recipe);
+        judged.demand = sized;
+        fits.map(|()| room).map_err(Reason::Demand)
+    });
+    record_room(judged, room);
+}
+
+fn record_room(judged: &mut Judged, room: Result<Room, Reason>) {
+    let verdict = judged
+        .verdict
+        .as_mut()
+        .expect("sizing requires an admission verdict");
+    match room {
+        Ok(room) => judged.room = Some(room),
+        Err(unmet) => verdict.reasons.push(unmet),
+    }
 }
 
 /// What one pass measured of the machine.
@@ -406,6 +467,11 @@ pub(crate) enum Unclaimed {
 type Awaiting = (Wait, EntryState, Vec<EventEnvelope>);
 
 impl Room {
+    /// The recipe name this room was sized for.
+    pub(crate) fn recipe(&self) -> &str {
+        &self.recipe
+    }
+
     /// Claim the entry this room was measured for, as the pass read it,
     /// for the dispatcher of `generation`, journaling `reason`, and record
     /// this room's digest on the claim, in the journal the pass measured.
