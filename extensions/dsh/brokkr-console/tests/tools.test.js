@@ -8,6 +8,7 @@ import { test } from 'node:test'
 
 import { apply } from '../lib/index.js'
 import { brokkrOf } from '../lib/host/brokkr.js'
+import { VIEW_VERSION } from '../lib/host/readouts.js'
 import { TOOL_BOUND_BYTES, toolsOf } from '../lib/host/tools.js'
 import { fleetDoc, json, row, runViewDoc, stubBrokkr, stubHost, withEnv } from './support/world.js'
 
@@ -64,7 +65,7 @@ test('a run no realm lists, or one listed twice without a realm, is refused', as
 })
 
 test('a readout past the bound is cut, and the answer says so', async () => {
-  const big = { stdout: JSON.stringify({ view_version: 29, pad: 'x'.repeat(TOOL_BOUND_BYTES + 10) }) }
+  const big = { stdout: JSON.stringify({ view_version: VIEW_VERSION, pad: 'x'.repeat(TOOL_BOUND_BYTES + 10) }) }
   const { tools } = toolsWith([{ match: ['queue', 'list'], responses: [big] }])
   const answer = await tools.get('brokkr_queue').execute({})
   assert.equal(answer.cut, true)

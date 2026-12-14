@@ -52,9 +52,9 @@ Changes merged since v0.19.0 that the next release's notes carry.
   `extensions/dsh/brokkr-console/` now invokes `system realms`, `runs inspect`,
   `runs transcript`, `runs muninn list`, `runs operator retry`,
   `runs operator stop`, `runs conclude`, `stats analytics` and `stats graph`
-  (beside `runs`, `queue list` and `resume`) and works against this release.
-  Pointing `BROKKR_CONSOLE_BROKKR` at a 0.18.0 or older `brokkr` no longer
-  works.
+  (beside `runs`, `queue list` and `resume`), reads view version 34 including
+  the `waiting` standing, and works against this release. Pointing
+  `BROKKR_CONSOLE_BROKKR` at a 0.18.0 or older `brokkr` no longer works.
 
 - **Scaffolded runs finish under `boundary: container`** ([#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570)).
   Seat harnesses and engine Git reads trust the exact checkout. Container

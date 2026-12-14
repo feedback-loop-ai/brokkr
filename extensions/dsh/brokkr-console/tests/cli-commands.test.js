@@ -1,13 +1,16 @@
-// Contract between the console's argv builders (`brokkrOf` and `toolsOf`) and
-// the brokkr CLI command tree. Every command path and sample argv recorded in
+// Contract between the console's argv builders (`brokkrOf` and `toolsOf`), its
+// readout wire pins (`readouts.js`), and the brokkr CLI command/view tree.
+// Every wire pin, command path and sample argv recorded in
 // `support/console-commands.json` is verified here against what the console
 // actually invokes, and in `brokkr-cli`'s `cli_reference_tests::console_tests`
-// against clap's own `Cli` tree, so a move on either side breaks CI.
+// against clap's own `Cli` tree, `delivery::operator`, and `brokkr-view`, so a
+// move on either side breaks CI.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { brokkrOf } from '../lib/host/brokkr.js'
+import { GRAPH_VIEW_VERSION, MUNINN_RECORD_VERSION, STANDINGS, TRANSCRIPT_SCHEMA, VIEW_VERSION } from '../lib/host/readouts.js'
 import { toolsOf } from '../lib/host/tools.js'
 import { oneRow, pasted, realmsDoc, windowOf } from './support/poller.js'
 import { analyticsDoc, fleetDoc, graphDoc, json, row, runViewDoc, stubBrokkr } from './support/world.js'
@@ -36,28 +39,42 @@ const RULES = [
   { match: ['resume'], responses: [{ stdout: '' }] },
 ]
 
-test('every brokkrOf method and assistant read tool matches support/console-commands.json', async () => {
-  const stub = stubBrokkr(RULES)
-  const brokkr = brokkrOf(stub.config)
-  const bundleStub = stubBrokkr(RULES, { resume: { kind: 'bundle', path: '/bundles/self' } })
-  const bundleBrokkr = brokkrOf(bundleStub.config)
+test('console readout wire pins match support/console-commands.json', () => {
+  assert.deepEqual(
+    {
+      view_version: VIEW_VERSION,
+      graph_view_version: GRAPH_VIEW_VERSION,
+      muninn_record_version: MUNINN_RECORD_VERSION,
+      transcript_schema: TRANSCRIPT_SCHEMA,
+      standings: STANDINGS,
+    },
+    MANIFEST.wire,
+  )
+})
 
-  // Every exported method of `brokkrOf` must be exercised below.
-  assert.deepEqual(Object.keys(brokkr).sort(), [
-    'analytics',
-    'command',
-    'fleet',
-    'fleetPage',
-    'graph',
-    'inspect',
-    'inspectHint',
-    'muninn',
-    'queue',
-    'realms',
-    'resume',
-    'runRow',
-    'transcript',
-  ])
+test('every brokkrOf method and assistant tool matches support/console-commands.json', async () => {
+  const stub = stubBrokkr(RULES)
+  const rawBrokkr = brokkrOf(stub.config)
+  const bundleStub = stubBrokkr(RULES, { resume: { kind: 'bundle', path: '/bundles/self' } })
+  const rawBundleBrokkr = brokkrOf(bundleStub.config)
+
+  // Track actual property invocations instead of keeping a separate hand-typed
+  // method list, so adding a method to `brokkrOf` without capturing it fails.
+  const calledMethods = new Set()
+  const tracked = (target) => new Proxy(target, {
+    get(obj, prop, receiver) {
+      const value = Reflect.get(obj, prop, receiver)
+      if (typeof prop === 'string' && typeof value === 'function') {
+        return (...args) => {
+          calledMethods.add(prop)
+          return value.apply(obj, args)
+        }
+      }
+      return value
+    },
+  })
+  const brokkr = tracked(rawBrokkr)
+  const bundleBrokkr = tracked(rawBundleBrokkr)
 
   const recorded = []
   const capture = async (name, invoke, source = stub) => {
@@ -89,12 +106,20 @@ test('every brokkrOf method and assistant read tool matches support/console-comm
   await capture('brokkr.resume.recipe', () => brokkr.resume(TARGET, { recipe: 'self', worktree: '/work/brokkr' }, 'resume-recipe'))
   await capture('brokkr.resume.bundle', () => bundleBrokkr.resume(TARGET, { recipe: null, worktree: null }, 'resume-bundle'), bundleStub)
 
-  const tools = new Map(toolsOf({ config: stub.config, brokkr }).map((definition) => [definition.name, definition]))
-  assert.deepEqual([...tools.keys()].sort(), ['brokkr_inspect', 'brokkr_queue', 'brokkr_runs', 'brokkr_suggest', 'brokkr_transcript'])
-  await capture('tool.brokkr_runs', () => tools.get('brokkr_runs').execute({}))
-  await capture('tool.brokkr_inspect', () => tools.get('brokkr_inspect').execute({ run: RUN }))
-  await capture('tool.brokkr_queue', () => tools.get('brokkr_queue').execute({}))
-  await capture('tool.brokkr_transcript', () => tools.get('brokkr_transcript').execute({ run: RUN, seat: SEAT }))
+  assert.deepEqual([...calledMethods].sort(), Object.keys(rawBrokkr).sort())
 
-  assert.deepEqual(recorded, MANIFEST)
+  const tools = new Map(toolsOf({ config: stub.config, brokkr: rawBrokkr }).map((definition) => [definition.name, definition]))
+  const calledTools = new Set()
+  const captureTool = (name, args) => {
+    calledTools.add(name)
+    return capture(`tool.${name}`, () => tools.get(name).execute(args))
+  }
+  await captureTool('brokkr_runs', {})
+  await captureTool('brokkr_inspect', { run: RUN })
+  await captureTool('brokkr_queue', {})
+  await captureTool('brokkr_transcript', { run: RUN, seat: SEAT })
+  await captureTool('brokkr_suggest', { run: RUN, command: 'retry', reason: 'retry after fix' })
+
+  assert.deepEqual([...calledTools].sort(), [...tools.keys()].sort())
+  assert.deepEqual(recorded, MANIFEST.commands)
 })

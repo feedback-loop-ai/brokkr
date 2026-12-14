@@ -151,7 +151,9 @@ window.__ModuleLoader__.load({
     // It lists under Older whatever its age, keeping its mark and refusal.
     const acknowledged = (row) => row.acknowledgement !== null
     const waiting = (fleet) => (fleet === null ? 0 : fleet.hearths.reduce((sum, hearth) => sum + hearth.runs.filter(needsYou).length, 0))
-    const runningIn = (rows) => rows.filter((row) => row.verdict.standing === 'running').length
+    const isLiveStanding = (standing) => standing === 'running' || standing === 'waiting'
+    const isLive = (row) => isLiveStanding(row.verdict.standing)
+    const runningIn = (rows) => rows.filter(isLive).length
     const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
     const moreIn = (hearth) => hearth.next !== null && hearth.next !== undefined, behindIn = (hearth) => hearth.behind > 0
     const incomplete = (hearth) => moreIn(hearth) || behindIn(hearth) || hearth.retained === true
@@ -160,6 +162,7 @@ window.__ModuleLoader__.load({
       quarantined: ['quarantined', 'bk-bad'],
       parked: ['parked · waiting on you', 'bk-park'],
       running: ['running', 'bk-run'],
+      waiting: ['waiting', 'bk-run'],
       stopping: ['stopping · waiting for an ending', 'bk-park'],
       shipped: ['shipped', 'bk-ship'],
       stopped: ['stopped by a rule', 'bk-stop'],
@@ -348,7 +351,7 @@ window.__ModuleLoader__.load({
     function RealmRow({ hearth, day, open, here }) {
       const needs = hearth.runs.filter(needsYou)
       const [running, more] = [runningIn(hearth.runs), incomplete(hearth)]
-      const labels = labelsOf(hearth.runs), lead = needs[0] ?? hearth.runs.find((row) => row.verdict.standing === 'running') ?? null
+      const labels = labelsOf(hearth.runs), lead = needs[0] ?? hearth.runs.find(isLive) ?? null
       const unreadable = hearth.detail !== null, live = running > 0 && !unreadable
       const tone = unreadable ? 'halt' : needs.length > 0 ? 'park' : running > 0 ? 'violet' : 'quiet'
       const word = unreadable ? chip('cannot read', 'bk-bad')
@@ -356,7 +359,7 @@ window.__ModuleLoader__.load({
           : chip(running > 0 ? 'all moving' : more ? 'more runs' : 'nothing running', running > 0 ? 'bk-run' : 'bk-stop')
       const what = unreadable ? hearth.detail
         : lead === null ? (more ? 'more runs than this page lists' : 'nothing needs you or is running')
-          : `${labels.get(lead.run_id)} · ${lead.phase ?? 'not started'} · ${needsYou(lead) ? shortReason(lead) : 'running'} · ${ago(lead.last_recorded_at ?? lead.created_at)}`
+          : `${labels.get(lead.run_id)} · ${lead.phase ?? 'not started'} · ${needsYou(lead) ? shortReason(lead) : STANDING[lead.verdict.standing][0]} · ${ago(lead.last_recorded_at ?? lead.created_at)}`
       return h('button', { type: 'button', className: `bk-realm${needs.length > 0 ? ' needs' : ''}${unreadable ? ' unreadable' : ''}${holds(hearth, here) ? ' here' : ''}`, title: what, onClick: () => open(hearth.realm) },
         h('span', { className: 'bk-realm-name' },
           h('svg', { width: 12, height: 12, className: 'bk-realm-dot', 'aria-hidden': 'true' },
@@ -412,19 +415,19 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------ one realm
 
     /** A run's dot, as its realm row and the rail colour it: parked or quarantined amber or red, running violet and striking. */
-    const RUN_DOT = { parked: 'park', quarantined: 'halt', running: 'violet', stopping: 'park', shipped: 'phosphor', stopped: 'quiet', operator_stopped: 'quiet' }
+    const RUN_DOT = { parked: 'park', quarantined: 'halt', running: 'violet', waiting: 'violet', stopping: 'park', shipped: 'phosphor', stopped: 'quiet', operator_stopped: 'quiet' }
     const runDot = (standing) => h('svg', { width: 12, height: 12, className: 'bk-realm-dot', 'aria-hidden': 'true' },
-      standing === 'running' ? h('circle', { cx: 6, cy: 6, r: 4, className: 'bk-dot-halo violet' }) : null,
-      h('circle', { cx: 6, cy: 6, r: 4, className: `bk-dot-fill ${RUN_DOT[standing] ?? 'quiet'}${standing === 'running' ? ' live' : ''}` }))
+      isLiveStanding(standing) ? h('circle', { cx: 6, cy: 6, r: 4, className: 'bk-dot-halo violet' }) : null,
+      h('circle', { cx: 6, cy: 6, r: 4, className: `bk-dot-fill ${RUN_DOT[standing] ?? 'quiet'}${isLiveStanding(standing) ? ' live' : ''}` }))
 
     /** A realm's runs as one pane of rows, as the TUI's run list reads them, with a small filter in its corner. */
     function RunList({ hearth, selected, select }) {
       const [filter, setFilter] = useState(''), labels = labelsOf(hearth.runs), more = incomplete(hearth)
       const shown = hearth.runs.filter((row) => `${labels.get(row.run_id)} ${row.feature}`.toLowerCase().includes(filter.toLowerCase()))
-      const finished = (row) => !needsYou(row) && !acknowledged(row) && row.verdict.standing !== 'running' && Date.now() - Date.parse(row.last_recorded_at ?? row.created_at) < DAY_MS
+      const finished = (row) => !needsYou(row) && !acknowledged(row) && !isLive(row) && Date.now() - Date.parse(row.last_recorded_at ?? row.created_at) < DAY_MS
       // Every run lists somewhere: an acknowledged quarantine and a run that finished before the last day are Older.
-      const older = (row) => !needsYou(row) && row.verdict.standing !== 'running' && !finished(row)
-      const groups = [['Needs you', needsYou], ['Running', (row) => row.verdict.standing === 'running'], ['Last 24 hours', finished], ['Older', older]]
+      const older = (row) => !needsYou(row) && !isLive(row) && !finished(row)
+      const groups = [['Needs you', needsYou], ['Running', isLive], ['Last 24 hours', finished], ['Older', older]]
         .map(([label, within]) => [label, shown.filter(within)]).filter(([, rows]) => rows.length > 0)
       return pane(`runs · ${atLeast(hearth.runs.length, more)}`, 'Runs', 'bk-runs',
         h('input', { className: 'bk-input bk-filter', 'aria-label': 'Filter runs', placeholder: 'Filter by name…', value: filter, onChange: (event) => setFilter(event.target.value) }),
@@ -460,9 +463,9 @@ window.__ModuleLoader__.load({
     /** The dot each node wears, by Brokkr's closed state-class set (the TUI's `class_for_node`). */
     const DOT = { 'on-phosphor': 'phosphor', 'on-halt': 'halt', 'on-park': 'park', 'in-active': 'violet' }
     /** A phase with no recorded steps, as the TUI's `class_for_phase` colours it: by the run's status when it is current. */
-    const PHASE_DOT = { running: 'phosphor', completed: 'phosphor', awaiting_operator: 'park', stopped: 'halt', stopping: 'park' }
+    const PHASE_DOT = { running: 'phosphor', waiting: 'phosphor', completed: 'phosphor', awaiting_operator: 'park', stopped: 'halt', stopping: 'park' }
     /** The box the current phase wears, by the run's status. */
-    const NOW = { running: 'violet', completed: 'phosphor', awaiting_operator: 'park', stopped: 'halt', stopping: 'park' }
+    const NOW = { running: 'violet', waiting: 'violet', completed: 'phosphor', awaiting_operator: 'park', stopped: 'halt', stopping: 'park' }
 
     /** The ruling that moved the run from `from` to `to`, the latest when it moved there more than once. */
     const rulingOf = (view, from, to) => view.journal.filter((row) => row.ruling !== null && row.ruling.from === from && row.ruling.next === to).at(-1) ?? null
@@ -559,7 +562,7 @@ window.__ModuleLoader__.load({
       const roads = roadsOf(spans, placed, names, edge)
       const width = Math.max(edge + RAIL.pad, ...roads.map((road) => road.depart + RAIL.pad))
       const height = roads.length === 0 ? names + 14 : Math.max(...roads.map((road) => road.y)) + ROAD.hang + 8
-      return { status, driven: status === 'running', placed, spans, roads, y, spread, names, width, height }
+      return { status, driven: isLiveStanding(status), placed, spans, roads, y, spread, names, width, height }
     }
 
     /** What is picked: a phase `{phase}`, a step `{phase, key}`, or an arrow `{arrow: {from, to}}`. */

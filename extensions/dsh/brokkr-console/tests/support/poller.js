@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { brokkrOf } from '../../lib/host/brokkr.js'
 import { FLEET_WINDOW } from '../../lib/host/config.js'
 import { pollerOf } from '../../lib/host/poller.js'
-import { fleetOf } from '../../lib/host/readouts.js'
+import { fleetOf, VIEW_VERSION } from '../../lib/host/readouts.js'
 import { openedOn } from './client.js'
 import { analyticsDoc, commandOf, fleetDoc, json, row, runViewDoc, stubBrokkr } from './world.js'
 
@@ -91,10 +91,10 @@ export async function refusedHint(journal) {
   return { run, page: openedPage(fleetOf(world), run, 'Project Alpha'), brokkr }
 }
 /** A paged `brokkr runs --json`: one window and where the next page starts, as Brokkr states both. */
-export const windowOf = (runs, next = null) => ({ view_version: 29, runs, count: runs.length, next, behind: 0 })
+export const windowOf = (runs, next = null) => ({ view_version: VIEW_VERSION, runs, count: runs.length, next, behind: 0 })
 
 /** `brokkr runs --json --run <id>`: the same page wire, holding that run's one row. */
-export const oneRow = (row) => ({ view_version: 29, runs: [row], count: 1 })
+export const oneRow = (row) => ({ view_version: VIEW_VERSION, runs: [row], count: 1 })
 
 /** `brokkr system realms --json` for `names`, each in `journalOf(name)`'s journal (its own unless told otherwise). */
 export const realmsDoc = (names, journalOf = (name) => `/hearths/${name}/forge.db`) => ({

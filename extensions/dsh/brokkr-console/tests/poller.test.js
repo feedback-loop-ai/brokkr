@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { brokkrOf } from '../lib/host/brokkr.js'
 import { configFrom } from '../lib/host/config.js'
 import { pollerOf } from '../lib/host/poller.js'
-import { fleetOf, ONE_HEARTH } from '../lib/host/readouts.js'
+import { fleetOf, ONE_HEARTH, VIEW_VERSION } from '../lib/host/readouts.js'
 import { WORLD_DATA_TYPES, WorldDataRefused } from '../lib/host/transport.js'
 import { findAll, textOf } from './support/client.js'
 import { RUN, OTHER, attached, fleetAt, openedPage, pasted, polled, heard, realmsDoc, refusedHint, runOf, windowOf } from './support/poller.js'
@@ -129,7 +129,7 @@ test('the runner’s own output bound reaches the run page as Brokkr’s refusal
 test('a one-hearth world’s refusal paints the command without a journal the console did not read', async () => {
   const words = 'brokkr runs inspect was refused: the journal could not be read'
   const hint = `brokkr runs inspect --run=${RUN}`
-  const oneHearth = { view_version: 29, runs: [row({ seq: 12 })], count: 1 }
+  const oneHearth = { view_version: VIEW_VERSION, runs: [row({ seq: 12 })], count: 1 }
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(oneHearth)] },
     { match: ['runs', 'inspect'], responses: [{ stderr: words, code: 1 }] },
@@ -242,4 +242,23 @@ test('M1: a world-data send outside publish is refused at the transport, however
   }
   assert.deepEqual(unrefused, [], 'every world-data send is refused by name, whatever its spelling')
   assert.equal(peer.sent.length, painted, 'a refused send painted nothing')
+})
+
+test('a provider-waiting run on the first page is inspected on poll even when no client has it open', async () => {
+  const waitingRow = row({
+    run_id: OTHER,
+    status: 'running',
+    verdict: { standing: 'waiting', rule: null, reason: null, text: 'waiting on provider', detail: null },
+  })
+  const brokkr = stubBrokkr([
+    { match: ['system', 'realms'], responses: [json(realmsDoc(['brokkr']))] },
+    { match: ['runs', '--limit=100'], responses: [json(windowOf([waitingRow], null))] },
+    { match: ['runs', 'inspect'], responses: [json(runViewDoc({ summary: { ...runViewDoc().summary, run_id: OTHER, status: 'running', status_word: 'waiting', standing: 'waiting', park_reason: null } }))] },
+  ])
+  const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
+  await attached(poller, { view: 'realm', run: null })
+  const inspectedBefore = brokkr.calls().filter((argv) => argv[0] === 'runs' && argv[1] === 'inspect').length
+  await poller.tick()
+  const inspectedAfter = brokkr.calls().filter((argv) => argv[0] === 'runs' && argv[1] === 'inspect').length
+  assert.equal(inspectedAfter, inspectedBefore + 1)
 })

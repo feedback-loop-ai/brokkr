@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import { brokkrOf } from '../lib/host/brokkr.js'
 import { FLEET_WINDOW } from '../lib/host/config.js'
 import { pollerOf } from '../lib/host/poller.js'
-import { ONE_HEARTH } from '../lib/host/readouts.js'
+import { ONE_HEARTH, VIEW_VERSION } from '../lib/host/readouts.js'
 import { buttons, findAll, mountClient, textOf } from './support/client.js'
 import { attached, heard, oneRow, peer, realmsDoc, realmsMap, runOf, runningOf, runningRead, windowOf } from './support/poller.js'
 import { analyticsDoc, commandOf, json, row, runViewDoc, stubBrokkr } from './support/world.js'
@@ -524,7 +524,7 @@ test('review F1: a map repointed before the inspect publishes nothing in a two-h
 test('review F1: a map appearing after a no-map fleet read drops the inspect, and the next poll reads the world whole', async () => {
   const runId = 'alpha-run-0000'
   // The no-map listing names no journal: its row is all the console has.
-  const oldPage = { view_version: 29, runs: [{ ...runOf('alpha', 0), seq: 25 }], count: 1 }
+  const oldPage = { view_version: VIEW_VERSION, runs: [{ ...runOf('alpha', 0), seq: 25 }], count: 1 }
   const newPage = windowOf([{ ...runOf('alpha', 0), seq: 25 }], null)
   const world = {
     journal: './.forge/forge.db',
@@ -760,7 +760,7 @@ test('review residual M2: a poll withholds a fleet its own last map read already
   assert.equal(realms(), 10, 'the next poll adds one map read per read again')
 })
 
-/** The two-hearth map that moves beta to new.db on the `move`th `realms` read; alpha stays on old.db. */
+/** The two-hearth map that moves beta to new.db on the `move`th `system realms` read; alpha stays on old.db. */
 function movedMap(move) {
   const oldMap = realmsMap('/hearths/alpha/old.db')
   const newMap = realmsDoc(['alpha', 'beta'], (name) => (name === 'alpha' ? '/hearths/alpha/old.db' : '/hearths/beta/new.db'))

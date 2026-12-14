@@ -323,7 +323,7 @@ export function pollerOf({ brokkr, pollMs, workspace = null, ask = false }) {
     for (const hearth of fleet.hearths) {
       if (hearth.detail !== null) continue
       for (const row of hearth.runs) {
-        if (row.verdict.standing === 'running') shown.push({ realm: hearth.realm, run_id: row.run_id })
+        if (row.verdict.standing === 'running' || row.verdict.standing === 'waiting') shown.push({ realm: hearth.realm, run_id: row.run_id })
       }
     }
     state.shown = shown

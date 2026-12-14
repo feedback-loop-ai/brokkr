@@ -1,4 +1,4 @@
-// A conversation's folder is placed in a realm by Brokkr's own `realms`
+// A conversation's folder is placed in a realm by Brokkr's own `system realms`
 // readout: inside a realm's folder, or in a git worktree of one. Nothing
 // else is guessed, and git is never run.
 import assert from 'node:assert/strict'

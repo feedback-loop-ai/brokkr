@@ -5,13 +5,13 @@
 // half-read is painted. Fields the console does not paint are left unread.
 
 /** The view wire this console paints: `brokkr_view::VIEW_VERSION`. */
-export const VIEW_VERSION = 29
+export const VIEW_VERSION = 34
 
 /** The graph wire this console paints: `brokkr_view::GRAPH_VIEW_VERSION`, pinned apart from `VIEW_VERSION`. */
 export const GRAPH_VIEW_VERSION = 2
 
 /** The Muninn record version this console reads. */
-const MUNINN_RECORD_VERSION = 1
+export const MUNINN_RECORD_VERSION = 1
 
 /** The label a one-hearth world's runs go under: its listing names no realm. */
 export const ONE_HEARTH = 'this workspace'
@@ -32,7 +32,7 @@ export const namesOfHearth = (realm) => realm.split('+')
  */
 export const isHearthLabel = (value) => typeof value === 'string' && namesOfHearth(value).every(isRealmName)
 
-const STANDINGS = ['quarantined', 'parked', 'running', 'stopping', 'shipped', 'stopped', 'operator_stopped']
+export const STANDINGS = ['quarantined', 'parked', 'running', 'waiting', 'stopping', 'shipped', 'stopped', 'operator_stopped']
 const COMMANDS = ['retry', 'stop', 'resume', 'conclude']
 const ACTIONS = ['dismiss_finding', 'talk_to_reviewer', 'hold', 'answer_here']
 const ADMISSIONS = ['admissible', 'waiting', 'held', 'unjudged']
@@ -397,7 +397,7 @@ function summary(value, path) {
     // The word the view derived, served once: the rail paints it rather
     // than choosing one from the standing and the status (#909).
     status_word: text(value.status_word, `${path}.status_word`),
-    // The shared standing and its why, as `inspect --json` carries them:
+    // The shared standing and its why, as `brokkr runs inspect --json` carries them:
     // a stopping run is not read as running here either (#909).
     standing: word(value.standing, STANDINGS, `${path}.standing`),
     detail: optText(value.detail, `${path}.detail`),
@@ -704,7 +704,7 @@ export function graphOf(doc) {
 
 // ------------------------------------------------------------- transcripts
 
-const TRANSCRIPT_SCHEMA = 'brokkr.transcript/v1'
+export const TRANSCRIPT_SCHEMA = 'brokkr.transcript/v1'
 /** The most of a transcript the console paints: its last turns, each block cut to a bound. */
 const TRANSCRIPT_TURNS = 80
 const BLOCK_CHARS = 4000

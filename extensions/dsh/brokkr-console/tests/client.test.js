@@ -479,3 +479,28 @@ test('a run the fleet no longer lists says so, not that it is being read', () =>
   assert.deepEqual(main, ['Brokkr no longer lists this run.'])
   assert.equal(textOf(client.tree()).includes('Reading the run…'), false)
 })
+
+test('a provider-waiting run lists under Running and paints its waiting label without crashing', () => {
+  const waitingRow = row({
+    run_id: 'cooling-for-provider-0000cccc',
+    title: 'Cooling for provider',
+    status: 'running',
+    phase: 'implement',
+    verdict: { standing: 'waiting', rule: null, reason: null, text: 'waiting on provider', detail: null },
+  })
+  const main = mountClient('main')
+  main.push({ type: 'snapshot', fleet: fleetOf(fleetDoc([['brokkr', [waitingRow]]])), overview: null, run: null })
+  assert.equal(textOf(findAll(main.tree(), (node) => node.props.className === 'bk-status')[0]), '1 running · 0 waiting on you')
+  buttons(main.tree()).find((button) => textOf(button).startsWith('brokkr')).props.onClick()
+  const runs = findAll(main.tree(), (node) => node.props['aria-label'] === 'Runs')[0]
+  assert.deepEqual(findAll(runs, (node) => node.props.className === 'bk-grp').map(textOf), ['Running · 1'])
+  const rowBtn = buttons(runs)[0]
+  assert.equal(textOf(findAll(rowBtn, (node) => node.props.className === 's')[0]), 'waiting')
+  rowBtn.props.onClick()
+  const view = runViewDoc({
+    summary: { ...runViewDoc().summary, run_id: waitingRow.run_id, status: 'running', status_word: 'waiting', standing: 'waiting', park_reason: null },
+  })
+  main.push({ type: 'run', run: { realm: 'brokkr', run_id: waitingRow.run_id, view: runViewOf(view) } })
+  const head = findAll(main.tree(), (node) => node.props.className === 'bk-row bk-graph-head')[0]
+  assert.match(textOf(head), /waiting/)
+})

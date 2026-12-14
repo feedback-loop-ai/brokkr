@@ -52,7 +52,7 @@ test('with no turns, Brokkr’s word for why is kept and nothing is invented', (
  * transcript. Polling is set far off so the listing is read exactly once.
  */
 async function hosted(rules, world = {}) {
-  // A coherent map: the listing's journal is the one `realms` names, so the
+  // A coherent map: the listing's journal is the one `system realms` names, so the
   // snapshot's gate can label the fleet it paints.
   const names = world.names ?? ['brokkr']
   const journalOf = world.journalOf ?? ((name) => `/hearths/${name}/forge.db`)
