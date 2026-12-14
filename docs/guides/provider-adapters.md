@@ -776,8 +776,9 @@ or, when that setting is empty or unset, `$HOME/.pi/agent/auth.json`. The
 copy is mode 0600 in the private agent directory, which is staged inside an
 external `scratch_dir` outside every box-mounted and seat-reachable path, under
 the host root when `scratch_dir` is absent or inside the workdir, and refused
-when an external `scratch_dir` lies inside a mounted box path. Pi can refresh the
-copy in place and retains the refresh token, so the operator's file
+when the selected root lies inside a mounted box path. The path guard
+resolves symbolic links and cannot detect aliases created by operator bind
+mounts. Pi can refresh the copy in place and retains the refresh token, so the operator's file
 needs no write-back.
 
 An unboxed seat needs a later, explicit operator grant. Pi's native read
@@ -795,8 +796,9 @@ provider and model to the pin. Google's API supplies no served model
 identifier in the pi stream.
 
 Cost is not reported. The output count already includes reasoning
-tokens. A 429 with the plan allowance wording is a quota refusal,
-classified as rate-limited on the pre-session refusal path.
+tokens. Pi's appended allowance hint identifies a quota-exhausted 429.
+Its not-on-plan hint produces a model refusal. Other 429s follow the
+engine's retryable rate-limit path.
 Google's third-party pilot ends 2027-01-09. The operator allows
 repository content for the wager and provisional seats. Any promotion
 requires a new decision on repository content. Google may log and review

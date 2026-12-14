@@ -423,10 +423,7 @@ impl HarnessDriver for PiDriver {
             }
         }
         // Capture any final in-turn credential refresh before `_engine_dir` drops.
-        ctx.secrets.refresh();
-        if let Some(err) = ctx.secrets.violation() {
-            return Err(LaunchError::StagedRefresh(err).into());
-        }
+        ctx.secrets.verify_staged().map_err(LaunchError::from)?;
         outcome
     }
 }

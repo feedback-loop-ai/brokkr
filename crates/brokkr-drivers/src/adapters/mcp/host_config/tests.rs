@@ -120,11 +120,9 @@ fn host_stage_root_refuses_box_system_and_declared_binds_without_fallback() {
     assert!(text.contains("/usr/local/var"), "must name root: {text}");
     assert!(text.contains("/usr/local"), "must name bind: {text}");
 
-    // Also verified via outside_seat_paths on an existing toolchain path.
-    let err = outside_seat_paths(Path::new("/usr/local"), cwd, &json!({})).unwrap_err();
     assert_eq!(
-        err.to_string(),
-        "the host temporary directory is inside the seat's paths"
+        outside_seat_paths(Path::new("/usr/local"), cwd, &json!({})).unwrap(),
+        Path::new("/usr/local").canonicalize().unwrap()
     );
 
     // Declared sealed bind must refuse without falling back to host_config_root.
@@ -145,11 +143,38 @@ fn host_stage_root_refuses_box_system_and_declared_binds_without_fallback() {
         "must name bind: {text}"
     );
 
-    // host_config_root failure surfaces as StageRootError::Io.
-    let err = host_stage_root("/tmp", &json!({})).unwrap_err();
-    assert!(
-        matches!(err, StageRootError::Io(_)),
-        "expected StageRootError::Io when /tmp is workdir, got: {err:?}"
+    let temp = Path::new(HOST_TEMP).canonicalize().unwrap();
+    let err = host_stage_root(HOST_TEMP, &json!({})).unwrap_err();
+    assert!(matches!(
+        err,
+        StageRootError::InsideMount { root, bind } if root == temp && bind == temp
+    ));
+}
+
+#[test]
+fn host_stage_root_returns_the_guarded_candidate_after_scratch_symlink_swap() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let external = dir.path().join("external");
+    let scratch = dir.path().join("scratch");
+    for path in [&workdir, &external] {
+        std::fs::create_dir(path).unwrap();
+    }
+    symlink(&external, &scratch).unwrap();
+    let candidate = external.canonicalize().unwrap();
+    let root = host_stage_root_with(
+        workdir.to_str().unwrap(),
+        &json!({"scratch_dir": scratch}),
+        |checked| {
+            assert_eq!(checked, candidate);
+            std::fs::remove_file(&scratch).unwrap();
+            symlink(&workdir, &scratch).unwrap();
+        },
+    )
+    .unwrap();
+    assert_eq!(root, candidate);
+    assert_eq!(
+        scratch.canonicalize().unwrap(),
+        workdir.canonicalize().unwrap()
     );
-    assert!(err.to_string().contains("could not stage pi's private"));
 }

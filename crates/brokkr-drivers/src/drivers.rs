@@ -484,14 +484,16 @@ fn invoke_planned<D: HarnessDriver>(
     run: &mut DriverRun<'_>,
 ) -> Result<Invocation, DriverError> {
     driver.pre_spawn_check(&plan, ctx)?;
-    run.observed_version = version_check::check_launch_version_with_secrets(
+    let observed = version_check::check_launch_version_with_secrets(
         driver.provider_name(),
         driver.version_probe_target(&plan, ctx).as_ref(),
         ctx.input,
         run.probe.requested(),
         &ctx.secrets,
         driver.qualifies_rejoin(&plan),
-    )?;
+    );
+    ctx.secrets.verify_staged().map_err(pi::LaunchError::from)?;
+    run.observed_version = observed?;
     driver.execute(plan, ctx, run)
 }
 

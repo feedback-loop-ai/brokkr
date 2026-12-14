@@ -139,6 +139,8 @@ impl Usage {
 enum Refusal {
     #[error("api_error: pi refused the turn: {0}")]
     Provider(String),
+    #[error("rate_limit: {0}")]
+    RateLimit(String),
     #[error("quota_exhausted: pi's Google AI Ultra plan allowance was reached: {0}")]
     Quota(String),
     #[error("aborted: pi aborted the turn")]
@@ -182,7 +184,7 @@ impl Refusal {
         let words = plain_evidence(self.to_string().as_bytes(), bindings);
         let words = secret::mask_projected(&words, bindings);
         let words = bounded_wire_line(&words, REFUSAL_WORDS_LIMIT);
-        let (class, status) = if matches!(self, Self::Quota(_)) {
+        let (class, status) = if matches!(self, Self::Quota(_) | Self::RateLimit(_)) {
             (RefusalClass::RateLimit, Some(429))
         } else {
             (RefusalClass::Other, None)
@@ -191,19 +193,27 @@ impl Refusal {
     }
 }
 
-/// Pi reports the allowance in Google's error text (decision 0162).
-/// A per-minute or other 429 keeps the ordinary provider error.
+/// Pi 1.9 appends a hint for final Ultra 429s (decision 0162).
+const ULTRA_ALLOWANCE_HINT_END: &str = " Learn more: https://ai.dev/connect";
+const ULTRA_NOT_ON_PLAN_HINT_END: &str =
+    " is not available on the Google AI Ultra plan. Choose another model.";
+
 fn provider_error(pin: &str, words: String) -> Refusal {
-    if split_route(pin).0 == Some(PI_ULTRA_ROUTE)
-        && matches!(
-            words.split_once(|ch: char| ch.is_whitespace() || ch == ':'),
-            Some(("429", _))
-        )
-        && allowance_reached(&words)
+    if split_route(pin).0 != Some(PI_ULTRA_ROUTE)
+        || words
+            .split(|ch: char| ch.is_whitespace() || ch == ':')
+            .next()
+            != Some("429")
     {
+        return Refusal::Provider(words);
+    }
+    if words.ends_with(ULTRA_NOT_ON_PLAN_HINT_END) {
+        return Refusal::Provider(words);
+    }
+    if words.ends_with(ULTRA_ALLOWANCE_HINT_END) {
         return Refusal::Quota(words);
     }
-    Refusal::Provider(words)
+    Refusal::RateLimit(words)
 }
 
 /// Provider API-key environment variables from pi 1.9's `--help` record
@@ -272,39 +282,6 @@ fn signed_out_refusal(pin: &str) -> Refusal {
         Some(var) => Refusal::SignedOut(var),
         None => Refusal::SignedOutProvider(provider.to_owned()),
     }
-}
-
-/// Recorded Google AI Ultra allowance prefixes from pi's
-/// `classifyGoogleInteractionsError` (`docs/evidence/adapters/pi-cli-1-9-google-ai-ultra.md`).
-const ALLOWANCE_PREFIXES: &[&str] = &["reached your monthly ", "reached today's "];
-
-/// Recorded allowance noun phrases that immediately follow [`ALLOWANCE_PREFIXES`]
-/// in a plan-allowance 429 message:
-/// - `reached your monthly Google AI Ultra allowance` / `limit`
-/// - `reached today's Google AI Ultra allowance` / `limit`
-/// - `reached your monthly Google AI Ultra plan allowance` / `limit`
-/// - `reached today's Google AI Ultra plan allowance` / `limit`
-/// - `reached your monthly allowance` / `limit`
-/// - `reached today's allowance` / `limit`
-const ALLOWANCE_PHRASES: &[&str] = &[
-    "Google AI Ultra allowance",
-    "Google AI Ultra limit",
-    "Google AI Ultra plan allowance",
-    "Google AI Ultra plan limit",
-    "allowance",
-    "limit",
-];
-
-fn allowance_reached(words: &str) -> bool {
-    ALLOWANCE_PREFIXES.iter().any(|prefix| {
-        words.match_indices(prefix).any(|(start, _)| {
-            let tail = &words[start + prefix.len()..];
-            ALLOWANCE_PHRASES.iter().any(|phrase| {
-                tail.strip_prefix(phrase)
-                    .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphabetic()))
-            })
-        })
-    })
 }
 
 #[derive(PartialEq, Eq)]

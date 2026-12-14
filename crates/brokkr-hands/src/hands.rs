@@ -200,14 +200,10 @@ pub const HOST_TOOLCHAIN_BINDS: &[&str] = &[
     "/etc/ld.so.conf.d",
 ];
 
-/// Every host path a workspace box can mount from the host: the read-only
-/// system and toolchain set ([`HOST_TOOLCHAIN_BINDS`], read through the box
-/// builder's `Profile::Workspace.system()`), followed by the sealed reach's
-/// worktree, Git directories, private common directories and declared binds.
-///
-/// The workspace box builder and the host stage-root guard both read from this
-/// single source so any mount added to the box is guarded without a second
-/// edit.
+/// System mount sources and sealed roots the workspace box can expose.
+/// A mount may expose only part of a sealed root, as with private Git
+/// directories. Callers account for engine-generated mounts separately.
+/// The complete box mount-plan test checks that these roots cover its sources.
 pub fn workspace_host_mounts(reach: &Sealed) -> Vec<&Path> {
     let mut mounts: Vec<&Path> = namespace::Profile::Workspace
         .system()

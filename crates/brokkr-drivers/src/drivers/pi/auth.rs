@@ -142,7 +142,7 @@ fn walk_value(
         }
         Value::Object(map) => {
             for (key, inner) in map {
-                if !matches!(key.as_str(), "kty" | "crv") {
+                if field != "dpopKey" || !matches!(key.as_str(), "kty" | "crv") {
                     walk_value(&format!("{field}.{key}"), inner, mode, out)?;
                 }
             }
