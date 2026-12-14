@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::Transcript;
 use kind::locator_matches_kind;
 pub use kind::TranscriptKind;
-use recorded::Role;
+pub use recorded::Role;
 
 /// The public document version the command serializes.
 pub const TRANSCRIPT_SCHEMA: &str = "brokkr.transcript/v1";
@@ -110,7 +110,7 @@ impl Block {
 /// One transcript turn as every surface shows it.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Turn {
-    pub role: String,
+    pub role: Role,
     pub ts: String,
     pub blocks: Vec<Block>,
 }
@@ -872,11 +872,7 @@ impl TurnCollector {
         }
         #[cfg(test)]
         let text_bytes: usize = blocks.iter().map(|block| block.text.len()).sum();
-        self.turns.push(Turn {
-            role: role.into_wire(),
-            ts,
-            blocks,
-        });
+        self.turns.push(Turn { role, ts, blocks });
         #[cfg(test)]
         observe::retained_turn(text_bytes, cost);
     }
@@ -2673,7 +2669,7 @@ fn flush_run(
         text.push_str(member.as_str().unwrap_or_default());
     }
     collector.turns.push(Turn {
-        role: Role::Assistant.into_wire(),
+        role: Role::Assistant,
         ts: run_ts.to_string(),
         blocks: vec![Block { kind, text }],
     });

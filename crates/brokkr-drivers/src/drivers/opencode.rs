@@ -25,11 +25,13 @@ impl HarnessDriver for OpencodeDriver {
     }
 
     fn driver_name(&self) -> String {
-        "opencode-cli".into()
+        crate::adapter_data::AdapterKind::Opencode
+            .capability_name()
+            .to_owned()
     }
 
     fn provider_name(&self) -> &'static str {
-        "opencode"
+        crate::adapter_data::AdapterKind::Opencode.command_name()
     }
 
     fn supports_resume(&self) -> bool {

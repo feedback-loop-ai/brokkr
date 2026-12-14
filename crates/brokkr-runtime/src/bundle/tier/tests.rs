@@ -1309,17 +1309,16 @@ fn agy_office_with_effort(model: &str, effort: &str) -> Workspace {
 }
 
 /// [`agy_workspace`] with its `researcher` office hiring `model` alone, at
-/// `high`, an effort all six models take.
+/// `high`, an effort all five models take.
 fn agy_office(model: &str) -> Workspace {
     agy_office_with_effort(model, "high")
 }
 
-/// Decision 0021's addendum of 2026-11-22 (#1252) and #1382: every agy model
-/// holds a work office the realm does not list.
+/// Decision 0021's addendum of 2026-11-22 (#1252), #1382 and #1563: every agy
+/// model holds a work office the realm does not list.
 #[test]
 fn every_agy_model_holds_an_office_no_provisional_list_names() {
     for model in [
-        "agy-argon",
         "agy-carbon",
         "agy-claude-opus",
         "agy-claude-sonnet",
@@ -1367,9 +1366,9 @@ fn the_agy_claude_models_launch_at_their_three_measured_efforts() {
     }
 }
 
-/// Decision 0021's addendum (#1252) and #1382: Neon and Carbon are agy's
-/// judges, so a gate seats either, while Hydrogen, Argon, Claude Opus and
-/// Claude Sonnet draw the refusal of a model outside `judges` (decision 0041
+/// Decision 0021's addendum (#1252), #1382 and #1563: Neon and Carbon are agy's
+/// judges, so a gate seats either, while Hydrogen, Claude Opus and Claude
+/// Sonnet draw the refusal of a model outside `judges` (decision 0041
 /// ruling 3).
 #[test]
 fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() {
@@ -1378,12 +1377,7 @@ fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() 
         let compiled = workspace.compile(seat("researcher", "gate"), &[]);
         assert_eq!(chain(&compiled.unwrap()), [judge]);
     }
-    for model in [
-        "agy-hydrogen",
-        "agy-argon",
-        "agy-claude-opus",
-        "agy-claude-sonnet",
-    ] {
+    for model in ["agy-hydrogen", "agy-claude-opus", "agy-claude-sonnet"] {
         let workspace = agy_office(model);
         let refused = workspace.compile(seat("researcher", "gate"), &[]);
         let Err(CompileError::Invalid(words)) = refused else {
@@ -1399,13 +1393,14 @@ fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() 
     }
 }
 
-/// Agy's example maps six aliases to their base slugs — four Gemini 4 models
-/// holding decision 0021's promotion ruling (#1252) and two Claude 5.5 work
-/// models without a promotion ruling (#1382) — with none marked `provisional`,
-/// Carbon and Neon its judges, and hands that ride no argument (#1224): the
-/// engine HOME's document carries the server.
+/// Agy's example maps five aliases to their base slugs — three Gemini 4 models
+/// holding decision 0021's promotion ruling (#1252, after Argon left Antigravity
+/// CLI 1.5.30 in #1563) and two Claude 5.5 work models without a promotion
+/// ruling (#1382) — with none marked `provisional`, Carbon and Neon its judges,
+/// and hands that ride no argument (#1224): the engine HOME's document carries
+/// the server.
 #[test]
-fn the_agy_example_maps_six_aliases_no_provisional_two_judges_and_argumentless_hands() {
+fn the_agy_example_maps_five_aliases_no_provisional_two_judges_and_argumentless_hands() {
     let workspace = agy_workspace();
     let loaded = Adapters::load(&workspace.path("adapters")).unwrap();
     let agy = loaded.adapter("agy").unwrap();
@@ -1413,7 +1408,6 @@ fn the_agy_example_maps_six_aliases_no_provisional_two_judges_and_argumentless_h
         .map(|(alias, slug)| (alias.as_str(), slug.as_str()))
         .collect();
     let expected = [
-        ("agy-argon", "gemini-4-argon"),
         ("agy-carbon", "gemini-4-carbon"),
         ("agy-claude-opus", "claude-opus-5-5"),
         ("agy-claude-sonnet", "claude-sonnet-5-5"),

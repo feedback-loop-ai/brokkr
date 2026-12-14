@@ -254,15 +254,20 @@ fn r4_masked_rejoin_declines_cold_before_lock() {
     for (label, name, secret_val) in cases {
         let (world, conv, input) = seeded_rejoin_world(b"orig-db", b"orig-brain");
         let bindings = [bound(name, secret_val)];
+        let expected_notice = crate::adapters::escapes::plain_evidence(
+            b"agy rejoin skipped: masking the turn's secret bindings would rewrite the launch row",
+            &bindings,
+        );
         let (inv, _) = assert_declined_before_lock(
             world,
             &conv,
             input,
             &bindings,
             "unverified-harness",
-            Some("agy rejoin skipped: masking the turn's secret bindings would rewrite the launch row"),
+            Some(expected_notice.as_str()),
         );
         assert!(!inv.stderr.contains(UUID_A), "{label}: {}", inv.stderr);
+        assert!(!inv.stderr.contains(secret_val), "{label}: {}", inv.stderr);
     }
 
     let l2c_02 = recorded_box("l2c-02-rejoin-kept.ndjson");

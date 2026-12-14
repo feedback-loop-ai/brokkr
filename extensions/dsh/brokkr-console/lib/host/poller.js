@@ -1,5 +1,5 @@
 // Live refresh (design D5). While a client is connected, the host reads the fleet every few seconds. Every
-// open run is re-read by `inspect` on every poll, and so is every running run the latest first page shows,
+// open run is re-read by `runs inspect` on every poll, and so is every running run the latest first page shows,
 // whether a retained page holds it or not: a page never says a run was dropped. A run's row is read whole
 // from Brokkr's one derivation (`runs --run`), never derived here, and it is fenced by the journal it was
 // read from: a result from a journal the realm no longer names paints nothing. The fleet is pushed whole
@@ -87,7 +87,7 @@ async function identityOf(journal, workspace) {
 }
 
 /**
- * The hearths `brokkr realms --json` names, one per distinct journal, each
+ * The hearths `brokkr system realms --json` names, one per distinct journal, each
  * under the realm names sharing it (Brokkr's `a+b` label and map order);
  * `null` only for the confirmed no-map world (`noMapWorld`, the one rule
  * `here.js` owns), never for a read that did not resolve a map.
@@ -128,7 +128,7 @@ const namedBy = (hearths, journal, names) => journal === null
 
 /**
  * Whether the map re-read after a read still names the journal that read
- * used for its realm. One `brokkr realms` per read is the fence's accepted
+ * used for its realm. One `brokkr system realms` per read is the fence's accepted
  * cost; only the confirmed no-map world (`noMapWorld`) confirms a null
  * journal, and every other refusal withholds the publication. The map is
  * kept in `seen`, when a poll keeps one, so every later pending publication
@@ -284,7 +284,7 @@ export function pollerOf({ brokkr, pollMs, workspace = null, ask = false }) {
    * into are kept for the hearth on screen, keyed by its realm and journal,
    * while the first page still ends where they began, and let go otherwise.
    * An open run is never taken from or closed by this listing: it is read by
-   * `inspect` in the poll that follows.
+   * `runs inspect` in the poll that follows.
    */
   async function readFleet(seen = null) {
     const generation = ++state.generation
@@ -323,7 +323,7 @@ export function pollerOf({ brokkr, pollMs, workspace = null, ask = false }) {
     for (const hearth of fleet.hearths) {
       if (hearth.detail !== null) continue
       for (const row of hearth.runs) {
-        if (row.verdict.standing === 'running') shown.push({ realm: hearth.realm, run_id: row.run_id })
+        if (row.verdict.standing === 'running' || row.verdict.standing === 'waiting') shown.push({ realm: hearth.realm, run_id: row.run_id })
       }
     }
     state.shown = shown

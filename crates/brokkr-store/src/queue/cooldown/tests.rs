@@ -302,7 +302,7 @@ fn an_append_with_no_rows_does_not_touch_the_cool_down_table() {
     store
         .conn
         .execute_batch(
-            "UPDATE meta SET value = '9' WHERE key = 'queue_schema';
+            "UPDATE meta SET value = '10' WHERE key = 'queue_schema';
              DROP TABLE provider_cooldowns;",
         )
         .unwrap();
@@ -327,7 +327,10 @@ fn a_rows_bearing_append_on_an_unknown_version_writes_no_row() {
     let mut store = journal(dir.path());
     store
         .conn
-        .execute("UPDATE meta SET value = '9' WHERE key = 'queue_schema'", [])
+        .execute(
+            "UPDATE meta SET value = '10' WHERE key = 'queue_schema'",
+            [],
+        )
         .unwrap();
     let event = append(&mut store, "run-a", &[row("a", "claude", "first", at(60))]).unwrap();
     assert_eq!(event.seq, 2);
@@ -933,7 +936,10 @@ fn a_cool_down_reader_refuses_an_unknown_queue_version() {
     append(&mut store, "run-a", &[row("a", "claude", "first", at(60))]).unwrap();
     store
         .conn
-        .execute("UPDATE meta SET value = '9' WHERE key = 'queue_schema'", [])
+        .execute(
+            "UPDATE meta SET value = '10' WHERE key = 'queue_schema'",
+            [],
+        )
         .unwrap();
     let now = at(0);
     for error in [
@@ -942,12 +948,12 @@ fn a_cool_down_reader_refuses_an_unknown_queue_version() {
     ] {
         assert_eq!(
             error.to_string(),
-            "queue storage 9 unsupported (want 8)",
+            "queue storage 10 unsupported (want 9)",
             "{error:?}"
         );
         assert!(matches!(
             error,
-            StoreError::Queue(QueueRefusal::SchemaMismatch { found: 9 })
+            StoreError::Queue(QueueRefusal::SchemaMismatch { found: 10 })
         ));
     }
 }

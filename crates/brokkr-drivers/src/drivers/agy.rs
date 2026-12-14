@@ -25,11 +25,13 @@ impl HarnessDriver for AgyDriver {
     }
 
     fn driver_name(&self) -> String {
-        "agy-cli".to_string()
+        crate::adapter_data::AdapterKind::Agy
+            .capability_name()
+            .to_owned()
     }
 
     fn provider_name(&self) -> &'static str {
-        "agy"
+        crate::adapter_data::AdapterKind::Agy.command_name()
     }
 
     fn supports_resume(&self) -> bool {

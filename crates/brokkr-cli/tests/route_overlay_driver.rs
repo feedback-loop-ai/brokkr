@@ -19,6 +19,8 @@ use brokkr_runtime::{Bundle, Engine, Invocation};
 use brokkr_store::Store;
 use serde_json::{json, Value};
 
+use crate::qoder_driver::env_guard::EnvGuard;
+
 /// The shipped route overlay the driver's own tests use, byte for byte.
 const OVERLAY: &[u8] =
     include_bytes!("../../brokkr-drivers/src/adapters/route_overlay/spark_glm_route.yml");
@@ -247,6 +249,11 @@ fn real_fixture() -> (tempfile::TempDir, PathBuf, Bundle) {
 /// what the journal holds are printed, which libtest shows only for a test
 /// that fails, so a failure says why its run ended (#1082).
 fn run(run: &Path, bundle: Bundle) -> Vec<brokkr_core::envelope::EventEnvelope> {
+    // This test runs in its own engine process. Give its broker a private
+    // coordination root so other test engines cannot spend its admission budget.
+    let home = tempfile::tempdir().unwrap();
+    let mut env = EnvGuard::lock();
+    env.set("HOME", home.path().canonicalize().unwrap());
     std::fs::create_dir_all(run.join("work")).unwrap();
     let store = Store::open(&run.join("forge.db")).unwrap();
     let mut engine = Engine::start(store, bundle, "route", Some(run.to_path_buf())).unwrap();

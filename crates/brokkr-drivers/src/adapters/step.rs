@@ -2,10 +2,11 @@
 
 use serde_json::{json, Value};
 
+use crate::adapter_data::AdapterKind;
+use crate::drivers::secret_mask::AttemptSecrets;
+
 use super::probe::seat_checkpoint;
 use super::row::CapturedId;
-use super::AdapterKind;
-use crate::drivers::secret_mask::AttemptSecrets;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Step {
@@ -18,9 +19,14 @@ pub(crate) enum Step {
     ItemStarted,
     ItemCompleted,
     TurnCompleted,
+    SessionFinished(AdapterKind),
 }
 
 impl Step {
+    pub(super) fn as_str(self) -> &'static str {
+        self.word()
+    }
+
     pub(super) fn word(self) -> &'static str {
         match self {
             Self::Transcript => "transcript",
@@ -32,6 +38,7 @@ impl Step {
             Self::ItemStarted => "item-started",
             Self::ItemCompleted => "item-completed",
             Self::TurnCompleted => "turn-completed",
+            Self::SessionFinished(kind) => kind.session_finished(),
         }
     }
 }
@@ -39,7 +46,10 @@ impl Step {
 /// A checkpoint proves work only beyond the two pre-session steps.
 pub(super) fn begins_work(step: Step) -> bool {
     match step {
-        Step::Transcript | Step::HarnessStarted | Step::RootRetracted => false,
+        Step::Transcript
+        | Step::HarnessStarted
+        | Step::RootRetracted
+        | Step::SessionFinished(_) => false,
         Step::ExecStarted
         | Step::SeatTurn
         | Step::TurnStarted
@@ -57,7 +67,7 @@ pub(crate) struct Emitted {
 
 impl Emitted {
     pub(crate) fn new(step: Step, mut row: Value) -> Self {
-        row["step"] = Value::String(step.word().into());
+        row["step"] = Value::String(step.as_str().into());
         Self {
             step,
             row,

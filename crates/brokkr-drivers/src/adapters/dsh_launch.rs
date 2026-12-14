@@ -12,9 +12,14 @@ use crate::transcript::DshHome;
 pub(super) fn dsh_child_env_for<'a>(
     home: &'a DshHome,
     facts: &'a GitFacts,
+    git_config: Option<&'a str>,
 ) -> Vec<(&'a str, &'a str)> {
     use crate::hands::environment::{inherited_git_group_closed, seat_git_environment};
-    let mut env = vec![inherited_git_group_closed(), seat_git_environment()];
+    let (key, plain) = seat_git_environment();
+    let mut env = vec![
+        inherited_git_group_closed(),
+        (key, git_config.unwrap_or(plain)),
+    ];
     env.extend(home.child_home().map(|home| ("DSH_HOME", home)));
     for (key, value) in &facts.identity {
         env.push((key, value));
@@ -146,7 +151,7 @@ pub(crate) fn invoke_dsh_launch_observed(
             Value::String(EFFORT_NOT_APPLICABLE.to_string()),
         );
     }
-    let mut hold = LaunchHold::new("deepseek", launch.plan());
+    let mut hold = LaunchHold::new(AdapterKind::Dsh.checkpoint_harness(), launch.plan());
     let mut watch = prepare_dsh_watch(
         &launch,
         bindings,
@@ -424,15 +429,15 @@ impl DshStreamState<'_> {
 /// the launch and bindings it serves, and the mutable state its passes fold
 /// into. A parameter object, so the route takes one bundle rather than ten
 /// positional arguments (decision 0071 rulings 4 and 10).
-struct DshStreamCall<'a> {
-    command: &'a [String],
-    mode: crate::adapter_data::DshStreamMode,
-    launch: &'a DshLaunch,
-    bindings: &'a [secret::BoundSecret],
-    probe: &'a mut ProbeAnswer,
-    watch: &'a mut DshRootWatch,
-    hold: &'a mut LaunchHold,
-    session_meta: &'a mut Map<String, Value>,
+pub(super) struct DshStreamCall<'a> {
+    pub(super) command: &'a [String],
+    pub(super) mode: crate::adapter_data::DshStreamMode,
+    pub(super) launch: &'a DshLaunch,
+    pub(super) bindings: &'a [secret::BoundSecret],
+    pub(super) probe: &'a mut ProbeAnswer,
+    pub(super) watch: &'a mut DshRootWatch,
+    pub(super) hold: &'a mut LaunchHold,
+    pub(super) session_meta: &'a mut Map<String, Value>,
 }
 
 /// The qualified `--output-format stream-json` exchange (task 8.8(d)):
@@ -450,6 +455,21 @@ fn invoke_dsh_stream_json(
     call: DshStreamCall<'_>,
     emit: &mut impl FnMut(&Emitted),
     observer: &mut impl FnMut(&DshObservation),
+    wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
+) -> Result<DshRun, String> {
+    invoke_dsh_stream_json_with(call, read_stdout_lines, emit, observer, wait)
+}
+
+/// [`invoke_dsh_stream_json`] with a substitutable stdout line reader, so a
+/// test can supply a pre-populated channel without a reader thread racing the
+/// idle poll timeout (decision 0071 ruling 2).
+pub(super) fn invoke_dsh_stream_json_with(
+    call: DshStreamCall<'_>,
+    read_stdout: impl FnOnce(
+        std::process::ChildStdout,
+    ) -> std::sync::mpsc::Receiver<std::io::Result<String>>,
+    emit: &mut impl FnMut(&Emitted),
+    observer: &mut impl FnMut(&DshObservation),
     mut wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
 ) -> Result<DshRun, String> {
     let DshStreamCall {
@@ -464,7 +484,7 @@ fn invoke_dsh_stream_json(
     } = call;
     let (mut child, stderr_thread) =
         spawn_dsh(command, &launch.workdir, Stdio::piped(), launch, bindings)?;
-    let reads = read_stdout_lines(child.stdout.take().expect("piped"));
+    let reads = read_stdout(child.stdout.take().expect("piped"));
     let mut turns = 0u64;
     let mut tail = DshTail::default();
     let mut state = DshStreamState {
@@ -518,7 +538,7 @@ fn invoke_dsh_stream_json(
 
 /// The child's stdout, read line by line on its own thread so the
 /// transcript is polled on every pass whether stdout speaks or not.
-fn read_stdout_lines(
+pub(super) fn read_stdout_lines(
     stdout: std::process::ChildStdout,
 ) -> std::sync::mpsc::Receiver<std::io::Result<String>> {
     let (lines, reads) = std::sync::mpsc::channel();
@@ -622,6 +642,39 @@ fn probe_command(
     harness_command(&command, workdir, &dsh_child_env(launch), bindings)
 }
 
+/// The Git facts and optional scoped environment for a dsh child.
+pub(super) fn git_context(workdir: &str, input: &Value) -> (GitFacts, Option<String>) {
+    use crate::hands::{git_facts_for, HandsBoundary};
+    if workdir.is_empty() {
+        return (GitFacts::default(), None);
+    }
+    let path = Path::new(workdir);
+    match mcp::sealed_container(input) {
+        Some(_) => (
+            git_facts_for(path, HandsBoundary::Container),
+            Some(crate::hands::environment::seat_git_environment_for(path).1),
+        ),
+        None => (git_facts_for(path, HandsBoundary::Namespace), None),
+    }
+}
+
+/// Spawn one dsh child with the given stdout disposition, and drain its
+/// stderr on a thread so a chatty session cannot deadlock the fold.
+pub(super) fn spawn_dsh(
+    command: &[String],
+    workdir: &str,
+    stdout: Stdio,
+    launch: &DshLaunch,
+    bindings: &[secret::BoundSecret],
+) -> Result<(Spawned, StderrCapture), String> {
+    let env = dsh_child_env(launch);
+    spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
+}
+
+pub(crate) fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
+    dsh_child_env_for(&launch.home, &launch.facts, launch.git_config.as_deref())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -635,6 +688,7 @@ mod tests {
         let root = dir.join("root");
         std::fs::create_dir_all(&root).unwrap();
         DshLaunch {
+            git_config: None,
             command: vec!["/nonexistent/dsh".to_string()],
             rejoining: None,
             refusal: None,

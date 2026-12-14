@@ -8,7 +8,9 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::storage::{latch_row, queue_stored, STANDING_LATCH, STANDING_PIN};
-use super::{record, standing, Attribution, EntryId, EntryState, Latch, QueueRefusal};
+use super::{
+    realm_of_payload, record, standing, Attribution, EntryId, EntryState, Latch, QueueRefusal,
+};
 use crate::StoreError;
 
 /// What a caller read of a waiting entry before it writes beside it: the
@@ -125,6 +127,9 @@ pub(super) fn beside_in_tx(
         return Err(refusal.into());
     }
     fenced(tx, entry, beside, seen)?;
+    if let Beside::Pin = beside {
+        realm_of_payload(text)?;
+    }
     let seq = record(tx, entry, beside.word(), None, by)?;
     tx.execute(beside.insert(), params![seq, entry.0, text])?;
     Ok(())

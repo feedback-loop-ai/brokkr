@@ -884,16 +884,16 @@ its site boxes its hands: there it is boxed at level 3 (#1224), as
 it runs under is the engine's for one turn; the paragraph on kept transcripts
 and rejoin state, further down, states when it now rejoins the conversation it
 kept (#1227). Its trust tier is `trusted`; on
-2026-11-22 the operator ruled `agy` trusted, promoted the four Gemini 4
-aliases it named (`agy-neon`, `agy-carbon`, `agy-hydrogen` and
-`agy-argon`), and named `agy-neon` and `agy-carbon` its judges, recorded
+2026-11-22 the operator ruled `agy` trusted, promoted the Gemini 4
+aliases (`agy-neon`, `agy-carbon` and `agy-hydrogen` remain in the example
+adapter), and named `agy-neon` and `agy-carbon` its judges, recorded
 in decision 0021's
 [addendum](../decisions/0021-model-policy.md#addendum--2026-11-22-operator-ruled-agy-is-trusted-its-four-models-are-promoted-and-neon-and-carbon-are-its-judges)
 (#1252). `agy-claude-opus` and `agy-claude-sonnet` are work models
 (#1382), and promoting either needs its own ruling after an eval. None of
-the six is held to `provisional_offices`; which offices a seat holds is
+the five is held to `provisional_offices`; which offices a seat holds is
 ruled by its gates, realms and capabilities, and a gate refuses
-`agy-hydrogen`, `agy-argon`, `agy-claude-opus` and `agy-claude-sonnet`,
+`agy-hydrogen`, `agy-claude-opus` and `agy-claude-sonnet`,
 which are not in `judges`. A judge's seat may be boxed or unboxed, and
 unboxed, agy's write tools are on and an edit it leaves uncommitted is not
 caught, as for a claude gate under `acceptEdits`
@@ -909,15 +909,15 @@ stdin. Which fact is from which version is
 
 The adapter ships as an example, `docs/examples/adapters/agy.json`, for
 the reason Qoder's does: `brokkr init` does not write it, and a world
-copies it into its adapters directory. It maps the four Gemini 4 models
-and the two Claude 5.5 models to their base slugs:
+copies it into its adapters directory. It maps the three Gemini 4 models
+and the two Claude 5.5 models to their base slugs (Antigravity CLI 1.5.30
+no longer lists Argon):
 
 | Alias | Agy model | Efforts |
 |---|---|---|
 | `agy-neon` | `gemini-4-neon` | `low`, `medium`, `high`, `xhigh` |
 | `agy-carbon` | `gemini-4-carbon` | `low`, `medium`, `high` |
 | `agy-hydrogen` | `gemini-4-hydrogen` | `low`, `medium`, `high`, `xhigh` |
-| `agy-argon` | `gemini-4-argon` | `low`, `medium`, `high` |
 | `agy-claude-opus` | `claude-opus-5-5` | `low`, `medium`, `high` |
 | `agy-claude-sonnet` | `claude-sonnet-5-5` | `low`, `medium`, `high` |
 
@@ -927,7 +927,7 @@ and promotion is a separate ruling under decision
 
 The model flag is `--model` and the effort flag `--effort`. The adapter
 declares `low`, `medium`, `high` and `xhigh`, because an adapter's
-efforts are one list for all its models. Carbon, Argon, Claude Opus and
+efforts are one list for all its models. Carbon, Claude Opus and
 Claude Sonnet have no `xhigh`: the CLI refuses it with exit 1, and the
 seat is refused as a launch refusal. A slug that already names an effort,
 such as `gemini-4-neon-high`, beside a different `--effort`, is refused
@@ -1054,8 +1054,10 @@ after the gate admitted it; a call left at `ACTIVE`, as `l2-14-kill-group`
 records, yields no row, and an unadmitted `ERROR` yields none), and a
 `search_web` call is stamped with its tool, capability, dialect and call id
 only under a held `web-search` capability (an unheld call, as
-`web25-01-off-search` records, is refused and yields no checkpoint). For a
-tool step the reader reads `step_type`, `state`, `tool_name` (strict string
+`web25-01-off-search` records, is refused and yields no checkpoint). A call
+that agy itself denies can still appear in the journal as a use when its step
+reads `DONE`, because agy names only the kind of action it denied and no step
+id. For a tool step the reader reads `step_type`, `state`, `tool_name` (strict string
 when present), `conversation_id`, `step_index`, and on a confirmed rejoin
 `usage` (not read on a cold turn), and does not read `tool_info`; its search
 query and tool arguments are not journaled, by the seat record's rule, and
@@ -1074,7 +1076,9 @@ adapter declares no 'selection' list flags to express it with` — and must
 declare `web-search` ON as `unsupported` or `unmeasured` instead (or
 declare `native_capabilities` as `unmeasured` when the wrapper's own
 controls are unmeasured, or supply top-level `selection` list flags if the
-wrapper accepts them).
+wrapper accepts them). An adapter that wraps brokkr's own `agy` driver behind
+a command of its own is not a supported shape, and is refused at launch by the
+`agy` driver's floor.
 
 **A command without a box runs on a terminal.** A command an unboxed agy
 seat runs through agy's own `run_command` is given a pseudo-terminal as
@@ -1142,8 +1146,8 @@ office's grants.
 
 The boxed seat stands as the unboxed one does since decision 0021's
 [addendum](../decisions/0021-model-policy.md#addendum--2026-11-22-operator-ruled-agy-is-trusted-its-four-models-are-promoted-and-neon-and-carbon-are-its-judges):
-trusted, the four Gemini 4 aliases it named (`agy-neon`, `agy-carbon`,
-`agy-hydrogen` and `agy-argon`) promoted (while `agy-claude-opus` and
+trusted, the Gemini 4 aliases (`agy-neon`, `agy-carbon` and
+`agy-hydrogen`) promoted (while `agy-claude-opus` and
 `agy-claude-sonnet` are work models whose promotion needs its own ruling
 after an eval, #1382), and a gate open to Neon and Carbon alone. Like the unboxed work seat, the boxed work seat (`boundary: "namespace"`,
 `hands: "boxed"`) rejoins on 1.5.20 under its
@@ -1434,8 +1438,9 @@ one pure `refusal_to_start` predicate over a single `result_path` observation
 made immediately after `agy` exits and passed on `Invocation` to
 `run_seat_with`); no `init` with a conversation; an id that is not a UUID; a
 source that is not a regular file reached without a symbolic link; a file over
-the bound; a reference the reader's rule rejects (relative operator `HOME`, or
-a `HOME` containing a control character such as a newline); a row the turn's
+the bound; a reference the reader's rule rejects (a `HOME` containing a
+control character such as a newline; a relative operator `HOME` is refused at
+launch first); a row the turn's
 masking would change (checked by building the exact emitted transcript row and
 passing it through the shared path's `probe::seat_row`, keeping nothing and
 recording `none` with a typed notice naming no value if any byte differs from
@@ -1482,8 +1487,9 @@ repeated, or non-UUID `conversation_id` yields the `InvalidId` notice and
 `none` without affecting model-pin confirmation or the turn's verdict. Before
 publishing, the driver applies the same home and path rule the run view uses
 (`brokkr-core`'s shared `is_valid_transcript_home` and
-`is_clean_transcript_path`), so a relative `HOME` or a `HOME` with a newline
-or other control character keeps nothing with a typed notice. Every component
+`is_clean_transcript_path`), so a `HOME` with a newline or other control
+character keeps nothing with a typed notice (a relative operator `HOME` is
+refused at launch first). Every component
 from the engine HOME down to the transcript file is opened without following a
 symbolic link and the leaf must be a regular file; and the copy is bounded at
 32 MiB (the shared `TRANSCRIPT_SOURCE_CAP`). Ancestors above `agy-conversations` (`~/.local/state/brokkr` and up) are

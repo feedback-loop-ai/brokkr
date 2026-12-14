@@ -9,11 +9,11 @@ import { test } from 'node:test'
 import { brokkrOf } from '../lib/host/brokkr.js'
 import { configFrom } from '../lib/host/config.js'
 import { pollerOf } from '../lib/host/poller.js'
-import { fleetOf, ONE_HEARTH } from '../lib/host/readouts.js'
+import { fleetOf, ONE_HEARTH, VIEW_VERSION } from '../lib/host/readouts.js'
 import { WORLD_DATA_TYPES, WorldDataRefused } from '../lib/host/transport.js'
 import { findAll, textOf } from './support/client.js'
 import { RUN, OTHER, attached, fleetAt, openedPage, pasted, polled, heard, realmsDoc, refusedHint, runOf, windowOf } from './support/poller.js'
-import { analyticsDoc, fleetDoc, json, row, runViewDoc, stubBrokkr } from './support/world.js'
+import { analyticsDoc, commandOf, fleetDoc, json, row, runViewDoc, stubBrokkr } from './support/world.js'
 
 test('an open run is re-read on every poll, and only for the client that has it open', async () => {
   const { poller, calls } = polled(
@@ -23,16 +23,16 @@ test('an open run is re-read on every poll, and only for the client that has it 
   )
   const open = await attached(poller, { view: 'realm', run: { realm: 'brokkr', run_id: RUN } })
   const elsewhere = await attached(poller, { view: 'analytics', run: null })
-  const before = calls().filter((verb) => verb === 'inspect').length
+  const before = calls().filter((verb) => verb === 'runs inspect').length
   open.sent.length = 0
   elsewhere.sent.length = 0
 
   await poller.tick() // only the other run moved; the open run is still read
-  assert.equal(calls().filter((verb) => verb === 'inspect').length, before + 1)
+  assert.equal(calls().filter((verb) => verb === 'runs inspect').length, before + 1)
   assert.deepEqual(open.sent.map((message) => message.type), ['fleet'])
 
   await poller.tick() // the open run moved
-  assert.equal(calls().filter((verb) => verb === 'inspect').length, before + 2)
+  assert.equal(calls().filter((verb) => verb === 'runs inspect').length, before + 2)
   assert.deepEqual(open.sent.map((message) => message.type), ['fleet', 'fleet', 'run'])
   assert.deepEqual(elsewhere.sent.map((message) => message.type), ['fleet', 'fleet'])
 })
@@ -68,18 +68,18 @@ test('the question boxes are off unless BROKKR_CONSOLE_ASK is 1, and the snapsho
 })
 
 test('a refused read reaches the open client as Brokkr’s words and the command the console ran, in the snapshot and after the head moves', async () => {
-  const words = 'brokkr inspect was refused: the journal moved beneath the read'
-  const hint = `brokkr inspect --run=${RUN} --db=/hearths/brokkr/forge.db`
+  const words = 'brokkr runs inspect was refused: the journal moved beneath the read'
+  const hint = `brokkr runs inspect --run=${RUN} --db=/hearths/brokkr/forge.db`
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsDoc(['brokkr']))] },
+    { match: ['system', 'realms'], responses: [json(realmsDoc(['brokkr']))] },
     { match: ['runs'], responses: [fleetAt(12), fleetAt(13)] },
-    { match: ['inspect'], responses: [{ stderr: words, code: 1 }] },
+    { match: ['runs', 'inspect'], responses: [{ stderr: words, code: 1 }] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', run: { realm: 'brokkr', run_id: RUN } })
   const refused = { realm: 'brokkr', run_id: RUN, view: null, refused: words, hint }
   assert.deepEqual(client.sent[0].run, refused)
-  assert.deepEqual(brokkr.calls().find((argv) => argv[0] === 'inspect'), ['inspect', `--run=${RUN}`, '--db=/hearths/brokkr/forge.db', '--json'])
+  assert.deepEqual(brokkr.calls().find((argv) => commandOf(argv) === 'runs inspect'), ['runs', 'inspect', `--run=${RUN}`, '--db=/hearths/brokkr/forge.db', '--json'])
 
   client.sent.length = 0
   await poller.tick()
@@ -91,9 +91,9 @@ test('a run absent from the fleet reaches the open client as not listed, in the 
   const other = row({ run_id: OTHER, seq: 3, title: 'Lane detection v2' })
   const without = json(fleetDoc([['brokkr', [other]]]))
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsDoc(['brokkr']))] },
+    { match: ['system', 'realms'], responses: [json(realmsDoc(['brokkr']))] },
     { match: ['runs'], responses: [fleetAt(12), without] },
-    { match: ['inspect'], responses: [json(runViewDoc())] },
+    { match: ['runs', 'inspect'], responses: [json(runViewDoc())] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', run: { realm: 'brokkr', run_id: RUN } })
@@ -109,12 +109,12 @@ test('a run absent from the fleet reaches the open client as not listed, in the 
 })
 
 test('the runner’s own output bound reaches the run page as Brokkr’s refusal and the command that reads that journal', async () => {
-  const words = 'brokkr inspect printed more than the console reads'
-  const hint = `brokkr inspect --run=${RUN} --db=/hearths/brokkr/forge.db`
+  const words = 'brokkr runs inspect printed more than the console reads'
+  const hint = `brokkr runs inspect --run=${RUN} --db=/hearths/brokkr/forge.db`
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsDoc(['brokkr']))] },
+    { match: ['system', 'realms'], responses: [json(realmsDoc(['brokkr']))] },
     { match: ['runs'], responses: [fleetAt(12)] },
-    { match: ['inspect'], responses: [{ bytes: 8193 }] },
+    { match: ['runs', 'inspect'], responses: [{ bytes: 8193 }] },
   ], { maxBytes: 8192 })
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', run: { realm: 'brokkr', run_id: RUN } })
@@ -127,18 +127,18 @@ test('the runner’s own output bound reaches the run page as Brokkr’s refusal
 })
 
 test('a one-hearth world’s refusal paints the command without a journal the console did not read', async () => {
-  const words = 'brokkr inspect was refused: the journal could not be read'
-  const hint = `brokkr inspect --run=${RUN}`
-  const oneHearth = { view_version: 29, runs: [row({ seq: 12 })], count: 1 }
+  const words = 'brokkr runs inspect was refused: the journal could not be read'
+  const hint = `brokkr runs inspect --run=${RUN}`
+  const oneHearth = { view_version: VIEW_VERSION, runs: [row({ seq: 12 })], count: 1 }
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(oneHearth)] },
-    { match: ['inspect'], responses: [{ stderr: words, code: 1 }] },
+    { match: ['runs', 'inspect'], responses: [{ stderr: words, code: 1 }] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', run: { realm: ONE_HEARTH, run_id: RUN } })
   const run = client.sent[0].run
   assert.deepEqual(run, { realm: ONE_HEARTH, run_id: RUN, view: null, refused: words, hint })
-  assert.deepEqual(brokkr.calls().find((argv) => argv[0] === 'inspect'), ['inspect', `--run=${RUN}`, '--json'])
+  assert.deepEqual(brokkr.calls().find((argv) => commandOf(argv) === 'runs inspect'), ['runs', 'inspect', `--run=${RUN}`, '--json'])
 
   const page = openedPage(fleetOf(oneHearth), run, ONE_HEARTH)
   assert.deepEqual(findAll(page.tree(), (node) => String(node.props.className).includes('bk-hint') && textOf(node) === hint).map(textOf), [hint])
@@ -147,17 +147,17 @@ test('a one-hearth world’s refusal paints the command without a journal the co
 test('a refused-run hint keeps a journal path with a space as one pasteable argument', async () => {
   const journal = '/hearths/Project Alpha/forge.db'
   const { run, page, brokkr } = await refusedHint(journal)
-  assert.deepEqual(brokkr.calls().find((argv) => argv[0] === 'inspect'), ['inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
+  assert.deepEqual(brokkr.calls().find((argv) => commandOf(argv) === 'runs inspect'), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
   const painted = findAll(page.tree(), (node) => String(node.props.className).includes('bk-hint') && textOf(node) === run.hint).map(textOf)
   assert.deepEqual(painted, [run.hint])
-  assert.deepEqual(pasted(run.hint), ['inspect', `--run=${RUN}`, `--db=${journal}`])
+  assert.deepEqual(pasted(run.hint), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`])
 })
 
 test('a refused-run hint keeps repeated spaces and a tab in its journal path, and the paint shows them', async () => {
   const journal = '/hearths/Project  \tAlpha/forge.db'
   const { run, page, brokkr } = await refusedHint(journal)
-  assert.deepEqual(brokkr.calls().find((argv) => argv[0] === 'inspect'), ['inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
-  assert.deepEqual(pasted(run.hint), ['inspect', `--run=${RUN}`, `--db=${journal}`])
+  assert.deepEqual(brokkr.calls().find((argv) => commandOf(argv) === 'runs inspect'), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
+  assert.deepEqual(pasted(run.hint), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`])
   const painted = findAll(page.tree(), (node) => String(node.props.className).includes('bk-hint') && textOf(node) === run.hint).map(textOf)
   assert.deepEqual(painted, [run.hint])
   assert.match(readFileSync(new URL('../lib/console.css', import.meta.url), 'utf8'), /\.bk-hint\{[^}]*white-space:pre-wrap/)
@@ -166,8 +166,8 @@ test('a refused-run hint keeps repeated spaces and a tab in its journal path, an
 test('a refused-run hint keeps an apostrophe in its journal path as one pasteable argument', async () => {
   const journal = "/hearths/val's/forge.db"
   const { run, page, brokkr } = await refusedHint(journal)
-  assert.deepEqual(brokkr.calls().find((argv) => argv[0] === 'inspect'), ['inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
-  assert.deepEqual(pasted(run.hint), ['inspect', `--run=${RUN}`, `--db=${journal}`])
+  assert.deepEqual(brokkr.calls().find((argv) => commandOf(argv) === 'runs inspect'), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
+  assert.deepEqual(pasted(run.hint), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`])
   const painted = findAll(page.tree(), (node) => String(node.props.className).includes('bk-hint') && textOf(node) === run.hint).map(textOf)
   assert.deepEqual(painted, [run.hint])
 })
@@ -175,8 +175,8 @@ test('a refused-run hint keeps an apostrophe in its journal path as one pasteabl
 test('a refused-run hint keeps a Unicode journal path as one pasteable argument', async () => {
   const journal = '/hearths/Ærø ☃/forge.db'
   const { run, page, brokkr } = await refusedHint(journal)
-  assert.deepEqual(brokkr.calls().find((argv) => argv[0] === 'inspect'), ['inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
-  assert.deepEqual(pasted(run.hint), ['inspect', `--run=${RUN}`, `--db=${journal}`])
+  assert.deepEqual(brokkr.calls().find((argv) => commandOf(argv) === 'runs inspect'), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
+  assert.deepEqual(pasted(run.hint), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`])
   const painted = findAll(page.tree(), (node) => String(node.props.className).includes('bk-hint') && textOf(node) === run.hint).map(textOf)
   assert.deepEqual(painted, [run.hint])
 })
@@ -184,8 +184,8 @@ test('a refused-run hint keeps a Unicode journal path as one pasteable argument'
 test('a refused-run hint keeps shell syntax in its journal path inert', async () => {
   const journal = '/hearths/$(touch pwned)`; touch pwned`/forge.db'
   const { run, page, brokkr } = await refusedHint(journal)
-  assert.deepEqual(brokkr.calls().find((argv) => argv[0] === 'inspect'), ['inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
-  assert.deepEqual(pasted(run.hint), ['inspect', `--run=${RUN}`, `--db=${journal}`])
+  assert.deepEqual(brokkr.calls().find((argv) => commandOf(argv) === 'runs inspect'), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`, '--json'])
+  assert.deepEqual(pasted(run.hint), ['runs', 'inspect', `--run=${RUN}`, `--db=${journal}`])
   assert.equal(existsSync('pwned'), false)
   const painted = findAll(page.tree(), (node) => String(node.props.className).includes('bk-hint') && textOf(node) === run.hint).map(textOf)
   assert.deepEqual(painted, [run.hint])
@@ -194,13 +194,13 @@ test('a refused-run hint keeps shell syntax in its journal path inert', async ()
 test('unchanged Realms snapshots reuse cached day analytics', async () => {
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(windowOf([runOf('alpha', 0)], null))] },
-    { match: ['queue'], responses: [json([])] },
-    { match: ['muninn'], responses: [json([])] },
-    { match: ['analytics'], responses: [json(analyticsDoc())] },
+    { match: ['queue', 'list'], responses: [json([])] },
+    { match: ['runs', 'muninn', 'list'], responses: [json([])] },
+    { match: ['stats', 'analytics'], responses: [json(analyticsDoc())] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realms', run: null })
-  const analytics = () => brokkr.calls().filter((argv) => argv[0] === 'analytics').length
+  const analytics = () => brokkr.calls().filter((argv) => commandOf(argv) === 'stats analytics').length
   assert.equal(analytics(), 1)
 
   client.sent.length = 0
@@ -242,4 +242,23 @@ test('M1: a world-data send outside publish is refused at the transport, however
   }
   assert.deepEqual(unrefused, [], 'every world-data send is refused by name, whatever its spelling')
   assert.equal(peer.sent.length, painted, 'a refused send painted nothing')
+})
+
+test('a provider-waiting run on the first page is inspected on poll even when no client has it open', async () => {
+  const waitingRow = row({
+    run_id: OTHER,
+    status: 'running',
+    verdict: { standing: 'waiting', rule: null, reason: null, text: 'waiting on provider', detail: null },
+  })
+  const brokkr = stubBrokkr([
+    { match: ['system', 'realms'], responses: [json(realmsDoc(['brokkr']))] },
+    { match: ['runs', '--limit=100'], responses: [json(windowOf([waitingRow], null))] },
+    { match: ['runs', 'inspect'], responses: [json(runViewDoc({ summary: { ...runViewDoc().summary, run_id: OTHER, status: 'running', status_word: 'waiting', standing: 'waiting', park_reason: null } }))] },
+  ])
+  const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
+  await attached(poller, { view: 'realm', run: null })
+  const inspectedBefore = brokkr.calls().filter((argv) => argv[0] === 'runs' && argv[1] === 'inspect').length
+  await poller.tick()
+  const inspectedAfter = brokkr.calls().filter((argv) => argv[0] === 'runs' && argv[1] === 'inspect').length
+  assert.equal(inspectedAfter, inspectedBefore + 1)
 })

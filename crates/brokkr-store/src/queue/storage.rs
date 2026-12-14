@@ -8,6 +8,7 @@ use super::lift::{
     refuse_lift_duplicates, LIFT_ANSWER_INDEX, LIFT_CONSUMED_INDEX, LIFT_PROBE_TABLE,
     LIFT_START_INDEX, LIFT_TABLE, MIGRATION_QUEUE_V8,
 };
+use super::realm::{add_realms, realm_present, REALM_INDEX};
 use super::{CooldownDuplicate, EntryId, Latch, QueueRefusal, Wait};
 use crate::schema::{all_present, holds, objects};
 use crate::seat_tree::sweep::{refuse_sweep_duplicates, TREE_SWEEP_INDEX, TREE_SWEEP_TABLE};
@@ -19,10 +20,20 @@ mod triggers;
 pub(crate) use triggers::has_foreign_queue_triggers;
 use triggers::queue_triggers_intact;
 
+macro_rules! latest_pin_payload {
+    () => {
+        "(SELECT pin.payload FROM queue_pins AS pin
+    WHERE pin.entry_id = queue_entries.entry_id ORDER BY pin.seq DESC LIMIT 1)"
+    };
+}
+
+/// The latest re-pinned launch an entry carries, or `NULL` while it still
+/// stands for the launch it was queued with. A version 1 queue holds no pins.
+pub(super) const LATEST_PIN_PAYLOAD: &str = latest_pin_payload!();
+
 /// The launch an entry stands for: the one it was last re-pinned to,
 /// else the one it was queued with. A version 1 queue holds no pins.
-pub(super) const PINNED_PAYLOAD: &str = "COALESCE((SELECT pin.payload FROM queue_pins AS pin
-    WHERE pin.entry_id = queue_entries.entry_id ORDER BY pin.seq DESC LIMIT 1), payload)";
+pub(super) const PINNED_PAYLOAD: &str = concat!("COALESCE(", latest_pin_payload!(), ", payload)");
 
 /// The seq of that pin, read in the same statement as [`PINNED_PAYLOAD`];
 /// `NULL` while the entry stands for the launch it was queued with.
@@ -77,8 +88,10 @@ pub(super) fn wait_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Wait> {
 /// kind (decision 0106 ruling 2, slice 0106b1), and the `probe_holds` table
 /// a probe in flight holds its route by (fix round 0106b1r4). Version 8 adds
 /// `provider_lifts` and `provider_lift_probes` (decision 0106 ruling 3,
-/// slice 0106c1).
-pub(crate) const QUEUE_SCHEMA: u32 = 8;
+/// slice 0106c1). Version 9 adds `queue_entries.realm`, the logical queue
+/// an entry waits in, filled for the entries an older version queued
+/// (decision 0152 ruling 1).
+pub(crate) const QUEUE_SCHEMA: u32 = 9;
 
 /// The `meta` key a journal records [`QUEUE_SCHEMA`] under: one home for
 /// the spelling, read by this module and by a backup's missing-schema
@@ -112,6 +125,9 @@ pub(crate) const QUEUE_SCHEMA_V6: u32 = 6;
 /// The seventh, which held no lift or lift-probe tables.
 pub(crate) const QUEUE_SCHEMA_V7: u32 = 7;
 
+/// The eighth, whose entries' realms are read from their original launches.
+pub(crate) const QUEUE_SCHEMA_V8: u32 = 8;
+
 /// A queue storage version this brokkr reads, matched by version wherever
 /// what it holds differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +140,7 @@ pub(crate) enum Stored {
     V6,
     V7,
     V8,
+    V9,
 }
 
 impl Stored {
@@ -138,7 +155,8 @@ impl Stored {
             QUEUE_SCHEMA_V5 => Some(Stored::V5),
             QUEUE_SCHEMA_V6 => Some(Stored::V6),
             QUEUE_SCHEMA_V7 => Some(Stored::V7),
-            QUEUE_SCHEMA => Some(Stored::V8),
+            QUEUE_SCHEMA_V8 => Some(Stored::V8),
+            QUEUE_SCHEMA => Some(Stored::V9),
             _ => None,
         }
     }
@@ -153,7 +171,7 @@ impl Stored {
             Stored::V5 => QUEUE_TABLES_V5,
             Stored::V6 => QUEUE_TABLES_V6,
             Stored::V7 => QUEUE_TABLES_V7,
-            Stored::V8 => QUEUE_TABLES.len(),
+            Stored::V8 | Stored::V9 => QUEUE_TABLES.len(),
         }
     }
 }
@@ -523,13 +541,14 @@ const COOLDOWN_INDEX: &str = "provider_cooldowns_once";
 /// a journal still carries every one. A table's guards go with it when it
 /// is dropped, and so does its unique index, which no trigger can stand in
 /// for: without it two rows of one site and round both commit.
-const QUEUE_INDEXES: [&str; 6] = [
+const QUEUE_INDEXES: [&str; 7] = [
     COOLDOWN_INDEX,
     SEAT_TREE_INDEX,
     TREE_SWEEP_INDEX,
     LIFT_START_INDEX,
     LIFT_CONSUMED_INDEX,
     LIFT_ANSWER_INDEX,
+    REALM_INDEX,
 ];
 
 /// The queue's tables, in migration order, through version 8's lift tables.
@@ -616,18 +635,28 @@ pub(crate) fn queue_intact(conn: &Connection) -> Result<bool, StoreError> {
     {
         return Err(QueueRefusal::TableLost { table }.into());
     }
-    // An older queue has not every guard or index, and a version 6 queue's
-    // cool-downs have no kind: migrated. The presence question is
-    // `schema::all_present`'s, as it is for every other repair.
+    // An older queue has not every guard or index, a version 6 queue's
+    // cool-downs have no kind and a version 8 queue's entries no realm:
+    // migrated. The presence question is `schema::all_present`'s, as it is
+    // for every other repair.
     Ok(queue_triggers_intact(conn)?
         && all_present(conn, "index", &QUEUE_INDEXES)?
+        && realm_present(conn)?
         && cool_down_kinds_present(conn)?)
 }
 
 /// Create the queue's tables and guards and record its version, on a
-/// connection already holding the write lock. A version 1 to 7 queue is
+/// connection already holding the write lock. A version 1 to 8 queue is
 /// moved to this version; a version this binary does not know is not.
 pub(crate) fn migrate_queue(conn: &Connection) -> Result<(), StoreError> {
+    migrate_queue_v8(conn)?;
+    add_realms(conn)?;
+    record_queue_version(conn)
+}
+
+/// The tables and guards of a version 8 queue, also used to recognize a
+/// standalone coordination database before accepting its migration.
+pub(crate) fn migrate_queue_v8(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(MIGRATION_QUEUE_V1)?;
     conn.execute_batch(MIGRATION_QUEUE_V2)?;
     conn.execute_batch(MIGRATION_QUEUE_V3)?;
@@ -641,19 +670,19 @@ pub(crate) fn migrate_queue(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(MIGRATION_QUEUE_V7_HOLDS)?;
     refuse_lift_duplicates(conn)?;
     conn.execute_batch(MIGRATION_QUEUE_V8)?;
-    record_queue_version(conn)
+    Ok(())
 }
 
 /// The statement that records this binary's queue version, over every older
 /// version it replaces.
 const RECORD_QUEUE_VERSION: &str = "INSERT INTO meta (key, value) VALUES (?1, ?2)
      ON CONFLICT (key) DO UPDATE SET value = excluded.value
-     WHERE value IN (?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+     WHERE value IN (?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
 
-/// Record [`QUEUE_SCHEMA`] over a version 1 to 7 queue, leaving any unknown
+/// Record [`QUEUE_SCHEMA`] over a version 1 to 8 queue, leaving any unknown
 /// version as found.
 fn record_queue_version(conn: &Connection) -> Result<(), StoreError> {
-    let prior = [1, 2, 3, 4, 5, 6, 7].map(|n| n.to_string());
+    let prior = [1, 2, 3, 4, 5, 6, 7, 8].map(|n| n.to_string());
     let current = QUEUE_SCHEMA.to_string();
     conn.execute(
         RECORD_QUEUE_VERSION,
@@ -666,7 +695,8 @@ fn record_queue_version(conn: &Connection) -> Result<(), StoreError> {
             prior[3],
             prior[4],
             prior[5],
-            prior[6]
+            prior[6],
+            prior[7]
         ],
     )?;
     Ok(())
@@ -739,9 +769,9 @@ pub(crate) fn queue_stored(conn: &Connection) -> Result<Option<Stored>, StoreErr
 /// binary can say what it holds.
 pub(super) fn cool_downs_stored(conn: &Connection) -> Result<Option<Stored>, StoreError> {
     match queue_stored(conn)? {
-        Some(stored @ (Stored::V4 | Stored::V5 | Stored::V6 | Stored::V7 | Stored::V8)) => {
-            Ok(Some(stored))
-        }
+        Some(
+            stored @ (Stored::V4 | Stored::V5 | Stored::V6 | Stored::V7 | Stored::V8 | Stored::V9),
+        ) => Ok(Some(stored)),
         Some(Stored::V1 | Stored::V2 | Stored::V3) | None => Ok(None),
     }
 }

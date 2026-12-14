@@ -1,7 +1,11 @@
 //! Live PostgreSQL integration suite gated on `BROKKR_TEST_PG_URL`.
 //!
-//! When `BROKKR_TEST_PG_URL` is unset, every test returns cleanly so offline
-//! `cargo test --workspace` runs without an external PostgreSQL daemon.
+//! When `BROKKR_TEST_PG_URL` is unset, the non-ignored tests (and the ignored
+//! `live_pg_workers_enqueue_and_claim_disjoint_entries_in_one_database`)
+//! return cleanly so offline `cargo test --workspace` runs without an external
+//! PostgreSQL daemon; `live_pg_queue_merge_releases_merged_wait_and_survives_reread`
+//! stays `#[ignore]` and fails naming `BROKKR_TEST_PG_URL` if selected
+//! without it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
@@ -13,7 +17,9 @@ use brokkr_store::ports::{
     ClaimCandidate, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Journal, Judgement,
     NewEvent, ProjectionStore, RunMetadata,
 };
-use brokkr_store::{EntryId, EntryState, Generation, NewEntry, StoreError};
+use brokkr_store::{
+    Attribution, EntryId, EntryState, Generation, NewEntry, QueueRefusal, StoreError, Wait, WaitOn,
+};
 use brokkr_store_pg::{
     PgClient, PgConfig, PgCoordinationStore, PgEventLog, PgMigrationRun, PgProjectionStore, PgStore,
 };
@@ -691,4 +697,211 @@ fn live_pg_concurrent_migrations_refuse_second_disjoint_import_under_repeatable_
         ro.list_run_ids().expect("list run ids"),
         vec!["conc-live-1"]
     );
+}
+
+/// Live PostgreSQL proof of queue merge witnesses (`#1695`): DDL creation is
+/// idempotent, `queue_merge` enforces the same entry-state refusals as SQLite,
+/// the `EXISTS` predicate releases `--after N:merged` waits and survives a
+/// fresh read-only re-read, and a pre-existing v4 database lacking the
+/// additive `brokkr_queue_merges` table opens and reads cleanly read-only.
+#[test]
+#[ignore = "needs a live PostgreSQL named by BROKKR_TEST_PG_URL"]
+fn live_pg_queue_merge_releases_merged_wait_and_survives_reread() {
+    let base_cfg =
+        live_pg_config().expect("set BROKKR_TEST_PG_URL to run this ignored live PostgreSQL test");
+    let (_guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "merge");
+    let pg = PgStore::connect(&cfg).expect("initial connect");
+    let _pg_again = PgStore::connect(&cfg).expect("idempotent second connect");
+
+    let by = Attribution {
+        operator: "live-reviewer",
+        reason: "PR #1695 merged",
+    };
+    let (prereq, dependent, run_id) = setup_live_linked_merge_pair(&pg, by);
+    verify_live_merge_wait_and_reread(&pg, &cfg, prereq, dependent, run_id, by);
+    verify_live_additive_merges_read_only(&cfg, prereq, run_id);
+}
+
+fn live_merge_judge(wait: Wait) -> impl FnMut(&ClaimCandidate<'_>) -> Judgement {
+    move |candidate: &ClaimCandidate<'_>| {
+        if candidate
+            .waits
+            .iter()
+            .all(|w| w.wait == wait && matches!(w.state, EntryState::Claimed { merged: true, .. }))
+        {
+            Judgement::Admit
+        } else {
+            Judgement::Defer
+        }
+    }
+}
+
+fn setup_live_linked_merge_pair(
+    pg: &PgStore,
+    by: Attribution<'_>,
+) -> (EntryId, EntryId, &'static str) {
+    let now = "2026-12-12T12:00:00Z";
+    let prereq = pg
+        .enqueue(
+            &NewEntry {
+                payload: "prereq",
+                priority: 0,
+                waits: &[],
+            },
+            now,
+        )
+        .expect("enqueue prereq");
+    let wait = Wait {
+        entry: prereq,
+        on: WaitOn::Merged,
+    };
+    let dependent = pg
+        .enqueue(
+            &NewEntry {
+                payload: "dependent",
+                priority: 1,
+                waits: &[wait],
+            },
+            now,
+        )
+        .expect("enqueue dependent");
+
+    assert!(matches!(
+        pg.queue_merge(EntryId(999_999), by),
+        Err(StoreError::Queue(QueueRefusal::UnknownEntry(EntryId(
+            999_999
+        ))))
+    ));
+    assert!(matches!(
+        pg.queue_merge(prereq, by),
+        Err(StoreError::Queue(QueueRefusal::Unstarted(id))) if id == prereq
+    ));
+
+    let ask = ClaimRequest {
+        worker: "live-worker",
+        generation: pg.dispatch_hold(42).expect("dispatch hold"),
+        now,
+    };
+    let mut judge = live_merge_judge(wait);
+    let ClaimOutcome::Claimed(first) = pg.claim_next(&ask, &mut judge).expect("claim prereq")
+    else {
+        panic!("expected prerequisite claim");
+    };
+    assert_eq!(first.id, prereq);
+    assert!(matches!(
+        pg.queue_merge(prereq, by),
+        Err(StoreError::Queue(QueueRefusal::Launching(id))) if id == prereq
+    ));
+
+    pg.queue_reclaim_port(prereq, ask.worker, ask.generation, "released")
+        .expect("release prereq");
+    assert!(matches!(
+        pg.queue_merge(prereq, by),
+        Err(StoreError::Queue(QueueRefusal::Unstarted(id))) if id == prereq
+    ));
+
+    let ClaimOutcome::Claimed(reclaimed) = pg.claim_next(&ask, &mut judge).expect("reclaim prereq")
+    else {
+        panic!("expected prerequisite reclaim");
+    };
+    assert_eq!(reclaimed.id, prereq);
+    let run_id = "live-merge-run";
+    pg.create_run(
+        run_id,
+        &json!({
+            "schema_version": 1,
+            "run_id": run_id,
+            "feature": "live-merge",
+            "bundle_name": "self",
+            "created_at": now,
+            "phase_machine_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "bundle_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        }),
+    )
+    .expect("create run");
+    pg.queue_link_port(prereq, ask.worker, ask.generation, run_id, "linked")
+        .expect("link prereq");
+    (prereq, dependent, run_id)
+}
+
+fn verify_live_merge_wait_and_reread(
+    pg: &PgStore,
+    cfg: &PgConfig,
+    prereq: EntryId,
+    dependent: EntryId,
+    run_id: &str,
+    by: Attribution<'_>,
+) {
+    let wait = Wait {
+        entry: prereq,
+        on: WaitOn::Merged,
+    };
+    let ask = ClaimRequest {
+        worker: "live-worker",
+        generation: pg.dispatch_hold(43).expect("dispatch hold"),
+        now: "2026-12-12T12:01:00Z",
+    };
+    let mut judge = live_merge_judge(wait);
+    assert_eq!(
+        pg.claim_next(&ask, &mut judge).expect("defer dependent"),
+        ClaimOutcome::Deferred { judged: 1 }
+    );
+
+    pg.queue_merge(prereq, by).expect("record merge");
+    pg.queue_merge(prereq, by)
+        .expect("repeat merge appends witness");
+
+    let expected = EntryState::Claimed {
+        run: run_id.into(),
+        merged: true,
+    };
+    let ro = PgStore::connect_read_only(cfg).expect("read-only reconnect");
+    assert_eq!(ro.queue_entry(prereq).expect("read entry").state, expected);
+    assert_eq!(
+        ro.list_queue()
+            .expect("list queue")
+            .into_iter()
+            .find(|entry| entry.id == prereq)
+            .expect("prereq listed")
+            .state,
+        expected
+    );
+
+    let ClaimOutcome::Claimed(dep_claim) = pg
+        .claim_next(&ask, &mut judge)
+        .expect("claim dependent after merge")
+    else {
+        panic!("expected dependent claim after merge");
+    };
+    assert_eq!(dep_claim.id, dependent);
+}
+
+fn verify_live_additive_merges_read_only(cfg: &PgConfig, prereq: EntryId, run_id: &str) {
+    let mut admin = PgClient::connect(cfg).expect("admin connect");
+    admin
+        .query("DROP TABLE brokkr_queue_merges", &[])
+        .expect("drop additive merges table");
+    let ro_legacy = PgStore::connect_read_only(cfg).expect("read-only without merges table");
+    let unmerged = EntryState::Claimed {
+        run: run_id.into(),
+        merged: false,
+    };
+    assert_eq!(
+        ro_legacy
+            .queue_entry(prereq)
+            .expect("legacy queue_entry")
+            .state,
+        unmerged
+    );
+    assert_eq!(
+        ro_legacy
+            .list_queue()
+            .expect("legacy list_queue")
+            .into_iter()
+            .find(|entry| entry.id == prereq)
+            .expect("legacy prereq listed")
+            .state,
+        unmerged
+    );
+    let _repaired = PgStore::connect(cfg).expect("writable connect recreates merges table");
 }
