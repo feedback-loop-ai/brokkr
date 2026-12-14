@@ -1432,7 +1432,6 @@ fn expired_client_read_and_flush_report_timed_out() {
 }
 
 #[test]
-#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn expect_100_continue_strict_client_zero_body_and_write_error_paths() {
     let policy = up_policy();
     let upstream = MockUpstream::start(2, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
@@ -1818,4 +1817,87 @@ fn accept_loop_drops_post_shutdown_socket_without_dispatching() {
     peer.read_to_end(&mut response).unwrap();
     assert!(response.is_empty());
     assert!(state.snapshot().decisions.is_empty());
+}
+
+fn assert_nonblocking_would_block(sock: &ProxySocket, context: &str) {
+    let flags = match sock {
+        ProxySocket::Tcp(s) => rustix::fs::fcntl_getfl(s).unwrap(),
+        ProxySocket::Unix(s) => rustix::fs::fcntl_getfl(s).unwrap(),
+    };
+    assert!(
+        flags.contains(rustix::fs::OFlags::NONBLOCK),
+        "{context}: socket must be switched to non-blocking before reading"
+    );
+    let mut buf = [0u8; 64];
+    let err = match sock {
+        ProxySocket::Tcp(s) => Read::read(&mut { s }, &mut buf),
+        ProxySocket::Unix(s) => Read::read(&mut { s }, &mut buf),
+    }
+    .unwrap_err();
+    assert_eq!(
+        err.kind(),
+        io::ErrorKind::WouldBlock,
+        "{context}: fallback must fail immediately with WouldBlock instead of blocking"
+    );
+}
+
+#[test]
+fn apply_read_timeout_tolerates_peer_closed_errors_and_propagates_others() {
+    let dur = Duration::from_secs(5);
+
+    // 1. Success passes the timeout through; non-peer-closed errors propagate.
+    let (srv, _cli) = UnixStream::pair().unwrap();
+    let sock = ProxySocket::Unix(srv);
+    assert!(apply_read_timeout_with(&sock, dur, |_, got| {
+        assert_eq!(got, dur);
+        Ok(())
+    })
+    .is_ok());
+    let err = apply_read_timeout_with(&sock, dur, |_, _| {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+    // 2. Peer-closed errors drain already-buffered request bytes without blocking.
+    let (srv, mut cli) = UnixStream::pair().unwrap();
+    let req = b"POST http://up.example.test/drop HTTP/1.1\r\n\r\n";
+    cli.write_all(req).unwrap();
+    drop(cli);
+    let sock = ProxySocket::Unix(srv);
+    apply_read_timeout_with(&sock, dur, |_, _| {
+        Err(io::Error::from(io::ErrorKind::InvalidInput))
+    })
+    .unwrap();
+    let ProxySocket::Unix(mut srv) = sock else {
+        unreachable!();
+    };
+    let mut drained = Vec::new();
+    srv.read_to_end(&mut drained).unwrap();
+    assert_eq!(drained, req);
+
+    // 3. Every tolerated error switches a real open silent socket (Unix and TCP)
+    //    to non-blocking so the subsequent read returns WouldBlock immediately.
+    for kind in [
+        io::ErrorKind::InvalidInput,
+        io::ErrorKind::NotConnected,
+        io::ErrorKind::ConnectionReset,
+        io::ErrorKind::BrokenPipe,
+    ] {
+        let (srv, _silent_peer) = UnixStream::pair().unwrap();
+        let sock = ProxySocket::Unix(srv);
+        apply_read_timeout_with(&sock, dur, |_, _| Err(io::Error::from(kind))).unwrap();
+        assert_nonblocking_would_block(&sock, &format!("Unix fallback for {kind:?}"));
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _silent_tcp_peer = TcpStream::connect(addr).unwrap();
+    let (srv_tcp, _) = listener.accept().unwrap();
+    let tcp_sock = ProxySocket::Tcp(srv_tcp);
+    apply_read_timeout_with(&tcp_sock, dur, |_, _| {
+        Err(io::Error::from(io::ErrorKind::InvalidInput))
+    })
+    .unwrap();
+    assert_nonblocking_would_block(&tcp_sock, "TCP fallback for InvalidInput");
 }
