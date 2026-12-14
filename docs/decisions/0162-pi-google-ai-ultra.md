@@ -27,22 +27,28 @@ and kept the refresh token.
    An unboxed seat needs a later, explicit operator grant.
 3. Stage only the Ultra entry from the parent's pi agent directory into
    a new private auth.json with mode 0600 (O3). The driver opens the source
-   for reading and creates a separate file. Missing or unreadable
-   credentials refuse with fixed sign-in advice. Guard the selected Ultra
-   staging root against the workspace mount sources and use the resolved path
-   checked by the guard. A missing, symlinked, non-regular, oversized or
-   unreadable staged file refuses the turn with the path and reason.
-   Unparseable JSON retains the previously collected secrets. Check the
-   staged file after the version probe and after the turn.
+   for reading, creates the private stage directory (mode 0700), opens it
+   with `O_DIRECTORY | O_NOFOLLOW`, guards the path resolved from that
+   descriptor against every workspace mount source and seat path, and writes
+   auth.json relative to that descriptor with `O_CREAT | O_EXCL | O_NOFOLLOW`.
+   Missing or unreadable credentials refuse with fixed sign-in advice.
+   While a child runs, a half-written regular file retains the previously
+   collected secrets; after a child exits (after the version probe, before
+   spawning the turn, and after the turn), any missing, symlinked,
+   non-regular, oversized, unreadable, unparseable or entry-less staged file
+   refuses the turn naming the path, never its bytes.
 4. Admit the recorded thinking levels in the driver's Ultra model table.
    The JSONL fold still requires the pinned provider, model and effort.
    Pi supplies its own selected model identifier for this route.
 5. Classify an Ultra 429 by the hint pi appends. The allowance hint
    yields a quota-exhausted refusal (O3) in decision 0103's rate-limit class.
-   The not-on-plan hint yields the same refusal class as the corresponding
-   400. An unmarked 429 follows the retryable rate-limit path. The fold
-   omits the catalogue cost and carries output tokens as reported, with
-   reasoning tokens already included in that count.
+   The not-on-plan hint for the requested model yields the same refusal class
+   as the corresponding 400. An unmarked 429 before the turn emits work also
+   carries decision 0103's rate-limit class, which parks for the operator
+   when a cooldown is configured because pi does not advertise the one-turn
+   probe; a 429 after the turn emits work is a lost attempt. The fold omits
+   the catalogue cost and carries output tokens as reported, with reasoning
+   tokens already included in that count.
 
 ## Consequences
 

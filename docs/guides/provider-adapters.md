@@ -797,8 +797,13 @@ identifier in the pi stream.
 
 Cost is not reported. The output count already includes reasoning
 tokens. Pi's appended allowance hint identifies a quota-exhausted 429.
-Its not-on-plan hint produces a model refusal. Other 429s follow the
-engine's retryable rate-limit path.
+Its not-on-plan hint for the requested model produces a model refusal.
+Both allowance and unmarked per-minute 429s before the turn emits work
+carry the engine's rate-limit refusal class (decision 0103); because pi
+does not advertise the one-turn probe, a 429 with a configured cooldown
+parks for the operator rather than retrying. A 429 after the turn has
+emitted work is a lost attempt, because typed refusals are pre-session
+only.
 Google's third-party pilot ends 2027-01-09. The operator allows
 repository content for the wager and provisional seats. Any promotion
 requires a new decision on repository content. Google may log and review

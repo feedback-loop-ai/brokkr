@@ -1,20 +1,24 @@
 //! Select the host root for per-launch configuration.
 
 use std::{
+    fs::DirBuilder,
     io,
+    os::fd::{AsRawFd, OwnedFd},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
 use brokkr_hands::hands::workspace_host_mounts;
 use brokkr_protocol::adapter_data::KEPT_SESSION_HOME;
 use brokkr_protocol::hands_data::Sealed;
+use rustix::fs::{mkdirat, openat, unlinkat, AtFlags, Mode, OFlags, CWD};
 use serde_json::Value;
 
 use super::{sealed_reach, ARTIFACT_ROOT};
 
 const HOST_TEMP: &str = "/tmp";
 
-/// Why selecting a host stage root failed closed (decision 0162).
+/// Why selecting or creating an Ultra host stage directory failed closed (decision 0162).
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StageRootError {
     #[error(
@@ -24,10 +28,63 @@ pub(crate) enum StageRootError {
     )]
     InsideMount { root: PathBuf, bind: PathBuf },
     #[error(
+        "could not prepare Ultra scratch root '{}': {kind}",
+        path.display()
+    )]
+    ScratchRoot { path: PathBuf, kind: io::ErrorKind },
+    #[error(
         "could not stage pi's private engine directory and launch configuration: {}",
         .0.kind()
     )]
     Io(#[from] io::Error),
+}
+
+/// Private Ultra launch directory created by the driver (mode 0700), opened
+/// with `O_DIRECTORY | O_NOFOLLOW`, verified through its open descriptor's
+/// resolved path, and removed on drop (decision 0162).
+pub(crate) struct UltraStageDir {
+    fd: OwnedFd,
+    path: PathBuf,
+}
+
+impl UltraStageDir {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Create a mode-0600 file directly inside this verified directory
+    /// descriptor with `O_CREAT | O_EXCL | O_NOFOLLOW`.
+    pub(crate) fn create_private_file(&self, name: &str) -> io::Result<std::fs::File> {
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = openat(&self.fd, name, flags, Mode::from_raw_mode(0o600))?;
+        Ok(std::fs::File::from(fd))
+    }
+}
+
+impl Drop for UltraStageDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+struct DirGuard<'a> {
+    parent: &'a OwnedFd,
+    leaf: &'a str,
+    armed: bool,
+}
+
+impl Drop for DirGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = unlinkat(self.parent, self.leaf, AtFlags::REMOVEDIR);
+        }
+    }
+}
+
+enum ParentChoice {
+    Scratch(OwnedFd),
+    Fallback(Option<PathBuf>),
 }
 
 /// A workspace namespace has its own /tmp. The host's fixed temporary
@@ -36,32 +93,138 @@ pub fn host_config_root(workdir: &str, input: &Value) -> io::Result<PathBuf> {
     outside_seat_paths(Path::new(HOST_TEMP), workdir, input)
 }
 
-/// Stage Ultra credentials in an external scratch directory or the host root.
-/// Refuse a root that lies inside a box mount or another seat data path.
-pub(crate) fn host_stage_root(workdir: &str, input: &Value) -> Result<PathBuf, StageRootError> {
-    host_stage_root_with(workdir, input, |_| {})
-}
-
-fn host_stage_root_with(
+/// Create a fresh private Ultra launch directory inside an external scratch
+/// directory or the host root, verify its open descriptor's resolved path
+/// against every mounted box path and seat data path, and hold the descriptor
+/// for descriptor-relative credential writes (decision 0162).
+pub(crate) fn create_ultra_stage_dir(
     workdir: &str,
     input: &Value,
-    checked: impl FnOnce(&Path),
-) -> Result<PathBuf, StageRootError> {
+    prefix: &str,
+) -> Result<UltraStageDir, StageRootError> {
+    create_ultra_stage_dir_with(workdir, input, prefix, &mut |_| {}, &resolve_fd_path)
+}
+
+fn create_ultra_stage_dir_with(
+    workdir: &str,
+    input: &Value,
+    prefix: &str,
+    before_create: &mut dyn FnMut(&Path),
+    fd_path: &dyn Fn(&OwnedFd) -> io::Result<PathBuf>,
+) -> Result<UltraStageDir, StageRootError> {
     let workdir_path = workdir_or_dot(workdir);
     let reach = sealed_reach(input);
-    let scratch = scratch_dir(input).map(resolve_candidate);
-    if let Some(candidate) = scratch.as_deref() {
-        if !in_workdir(candidate, workdir_path, &reach) {
-            check_stage_root(candidate, workdir_path, input, &reach, None)?;
-            checked(candidate);
-            if candidate.is_dir() {
-                return Ok(candidate.to_path_buf());
-            }
+    let (parent_fd, fallback_scratch) = match open_scratch_root(
+        scratch_dir(input),
+        workdir_path,
+        input,
+        &reach,
+        before_create,
+    )? {
+        ParentChoice::Scratch(fd) => (fd, None),
+        ParentChoice::Fallback(scratch) => {
+            let root = Path::new(HOST_TEMP).canonicalize()?;
+            check_stage_root(&root, workdir_path, input, &reach, scratch.as_deref())?;
+            (open_dir_nofollow(&root)?, scratch)
         }
+    };
+    create_stage_in(&parent_fd, prefix, fd_path, &|resolved| {
+        check_stage_root(
+            resolved,
+            workdir_path,
+            input,
+            &reach,
+            fallback_scratch.as_deref(),
+        )
+    })
+}
+
+fn open_scratch_root(
+    raw_scratch: Option<&Path>,
+    workdir: &Path,
+    input: &Value,
+    reach: &Sealed,
+    before_create: &mut dyn FnMut(&Path),
+) -> Result<ParentChoice, StageRootError> {
+    let Some(raw) = raw_scratch else {
+        return Ok(ParentChoice::Fallback(None));
+    };
+    let (candidate, existed) = match raw.canonicalize() {
+        Ok(existing) => (existing, true),
+        Err(_) => (resolve_candidate(raw), false),
+    };
+    if in_workdir(&candidate, workdir, reach) {
+        return Ok(ParentChoice::Fallback(Some(candidate)));
     }
-    let root = Path::new(HOST_TEMP).canonicalize()?;
-    check_stage_root(&root, workdir_path, input, &reach, scratch.as_deref())?;
-    Ok(root)
+    check_stage_root(&candidate, workdir, input, reach, None)?;
+    before_create(&candidate);
+    if !existed {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&candidate)
+            .map_err(|err| StageRootError::ScratchRoot {
+                path: candidate.clone(),
+                kind: err.kind(),
+            })?;
+    }
+    let fd = open_dir_nofollow(&candidate).map_err(|err| StageRootError::ScratchRoot {
+        path: candidate,
+        kind: err.kind(),
+    })?;
+    Ok(ParentChoice::Scratch(fd))
+}
+
+fn create_stage_in(
+    parent_fd: &OwnedFd,
+    prefix: &str,
+    fd_path: &dyn Fn(&OwnedFd) -> io::Result<PathBuf>,
+    guard: &dyn Fn(&Path) -> Result<(), StageRootError>,
+) -> Result<UltraStageDir, StageRootError> {
+    let leaf = format!("{prefix}{}", uuid::Uuid::new_v4().simple());
+    mkdirat(parent_fd, &leaf, Mode::from_raw_mode(0o700)).map_err(io::Error::from)?;
+    let mut cleanup = DirGuard {
+        parent: parent_fd,
+        leaf: &leaf,
+        armed: true,
+    };
+    let fd = openat(parent_fd, &leaf, dir_open_flags(), Mode::empty()).map_err(io::Error::from)?;
+    let path = fd_path(&fd)?;
+    guard(&path)?;
+    cleanup.armed = false;
+    Ok(UltraStageDir { fd, path })
+}
+
+fn dir_open_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
+    openat(CWD, path, dir_open_flags(), Mode::empty()).map_err(io::Error::from)
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_fd_path(fd: &OwnedFd) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_fd_path(fd: &OwnedFd) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: `fd` is an open directory descriptor and `buf` holds `PATH_MAX` bytes for `F_GETPATH`.
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn resolve_fd_path(_fd: &OwnedFd) -> io::Result<PathBuf> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Ultra descriptor path verification requires Linux or macOS",
+    ))
 }
 
 pub(super) fn outside_seat_paths(temp: &Path, workdir: &str, input: &Value) -> io::Result<PathBuf> {

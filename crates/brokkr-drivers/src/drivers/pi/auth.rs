@@ -1,13 +1,13 @@
 //! Stage pi's Ultra login in the private launch directory (decision 0162).
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::adapters::mcp::UltraStageDir;
 use crate::drivers::secret_mask::sha256;
 
 use super::{AGENT_DIR_ENV, PI_ULTRA_ROUTE};
@@ -69,23 +69,17 @@ pub(super) fn operator_file() -> Result<PathBuf, StageError> {
     Ok(agent.join(FILE))
 }
 
-pub(super) fn stage(dir: &Path) -> Result<StagedAuth, StageError> {
+pub(super) fn stage(dir: &UltraStageDir) -> Result<StagedAuth, StageError> {
     let source = File::open(operator_file()?).map_err(|_| StageError::SignIn)?;
     let auth: UltraAuth = serde_json::from_reader(source).map_err(|_| StageError::SignIn)?;
     let secrets = walk_entry(&auth.entry, WalkMode::Stage)?;
     let body = format!(r#"{{"{PI_ULTRA_ROUTE}":{}}}"#, Value::Object(auth.entry));
-    let path = dir.join(FILE);
-    let mut target = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(StageError::Write)?;
+    let mut target = dir.create_private_file(FILE).map_err(StageError::Write)?;
     target
         .write_all(body.as_bytes())
         .map_err(StageError::Write)?;
     Ok(StagedAuth {
-        path,
+        path: dir.path().join(FILE),
         digest: sha256(body.as_bytes()),
         secrets,
     })
@@ -99,10 +93,18 @@ pub(super) fn read_refreshed_secrets(raw: &[u8]) -> Option<Vec<(&'static str, Ve
     walk_entry(&auth.entry, WalkMode::Refresh).ok()
 }
 
-/// Entry fields that the pi 1.9 Ultra record shows are non-secret metadata:
-/// `type` (`"oauth"`) and `expires` (numeric millisecond epoch).
-fn is_non_secret_entry_field(key: &str) -> bool {
-    matches!(key, "type" | "expires")
+/// Entry fields that the pi 1.9 Ultra record shows are non-secret metadata
+/// when carrying their recorded JSON type: `type` (string `"oauth"`) and
+/// `expires` (numeric millisecond epoch).
+fn is_recorded_entry_metadata(key: &str, value: &Value) -> bool {
+    matches!(
+        (key, value),
+        ("type", Value::String(_)) | ("expires", Value::Number(_))
+    )
+}
+
+fn is_recorded_dpop_metadata(parent: &str, key: &str, value: &Value) -> bool {
+    parent == "dpopKey" && matches!((key, value), ("kty" | "crv", Value::String(_)))
 }
 
 fn walk_entry(
@@ -111,7 +113,7 @@ fn walk_entry(
 ) -> Result<Vec<(&'static str, Vec<u8>)>, StageError> {
     let mut secrets = Vec::new();
     for (key, value) in entry {
-        if !is_non_secret_entry_field(key) {
+        if !is_recorded_entry_metadata(key, value) {
             walk_value(key, value, mode, &mut secrets)?;
         }
     }
@@ -142,7 +144,7 @@ fn walk_value(
         }
         Value::Object(map) => {
             for (key, inner) in map {
-                if field != "dpopKey" || !matches!(key.as_str(), "kty" | "crv") {
+                if !is_recorded_dpop_metadata(field, key, inner) {
                     walk_value(&format!("{field}.{key}"), inner, mode, out)?;
                 }
             }

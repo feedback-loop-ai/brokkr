@@ -159,9 +159,6 @@ fn workspace_host_mounts_covers_the_complete_box_mount_plan() {
         }],
         ..HandsSpec::default()
     };
-    let reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None)
-        .with_private_common(staged.private_common());
-    let boxed = fx.build_box_with(&reach, &spec, Some(&bundle)).unwrap();
     let engine_mounts = [
         "home",
         "tmp",
@@ -172,26 +169,51 @@ fn workspace_host_mounts_covers_the_complete_box_mount_plan() {
     ]
     .map(|name| fx.root.join("session/call").join(name))
     .into_iter()
-    .chain([bundle])
+    .chain([bundle.clone()])
     .collect::<BTreeSet<_>>();
-    let actual = describe_mounts(&boxed)
-        .into_iter()
-        .filter(|(_, host, _)| !host.as_os_str().is_empty())
-        .map(|(_, host, _)| host)
-        .collect::<BTreeSet<_>>();
-    assert!(engine_mounts.is_subset(&actual), "{actual:?}");
-    let guarded = workspace_host_mounts(&reach);
-    let sealed: Vec<_> = actual.difference(&engine_mounts).collect();
-    let unguarded: Vec<_> = sealed
-        .iter()
-        .filter(|mount| !guarded.iter().any(|root| mount.starts_with(root)))
-        .collect();
-    assert_eq!(unguarded, Vec::<&&PathBuf>::new());
-    let absent: Vec<_> = guarded
-        .iter()
-        .filter(|root| !sealed.iter().any(|mount| mount.starts_with(root)))
-        .collect();
-    assert_eq!(absent, Vec::<&&Path>::new());
+
+    let check_plan = |reach: &Sealed, allow_parent_cover: bool| {
+        let boxed = fx.build_box_with(reach, &spec, Some(&bundle)).unwrap();
+        let actual = describe_mounts(&boxed)
+            .into_iter()
+            .filter(|(_, host, _)| !host.as_os_str().is_empty())
+            .map(|(_, host, _)| host)
+            .collect::<BTreeSet<_>>();
+        assert!(engine_mounts.is_subset(&actual), "{actual:?}");
+        let guarded = workspace_host_mounts(reach);
+        let sealed: Vec<_> = actual.difference(&engine_mounts).collect();
+        let unguarded: Vec<_> = sealed
+            .iter()
+            .filter(|mount| !guarded.iter().any(|root| mount.starts_with(root)))
+            .collect();
+        assert_eq!(unguarded, Vec::<&&PathBuf>::new());
+        let absent: Vec<_> = guarded
+            .iter()
+            .filter(|root| {
+                !sealed.iter().any(|mount| {
+                    mount.starts_with(root) || (allow_parent_cover && root.starts_with(mount))
+                })
+            })
+            .collect();
+        assert_eq!(absent, Vec::<&&Path>::new());
+        actual
+    };
+
+    let private_reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None)
+        .with_private_common(staged.private_common());
+    check_plan(&private_reach, false);
+
+    // Cover the ordinary git branch (without private_common) so its
+    // `common_outside` mount is compared too.
+    let ordinary_reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None);
+    let common_outside = ordinary_reach
+        .common_outside()
+        .expect("linked worktree without private_common mounts common_outside");
+    let ordinary_actual = check_plan(&ordinary_reach, true);
+    assert!(
+        ordinary_actual.contains(common_outside),
+        "ordinary git branch must mount common_outside: {ordinary_actual:?}"
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, PermissionsExt};
 
 #[test]
 fn host_staging_refuses_roots_reachable_through_seat_paths_and_links() {
@@ -68,10 +68,11 @@ fn host_staging_refuses_roots_reachable_through_sealed_binds() {
 }
 
 #[test]
-fn host_stage_root_uses_external_scratch_dir_and_falls_back_for_seat_paths() {
+fn ultra_stage_dir_uses_external_scratch_creates_absent_leaf_and_falls_back_for_workdir() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().join("work");
     let external = dir.path().join("external-scratch");
+    let absent_leaf = dir.path().join("absent-scratch");
     let in_work = workdir.join(".brokkr/work/scratch");
     let link_to_work = dir.path().join("link-to-work");
     let file = dir.path().join("not-a-dir");
@@ -82,25 +83,58 @@ fn host_stage_root_uses_external_scratch_dir_and_falls_back_for_seat_paths() {
     std::fs::write(&file, b"").unwrap();
     let cwd = workdir.to_str().unwrap();
 
+    let staged =
+        create_ultra_stage_dir(cwd, &json!({"scratch_dir": external}), "brokkr-pi-").unwrap();
+    let staged_path = staged.path().to_path_buf();
+    assert!(staged_path.starts_with(external.canonicalize().unwrap()));
     assert_eq!(
-        host_stage_root(cwd, &json!({"scratch_dir": external})).unwrap(),
-        external.canonicalize().unwrap()
+        staged_path.symlink_metadata().unwrap().permissions().mode() & 0o777,
+        0o700
     );
+    drop(staged);
+    assert!(!staged_path.exists());
+
+    // An absent external scratch root is created mode 0700 without following links.
+    let staged_absent =
+        create_ultra_stage_dir(cwd, &json!({"scratch_dir": absent_leaf}), "brokkr-pi-").unwrap();
+    assert!(staged_absent
+        .path()
+        .starts_with(absent_leaf.canonicalize().unwrap()));
+    assert_eq!(
+        absent_leaf.symlink_metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    drop(staged_absent);
+
+    // Absent/empty/in-workdir scratch_dir falls back to the host root.
     let fallback = host_config_root(cwd, &json!({})).unwrap();
     for input in [
         json!({}),
         json!({"scratch_dir": ""}),
         json!({"scratch_dir": in_work}),
         json!({"scratch_dir": link_to_work}),
-        json!({"scratch_dir": file}),
-        json!({"scratch_dir": dir.path().join("missing")}),
+        json!({"scratch_dir": workdir.join("absent-in-work")}),
     ] {
-        assert_eq!(host_stage_root(cwd, &input).unwrap(), fallback, "{input}");
+        let staged = create_ultra_stage_dir(cwd, &input, "brokkr-pi-").unwrap();
+        assert!(staged.path().starts_with(&fallback), "{input}");
     }
+
+    // A non-directory external scratch_dir refuses naming the path.
+    let err = create_ultra_stage_dir(cwd, &json!({"scratch_dir": file}), "brokkr-pi-")
+        .err()
+        .expect("file scratch_dir must refuse");
+    let canonical_file = file.canonicalize().unwrap();
+    assert!(matches!(
+        err,
+        StageRootError::ScratchRoot { ref path, .. } if path == &canonical_file
+    ));
+    assert!(err
+        .to_string()
+        .contains(&canonical_file.display().to_string()));
 }
 
 #[test]
-fn host_stage_root_refuses_box_system_and_declared_binds_without_fallback() {
+fn ultra_stage_dir_refuses_box_system_and_declared_binds_without_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().join("work");
     let bind = dir.path().join("bind");
@@ -111,7 +145,9 @@ fn host_stage_root_refuses_box_system_and_declared_binds_without_fallback() {
     let cwd = workdir.to_str().unwrap();
 
     // System/toolchain read-only bind (/usr/local) must refuse naming root and bind.
-    let err = host_stage_root(cwd, &json!({"scratch_dir": "/usr/local/var"})).unwrap_err();
+    let err = create_ultra_stage_dir(cwd, &json!({"scratch_dir": "/usr/local/var"}), "brokkr-pi-")
+        .err()
+        .expect("/usr/local/var must refuse");
     let text = err.to_string();
     assert!(
         matches!(err, StageRootError::InsideMount { .. }),
@@ -128,7 +164,9 @@ fn host_stage_root_refuses_box_system_and_declared_binds_without_fallback() {
     // Declared sealed bind must refuse without falling back to host_config_root.
     let mut bound_input = sealed_with_bind(dir.path(), &workdir, &bind);
     bound_input["scratch_dir"] = json!(under_bind);
-    let err = host_stage_root(cwd, &bound_input).unwrap_err();
+    let err = create_ultra_stage_dir(cwd, &bound_input, "brokkr-pi-")
+        .err()
+        .expect("declared bind must refuse");
     let text = err.to_string();
     assert!(
         matches!(err, StageRootError::InsideMount { .. }),
@@ -144,7 +182,9 @@ fn host_stage_root_refuses_box_system_and_declared_binds_without_fallback() {
     );
 
     let temp = Path::new(HOST_TEMP).canonicalize().unwrap();
-    let err = host_stage_root(HOST_TEMP, &json!({})).unwrap_err();
+    let err = create_ultra_stage_dir(HOST_TEMP, &json!({}), "brokkr-pi-")
+        .err()
+        .expect("HOST_TEMP as workdir must refuse");
     assert!(matches!(
         err,
         StageRootError::InsideMount { root, bind } if root == temp && bind == temp
@@ -152,7 +192,7 @@ fn host_stage_root_refuses_box_system_and_declared_binds_without_fallback() {
 }
 
 #[test]
-fn host_stage_root_returns_the_guarded_candidate_after_scratch_symlink_swap() {
+fn ultra_stage_dir_uses_the_guarded_candidate_after_scratch_symlink_swap() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().join("work");
     let external = dir.path().join("external");
@@ -162,19 +202,114 @@ fn host_stage_root_returns_the_guarded_candidate_after_scratch_symlink_swap() {
     }
     symlink(&external, &scratch).unwrap();
     let candidate = external.canonicalize().unwrap();
-    let root = host_stage_root_with(
+    let staged = create_ultra_stage_dir_with(
         workdir.to_str().unwrap(),
         &json!({"scratch_dir": scratch}),
-        |checked| {
+        "brokkr-pi-",
+        &mut |checked| {
             assert_eq!(checked, candidate);
             std::fs::remove_file(&scratch).unwrap();
             symlink(&workdir, &scratch).unwrap();
         },
+        &resolve_fd_path,
     )
     .unwrap();
-    assert_eq!(root, candidate);
+    assert!(staged.path().starts_with(&candidate));
     assert_eq!(
         scratch.canonicalize().unwrap(),
         workdir.canonicalize().unwrap()
     );
+    assert_eq!(std::fs::read_dir(&workdir).unwrap().count(), 0);
+}
+
+#[test]
+fn ultra_stage_dir_refuses_symlink_planted_at_absent_scratch_leaf() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    std::fs::create_dir(&workdir).unwrap();
+    let absent_leaf = dir.path().join("absent-leaf");
+    let expected_candidate = dir.path().canonicalize().unwrap().join("absent-leaf");
+
+    let err = create_ultra_stage_dir_with(
+        workdir.to_str().unwrap(),
+        &json!({"scratch_dir": absent_leaf}),
+        "brokkr-pi-",
+        &mut |candidate| {
+            assert_eq!(candidate, expected_candidate);
+            symlink(&workdir, candidate).unwrap();
+        },
+        &resolve_fd_path,
+    )
+    .err()
+    .expect("planted symlink at absent scratch leaf must refuse");
+    assert!(
+        matches!(
+            err,
+            StageRootError::ScratchRoot { ref path, kind: io::ErrorKind::AlreadyExists }
+                if path == &expected_candidate
+        ),
+        "expected ScratchRoot AlreadyExists, got: {err:?}"
+    );
+    assert!(err
+        .to_string()
+        .contains(&expected_candidate.display().to_string()));
+    assert_eq!(
+        std::fs::read_dir(&workdir).unwrap().count(),
+        0,
+        "nothing may be created or written through the planted symlink"
+    );
+}
+
+#[test]
+fn ultra_stage_dir_runs_mount_guard_on_the_open_descriptor_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let external = dir.path().join("external");
+    for path in [&workdir, &external] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let mounted_fd_path = workdir.canonicalize().unwrap().join("brokkr-pi-escaped");
+    let err = create_ultra_stage_dir_with(
+        workdir.to_str().unwrap(),
+        &json!({"scratch_dir": external}),
+        "brokkr-pi-",
+        &mut |_| {},
+        &|_| Ok(mounted_fd_path.clone()),
+    )
+    .err()
+    .expect("mounted path returned by descriptor resolution must refuse");
+    assert!(
+        matches!(
+            err,
+            StageRootError::InsideMount { ref root, ref bind }
+                if root == &mounted_fd_path && bind == &workdir.canonicalize().unwrap()
+        ),
+        "expected InsideMount from descriptor path, got: {err:?}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&external).unwrap().count(),
+        0,
+        "failed descriptor guard must remove the newly created empty stage directory"
+    );
+
+    let io_err = create_ultra_stage_dir_with(
+        workdir.to_str().unwrap(),
+        &json!({"scratch_dir": external}),
+        "brokkr-pi-",
+        &mut |_| {},
+        &|_| {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "fd lookup denied",
+            ))
+        },
+    )
+    .err()
+    .expect("descriptor resolution I/O error must refuse");
+    assert!(matches!(
+        io_err,
+        StageRootError::Io(ref inner) if inner.kind() == io::ErrorKind::PermissionDenied
+    ));
+    assert!(io_err.to_string().contains("permission denied"));
+    assert_eq!(std::fs::read_dir(&external).unwrap().count(), 0);
 }

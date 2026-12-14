@@ -53,6 +53,17 @@ pub(crate) enum StagedRefreshError {
         path.display()
     )]
     Unreadable { path: PathBuf, kind: io::ErrorKind },
+    #[error(
+        "staged credential file '{}' is unreadable or missing its credential entry",
+        path.display()
+    )]
+    InvalidContent { path: PathBuf },
+}
+
+#[derive(Clone, Copy)]
+enum RefreshMode {
+    Live,
+    Final,
 }
 
 struct StagedCredential {
@@ -120,12 +131,16 @@ impl AttemptSecrets {
         self.inner.has_staged.set(true);
     }
 
-    /// Re-read the watched staged credential file if its bytes changed since
-    /// the last successful read and add any newly observed secret strings.
-    /// A half-written regular file adds nothing and removes nothing.
-    /// A missing file, symlink, non-regular file, oversize file or I/O error latches a
-    /// [`StagedRefreshError`] so the turn refuses cleanly without blocking.
+    /// Re-read the watched staged credential file while a child runs if its
+    /// bytes changed since the last successful read, adding any newly observed
+    /// secret strings. A mid-turn half-written regular file adds nothing and
+    /// removes nothing. A missing file, symlink, non-regular file, oversize
+    /// file or I/O error latches a [`StagedRefreshError`] without blocking.
     pub(crate) fn refresh(&self) {
+        self.refresh_mode(RefreshMode::Live);
+    }
+
+    fn refresh_mode(&self, mode: RefreshMode) {
         if !self.inner.has_staged.get() {
             return;
         }
@@ -148,16 +163,32 @@ impl AttemptSecrets {
             return;
         }
         let Some(entries) = (staged.reader)(&raw) else {
+            if matches!(mode, RefreshMode::Final) {
+                violation.get_or_insert(StagedRefreshError::InvalidContent {
+                    path: staged.path.clone(),
+                });
+            }
             return;
         };
         append_unseen(bindings, &mut staged.seen, entries);
         staged.last_digest = digest;
     }
 
-    /// Refresh and return the first staged-file integrity violation.
+    /// Authoritatively refresh after no child is running (refusing an empty,
+    /// truncated, unparseable or entry-less file) and return the first
+    /// staged-file integrity violation.
     pub(crate) fn verify_staged(&self) -> Result<(), StagedRefreshError> {
-        self.refresh();
+        self.refresh_mode(RefreshMode::Final);
         self.violation().map_or(Ok(()), Err)
+    }
+
+    /// Authoritatively verify the staged file and borrow the unified masked
+    /// set without performing another refresh after the violation check.
+    pub(crate) fn verified_bindings(&self) -> Result<Ref<'_, [BoundSecret]>, StagedRefreshError> {
+        self.verify_staged()?;
+        Ok(Ref::map(self.inner.state.borrow(), |state| {
+            state.bindings.as_slice()
+        }))
     }
 
     /// First staged-file integrity violation observed during refresh, if any.
@@ -177,7 +208,7 @@ impl AttemptSecrets {
 
 fn read_bounded_regular(path: &Path, limit: usize) -> Result<Vec<u8>, StagedRefreshError> {
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let file = match OpenOptions::new().read(true).custom_flags(flags).open(path) {
+    let mut file = match OpenOptions::new().read(true).custom_flags(flags).open(path) {
         Ok(file) => file,
         Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
             return Err(StagedRefreshError::Symlink {
@@ -197,11 +228,11 @@ fn read_bounded_regular(path: &Path, limit: usize) -> Result<Vec<u8>, StagedRefr
             path: path.to_path_buf(),
         });
     }
-    read_bounded(file, path, limit)
+    read_bounded(&mut file, path, limit)
 }
 
 fn read_bounded(
-    reader: impl Read,
+    reader: &mut dyn Read,
     path: &Path,
     limit: usize,
 ) -> Result<Vec<u8>, StagedRefreshError> {
