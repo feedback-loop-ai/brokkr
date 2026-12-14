@@ -224,8 +224,22 @@ impl Controls {
     }
 }
 
+enum StageDir {
+    Standard(tempfile::TempDir),
+    Ultra(mcp::UltraStageDir),
+}
+
+impl StageDir {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Standard(dir) => dir.path(),
+            Self::Ultra(dir) => dir.path(),
+        }
+    }
+}
+
 pub(crate) struct PiPlan {
-    _engine_dir: tempfile::TempDir,
+    _engine_dir: StageDir,
     agent_dir: String,
     command: Vec<String>,
     probe_command: Vec<String>,
@@ -451,6 +465,15 @@ impl PiPlan {
         ctx: &LaunchContext<'_>,
         emit: &mut dyn FnMut(&Emitted),
     ) -> Result<Invocation, DriverError> {
+        self.run_turn_with(ctx, emit, &mut |_| {})
+    }
+
+    fn run_turn_with(
+        &mut self,
+        ctx: &LaunchContext<'_>,
+        emit: &mut dyn FnMut(&Emitted),
+        before_spawn: &mut dyn FnMut(&Path),
+    ) -> Result<Invocation, DriverError> {
         // Both selectors name the same private directory, after seat bindings.
         let env = agent_environment(&self.agent_dir);
         let (shape, kept) = match &self.turn {
@@ -472,8 +495,9 @@ impl PiPlan {
                 )
             })
             .transpose()?;
+        before_spawn(self._engine_dir.path());
         let fed = {
-            let bindings = ctx.secrets.current();
+            let bindings = ctx.secrets.verified_bindings().map_err(LaunchError::from)?;
             spawn_fed_in(&self.command, ctx.prompt, (&self.workdir, &env), &bindings)?
         };
         let mut fold = fold::Fold::new(
@@ -534,8 +558,8 @@ fn plan_with(
     }
     hands.check_turn(ctx.session.is_some(), controls.grants.is_some())?;
     let dir = stage_host(ctx, &hands, ultra)?;
-    if ultra {
-        let staged = auth::stage(dir.path()).map_err(LaunchError::from)?;
+    if let StageDir::Ultra(ultra_dir) = &dir {
+        let staged = auth::stage(ultra_dir).map_err(LaunchError::from)?;
         ctx.secrets.watch_staged(
             staged.path,
             staged.digest,
@@ -636,13 +660,15 @@ fn stage_host(
     ctx: &LaunchContext<'_>,
     hands: &Hands,
     ultra: bool,
-) -> Result<tempfile::TempDir, LaunchError> {
-    let root = if ultra {
-        mcp::host_stage_root(ctx.workdir, ctx.input)?
+) -> Result<StageDir, LaunchError> {
+    if ultra {
+        let dir = mcp::create_ultra_stage_dir(ctx.workdir, ctx.input, "brokkr-pi-")?;
+        hands.stage(dir.path()).map_err(LaunchError::Stage)?;
+        Ok(StageDir::Ultra(dir))
     } else {
-        mcp::host_config_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?
-    };
-    stage(&root, hands)
+        let root = mcp::host_config_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?;
+        stage(&root, hands).map(StageDir::Standard)
+    }
 }
 
 fn stage(root: &Path, hands: &Hands) -> Result<tempfile::TempDir, LaunchError> {

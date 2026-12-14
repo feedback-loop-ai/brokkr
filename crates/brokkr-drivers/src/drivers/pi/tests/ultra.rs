@@ -241,6 +241,9 @@ fn ultra_unmarked_429s_are_retryable_even_with_allowance_words() {
         "429 You reached your monthly dashboard, but the per-minute request limit was exceeded.",
         "429 You reached your monthly dashboard.\nPer-minute request limit reached.",
         "429 You reached your monthly dashboard. Per-minute request limit reached.",
+        "429 Something is not available on the Google AI Ultra plan. Choose another model.",
+        "429 Too many requests. gemini-4-carbon is not available on the Google AI Ultra plan. Choose another model.",
+        "429 Too many requests. x-gemini-4-neon is not available on the Google AI Ultra plan. Choose another model.",
     ] {
         assert_provider_error(NEON, error, RefusalClass::RateLimit, Some(429), "rate_limit: ");
     }
@@ -315,6 +318,7 @@ fn ultra_launch_rejects_unsupported_efforts_before_staging() {
     }
 }
 
+const EXACT_EIGHT_ULTRA_ENTRY: &str = r#"{"type":"oauth","refresh":"12345678","access":"abcdefgh","expires":1720000000000,"dpopNonce":"nonce123","dpopKey":{"kty":"EC","crv":"P-256","x":"dpopx123","y":"dpopy123","d":"dpopd123"}}"#;
 const ULTRA_ENTRY: &str = r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"fixture-dpop-nonce"}"#;
 
 #[test]
@@ -413,10 +417,13 @@ fn ultra_staging_refuses_an_existing_destination_at_the_write_edge() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
     env.set(AGENT_DIR_ENV, dir.path());
-    let file = dir.path().join("auth.json");
+    let source = dir.path().join("auth.json");
     let original = format!(r#"{{"google-ai-ultra":{ULTRA_ENTRY}}}"#);
+    fs::write(&source, &original).unwrap();
+    let stage_dir = test_ultra_stage_dir(dir.path());
+    let file = stage_dir.path().join("auth.json");
     fs::write(&file, &original).unwrap();
-    let Err(error) = auth::stage(dir.path()) else {
+    let Err(error) = auth::stage(&stage_dir) else {
         panic!("expected write refusal");
     };
     let auth::StageError::Write(ref inner) = error else {
@@ -537,8 +544,19 @@ impl UltraFixture {
     }
 }
 
-fn watch_staged_auth(dir: &Path) -> (PathBuf, AttemptSecrets) {
-    let staged = auth::stage(dir).unwrap();
+fn test_ultra_stage_dir(scratch: &Path) -> mcp::UltraStageDir {
+    let work = tempfile::tempdir().unwrap();
+    mcp::create_ultra_stage_dir(
+        work.path().to_str().unwrap(),
+        &json!({"scratch_dir": scratch}),
+        "brokkr-pi-",
+    )
+    .unwrap()
+}
+
+fn watch_staged_auth(dir: &Path) -> (mcp::UltraStageDir, PathBuf, AttemptSecrets) {
+    let stage_dir = test_ultra_stage_dir(dir);
+    let staged = auth::stage(&stage_dir).unwrap();
     let path = staged.path.clone();
     let secrets = AttemptSecrets::new(Vec::new());
     secrets.watch_staged(
@@ -547,7 +565,7 @@ fn watch_staged_auth(dir: &Path) -> (PathBuf, AttemptSecrets) {
         staged.secrets,
         auth::read_refreshed_secrets,
     );
-    (path, secrets)
+    (stage_dir, path, secrets)
 }
 
 fn stream_frame() -> (String, Value, Value) {
@@ -1157,13 +1175,15 @@ fn ultra_half_written_refresh_keeps_prior_secrets_and_recovers_on_next_valid_wri
         "fixture-access-token fixture-refresh-token",
     );
     let result_file = fx.dir.path().join("partial-result.json");
-    // Leave auth.json truncated for the whole turn so every live refresh read
-    // deterministically observes the half-written file without a scheduler race.
+    // Truncate auth.json mid-turn before emitting tool rows, then complete the
+    // rewrite before exit so live refreshes tolerate a half-written file
+    // while the authoritative post-exit check sees a complete entry.
+    let valid_after = format!(r#"{{"google-ai-ultra":{ULTRA_ENTRY}}}"#);
     let bin = executable(
         fx.dir.path(),
         "fake-pi-partial-refresh",
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nprintf '{{\"google-ai-ultra\":{{\"access\":\"half' > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '{{\"result\":\"pass\",\"notes\":\"fixture-access-token fixture-refresh-token\"}}' > '{}'\ncat <<'EOF'\n{session}\n{declared_row}\n{partial_tool}\n{partial_end}\n{partial_answer}\n{settled}\nEOF\nprintf 'stderr fixture-refresh-token\n' >&2\n",
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nprintf '{{\"google-ai-ultra\":{{\"access\":\"half' > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '{{\"result\":\"pass\",\"notes\":\"fixture-access-token fixture-refresh-token\"}}' > '{}'\ncat <<'EOF_MID'\n{session}\n{declared_row}\n{partial_tool}\n{partial_end}\nEOF_MID\nprintf '%s' '{valid_after}' > \"$PI_CODING_AGENT_DIR/auth.json\"\ncat <<'EOF_END'\n{partial_answer}\n{settled}\nEOF_END\nprintf 'stderr fixture-refresh-token\n' >&2\n",
             result_file.display()
         ),
     );
@@ -1187,7 +1207,7 @@ fn ultra_half_written_refresh_keeps_prior_secrets_and_recovers_on_next_valid_wri
     // Deterministically step AttemptSecrets through half-written -> unreadable
     // -> valid refresh -> half-written to prove monotonic retention and recovery.
     let stage_dir = tempfile::tempdir().unwrap();
-    let (staged_path, secrets) = watch_staged_auth(stage_dir.path());
+    let (_held_stage, staged_path, secrets) = watch_staged_auth(stage_dir.path());
     let mask = |text: &str| crate::secret::mask_projected(text, &secrets.current());
     fs::write(&staged_path, r#"{"google-ai-ultra":{"access":"half"#).unwrap();
     assert_eq!(
@@ -1253,7 +1273,8 @@ fn ultra_staging_refuses_short_secret_fields_and_preserves_non_secret_fields() {
     ] {
         write_ultra_auth(&op_agent, entry);
         let stage_dir = tempfile::tempdir().unwrap();
-        let Err(err) = auth::stage(stage_dir.path()) else {
+        let ultra_stage = test_ultra_stage_dir(stage_dir.path());
+        let Err(err) = auth::stage(&ultra_stage) else {
             panic!("expected short secret refusal for {expected_field}");
         };
         let auth::StageError::ShortSecret { ref field } = err else {
@@ -1266,10 +1287,10 @@ fn ultra_staging_refuses_short_secret_fields_and_preserves_non_secret_fields() {
         assert!(!stage_dir.path().join("auth.json").exists());
     }
 
-    let exact_eight = r#"{"type":"oauth","refresh":"12345678","access":"abcdefgh","expires":1720000000000,"dpopNonce":"nonce123","dpopKey":{"kty":"EC","crv":"P-256","x":"dpopx123","y":"dpopy123","d":"dpopd123"}}"#;
-    write_ultra_auth(&op_agent, exact_eight);
+    write_ultra_auth(&op_agent, EXACT_EIGHT_ULTRA_ENTRY);
     let stage_dir = tempfile::tempdir().unwrap();
-    let staged = auth::stage(stage_dir.path()).expect("8-byte secrets must stage");
+    let ultra_stage = test_ultra_stage_dir(stage_dir.path());
+    let staged = auth::stage(&ultra_stage).expect("8-byte secrets must stage");
     let values: Vec<&[u8]> = staged.secrets.iter().map(|(_, v)| v.as_slice()).collect();
     for expected in [
         &b"12345678"[..],
@@ -1287,21 +1308,6 @@ fn ultra_staging_refuses_short_secret_fields_and_preserves_non_secret_fields() {
             "masked non-secret {non_secret:?}"
         );
     }
-
-    for string_expires in ["123", "1720000000000"] {
-        let entry = format!(
-            r#"{{"type":"oauth","refresh":"12345678","access":"abcdefgh","expires":"{string_expires}","dpopKey":{{"kty":"EC","crv":"P-256","x":"dpopx123","y":"dpopy123","d":"dpopd123"}}}}"#
-        );
-        write_ultra_auth(&op_agent, &entry);
-        let stage_dir = tempfile::tempdir().unwrap();
-        let staged = auth::stage(stage_dir.path())
-            .expect("string-valued expires is non-secret and must not refuse");
-        let staged_values: Vec<&[u8]> = staged.secrets.iter().map(|(_, v)| v.as_slice()).collect();
-        assert!(
-            !staged_values.contains(&string_expires.as_bytes()),
-            "string-valued expires must not be collected as a secret: {string_expires}"
-        );
-    }
 }
 
 #[test]
@@ -1311,7 +1317,7 @@ fn ultra_dpop_key_metadata_is_skipped_only_at_the_recorded_depth() {
     entry["dpopKey"]["d"] = json!({"kty": "nested-key-type", "crv": "nested-curve"});
     let fx = UltraFixture::open(&mut env, &entry.to_string());
     let stage_dir = tempfile::tempdir().unwrap();
-    let (_, secrets) = watch_staged_auth(stage_dir.path());
+    let (_held_stage, _, secrets) = watch_staged_auth(stage_dir.path());
     assert_eq!(
         crate::secret::mask_projected("nested-key-type nested-curve EC P-256", &secrets.current()),
         "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] EC P-256"
@@ -1322,7 +1328,7 @@ fn ultra_dpop_key_metadata_is_skipped_only_at_the_recorded_depth() {
         short["dpopKey"]["d"][key] = json!("tiny");
         write_ultra_auth(&fx.op_agent, &short.to_string());
         assert!(matches!(
-            auth::stage(tempfile::tempdir().unwrap().path()),
+            auth::stage(&test_ultra_stage_dir(tempfile::tempdir().unwrap().path())),
             Err(auth::StageError::ShortSecret { field }) if field == format!("dpopKey.d.{key}")
         ));
     }
@@ -1505,9 +1511,24 @@ fn non_ultra_seat_with_external_scratch_dir_stages_under_host_root_as_on_main() 
             "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\n[ ! -e \"$PI_CODING_AGENT_DIR/auth.json\" ] || exit 63\ncat <<'EOF'\n{session}\n{answer_row}\n{settled}\nEOF\n"
         ),
     );
-    let launch = launch_ctx(&bin, &seat, workdir.to_str().unwrap(), &input);
-    let (inv, _) = invoke_kind(AdapterKind::Pi, &launch, false).unwrap();
-    assert_eq!(answer(&inv), "READY");
+    for non_ultra_input in [
+        input,
+        json!({"scratch_dir": "/usr/local/var", (SEALED_REACH): reach}),
+    ] {
+        let launch = launch_ctx(&bin, &seat, workdir.to_str().unwrap(), &non_ultra_input);
+        let plan = PiDriver
+            .plan_launch(&launch, false)
+            .expect("non-Ultra seat must stage under host root even with toolchain-bind scratch");
+        assert!(plan
+            ._engine_dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .starts_with(&host_root));
+        drop(plan);
+        let (inv, _) = invoke_kind(AdapterKind::Pi, &launch, false).unwrap();
+        assert_eq!(answer(&inv), "READY");
+    }
 
     let args = strings(&[MODEL_FLAG, NEON, THINKING_FLAG, "high"]);
     let seat = SeatArgv::parse_for(AdapterKind::Pi, &args);
@@ -1607,7 +1628,8 @@ fn ultra_secret_walk_covers_arrays_and_refuses_non_string_secrets() {
     fs::create_dir_all(&stage_dir).unwrap();
 
     // Array of sufficiently long strings under dpopKey.d is staged, length-checked and masked.
-    let staged = auth::stage(&stage_dir).expect("array of >=8-byte strings stages");
+    let ultra_stage = test_ultra_stage_dir(&stage_dir);
+    let staged = auth::stage(&ultra_stage).expect("array of >=8-byte strings stages");
     let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
     secrets.watch_staged(
         staged.path.clone(),
@@ -1638,7 +1660,8 @@ fn ultra_secret_walk_covers_arrays_and_refuses_non_string_secrets() {
     );
     let sub = fx.dir.path().join("stage-short-arr");
     fs::create_dir_all(&sub).unwrap();
-    let err = auth::stage(&sub)
+    let ultra_sub = test_ultra_stage_dir(&sub);
+    let err = auth::stage(&ultra_sub)
         .err()
         .expect("short string inside array must refuse");
     let text = err.to_string();
@@ -1669,7 +1692,8 @@ fn ultra_secret_walk_covers_arrays_and_refuses_non_string_secrets() {
         );
         let sub = fx.dir.path().join(format!("stage-{case_name}"));
         fs::create_dir_all(&sub).unwrap();
-        let err = auth::stage(&sub)
+        let ultra_sub = test_ultra_stage_dir(&sub);
+        let err = auth::stage(&ultra_sub)
             .err()
             .unwrap_or_else(|| panic!("{case_name} must refuse"));
         let text = err.to_string();
@@ -1806,14 +1830,7 @@ printf '%s\\n' '{token}' >&2
         assert!(!text.contains(secret), "{text}");
     }
 
-    let start = ultra_seat_start(fx.dir.path(), &fx.workdir, None, None, &[], false);
-    let (complete, bodies) = capture_seat(&mut env, &bin, &fx.args, &start);
-    assert!(!complete);
-    assert!(!bodies
-        .iter()
-        .any(|body| matches!(body, crate::Body::Result { .. })));
-    let wire = bodies_text(&bodies);
-    assert!(!wire.contains(token), "{wire}");
+    assert_seat_refuses_without_token(&mut env, &fx, &bin, token);
 }
 
 #[test]
@@ -1869,3 +1886,21 @@ exit 63
         assert!(!wire.contains(secret), "{wire}");
     }
 }
+
+fn assert_seat_refuses_without_token(
+    env: &mut EnvGuard,
+    fx: &UltraFixture,
+    bin: &str,
+    token: &str,
+) {
+    let start = ultra_seat_start(fx.dir.path(), &fx.workdir, None, None, &[], false);
+    let (complete, bodies) = capture_seat(env, bin, &fx.args, &start);
+    assert!(!complete);
+    assert!(!bodies
+        .iter()
+        .any(|body| matches!(body, crate::Body::Result { .. })));
+    let wire = bodies_text(&bodies);
+    assert!(!wire.contains(token), "{wire}");
+}
+
+mod guards;

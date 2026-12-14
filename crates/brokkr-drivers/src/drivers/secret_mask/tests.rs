@@ -71,7 +71,7 @@ fn refresh_refuses_fifo_symlink_oversize_and_unreadable_paths_promptly() {
             Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"))
         }
     }
-    let err = read_bounded(FailingReader, &big, MAX_STAGED_REFRESH_BYTES).unwrap_err();
+    let err = read_bounded(&mut FailingReader, &big, MAX_STAGED_REFRESH_BYTES).unwrap_err();
     assert_eq!(
         err,
         StagedRefreshError::Unreadable {
@@ -110,4 +110,69 @@ fn bounded_refresh_read_requests_at_most_the_limit_plus_one() {
         }
     );
     assert_eq!(reader.count, MAX_STAGED_REFRESH_BYTES + 1);
+}
+
+#[test]
+fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_written_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    std::fs::write(&path, b"initial-valid").unwrap();
+
+    fn parse_valid(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
+        if raw.starts_with(b"VALID:") {
+            Some(vec![("TOKEN", raw[6..].to_vec())])
+        } else {
+            None
+        }
+    }
+
+    let secrets = AttemptSecrets::new(Vec::new());
+    secrets.watch_staged(
+        path.clone(),
+        sha256(b"initial-valid"),
+        Vec::new(),
+        parse_valid,
+    );
+
+    // Mid-turn live refresh tolerates a half-written file.
+    std::fs::write(&path, b"PARTIAL_SECRET_BYTES").unwrap();
+    secrets.refresh();
+    assert_eq!(secrets.violation(), None);
+
+    // Post-exit authoritative refresh refuses invalid content naming only the path.
+    let err = secrets
+        .verify_staged()
+        .expect_err("post-exit invalid content must refuse");
+    assert_eq!(
+        err,
+        StagedRefreshError::InvalidContent { path: path.clone() }
+    );
+    let text = err.to_string();
+    assert!(text.contains(&path.display().to_string()), "{text}");
+    assert!(!text.contains("PARTIAL_SECRET_BYTES"), "{text}");
+
+    // verified_bindings returns the latched error without refreshing past it.
+    assert_eq!(
+        secrets.verified_bindings().err(),
+        Some(StagedRefreshError::InvalidContent { path: path.clone() })
+    );
+
+    // When the file recovers to valid content before exit, verified_bindings succeeds.
+    let fresh = AttemptSecrets::new(Vec::new());
+    std::fs::write(&path, b"VALID:initial-tok").unwrap();
+    fresh.watch_staged(
+        path.clone(),
+        sha256(b"VALID:initial-tok"),
+        vec![("TOKEN", b"initial-tok".to_vec())],
+        parse_valid,
+    );
+    std::fs::write(&path, b"HALF").unwrap();
+    fresh.refresh();
+    assert_eq!(fresh.violation(), None);
+    std::fs::write(&path, b"VALID:refreshed-tok").unwrap();
+    let bindings = fresh.verified_bindings().unwrap();
+    assert_eq!(
+        crate::secret::mask_projected("refreshed-tok", &bindings),
+        "[secret:TOKEN]"
+    );
 }

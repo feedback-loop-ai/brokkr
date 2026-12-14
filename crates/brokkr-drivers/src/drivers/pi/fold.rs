@@ -199,7 +199,8 @@ const ULTRA_NOT_ON_PLAN_HINT_END: &str =
     " is not available on the Google AI Ultra plan. Choose another model.";
 
 fn provider_error(pin: &str, words: String) -> Refusal {
-    if split_route(pin).0 != Some(PI_ULTRA_ROUTE)
+    let (route, model) = split_route(pin);
+    if route != Some(PI_ULTRA_ROUTE)
         || words
             .split(|ch: char| ch.is_whitespace() || ch == ':')
             .next()
@@ -207,7 +208,7 @@ fn provider_error(pin: &str, words: String) -> Refusal {
     {
         return Refusal::Provider(words);
     }
-    if words.ends_with(ULTRA_NOT_ON_PLAN_HINT_END) {
+    if words.ends_with(&format!(" {model}{ULTRA_NOT_ON_PLAN_HINT_END}")) {
         return Refusal::Provider(words);
     }
     if words.ends_with(ULTRA_ALLOWANCE_HINT_END) {
