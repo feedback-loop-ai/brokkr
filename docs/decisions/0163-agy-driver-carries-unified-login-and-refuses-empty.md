@@ -50,9 +50,9 @@ Alternatives weighed:
    engine HOME parent or directory. Both the pre-launch `LaunchError::SignedOut`
    message and the post-stream `not_logged_in` refusal (`fold::signed_out`)
    instruct the operator to run `agy` and sign in and name both
-   `~/.gemini/antigravity-cli/antigravity-oauth-token` and
-   `antigravity-oauth-token-unified`, with `fold::signed_out` staying within
-   `REFUSAL_TEXT_LIMIT` behind `WAITING_FOR_AUTHENTICATION`.
+   `antigravity-oauth-token` and `antigravity-oauth-token-unified` (with the
+   pre-launch error naming `~/.gemini/antigravity-cli/` and `fold::signed_out`
+   staying within `REFUSAL_TEXT_LIMIT` behind any `NAMED` 40-char status).
    Enforcement binding: `crates/brokkr-drivers/src/adapters/agy/home.rs`,
    `crates/brokkr-drivers/src/adapters/agy/errors.rs`,
    `crates/brokkr-drivers/src/adapters/agy/fold.rs`,
@@ -71,5 +71,5 @@ Alternatives weighed:
 - An empty legacy `antigravity-oauth-token` with no non-empty
   `antigravity-oauth-token-unified` is now refused immediately as
   `LaunchError::SignedOut` before any engine HOME directory is created.
-- The `not_logged_in` refusal text fits whole inside `REFUSAL_TEXT_LIMIT` even
-  behind `WAITING_FOR_AUTHENTICATION`, keeping both login filenames intact.
+- The `not_logged_in` refusal text fits whole inside `REFUSAL_TEXT_LIMIT`
+  behind any `NAMED` (40-char) status, keeping both login filenames intact.

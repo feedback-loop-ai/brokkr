@@ -604,14 +604,13 @@ pub(super) fn unconfirmed(
     refused("model_unconfirmed", &words, seen)
 }
 
-/// The signed-out refusal (decision 0163 ruling 2): short enough (107 chars)
-/// that both filenames stay intact inside `REFUSAL_TEXT_LIMIT` (160) even
-/// behind `WAITING_FOR_AUTHENTICATION`.
+/// The signed-out refusal (decision 0163 ruling 2): short enough (81 chars)
+/// that both filenames stay intact inside `REFUSAL_TEXT_LIMIT` (160) behind
+/// any [`NAMED`] (40-char) status.
 pub(super) fn signed_out(seen: &Seen) -> PreSessionRefusal {
     refused(
         "not_logged_in",
-        "run `agy` and sign in; \
-         ~/.gemini/antigravity-cli/antigravity-oauth-token or antigravity-oauth-token-unified",
+        "run `agy` and sign in; antigravity-oauth-token or antigravity-oauth-token-unified",
         seen,
     )
 }

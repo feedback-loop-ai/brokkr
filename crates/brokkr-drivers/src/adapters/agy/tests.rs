@@ -488,8 +488,7 @@ fn a_print_timeout_and_a_signed_out_cli_are_refusals_quoting_nothing() {
 
 /// The signed-out refusal's fixed words, naming how to sign in.
 const SIGNED_OUT_WORDS: &str = "not_logged_in: run `agy` and sign in; \
-                                ~/.gemini/antigravity-cli/antigravity-oauth-token or \
-                                antigravity-oauth-token-unified";
+                                antigravity-oauth-token or antigravity-oauth-token-unified";
 
 /// `words`, a refusal's, with a result of `status` named first (K5, L5).
 fn status_first(words: &str, status: &str) -> String {
