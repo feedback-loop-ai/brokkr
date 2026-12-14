@@ -166,6 +166,7 @@ const DEFINED: &str = "its own definition: no call";
 const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-hands/src/broker/ledger.rs", "open", "openat(", "the broker's ledger file, in the attempt's protected directory below the coordination root: no run state's folder"),
     ("brokkr-hands/src/broker/ledger/retention.rs", "staged", "openat(", "a retained response's stage, beside its ledger below the coordination root: no run state's folder"),
+    ("brokkr-hands/src/hands/git.rs", "has_local_git", "read_dir(", "operated repository's `<repo>/.git` dir, peeked for non-emptiness to bound Git upward discovery (#1570): no run state's folder"),
     ("brokkr-hands/src/hands/namespace/identity.rs", "generate", "openat(", "a server box's identity file, made in the identity tree's held descriptor: a file, not a folder"),
     ("brokkr-hands/src/hands/namespace/sources.rs", "handle", "openat(", "a sealed mount source re-observed in its held parent: what a box mounts, which the masks keep from every run state's roots"),
     ("brokkr-hands/src/hands/namespace/sources/host.rs", "mount_table", "File::open(", "/proc/self/mountinfo: no run state's folder"),
@@ -491,7 +492,6 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
     ("brokkr-runtime/src/engine/broker/fold.rs", "expected", "Dir::read_from(", "an attempt's directory below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/engine/broker/historical.rs", "verified_with", "read_dir(", "a historical attempt's digests below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/engine/broker/inventory.rs", "listed", "Dir::read_from(", "the protected inventory below the coordination root, listed: no run state's folder"),
-    ("brokkr-runtime/src/engine/worktree.rs", "has_local_git", "read_dir(", "operated repository's `<repo>/.git` dir, peeked for non-emptiness to bound Git upward discovery (#1570): no run state's folder"),
     ("brokkr-runtime/src/places.rs", "library", "read_dir(", "a library's `recipes`, listed to choose its layout: no run state's folder"),
     ("brokkr-runtime/src/sweep.rs", "dispatched_keyed_roots_in", "read_dir(", "a dispatched-runs container (`<journal>/runs` or `<state>/brokkr/runs`), listed to derive keyed session roots: no run state's folder"),
 ];

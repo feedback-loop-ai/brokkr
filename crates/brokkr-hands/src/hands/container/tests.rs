@@ -729,3 +729,32 @@ fn container_timeout_kill_preserves_partial_stdout_and_stderr() {
         "timeout-kill flush grace must remain tightly bounded (took {elapsed:?})"
     );
 }
+
+#[test]
+fn safe_directory_value_skips_empty_subdir_dot_git_and_anchors_enclosing_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("checkout");
+    let sub = repo.join("packages/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap();
+    assert!(init.success());
+
+    // An empty `sub/.git/` does not bound Git discovery and must not anchor
+    // `safe.directory` to the subdirectory instead of the enclosing checkout.
+    std::fs::create_dir_all(sub.join(".git")).unwrap();
+    assert_eq!(
+        safe_directory_value(&sub),
+        Some(std::fs::canonicalize(&repo).unwrap())
+    );
+
+    // Once `sub/.git/` is non-empty, it bounds discovery and anchors to `sub`.
+    std::fs::write(sub.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert_eq!(
+        safe_directory_value(&sub),
+        Some(std::fs::canonicalize(&sub).unwrap())
+    );
+}

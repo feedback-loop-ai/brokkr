@@ -867,3 +867,72 @@ fn container_ro_ledger_resolves_layout_symlink_and_external_state() {
         None
     );
 }
+
+#[test]
+fn ro_guard_from_subdirectory_catches_enclosing_git_info_exclude_and_linked_worktree_mutations() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("checkout");
+    let sub = repo.join("packages/app");
+    fs::create_dir_all(&sub).unwrap();
+    let _ = crate::engine::tests::git_commit(&repo, "init");
+
+    // Primary checkout operated from a subdirectory: mutating the enclosing
+    // checkout's `.git/info/exclude` MUST fail the read-only guard.
+    let before = snapshot_for_ro_guard(&sub, &[], None);
+    let exclude = repo.join(".git/info/exclude");
+    let mut existing = fs::read_to_string(&exclude).unwrap_or_default();
+    existing.push_str("*.secret\n");
+    fs::write(&exclude, existing).unwrap();
+    let after = snapshot_for_ro_guard(&sub, &[], None);
+    let defect = encode_ro_tree_defect(before, after).expect(
+        "mutating enclosing .git/info/exclude from a subdirectory must emit GATE-CHANGED-TREE",
+    );
+    assert!(
+        defect.contains("GATE-CHANGED-TREE") && defect.contains("info/exclude"),
+        "expected GATE-CHANGED-TREE naming info/exclude, got: {defect}"
+    );
+
+    // Linked worktree operated from a subdirectory: mutating shared
+    // `<common_dir>/info/exclude` MUST be caught, while a commit on an
+    // unrelated sibling worktree branch MUST NOT trigger a false positive.
+    let wt = dir.path().join("wt");
+    let wt_sub = wt.join("packages/app");
+    let add = std::process::Command::new("git")
+        .args(["worktree", "add", "-q", "-b", "wt-branch"])
+        .arg(&wt)
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(add.success());
+    fs::create_dir_all(&wt_sub).unwrap();
+
+    let before_sibling = snapshot_for_ro_guard(&wt_sub, &[], None);
+    let _ = crate::engine::tests::git_commit(&repo, "sibling-branch-commit");
+    let after_sibling = snapshot_for_ro_guard(&wt_sub, &[], None);
+    assert_eq!(
+        encode_ro_tree_defect(before_sibling, after_sibling),
+        None,
+        "unrelated sibling worktree commit must not trip subdir linked-worktree guard"
+    );
+
+    let before_common = snapshot_for_ro_guard(&wt_sub, &[], None);
+    let mut common_exclude = fs::read_to_string(&exclude).unwrap_or_default();
+    common_exclude.push_str("*.wt-secret\n");
+    fs::write(&exclude, common_exclude).unwrap();
+    let after_common = snapshot_for_ro_guard(&wt_sub, &[], None);
+    let wt_defect = encode_ro_tree_defect(before_common, after_common)
+        .expect("mutating shared common info/exclude from a linked worktree subdir must emit GATE-CHANGED-TREE");
+    assert!(
+        wt_defect.contains("GATE-CHANGED-TREE") && wt_defect.contains("info/exclude"),
+        "expected GATE-CHANGED-TREE naming info/exclude, got: {wt_defect}"
+    );
+
+    // Corrupt local `.git` inside an enclosing checkout fails closed as `SnapshotError::Io`.
+    let corrupt = repo.join("corrupt-local");
+    fs::create_dir_all(corrupt.join(".git")).unwrap();
+    fs::write(corrupt.join(".git/HEAD"), "garbage\n").unwrap();
+    assert!(matches!(
+        snapshot_for_ro_guard(&corrupt, &[], None),
+        Err(SnapshotError::Io { .. })
+    ));
+}

@@ -716,7 +716,7 @@ fn diff_has_gitlink(
     )
 }
 
-fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 25] {
+fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 24] {
     [
         "-c",
         "core.attributesFile=/dev/null",
@@ -724,7 +724,6 @@ fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 
         "diff.ignoreSubmodules=none",
         "-c",
         "diff.submodule=short",
-        "--literal-pathspecs",
         "diff",
         "--ignore-submodules=none",
         "--no-ext-diff",

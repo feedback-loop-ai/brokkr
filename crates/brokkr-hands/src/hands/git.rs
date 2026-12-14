@@ -52,15 +52,38 @@ pub fn git_facts_for(workdir: &Path, boundary: super::HandsBoundary) -> GitFacts
     }
 }
 
+/// Whether `dir/.git` marks a local repository boundary that upward Git
+/// discovery must not cross (#1570). Gitfiles, symlinks (including dangling
+/// ones), unreadable directories, and non-empty directories (including a
+/// repository whose `HEAD` is corrupt) all bound discovery. A completely empty
+/// `.git/` directory does not, matching Git so a planted empty `sub/.git/`
+/// inside a subdirectory of a repository cannot anchor `safe.directory` to the
+/// subdirectory or blind the gate tree check (decision 0071 ruling 5).
+pub fn has_local_git(dir: &Path) -> bool {
+    let dot_git = dir.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+        return false;
+    };
+    !meta.is_dir() || is_non_empty_or_unreadable_dir(std::fs::read_dir(&dot_git))
+}
+
+fn is_non_empty_or_unreadable_dir(read: std::io::Result<std::fs::ReadDir>) -> bool {
+    match read {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(_) => true,
+    }
+}
+
 /// Resolve the exact worktree directory for Git's `-c safe.directory=<path>`
-/// (#1570): the nearest ancestor holding `.git` (or `worktree` itself when
-/// outside a repository), resolved to a canonical absolute path. Never returns
-/// `*`, an empty path, a relative path, a path containing a NUL byte, or a
-/// scope with a terminal literal `*` (which Git treats as a subtree).
+/// (#1570): the nearest ancestor holding a bounding `.git` entry (per
+/// [`has_local_git`], or `worktree` itself when outside a repository), resolved
+/// to a canonical absolute path. Never returns `*`, an empty path, a relative
+/// path, a path containing a NUL byte, or a scope with a terminal literal `*`
+/// (which Git treats as a subtree).
 pub fn safe_directory_value(worktree: &Path) -> Option<PathBuf> {
     let root = worktree
         .ancestors()
-        .find(|at| at.join(".git").symlink_metadata().is_ok())
+        .find(|at| has_local_git(at))
         .unwrap_or(worktree);
     let resolved = std::fs::canonicalize(root)
         .or_else(|_| std::path::absolute(root))
@@ -222,10 +245,9 @@ fn toplevel_with(
     }
 }
 
-/// Whether a `.git` entry stands at `dir` or above it.
+/// Whether a bounding `.git` entry stands at `dir` or above it.
 fn in_a_checkout(dir: &Path) -> bool {
-    dir.ancestors()
-        .any(|at| at.join(".git").symlink_metadata().is_ok())
+    dir.ancestors().any(has_local_git)
 }
 
 /// The two git directories `git rev-parse --git-dir --git-common-dir`

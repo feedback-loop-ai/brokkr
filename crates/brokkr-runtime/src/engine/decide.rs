@@ -35,6 +35,8 @@ pub(super) const VERIFIED_CANDIDATE: &str = "verified_candidate";
 /// The refusal wording when an existing repository's `HEAD` or root tree
 /// cannot be read while binding or holding a verified candidate (#1570).
 const CANDIDATE_TREE_UNREADABLE: &str = "verification candidate HEAD tree is unreadable";
+const CANDIDATE_OWNERSHIP_REFUSED: &str =
+    "verification candidate Git repository refused ownership check";
 
 /// The immutable Git candidate a verification passed: HEAD and the tree
 /// it identifies, read from a worktree with nothing uncommitted.
@@ -61,6 +63,7 @@ enum CandidateDuty {
 pub(super) enum VerifiedWitnessCheck {
     Satisfied,
     MissingWitness,
+    OwnershipRefused,
     Unreadable,
     Drift { expected: VerifiedCandidate },
 }
@@ -72,10 +75,11 @@ pub(super) enum VerifiedWitnessCheck {
 /// closed), or [`CandidateReading::NoCommit`] (no repository, an empty/unborn
 /// one, or no git), which binds nothing and is held to nothing, as
 /// `reviewed_heads` is recorded only where a repository answers.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum CandidateReading {
     Verified(VerifiedCandidate),
     Unclean,
+    OwnershipRefused,
     Unreadable,
     NoCommit,
 }
@@ -168,16 +172,10 @@ impl Engine {
     fn bind_verified_candidate(&self, state: &RunState, phase: &str, payload: &mut Value) {
         let excludes = self.verified_scratch_excludes();
         match self.candidate_duty(phase, payload) {
-            CandidateDuty::Bind => {
-                match candidate_reading(&self.repo, excludes, self.hands_boundary()) {
-                    CandidateReading::Verified(candidate) => {
-                        payload["inputs"][VERIFIED_CANDIDATE] = json!(candidate);
-                    }
-                    CandidateReading::Unclean => park(payload, "verification candidate is dirty"),
-                    CandidateReading::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
-                    CandidateReading::NoCommit => {}
-                }
-            }
+            CandidateDuty::Bind => apply_bind_reading(
+                candidate_reading(&self.repo, excludes, self.hands_boundary()),
+                payload,
+            ),
             CandidateDuty::Hold => self.hold_to_verified_candidate(phase, state, payload),
             CandidateDuty::None => {}
         }
@@ -282,6 +280,7 @@ impl Engine {
             .and_then(|witness| serde_json::from_value::<VerifiedCandidate>(witness.clone()).ok());
         let boundary = self.hands_boundary();
         match (expected, live) {
+            (_, CandidateReading::OwnershipRefused) => VerifiedWitnessCheck::OwnershipRefused,
             (None, CandidateReading::NoCommit) => VerifiedWitnessCheck::Satisfied,
             (None, CandidateReading::Unreadable) => VerifiedWitnessCheck::Unreadable,
             (None, _) => VerifiedWitnessCheck::MissingWitness,
@@ -309,18 +308,7 @@ impl Engine {
             let excludes = self.verified_scratch_excludes();
             candidate_reading(&self.repo, excludes, self.hands_boundary())
         });
-        match check {
-            VerifiedWitnessCheck::Satisfied => {}
-            VerifiedWitnessCheck::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
-            VerifiedWitnessCheck::MissingWitness => park(
-                payload,
-                "verified candidate witness is missing or unreadable",
-            ),
-            VerifiedWitnessCheck::Drift { .. } => park(
-                payload,
-                "candidate differs from the journaled verified HEAD/tree or is dirty",
-            ),
-        }
+        apply_witness_check(check, payload);
     }
 
     /// The inputs the table rules on: the seat's declared inputs, and
@@ -676,6 +664,7 @@ fn candidate_reading_with(
     let before = match candidate() {
         GitCandidate::Present { head, tree } => (head, tree),
         GitCandidate::NoCommit => return CandidateReading::NoCommit,
+        GitCandidate::OwnershipRefused => return CandidateReading::OwnershipRefused,
         GitCandidate::UnreadableTree => return CandidateReading::Unreadable,
     };
     if status() == TreeReading::Clean
@@ -690,6 +679,34 @@ fn candidate_reading_with(
         })
     } else {
         CandidateReading::Unclean
+    }
+}
+
+fn apply_bind_reading(reading: CandidateReading, payload: &mut Value) {
+    match reading {
+        CandidateReading::Verified(candidate) => {
+            payload["inputs"][VERIFIED_CANDIDATE] = json!(candidate);
+        }
+        CandidateReading::Unclean => park(payload, "verification candidate is dirty"),
+        CandidateReading::OwnershipRefused => park(payload, CANDIDATE_OWNERSHIP_REFUSED),
+        CandidateReading::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
+        CandidateReading::NoCommit => {}
+    }
+}
+
+fn apply_witness_check(check: VerifiedWitnessCheck, payload: &mut Value) {
+    match check {
+        VerifiedWitnessCheck::Satisfied => {}
+        VerifiedWitnessCheck::OwnershipRefused => park(payload, CANDIDATE_OWNERSHIP_REFUSED),
+        VerifiedWitnessCheck::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
+        VerifiedWitnessCheck::MissingWitness => park(
+            payload,
+            "verified candidate witness is missing or unreadable",
+        ),
+        VerifiedWitnessCheck::Drift { .. } => park(
+            payload,
+            "candidate differs from the journaled verified HEAD/tree or is dirty",
+        ),
     }
 }
 

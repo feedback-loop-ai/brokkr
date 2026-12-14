@@ -279,9 +279,9 @@ impl Engine {
                 let desc = format!("commit {} (tree {})", live.head, live.tree);
                 (Some(live.head), Some(live.tree), desc)
             }
-            CandidateReading::Unclean | CandidateReading::Unreadable => {
-                (None, None, "dirty worktree".to_string())
-            }
+            CandidateReading::Unclean
+            | CandidateReading::OwnershipRefused
+            | CandidateReading::Unreadable => (None, None, "dirty worktree".to_string()),
             CandidateReading::NoCommit => (None, None, "no git commit".to_string()),
         };
         let reason = format!(
@@ -314,7 +314,9 @@ impl Engine {
         let live = candidate_reading(&self.repo, excludes, self.hands_boundary());
         let found = match &live {
             CandidateReading::Verified(candidate) => candidate.clone(),
-            CandidateReading::Unclean | CandidateReading::Unreadable => {
+            CandidateReading::Unclean
+            | CandidateReading::OwnershipRefused
+            | CandidateReading::Unreadable => {
                 return Err(GateProblem::DirtyWorktree { phase });
             }
             CandidateReading::NoCommit => return Err(GateProblem::NoCommit { phase }),
@@ -324,9 +326,9 @@ impl Engine {
         }
         match self.check_verified_witness(phase, state, || live) {
             VerifiedWitnessCheck::Satisfied => Ok(found),
-            VerifiedWitnessCheck::MissingWitness | VerifiedWitnessCheck::Unreadable => {
-                Err(GateProblem::MissingWitness { phase })
-            }
+            VerifiedWitnessCheck::MissingWitness
+            | VerifiedWitnessCheck::OwnershipRefused
+            | VerifiedWitnessCheck::Unreadable => Err(GateProblem::MissingWitness { phase }),
             VerifiedWitnessCheck::Drift { expected } => Err(GateProblem::CandidateDrift {
                 phase,
                 expected,

@@ -69,10 +69,12 @@ pub use evidence::UNPROTECTED_EVIDENCE;
 use git::git_identity;
 #[cfg(test)]
 use git::parse_git_dirs;
-pub use git::{git_command_for, git_facts, git_facts_for, safe_directory_value, GitFacts};
+pub use git::{
+    git_command_for, git_facts, git_facts_for, has_local_git, safe_directory_value, GitFacts,
+};
 pub use snapshot::{
-    snapshot_workspace, snapshot_workspace_excluding, snapshot_workspace_with_ledger,
-    SnapshotError, TreeMutation, WorkspaceSnapshot,
+    snapshot_workspace, snapshot_workspace_excluding, snapshot_workspace_with_git_dirs,
+    snapshot_workspace_with_ledger, SnapshotError, TreeMutation, WorkspaceSnapshot,
 };
 #[rustfmt::skip] pub use namespace::{entry::ServerEntry, namespace_join, server_environment, ServerBox, ServerProfile, ServerProgram};
 pub use crate::base64::{decode_base64url, encode_base64url, Base64UrlError};
