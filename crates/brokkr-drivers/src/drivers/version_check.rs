@@ -49,6 +49,11 @@ impl<'a> VersionProbeTarget<'a> {
     }
 
     pub(crate) fn observed(&self, bindings: &[secret::BoundSecret]) -> Option<String> {
+        let (version, _) = self.observed_with_logs(bindings);
+        version
+    }
+
+    fn observed_with_logs(&self, bindings: &[secret::BoundSecret]) -> (Option<String>, Vec<u8>) {
         match self {
             Self::Inherited {
                 bin,
@@ -60,7 +65,10 @@ impl<'a> VersionProbeTarget<'a> {
                     .arg("--version")
                     .args(args.iter().cloned())
                     .build();
-                spawn::observed_version_in(&command, workdir, env, bindings)
+                (
+                    spawn::observed_version_in(&command, workdir, env, bindings),
+                    Vec::new(),
+                )
             }
             Self::Clean {
                 bin,
@@ -117,7 +125,12 @@ pub(crate) fn check_launch_version(
     if measured.is_empty() && !qualifies_rejoin {
         return Ok(None);
     }
-    let Some(observed) = target.observed(bindings) else {
+    let (observed, stderr) = target.observed_with_logs(bindings);
+    if matches!(target, VersionProbeTarget::Clean { .. }) {
+        crate::adapters::opencode::check_logs(&stderr, false)
+            .map_err(|error| super::opencode::masked(error, bindings))?;
+    }
+    let Some(observed) = observed else {
         return Ok(None);
     };
     let (verdict, incompatible) =

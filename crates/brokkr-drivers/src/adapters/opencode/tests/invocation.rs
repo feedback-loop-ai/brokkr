@@ -547,7 +547,13 @@ fn opencode_require_absent_refuses_non_files_with_typed_reasons() {
         (&sock, ResultEntryKind::Other, "special file"),
     ] {
         let err = require_absent(Some(path)).unwrap_err();
-        assert!(matches!(err, TurnError::NonFileResult(got) if got == kind));
+        assert!(matches!(
+            err,
+            TurnError::NonFileResult {
+                kind: got,
+                after: None
+            } if got == kind
+        ));
         assert_eq!(
             err.to_string(),
             format!("opencode result path holds a {label}, not a regular file")
@@ -618,39 +624,98 @@ impl PostTurnDeclineFixture {
             export["messages"] = json!([]);
             export.to_string()
         };
+        let moved_dir = {
+            let mut export = history_export(6);
+            export["info"]["location"]["directory"] = json!(root.join("other-dir"));
+            export.to_string()
+        };
+        let other_session = {
+            let mut export = history_export(6);
+            export["info"]["id"] = json!("ses_other00000000000000000000");
+            export["info"]["location"]["directory"] = json!(root);
+            export.to_string()
+        };
+        fs::write(root.join("cold.json"), &before).unwrap();
+        fs::write(root.join("cold.ndjson"), record!("resume-cold", "ndjson")).unwrap();
         fs::write(root.join("lost.json"), &lost).unwrap();
+        fs::write(root.join("moved-dir.json"), &moved_dir).unwrap();
+        fs::write(root.join("other-session.json"), &other_session).unwrap();
         fs::write(root.join("warm.ndjson"), record!("resume-warm", "ndjson")).unwrap();
-        let bin = executable(
-            &root,
-            "fake-opencode",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-case "$1" in
-session) cat "$OPENCODE_DB" ;;
-run)
-    printf '%s\n' "${{11}}" >> "{}"
-    cat >/dev/null
-    cat "{}" > "$OPENCODE_DB"
-    cat "{}"
-    ;;
-esac
-"#,
-                run_log.display(),
-                root.join("lost.json").display(),
-                root.join("warm.ndjson").display(),
-            ),
-        );
+        fs::write(
+            root.join("config-warn.stderr"),
+            record!("cap-invalid-json-deny", "stderr"),
+        )
+        .unwrap();
+        let bin = Self::write_fake(&root);
+        let kept = crate::drivers::opencode::launch::tests::durable_attempt(&root);
         let extra = ["-m", FLASH, "--variant", "low"].map(str::to_string);
         Self {
             _dir: dir,
-            input: json!({"scratch_dir": root.join("scratch")}),
+            input: json!({
+                "scratch_dir": root.join("scratch"),
+                "result_path": root.join("result.json"),
+                "resume_context": {"declared_transcript_kind": OPENCODE_TRANSCRIPT_KIND},
+                brokkr_protocol::adapter_data::KEPT_SESSION_HOME: kept,
+            }),
             root,
             bin,
             run_log,
             before,
             seat: SeatArgv::parse_for(AdapterKind::Opencode, &extra),
         }
+    }
+
+    fn write_fake(root: &Path) -> std::path::PathBuf {
+        executable(
+            root,
+            "fake-opencode",
+            &format!(
+                r#"#!/bin/sh
+set -eu
+ROOT="{root}"
+case "$1" in
+--version)
+    if [ -f "$ROOT/version-warn" ]; then
+        cat "$ROOT/config-warn.stderr" >&2
+    fi
+    printf 'opencode v2.5.1\n'
+    ;;
+session)
+    if [ -f "$ROOT/pre-export-warn" ] && [ ! -f "$ROOT/run-calls" ]; then
+        cat "$ROOT/config-warn.stderr" >&2
+    fi
+    if [ -f "$ROOT/post-export-warn" ] && [ -f "$ROOT/run-calls" ]; then
+        cat "$ROOT/config-warn.stderr" >&2
+    fi
+    cat "$OPENCODE_DB"
+    ;;
+run)
+    id="${{11}}"
+    printf '%s\n' "$id" >> "$ROOT/run-calls"
+    cat >/dev/null
+    if [ "$id" != "{resume_id}" ]; then
+        sed "s/{resume_id}/$id/g" "$ROOT/cold.json" > "$OPENCODE_DB"
+        sed "s/{resume_id}/$id/g" "$ROOT/cold.ndjson"
+        exit 0
+    fi
+    if [ -f "$ROOT/warm-result-dir" ]; then
+        mkdir "$ROOT/result.json"
+    fi
+    if [ -f "$ROOT/moved-dir" ]; then
+        cat "$ROOT/moved-dir.json" > "$OPENCODE_DB"
+    elif [ -f "$ROOT/other-session" ]; then
+        cat "$ROOT/other-session.json" > "$OPENCODE_DB"
+    else
+        cat "$ROOT/lost.json" > "$OPENCODE_DB"
+    fi
+    cat "$ROOT/warm.ndjson"
+    ;;
+esac
+"#,
+                root = root.display(),
+                resume_id = RESUME_ID,
+            ),
+        )
     }
 
     fn context<'a>(&'a self, bindings: &'a [secret::BoundSecret]) -> LaunchContext<'a> {
@@ -715,8 +780,8 @@ fn opencode_post_turn_history_decline_journals_immediately_and_never_reruns() {
         },
     });
     let tail = &rows[rows.len() - 2..];
-    assert_eq!(tail[0], (Step::HarnessStarted, expected_decline));
-    assert_eq!(tail[1], (Step::RootRetracted, expected_retraction));
+    assert_eq!(tail[0], (Step::RootRetracted, expected_retraction));
+    assert_eq!(tail[1], (Step::HarnessStarted, expected_decline));
 
     // Going through `invoke` emits the decline once (not duplicated at return).
     let plan = fixture.stage_warm(&[]);
@@ -747,30 +812,168 @@ fn opencode_post_turn_history_decline_journals_immediately_and_never_reruns() {
 fn opencode_post_turn_decline_refuses_masked_retraction_or_decline_token() {
     let fixture = PostTurnDeclineFixture::new();
 
-    // A secret binding masking the offered session id refuses before spawn.
-    let mask_id = [binding("OFFERED", RESUME_ID)];
-    let mut plan = fixture.stage_warm(&mask_id);
-    let masked_ctx = fixture.context(&mask_id);
+    // A secret binding masking either the retraction row (offered id) or the
+    // post-turn decline token starts cold before spawn and records why.
+    for (name, value) in [("OFFERED", RESUME_ID), ("TOKEN", "instance-changed")] {
+        let bindings = [binding(name, value)];
+        let mut plan = fixture.stage_warm(&bindings);
+        let masked_ctx = fixture.context(&bindings);
+        let mut rows = Vec::new();
+        let invocation = invoke_turn(&mut plan, &masked_ctx, Some("2.5.1".into()), &mut |row| {
+            rows.push((row.step, row.row.clone()));
+        })
+        .expect("masked pre-spawn warm offer must start cold and answer");
+        assert_eq!(invocation.exit_code, 0);
+        let ran = fs::read_to_string(&fixture.run_log).unwrap();
+        let ran_id = ran.trim();
+        assert_ne!(
+            ran_id, RESUME_ID,
+            "{name}: masked pre-spawn check must not spawn a warm turn"
+        );
+        let launch = rows
+            .iter()
+            .find(|(step, _)| *step == Step::HarnessStarted)
+            .map(|(_, row)| row)
+            .expect("cold decline must publish harness-started");
+        assert_eq!(launch["launch"], "cold");
+        assert_eq!(launch["resume_refusal"], "restrictions-unavailable");
+        assert!(
+            !rows.iter().any(|(step, _)| *step == Step::RootRetracted),
+            "{name}: pre-turn cold start must not retract"
+        );
+    }
+}
+
+#[test]
+fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_run() {
+    use crate::drivers::{opencode::OpencodeDriver, version_check, DriverError, HarnessDriver};
+
+    let fixture = PostTurnDeclineFixture::new();
+
+    // Pre-turn export config warning refuses with ConfigWarning and spawns no run.
+    fs::write(fixture.root.join("pre-export-warn"), "").unwrap();
+    let mut plan = fixture.stage_warm(&[]);
+    let ctx = fixture.context(&[]);
+    let mut rows = Vec::new();
     assert!(matches!(
-        invoke_turn(&mut plan, &masked_ctx, Some("2.5.1".into()), &mut |_| {}),
-        Err(TurnError::MaskedAddress)
+        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+            rows.push(row.step);
+        }),
+        Err(TurnError::ConfigWarning)
     ));
     assert!(
         !fixture.run_log.exists(),
-        "masked retraction must refuse before spawn"
+        "pre-turn export config warning must not spawn run"
+    );
+    assert!(rows.is_empty(), "config warning must never emit a decline");
+    fs::remove_file(fixture.root.join("pre-export-warn")).unwrap();
+
+    // Post-turn export config warning refuses with ConfigWarning, never a decline.
+    fs::write(fixture.root.join("post-export-warn"), "").unwrap();
+    let mut plan = fixture.stage_warm(&[]);
+    let mut post_rows = Vec::new();
+    assert!(matches!(
+        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+            post_rows.push(row.step);
+        }),
+        Err(TurnError::ConfigWarning)
+    ));
+    assert!(!post_rows.contains(&Step::RootRetracted));
+    assert!(!post_rows.contains(&Step::HarnessStarted));
+    fs::remove_file(fixture.root.join("post-export-warn")).unwrap();
+
+    // Version probe config warning refuses before execute through check_launch_version.
+    fs::write(fixture.root.join("version-warn"), "").unwrap();
+    let plan = fixture.stage_warm(&[]);
+    let target = OpencodeDriver.version_probe_target(&plan, &ctx);
+    let err = version_check::check_launch_version(
+        "opencode",
+        target.as_ref(),
+        ctx.input,
+        false,
+        ctx.bindings,
+        true,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, DriverError::MaskedOpencode(ref msg) if msg == "opencode warned about configuration"),
+        "unexpected version probe error: {err:?}"
+    );
+    assert!(
+        !fixture.run_log.exists(),
+        "version probe config warning must not spawn run"
+    );
+}
+
+impl PostTurnDeclineFixture {
+    fn invoke_declined(&self, ctx: &LaunchContext<'_>, flag: &str) -> TurnError {
+        let marker = self.root.join(flag);
+        fs::write(&marker, "").unwrap();
+        let mut plan = self.stage_warm(&[]);
+        let mut rows = Vec::new();
+        let Err(err) = invoke_turn(&mut plan, ctx, Some("2.5.1".into()), &mut |row| {
+            rows.push((row.step, row.row.clone()));
+        }) else {
+            panic!("{flag}: expected post-turn refusal");
+        };
+        fs::remove_file(&marker).unwrap();
+        assert_eq!(
+            fs::read_to_string(&self.run_log).unwrap(),
+            format!("{RESUME_ID}\n")
+        );
+        let tail = &rows[rows.len() - 2..];
+        assert_eq!(tail[0].0, Step::RootRetracted);
+        assert_eq!(tail[1].0, Step::HarnessStarted);
+        assert_eq!(tail[1].1["resume_refusal"], "instance-changed");
+        err
+    }
+}
+
+#[test]
+fn opencode_post_turn_directory_or_session_mismatch_declines_and_retracts() {
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
+
+    let dir_err = fixture.invoke_declined(&ctx, "moved-dir");
+    assert!(matches!(dir_err, TurnError::ExportDirectory), "{dir_err:?}");
+    assert_eq!(
+        dir_err.to_string(),
+        "opencode export names a different session directory"
     );
 
-    // A secret binding masking the decline token refuses without emitting masked rows.
-    let mask_token = [binding("TOKEN", "instance-changed")];
-    let mut plan = fixture.stage_warm(&mask_token);
-    let masked_ctx = fixture.context(&mask_token);
-    let mut masked_rows = Vec::new();
-    assert!(matches!(
-        invoke_turn(&mut plan, &masked_ctx, Some("2.5.1".into()), &mut |row| {
-            masked_rows.push(row.step);
-        }),
-        Err(TurnError::MaskedAddress)
-    ));
-    assert!(!masked_rows.contains(&Step::HarnessStarted));
-    assert!(!masked_rows.contains(&Step::RootRetracted));
+    let session_err = fixture.invoke_declined(&ctx, "other-session");
+    assert!(
+        matches!(session_err, TurnError::ExportSession),
+        "{session_err:?}"
+    );
+    assert_eq!(
+        session_err.to_string(),
+        "opencode export names a different session"
+    );
+}
+
+#[test]
+fn opencode_post_turn_decline_with_directory_at_result_path_names_both_causes() {
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
+    let err = fixture.invoke_declined(&ctx, "warm-result-dir");
+    assert!(
+        matches!(
+            &err,
+            TurnError::NonFileResult {
+                kind: ResultEntryKind::Directory,
+                after: Some(WarmMismatch::History),
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+    let text = err.to_string();
+    assert!(
+        text.contains("opencode result path holds a directory, not a regular file"),
+        "{text}"
+    );
+    assert!(
+        text.contains("opencode export does not contain the recorded pre-turn history"),
+        "{text}"
+    );
 }
