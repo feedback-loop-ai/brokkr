@@ -50,14 +50,6 @@ pub(crate) fn as_given(error: rusqlite::Error, given: &Path, bound: &Path) -> ru
     }
 }
 
-/// Inode identity `(dev, ino)` of a single-link regular SQLite file observed
-/// before SQLite opens it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FileIdentity {
-    dev: u64,
-    ino: u64,
-}
-
 /// Prefix of SQLite's bundled `unixFile` struct (`sqlite3.c`), identical on
 /// Linux and macOS, used strictly to borrow SQLite's live descriptor for
 /// `fstat` without opening or closing a second descriptor on the inode.
@@ -69,74 +61,90 @@ struct SqliteUnixFilePrefix {
     fd: c_int,
 }
 
-/// Enforce the single-link rule (`st_nlink <= 1`) on `meta` for a regular
-/// SQLite file (decision 0156 ruling 7; one home per decision 0071 ruling 5).
-fn check_single_link_meta(
-    meta: &Metadata,
-    display: &Path,
-) -> Result<Option<FileIdentity>, StoreError> {
-    if !meta.is_file() {
-        return Ok(None);
-    }
+/// Enforce the single-link rule on a regular SQLite file (0156 R7).
+fn check_single_link_meta(meta: &Metadata, display: &Path) -> Result<(), StoreError> {
     let links = meta.nlink();
-    if links > 1 {
+    if links != 1 {
         return Err(StoreError::HardLinkRefused {
             path: display.to_path_buf(),
             links,
         });
     }
-    Ok(Some(FileIdentity {
-        dev: meta.dev(),
-        ino: meta.ino(),
-    }))
+    Ok(())
 }
 
-/// Probe `path` with `stat(2)` — opening and closing no descriptor so live
-/// SQLite POSIX record locks on the inode are never disturbed — and refuse any
-/// regular file with `st_nlink > 1` or any non-`NotFound` error (fail closed).
-pub(crate) fn probe_sqlite_path(
-    path: &Path,
-    display: &Path,
-) -> Result<Option<FileIdentity>, StoreError> {
+fn identity(meta: &Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+/// Obtain the identity for a local lock root. Verify that a regular journal
+/// has one link and is readable without opening a second journal descriptor,
+/// which could release SQLite's POSIX record locks on close (0156 R7).
+pub fn probe_sqlite_path(path: &Path, display: &Path) -> Result<Option<(u64, u64)>, StoreError> {
     match std::fs::metadata(path) {
-        Ok(meta) => check_single_link_meta(&meta, display),
+        Ok(meta) => {
+            if meta.is_file() {
+                check_single_link_meta(&meta, display)?;
+                use rustix::fs::{accessat, Access, AtFlags, CWD};
+                accessat(CWD, path, Access::READ_OK, AtFlags::EACCESS).map_err(io::Error::from)?;
+            }
+            Ok(Some(identity(&meta)))
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(StoreError::Io(err)),
     }
 }
 
 /// Refuse a regular SQLite journal file that has more than one hard link
-/// (`st_nlink > 1`) or cannot be probed (for example, `EACCES` or `ENOTDIR`),
-/// without opening or closing a second file descriptor on the inode (decision
-/// 0156 ruling 7).
+/// or cannot be probed without disturbing SQLite's file locks (0156 R7).
 pub fn reject_hard_linked_sqlite(path: &Path, display: &Path) -> Result<(), StoreError> {
-    let _ = probe_sqlite_path(path, display)?;
-    Ok(())
+    probe_sqlite_path(path, display).map(|_| ())
 }
 
 /// Inspect the inode SQLite actually opened for `"main"` via `fstat` on
 /// SQLite's own file descriptor, without opening or closing a second
 /// descriptor.
 fn sqlite_main_metadata(conn: &Connection) -> Result<Metadata, StoreError> {
+    // SAFETY: sqlite_main_file borrows the bundled Unix VFS's live file.
+    let raw_fd = unsafe { (*sqlite_main_file(conn).cast::<SqliteUnixFilePrefix>()).fd };
+    // SAFETY: `raw_fd` is SQLite's live open descriptor; `ManuallyDrop` borrows
+    // it solely for `fstat` (`File::metadata`) and never closes it.
+    let borrowed = ManuallyDrop::new(unsafe { File::from_raw_fd(raw_fd) });
+    borrowed.metadata().map_err(StoreError::Io)
+}
+
+fn sqlite_main_file(conn: &Connection) -> *mut rusqlite::ffi::sqlite3_file {
     let mut p_file: *mut rusqlite::ffi::sqlite3_file = std::ptr::null_mut();
     // SAFETY: `conn.handle()` is a live `sqlite3*` for `&conn`; bundled SQLite
     // on Linux/macOS uses the `unix` VFS whose `sqlite3_file` begins with
     // `SqliteUnixFilePrefix`. Unreachable null/VFS error arms are omitted for
     // exact coverage (decision 0071 ruling 9) and pinned by the removal-control
     // test `literal::tests::sqlite_main_metadata_matches_opened_file_inode`.
-    let raw_fd = unsafe {
+    unsafe {
         let _ = rusqlite::ffi::sqlite3_file_control(
             conn.handle(),
             c"main".as_ptr(),
             rusqlite::ffi::SQLITE_FCNTL_FILE_POINTER,
             (&mut p_file as *mut *mut rusqlite::ffi::sqlite3_file).cast(),
         );
-        (*p_file.cast::<SqliteUnixFilePrefix>()).fd
+    }
+    p_file
+}
+
+/// Read the main file header through SQLite's own descriptor. A short read
+/// (including an empty or damaged file) does not identify a WAL journal.
+pub(crate) fn wal_header(conn: &Connection) -> bool {
+    let file = sqlite_main_file(conn);
+    let mut header = [0u8; 20];
+    // SAFETY: the live SQLite main file has xRead on the bundled Unix VFS.
+    // The buffer has the requested length and SQLite borrows it for the call.
+    let result = unsafe {
+        let read = (*(*file).pMethods).xRead.expect("Unix VFS supports xRead");
+        read(file, header.as_mut_ptr().cast(), 20, 0)
     };
-    // SAFETY: `raw_fd` is SQLite's live open descriptor; `ManuallyDrop` borrows
-    // it solely for `fstat` (`File::metadata`) and never closes it.
-    let borrowed = ManuallyDrop::new(unsafe { File::from_raw_fd(raw_fd) });
-    borrowed.metadata().map_err(StoreError::Io)
+    result == rusqlite::ffi::SQLITE_OK
+        && header.starts_with(b"SQLite format 3\0")
+        && header[18..20] == [2, 2]
 }
 
 /// Open a SQLite connection via `open_conn`, refusing both pre-existing hard
@@ -156,17 +164,13 @@ pub(crate) fn open_sqlite_verified(
             return Err(probe_err);
         }
     };
-    let conn = open_conn().map_err(|error| as_given(error, display, bound))?;
+    let mut conn = open_conn().map_err(|error| as_given(error, display, bound))?;
     let opened_meta = sqlite_main_metadata(&conn)?;
-    let opened = check_single_link_meta(&opened_meta, display)?;
-    if let Some(expected) = pre {
-        if opened != Some(expected) {
-            return Err(StoreError::Io(io::Error::other(format!(
-                "refusing SQLite journal '{}': file changed identity while opening",
-                display.display()
-            ))));
-        }
+    check_single_link_meta(&opened_meta, display)?;
+    if pre.is_some_and(|expected| identity(&opened_meta) != expected) {
+        return Err(StoreError::JournalIdentityChanged(display.to_path_buf()));
     }
+    crate::commit_guard::install(&mut conn, || true)?;
     Ok(conn)
 }
 

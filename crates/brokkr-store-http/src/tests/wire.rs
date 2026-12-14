@@ -180,6 +180,17 @@ fn a_seat_record_refusal_resolves_each_published_contract_path() {
 }
 
 #[test]
+fn journal_identity_refusal_preserves_path_bytes() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(b"journal-\xff.db".to_vec()));
+    assert!(matches!(
+        round_trip(StoreError::JournalIdentityChanged(path.clone())),
+        StoreError::JournalIdentityChanged(found) if found == path
+    ));
+}
+
+#[test]
 fn contention_is_read_back_as_contention_on_the_clients_operation() {
     let err = round_trip(StoreError::Contended {
         operation: "server side",

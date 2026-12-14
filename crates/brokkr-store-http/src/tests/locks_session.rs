@@ -472,6 +472,7 @@ fn split_session_ports_refuse_unguarded_writes_and_typed_faults_invalidate_proof
         }),
     );
     assert_eq!(status, Status::Conflict);
+    assert_projection_rebuild_refuses_split_session(&server, split_proof);
     // Read ops targeting `run-split` on the split session still reach base (not refused as writes).
     let (status, body) = whole(
         server.answer(&Request {
@@ -494,6 +495,28 @@ fn split_session_ports_refuse_unguarded_writes_and_typed_faults_invalidate_proof
         EventLog::head(&base_ro, "run-split"),
         Err(StoreError::RunNotFound(_))
     ));
+}
+
+fn assert_projection_rebuild_refuses_split_session(
+    server: &crate::server::Server<brokkr_store::ports::OwnedSqlitePorts>,
+    proof: uuid::Uuid,
+) {
+    use crate::server::http::{Request, Status};
+    use crate::wire::WireError;
+
+    for locks in [vec![proof], vec![]] {
+        let (status, body) = whole(server.answer(&Request {
+            path: "/v1/projection/rebuild-from".into(),
+            token: Some(super::secret(Scope::Admin).into_bytes()),
+            locks,
+            body: br#"{"shipped":{"runs":[]}}"#.to_vec(),
+        }));
+        assert_eq!(status, Status::Conflict);
+        assert_eq!(
+            serde_json::from_str::<WireError>(&body).unwrap(),
+            WireError::SplitSessionUnsupported
+        );
+    }
 }
 
 /// Split `SessionPorts` lacking `coordination` refuses coordination writes
@@ -770,9 +793,16 @@ fn proofless_dispatch_hold_is_refused_once_dispatch_guard_is_lost() {
     let base_dir = tempfile::tempdir().unwrap();
     let base_path = base_dir.path().join("forge.db");
     let base_ports = OwnedSqlitePorts::new(brokkr_store::Store::open(&base_path).unwrap());
-    let alive = Arc::new(AtomicBool::new(true));
-    let check = Arc::clone(&alive);
-    let guard = PortLock::checked(|| {}, move || check.load(Ordering::SeqCst));
+    let checks_left = Arc::new(std::sync::atomic::AtomicUsize::new(2));
+    let check = Arc::clone(&checks_left);
+    let guard = PortLock::checked(
+        || {},
+        move || {
+            check
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        },
+    );
     let tokens = crate::TokenDigests::new(&config().tokens).unwrap();
     let server = Server::for_journal(
         base_ports,
@@ -795,7 +825,8 @@ fn proofless_dispatch_hold_is_refused_once_dispatch_guard_is_lost() {
     }));
     assert_eq!(status, Status::Ok);
 
-    alive.store(false, Ordering::SeqCst);
+    // The preflight passes. The check made by SQLite at commit loses the guard.
+    checks_left.store(1, Ordering::SeqCst);
     for pid in [11u32, 12u32] {
         let (status, body) = whole(server.answer(&Request {
             path: "/v1/queue/dispatch-hold".into(),
@@ -935,7 +966,49 @@ fn adopt_port_sync_pending_and_resolve_subjects_read_errors_enforce_touch_only_s
         "unknown entry should reach the backend rather than failing as LockLost"
     );
 
+    assert_spawn_refuses_missing_dispatch_session(&server, &tok, entry_id, gen);
     assert_sync_pending_touch_only(&server, &tok, lost_a, lost_b, lost_cd);
+}
+
+fn assert_spawn_refuses_missing_dispatch_session(
+    server: &crate::server::Server<brokkr_store::ports::OwnedSqlitePorts>,
+    tok: &Option<Vec<u8>>,
+    entry: brokkr_store::EntryId,
+    generation: brokkr_store::Generation,
+) {
+    use crate::server::http::{Request, Status};
+    use crate::wire::WireError;
+
+    let session_dir = tempfile::tempdir().unwrap();
+    let (live_run, _) = server.insert_lock_for_test(
+        LockSubject::Run("run-a".into()),
+        PortLock::with_session(
+            || {},
+            || true,
+            sqlite_session_ports(&session_dir, "run", None),
+        ),
+    );
+    let (status, body) = whole(
+        server.answer(&Request {
+            path: "/v1/queue/spawn-port".into(),
+            token: tok.clone(),
+            locks: vec![live_run],
+            body: serde_json::to_vec(&crate::body::StepReq {
+                lease: crate::body::LeaseReq {
+                    entry: entry.0,
+                    worker: "w2".into(),
+                    generation: generation.0,
+                },
+                reason: "spawn".into(),
+            })
+            .unwrap(),
+        }),
+    );
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&body).unwrap(),
+        WireError::SplitSessionUnsupported
+    );
 }
 
 fn assert_sync_pending_touch_only(
@@ -1036,6 +1109,14 @@ fn resolve_subjects_read_errors_fail_closed_with_typed_error() {
         );
     }
 
+    let (malformed, _) = whole(err_server.answer(&Request {
+        path: "/v1/cooldown/sync-pending".into(),
+        token: tok.clone(),
+        locks: vec![lost_err_a],
+        body: br#"{"unknown":true}"#.to_vec(),
+    }));
+    assert_eq!(malformed, Status::BadRequest);
+
     // Proofless LockLost from backend with subjects == None still returns LockLost cleanly.
     let local_ll = super::Local::new();
     let ll_server = Server::with_ports(
@@ -1061,5 +1142,46 @@ fn resolve_subjects_read_errors_fail_closed_with_typed_error() {
     assert_eq!(
         serde_json::from_str::<WireError>(&resp).unwrap(),
         WireError::LockLost
+    );
+}
+
+#[test]
+fn sync_pending_leaves_runs_added_after_subject_resolution() {
+    use crate::server::http::{Request, Status};
+    use crate::server::Server;
+    use brokkr_store::ports::OwnedSqlitePorts;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("forge.db");
+    let local = OwnedSqlitePorts::new(brokkr_store::Store::open(&path).unwrap());
+    for run in ["existing", "racing"] {
+        local.create_run(run, &super::manifest(run)).unwrap();
+    }
+    local.mark_cooldown_pending("existing", 1).unwrap();
+    let server = Server::new(local, config()).unwrap();
+    let racing = server
+        .insert_checked_lock_for_test(LockSubject::Run("racing".into()), || false)
+        .0;
+    let writer_path = path.clone();
+    let existing = server
+        .insert_checked_lock_for_test(LockSubject::Run("existing".into()), move || {
+            let writer = OwnedSqlitePorts::new(brokkr_store::Store::open(&writer_path).unwrap());
+            writer
+                .mark_cooldown_pending_writer("racing", 1, "writer")
+                .unwrap();
+            true
+        })
+        .0;
+    let (status, body) = whole(server.answer(&Request {
+        path: "/v1/cooldown/sync-pending".into(),
+        token: Some(super::secret(Scope::Worker).into_bytes()),
+        locks: vec![racing, existing],
+        body: b"{}".to_vec(),
+    }));
+    assert_eq!((status, body.as_str()), (Status::Ok, "0"));
+    let reader = OwnedSqlitePorts::new(brokkr_store::Store::open(&path).unwrap());
+    assert_eq!(
+        reader.pending_cooldown_runs().unwrap(),
+        vec![("existing".to_string(), 1), ("racing".to_string(), 1)]
     );
 }

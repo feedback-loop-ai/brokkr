@@ -328,6 +328,8 @@ fn is_quarantinable_run_error(err: &StoreError) -> bool {
         | StoreError::InvalidPath(_)
         | StoreError::ForeignDatabase { .. }
         | StoreError::HardLinkRefused { .. }
+        | StoreError::JournalIdentityChanged(_)
+        | StoreError::SplitSessionUnsupported
         | StoreError::LockLost
         | StoreError::CommitIndeterminate(_) => false,
     }

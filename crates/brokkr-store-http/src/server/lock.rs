@@ -148,11 +148,16 @@ fn contended() -> Reply {
     Reply::json(Status::Ok, &LockReply::Contended)
 }
 
-fn held(subject: LockSubject, lock: PortLock) -> Reply {
-    Reply::Held(HeldLock {
+fn held(subject: LockSubject, lock: PortLock) -> Result<Reply, StoreError> {
+    if lock.session_ports().is_some_and(|ports| {
+        ports.event_log.is_none() || ports.projections.is_none() || ports.coordination.is_none()
+    }) {
+        return Err(StoreError::SplitSessionUnsupported);
+    }
+    Ok(Reply::Held(HeldLock {
         subject,
         hold: Hold::Backend { held: lock },
-    })
+    }))
 }
 
 fn unneeded() -> Reply {
@@ -168,7 +173,7 @@ pub(crate) fn outcome(
     name: String,
 ) -> Result<Reply, StoreError> {
     Ok(match outcome? {
-        PortLockOutcome::Acquired(lock) => held(subject, lock),
+        PortLockOutcome::Acquired(lock) => return held(subject, lock),
         PortLockOutcome::Contended => contended(),
         PortLockOutcome::LocalFilesystem => leases.take(name).map_or_else(contended, |lease| {
             Reply::Held(HeldLock {
@@ -181,8 +186,11 @@ pub(crate) fn outcome(
 
 /// The backend's answer to a cool-down append lock request: a lock to
 /// hold, or none needed.
-pub(crate) fn appending(lock: Option<PortLock>) -> Reply {
-    lock.map_or_else(unneeded, |lock| held(LockSubject::CooldownAppend, lock))
+pub(crate) fn appending(lock: Option<PortLock>) -> Result<Reply, StoreError> {
+    lock.map_or_else(
+        || Ok(unneeded()),
+        |lock| held(LockSubject::CooldownAppend, lock),
+    )
 }
 
 fn dispatch_lost() -> Reply {
@@ -197,7 +205,7 @@ pub(crate) fn lock_from_backend(
     outcome: Result<PortLockOutcome, StoreError>,
 ) -> Result<Reply, StoreError> {
     Ok(match outcome? {
-        PortLockOutcome::Acquired(lock) => held(subject, lock),
+        PortLockOutcome::Acquired(lock) => return held(subject, lock),
         PortLockOutcome::Contended => contended(),
         PortLockOutcome::LocalFilesystem => {
             return Err(StoreError::Io(std::io::Error::other(
@@ -248,7 +256,7 @@ pub(super) fn lock(ports: Ports<'_>, locks: Locks<'_>, op: LockOp, body: &[u8]) 
             DispatchGuard::Lost => Ok(dispatch_lost()),
         }),
         LockOp::CooldownAppend => answer_with(body, |_: Empty| {
-            coordination.lock_cooldown_append().map(appending)
+            coordination.lock_cooldown_append().and_then(appending)
         }),
     }
 }

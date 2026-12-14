@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brokkr_store::ports::{
-    CoordinationStore, EventLog, PortLock, PortLockOutcome, ProjectionStore, SessionPorts,
+    CoordinationStore, EventLog, PortLock, PortLockOutcome, ProjectionStore,
 };
 use brokkr_store::StoreError;
 use serde::Serialize;
@@ -216,6 +216,8 @@ impl<B> Backend<B> {
             return true;
         }
         let Some(active) = self.locks.get_mut(&proof) else {
+            // An opaque proof from a restart or an eviction has no known
+            // subject. Only the subject-less case above can safely admit it.
             return self
                 .lost_locks
                 .iter()
@@ -265,57 +267,86 @@ impl<B> Backend<B> {
             .all(|&proof| self.verify_one_proof(proof, subjects))
     }
 
-    fn dispatch_lock(&self, proofs: &[Uuid], require_session: bool) -> Option<&PortLock> {
-        let keep = |lock: &PortLock| !require_session || lock.session_ports().is_some();
-        self.dispatch_guard
-            .port_lock()
-            .filter(|lock| keep(lock))
-            .or_else(|| {
-                proofs.iter().find_map(|proof| {
-                    let active = self.locks.get(proof)?;
-                    (active.subject == LockSubject::Dispatch)
-                        .then(|| active.hold.port_lock().filter(|lock| keep(lock)))
-                        .flatten()
-                })
+    fn dispatch_lock(&self, proofs: &[Uuid]) -> Option<&PortLock> {
+        self.dispatch_guard.port_lock().or_else(|| {
+            proofs.iter().find_map(|proof| {
+                let active = self.locks.get(proof)?;
+                if active.subject == LockSubject::Dispatch {
+                    active.hold.port_lock()
+                } else {
+                    None
+                }
             })
+        })
     }
 
     fn run_lock(
         &self,
         proofs: &[Uuid],
-        runs: &[String],
-        require_session: bool,
-    ) -> Option<&PortLock> {
+        subjects: &RequestSubjects,
+        op: WorkOp,
+    ) -> Result<Option<&PortLock>, StoreError> {
+        if subjects.any_run && self.has_unpresented_run_session(proofs) {
+            return Err(StoreError::SplitSessionUnsupported);
+        }
+        let mut covered = proofs.iter().filter_map(|proof| {
+            let active = self.locks.get(proof)?;
+            if matches!(active.subject, LockSubject::Run(_)) && subjects.covers(&active.subject) {
+                active.hold.port_lock()
+            } else {
+                None
+            }
+        });
+        let mut sessions = covered
+            .clone()
+            .filter(|lock| lock.session_ports().is_some());
+        let Some(primary) = sessions.next() else {
+            return Ok(covered.next());
+        };
+        let needs_one_session =
+            subjects.any_run || op == WorkOp::Cooldown(crate::op::CooldownOp::SyncPending);
+        if needs_one_session && sessions.any(|lock| !std::ptr::eq(primary, lock)) {
+            return Err(StoreError::SplitSessionUnsupported);
+        }
+        Ok(Some(primary))
+    }
+
+    fn has_unpresented_run_session(&self, proofs: &[Uuid]) -> bool {
+        self.locks.iter().any(|(proof, active)| {
+            matches!(active.subject, LockSubject::Run(_))
+                && !proofs.contains(proof)
+                && active.hold.session_ports().is_some()
+        })
+    }
+
+    fn cooldown_session(&self, proofs: &[Uuid]) -> Option<&PortLock> {
         proofs.iter().find_map(|proof| {
             let active = self.locks.get(proof)?;
-            let LockSubject::Run(ref run_id) = active.subject else {
-                return None;
-            };
-            runs.iter()
-                .any(|target| target == run_id)
-                .then(|| {
-                    active
-                        .hold
-                        .port_lock()
-                        .filter(|lock| !require_session || lock.session_ports().is_some())
-                })
+            (active.subject == LockSubject::CooldownAppend)
+                .then(|| active.hold.port_lock())
                 .flatten()
         })
     }
 
-    fn cooldown_session(&self, proofs: &[Uuid]) -> Option<&SessionPorts> {
-        proofs.iter().find_map(|proof| {
-            let active = self.locks.get(proof)?;
-            (active.subject == LockSubject::CooldownAppend)
-                .then(|| active.hold.session_ports())
-                .flatten()
-        })
+    fn local_dispatch_probe(
+        &self,
+        work: WorkOp,
+        proofs: &[Uuid],
+        subjects: Option<&RequestSubjects>,
+    ) -> Option<brokkr_store::ports::LivenessProbe> {
+        if subjects.is_some_and(|subjects| subjects.dispatch) && session::is_write_op(work) {
+            let lock = self.dispatch_lock(proofs)?;
+            if lock.session_ports().is_none() {
+                return lock.liveness_probe();
+            }
+        }
+        None
     }
 
     /// Thread the held lock's session-bound storage port for the port written
     /// by `op` so PostgreSQL writes commit atomically on the advisory-lock
     /// session, refusing split configurations without a required session port
-    /// and co-guarding `CreateRunWithEventsFenced` when both locks are held
+    /// and co-guarding a write when both subjects have held locks
     /// (decision 0156 ruling 4).
     fn ports_for<'a>(
         &'a self,
@@ -324,18 +355,17 @@ impl<B> Backend<B> {
         proofs: &[Uuid],
         subjects: &RequestSubjects,
     ) -> Result<(Ports<'a>, Option<PeerGuardReset<'a>>), StoreError> {
+        let dispatch_lock = subjects
+            .dispatch
+            .then(|| self.dispatch_lock(proofs))
+            .flatten();
+        let run_lock = self.run_lock(proofs, subjects, op)?;
         let locks = ActiveLocks {
-            dispatch_session: subjects
-                .dispatch
-                .then(|| self.dispatch_lock(proofs, true))
-                .flatten(),
-            dispatch_lock: subjects
-                .dispatch
-                .then(|| self.dispatch_lock(proofs, false))
-                .flatten(),
-            run_session: self.run_lock(proofs, &subjects.runs, true),
-            run_lock: self.run_lock(proofs, &subjects.runs, false),
-            cooldown_session: subjects
+            dispatch_session: dispatch_lock.filter(|lock| lock.session_ports().is_some()),
+            dispatch_lock,
+            run_session: run_lock.filter(|lock| lock.session_ports().is_some()),
+            run_lock,
+            cooldown_lock: subjects
                 .cooldown
                 .then(|| self.cooldown_session(proofs))
                 .flatten(),
@@ -530,8 +560,20 @@ impl<B: Send> Server<B> {
                 "the token's scope does not cover that operation",
             );
         }
+        if op == Op::Cooldown(crate::op::CooldownOp::SyncPending) {
+            return dispatch::answer_with(&request.body, |_: crate::body::Empty| {
+                Ok(self.answer_work_request(request, op))
+            });
+        }
+        self.answer_work_request(request, op)
+    }
+
+    fn answer_work_request(&self, request: &http::Request, op: Op) -> Reply {
         let mut backend = self.backend();
-        let subjects = if !request.locks.is_empty() || backend.dispatch_guard.is_present() {
+        let needs_subjects = !request.locks.is_empty()
+            || backend.dispatch_guard.is_present()
+            || op == Op::Projection(crate::op::ProjectionOp::RebuildFrom);
+        let subjects = if needs_subjects {
             match session::resolve_subjects(
                 op,
                 &request.body,
@@ -543,36 +585,14 @@ impl<B: Send> Server<B> {
         } else {
             None
         };
-        if !request.locks.is_empty() {
-            if let Some(subjects) = subjects.as_ref() {
-                if !backend.verify_locks(&request.locks, subjects) {
-                    return Reply::json(Status::Conflict, &WireError::LockLost);
-                }
-            }
+        if subjects
+            .as_ref()
+            .is_some_and(|targets| !backend.verify_locks(&request.locks, targets))
+        {
+            return Reply::json(Status::Conflict, &WireError::LockLost);
         }
         let work = match op {
-            Op::Lock(lock_op) => {
-                let Backend {
-                    value,
-                    dispatch_guard,
-                    ..
-                } = &mut *backend;
-                let value: &B = value;
-                let ports = (self.ports)(value);
-                let run_lock = self
-                    .run_lock
-                    .map(|hook| move |run_id: &str| hook(value, run_id));
-                let locks = Locks {
-                    leases: &self.leases,
-                    dispatch_guard,
-                    run_lock: run_lock.as_ref().map(|hook| hook as lock::RunLockFn<'_>),
-                };
-                let reply = lock::lock(ports, locks, lock_op, &request.body);
-                if matches!(backend.dispatch_guard, DispatchGuard::Lost) {
-                    backend.invalidate_dispatch();
-                }
-                return reply;
-            }
+            Op::Lock(lock_op) => return self.answer_lock(&mut backend, lock_op, &request.body),
             Op::Log(op) => WorkOp::Log(op),
             Op::Projection(op) => WorkOp::Projection(op),
             Op::Claim(op) => WorkOp::Claim(op),
@@ -592,6 +612,29 @@ impl<B: Send> Server<B> {
         )
     }
 
+    fn answer_lock(&self, backend: &mut Backend<B>, op: crate::op::LockOp, body: &[u8]) -> Reply {
+        let Backend {
+            value,
+            dispatch_guard,
+            ..
+        } = backend;
+        let value: &B = value;
+        let ports = (self.ports)(value);
+        let run_lock = self
+            .run_lock
+            .map(|hook| move |run_id: &str| hook(value, run_id));
+        let locks = Locks {
+            leases: &self.leases,
+            dispatch_guard,
+            run_lock: run_lock.as_ref().map(|hook| hook as lock::RunLockFn<'_>),
+        };
+        let reply = lock::lock(ports, locks, op, body);
+        if matches!(backend.dispatch_guard, DispatchGuard::Lost) {
+            backend.invalidate_dispatch();
+        }
+        reply
+    }
+
     fn dispatch_work(
         &self,
         backend: &mut Backend<B>,
@@ -607,7 +650,14 @@ impl<B: Send> Server<B> {
                 None => Ok((base_ports, None)),
             };
             match routed {
-                Ok((ports, _peer_guard)) => dispatch::dispatch(ports, self.log_id, work, body),
+                Ok((ports, _peer_guard)) => {
+                    let write = || dispatch::dispatch(ports, self.log_id, work, body, subjects);
+                    if let Some(probe) = backend.local_dispatch_probe(work, locks, subjects) {
+                        brokkr_store::with_sqlite_commit_guard(move || probe.is_held(), write)
+                    } else {
+                        write()
+                    }
+                }
                 Err(err) => DispatchReply::Store(err),
             }
         };

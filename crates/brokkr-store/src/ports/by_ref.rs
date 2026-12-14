@@ -444,6 +444,10 @@ macro_rules! forward_coordination_store {
                 (**self).sync_pending_cooldowns(load_pending)
             }
 
+            fn sync_pending_cooldowns_for(&self, runs: Option<&[String]>, load_pending: super::PendingEvents<'_>) -> Result<u64, StoreError> {
+                (**self).sync_pending_cooldowns_for(runs, load_pending)
+            }
+
             fn clear_cooldown_pending(
                 &self,
                 run_id: &str,

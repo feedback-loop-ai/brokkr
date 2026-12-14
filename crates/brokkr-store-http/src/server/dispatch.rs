@@ -61,14 +61,18 @@ fn answer<Q: DeserializeOwned, R: Serialize>(
     call: impl FnOnce(Q) -> Result<R, StoreError>,
 ) -> DispatchReply {
     match serde_json::from_slice::<Q>(body) {
-        Ok(req) => match call(req) {
-            Ok(value) => DispatchReply::Ready(Reply::json(Status::Ok, &value)),
-            Err(err) => DispatchReply::Store(err),
-        },
+        Ok(req) => store_reply(call(req)),
         Err(err) => DispatchReply::Ready(Reply::refusal(
             Status::BadRequest,
             &format!("the request body is not this operation's: {err}"),
         )),
+    }
+}
+
+fn store_reply<R: Serialize>(result: Result<R, StoreError>) -> DispatchReply {
+    match result {
+        Ok(value) => DispatchReply::Ready(Reply::json(Status::Ok, &value)),
+        Err(err) => DispatchReply::Store(err),
     }
 }
 
@@ -104,13 +108,14 @@ pub(crate) fn dispatch(
     log_id: uuid::Uuid,
     op: WorkOp,
     body: &[u8],
+    subjects: Option<&crate::lock_subject::RequestSubjects>,
 ) -> DispatchReply {
     match op {
         WorkOp::Log(op) => log(ports, op, body, log_id),
         WorkOp::Projection(op) => projection(ports, op, body, log_id),
         WorkOp::Claim(op) => claim(ports.coordination, op, body),
         WorkOp::Entry(op) => entry(ports.coordination, op, body),
-        WorkOp::Cooldown(op) => cooldown(ports, op, body),
+        WorkOp::Cooldown(op) => cooldown(ports, op, body, subjects),
         WorkOp::Lift(op) => lift(ports.coordination, op, body),
     }
 }
@@ -426,7 +431,12 @@ fn round(req: &RoundReq) -> CooldownRound<'_> {
     }
 }
 
-fn cooldown(ports: Ports<'_>, op: CooldownOp, body: &[u8]) -> DispatchReply {
+fn cooldown(
+    ports: Ports<'_>,
+    op: CooldownOp,
+    body: &[u8],
+    subjects: Option<&crate::lock_subject::RequestSubjects>,
+) -> DispatchReply {
     let c = ports.coordination;
     match op {
         CooldownOp::ActiveCooldowns => answer(body, |r: NowReq| {
@@ -469,7 +479,10 @@ fn cooldown(ports: Ports<'_>, op: CooldownOp, body: &[u8]) -> DispatchReply {
         CooldownOp::ClearPendingWriter => answer(body, |r: WriterReq| {
             c.clear_cooldown_pending_writer(&r.run_id, &r.writer_id)
         }),
-        CooldownOp::SyncPending => answer(body, |_: Empty| journal(ports).sync_pending_cooldowns()),
+        CooldownOp::SyncPending => store_reply(match subjects {
+            Some(subjects) => journal(ports).sync_pending_cooldowns_for(&subjects.runs),
+            None => journal(ports).sync_pending_cooldowns(),
+        }),
         CooldownOp::ClearPending => answer(body, |r: MarkReq| {
             c.clear_cooldown_pending(&r.run_id, r.seq)
         }),
