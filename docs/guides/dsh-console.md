@@ -17,7 +17,7 @@ nested command spellings (`system realms --json`, `runs inspect`,
 `runs operator retry`, `runs operator stop` and `runs conclude`, beside
 `runs`, `queue list` and `resume`); its
 [README](../../extensions/dsh/brokkr-console/README.md) lists them. The
-console needs brokkr 0.20.0 or later; pointing `BROKKR_CONSOLE_BROKKR` at a
+console needs a 0.20.0 or later `brokkr`; pointing `BROKKR_CONSOLE_BROKKR` at a
 0.18.0 or older `brokkr` no longer works.
 
 The console paints Brokkr's own readouts and presses Brokkr's own verbs. It

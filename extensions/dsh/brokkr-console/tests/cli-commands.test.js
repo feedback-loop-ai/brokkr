@@ -70,7 +70,7 @@ test('every brokkrOf method and assistant read tool matches support/console-comm
   }
 
   await capture('brokkr.fleet', () => brokkr.fleet())
-  await capture('brokkr.fleetPage', () => brokkr.fleetPage(TARGET.journal, 'cursor-1'))
+  await capture('brokkr.fleetPage', () => brokkr.fleetPage(TARGET.journal, `needs-you:1:${RUN}`))
   await capture('brokkr.runRow', () => brokkr.runRow(TARGET))
   await capture('brokkr.inspect', () => brokkr.inspect(TARGET))
   const hintArgv = pasted(brokkr.inspectHint(TARGET))

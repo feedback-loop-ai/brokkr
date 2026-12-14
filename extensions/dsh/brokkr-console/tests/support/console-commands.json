@@ -7,7 +7,7 @@
   {
     "name": "brokkr.fleetPage",
     "path": ["runs"],
-    "argv": ["runs", "--json", "--db=/hearths/brokkr/forge.db", "--limit=100", "--after=cursor-1"]
+    "argv": ["runs", "--json", "--db=/hearths/brokkr/forge.db", "--limit=100", "--after=needs-you:1:encrypt-the-token-store-41d0a9c2"]
   },
   {
     "name": "brokkr.runRow",

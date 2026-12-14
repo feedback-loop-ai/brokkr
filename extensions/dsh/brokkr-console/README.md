@@ -11,5 +11,5 @@ spellings: `runs`, `runs inspect`, `runs transcript`, `runs muninn list`,
 `runs operator retry`, `runs operator stop`, `runs conclude`,
 `queue list`, `stats analytics`, `stats graph`, `system realms` and
 `resume`, and pastes `brokkr runs inspect` in its hints. It needs
-brokkr 0.20.0 or later; pointing `BROKKR_CONSOLE_BROKKR` at a 0.18.0 or
+a 0.20.0 or later `brokkr`; pointing `BROKKR_CONSOLE_BROKKR` at a 0.18.0 or
 older `brokkr` no longer works.
