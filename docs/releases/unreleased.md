@@ -28,6 +28,10 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Changed
 
+- **Example `agy` adapter no longer offers `agy-argon`** (#1563).
+  Antigravity CLI 1.5.30 no longer lists Argon, so
+  `docs/examples/adapters/agy.json` drops the `agy-argon` alias.
+
 - **Codex `astra` now maps to `gpt-6.3-astra`** (#1675).
   With a ChatGPT login, hosts need `codex-cli 0.177.1` or later to use it.
 
@@ -47,6 +51,11 @@ Changes merged since v0.19.0 that the next release's notes carry.
   cannot read leaves nothing.
 
 ## Fixed
+
+- **Agy driver notices pass the secret mask** (#1577).
+  Keep, restore and effort notices that `brokkr driver agy` joins onto an
+  invocation's stderr or writes to its own stderr are masked like every other
+  word the driver forwards.
 
 - **Scaffolded runs finish under `boundary: container`** ([#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570)).
   Seat harnesses and engine Git reads trust the exact checkout. Container
