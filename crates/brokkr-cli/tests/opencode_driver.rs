@@ -375,7 +375,19 @@ case "$1" in
 session)
     [ "$2" = export ] && [ "$3" = --standalone ] && [ "$4" = --print-logs ]
     if [ -f export-config-warn ]; then cat config-warn.stderr >&2; fi
+    if [ -f missing-export ] && [ "$(cat missing-export)" = "$OPENCODE_DB" ]; then
+        printf 'Session not found: %s\n' "$5" >&2
+        exit 1
+    fi
     if [ -f unavailable-export ] && [ "$(cat unavailable-export)" = "$OPENCODE_DB" ]; then exit 7; fi
+    if [ -f post-missing-export ] && [ -f run-calls ]; then
+        printf 'Session not found: %s\n' "$5" >&2
+        exit 1
+    fi
+    if [ -f post-bad-json ] && [ -f run-calls ]; then
+        printf '{not json\n'
+        exit 0
+    fi
     if [ -f detached-export ] && [ -f run-calls ]; then
         setsid sh -c 'echo $$ > export-child.pid; exec sleep 30' </dev/null >/dev/null 2>&1 &
         while [ ! -s export-child.pid ]; do sleep 0.01; done
@@ -818,17 +830,17 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
     assert_eq!(launch(&report).get("root_session"), None);
 
     let database = store_home(&cold).join("sessions.db");
-    let unavailable = root.join("unavailable-export");
-    std::fs::write(&unavailable, database.as_os_str().as_encoded_bytes()).unwrap();
+    let missing = root.join("missing-export");
+    std::fs::write(&missing, database.as_os_str().as_encoded_bytes()).unwrap();
     let report = resume_attempt(&root, Some(&cold));
     assert_cold_decline(&root, &cold, &report, "instance-changed");
     assert!(
         report
             .stderr
-            .contains("opencode export could not be read for the turn"),
+            .contains("opencode export did not find the offered session"),
         "{report:?}"
     );
-    std::fs::remove_file(unavailable).unwrap();
+    std::fs::remove_file(missing).unwrap();
 
     let mut changed: Value = serde_json::from_slice(&std::fs::read(&database).unwrap()).unwrap();
     changed["info"]["location"]["directory"] = json!(root.join("moved"));
@@ -1214,6 +1226,57 @@ fn post_turn_directory_mismatch_declines_retracts_and_names_directory() {
             );
         },
     );
+}
+
+#[test]
+fn unclassified_pre_turn_export_failure_refuses_pre_session() {
+    let Some((_temp, root, cold)) = staged_warm_offer(
+        "opencode_driver::unclassified_pre_turn_export_failure_refuses_pre_session",
+    ) else {
+        return;
+    };
+    let database = store_home(&cold).join("sessions.db");
+    let unavailable = root.join("unavailable-export");
+    std::fs::write(&unavailable, database.as_os_str().as_encoded_bytes()).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    let AttemptOutcome::Failed { error } = &report.outcome else {
+        panic!("unclassified pre-turn export failure must refuse pre-session: {report:?}");
+    };
+    assert!(
+        error.contains("opencode export could not be read for the turn"),
+        "{error}"
+    );
+    assert!(!root.join("run-calls").exists());
+    assert!(report
+        .checkpoints
+        .iter()
+        .all(|row| row.get("launch").is_none()));
+}
+
+#[test]
+fn post_turn_failed_export_declines_and_retracts() {
+    for (flag, expected) in [
+        (
+            "post-missing-export",
+            "opencode export did not find the offered session",
+        ),
+        (
+            "post-bad-json",
+            "opencode export could not be read for the turn",
+        ),
+    ] {
+        run_post_turn_decline(
+            "opencode_driver::post_turn_failed_export_declines_and_retracts",
+            &[flag],
+            |_, _, report| {
+                assert!(
+                    report.stderr.contains(expected),
+                    "{flag}: refusal must name '{expected}': {}",
+                    report.stderr
+                );
+            },
+        );
+    }
 }
 
 #[test]

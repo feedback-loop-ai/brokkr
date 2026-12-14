@@ -109,7 +109,7 @@ fn export_stdout_read_error_and_overflow_each_halt_capture() {
 #[test]
 fn preflight_decline_classifies_only_history_and_store_mismatches() {
     let declines = [
-        TurnError::Export,
+        TurnError::ExportMissing,
         TurnError::ExportSession,
         TurnError::ExportDirectory,
         TurnError::ExportHistory,
@@ -123,6 +123,7 @@ fn preflight_decline_classifies_only_history_and_store_mismatches() {
         assert!(is_preflight_decline(error), "{error:?}");
     }
     let refusals = [
+        TurnError::Export,
         TurnError::ConfigWarning,
         TurnError::HandsUnavailable("brokkr".into()),
         TurnError::SoftDenial,
@@ -134,7 +135,25 @@ fn preflight_decline_classifies_only_history_and_store_mismatches() {
 }
 
 #[test]
-fn check_warm_declines_session_directory_and_history_and_rejects_bad_json() {
+fn failed_export_classifies_recorded_session_not_found_and_other_stderr() {
+    let recorded = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../docs/evidence/adapters/opencode-cli-2-5/export-no-standalone-autostart.stderr",
+    ))
+    .unwrap();
+    assert!(matches!(failed_export(&recorded), TurnError::ExportMissing));
+    assert!(matches!(
+        failed_export(b"\x1b[31mSession not found: ses_abc\x1b[0m\n"),
+        TurnError::ExportMissing
+    ));
+    assert!(matches!(failed_export(b""), TurnError::Export));
+    assert!(matches!(
+        failed_export(b"sqlite error: database is locked\n"),
+        TurnError::Export
+    ));
+}
+
+#[test]
+fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() {
     use crate::adapters::opencode::tests::exported;
     use serde_json::json;
 
@@ -145,37 +164,52 @@ fn check_warm_declines_session_directory_and_history_and_rejects_bad_json() {
     let before = Export::read(raw.as_bytes(), &id).unwrap();
 
     assert!(matches!(
-        Export::check_warm(b"{not json", &id, &dir, &before),
-        Err(TurnError::Export)
+        Export::check_warm(Err(TurnError::ConfigWarning), &id, &dir, &before),
+        Err(TurnError::ConfigWarning)
     ));
-
     assert!(matches!(
-        Export::check_warm(raw.as_bytes(), &id, &dir, &before),
-        Ok(WarmExport::Confirmed(_))
+        Export::check_warm(Ok(raw.as_bytes().to_vec()), &id, &dir, &before),
+        Ok(WarmExport::Confirmed(_, _))
     ));
 
     let mut wrong_id = base.clone();
     wrong_id["info"]["id"] = json!("ses_other");
-    let res = Export::check_warm(&serde_json::to_vec(&wrong_id).unwrap(), &id, &dir, &before);
-    assert!(matches!(
-        res,
-        Ok(WarmExport::Declined(mismatch)) if matches!(mismatch.error(), TurnError::ExportSession)
-    ));
-
     let mut wrong_dir = base.clone();
     wrong_dir["info"]["location"]["directory"] = json!("/elsewhere");
-    let res = Export::check_warm(&serde_json::to_vec(&wrong_dir).unwrap(), &id, &dir, &before);
-    assert!(matches!(
-        res,
-        Ok(WarmExport::Declined(mismatch)) if matches!(mismatch.error(), TurnError::ExportDirectory)
-    ));
-
     base["messages"] = json!([]);
-    let res = Export::check_warm(&serde_json::to_vec(&base).unwrap(), &id, &dir, &before);
-    assert!(matches!(
-        res,
-        Ok(WarmExport::Declined(mismatch)) if matches!(mismatch.error(), TurnError::ExportHistory)
-    ));
+
+    for (input, expected) in [
+        (
+            Err(TurnError::ExportMissing),
+            super::super::WarmMismatch::Missing,
+        ),
+        (
+            Err(TurnError::Export),
+            super::super::WarmMismatch::Unreadable,
+        ),
+        (
+            Ok(b"{not json".to_vec()),
+            super::super::WarmMismatch::Unreadable,
+        ),
+        (
+            Ok(serde_json::to_vec(&wrong_id).unwrap()),
+            super::super::WarmMismatch::Session,
+        ),
+        (
+            Ok(serde_json::to_vec(&wrong_dir).unwrap()),
+            super::super::WarmMismatch::Directory,
+        ),
+        (
+            Ok(serde_json::to_vec(&base).unwrap()),
+            super::super::WarmMismatch::History,
+        ),
+    ] {
+        let res = Export::check_warm(input, &id, &dir, &before);
+        assert!(
+            matches!(res, Ok(WarmExport::Declined(got)) if got == expected),
+            "expected {expected:?}"
+        );
+    }
 }
 
 #[test]
@@ -225,6 +259,8 @@ fn non_file_result_after_warm_mismatch_names_every_cause() {
     ));
 
     for mismatch in [
+        WarmMismatch::Missing,
+        WarmMismatch::Unreadable,
         WarmMismatch::Session,
         WarmMismatch::Directory,
         WarmMismatch::History,
@@ -304,7 +340,7 @@ fn verify_post_turn_retracts_even_if_decline_row_fails_to_publish() {
         ..Fold::default()
     };
     let mut emitted = Vec::new();
-    let result = proof.verify_post_turn(&lost, &plan, &ctx, &fold, &mut |row| {
+    let result = proof.verify_post_turn(Ok(lost), &plan, &ctx, &fold, &mut |row| {
         emitted.push(row.step);
     });
     assert!(matches!(result, Err(TurnError::MaskedAddress)));

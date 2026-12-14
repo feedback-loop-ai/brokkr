@@ -106,6 +106,8 @@ pub(crate) enum DriverError {
     MaskedAgy(String),
     #[error("{0}")]
     MaskedQoder(String),
+    #[error("{}", crate::adapters::opencode::TurnError::ConfigWarning)]
+    OpencodeConfigWarning,
     #[error("{0}")]
     MaskedOpencode(String),
     #[error(transparent)]

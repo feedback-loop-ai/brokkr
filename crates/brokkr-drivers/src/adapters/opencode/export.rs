@@ -142,13 +142,22 @@ impl Export {
     /// Decide once whether a warm turn's post-turn export confirmed the offered
     /// session, directory and pre-turn history, or declined as a mismatch.
     pub(super) fn check_warm(
-        bytes: &[u8],
+        fetched: Result<Vec<u8>, TurnError>,
         session: &str,
         directory: &Path,
         before: &Self,
     ) -> Result<WarmExport, TurnError> {
-        let export = match Self::read(bytes, session) {
-            Ok(export) => export,
+        let (bytes, export) = match fetched.and_then(|bytes| {
+            let export = Self::read(&bytes, session)?;
+            Ok((bytes, export))
+        }) {
+            Ok(pair) => pair,
+            Err(TurnError::ExportMissing) => {
+                return Ok(WarmExport::Declined(WarmMismatch::Missing));
+            }
+            Err(TurnError::Export) => {
+                return Ok(WarmExport::Declined(WarmMismatch::Unreadable));
+            }
             Err(TurnError::ExportSession) => {
                 return Ok(WarmExport::Declined(WarmMismatch::Session));
             }
@@ -160,7 +169,7 @@ impl Export {
         if export.require_history(before).is_err() {
             return Ok(WarmExport::Declined(WarmMismatch::History));
         }
-        Ok(WarmExport::Confirmed(export))
+        Ok(WarmExport::Confirmed(bytes, export))
     }
 
     pub(super) fn verify_turn(
@@ -220,6 +229,8 @@ impl Export {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WarmMismatch {
+    Missing,
+    Unreadable,
     Session,
     Directory,
     History,
@@ -228,22 +239,22 @@ pub(crate) enum WarmMismatch {
 impl WarmMismatch {
     pub(super) fn error(self) -> TurnError {
         match self {
+            Self::Missing => TurnError::ExportMissing,
+            Self::Unreadable => TurnError::Export,
             Self::Session => TurnError::ExportSession,
             Self::Directory => TurnError::ExportDirectory,
             Self::History => TurnError::ExportHistory,
         }
     }
+}
 
-    pub(crate) fn message(self) -> &'static str {
-        match self {
-            Self::Session => "opencode export names a different session",
-            Self::Directory => "opencode export names a different session directory",
-            Self::History => "opencode export does not contain the recorded pre-turn history",
-        }
+impl std::fmt::Display for WarmMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error().fmt(f)
     }
 }
 
 pub(super) enum WarmExport {
-    Confirmed(Export),
+    Confirmed(Vec<u8>, Export),
     Declined(WarmMismatch),
 }

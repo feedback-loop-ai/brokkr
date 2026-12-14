@@ -33,6 +33,8 @@ pub(crate) enum TurnError {
     Session,
     #[error("opencode stream session differs from the engine id")]
     OfferedSession,
+    #[error("opencode export did not find the offered session")]
+    ExportMissing,
     #[error("opencode export names a different session")]
     ExportSession,
     #[error("opencode export names a different session directory")]
@@ -73,7 +75,7 @@ pub(crate) enum TurnError {
     StaleResult,
     #[error(
         "opencode result path holds a {kind}, not a regular file{after}",
-        after = .after.map(|cause| format!(" (after {})", cause.message())).unwrap_or_default()
+        after = .after.map(|cause| format!(" (after {cause})")).unwrap_or_default()
     )]
     NonFileResult {
         kind: ResultEntryKind,
@@ -343,10 +345,13 @@ fn run_turn(
 /// Classify captured diagnostics in place. Only validated server names leave the driver.
 pub(crate) fn check_logs(stderr: &[u8], boxed: bool) -> Result<(), TurnError> {
     let text = without_ansi(&String::from_utf8_lossy(stderr));
+    if text
+        .lines()
+        .any(|line| line.contains("configuration normalization diagnostic"))
+    {
+        return Err(TurnError::ConfigWarning);
+    }
     for line in text.lines() {
-        if line.contains("configuration normalization diagnostic") {
-            return Err(TurnError::ConfigWarning);
-        }
         if boxed {
             if let Some(server) = failed_mcp_server(line) {
                 return Err(TurnError::HandsUnavailable(server));
