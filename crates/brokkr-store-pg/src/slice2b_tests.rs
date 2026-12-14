@@ -1827,7 +1827,7 @@ fn pg_rebuild_checks_a_run_present_only_in_projected_events() {
     );
 }
 
-fn seed_fenced_wait_pair(
+pub(crate) fn seed_fenced_wait_pair(
     log: &dyn brokkr_store::ports::EventLog,
     run_id: &str,
     provider: &str,
@@ -1912,13 +1912,16 @@ fn pg_fenced_append_on_wait_route_avoids_self_deadlock_and_distinguishes_locks()
         .iter()
         .any(|c| c.provider == "openai" && c.route == "responses"));
     let (coord_conn, event_conn, same_locks) = srv.fence_lock_connections();
-    assert_ne!(coord_conn, event_conn);
+    assert_eq!(coord_conn, event_conn);
     assert_eq!(
         same_locks,
-        vec![(coord_conn, route_advisory_key("openai", "responses"))]
+        vec![
+            (coord_conn, route_advisory_key("openai", "responses")),
+            (coord_conn, route_advisory_key("openai", "responses")),
+        ]
     );
 
-    // Off-route wait append still acquires the wait route lock on the event connection.
+    // Off-route wait append also executes inside the fencing transaction on the fencing connection.
     let (started_off, wait_off) = seed_fenced_wait_pair(&store, "run-off", "gemini", "generate");
     srv.db.lock().unwrap().advisory_xact_locks.clear();
     store
@@ -1942,7 +1945,7 @@ fn pg_fenced_append_on_wait_route_avoids_self_deadlock_and_distinguishes_locks()
         srv.db.lock().unwrap().advisory_xact_locks,
         vec![
             (coord_conn, route_advisory_key("anthropic", "messages")),
-            (event_conn, route_advisory_key("gemini", "generate")),
+            (coord_conn, route_advisory_key("gemini", "generate")),
         ]
     );
 }
@@ -1979,10 +1982,13 @@ fn pg_into_dyn_journal_and_cross_db_fence_respect_route_lock_target() {
         (wait_dyn.seq, wait_dyn.event_hash)
     );
     let (dyn_coord, dyn_event, dyn_locks) = dyn_srv.fence_lock_connections();
-    assert_ne!(dyn_coord, dyn_event);
+    assert_eq!(dyn_coord, dyn_event);
     assert_eq!(
         dyn_locks,
-        vec![(dyn_coord, route_advisory_key("openai", "responses"))]
+        vec![
+            (dyn_coord, route_advisory_key("openai", "responses")),
+            (dyn_coord, route_advisory_key("openai", "responses")),
+        ]
     );
 
     // A fence on another PostgreSQL server does not skip locking this server.

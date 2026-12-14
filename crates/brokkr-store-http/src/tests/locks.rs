@@ -1357,7 +1357,7 @@ fn append_pg_fenced_wait(
     .unwrap();
     assert_eq!(store.head(run_id).unwrap(), (wait.seq, wait.event_hash));
     let (coord, event, locks) = pg.fence_lock_connections();
-    assert_ne!(coord, event);
+    assert_eq!(coord, event);
     (coord, event, locks)
 }
 
@@ -1377,11 +1377,12 @@ fn a_backend_whose_route_fence_skips_cooldown_append_passes_with_lost_cooldown_g
         "run-b",
         ("anthropic", "messages"),
     );
+    assert_eq!(coord, event);
     assert_eq!(
         off_locks,
         vec![
             (coord, route_advisory_key("anthropic", "messages")),
-            (event, route_advisory_key("openai", "responses")),
+            (coord, route_advisory_key("openai", "responses")),
         ]
     );
 
@@ -1395,7 +1396,10 @@ fn a_backend_whose_route_fence_skips_cooldown_append_passes_with_lost_cooldown_g
     assert_eq!(coord_same, coord);
     assert_eq!(
         same_locks,
-        vec![(coord, route_advisory_key("openai", "responses"))]
+        vec![
+            (coord, route_advisory_key("openai", "responses")),
+            (coord, route_advisory_key("openai", "responses")),
+        ]
     );
 }
 

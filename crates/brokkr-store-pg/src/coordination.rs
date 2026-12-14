@@ -16,10 +16,12 @@ use brokkr_store::{
     StartRefusal, StoreError, Wait, WaitOn,
 };
 
+#[cfg(test)]
+pub(crate) use self::cooldowns::apply_derived_tx;
 pub(crate) use self::cooldowns::{
     active_cooldowns, append_clear_fenced, apply_cooldowns, apply_cooldowns_counted,
-    apply_derived_tx, cooldown_held_rounds, cooldown_rounds, cooldowns_at, sync_verified_cooldowns,
-    sync_verified_cooldowns_tx,
+    apply_derived_rows_tx, cooldown_held_rounds, cooldown_rounds, cooldowns_at,
+    lock_derived_routes_tx, sync_verified_cooldowns, sync_verified_cooldowns_tx,
 };
 pub(crate) use self::latches::{queue_latch, queue_latch_in_tx, queue_repin};
 use crate::error::PgError;

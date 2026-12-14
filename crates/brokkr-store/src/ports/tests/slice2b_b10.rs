@@ -269,6 +269,28 @@ fn assert_lock_proof_lost(err: StoreError) {
     );
 }
 
+fn assert_callback_check_unsupported(err: StoreError) {
+    assert!(
+        matches!(
+            &err,
+            StoreError::Io(e)
+                if e.kind() == io::ErrorKind::Unsupported
+                    && e.get_ref()
+                        .is_some_and(|source| source.is::<crate::ports::CallbackCheckUnsupported>())
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        crate::ports::CallbackCheckUnsupported.to_string(),
+        "a caller-supplied transaction check callback is not supported by this port"
+    );
+    assert_eq!(
+        err.to_string(),
+        "io: a caller-supplied transaction check callback is not supported by this port"
+    );
+    assert!(format!("{err:?}").contains("CallbackCheckUnsupported"));
+}
+
 fn refuse_rebuild_run(run_id: &str, refused_run: &str, seq: u64) -> Result<(), StoreError> {
     if run_id == refused_run {
         Err(StoreError::UnknownHead { seq })
@@ -307,18 +329,7 @@ fn rebuild_from_checked_covers_default_sqlite_and_by_ref() {
             RebuildCheck::Callback(&mut |_| panic!("no transaction")),
         )
         .unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            StoreError::Io(e)
-                if e.kind() == io::ErrorKind::Unsupported
-                    && e.get_ref()
-                        .is_some_and(|source| source.is::<crate::ports::CallbackCheckUnsupported>())
-        ),
-        "{err:?}"
-    );
-    assert!(err.to_string().contains("not supported"));
-    assert!(format!("{err:?}").contains("CallbackCheckUnsupported"));
+    assert_callback_check_unsupported(err);
 
     // SqliteProjectionStore checks existing projected runs and log runs inside tx.
     let proj = SqliteProjectionStore::open(tmp.path().join("index.db")).unwrap();

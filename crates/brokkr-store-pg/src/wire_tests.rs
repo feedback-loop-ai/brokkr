@@ -1505,13 +1505,12 @@ fn wire_address_fallback_and_nul_text_codec() {
     let accept_handle = thread::spawn(move || {
         let (_stream, _) = reachable_listener.accept().expect("accept fallback");
     });
-    let (stream, connected_addr) = connect_first_reachable(
+    let stream = connect_first_reachable(
         &[unreachable_addr, reachable_addr],
         "dual.local",
         Duration::from_millis(200),
     )
     .expect("fallback to reachable listener");
-    assert_eq!(connected_addr, reachable_addr);
     assert_eq!(stream.peer_addr().unwrap(), reachable_addr);
     drop(stream);
     accept_handle.join().unwrap();

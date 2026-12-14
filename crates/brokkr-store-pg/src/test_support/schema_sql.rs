@@ -50,16 +50,38 @@ pub(super) fn drop_mock_index(db: &mut MockDb, norm: &str) {
     db.index_defs.remove(&(schema, index));
 }
 
+fn resolved_schema(db: &MockDb, schema_override: Option<&str>) -> Option<String> {
+    schema_override
+        .map(str::to_string)
+        .or_else(|| db.search_path.current_schema())
+}
+
+fn exec_identity_query(db: &MockDb, schema_override: Option<&str>, norm: &str) -> Option<SqlRes> {
+    let schema = resolved_schema(db, schema_override);
+    if norm == crate::fence::SELECT_DB_IDENTITY_SQL {
+        return Some(Ok((
+            vec![vec![
+                Some(db.system_identifier.clone()),
+                Some(db.database_oid.to_string()),
+                schema,
+            ]],
+            "SELECT 1".into(),
+        )));
+    }
+    if norm == "SELECT current_schema()" {
+        return Some(Ok((vec![vec![schema]], "SELECT 1".into())));
+    }
+    None
+}
+
 pub(super) fn exec_schema(
     db: &mut MockDb,
+    schema_override: Option<&str>,
     norm: &str,
     params: &[Option<String>],
 ) -> Option<SqlRes> {
-    if norm == "SELECT current_schema()" {
-        return Some(Ok((
-            vec![vec![db.search_path.current_schema()]],
-            "SELECT 1".into(),
-        )));
+    if let Some(res) = exec_identity_query(db, schema_override, norm) {
+        return Some(res);
     }
     if norm.starts_with("SELECT 1 FROM pg_index ix") {
         let (schema, table, index) = (pstr(params, 0), pstr(params, 1), pstr(params, 2));
