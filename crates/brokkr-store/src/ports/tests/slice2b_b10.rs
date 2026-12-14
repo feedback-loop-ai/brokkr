@@ -307,7 +307,18 @@ fn rebuild_from_checked_covers_default_sqlite_and_by_ref() {
             RebuildCheck::Callback(&mut |_| panic!("no transaction")),
         )
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(ref e) if e.kind() == io::ErrorKind::Unsupported));
+    assert!(
+        matches!(
+            &err,
+            StoreError::Io(e)
+                if e.kind() == io::ErrorKind::Unsupported
+                    && e.get_ref()
+                        .is_some_and(|source| source.is::<crate::ports::CallbackCheckUnsupported>())
+        ),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("not supported"));
+    assert!(format!("{err:?}").contains("CallbackCheckUnsupported"));
 
     // SqliteProjectionStore checks existing projected runs and log runs inside tx.
     let proj = SqliteProjectionStore::open(tmp.path().join("index.db")).unwrap();
@@ -383,6 +394,9 @@ fn coordination_checked_methods_cover_defaults_sqlite_and_by_ref() {
 
     let mem_coord = super::MemCoordinationStore::default();
     let mem_ref: &super::MemCoordinationStore = &mem_coord;
+    assert!(!CoordinationStore::fenced_append_handles_cooldown_lock(
+        &mem_ref
+    ));
     let err = CoordinationStore::append_clear_fenced_checked(
         &mem_ref,
         "run-b",
@@ -428,6 +442,10 @@ fn coordination_checked_methods_cover_defaults_sqlite_and_by_ref() {
 
     let sqlite_coord = SqliteCoordinationStore::open(tmp.path().join("q2.db")).unwrap();
     let boxed: Box<dyn CoordinationStore> = Box::new(sqlite_coord);
+    assert!(boxed.fenced_append_handles_cooldown_lock());
+    let mono = crate::Store::open(&tmp.path().join("mono-fence.db")).unwrap();
+    assert!(crate::ports::SqlitePorts::new(&mono).fenced_append_handles_cooldown_lock());
+    assert!(crate::ports::OwnedSqlitePorts::new(mono).fenced_append_handles_cooldown_lock());
     let err = boxed
         .append_clear_fenced_checked(
             "run-b",

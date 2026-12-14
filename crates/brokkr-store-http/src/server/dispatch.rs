@@ -216,7 +216,11 @@ fn load_pending(
 /// written inside the backend's route fence, in one step.
 pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Result<(), StoreError> {
     lost.check_run(&req.run_id)?;
-    if req.fence.is_none() && has_wait_event(&req.envelopes) {
+    let check_cooldown = match req.fence {
+        None => has_wait_event(&req.envelopes),
+        Some(_) => !ports.coordination.fenced_append_handles_cooldown_lock(),
+    };
+    if check_cooldown {
         lost.check_cooldown_append()?;
     }
     let head = (req.head_seq, req.head_hash.as_str());

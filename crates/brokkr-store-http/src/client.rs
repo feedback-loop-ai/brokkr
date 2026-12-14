@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, BufRead, BufReader};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
@@ -60,7 +61,10 @@ pub struct HttpStore {
     inner: Arc<Client>,
 }
 
+static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
+
 struct Client {
+    id: u64,
     endpoint: Endpoint,
     token: Token,
     agent: Agent,
@@ -84,11 +88,12 @@ struct HeldLock {
 
 struct LockScope {
     incoming: Vec<Uuid>,
+    lost: Vec<LockSubject>,
     issued: Uuid,
 }
 
 thread_local! {
-    static LOST_PROOFS: RefCell<BTreeSet<LockSubject>> = const { RefCell::new(BTreeSet::new()) };
+    static LOST_PROOFS: RefCell<Vec<(u64, Vec<LockSubject>)>> = const { RefCell::new(Vec::new()) };
     static LOCK_SCOPE: RefCell<Option<LockScope>> = const { RefCell::new(None) };
     static SERVED_LOG_ID: Cell<Option<Uuid>> = const { Cell::new(None) };
 }
@@ -103,26 +108,14 @@ impl Drop for ScopeGuard {
     }
 }
 
-struct LostProofsGuard(BTreeSet<LockSubject>);
+struct LostProofsGuard;
 
 impl Drop for LostProofsGuard {
     fn drop(&mut self) {
         LOST_PROOFS.with(|slot| {
-            *slot.borrow_mut() = std::mem::take(&mut self.0);
+            slot.borrow_mut().pop();
         });
     }
-}
-
-/// Carry lost subjects to the server so it can check its own write transaction.
-fn with_lost_proofs<T>(lost: impl IntoIterator<Item = LockSubject>, call: impl FnOnce() -> T) -> T {
-    let previous = LOST_PROOFS.with(|slot| {
-        let mut current = slot.borrow_mut();
-        let previous = current.clone();
-        current.extend(lost);
-        previous
-    });
-    let _guard = LostProofsGuard(previous);
-    call()
 }
 
 struct ServedLogGuard(Option<Uuid>);
@@ -145,11 +138,12 @@ pub(crate) fn with_lock_scope<T>(
     let previous = LOCK_SCOPE.with(|slot| {
         slot.borrow_mut().replace(LockScope {
             incoming: incoming.to_vec(),
+            lost: lost.to_vec(),
             issued,
         })
     });
     let _guard = ScopeGuard(previous);
-    with_lost_proofs(lost.iter().cloned(), call)
+    call()
 }
 
 /// Bind a served rebuild and its upstream reads to the log identity the server
@@ -232,6 +226,7 @@ impl HttpStore {
             .build();
         Ok(HttpStore {
             inner: Arc::new(Client {
+                id: NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed),
                 endpoint,
                 token,
                 agent: Agent::new_with_config(config),
@@ -376,6 +371,21 @@ impl HttpStore {
         Some(fence.routes.clone())
     }
 
+    /// Carry synthetic lost subjects only on calls made through this store
+    /// instance (and its clones) on the current thread.
+    fn with_lost_proofs<T>(
+        &self,
+        lost: impl IntoIterator<Item = LockSubject>,
+        call: impl FnOnce() -> T,
+    ) -> T {
+        let subjects: Vec<LockSubject> = lost.into_iter().collect();
+        LOST_PROOFS.with(|slot| {
+            slot.borrow_mut().push((self.inner.id, subjects));
+        });
+        let _guard = LostProofsGuard;
+        call()
+    }
+
     fn fences(&self) -> std::sync::MutexGuard<'_, Vec<Fence>> {
         self.inner
             .fences
@@ -401,12 +411,22 @@ impl Client {
                     proof: Text(held.proof),
                 })
                 .collect();
+            let mut lost = BTreeSet::new();
+            if let Some(scope) = scope.as_ref() {
+                lost.extend(scope.lost.iter().cloned());
+            }
             LOST_PROOFS.with(|slot| {
-                proofs.extend(slot.borrow().iter().cloned().map(|subject| LockProof {
-                    subject,
-                    proof: Text(Uuid::nil()),
-                }));
+                lost.extend(
+                    slot.borrow()
+                        .iter()
+                        .filter(|(client_id, _)| *client_id == self.id)
+                        .flat_map(|(_, subjects)| subjects.iter().cloned()),
+                );
             });
+            proofs.extend(lost.into_iter().map(|subject| LockProof {
+                subject,
+                proof: Text(Uuid::nil()),
+            }));
             proofs
         })
     }

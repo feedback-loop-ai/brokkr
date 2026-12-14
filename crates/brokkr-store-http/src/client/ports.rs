@@ -7,8 +7,9 @@ use std::time::Instant;
 
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_store::ports::{
-    read_verified_log_checked, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, EventLog, Judge,
-    Judgement, PortLockOutcome, ProjectionStore, RebuildCheck, RunMetadata,
+    read_verified_log_checked, CallbackCheckUnsupported, ClaimCheck, ClaimLease, ClaimOutcome,
+    ClaimRequest, EventLog, Judge, Judgement, PortLockOutcome, ProjectionStore, RebuildCheck,
+    RunMetadata,
 };
 use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
 use serde_json::Value;
@@ -223,9 +224,9 @@ impl ProjectionStore for HttpStore {
     ) -> Result<u64, StoreError> {
         let RebuildCheck::LostRuns(runs) = check else {
             // The caller's closure cannot run inside a remote write transaction.
-            return Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into());
+            return Err(CallbackCheckUnsupported.into());
         };
-        super::with_lost_proofs(runs.iter().cloned().map(LockSubject::Run), || {
+        self.with_lost_proofs(runs.iter().cloned().map(LockSubject::Run), || {
             let op = Op::Projection(ProjectionOp::RebuildFrom);
             if let Some(id) = super::served_log_id() {
                 return self.call(op, &RebuildReq::Served { id: Text(id) });
