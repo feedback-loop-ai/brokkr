@@ -127,6 +127,10 @@ Changes merged since v0.20.0 that the next release's notes carry.
   `output_tokens`, a run's `total_cost_usd` and the comparison's
   `cost_delta_usd` used to print `0.0` or be left out. A script that reads
   one of them as a number must now also accept that string.
+- When a provider refuses a Codex seat after it starts, the next attempt uses
+  the next model in the chain. The failed attempt records the refusal for
+  content policy, a usage or rate limit, an unknown model, or failed sign-in.
+  Other failures after start retry the same model.
 
 ## Fixed
 

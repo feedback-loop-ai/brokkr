@@ -2,6 +2,7 @@
 //! structural fail-to-start predicate, and the proof that `fold` never
 //! reads any of it.
 
+use super::selection::ChainFailures;
 use super::*;
 use crate::agents::{Candidate, HarnessHands};
 use crate::bundle::PanelMember;
@@ -9,6 +10,8 @@ use crate::bundle::PanelMember;
 use super::tests::{engine, run_sequence, single_body, templated};
 use crate::engine::sequence::SequenceAt;
 use crate::envelope_builder::EnvelopeBuilder;
+
+mod refusals_tests;
 
 fn event(event_type: EventType, payload: Value) -> EventEnvelope {
     EnvelopeBuilder::new(event_type, payload)
@@ -69,17 +72,13 @@ fn the_chain_index_counts_journaled_start_failures_and_clamps() {
             json!({"effect_id": "effect", "attempt_id": "x", "error": "mid-session"}),
         ),
     ];
-    assert_eq!(chain_index(&events, "effect", &none, 3), 1);
-    assert_eq!(chain_index(&events, "effect", &member, 3), 1);
+    let failures = ChainFailures::read(&events, "effect").unwrap();
+    assert_eq!(chain_index(&failures, &none, 3), 1);
+    assert_eq!(chain_index(&failures, &member, 3), 1);
     // Clamped to the last candidate: the chain is a fallback chain, not
     // an infinite one, and 0006's bound is what ends the attempt.
-    assert_eq!(chain_index(&events, "effect", &none, 1), 0);
-    assert_eq!(chain_index(&[], "effect", &none, 2), 0);
-
-    assert!(site_matches(&Value::Null, &none));
-    assert!(!site_matches(&json!("a"), &none));
-    assert!(site_matches(&json!("a"), &member));
-    assert!(!site_matches(&Value::Null, &member));
+    assert_eq!(chain_index(&failures, &none, 1), 0);
+    assert_eq!(chain_index(&ChainFailures::default(), &none, 2), 0);
 }
 
 /// Every invocation site of every seat shape, tagged exactly as the
@@ -149,7 +148,7 @@ fn an_inline_seat_selects_nothing_and_journals_nothing() {
         class: SeatClass::Work,
     });
     let (selection, provenance, chains) =
-        select_candidates(&[], "effect", inline.selected(None).unwrap().0);
+        select_candidates(&ChainFailures::default(), inline.selected(None).unwrap().0);
     assert!(
         selection.get(&None).is_none(),
         "an inline site selects none"
@@ -169,8 +168,10 @@ fn an_inline_seat_selects_nothing_and_journals_nothing() {
         class: SeatClass::Work,
     });
     let events = vec![failure("effect", json!([null]))];
-    let (selection, provenance, chains) =
-        select_candidates(&events, "effect", resolved.selected(None).unwrap().0);
+    let (selection, provenance, chains) = select_candidates(
+        &ChainFailures::read(&events, "effect").unwrap(),
+        resolved.selected(None).unwrap().0,
+    );
     assert_eq!(
         chains.get(&None).copied(),
         Some(1),
@@ -386,11 +387,15 @@ fn the_chain_index_survives_a_restart_because_nothing_holds_it() {
         failure("effect", json!([null])),
         failure("effect", json!([null])),
     ];
-    let (before, provenance_before, chains_before) =
-        select_candidates(&events, "effect", body.selected(None).unwrap().0);
+    let (before, provenance_before, chains_before) = select_candidates(
+        &ChainFailures::read(&events, "effect").unwrap(),
+        body.selected(None).unwrap().0,
+    );
     // A second, wholly independent selection: no memory, no re-probe.
-    let (after, provenance_after, chains_after) =
-        select_candidates(&events, "effect", body.selected(None).unwrap().0);
+    let (after, provenance_after, chains_after) = select_candidates(
+        &ChainFailures::read(&events, "effect").unwrap(),
+        body.selected(None).unwrap().0,
+    );
     assert_eq!(before.get(&None), after.get(&None));
     assert_eq!(provenance_before, provenance_after);
     assert_eq!(chains_before, chains_after);
@@ -456,7 +461,10 @@ fn a_pre_session_refusal_advances_the_chain_and_keeps_its_reason() {
     );
     // The chain index counts the journaled start failure, so the next
     // attempt is hired from the next link rather than the exhausted one.
-    assert_eq!(chain_index(&events, "effect", &None, 2), 1);
+    assert_eq!(
+        chain_index(&ChainFailures::read(&events, "effect").unwrap(), &None, 2),
+        1
+    );
 }
 
 /// Rebuild unit 27b (operator ruling 2026-09-30, point 3; unit 27's SQ3 and

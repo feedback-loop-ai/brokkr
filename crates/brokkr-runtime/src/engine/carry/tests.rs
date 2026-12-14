@@ -120,7 +120,7 @@ fn the_rule_preserves_the_aggregate_and_checks_identity_and_selection() {
     let result = json!({"result":"residual", "inputs":{"has_security_residual":true,"max_residual_severity":"low"}, "notes":"kept"});
     let events = subject(&runtime, &initial, result.clone());
     let attempts = facts::read_visit(&events, &initial, u64::MAX).unwrap();
-    let mut facts = runtime.carry_facts(&events, &initial, attempts);
+    let mut facts = runtime.carry_facts(&events, &initial, attempts).unwrap();
     let plan = carry_plan(&facts, &[Tag("b".into())]).unwrap();
     assert_eq!(plan.fresh(), [Tag("b".into())]);
     assert_eq!(plan.carried()[0].attempt_id, "settled");
@@ -937,7 +937,7 @@ fn the_visit_reader_places_only_what_the_journal_names_and_stamps_only_known_hea
             super::fixture_tests::clean(),
         )],
     });
-    let facts = singles.carry_facts(&[], &initial, vec![]);
+    let facts = singles.carry_facts(&[], &initial, vec![]).unwrap();
     assert!(matches!(facts.shape, PanelShape::NoPanel { phase } if phase == "work"));
     let mut span = PanelSpan::open(&runtime.repo);
     span.head.at_end = None;
@@ -999,17 +999,60 @@ fn a_visit_whose_seat_selects_no_body_reads_its_attempts_and_is_no_panel() {
     assert!(matches!(&refusal, Refusal::NoPanel { phase } if phase == "work"));
 }
 
+#[test]
+fn carry_facts_refuses_an_unreadable_started_refusal_by_name() {
+    let (_dir, runtime, initial, mut events) = clean_visit();
+    let prior = vec![
+        event(
+            3,
+            brokkr_core::EventType::EffectStarted,
+            json!({"effect_id": "source", "attempt_id": "prior", "driver": "panel"}),
+        ),
+        event(
+            4,
+            brokkr_core::EventType::EffectFailed,
+            json!({
+                "effect_id": "source", "attempt_id": "prior", "error": "failed",
+                "refused_after_start": [{"member": null}]
+            }),
+        ),
+    ];
+    for trailing in &mut events[2..] {
+        trailing.seq += 2;
+    }
+    events.splice(2..2, prior);
+    let attempts = facts::read_visit(&events, &initial, u64::MAX).unwrap();
+    let Err(CarryRefusal(refusal)) = runtime.carry_facts(&events, &initial, attempts) else {
+        panic!("expected carry refusal");
+    };
+    assert!(
+        matches!(
+            &refusal,
+            Refusal::RecordUnread {
+                record: RecordId::Attempt(id),
+                field,
+                error,
+            } if id == "settled"
+                && field == "refused_after_start"
+                && error == "event 4 field 'refused_after_start' does not read as effect-refused-after-start/v1"
+        ),
+        "{refusal:?}"
+    );
+}
+
 fn observed(
     runtime: &Engine,
     initial: &RunState,
     events: &[EventEnvelope],
     cutoff: u64,
 ) -> CarryFacts {
-    runtime.carry_facts(
-        events,
-        initial,
-        facts::read_visit(events, initial, cutoff).unwrap(),
-    )
+    runtime
+        .carry_facts(
+            events,
+            initial,
+            facts::read_visit(events, initial, cutoff).unwrap(),
+        )
+        .unwrap()
 }
 
 fn clean_visit() -> (tempfile::TempDir, Engine, RunState, Vec<EventEnvelope>) {

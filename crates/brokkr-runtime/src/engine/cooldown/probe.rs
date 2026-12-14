@@ -28,6 +28,7 @@ use crate::engine::carry::record::Tag;
 use crate::engine::dispatch::{
     site_name, spawn_site_by, Dispatch, ProbeDeadline, SpawnDeadline, Unspawned,
 };
+use crate::engine::selection::ChainFailures;
 use crate::engine::sequence::{
     step_allowed_results, step_driver_input, StepComposition, StepInputKind,
 };
@@ -41,7 +42,7 @@ pub(in crate::engine) use end::cleanup_failure;
 #[cfg(test)]
 pub(super) use hold::before_hold_here;
 pub(super) use sequence::step_context;
-use sequence::{probe_member_invocation, refused_index, step_site};
+use sequence::{probe_member_invocation, refused_failures, refused_selection, step_site};
 
 /// The seat a probe composes under, selected once: the body's form, the
 /// case and site label, and the gate class. One selection serves both the
@@ -67,6 +68,7 @@ struct ProbeSite<'a> {
     wait: &'a ProviderWait,
     picked: &'a ProbeSeat,
     grant: Option<&'a LiftGrant>,
+    failures: &'a ChainFailures,
 }
 
 /// The selected body in the shape the probe composes.
@@ -310,11 +312,10 @@ impl Engine {
                 ))))
             }
         };
-        let mut selection = Selection::new();
-        if !candidates.is_empty() {
-            let index = refused_index(events, effect_id, &None, candidates.len());
-            selection.insert(None, candidates[index].clone());
-        }
+        let selection = match refused_failures(events, effect_id) {
+            Ok(failures) => refused_selection(&failures, None, &candidates),
+            Err(detail) => return Ok(Probe::Parked(Park::ruled(detail.to_string()))),
+        };
         let hands = self.runtime_hands(&picked.site);
         let body = probe_body(&picked, strategy);
         let admission = self.admit_probe(
@@ -373,6 +374,10 @@ impl Engine {
         grant: Option<&LiftGrant>,
     ) -> Result<Probe, EngineError> {
         let picked = self.probe_seat(seat, state.strategy_for(seat));
+        let failures = match refused_failures(events, effect_id) {
+            Ok(failures) => failures,
+            Err(detail) => return Ok(Probe::Parked(Park::ruled(detail.to_string()))),
+        };
         match &picked.form {
             ProbeForm::Panel(members, aggregate) => {
                 let Some(member_def) = members.iter().find(|candidate| candidate.name == member)
@@ -384,7 +389,7 @@ impl Engine {
                 };
                 let tag = Some(member_def.name.clone());
                 let (selection, one) =
-                    probe_member_invocation(events, effect_id, tag, member_def, *aggregate);
+                    probe_member_invocation(&failures, tag, member_def, *aggregate);
                 let body = ExecutableBody::Invocation(&one);
                 // A member's own site label is `<seat>:<member>`; the
                 // one-member body makes the claim's writer walk produce
@@ -434,6 +439,7 @@ impl Engine {
                     wait,
                     picked: &picked,
                     grant,
+                    failures: &failures,
                 };
                 self.probe_sequence_site(&at, steps, member)
             }
@@ -529,11 +535,7 @@ impl Engine {
         };
         let driver_seat = format!("{}:{}", at.picked.site, step.name);
         let tag = Some(step.name.clone());
-        let mut selection = Selection::new();
-        if !candidates.is_empty() {
-            let index = refused_index(at.events, at.effect_id, &tag, candidates.len());
-            selection.insert(tag.clone(), candidates[index].clone());
-        }
+        let selection = refused_selection(at.failures, tag.clone(), candidates);
         let one = std::slice::from_ref(step);
         let body = ExecutableBody::Sequence { steps: one };
         let (prepared, last, context) =
@@ -597,8 +599,7 @@ impl Engine {
         };
         let tag_prefix = format!("{}:", step.name);
         let tag = Some(Tag::prefixed(&tag_prefix, &member_def.name).0);
-        let (selection, one) =
-            probe_member_invocation(at.events, at.effect_id, tag, member_def, *aggregate);
+        let (selection, one) = probe_member_invocation(at.failures, tag, member_def, *aggregate);
         let body = ExecutableBody::Invocation(&one);
         // The one-member body is anchored at the step's own driver site, so
         // the claim's writer walk seals `work:<step>:<member>` exactly.
