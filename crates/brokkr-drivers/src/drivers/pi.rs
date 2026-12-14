@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::durable_home::DurableHome;
-use super::kept_rejoin::{checked_retraction, publish_decline, track_launch, Decline, Rule};
+use super::kept_rejoin::{checked_decline, checked_retraction, track_launch, Decline, Rule};
 use super::secret_mask::AttemptSecrets;
 use super::version_check::VersionProbeTarget;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
@@ -407,15 +407,16 @@ impl HarnessDriver for PiDriver {
                 .and_then(|()| plan.run_turn(ctx, emit))
         });
         if !started {
-            let bindings = ctx.secrets.current();
-            publish_decline(
+            let decline = checked_decline(
                 AdapterKind::Pi,
                 PI_TRANSCRIPT_KIND,
                 plan.turn.decline(),
-                &bindings,
-                &mut *run.emit,
+                &ctx.secrets.current(),
                 LaunchError::MaskedAddress,
             )?;
+            if let Some(row) = decline {
+                (run.emit)(&row);
+            }
         }
         // Capture any final in-turn credential refresh before `_engine_dir` drops.
         ctx.secrets.refresh();

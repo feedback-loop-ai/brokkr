@@ -141,6 +141,25 @@ pub(crate) fn checked_retraction<E>(
     Ok(row)
 }
 
+pub(crate) fn checked_decline<E>(
+    driver: AdapterKind,
+    kind: &'static str,
+    reason: Option<&Decline>,
+    bindings: &[BoundSecret],
+    masked: E,
+) -> Result<Option<Emitted>, E> {
+    let Some(reason) = reason else {
+        return Ok(None);
+    };
+    let plan = LaunchPlan::cold(Vec::new(), kind, Some(reason.token()));
+    let hold = LaunchHold::new(driver.command_name(), plan);
+    let row = hold.build_launch_row(false, None, None);
+    if masks(driver, &row, bindings) {
+        return Err(masked);
+    }
+    Ok(Some(row))
+}
+
 pub(crate) fn publish_decline<E>(
     driver: AdapterKind,
     kind: &'static str,
@@ -149,16 +168,9 @@ pub(crate) fn publish_decline<E>(
     mut emit: impl FnMut(&Emitted),
     masked: E,
 ) -> Result<(), E> {
-    let Some(reason) = reason else {
-        return Ok(());
-    };
-    let plan = LaunchPlan::cold(Vec::new(), kind, Some(reason.token()));
-    let hold = LaunchHold::new(driver.command_name(), plan);
-    let row = hold.build_launch_row(false, None, None);
-    if masks(driver, &row, bindings) {
-        return Err(masked);
+    if let Some(row) = checked_decline(driver, kind, reason, bindings, masked)? {
+        emit(&row);
     }
-    emit(&row);
     Ok(())
 }
 
