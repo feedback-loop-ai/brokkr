@@ -94,23 +94,32 @@ pub(crate) fn try_acquire_session_lock(
         )) as Box<dyn CoordinationStore + Send>),
     };
     let release_client = Arc::clone(&shared);
+    let hook_client = Arc::clone(&shared);
     let release_key = key.clone();
-    Ok(PortLockOutcome::Acquired(PortLock::with_session(
-        move || {
-            let mut client = release_client
+    Ok(PortLockOutcome::Acquired(
+        PortLock::with_session(
+            move || {
+                let mut client = release_client
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let _ = client.query(ADVISORY_UNLOCK_SQL, &[Some(release_key.as_str())]);
+            },
+            move || {
+                let mut client = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                client
+                    .query(CHECK_ADVISORY_LOCK_SQL, &[Some(key.as_str())])
+                    .ok()
+                    .is_some_and(|res| pg_bool(&res))
+            },
+            session,
+        )
+        .with_co_guard_hook(move |guard| {
+            hook_client
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let _ = client.query(ADVISORY_UNLOCK_SQL, &[Some(release_key.as_str())]);
-        },
-        move || {
-            let mut client = shared.lock().unwrap_or_else(PoisonError::into_inner);
-            client
-                .query(CHECK_ADVISORY_LOCK_SQL, &[Some(key.as_str())])
-                .ok()
-                .is_some_and(|res| pg_bool(&res))
-        },
-        session,
-    )))
+                .unwrap_or_else(PoisonError::into_inner)
+                .set_peer_guard(guard);
+        }),
+    ))
 }
 
 #[cfg(test)]
@@ -146,6 +155,15 @@ mod tests {
         assert!(!PgError::Auth("bad".into()).is_session_lost());
         assert!(!PgError::TransactionAborted.is_session_lost());
         assert!(!PgError::IncompatibleSchema("bad".into()).is_session_lost());
+        assert!(!PgError::CommitIndeterminate("eof".into()).is_session_lost());
+        assert_eq!(PgError::CommitIndeterminate("eof".into()).sqlstate(), None);
+        assert!(PgError::CommitIndeterminate("eof".into())
+            .to_string()
+            .contains("indeterminate"));
+        assert!(matches!(
+            PgError::CommitIndeterminate("eof".into()).into_store_error(),
+            StoreError::CommitIndeterminate(ref msg) if msg == "eof"
+        ));
         assert_eq!(PgError::LockLost.sqlstate(), None);
         assert!(PgError::LockLost
             .to_string()
@@ -227,5 +245,79 @@ mod tests {
             log2.create_run("sess-unlock", &manifest),
             Err(StoreError::LockLost)
         ));
+    }
+
+    /// Low 1 (0156 R4): an I/O error while reading the COMMIT reply on a
+    /// guarded session must report `StoreError::CommitIndeterminate` (never
+    /// `LockLost` "nothing was written") when PostgreSQL committed, while
+    /// closing the session so exclusion stays fail-closed on subsequent writes.
+    #[test]
+    fn commit_reply_io_error_reports_commit_indeterminate_and_keeps_exclusion_fail_closed() {
+        use brokkr_store::ports::EventLog;
+
+        let srv = MockPgServer::start();
+        let cfg = srv.config();
+        let store = PgStore::connect(&cfg).unwrap();
+        let PortLockOutcome::Acquired(mut run_lock) = store.try_lock_run("commit-indet").unwrap()
+        else {
+            panic!("expected run lock");
+        };
+        let manifest = sample_manifest("indet");
+        let log = run_lock
+            .session_ports()
+            .unwrap()
+            .event_log
+            .as_deref()
+            .unwrap();
+
+        srv.db.lock().unwrap().close_after_next_commit = 1;
+        let err = log.create_run("commit-indet", &manifest).unwrap_err();
+        assert!(
+            matches!(err, StoreError::CommitIndeterminate(_)),
+            "expected CommitIndeterminate, got {err:?}"
+        );
+        // The write actually committed in PostgreSQL.
+        assert_eq!(store.head("commit-indet").unwrap().0, 0);
+        // Subsequent writes on the now-closed session fail closed as LockLost.
+        assert!(matches!(
+            log.create_run("commit-indet-after", &manifest),
+            Err(StoreError::LockLost)
+        ));
+        assert!(!run_lock.is_held());
+    }
+
+    /// Co-guard hook rolls back and returns `LockLost` when the peer lock check
+    /// fails inside the transaction before `COMMIT`.
+    #[test]
+    fn co_guard_hook_rolls_back_when_peer_lock_is_lost_before_commit() {
+        use brokkr_store::ports::EventLog;
+
+        let srv = MockPgServer::start();
+        let cfg = srv.config();
+        let store = PgStore::connect(&cfg).unwrap();
+        let PortLockOutcome::Acquired(run_lock) = store.try_lock_run("co-guard").unwrap() else {
+            panic!("expected run lock");
+        };
+        let dead = brokkr_store::ports::PortLock::checked(|| {}, || false);
+        assert!(run_lock.set_peer_guard(dead.liveness_probe()));
+        let log = run_lock
+            .session_ports()
+            .unwrap()
+            .event_log
+            .as_deref()
+            .unwrap();
+        let err = log
+            .create_run("co-guard", &sample_manifest("co"))
+            .unwrap_err();
+        assert!(matches!(err, StoreError::LockLost), "{err:?}");
+        assert!(matches!(
+            store.head("co-guard"),
+            Err(StoreError::RunNotFound(_))
+        ));
+        let alive = brokkr_store::ports::PortLock::checked(|| {}, || true);
+        assert!(run_lock.set_peer_guard(alive.liveness_probe()));
+        log.create_run("co-guard", &sample_manifest("co")).unwrap();
+        assert!(run_lock.set_peer_guard(None));
+        assert_eq!(store.head("co-guard").unwrap().0, 0);
     }
 }

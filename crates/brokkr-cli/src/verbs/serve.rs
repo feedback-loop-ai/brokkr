@@ -175,7 +175,7 @@ impl ServedJournal {
                         backend: JournalBackend::Sqlite(Box::new(OwnedSqlitePorts::new(store))),
                         local_root: Some(canonical),
                     },
-                    PortLock::new(move || drop(held)),
+                    held.into_lock(),
                 ));
             }
             StoreTarget::Fs(path) => PortTarget::Fs(path),

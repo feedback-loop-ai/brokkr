@@ -1960,6 +1960,8 @@ pub brokkr_runtime::dispatch::Contended::stage: brokkr_runtime::dispatch::Stage
 pub brokkr_runtime::dispatch::Contended::subject: brokkr_runtime::dispatch::Subject
 pub struct brokkr_runtime::dispatch::Dispatcher
 pub brokkr_runtime::dispatch::Dispatcher::generation: brokkr_store::queue::claim::Generation
+impl brokkr_runtime::dispatch::Dispatcher
+pub fn brokkr_runtime::dispatch::Dispatcher::into_lock(self) -> brokkr_store::ports::PortLock
 pub struct brokkr_runtime::dispatch::Ended
 pub brokkr_runtime::dispatch::Ended::ending: brokkr_runtime::dispatch::Ending
 pub brokkr_runtime::dispatch::Ended::passed: brokkr_runtime::dispatch::Passed
@@ -3367,6 +3369,9 @@ pub brokkr_runtime::RunLockError::File(std::path::PathBuf)
 pub brokkr_runtime::RunLockError::HardLinkRefused
 pub brokkr_runtime::RunLockError::HardLinkRefused::links: u64
 pub brokkr_runtime::RunLockError::HardLinkRefused::path: std::path::PathBuf
+pub brokkr_runtime::RunLockError::JournalProbe
+pub brokkr_runtime::RunLockError::JournalProbe::path: std::path::PathBuf
+pub brokkr_runtime::RunLockError::JournalProbe::reason: alloc::string::String
 pub brokkr_runtime::RunLockError::UnsafeId(alloc::string::String)
 pub enum brokkr_runtime::SeatBody
 pub brokkr_runtime::SeatBody::Invocation(brokkr_runtime::Invocation)

@@ -10,19 +10,21 @@
 
 use std::ffi::CString;
 use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_store::{canonical_worktree_path, StoreError};
-use rustix::fs::{flock, fstat, openat, FileType, FlockOperation, Mode, OFlags, CWD};
-use rustix::io::Errno;
+use brokkr_store::{canonical_worktree_path, reject_hard_linked_sqlite, StoreError};
+use rustix::fs::{flock, openat, FlockOperation, Mode, OFlags};
 use rustix::path::Arg;
 
 use crate::lock_file;
 
-/// Canonical path of a verified single-link local journal or split-store root.
+/// Canonical path and optional `(dev, ino)` identity of a verified single-link
+/// local journal or split-store root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LockIdentity {
     pub(crate) canonical: PathBuf,
+    pub(crate) inode: Option<(u64, u64)>,
 }
 
 /// Resolve a journal or local-store path to its canonical lock root,
@@ -37,29 +39,17 @@ pub fn resolve_lock_root(path: &Path) -> Result<PathBuf, StoreError> {
 }
 
 impl LockIdentity {
-    /// Resolve `path` to its canonical lock root and, when a regular file
-    /// stands there, open it without following links and refuse `st_nlink > 1`
-    /// via `fstat` on the opened descriptor (decision 0156 ruling 7).
+    /// Resolve `path` to its canonical lock root and enforce the shared
+    /// single-link rule (`brokkr_store::reject_hard_linked_sqlite`, decision
+    /// 0156 ruling 7; one home per decision 0071 ruling 5) without opening or
+    /// closing a descriptor on the journal inode.
     pub(crate) fn of(path: &Path) -> Result<Self, StoreError> {
         let canonical = resolve_lock_root(path)?;
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        match openat(CWD, &canonical, flags, Mode::empty()) {
-            Ok(fd) => {
-                let stat = fstat(&fd).map_err(std::io::Error::from)?;
-                if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
-                    let links = lock_file::widened(stat.st_nlink);
-                    if links > 1 {
-                        return Err(StoreError::HardLinkRefused {
-                            path: path.to_path_buf(),
-                            links,
-                        });
-                    }
-                }
-            }
-            Err(Errno::NOENT) => {}
-            Err(err) => return Err(StoreError::Io(err.into())),
-        }
-        Ok(Self { canonical })
+        reject_hard_linked_sqlite(&canonical, path)?;
+        let inode = std::fs::metadata(&canonical)
+            .ok()
+            .map(|meta| (meta.dev(), meta.ino()));
+        Ok(Self { canonical, inode })
     }
 }
 
@@ -149,7 +139,7 @@ mod tests {
         ));
         assert!(matches!(
             run_lock::held_at(&file.join("child.db"), "r1"),
-            Err(run_lock::RunLockError::Directory(_))
+            Err(run_lock::RunLockError::JournalProbe { .. })
         ));
     }
 
@@ -242,5 +232,99 @@ mod tests {
             brokkr_store::ports::PortLockOutcome::Acquired(_)
         ));
         drop(single_c);
+    }
+
+    /// High 3 (EACCES fail-closed) and High 2 (POSIX record lock preservation):
+    /// unreadable or unsearchable hard-linked journals must refuse run locks
+    /// with a typed error (never falling back to `canonical_lock_root`), and
+    /// `LockIdentity::of` must not open/close an extra descriptor on an inode
+    /// holding live SQLite POSIX locks.
+    #[test]
+    fn lock_identity_fails_closed_on_eacces_and_preserves_sqlite_posix_locks() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD_ENV: &str = "BROKKR_TEST_RUNTIME_POSIX_LOCK_CHILD";
+        if let Some(path) = std::env::var_os(CHILD_ENV) {
+            let mut conn = rusqlite::Connection::open(path).unwrap();
+            conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate);
+            match tx {
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == rusqlite::ErrorCode::DatabaseBusy =>
+                {
+                    return;
+                }
+                other => {
+                    panic!("expected SQLITE_BUSY from parent's live POSIX lock, got {other:?}")
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // EACCES case 1: mode-0000 hard-linked journal inside a readable dir.
+        let j1 = dir.path().join("unreadable.db");
+        let j1_alias = dir.path().join("unreadable-alias.db");
+        drop(Store::open(&j1).unwrap());
+        std::fs::hard_link(&j1, &j1_alias).unwrap();
+        std::fs::set_permissions(&j1, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err_run1 = run_lock::held_at(&j1, "r-eacces").unwrap_err();
+        let err_try1 = try_lock_run_file(&j1, "r-eacces").unwrap_err();
+        std::fs::set_permissions(&j1, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            matches!(
+                err_run1,
+                run_lock::RunLockError::HardLinkRefused { links: 2, .. }
+            ),
+            "expected HardLinkRefused, got {err_run1:?}"
+        );
+        assert!(
+            matches!(err_try1, StoreError::HardLinkRefused { links: 2, .. }),
+            "expected HardLinkRefused, got {err_try1:?}"
+        );
+
+        // EACCES case 2: mode-0000 parent directory prevents stat -> JournalProbe, no fallback.
+        let locked_dir = dir.path().join("locked-dir");
+        std::fs::create_dir(&locked_dir).unwrap();
+        let j2 = locked_dir.join("journal.db");
+        let j2_alias = dir.path().join("journal-alias.db");
+        drop(Store::open(&j2).unwrap());
+        std::fs::hard_link(&j2, &j2_alias).unwrap();
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err_run2 = run_lock::held_at(&j2, "r-eacces-dir").unwrap_err();
+        let err_try2 = try_lock_run_file(&j2, "r-eacces-dir").unwrap_err();
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(err_run2, run_lock::RunLockError::JournalProbe { .. }),
+            "expected JournalProbe on unreadable parent dir, got {err_run2:?}"
+        );
+        assert!(
+            err_run2.to_string().contains("cannot probe journal"),
+            "{err_run2}"
+        );
+        assert!(matches!(err_try2, StoreError::Io(_)), "{err_try2:?}");
+
+        // Live SQLite POSIX record lock preservation on Linux.
+        let rollback_db = dir.path().join("rollback.db");
+        let mut conn = rusqlite::Connection::open(&rollback_db).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = DELETE; CREATE TABLE t(x INT);")
+            .unwrap();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let id = LockIdentity::of(&rollback_db).unwrap();
+        assert!(id.inode.is_some());
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("lock_identity::tests::lock_identity_fails_closed_on_eacces_and_preserves_sqlite_posix_locks")
+            .arg("--nocapture")
+            .env(CHILD_ENV, &rollback_db)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "child acquired conflicting write lock: LockIdentity::of dropped parent's POSIX lock"
+        );
+        drop(tx);
     }
 }

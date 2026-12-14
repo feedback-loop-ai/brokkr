@@ -33,13 +33,12 @@ fn open_standalone_sqlite_inner(
         .expect("non-root regular file path has a parent");
     std::fs::create_dir_all(parent)?;
     let _ = reject_non_regular_file(&normalized)?;
-    literal::reject_hard_linked_sqlite(&normalized, path)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(&normalized, flags)
-        .map_err(|e| literal::as_given(e, path, &normalized))?;
-    literal::reject_hard_linked_sqlite(&normalized, path)?;
+    let conn = literal::open_sqlite_verified(&normalized, path, || {
+        Connection::open_with_flags(&normalized, flags)
+    })?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     patiently(migrate_op, BUSY_TIMEOUT, &normalized, || {
         let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;

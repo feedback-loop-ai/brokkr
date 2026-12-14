@@ -1628,3 +1628,184 @@ fn explicit_secrets_file_works_for_operator_stop_conclude_reindex_and_doctor() {
     server.signal(Signal::TERM);
     server.joined();
 }
+
+/// High 5 (split PG `colocated=false` via `Server::with_ports`), High 6
+/// (`CreateRunWithEventsFenced` co-guarded against dispatch session loss after
+/// proof verification), and High 7 (proofless `DispatchHold` refused after
+/// PG dispatch guard loss), proved end-to-end against `MockPgServer`.
+#[test]
+fn pg_http_split_ports_fenced_create_and_proofless_dispatch_hold_fail_closed() {
+    use brokkr_store::ports::{CoordinationStore, EventLog, ProjectionStore};
+    use brokkr_store::StoreError;
+    use brokkr_store_http::{Ports, Scope, Server, ServerConfig, Token};
+    use brokkr_store_pg::{PgCoordinationStore, PgEventLog, PgProjectionStore};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    // 1. High 5: standalone split PG ports (colocated=false) served via pub Server::with_ports.
+    let (mock_split, cfg_split, _) = start_mock_pg();
+    let split_backend = (
+        PgEventLog::connect(&cfg_split).unwrap(),
+        PgProjectionStore::connect(&cfg_split).unwrap(),
+        PgCoordinationStore::connect(&cfg_split).unwrap(),
+    );
+    let split_server = Server::with_ports(
+        split_backend,
+        |(log, proj, coord)| Ports {
+            event_log: log,
+            projections: proj,
+            coordination: coord,
+        },
+        ServerConfig::new(vec![(
+            Scope::Worker,
+            Token::new(WORKER.to_owned()).unwrap(),
+        )]),
+    )
+    .unwrap();
+    let split_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let split_url = format!("http://{}", split_listener.local_addr().unwrap());
+    let split_stop = Arc::new(AtomicBool::new(false));
+    let split_stop_ref = Arc::clone(&split_stop);
+    let split_handle = std::thread::spawn(move || {
+        split_server.serve(&split_listener, &split_stop_ref);
+    });
+    let split_client =
+        HttpStore::connect(&split_url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let PortLockOutcome::Acquired(split_run_lock) =
+        split_client.try_lock_run("split-kill").unwrap()
+    else {
+        panic!("expected split PG run lock");
+    };
+    mock_split.kill_session_after_next_advisory_check("run", "split-kill", || {});
+    let manifest = serde_json::json!({"engine":"0.18.0","feature":"s","bundle_name":"b"});
+    let err = split_client
+        .create_run("split-kill", &manifest)
+        .unwrap_err();
+    assert!(
+        matches!(err, StoreError::Io(_)),
+        "split PG run write must refuse without falling back to base: {err:?}"
+    );
+    let proj_err = split_client
+        .apply_envelopes("split-kill", Some(&manifest), &[])
+        .unwrap_err();
+    assert!(
+        matches!(proj_err, StoreError::Io(_)),
+        "split PG projection write must refuse without falling back to base: {proj_err:?}"
+    );
+    let split_check_log = PgEventLog::connect(&cfg_split).unwrap();
+    assert!(matches!(
+        split_check_log.head("split-kill"),
+        Err(StoreError::RunNotFound(_))
+    ));
+    drop(split_run_lock);
+    split_stop.store(true, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(split_url.trim_start_matches("http://"));
+    split_handle.join().unwrap();
+}
+
+/// High 6 (`CreateRunWithEventsFenced` co-guarded against dispatch session loss
+/// after proof verification) and High 7 (proofless `DispatchHold` refused after
+/// PG dispatch guard loss), proved end-to-end against `MockPgServer`.
+#[test]
+fn pg_http_fenced_create_co_guard_and_proofless_dispatch_hold_fail_closed() {
+    use brokkr_store::ports::{ClaimLease, ClaimRequest, CoordinationStore, EventLog, Judgement};
+    use brokkr_store::{NewEntry, StoreError};
+    use brokkr_store_http::{HttpStoreError, Token};
+    use brokkr_store_pg::PgStore;
+
+    let manifest = serde_json::json!({"engine":"0.18.0","feature":"s","bundle_name":"b"});
+    let (mock_pg, cfg, pg_url) = start_mock_pg();
+    let owner = Owner::new("sqlite");
+    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
+    cmd.env("PGPASSWORD", "pw");
+    let mut server = Owner::spawn(cmd);
+    let url = server.url("http");
+    let remote = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let local_pg = PgStore::connect(&cfg).unwrap();
+
+    // Enqueue and claim an entry so its lease stands.
+    let gen = remote.dispatch_hold(std::process::id()).unwrap();
+    let admin = HttpStore::connect(&url, Token::new(ADMIN.to_owned()).unwrap()).unwrap();
+    let entry_id = admin
+        .enqueue(
+            &NewEntry {
+                payload: "p",
+                priority: 0,
+                waits: &[],
+            },
+            "2026-12-13T00:00:00Z",
+        )
+        .unwrap();
+    let _ = remote
+        .claim_next_checked(
+            &ClaimRequest {
+                worker: "w-co",
+                generation: gen,
+                now: "2026-12-13T00:00:00Z",
+            },
+            &mut |_| Judgement::Admit,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+
+    let PortLockOutcome::Acquired(remote_disp) = remote.try_lock_dispatch().unwrap() else {
+        panic!("expected remote dispatch lease");
+    };
+    let PortLockOutcome::Acquired(remote_run) = remote.try_lock_run("run-fenced-co").unwrap()
+    else {
+        panic!("expected remote run lock");
+    };
+
+    // High 6: kill the dispatch session AFTER proof verification; the fenced
+    // create on the run session must still roll back and commit nothing.
+    mock_pg.kill_session_after_next_advisory_check("dispatch", "store", || {});
+    let fenced_err = remote
+        .create_run_with_events_fenced(
+            "run-fenced-co",
+            &manifest,
+            &[],
+            ClaimLease {
+                entry: entry_id,
+                worker: "w-co",
+                generation: gen,
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            downcast_http_err(&fenced_err),
+            Some(HttpStoreError::LockLost("create-run-with-events-fenced"))
+        ),
+        "expected LockLost when dispatch dies after verify, got {fenced_err:?}"
+    );
+    assert!(
+        matches!(
+            local_pg.head("run-fenced-co"),
+            Err(StoreError::RunNotFound(_))
+        ),
+        "fenced create must commit nothing when dispatch session died after verify"
+    );
+    drop((remote_disp, remote_run));
+
+    // High 7: serve's dispatch guard is now Lost; a fresh proofless client
+    // sending DispatchHold must be refused with LockLost and write no holder row.
+    let gen_before = local_pg.dispatch_holder().unwrap().map(|(g, _, _)| g);
+    let proofless = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let hold_err = proofless.dispatch_hold(9999).unwrap_err();
+    assert!(
+        matches!(
+            downcast_http_err(&hold_err),
+            Some(HttpStoreError::LockLost("dispatch-hold"))
+        ),
+        "proofless DispatchHold must fail LockLost once dispatch guard is Lost: {hold_err:?}"
+    );
+    assert_eq!(
+        local_pg.dispatch_holder().unwrap().map(|(g, _, _)| g),
+        gen_before,
+        "proofless DispatchHold must not insert a new holder generation"
+    );
+
+    server.signal(Signal::TERM);
+    server.joined();
+}

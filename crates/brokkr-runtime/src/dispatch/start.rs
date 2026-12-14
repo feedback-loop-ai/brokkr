@@ -446,7 +446,8 @@ pub(crate) fn refused(error: StoreError) -> Refused {
         | StoreError::Unparsed { .. }
         | StoreError::UnsafeRunId(_)
         | StoreError::HardLinkRefused { .. }
-        | StoreError::LockLost) => Refused::Store(other),
+        | StoreError::LockLost
+        | StoreError::CommitIndeterminate(_)) => Refused::Store(other),
     }
 }
 

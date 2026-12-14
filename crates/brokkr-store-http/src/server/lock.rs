@@ -46,6 +46,15 @@ impl Hold {
             Hold::Lease { .. } => None,
         }
     }
+
+    /// Borrow the underlying backend [`PortLock`], when this hold is not a
+    /// local-filesystem name lease.
+    pub(crate) fn port_lock(&self) -> Option<&PortLock> {
+        match self {
+            Hold::Backend { held } => Some(held),
+            Hold::Lease { .. } => None,
+        }
+    }
 }
 
 /// An acquired lock together with the subject its proof guards.
@@ -88,11 +97,15 @@ impl DispatchGuard {
         }
     }
 
-    /// Session-bound ports executing dispatch writes on the server's held
-    /// dispatch lock session, when the backend provides them.
-    pub(crate) fn session_ports(&self) -> Option<&SessionPorts> {
+    /// Whether this server owns a journal dispatch guard (held or lost).
+    pub(crate) fn is_present(&self) -> bool {
+        !matches!(self, DispatchGuard::None)
+    }
+
+    /// Borrow the server's held dispatch [`PortLock`], when active.
+    pub(crate) fn port_lock(&self) -> Option<&PortLock> {
         match self {
-            DispatchGuard::Held(guard) => guard.session_ports(),
+            DispatchGuard::Held(guard) => Some(guard),
             DispatchGuard::None | DispatchGuard::Lost => None,
         }
     }

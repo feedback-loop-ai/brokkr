@@ -2,6 +2,7 @@
 pub mod brokkr_store_pg
 pub enum brokkr_store_pg::PgError
 pub brokkr_store_pg::PgError::Auth(alloc::string::String)
+pub brokkr_store_pg::PgError::CommitIndeterminate(alloc::string::String)
 pub brokkr_store_pg::PgError::ConnectionClosed
 pub brokkr_store_pg::PgError::IncompatibleSchema(alloc::string::String)
 pub brokkr_store_pg::PgError::InvalidUrl(&'static str)
