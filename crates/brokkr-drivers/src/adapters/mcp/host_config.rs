@@ -1,17 +1,16 @@
 //! Select the host root for per-launch configuration.
 
 use std::{
-    fs::DirBuilder,
+    ffi::OsStr,
     io,
     os::fd::{AsRawFd, OwnedFd},
-    os::unix::fs::DirBuilderExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use brokkr_hands::hands::workspace_host_mounts;
 use brokkr_protocol::adapter_data::KEPT_SESSION_HOME;
 use brokkr_protocol::hands_data::Sealed;
-use rustix::fs::{mkdirat, openat, unlinkat, AtFlags, Mode, OFlags, CWD};
+use rustix::fs::{fstat, mkdirat, openat, statat, unlinkat, AtFlags, Mode, OFlags, CWD};
 use serde_json::Value;
 
 use super::{sealed_reach, ARTIFACT_ROOT};
@@ -32,6 +31,11 @@ pub(crate) enum StageRootError {
         path.display()
     )]
     ScratchRoot { path: PathBuf, kind: io::ErrorKind },
+    #[error(
+        "Ultra stage directory '{}' changed identity between creation and open",
+        path.display()
+    )]
+    StageDirReplaced { path: PathBuf },
     #[error(
         "could not stage pi's private engine directory and launch configuration: {}",
         .0.kind()
@@ -93,24 +97,40 @@ pub fn host_config_root(workdir: &str, input: &Value) -> io::Result<PathBuf> {
     outside_seat_paths(Path::new(HOST_TEMP), workdir, input)
 }
 
+struct StageHooks<'a> {
+    before_create: &'a mut dyn FnMut(&Path),
+    after_stage_mkdir: &'a mut dyn FnMut(&OwnedFd, &OsStr),
+    fd_path: &'a dyn Fn(&OwnedFd) -> io::Result<PathBuf>,
+}
+
 /// Create a fresh private Ultra launch directory inside an external scratch
-/// directory or the host root, verify its open descriptor's resolved path
-/// against every mounted box path and seat data path, and hold the descriptor
-/// for descriptor-relative credential writes (decision 0162).
+/// directory or the host root, verify its open descriptor's identity and
+/// resolved path against every mounted box path and seat data path, and hold
+/// the descriptor for descriptor-relative credential writes (decision 0162).
 pub(crate) fn create_ultra_stage_dir(
     workdir: &str,
     input: &Value,
     prefix: &str,
 ) -> Result<UltraStageDir, StageRootError> {
-    create_ultra_stage_dir_with(workdir, input, prefix, &mut |_| {}, &resolve_fd_path)
+    let mut before_create = |_: &Path| {};
+    let mut after_stage_mkdir = |_: &OwnedFd, _: &OsStr| {};
+    create_ultra_stage_dir_with(
+        workdir,
+        input,
+        prefix,
+        StageHooks {
+            before_create: &mut before_create,
+            after_stage_mkdir: &mut after_stage_mkdir,
+            fd_path: &resolve_fd_path,
+        },
+    )
 }
 
 fn create_ultra_stage_dir_with(
     workdir: &str,
     input: &Value,
     prefix: &str,
-    before_create: &mut dyn FnMut(&Path),
-    fd_path: &dyn Fn(&OwnedFd) -> io::Result<PathBuf>,
+    mut hooks: StageHooks<'_>,
 ) -> Result<UltraStageDir, StageRootError> {
     let workdir_path = workdir_or_dot(workdir);
     let reach = sealed_reach(input);
@@ -119,7 +139,7 @@ fn create_ultra_stage_dir_with(
         workdir_path,
         input,
         &reach,
-        before_create,
+        hooks.before_create,
     )? {
         ParentChoice::Scratch(fd) => (fd, None),
         ParentChoice::Fallback(scratch) => {
@@ -128,7 +148,7 @@ fn create_ultra_stage_dir_with(
             (open_dir_nofollow(&root)?, scratch)
         }
     };
-    create_stage_in(&parent_fd, prefix, fd_path, &|resolved| {
+    create_stage_in(&parent_fd, prefix, &mut hooks, &|resolved| {
         check_stage_root(
             resolved,
             workdir_path,
@@ -158,40 +178,88 @@ fn open_scratch_root(
     }
     check_stage_root(&candidate, workdir, input, reach, None)?;
     before_create(&candidate);
-    if !existed {
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&candidate)
-            .map_err(|err| StageRootError::ScratchRoot {
-                path: candidate.clone(),
-                kind: err.kind(),
-            })?;
-    }
-    let fd = open_dir_nofollow(&candidate).map_err(|err| StageRootError::ScratchRoot {
-        path: candidate,
-        kind: err.kind(),
-    })?;
+    let fd = if existed {
+        open_dir_nofollow(&candidate).map_err(|err| scratch_root_io(&candidate, err))?
+    } else {
+        create_scratch_root(&candidate)?
+    };
     Ok(ParentChoice::Scratch(fd))
+}
+
+fn create_scratch_root(candidate: &Path) -> Result<OwnedFd, StageRootError> {
+    let (Some(parent), Some(leaf)) = (candidate.parent(), candidate.file_name()) else {
+        return Err(StageRootError::ScratchRoot {
+            path: candidate.to_path_buf(),
+            kind: io::ErrorKind::InvalidInput,
+        });
+    };
+    let parent_fd = open_dir_nofollow(parent).map_err(|err| scratch_root_io(candidate, err))?;
+    mkdir_open_pinned(&parent_fd, leaf, candidate, scratch_root_io, &mut |_, _| {})
 }
 
 fn create_stage_in(
     parent_fd: &OwnedFd,
     prefix: &str,
-    fd_path: &dyn Fn(&OwnedFd) -> io::Result<PathBuf>,
+    hooks: &mut StageHooks<'_>,
     guard: &dyn Fn(&Path) -> Result<(), StageRootError>,
 ) -> Result<UltraStageDir, StageRootError> {
     let leaf = format!("{prefix}{}", uuid::Uuid::new_v4().simple());
-    mkdirat(parent_fd, &leaf, Mode::from_raw_mode(0o700)).map_err(io::Error::from)?;
+    let fd = mkdir_open_pinned(
+        parent_fd,
+        OsStr::new(&leaf),
+        Path::new(&leaf),
+        stage_dir_io,
+        hooks.after_stage_mkdir,
+    )?;
     let mut cleanup = DirGuard {
         parent: parent_fd,
         leaf: &leaf,
         armed: true,
     };
-    let fd = openat(parent_fd, &leaf, dir_open_flags(), Mode::empty()).map_err(io::Error::from)?;
-    let path = fd_path(&fd)?;
+    let path = (hooks.fd_path)(&fd)?;
     guard(&path)?;
     cleanup.armed = false;
     Ok(UltraStageDir { fd, path })
+}
+
+fn mkdir_open_pinned_io(
+    parent_fd: &OwnedFd,
+    leaf: &OsStr,
+    after_mkdir: &mut dyn FnMut(&OwnedFd, &OsStr),
+) -> io::Result<Option<OwnedFd>> {
+    mkdirat(parent_fd, leaf, Mode::from_raw_mode(0o700)).map_err(io::Error::from)?;
+    let created = statat(parent_fd, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)?;
+    after_mkdir(parent_fd, leaf);
+    let fd = openat(parent_fd, leaf, dir_open_flags(), Mode::empty()).map_err(io::Error::from)?;
+    let opened = fstat(&fd).map_err(io::Error::from)?;
+    Ok(((created.st_dev, created.st_ino) == (opened.st_dev, opened.st_ino)).then_some(fd))
+}
+
+fn mkdir_open_pinned(
+    parent_fd: &OwnedFd,
+    leaf: &OsStr,
+    display_path: &Path,
+    on_io: fn(&Path, io::Error) -> StageRootError,
+    after_mkdir: &mut dyn FnMut(&OwnedFd, &OsStr),
+) -> Result<OwnedFd, StageRootError> {
+    match mkdir_open_pinned_io(parent_fd, leaf, after_mkdir) {
+        Ok(Some(fd)) => Ok(fd),
+        Ok(None) => Err(StageRootError::StageDirReplaced {
+            path: display_path.to_path_buf(),
+        }),
+        Err(err) => Err(on_io(display_path, err)),
+    }
+}
+
+fn scratch_root_io(path: &Path, err: io::Error) -> StageRootError {
+    StageRootError::ScratchRoot {
+        path: path.to_path_buf(),
+        kind: err.kind(),
+    }
+}
+
+fn stage_dir_io(_path: &Path, err: io::Error) -> StageRootError {
+    StageRootError::Io(err)
 }
 
 fn dir_open_flags() -> OFlags {
@@ -199,7 +267,23 @@ fn dir_open_flags() -> OFlags {
 }
 
 fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
-    openat(CWD, path, dir_open_flags(), Mode::empty()).map_err(io::Error::from)
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "stage path must be absolute",
+        ));
+    }
+    let mut fd = openat(CWD, "/", dir_open_flags(), Mode::empty()).map_err(io::Error::from)?;
+    for component in path.components().skip(1) {
+        let Component::Normal(part) = component else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "stage path contains a non-normal component",
+            ));
+        };
+        fd = openat(&fd, part, dir_open_flags(), Mode::empty()).map_err(io::Error::from)?;
+    }
+    Ok(fd)
 }
 
 #[cfg(target_os = "linux")]

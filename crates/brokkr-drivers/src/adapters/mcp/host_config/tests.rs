@@ -191,6 +191,25 @@ fn ultra_stage_dir_refuses_box_system_and_declared_binds_without_fallback() {
     ));
 }
 
+fn run_stage_hooks(
+    workdir: &Path,
+    input: &Value,
+    before_create: &mut dyn FnMut(&Path),
+    after_stage_mkdir: &mut dyn FnMut(&OwnedFd, &OsStr),
+    fd_path: &dyn Fn(&OwnedFd) -> io::Result<PathBuf>,
+) -> Result<UltraStageDir, StageRootError> {
+    create_ultra_stage_dir_with(
+        workdir.to_str().unwrap(),
+        input,
+        "brokkr-pi-",
+        StageHooks {
+            before_create,
+            after_stage_mkdir,
+            fd_path,
+        },
+    )
+}
+
 #[test]
 fn ultra_stage_dir_uses_the_guarded_candidate_after_scratch_symlink_swap() {
     let dir = tempfile::tempdir().unwrap();
@@ -202,15 +221,15 @@ fn ultra_stage_dir_uses_the_guarded_candidate_after_scratch_symlink_swap() {
     }
     symlink(&external, &scratch).unwrap();
     let candidate = external.canonicalize().unwrap();
-    let staged = create_ultra_stage_dir_with(
-        workdir.to_str().unwrap(),
+    let staged = run_stage_hooks(
+        &workdir,
         &json!({"scratch_dir": scratch}),
-        "brokkr-pi-",
         &mut |checked| {
             assert_eq!(checked, candidate);
             std::fs::remove_file(&scratch).unwrap();
             symlink(&workdir, &scratch).unwrap();
         },
+        &mut |_, _| {},
         &resolve_fd_path,
     )
     .unwrap();
@@ -230,14 +249,14 @@ fn ultra_stage_dir_refuses_symlink_planted_at_absent_scratch_leaf() {
     let absent_leaf = dir.path().join("absent-leaf");
     let expected_candidate = dir.path().canonicalize().unwrap().join("absent-leaf");
 
-    let err = create_ultra_stage_dir_with(
-        workdir.to_str().unwrap(),
+    let err = run_stage_hooks(
+        &workdir,
         &json!({"scratch_dir": absent_leaf}),
-        "brokkr-pi-",
         &mut |candidate| {
             assert_eq!(candidate, expected_candidate);
             symlink(&workdir, candidate).unwrap();
         },
+        &mut |_, _| {},
         &resolve_fd_path,
     )
     .err()
@@ -261,6 +280,171 @@ fn ultra_stage_dir_refuses_symlink_planted_at_absent_scratch_leaf() {
 }
 
 #[test]
+fn ultra_stage_dir_refuses_intermediate_symlink_swap_for_absent_and_existing_scratch_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let mid = dir.path().join("mid");
+    for path in [&workdir, &mid] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let absent_leaf = mid.join("absent-leaf");
+    let expected_candidate = mid.canonicalize().unwrap().join("absent-leaf");
+
+    // Swapping an intermediate ancestor to a symlink after resolve_candidate must refuse.
+    let err = run_stage_hooks(
+        &workdir,
+        &json!({"scratch_dir": absent_leaf}),
+        &mut |candidate| {
+            assert_eq!(candidate, expected_candidate);
+            std::fs::remove_dir(&mid).unwrap();
+            symlink(&workdir, &mid).unwrap();
+        },
+        &mut |_, _| {},
+        &resolve_fd_path,
+    )
+    .err()
+    .expect("intermediate symlink swap before absent scratch creation must refuse");
+    let assert_refused = |err: StageRootError, expected: &Path| {
+        assert!(
+            matches!(err, StageRootError::ScratchRoot { ref path, .. } if path == expected),
+            "expected ScratchRoot naming {}, got: {err:?}",
+            expected.display()
+        );
+        assert!(err.to_string().contains(&expected.display().to_string()));
+        assert_eq!(std::fs::read_dir(&workdir).unwrap().count(), 0);
+    };
+    assert_refused(err, &expected_candidate);
+
+    // Swapping an intermediate ancestor of an existing scratch root also refuses.
+    let mid_existing = dir.path().join("mid-existing");
+    let existing_leaf = mid_existing.join("scratch");
+    std::fs::create_dir_all(&existing_leaf).unwrap();
+    let expected_existing = existing_leaf.canonicalize().unwrap();
+    let err = run_stage_hooks(
+        &workdir,
+        &json!({"scratch_dir": existing_leaf}),
+        &mut |candidate| {
+            assert_eq!(candidate, expected_existing);
+            std::fs::remove_dir_all(&mid_existing).unwrap();
+            symlink(&workdir, &mid_existing).unwrap();
+        },
+        &mut |_, _| {},
+        &resolve_fd_path,
+    )
+    .err()
+    .expect("intermediate symlink swap before existing scratch open must refuse");
+    assert_refused(err, &expected_existing);
+
+    // An absent scratch root with no leaf component (ending in `..`) refuses cleanly.
+    let dotdot = dir.path().join("missing-parent/..");
+    let err = create_ultra_stage_dir(
+        workdir.to_str().unwrap(),
+        &json!({"scratch_dir": dotdot}),
+        "brokkr-pi-",
+    )
+    .err()
+    .expect("absent scratch path ending in .. must refuse");
+    assert!(
+        matches!(
+            err,
+            StageRootError::ScratchRoot {
+                kind: io::ErrorKind::InvalidInput,
+                ..
+            }
+        ),
+        "expected InvalidInput ScratchRoot, got: {err:?}"
+    );
+
+    assert!(
+        matches!(
+            create_scratch_root(Path::new("/")),
+            Err(StageRootError::ScratchRoot {
+                kind: io::ErrorKind::InvalidInput,
+                ..
+            })
+        ),
+        "root path with no parent must refuse"
+    );
+
+    // Direct open_dir_nofollow accepts root and rejects relative or non-normal components.
+    assert!(open_dir_nofollow(Path::new("/")).is_ok());
+    assert_eq!(
+        open_dir_nofollow(Path::new("relative/path"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        open_dir_nofollow(Path::new("/tmp/../tmp"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn ultra_stage_dir_refuses_real_directory_or_symlink_substituted_between_mkdir_and_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let external = dir.path().join("external");
+    let decoy = dir.path().join("decoy");
+    for path in [&workdir, &external, &decoy] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let external_canon = external.canonicalize().unwrap();
+    let mut swapped_leaf = PathBuf::new();
+
+    // Substituting a different real directory at the fresh leaf must fail the dev/ino identity check.
+    let err = run_stage_hooks(
+        &workdir,
+        &json!({"scratch_dir": external}),
+        &mut |_| {},
+        &mut |parent_fd, leaf| {
+            swapped_leaf = PathBuf::from(leaf);
+            unlinkat(parent_fd, leaf, AtFlags::REMOVEDIR).unwrap();
+            let leaf_path = external_canon.join(leaf);
+            std::fs::rename(&decoy, &leaf_path).unwrap();
+        },
+        &resolve_fd_path,
+    )
+    .err()
+    .expect("real directory substituted between mkdirat and openat must refuse");
+    assert!(
+        matches!(err, StageRootError::StageDirReplaced { ref path } if path == &swapped_leaf),
+        "expected StageDirReplaced naming leaf, got: {err:?}"
+    );
+    assert!(err
+        .to_string()
+        .contains(&swapped_leaf.display().to_string()));
+    let replacement = external_canon.join(&swapped_leaf);
+    assert!(
+        replacement.is_dir(),
+        "replaced directory must be left untouched rather than unlinked"
+    );
+    assert_eq!(std::fs::read_dir(&replacement).unwrap().count(), 0);
+    std::fs::remove_dir(&replacement).unwrap();
+
+    // Substituting a symlink between mkdirat and openat refuses with I/O ELOOP.
+    let err = run_stage_hooks(
+        &workdir,
+        &json!({"scratch_dir": external}),
+        &mut |_| {},
+        &mut |parent_fd, leaf| {
+            unlinkat(parent_fd, leaf, AtFlags::REMOVEDIR).unwrap();
+            symlink(&workdir, external_canon.join(leaf)).unwrap();
+        },
+        &resolve_fd_path,
+    )
+    .err()
+    .expect("symlink substituted between mkdirat and openat must refuse");
+    assert!(
+        matches!(err, StageRootError::Io(_)),
+        "expected Io refusal on ELOOP, got: {err:?}"
+    );
+    assert_eq!(std::fs::read_dir(&workdir).unwrap().count(), 0);
+}
+
+#[test]
 fn ultra_stage_dir_runs_mount_guard_on_the_open_descriptor_path() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().join("work");
@@ -269,11 +453,11 @@ fn ultra_stage_dir_runs_mount_guard_on_the_open_descriptor_path() {
         std::fs::create_dir(path).unwrap();
     }
     let mounted_fd_path = workdir.canonicalize().unwrap().join("brokkr-pi-escaped");
-    let err = create_ultra_stage_dir_with(
-        workdir.to_str().unwrap(),
+    let err = run_stage_hooks(
+        &workdir,
         &json!({"scratch_dir": external}),
-        "brokkr-pi-",
         &mut |_| {},
+        &mut |_, _| {},
         &|_| Ok(mounted_fd_path.clone()),
     )
     .err()
@@ -292,11 +476,11 @@ fn ultra_stage_dir_runs_mount_guard_on_the_open_descriptor_path() {
         "failed descriptor guard must remove the newly created empty stage directory"
     );
 
-    let io_err = create_ultra_stage_dir_with(
-        workdir.to_str().unwrap(),
+    let io_err = run_stage_hooks(
+        &workdir,
         &json!({"scratch_dir": external}),
-        "brokkr-pi-",
         &mut |_| {},
+        &mut |_, _| {},
         &|_| {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

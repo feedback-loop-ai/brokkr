@@ -182,13 +182,19 @@ impl AttemptSecrets {
         self.violation().map_or(Ok(()), Err)
     }
 
-    /// Authoritatively verify the staged file and borrow the unified masked
-    /// set without performing another refresh after the violation check.
-    pub(crate) fn verified_bindings(&self) -> Result<Ref<'_, [BoundSecret]>, StagedRefreshError> {
-        self.verify_staged()?;
-        Ok(Ref::map(self.inner.state.borrow(), |state| {
-            state.bindings.as_slice()
-        }))
+    /// Borrow the unified masked set without refreshing the staged file.
+    /// Used right after [`Self::verify_staged`] so spawning reads the already
+    /// verified set with no second refresh in between (L3).
+    pub(crate) fn bindings(&self) -> Ref<'_, [BoundSecret]> {
+        Ref::map(self.inner.state.borrow(), |state| state.bindings.as_slice())
+    }
+
+    /// Stop watching the staged credential file once its private stage
+    /// directory is being removed, keeping every collected secret and any
+    /// latched violation for post-turn masking.
+    pub(crate) fn unwatch_staged(&self) {
+        self.inner.has_staged.set(false);
+        self.inner.state.borrow_mut().staged = None;
     }
 
     /// First staged-file integrity violation observed during refresh, if any.
