@@ -771,6 +771,9 @@ run)
     else
         cat "$ROOT/lost.json" > "$OPENCODE_DB"
     fi
+    if [ -f "$ROOT/post-export-unspawnable" ]; then
+        rm -f "$0"
+    fi
     cat "$ROOT/warm.ndjson"
     ;;
 esac
@@ -1109,6 +1112,12 @@ impl PostTurnDeclineFixture {
         )
     }
 
+    fn preflight_with(&self, ctx: &LaunchContext<'_>, db_export: &Value) -> Result<(), TurnError> {
+        let plan = self.stage_warm(&[]);
+        fs::write(&plan.env["OPENCODE_DB"], db_export.to_string()).unwrap();
+        session::preflight(&plan, ctx, RESUME_ID).map(|_| ())
+    }
+
     fn invoke_pre_turn_cold_decline(&self, ctx: &LaunchContext<'_>, db_export: &Value) {
         let mut plan = self.stage_warm(&[]);
         fs::write(&plan.env["OPENCODE_DB"], db_export.to_string()).unwrap();
@@ -1172,6 +1181,18 @@ fn opencode_post_turn_directory_or_session_mismatch_declines_and_retracts() {
     assert_eq!(
         bad_json_err.to_string(),
         "opencode export could not be read for the turn"
+    );
+}
+
+#[test]
+fn opencode_post_turn_export_spawn_failure_declines_and_retracts() {
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
+    let err = fixture.invoke_declined(&ctx, "post-export-unspawnable");
+    assert!(matches!(err, TurnError::ExportSpawn), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "opencode export could not be spawned for the turn"
     );
 }
 
@@ -1338,17 +1359,44 @@ fn opencode_no_model_export_declines_cold_pre_turn_and_directory_post_turn() {
         "recorded export-key-no-model.json must omit both info.model and info.directory"
     );
 
-    // Pre-turn: offered id and directory match, history missing -> V7 instance-changed cold decline.
-    let mut pre = recorded.clone();
-    pre["info"]["id"] = json!(RESUME_ID);
-    pre["info"]["location"]["directory"] = json!(fixture.root);
-    fixture.invoke_pre_turn_cold_decline(&ctx, &pre);
+    // Pre-turn ordering (K3): classify session id, directory and history before model.
+    let mut pre_wrong_id = recorded.clone();
+    pre_wrong_id["info"]["id"] = json!("ses_other");
+    pre_wrong_id["info"]["location"]["directory"] = json!(fixture.root.join("other-dir"));
+    assert!(matches!(
+        fixture.preflight_with(&ctx, &pre_wrong_id),
+        Err(TurnError::ExportSession)
+    ));
 
-    // Pre-turn: offered id matches, directory mismatched -> V7 instance-changed cold decline.
+    // Pre-turn: offered id matches, directory mismatched -> ExportDirectory, then cold decline.
     let mut pre_moved = recorded.clone();
     pre_moved["info"]["id"] = json!(RESUME_ID);
     pre_moved["info"]["location"]["directory"] = json!(fixture.root.join("other-dir"));
+    assert!(matches!(
+        fixture.preflight_with(&ctx, &pre_moved),
+        Err(TurnError::ExportDirectory)
+    ));
     fixture.invoke_pre_turn_cold_decline(&ctx, &pre_moved);
+
+    // Pre-turn: offered id and directory match, history missing -> ExportHistory before ExportModel.
+    let mut pre = recorded.clone();
+    pre["info"]["id"] = json!(RESUME_ID);
+    pre["info"]["location"]["directory"] = json!(fixture.root);
+    assert!(matches!(
+        fixture.preflight_with(&ctx, &pre),
+        Err(TurnError::ExportHistory)
+    ));
+    fixture.invoke_pre_turn_cold_decline(&ctx, &pre);
+
+    // Pre-turn: id, directory and history match, info.model still null -> ExportModel.
+    let before_json: Value = serde_json::from_str(&fixture.before).unwrap();
+    let mut pre_no_model = pre;
+    pre_no_model["messages"] = before_json["messages"].clone();
+    assert!(matches!(
+        fixture.preflight_with(&ctx, &pre_no_model),
+        Err(TurnError::ExportModel)
+    ));
+    fixture.invoke_pre_turn_cold_decline(&ctx, &pre_no_model);
 
     // Post-turn: offered id matches, directory mismatched -> Declined(Directory) with retraction first.
     let mut post = recorded;

@@ -69,6 +69,8 @@ pub(crate) enum TurnError {
     Unavailable { model: String, key: String },
     #[error("opencode export could not be read for the turn")]
     Export,
+    #[error("opencode export could not be spawned for the turn")]
+    ExportSpawn,
     #[error("opencode export timed out before finishing")]
     ExportTimedOut,
     #[error(

@@ -116,7 +116,8 @@ fn read_bounded_stdout_with_handles_retries_errors_deadline_and_cap() {
         BoundedStdout::ExceededCap
     );
 
-    // Expired deadline on WouldBlock returns TimedOut immediately without polling.
+    // Expired deadline returns TimedOut immediately without polling or reading,
+    // even when bytes+EOF are already ready or WouldBlock would have occurred.
     let expired = Instant::now();
     let mut stalled = MockReader(VecDeque::from([Step::Err(ErrorKind::WouldBlock)]));
     assert_eq!(
@@ -128,6 +129,49 @@ fn read_bounded_stdout_with_handles_retries_errors_deadline_and_cap() {
         ),
         BoundedStdout::TimedOut
     );
+    let mut late = MockReader(VecDeque::from([Step::Bytes(
+        b"late
+"
+        .to_vec(),
+    )]));
+    assert_eq!(
+        read_bounded_stdout_with(
+            &mut late,
+            |_| panic!("must not poll past deadline"),
+            expired,
+            64
+        ),
+        BoundedStdout::TimedOut
+    );
+
+    // Steady trickle that never returns WouldBlock still stops at the deadline
+    // well before reaching the byte cap.
+    struct TrickleReader {
+        step: Duration,
+        reads: usize,
+    }
+    impl Read for TrickleReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(self.step);
+            self.reads += 1;
+            buf[0] = b'a';
+            Ok(1)
+        }
+    }
+    let mut trickle = TrickleReader {
+        step: Duration::from_millis(5),
+        reads: 0,
+    };
+    assert_eq!(
+        read_bounded_stdout_with(
+            &mut trickle,
+            |_| panic!("trickle never yields WouldBlock"),
+            Instant::now() + Duration::from_millis(25),
+            1024,
+        ),
+        BoundedStdout::TimedOut
+    );
+    assert!(trickle.reads < 1024, "trickle must time out before cap");
 }
 
 #[test]
