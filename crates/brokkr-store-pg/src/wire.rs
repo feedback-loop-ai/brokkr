@@ -101,9 +101,12 @@ impl Drop for TxPoisonGuard<'_> {
     }
 }
 
+struct PgTarget(String);
+
 /// Synchronous PostgreSQL v3 connection over `std::net::TcpStream`.
 pub struct PgClient {
     stream: Option<TcpStream>,
+    target: Box<PgTarget>,
     tx_status: u8,
     in_tx: bool,
     tx_compromised: bool,
@@ -128,12 +131,13 @@ impl PgClient {
     {
         validate_plaintext_host(&config.host)?;
         let addrs = resolve(config.host_port())?;
-        let stream = connect_first_reachable(&addrs, &config.host, config.connect_timeout)?;
+        let (stream, peer) = connect_first_reachable(&addrs, &config.host, config.connect_timeout)?;
         stream.set_read_timeout(Some(config.io_timeout))?;
         stream.set_write_timeout(Some(config.io_timeout))?;
         stream.set_nodelay(true)?;
         let mut client = Self {
             stream: Some(stream),
+            target: Box::new(PgTarget(format!("{peer}\0{}", config.database))),
             tx_status: b'I',
             in_tx: false,
             tx_compromised: false,
@@ -143,6 +147,10 @@ impl PgClient {
             return Err(err);
         }
         Ok(client)
+    }
+
+    pub(crate) fn target(&self) -> &str {
+        &self.target.0
     }
 
     /// Execute a parameterized SQL statement using the Extended Query protocol
@@ -681,12 +689,12 @@ pub(crate) fn connect_first_reachable(
     addrs: &[SocketAddr],
     host: &str,
     timeout: Duration,
-) -> Result<TcpStream, PgError> {
+) -> Result<(TcpStream, SocketAddr), PgError> {
     validate_resolved_addrs(addrs)?;
     let mut last_err = None;
     for addr in addrs {
         match TcpStream::connect_timeout(addr, timeout) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => return Ok((stream, *addr)),
             Err(err) => last_err = Some(err),
         }
     }

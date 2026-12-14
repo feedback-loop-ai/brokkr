@@ -184,6 +184,9 @@ pub fn brokkr_store::ports::RebuildCheck<'_>::run(&mut self, &str) -> core::resu
 pub struct brokkr_store::ports::Awaited
 pub brokkr_store::ports::Awaited::state: brokkr_store::EntryState
 pub brokkr_store::ports::Awaited::wait: brokkr_store::Wait
+pub struct brokkr_store::ports::CallbackCheckUnsupported
+impl core::convert::From<brokkr_store::ports::CallbackCheckUnsupported> for brokkr_store::StoreError
+pub fn brokkr_store::StoreError::from(brokkr_store::ports::CallbackCheckUnsupported) -> Self
 pub struct brokkr_store::ports::ClaimCandidate<'a>
 pub brokkr_store::ports::ClaimCandidate::added_at: &'a str
 pub brokkr_store::ports::ClaimCandidate::cooling: &'a [brokkr_store::Cooldown]
@@ -298,6 +301,7 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::dispatch_holder(&self) -> core::re
 pub fn brokkr_store::ports::OwnedSqlitePorts::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::EffectLifts, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::end_probe(&self, core::option::Option<brokkr_store::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::enqueue(&self, &brokkr_store::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::EntryId, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn brokkr_store::ports::OwnedSqlitePorts::grant_lifts(&self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::hold_probe(&self, &brokkr_store::ProbeHold<'_>, core::option::Option<&brokkr_store::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::StoreError>
@@ -400,6 +404,7 @@ pub fn brokkr_store::ports::SqliteCoordinationStore::dispatch_holder(&self) -> c
 pub fn brokkr_store::ports::SqliteCoordinationStore::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::EffectLifts, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::end_probe(&self, core::option::Option<brokkr_store::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::enqueue(&self, &brokkr_store::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::EntryId, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteCoordinationStore::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn brokkr_store::ports::SqliteCoordinationStore::grant_lifts(&self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::hold_probe(&self, &brokkr_store::ProbeHold<'_>, core::option::Option<&brokkr_store::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::StoreError>
@@ -451,6 +456,7 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::dispatch_holder(&self) -> core::res
 pub fn brokkr_store::ports::SqlitePorts<'_>::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::EffectLifts, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::end_probe(&self, core::option::Option<brokkr_store::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::enqueue(&self, &brokkr_store::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::EntryId, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn brokkr_store::ports::SqlitePorts<'_>::grant_lifts(&self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::hold_probe(&self, &brokkr_store::ProbeHold<'_>, core::option::Option<&brokkr_store::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::StoreError>
@@ -532,6 +538,7 @@ pub fn brokkr_store::ports::CoordinationStore::dispatch_holder(&self) -> core::r
 pub fn brokkr_store::ports::CoordinationStore::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::EffectLifts, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::end_probe(&self, core::option::Option<brokkr_store::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::enqueue(&self, &brokkr_store::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::EntryId, brokkr_store::StoreError>
+pub fn brokkr_store::ports::CoordinationStore::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn brokkr_store::ports::CoordinationStore::grant_lifts(&self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::hold_probe(&self, &brokkr_store::ProbeHold<'_>, core::option::Option<&brokkr_store::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::StoreError>
@@ -580,6 +587,7 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::dispatch_holder(&self) -> core::re
 pub fn brokkr_store::ports::OwnedSqlitePorts::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::EffectLifts, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::end_probe(&self, core::option::Option<brokkr_store::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::enqueue(&self, &brokkr_store::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::EntryId, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn brokkr_store::ports::OwnedSqlitePorts::grant_lifts(&self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::hold_probe(&self, &brokkr_store::ProbeHold<'_>, core::option::Option<&brokkr_store::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::StoreError>
@@ -628,6 +636,7 @@ pub fn brokkr_store::ports::SqliteCoordinationStore::dispatch_holder(&self) -> c
 pub fn brokkr_store::ports::SqliteCoordinationStore::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::EffectLifts, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::end_probe(&self, core::option::Option<brokkr_store::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::enqueue(&self, &brokkr_store::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::EntryId, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteCoordinationStore::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn brokkr_store::ports::SqliteCoordinationStore::grant_lifts(&self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::hold_probe(&self, &brokkr_store::ProbeHold<'_>, core::option::Option<&brokkr_store::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::StoreError>
@@ -676,6 +685,7 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::dispatch_holder(&self) -> core::res
 pub fn brokkr_store::ports::SqlitePorts<'_>::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::EffectLifts, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::end_probe(&self, core::option::Option<brokkr_store::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::enqueue(&self, &brokkr_store::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::EntryId, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn brokkr_store::ports::SqlitePorts<'_>::grant_lifts(&self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::hold_probe(&self, &brokkr_store::ProbeHold<'_>, core::option::Option<&brokkr_store::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::StoreError>
@@ -724,6 +734,7 @@ pub fn &T::dispatch_holder(&self) -> core::result::Result<core::option::Option<(
 pub fn &T::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::EffectLifts, brokkr_store::StoreError>
 pub fn &T::end_probe(&self, core::option::Option<brokkr_store::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::enqueue(&self, &brokkr_store::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::EntryId, brokkr_store::StoreError>
+pub fn &T::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn &T::grant_lifts(&self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn &T::hold_probe(&self, &brokkr_store::ProbeHold<'_>, core::option::Option<&brokkr_store::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn &T::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::StoreError>
@@ -772,6 +783,7 @@ pub fn alloc::boxed::Box<T>::dispatch_holder(&self) -> core::result::Result<core
 pub fn alloc::boxed::Box<T>::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::EffectLifts, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::end_probe(&self, core::option::Option<brokkr_store::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::enqueue(&self, &brokkr_store::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::EntryId, brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn alloc::boxed::Box<T>::grant_lifts(&self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::hold_probe(&self, &brokkr_store::ProbeHold<'_>, core::option::Option<&brokkr_store::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::StoreError>
@@ -1349,6 +1361,8 @@ pub brokkr_store::StoreError::Worktree(brokkr_store::WorktreeRefusal)
 impl brokkr_store::StoreError
 pub fn brokkr_store::StoreError::is_benign_latch_refusal(&self) -> bool
 pub fn brokkr_store::StoreError::is_contention(&self) -> bool
+impl core::convert::From<brokkr_store::ports::CallbackCheckUnsupported> for brokkr_store::StoreError
+pub fn brokkr_store::StoreError::from(brokkr_store::ports::CallbackCheckUnsupported) -> Self
 impl core::convert::From<brokkr_store::ports::LockProofLost> for brokkr_store::StoreError
 pub fn brokkr_store::StoreError::from(brokkr_store::ports::LockProofLost) -> Self
 pub enum brokkr_store::Swept

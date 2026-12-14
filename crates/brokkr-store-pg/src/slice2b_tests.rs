@@ -1688,6 +1688,7 @@ fn pg_fenced_append_checked_never_checks_cooldown_append_lock() {
 
     let mut lock_checks = 0usize;
     for backend in [&store as &dyn CoordinationStore, &coord] {
+        assert!(backend.fenced_append_handles_cooldown_lock());
         let passed = backend
             .append_clear_fenced_checked(
                 "run-pg-fence",
@@ -1824,4 +1825,195 @@ fn pg_rebuild_checks_a_run_present_only_in_projected_events() {
         srv.db.lock().unwrap().proj_events.keys().next(),
         Some(&("run-a".to_string(), 1))
     );
+}
+
+fn seed_fenced_wait_pair(
+    log: &dyn brokkr_store::ports::EventLog,
+    run_id: &str,
+    provider: &str,
+    route: &str,
+) -> (
+    brokkr_core::envelope::EventEnvelope,
+    brokkr_core::envelope::EventEnvelope,
+) {
+    use crate::test_support::sealed_env;
+
+    let mf = sample_manifest("pg-same-route");
+    let started = sealed_env(
+        run_id,
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({"feature": "pg-same-route", "manifest": mf}),
+        "2026-12-10T00:00:00Z",
+    );
+    log.create_run_with_events(run_id, &mf, std::slice::from_ref(&started))
+        .unwrap();
+    let wait = sealed_env(
+        run_id,
+        2,
+        &started.event_hash,
+        EventType::EffectFailed,
+        json!({
+            "effect_id": "fx-1",
+            "error": "rate limited",
+            "waits": [{
+                "provider": provider,
+                "route": route,
+                "until": "2027-01-16T00:00:00Z",
+                "words": "limited",
+                "retry_after_seconds": 30,
+                "seconds": 30,
+                "rounds": 1
+            }]
+        }),
+        "2026-12-10T00:00:01Z",
+    );
+    (started, wait)
+}
+
+#[test]
+fn pg_fenced_append_on_wait_route_avoids_self_deadlock_and_distinguishes_locks() {
+    use crate::test_support::route_advisory_key;
+    use brokkr_store::ports::{CoordinationStore, EventLog};
+
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let now = brokkr_store::ports::OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+
+    // Same-route wait append on PgStore must not self-deadlock on the route lock.
+    let (started_same, wait_same) =
+        seed_fenced_wait_pair(&store, "run-same", "openai", "responses");
+    srv.db.lock().unwrap().advisory_xact_locks.clear();
+    store
+        .append_clear_fenced(
+            "run-same",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                store
+                    .append_envelopes(
+                        "run-same",
+                        (started_same.seq, &started_same.event_hash),
+                        std::slice::from_ref(&wait_same),
+                    )
+                    .map(|()| wait_same.clone())
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store.head("run-same").unwrap(),
+        (wait_same.seq, wait_same.event_hash)
+    );
+    assert!(store
+        .active_cooldowns("2026-12-10T00:00:02Z")
+        .unwrap()
+        .iter()
+        .any(|c| c.provider == "openai" && c.route == "responses"));
+    let (coord_conn, event_conn, same_locks) = srv.fence_lock_connections();
+    assert_ne!(coord_conn, event_conn);
+    assert_eq!(
+        same_locks,
+        vec![(coord_conn, route_advisory_key("openai", "responses"))]
+    );
+
+    // Off-route wait append still acquires the wait route lock on the event connection.
+    let (started_off, wait_off) = seed_fenced_wait_pair(&store, "run-off", "gemini", "generate");
+    srv.db.lock().unwrap().advisory_xact_locks.clear();
+    store
+        .append_clear_fenced(
+            "run-off",
+            &[("anthropic", "messages")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                store
+                    .append_envelopes(
+                        "run-off",
+                        (started_off.seq, &started_off.event_hash),
+                        std::slice::from_ref(&wait_off),
+                    )
+                    .map(|()| wait_off.clone())
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        srv.db.lock().unwrap().advisory_xact_locks,
+        vec![
+            (coord_conn, route_advisory_key("anthropic", "messages")),
+            (event_conn, route_advisory_key("gemini", "generate")),
+        ]
+    );
+}
+
+#[test]
+fn pg_into_dyn_journal_and_cross_db_fence_respect_route_lock_target() {
+    use crate::test_support::route_advisory_key;
+    use brokkr_store::ports::{CoordinationStore, EventLog};
+
+    let now = brokkr_store::ports::OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+
+    // PgStore::into_dyn_journal avoids self-deadlock on the fenced route.
+    let dyn_srv = MockPgServer::start();
+    let dyn_journal = PgStore::connect(&dyn_srv.config())
+        .unwrap()
+        .into_dyn_journal();
+    let (started_dyn, wait_dyn) =
+        seed_fenced_wait_pair(dyn_journal.event_log(), "run-dyn", "openai", "responses");
+    dyn_srv.db.lock().unwrap().advisory_xact_locks.clear();
+    dyn_journal
+        .append_clear_fenced("run-dyn", &[("openai", "responses")], now, &mut || {
+            dyn_journal
+                .event_log()
+                .append_envelopes(
+                    "run-dyn",
+                    (started_dyn.seq, &started_dyn.event_hash),
+                    std::slice::from_ref(&wait_dyn),
+                )
+                .map(|()| wait_dyn.clone())
+        })
+        .unwrap();
+    assert_eq!(
+        dyn_journal.event_log().head("run-dyn").unwrap(),
+        (wait_dyn.seq, wait_dyn.event_hash)
+    );
+    let (dyn_coord, dyn_event, dyn_locks) = dyn_srv.fence_lock_connections();
+    assert_ne!(dyn_coord, dyn_event);
+    assert_eq!(
+        dyn_locks,
+        vec![(dyn_coord, route_advisory_key("openai", "responses"))]
+    );
+
+    // A fence on another PostgreSQL server does not skip locking this server.
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let other_srv = MockPgServer::start();
+    let other_coord = PgCoordinationStore::connect(&other_srv.config()).unwrap();
+    let (started_cross, wait_cross) =
+        seed_fenced_wait_pair(&store, "run-cross", "openai", "responses");
+    srv.db.lock().unwrap().advisory_xact_locks.clear();
+    other_srv.db.lock().unwrap().advisory_xact_locks.clear();
+    other_coord
+        .append_clear_fenced(
+            "run-cross",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                store
+                    .append_envelopes(
+                        "run-cross",
+                        (started_cross.seq, &started_cross.event_hash),
+                        std::slice::from_ref(&wait_cross),
+                    )
+                    .map(|()| wait_cross.clone())
+            },
+        )
+        .unwrap();
+    let key = route_advisory_key("openai", "responses");
+    assert_eq!(srv.db.lock().unwrap().advisory_xact_locks.len(), 1);
+    assert_eq!(srv.db.lock().unwrap().advisory_xact_locks[0].1, key);
+    assert_eq!(other_srv.db.lock().unwrap().advisory_xact_locks.len(), 1);
+    assert_eq!(other_srv.db.lock().unwrap().advisory_xact_locks[0].1, key);
 }

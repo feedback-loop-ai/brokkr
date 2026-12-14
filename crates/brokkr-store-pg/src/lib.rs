@@ -557,6 +557,10 @@ macro_rules! impl_pg_coordination_store {
                 self.append_clear_fenced(fenced_run, routes, now, pending_events, write_events)
             }
 
+            fn fenced_append_handles_cooldown_lock(&self) -> bool {
+                true
+            }
+
             fn queue_latch(
                 &self,
                 entry: EntryId,

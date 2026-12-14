@@ -27,6 +27,10 @@ use wire_frame::{
     send_frame,
 };
 
+pub fn route_advisory_key(provider: &str, route: &str) -> i64 {
+    crate::locks::route_key(provider, route)
+}
+
 pub fn sample_manifest(feature: &str) -> Value {
     json!({ "engine": "0.15.2", "feature": feature, "bundle_name": "fast" })
 }
@@ -171,6 +175,8 @@ pub struct MockDb {
     pub queue_repins: BTreeMap<i64, (i64, String, String, String, String)>,
     pub locked_queue_ids: BTreeSet<i64>,
     pub queries: Vec<String>,
+    pub conn_queries: Vec<(u64, String)>,
+    pub advisory_xact_locks: Vec<(u64, i64)>,
     pub force_next_error: Option<(String, String)>,
     pub force_insert_event_error: Option<(String, String)>,
     pub force_empty_returning: bool,
@@ -226,6 +232,25 @@ impl MockPgServer {
             stop,
             handle: Some(handle),
         }
+    }
+
+    pub fn fence_lock_connections(&self) -> (u64, u64, Vec<(u64, i64)>) {
+        let db = self.db.lock().unwrap();
+        let coord = db
+            .conn_queries
+            .iter()
+            .rev()
+            .find(|(_, sql)| sql.contains("FROM brokkr_provider_cooldowns WHERE until_at >"))
+            .map(|(conn, _)| *conn)
+            .expect("coordination fence query");
+        let event = db
+            .conn_queries
+            .iter()
+            .rev()
+            .find(|(_, sql)| sql.starts_with("INSERT INTO brokkr_events"))
+            .map(|(conn, _)| *conn)
+            .expect("event insert query");
+        (coord, event, db.advisory_xact_locks.clone())
     }
 
     pub fn wait_for_advisory_waiter(&self, key: i64) {
@@ -595,6 +620,7 @@ fn exec_sql(
     let norm: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut db = db_arc.lock().unwrap();
     db.queries.push(norm.clone());
+    db.conn_queries.push((conn_id, norm.clone()));
 
     if let Some((res, release_locks)) = exec_tx_control(&mut db, tx, &norm) {
         drop(db);
@@ -612,6 +638,7 @@ fn exec_sql(
     if norm == "SELECT pg_advisory_xact_lock($1::bigint)" {
         capture_rr_snapshot(&db, tx, false);
         let key = pi64(params, 0);
+        db.advisory_xact_locks.push((conn_id, key));
         drop(db);
         acquire_advisory_lock(locks, conn_id, key);
         return Ok((vec![vec![Some(String::new())]], "SELECT 1".into()));

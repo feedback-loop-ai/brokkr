@@ -8,8 +8,9 @@ use std::num::NonZeroU32;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::Held;
 use brokkr_store::ports::{
-    ClaimCheck, ClaimOutcome, ClaimRequest, ClearAppend, CooldownApply, CooldownLockCheck,
-    CoordinationStore, Judge, OffsetDateTime, PendingEvents, PortLock, PortLockOutcome,
+    CallbackCheckUnsupported, ClaimCheck, ClaimOutcome, ClaimRequest, ClearAppend, CooldownApply,
+    CooldownLockCheck, CoordinationStore, Judge, OffsetDateTime, PendingEvents, PortLock,
+    PortLockOutcome,
 };
 use brokkr_store::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -31,15 +32,14 @@ use crate::wire::{
 use crate::HttpStoreError;
 
 fn with_cooldown_lock_check<T>(
+    store: &HttpStore,
     check: CooldownLockCheck<'_>,
     call: impl FnOnce() -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
     match check {
         CooldownLockCheck::Available => call(),
-        CooldownLockCheck::Lost => super::with_lost_proofs([LockSubject::CooldownAppend], call),
-        CooldownLockCheck::Callback(_) => {
-            Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
-        }
+        CooldownLockCheck::Lost => store.with_lost_proofs([LockSubject::CooldownAppend], call),
+        CooldownLockCheck::Callback(_) => Err(CallbackCheckUnsupported.into()),
     }
 }
 
@@ -362,7 +362,7 @@ impl CoordinationStore for HttpStore {
         lock_check: CooldownLockCheck<'_>,
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError> {
-        with_cooldown_lock_check(lock_check, || {
+        with_cooldown_lock_check(self, lock_check, || {
             self.append_clear_fenced(run_id, clear_routes, now, load_peer, append)
         })
     }
@@ -509,7 +509,9 @@ impl CoordinationStore for HttpStore {
         load_pending: PendingEvents<'_>,
         check_lock: CooldownLockCheck<'_>,
     ) -> Result<u64, StoreError> {
-        with_cooldown_lock_check(check_lock, || self.sync_pending_cooldowns(load_pending))
+        with_cooldown_lock_check(self, check_lock, || {
+            self.sync_pending_cooldowns(load_pending)
+        })
     }
 
     fn clear_cooldown_pending(&self, run_id: &str, through_seq: u64) -> Result<(), StoreError> {
