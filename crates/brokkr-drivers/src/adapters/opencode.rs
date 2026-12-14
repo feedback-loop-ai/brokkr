@@ -69,6 +69,15 @@ pub(crate) enum TurnError {
     Unavailable { model: String, key: String },
     #[error("opencode export could not be read for the turn")]
     Export,
+    #[error("opencode export timed out before finishing")]
+    ExportTimedOut,
+    #[error(
+        "opencode export exceeded the {cap}-byte size bound",
+        cap = brokkr_core::seat::TRANSCRIPT_SOURCE_CAP
+    )]
+    ExportTooLarge,
+    #[error("opencode export does not name a served model and effort")]
+    ExportModel,
     #[error("opencode export disagrees with the pin '{expected}' and names '{served}'")]
     Substitution { expected: String, served: String },
     #[error("opencode result file already existed before the turn started")]

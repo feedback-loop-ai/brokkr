@@ -1,19 +1,45 @@
-use std::io::Read;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use brokkr_core::seat::{
     is_clean_transcript_path, OPENCODE_TRANSCRIPT_KIND, TRANSCRIPT_SOURCE_CAP,
 };
 
 use super::super::escapes::without_ansi;
-use super::super::{lost, AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession};
+use super::super::{
+    lost, stop_harness, AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession,
+};
 use super::export::{Export, WarmExport};
 use super::{
-    check_logs, decline_diagnostic, post_turn_result_error, result_path, spawn_fed_clean, Emitted,
-    Fold, Plan, TurnError,
+    check_logs, decline_diagnostic, post_turn_result_error, result_path, Emitted, Fold, Plan,
+    TurnError,
 };
-use crate::adapters::spawn::FoldDisposition;
+use crate::adapters::spawn::{
+    read_bounded_pipe, spawn_draining_clean, wait_bounded_exit_with, BoundedStdout, CleanCommand,
+    Spawned, StderrCapture,
+};
 use crate::adapters::stderr::StderrEnd;
+
+/// Wall-clock bound for one `opencode session export` invocation (matching
+/// `VERSION_PROBE_DEADLINE`).
+const EXPORT_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Byte bound for one `opencode session export` stdout stream, matching the
+/// workspace's single transcript source cap (`TRANSCRIPT_SOURCE_CAP`).
+const EXPORT_OUTPUT_CAP: usize = TRANSCRIPT_SOURCE_CAP as usize;
+
+#[derive(Clone, Copy, Debug)]
+struct ExportLimits {
+    deadline: Duration,
+    output_cap: usize,
+}
+
+impl ExportLimits {
+    const DEFAULT: Self = Self {
+        deadline: EXPORT_DEADLINE,
+        output_cap: EXPORT_OUTPUT_CAP,
+    };
+}
 use crate::drivers::kept_rejoin::{
     checked_decline, checked_retraction, masks, publish_decline, Decline,
 };
@@ -24,7 +50,7 @@ use crate::{secret, transcript::Transcript};
 pub(crate) fn kept_directory(store: &Store, id: &str) -> Result<PathBuf, LaunchError> {
     let bytes = store.retained_export().map_err(LaunchError::KeptStore)?;
     let export = Export::read(&bytes, id).map_err(|_| LaunchError::Target)?;
-    let directory = export.directory();
+    let directory = export.directory().ok_or(LaunchError::Target)?;
     if !directory.is_absolute() || !directory.to_str().is_some_and(is_clean_transcript_path) {
         return Err(LaunchError::Target);
     }
@@ -180,6 +206,7 @@ fn is_preflight_decline(error: &TurnError) -> bool {
             | TurnError::ExportSession
             | TurnError::ExportDirectory
             | TurnError::ExportHistory
+            | TurnError::ExportModel
             | TurnError::Substitution { .. }
             | TurnError::Keep(_)
     )
@@ -206,7 +233,7 @@ fn decline_after_turn(
 fn preflight(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Export, TurnError> {
     let bytes = lost::observing(|| export_bytes(plan, ctx, id))?;
     let export = Export::read(&bytes, id)?;
-    if export.directory() != plan.directory {
+    if export.directory() != Some(plan.directory.as_path()) {
         return Err(TurnError::ExportDirectory);
     }
     let retained = plan.store.retained_export().map_err(TurnError::Keep)?;
@@ -274,23 +301,69 @@ fn check_address(
 }
 
 fn export_bytes(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Vec<u8>, TurnError> {
+    export_bytes_with(plan, ctx, id, ExportLimits::DEFAULT)
+}
+
+fn export_bytes_with(
+    plan: &Plan,
+    ctx: &LaunchContext<'_>,
+    id: &str,
+    limits: ExportLimits,
+) -> Result<Vec<u8>, TurnError> {
     let argv = ArgvBuilder::new(ctx.bin)
         .args(["session", "export"])
         .args(INVOCATION_FLAGS)
         .arg(id)
         .build();
     plan.check_isolation()?;
-    let mut fed = spawn_fed_clean(&argv, "", &plan.directory, &plan.env, ctx.bindings)?;
-    let (output, halted) = read_export(fed.take_stdout());
-    let (status, stderr) = fed.conclude(FoldDisposition::of(halted, true))?;
-    // Export descendants can keep the pipe open after the direct child exits.
-    let captured = stderr.take(true);
-    check_logs(captured.bytes(), plan.boxed)?;
-    complete_capture(halted, captured.end())?;
+    let (mut child, stderr) = spawn_draining_clean(CleanCommand {
+        command: &argv,
+        workdir: &plan.directory,
+        env: &plan.env,
+        bindings: ctx.bindings,
+    })?;
+    let deadline = Instant::now() + limits.deadline;
+    let mut stdout = child.stdout.take().expect("piped");
+    let read = read_bounded_pipe(&mut stdout, deadline, limits.output_cap);
+    drop(stdout);
+    finish_export(&mut child, stderr, read, deadline, plan.boxed, id)
+}
+
+fn finish_export(
+    child: &mut Spawned,
+    stderr: StderrCapture,
+    read: BoundedStdout,
+    deadline: Instant,
+    boxed: bool,
+    id: &str,
+) -> Result<Vec<u8>, TurnError> {
+    let outcome = match read {
+        BoundedStdout::Complete(bytes) => {
+            match wait_bounded_exit_with(|| child.try_wait(), deadline) {
+                Some(status) => Ok((bytes, status)),
+                None => Err(TurnError::ExportTimedOut),
+            }
+        }
+        BoundedStdout::TimedOut => Err(TurnError::ExportTimedOut),
+        BoundedStdout::ExceededCap => Err(TurnError::ExportTooLarge),
+        BoundedStdout::ReadError => Err(TurnError::Export),
+    };
+    let captured = match &outcome {
+        Ok(_) => stderr.take_within(deadline.saturating_duration_since(Instant::now())),
+        Err(_) => {
+            let _ = stop_harness(child);
+            stderr.take(true)
+        }
+    };
+    check_logs(captured.bytes(), boxed)?;
+    let (bytes, status) = outcome?;
+    if !matches!(captured.end(), StderrEnd::Eof) {
+        return Err(TurnError::Export);
+    }
     if !status.success() {
         return Err(failed_export(captured.bytes(), id));
     }
-    Ok(output)
+    Ok(bytes)
 }
 
 fn failed_export(stderr: &[u8], id: &str) -> TurnError {
@@ -301,22 +374,6 @@ fn failed_export(stderr: &[u8], id: &str) -> TurnError {
     } else {
         TurnError::Export
     }
-}
-
-fn read_export(stdout: impl Read) -> (Vec<u8>, bool) {
-    let mut output = Vec::new();
-    let read = stdout
-        .take(TRANSCRIPT_SOURCE_CAP + 1)
-        .read_to_end(&mut output);
-    let halted = read.is_err() || output.len() as u64 > TRANSCRIPT_SOURCE_CAP;
-    (output, halted)
-}
-
-fn complete_capture(halted: bool, end: &StderrEnd) -> Result<(), TurnError> {
-    if halted || !matches!(end, StderrEnd::Eof) {
-        return Err(TurnError::Export);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

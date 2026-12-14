@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use super::cpu::{budget_with_affinity, run_with_cpu_budget};
 use super::{
     harness_command_clean, harness_command_in, set_nonblocking, HarnessCommandRefusal, Spawned,
+    Unstarted,
 };
 use crate::adapters::{lost, stderr::CapturedStderr};
 use crate::hands::cpu::{CpuBudget, CpuBudgetError};
@@ -171,6 +172,30 @@ pub(crate) fn observed_version_in(
     answer
 }
 
+/// Outcome of reading a piped stdout stream within a wall-clock deadline and
+/// byte cap.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BoundedStdout {
+    Complete(Vec<u8>),
+    TimedOut,
+    ExceededCap,
+    ReadError,
+}
+
+/// Outcome of probing a clean-environment harness binary (`--version`), keeping
+/// a probe that never spawned (decision 0149 ruling 4) separate from a spawned
+/// probe whose stderr capture failed to start (configuration diagnostics are
+/// then unknown and must refuse before any turn spawns).
+#[derive(Debug)]
+pub(crate) enum CleanVersionProbe {
+    NotSpawned,
+    Spawned {
+        version: Option<String>,
+        stderr: CapturedStderr,
+    },
+    StderrCaptureFailed(std::io::Error),
+}
+
 /// Probe a launch whose environment is built from scratch, through the same
 /// command builder as its session. The caller shares the observed answer and
 /// inspects the captured stderr for configuration diagnostics.
@@ -179,26 +204,56 @@ pub(crate) fn observed_version_clean(
     workdir: &Path,
     env: &BTreeMap<String, OsString>,
     bindings: &[secret::BoundSecret],
-) -> (Option<String>, Option<CapturedStderr>) {
+) -> CleanVersionProbe {
+    observed_version_clean_with(
+        command,
+        workdir,
+        env,
+        bindings,
+        VersionProbeLimits::DEFAULT,
+        super::spawn_stderr_thread,
+    )
+}
+
+pub(crate) type CleanVersionProbeFn =
+    fn(&[String], &Path, &BTreeMap<String, OsString>, &[secret::BoundSecret]) -> CleanVersionProbe;
+
+pub(crate) type SpawnStderrFn = fn(super::Worker) -> super::WorkerThread;
+
+pub(crate) fn observed_version_clean_with(
+    command: &[String],
+    workdir: &Path,
+    env: &BTreeMap<String, OsString>,
+    bindings: &[secret::BoundSecret],
+    limits: VersionProbeLimits,
+    spawn_stderr: SpawnStderrFn,
+) -> CleanVersionProbe {
     lost::observing(|| {
-        let Some((mut child, stderr)) = harness_command_clean(command, workdir, env, bindings)
-            .ok()
-            .and_then(|builder| {
-                super::spawn_draining_builder(
-                    builder,
-                    Stdio::null(),
-                    Stdio::piped(),
-                    super::spawn_stderr_thread,
-                )
-                .ok()
-            })
-        else {
-            return (None, None);
+        let Ok(builder) = harness_command_clean(command, workdir, env, bindings) else {
+            return CleanVersionProbe::NotSpawned;
         };
-        let version = collect_bounded_version(&mut child, VersionProbeLimits::DEFAULT);
-        // Always settle boundedly: a probe descendant inheriting stderr must
-        // never hold a successful `--version` check past its deadline.
-        (version, Some(stderr.take(true)))
+        let (mut child, stderr) = match super::spawn_draining_builder(
+            builder,
+            Stdio::null(),
+            Stdio::piped(),
+            spawn_stderr,
+        ) {
+            Ok(pair) => pair,
+            Err(Unstarted::Stderr(err)) => return CleanVersionProbe::StderrCaptureFailed(err),
+            Err(_) => return CleanVersionProbe::NotSpawned,
+        };
+        let deadline = Instant::now() + limits.deadline;
+        let (version, halted) =
+            collect_bounded_version_until(&mut child, deadline, limits.output_cap);
+        let captured = if halted {
+            stderr.take(true)
+        } else {
+            stderr.take_within(deadline.saturating_duration_since(Instant::now()))
+        };
+        CleanVersionProbe::Spawned {
+            version,
+            stderr: captured,
+        }
     })
 }
 
@@ -261,28 +316,43 @@ fn probe_version_with(
 }
 
 fn collect_bounded_version(child: &mut Spawned, limits: VersionProbeLimits) -> Option<String> {
+    collect_bounded_version_until(child, Instant::now() + limits.deadline, limits.output_cap).0
+}
+
+fn collect_bounded_version_until(
+    child: &mut Spawned,
+    deadline: Instant,
+    output_cap: usize,
+) -> (Option<String>, bool) {
     let mut stdout = child.stdout.take().expect("piped");
+    let read = read_bounded_pipe(&mut stdout, deadline, output_cap);
+    drop(stdout);
+    let BoundedStdout::Complete(bytes) = read else {
+        let _ = crate::adapters::stop_harness(child);
+        return (None, true);
+    };
+    let Some(status) = wait_bounded_exit_with(|| child.try_wait(), deadline) else {
+        let _ = crate::adapters::stop_harness(child);
+        return (None, true);
+    };
+    if !status.success() {
+        return (None, false);
+    }
+    (crate::adapters::parse_observed_version(&bytes), false)
+}
+
+pub(crate) fn read_bounded_pipe(
+    stdout: &mut std::process::ChildStdout,
+    deadline: Instant,
+    output_cap: usize,
+) -> BoundedStdout {
     set_nonblocking(stdout.as_fd());
-    let deadline = Instant::now() + limits.deadline;
     let fd = stdout.as_raw_fd();
     let wait_readable = |slice: Duration| {
         let ms = slice.as_millis().min(50) as i32;
         poll_stdout_readable(fd, ms)
     };
-    let bytes = read_bounded_stdout_with(&mut stdout, wait_readable, deadline, limits.output_cap);
-    drop(stdout);
-    let Some(bytes) = bytes else {
-        let _ = crate::adapters::stop_harness(child);
-        return None;
-    };
-    let Some(status) = wait_bounded_exit_with(|| child.try_wait(), deadline) else {
-        let _ = crate::adapters::stop_harness(child);
-        return None;
-    };
-    if !status.success() {
-        return None;
-    }
-    crate::adapters::parse_observed_version(&bytes)
+    read_bounded_stdout_with(stdout, wait_readable, deadline, output_cap)
 }
 
 fn poll_stdout_readable(fd: i32, timeout_ms: i32) -> bool {
@@ -300,32 +370,32 @@ pub(super) fn read_bounded_stdout_with(
     mut wait_readable: impl FnMut(Duration) -> bool,
     deadline: Instant,
     output_cap: usize,
-) -> Option<Vec<u8>> {
+) -> BoundedStdout {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
         match reader.read(&mut chunk) {
-            Ok(0) => return Some(buf),
+            Ok(0) => return BoundedStdout::Complete(buf),
             Ok(n) => {
                 if buf.len() + n > output_cap {
-                    return None;
+                    return BoundedStdout::ExceededCap;
                 }
                 buf.extend_from_slice(&chunk[..n]);
             }
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return None;
+                    return BoundedStdout::TimedOut;
                 }
                 let _ = wait_readable(remaining.min(PROBE_POLL_SLICE));
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => return None,
+            Err(_) => return BoundedStdout::ReadError,
         }
     }
 }
 
-pub(super) fn wait_bounded_exit_with(
+pub(crate) fn wait_bounded_exit_with(
     mut try_wait: impl FnMut() -> std::io::Result<Option<ExitStatus>>,
     deadline: Instant,
 ) -> Option<ExitStatus> {

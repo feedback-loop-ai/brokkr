@@ -617,6 +617,23 @@ struct PostTurnDeclineFixture {
     seat: SeatArgv,
 }
 
+impl Drop for PostTurnDeclineFixture {
+    fn drop(&mut self) {
+        if let Ok(text) = fs::read_to_string(self.root.join("held.pids")) {
+            for line in text.lines() {
+                if let Some(pid) = line
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                }
+            }
+        }
+    }
+}
+
 impl PostTurnDeclineFixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -688,7 +705,11 @@ case "$1" in
         cat "$ROOT/config-warn.stderr" >&2
     fi
     if [ -f "$ROOT/version-held-stderr" ]; then
-        sleep 1 </dev/null >/dev/null &
+        sleep 30 </dev/null >/dev/null &
+        printf '%s\n' "$!" >> "$ROOT/held.pids"
+    fi
+    if [ -f "$ROOT/version-slow-stderr" ]; then
+        (sleep 0.25; cat "$ROOT/config-warn.stderr" >&2) </dev/null >/dev/null &
     fi
     printf 'opencode v2.5.1\n'
     ;;
@@ -712,7 +733,15 @@ session)
         exit 1
     fi
     if [ -f "$ROOT/post-export-held-stderr" ] && [ -f "$ROOT/run-calls" ]; then
-        sleep 1 </dev/null >/dev/null &
+        sleep 30 </dev/null >/dev/null &
+        printf '%s\n' "$!" >> "$ROOT/held.pids"
+    fi
+    if [ -f "$ROOT/post-export-held-stdout" ] && [ -f "$ROOT/run-calls" ]; then
+        sleep 30 </dev/null 2>/dev/null &
+        printf '%s\n' "$!" >> "$ROOT/held.pids"
+    fi
+    if [ -f "$ROOT/post-export-slow-stderr" ] && [ -f "$ROOT/run-calls" ]; then
+        (sleep 0.25; printf 'slow trailing export stderr\n' >&2) </dev/null >/dev/null &
     fi
     if [ -f "$ROOT/post-export-bad-json" ] && [ -f "$ROOT/run-calls" ]; then
         printf '{{not json\n'
@@ -864,13 +893,7 @@ fn opencode_post_turn_decline_refuses_masked_retraction_or_decline_token() {
             ran_id, RESUME_ID,
             "{name}: masked pre-spawn check must not spawn a warm turn"
         );
-        let launch = rows
-            .iter()
-            .find(|(step, _)| *step == Step::HarnessStarted)
-            .map(|(_, row)| row)
-            .expect("cold decline must publish harness-started");
-        assert_eq!(launch["launch"], "cold");
-        assert_eq!(launch["resume_refusal"], "restrictions-unavailable");
+        assert_cold_decline(&rows, "restrictions-unavailable");
         assert!(
             !rows.iter().any(|(step, _)| *step == Step::RootRetracted),
             "{name}: pre-turn cold start must not retract"
@@ -1069,6 +1092,44 @@ impl PostTurnDeclineFixture {
         assert_eq!(tail[1].1["resume_refusal"], "instance-changed");
         err
     }
+
+    fn check_version(
+        &self,
+        plan: &Plan,
+        ctx: &LaunchContext<'_>,
+    ) -> Result<Option<String>, crate::drivers::DriverError> {
+        let target = OpencodeDriver.version_probe_target(plan, ctx);
+        crate::drivers::version_check::check_launch_version(
+            "opencode",
+            target.as_ref(),
+            ctx.input,
+            false,
+            ctx.bindings,
+            true,
+        )
+    }
+
+    fn invoke_pre_turn_cold_decline(&self, ctx: &LaunchContext<'_>, db_export: &Value) {
+        let mut plan = self.stage_warm(&[]);
+        fs::write(&plan.env["OPENCODE_DB"], db_export.to_string()).unwrap();
+        let mut rows = Vec::new();
+        let inv = invoke_turn(&mut plan, ctx, Some("2.5.1".into()), &mut |row| {
+            rows.push((row.step, row.row.clone()));
+        })
+        .expect("pre-turn mismatch must decline cold and answer");
+        assert_eq!(inv.exit_code, 0);
+        assert_cold_decline(&rows, "instance-changed");
+    }
+}
+
+fn assert_cold_decline(rows: &[(Step, Value)], refusal: &str) {
+    let launch = rows
+        .iter()
+        .find(|(step, _)| *step == Step::HarnessStarted)
+        .map(|(_, row)| row)
+        .expect("cold decline must publish harness-started");
+    assert_eq!(launch["launch"], "cold");
+    assert_eq!(launch["resume_refusal"], refusal);
 }
 
 #[test]
@@ -1151,4 +1212,185 @@ fn execute_opencode(
     let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
     run.observed_version = observed_version;
     OpencodeDriver.execute(plan, ctx, &mut run)
+}
+
+#[test]
+fn opencode_version_probe_stderr_capture_failure_refuses_retryably_without_run() {
+    use crate::adapters::lost;
+    use crate::adapters::spawn::{observed_version_clean_with, VersionProbeLimits};
+    use crate::drivers::{invoke_planned_with, DriverError};
+    use crate::{Body, ResultStatus};
+
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
+
+    // Extract the recorded malformed OPENCODE_CONFIG_CONTENT from cap-invalid-json-deny.cmd.
+    let cmd_record = record!("cap-invalid-json-deny", "cmd");
+    let raw_cfg = cmd_record
+        .split("OPENCODE_CONFIG_CONTENT=")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .replace('\\', "");
+    assert!(serde_json::from_str::<Value>(&raw_cfg).is_err());
+
+    fs::write(fixture.root.join("version-warn"), "").unwrap();
+    let mut plan = fixture.stage_warm(&[]);
+    plan.env
+        .insert("OPENCODE_CONFIG_CONTENT".into(), raw_cfg.into());
+
+    lost::invoking();
+    let mut probe = ProbeAnswer::new(false);
+    let mut rows = Vec::new();
+    let mut emit = |row: &Emitted| rows.push(row.step);
+    let mut stage = |_: &str| unreachable!();
+    let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
+
+    let err = invoke_planned_with(
+        &OpencodeDriver,
+        plan,
+        &ctx,
+        &mut run,
+        |cmd, wd, env, bindings| {
+            observed_version_clean_with(cmd, wd, env, bindings, VersionProbeLimits::DEFAULT, |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "stderr thread unavailable",
+                ))
+            })
+        },
+    )
+    .err()
+    .expect("stderr capture failure after probe spawn must refuse launch");
+
+    assert!(
+        matches!(&err, DriverError::OpencodeVersionStderrCapture(io) if io.kind() == std::io::ErrorKind::WouldBlock),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "could not capture opencode version probe stderr: stderr thread unavailable"
+    );
+    assert!(
+        !fixture.run_log.exists(),
+        "version probe stderr capture failure must never spawn run"
+    );
+    assert!(rows.is_empty(), "capture failure must not emit a decline");
+
+    // Because no turn child spawned, lost::invocation_failed sends retryable ResultStatus::Failed.
+    let mut sent = Vec::new();
+    lost::invocation_failed(
+        &mut |body| sent.push(body),
+        "eff-1".into(),
+        "att-1".into(),
+        err.to_string(),
+    );
+    assert!(matches!(
+        sent.as_slice(),
+        [Body::Result {
+            status: ResultStatus::Failed,
+            refusal: None,
+            result: None,
+            error: Some(msg),
+            ..
+        }] if msg == "could not capture opencode version probe stderr: stderr thread unavailable"
+    ));
+
+    // Contrast (decision 0149 ruling 4): when the probe child never spawns, check_launch_version proceeds.
+    let mut missing_plan = fixture.stage_warm(&[]);
+    missing_plan.argv[0] = fixture.root.join("missing-opencode").display().to_string();
+    assert_eq!(fixture.check_version(&missing_plan, &ctx).unwrap(), None);
+}
+
+#[test]
+fn opencode_post_turn_export_with_held_stdout_declines_and_retracts_promptly() {
+    use crate::drivers::tests::helpers::run_bounded;
+    use std::time::Duration;
+
+    run_bounded(
+        Duration::from_secs(12),
+        "held-stdout post-turn export must decline promptly within the export deadline",
+        || {
+            let fixture = PostTurnDeclineFixture::new();
+            let ctx = fixture.context(&[]);
+            let err = fixture.invoke_declined(&ctx, "post-export-held-stdout");
+            assert!(
+                matches!(err, TurnError::ExportTimedOut),
+                "expected ExportTimedOut, got {err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                "opencode export timed out before finishing"
+            );
+        },
+    );
+}
+
+#[test]
+fn opencode_no_model_export_declines_cold_pre_turn_and_directory_post_turn() {
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
+    let recorded: Value = serde_json::from_str(record!("export-key-no-model", "json")).unwrap();
+    assert!(
+        recorded["info"]["model"].is_null() && recorded["info"]["directory"].is_null(),
+        "recorded export-key-no-model.json must omit both info.model and info.directory"
+    );
+
+    // Pre-turn: offered id and directory match, history missing -> V7 instance-changed cold decline.
+    let mut pre = recorded.clone();
+    pre["info"]["id"] = json!(RESUME_ID);
+    pre["info"]["location"]["directory"] = json!(fixture.root);
+    fixture.invoke_pre_turn_cold_decline(&ctx, &pre);
+
+    // Pre-turn: offered id matches, directory mismatched -> V7 instance-changed cold decline.
+    let mut pre_moved = recorded.clone();
+    pre_moved["info"]["id"] = json!(RESUME_ID);
+    pre_moved["info"]["location"]["directory"] = json!(fixture.root.join("other-dir"));
+    fixture.invoke_pre_turn_cold_decline(&ctx, &pre_moved);
+
+    // Post-turn: offered id matches, directory mismatched -> Declined(Directory) with retraction first.
+    let mut post = recorded;
+    post["info"]["id"] = json!(RESUME_ID);
+    post["info"]["location"]["directory"] = json!(fixture.root.join("other-dir"));
+    fs::write(fixture.root.join("moved-dir.json"), post.to_string()).unwrap();
+    let dir_err = fixture.invoke_declined(&ctx, "moved-dir");
+    assert!(
+        matches!(dir_err, TurnError::ExportDirectory),
+        "expected ExportDirectory, got {dir_err:?}"
+    );
+    assert_eq!(
+        dir_err.to_string(),
+        "opencode export names a different session directory"
+    );
+}
+
+#[test]
+fn opencode_slow_draining_stderr_on_normal_exit_is_read_whole() {
+    use crate::drivers::DriverError;
+
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
+
+    // Export normal exit with 250ms-delayed stderr (> 100ms settle, < deadline) succeeds cleanly.
+    fs::write(fixture.root.join("post-export-slow-stderr"), "").unwrap();
+    let mut plan = fixture.stage_warm(&[]);
+    plan.offered = None;
+    let cold_id = "ses_d93c7d09dffeMItcDPT6eIL1Pz";
+    plan.session = cold_id.into();
+    *plan.argv.last_mut().unwrap() = cold_id.into();
+    let inv = invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |_| {})
+        .expect("slow-draining export stderr on normal exit must be read to EOF");
+    assert_eq!(inv.exit_code, 0);
+    fs::remove_file(fixture.root.join("post-export-slow-stderr")).unwrap();
+
+    // Version probe normal exit with 250ms-delayed config warning reads it whole and refuses.
+    fs::write(fixture.root.join("version-slow-stderr"), "").unwrap();
+    let plan = fixture.stage_warm(&[]);
+    let err = fixture.check_version(&plan, &ctx).unwrap_err();
+    assert!(
+        matches!(err, DriverError::OpencodeConfigWarning),
+        "expected OpencodeConfigWarning, got {err:?}"
+    );
 }

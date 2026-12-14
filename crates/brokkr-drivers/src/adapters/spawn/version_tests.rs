@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use rustix::process::{test_kill_process, Pid};
 
 use super::version::{
-    observed_version_bounded, observed_version_clean, planning_probe_workdir,
-    read_bounded_stdout_with, resolve_program, wait_bounded_exit_with, VersionProbeCommand,
-    VersionProbeLimits,
+    observed_version_bounded, observed_version_clean, observed_version_clean_with,
+    planning_probe_workdir, read_bounded_stdout_with, resolve_program, wait_bounded_exit_with,
+    BoundedStdout, CleanVersionProbe, VersionProbeCommand, VersionProbeLimits,
+    VERSION_PROBE_OUTPUT_CAP,
 };
 use crate::adapters::stderr::StderrEnd;
 use crate::drivers::tests::helpers::{executable, shell_quote};
@@ -98,21 +99,24 @@ fn read_bounded_stdout_with_handles_retries_errors_deadline_and_cap() {
         far,
         64,
     );
-    assert_eq!(out, Some(b"2.1.336\n".to_vec()));
+    assert_eq!(out, BoundedStdout::Complete(b"2.1.336\n".to_vec()));
     assert_eq!(polls, 1);
 
-    // Non-retryable read error returns None.
+    // Non-retryable read error returns ReadError.
     let mut broken = MockReader(VecDeque::from([Step::Err(ErrorKind::BrokenPipe)]));
     assert_eq!(
         read_bounded_stdout_with(&mut broken, |_| true, far, 64),
-        None
+        BoundedStdout::ReadError
     );
 
-    // Output exceeding cap returns None.
+    // Output exceeding cap returns ExceededCap.
     let mut over = MockReader(VecDeque::from([Step::Bytes(vec![b'x'; 10])]));
-    assert_eq!(read_bounded_stdout_with(&mut over, |_| true, far, 8), None);
+    assert_eq!(
+        read_bounded_stdout_with(&mut over, |_| true, far, 8),
+        BoundedStdout::ExceededCap
+    );
 
-    // Expired deadline on WouldBlock returns None immediately without polling.
+    // Expired deadline on WouldBlock returns TimedOut immediately without polling.
     let expired = Instant::now();
     let mut stalled = MockReader(VecDeque::from([Step::Err(ErrorKind::WouldBlock)]));
     assert_eq!(
@@ -122,7 +126,7 @@ fn read_bounded_stdout_with_handles_retries_errors_deadline_and_cap() {
             expired,
             64
         ),
-        None
+        BoundedStdout::TimedOut
     );
 }
 
@@ -277,7 +281,7 @@ fn observed_version_clean_captures_stderr_and_handles_spawn_errors() {
     for command in [vec![], vec![root.join("missing").display().to_string()]] {
         assert!(matches!(
             observed_version_clean(&command, root, &env, &[]),
-            (None, None)
+            CleanVersionProbe::NotSpawned
         ));
     }
 
@@ -289,11 +293,24 @@ printf 'warning on stderr\n' >&2
 printf 'opencode v2.5.1\n'
 ",
     );
-    let (version, stderr) = observed_version_clean(&[ok], root, &env, &[]);
+    let CleanVersionProbe::Spawned { version, stderr } =
+        observed_version_clean(std::slice::from_ref(&ok), root, &env, &[])
+    else {
+        panic!("expected spawned probe");
+    };
     assert_eq!(version.as_deref(), Some("2.5.1"));
-    let stderr = stderr.unwrap();
     assert_eq!(stderr.bytes(), b"warning on stderr\n");
     assert!(matches!(stderr.end(), StderrEnd::Eof));
+
+    // A stderr capture failure after spawn reports StderrCaptureFailed, never NotSpawned.
+    let failed =
+        observed_version_clean_with(&[ok], root, &env, &[], VersionProbeLimits::DEFAULT, |_| {
+            Err(io::Error::new(ErrorKind::WouldBlock, "thread spawn failed"))
+        });
+    assert!(
+        matches!(&failed, CleanVersionProbe::StderrCaptureFailed(err) if err.kind() == ErrorKind::WouldBlock),
+        "unexpected outcome: {failed:?}"
+    );
 
     let fail = executable(
         root,
@@ -303,15 +320,18 @@ printf 'bad config\n' >&2
 exit 1
 ",
     );
-    let (version, stderr) = observed_version_clean(&[fail], root, &env, &[]);
+    let CleanVersionProbe::Spawned { version, stderr } =
+        observed_version_clean(&[fail], root, &env, &[])
+    else {
+        panic!("expected spawned probe");
+    };
     assert_eq!(version, None);
-    let stderr = stderr.unwrap();
     assert_eq!(stderr.bytes(), b"bad config\n");
     assert!(matches!(stderr.end(), StderrEnd::Eof));
 }
 
 #[test]
-fn observed_version_clean_bounds_stderr_when_a_descendant_inherits_it() {
+fn observed_version_clean_bounds_stderr_and_joins_slow_drain_on_normal_exit() {
     use std::collections::BTreeMap;
 
     struct KillOnDrop(Option<i32>);
@@ -325,15 +345,29 @@ fn observed_version_clean_bounds_stderr_when_a_descendant_inherits_it() {
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    let env = BTreeMap::new();
+
+    // Descendant holding stderr past the remaining deadline ends Incomplete within the bound.
     let pid_file = root.join("descendant.pid");
     let script = format!(
         "#!/bin/sh\nsleep 4 </dev/null >/dev/null &\nprintf '%s\\n' \"$!\" > {}\nprintf 'warning on stderr\\n' >&2\nprintf 'opencode v2.5.1\\n'\n",
         shell_quote(&pid_file.display().to_string())
     );
     let bin = executable(root, "clean-descendant", &script);
-    let env = BTreeMap::new();
     let started = Instant::now();
-    let (version, stderr) = observed_version_clean(&[bin], root, &env, &[]);
+    let CleanVersionProbe::Spawned { version, stderr } = observed_version_clean_with(
+        &[bin],
+        root,
+        &env,
+        &[],
+        VersionProbeLimits {
+            deadline: Duration::from_millis(250),
+            output_cap: VERSION_PROBE_OUTPUT_CAP,
+        },
+        super::spawn_stderr_thread,
+    ) else {
+        panic!("expected spawned probe");
+    };
     let elapsed = started.elapsed();
     let _guard = KillOnDrop(
         std::fs::read_to_string(&pid_file)
@@ -345,7 +379,39 @@ fn observed_version_clean_bounds_stderr_when_a_descendant_inherits_it() {
         elapsed < Duration::from_secs(2),
         "version probe stderr join must be bounded even when a descendant inherits stderr (took {elapsed:?})"
     );
-    let stderr = stderr.unwrap();
     assert_eq!(stderr.bytes(), b"warning on stderr\n");
     assert!(matches!(stderr.end(), StderrEnd::Incomplete));
+
+    // A halted probe uses the short settle instead of hanging.
+    let hung = executable(root, "clean-hung", "#!/bin/sh\nexec sleep 10\n");
+    let CleanVersionProbe::Spawned { version, stderr } = observed_version_clean_with(
+        &[hung],
+        root,
+        &env,
+        &[],
+        VersionProbeLimits {
+            deadline: Duration::from_millis(150),
+            output_cap: VERSION_PROBE_OUTPUT_CAP,
+        },
+        super::spawn_stderr_thread,
+    ) else {
+        panic!("expected spawned probe");
+    };
+    assert_eq!(version, None);
+    assert!(matches!(stderr.end(), StderrEnd::Eof));
+
+    // Slow-draining stderr on a normal exit (250ms > 100ms settle, < 5s deadline) is read whole.
+    let slow = executable(
+        root,
+        "clean-slow-stderr",
+        "#!/bin/sh\n(sleep 0.25; printf 'last stderr line\\n' >&2) </dev/null >/dev/null &\nprintf 'first line\\n' >&2\nprintf 'opencode v2.5.1\\n'\n",
+    );
+    let CleanVersionProbe::Spawned { version, stderr } =
+        observed_version_clean(&[slow], root, &env, &[])
+    else {
+        panic!("expected spawned probe");
+    };
+    assert_eq!(version.as_deref(), Some("2.5.1"));
+    assert!(matches!(stderr.end(), StderrEnd::Eof));
+    assert_eq!(stderr.bytes(), b"first line\nlast stderr line\n");
 }
