@@ -105,6 +105,7 @@ impl Drop for TxPoisonGuard<'_> {
 pub struct PgClient {
     stream: Option<TcpStream>,
     tx_status: u8,
+    backend_pid: Option<i32>,
     in_tx: bool,
     tx_compromised: bool,
     advisory_lock_guard: Option<String>,
@@ -137,6 +138,7 @@ impl PgClient {
         let mut client = Self {
             stream: Some(stream),
             tx_status: b'I',
+            backend_pid: None,
             in_tx: false,
             tx_compromised: false,
             advisory_lock_guard: None,
@@ -162,10 +164,26 @@ impl PgClient {
         self.peer_advisory_guard = guard;
     }
 
-    fn check_peer_guard(&self) -> bool {
-        self.peer_advisory_guard
-            .as_ref()
-            .is_none_or(brokkr_store::ports::LivenessProbe::is_held)
+    pub(crate) fn backend_pid(&self) -> Result<i32, PgError> {
+        self.backend_pid
+            .ok_or_else(|| proto("missing PostgreSQL backend key data"))
+    }
+
+    fn check_peer_guard(&mut self) -> Result<(), PgError> {
+        let Some(peer) = self.peer_advisory_guard.as_ref() else {
+            return Ok(());
+        };
+        let held = match peer.postgres_advisory_lock() {
+            Some((pid, key)) => {
+                let key = key.to_string();
+                let pid = pid.to_string();
+                let result =
+                    self.query(crate::locks::CHECK_PEER_LOCK_SQL, &[Some(&key), Some(&pid)])?;
+                crate::locks::pg_bool(&result)
+            }
+            None => peer.is_held(),
+        };
+        held.then_some(()).ok_or(PgError::LockLost)
     }
 
     /// Run a single-statement write inside a guarded transaction when this
@@ -315,9 +333,9 @@ impl PgClient {
             }
             return Err(PgError::TransactionAborted);
         }
-        if !self.check_peer_guard() {
+        if let Err(err) = self.check_peer_guard() {
             self.rollback_transaction();
-            return Err(PgError::LockLost);
+            return Err(err);
         }
         let wire = Self::encode_extended_query("COMMIT", &[])?;
         match self.send_and_read_query(&wire) {
@@ -409,7 +427,8 @@ impl PgClient {
             let (tag, body) = self.read_frame()?;
             match tag {
                 b'R' => state = self.handle_auth_frame(&body, config, state)?,
-                b'S' | b'K' | b'N' => {}
+                b'K' => self.backend_pid = Some(read_i32(&body, 0)?),
+                b'S' | b'N' => {}
                 b'E' => return Err(parse_error_response(&body)),
                 b'Z' => {
                     let status = parse_ready_for_query(&body)?;

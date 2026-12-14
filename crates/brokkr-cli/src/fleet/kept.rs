@@ -498,6 +498,8 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::RunExists(_)
         | StoreError::RunNotFound(_)
         | StoreError::HardLinkRefused { .. }
+        | StoreError::JournalIdentityChanged(_)
+        | StoreError::SplitSessionUnsupported
         | StoreError::LockLost
         | StoreError::CommitIndeterminate(_) => false,
     }

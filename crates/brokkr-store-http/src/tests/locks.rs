@@ -140,7 +140,7 @@ fn a_backends_own_lock_is_held_and_its_contention_answered() {
     );
     assert!(matches!(err, Err(StoreError::RunNotFound(_))));
     assert_eq!(
-        whole(appending(None)),
+        whole(appending(None).unwrap()),
         (Status::Ok, "\"unneeded\"".to_string())
     );
 }
@@ -825,6 +825,19 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
         serde_json::from_str::<WireError>(&body).unwrap(),
         WireError::LockLost
     );
+    for (proof, expected) in [
+        (disp_proof, WireError::LockLost),
+        (recent_lost, WireError::RunNotFound("run-b".into())),
+    ] {
+        let (status, body) = whole(server.answer(&Request {
+            path: "/v1/event-log/head".into(),
+            token: tok.clone(),
+            locks: vec![proof],
+            body: br#"{"run_id":"run-b"}"#.to_vec(),
+        }));
+        assert_eq!(status, Status::Conflict);
+        assert_eq!(serde_json::from_str::<WireError>(&body).unwrap(), expected);
+    }
     let (status, _) = whole(
         server.answer(&Request {
             path: "/v1/event-log/create-run".into(),

@@ -1096,8 +1096,21 @@ pub trait CoordinationStore {
 
     /// Reconcile pending writers and return the number of cooldowns inserted.
     fn sync_pending_cooldowns(&self, load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
+        self.sync_pending_cooldowns_for(None, load_pending)
+    }
+
+    /// Reconcile pending writers for the verified run subjects, or all runs
+    /// when no subject check was needed.
+    fn sync_pending_cooldowns_for(
+        &self,
+        runs: Option<&[String]>,
+        load_pending: PendingEvents<'_>,
+    ) -> Result<u64, StoreError> {
         let mut inserted = 0;
         for (run_id, target_seq) in self.pending_cooldown_runs()? {
+            if runs.is_some_and(|runs| !runs.contains(&run_id)) {
+                continue;
+            }
             let events = load_pending(&run_id, None)?;
             inserted += self.apply_cooldowns(&run_id, &events)?;
             let head_seq = events.last().map_or(0, |e| e.seq);

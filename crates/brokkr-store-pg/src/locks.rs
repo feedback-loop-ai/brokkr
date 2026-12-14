@@ -18,6 +18,11 @@ const ADVISORY_UNLOCK_SQL: &str = "SELECT pg_advisory_unlock($1::bigint)";
 const ADVISORY_XACT_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)";
 pub(crate) const CHECK_ADVISORY_LOCK_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks     WHERE locktype = 'advisory' AND pid = pg_backend_pid()     AND ((classid::bigint << 32) | objid::bigint) = $1::bigint     AND objsubid = 1 AND granted)";
 
+pub(crate) const CHECK_PEER_LOCK_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks
+    WHERE locktype = 'advisory' AND pid = $2::integer
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND ((classid::bigint << 32) | objid::bigint) = $1::bigint AND objsubid = 1 AND granted)";
+
 pub(crate) fn pg_bool(res: &QueryResult) -> bool {
     res.rows
         .first()
@@ -69,13 +74,15 @@ pub(crate) fn try_acquire_session_lock(
     subject: &str,
 ) -> Result<PortLockOutcome, StoreError> {
     let mut client = PgClient::connect(config).map_err(PgError::into_store_error)?;
-    let key = advisory_key(namespace, subject).to_string();
+    let advisory = advisory_key(namespace, subject);
+    let key = advisory.to_string();
     let res = client
         .query(TRY_ADVISORY_LOCK_SQL, &[Some(key.as_str())])
         .map_err(PgError::into_store_error)?;
     if !pg_bool(&res) {
         return Ok(PortLockOutcome::Contended);
     }
+    let pid = client.backend_pid().map_err(PgError::into_store_error)?;
     client.set_advisory_lock_guard(key.clone());
     let shared = Arc::new(Mutex::new(client));
     let session = SessionPorts {
@@ -113,6 +120,7 @@ pub(crate) fn try_acquire_session_lock(
             },
             session,
         )
+        .with_postgres_advisory_lock(pid, advisory)
         .with_co_guard_hook(move |guard| {
             hook_client
                 .lock()

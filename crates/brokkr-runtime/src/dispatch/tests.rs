@@ -494,3 +494,67 @@ fn acquire_verifies_locked_inode_still_stands_at_lock_path() {
     .unwrap_err();
     assert_eq!(refused, DispatcherError::Lock(beside(&path)));
 }
+
+#[test]
+fn hard_link_added_during_dispatch_acquisition_refuses_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut store) = journal(dir.path());
+    let refused = take_dispatch_with(&mut store, |sidecar| {
+        std::fs::hard_link(&path, dir.path().join("alias.db")).unwrap();
+        crate::lock_file::opened(rustix::fs::CWD, sidecar)
+    });
+    assert!(matches!(
+        refused,
+        Err(StoreError::HardLinkRefused { links: 2, .. })
+    ));
+    assert_eq!(store.dispatch_holder().unwrap(), None);
+}
+
+#[test]
+fn in_flight_claim_rolls_back_after_move_or_both_sidecars_removed() {
+    for move_journal in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let (path, mut store) = journal(dir.path());
+        let entry = store
+            .queue_add(
+                NewEntry {
+                    payload: "job",
+                    priority: 0,
+                    waits: &[],
+                },
+                Attribution {
+                    operator: "op",
+                    reason: "enqueue",
+                },
+            )
+            .unwrap();
+        let held = take_dispatch(&mut store).unwrap().unwrap();
+        let sidecars: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
+            .collect();
+        assert_eq!(sidecars.len(), 2);
+        let read = store.queue_entry(entry).unwrap();
+        let claiming = brokkr_store::Claiming {
+            entry: &read,
+            high_water: 0,
+            digest: "d",
+            generation: held.generation,
+            now: time::OffsetDateTime::now_utc(),
+        };
+        let result = store.queue_claim_with(&claiming, "claim", |facts| {
+            if move_journal {
+                std::fs::rename(&path, other.path().join("moved.db")).unwrap();
+            } else {
+                for file in &sidecars {
+                    std::fs::remove_file(file).unwrap();
+                }
+            }
+            concede(facts)
+        });
+        assert!(matches!(result, Err(StoreError::LockLost)), "{result:?}");
+        assert_eq!(store.queue_entry(entry).unwrap(), read);
+    }
+}

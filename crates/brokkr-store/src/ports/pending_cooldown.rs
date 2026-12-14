@@ -253,9 +253,13 @@ pub(super) fn sync_pending_in_tx(
     tx: &Transaction<'_>,
     load_pending: PendingEvents<'_>,
     writers_active: bool,
+    runs: Option<&[String]>,
 ) -> Result<queue::PendingSync, StoreError> {
     let mut synced = queue::PendingSync::default();
     for (peer_run_id, markers) in read_pending_rows(tx)? {
+        if runs.is_some_and(|runs| !runs.contains(&peer_run_id)) {
+            continue;
+        }
         let abandoned_target = (!writers_active && markers.iter().all(|m| m.flock_writer))
             .then(|| highest_target(&markers));
         let events = load_pending(&peer_run_id, abandoned_target)?;

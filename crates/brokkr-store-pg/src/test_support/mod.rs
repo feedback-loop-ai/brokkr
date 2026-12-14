@@ -399,6 +399,9 @@ fn serve_conn(
         locked.search_path = MockSearchPath::Schemas(vec![schema.to_string()]);
     }
     send_frame(&mut stream, b'R', &0i32.to_be_bytes());
+    let mut backend_key = [0; 8];
+    backend_key[..4].copy_from_slice(&i32::try_from(conn_id).unwrap().to_be_bytes());
+    send_frame(&mut stream, b'K', &backend_key);
     send_frame(&mut stream, b'Z', b"I");
 
     let mut pending_sql = String::new();
@@ -655,14 +658,29 @@ fn exec_sql(
             "SELECT 1".into(),
         ));
     }
-    if norm == "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND ((classid::bigint << 32) | objid::bigint) = $1::bigint AND objsubid = 1 AND granted)" {
+    let self_check = norm
+        == crate::locks::CHECK_ADVISORY_LOCK_SQL
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+    let peer_check = norm
+        == crate::locks::CHECK_PEER_LOCK_SQL
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+    if self_check || peer_check {
+        let pid = if peer_check {
+            pi64(params, 1) as u64
+        } else {
+            conn_id
+        };
         let key = pi64(params, 0);
         drop(db);
         let table = locks.0.lock().unwrap();
         let ok = table
             .session_held
             .get(&key)
-            .is_some_and(|&(owner, _)| owner == conn_id);
+            .is_some_and(|&(owner, _)| owner == pid);
         return Ok((
             vec![vec![Some(if ok { "t" } else { "f" }.into())]],
             "SELECT 1".into(),
