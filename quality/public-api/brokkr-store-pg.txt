@@ -69,6 +69,7 @@ pub fn brokkr_store_pg::PgCoordinationStore::dispatch_holder(&self) -> core::res
 pub fn brokkr_store_pg::PgCoordinationStore::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::queue::lift::EffectLifts, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::end_probe(&self, core::option::Option<brokkr_store::queue::cooldown::hold::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::enqueue(&self, &brokkr_store::queue::entry::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::queue::EntryId, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn brokkr_store_pg::PgCoordinationStore::grant_lifts(&self, &[brokkr_store::queue::lift::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::queue::lift::LiftId>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::hold_probe(&self, &brokkr_store::queue::cooldown::hold::ProbeHold<'_>, core::option::Option<&brokkr_store::queue::lift::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::queue::cooldown::hold::HeldProbe, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::error::StoreError>
@@ -167,6 +168,7 @@ pub fn brokkr_store_pg::PgStore::dispatch_holder(&self) -> core::result::Result<
 pub fn brokkr_store_pg::PgStore::effect_lifts(&self, &str, &str) -> core::result::Result<brokkr_store::queue::lift::EffectLifts, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::end_probe(&self, core::option::Option<brokkr_store::queue::cooldown::hold::HeldProbe>, bool, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::enqueue(&self, &brokkr_store::queue::entry::NewEntry<'_>, &str) -> core::result::Result<brokkr_store::queue::EntryId, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::fenced_append_handles_cooldown_lock(&self) -> bool
 pub fn brokkr_store_pg::PgStore::grant_lifts(&self, &[brokkr_store::queue::lift::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::queue::lift::LiftId>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::hold_probe(&self, &brokkr_store::queue::cooldown::hold::ProbeHold<'_>, core::option::Option<&brokkr_store::queue::lift::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::queue::cooldown::hold::HeldProbe, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::error::StoreError>

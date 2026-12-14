@@ -367,6 +367,10 @@ macro_rules! forward_coordination_store {
                 )
             }
 
+            fn fenced_append_handles_cooldown_lock(&self) -> bool {
+                (**self).fenced_append_handles_cooldown_lock()
+            }
+
             fn queue_latch(
                 &self,
                 entry: EntryId,

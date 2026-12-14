@@ -2,6 +2,7 @@
 //! advisory fencing, and queries (`#1455` Slice 2B).
 
 use brokkr_store::ports::ClearAppend;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
@@ -165,7 +166,9 @@ pub(crate) fn apply_derived_tx(
         }
     }
     for (provider, route) in routes {
-        crate::locks::lock_route_xact(tx, provider, route)?;
+        if !route_locked_by_fence(tx.target(), crate::locks::route_key(provider, route)) {
+            crate::locks::lock_route_xact(tx, provider, route)?;
+        }
     }
     let mut total = CooldownApply::default();
     for (event_seq, recorded_at, rows) in derived {
@@ -373,6 +376,34 @@ pub(crate) fn cooldown_rounds(
     decode_cooldown_rows(&res.rows)
 }
 
+struct ActiveRouteFence {
+    target: String,
+    keys: BTreeSet<i64>,
+}
+
+thread_local! {
+    static ACTIVE_ROUTE_FENCES: RefCell<Vec<ActiveRouteFence>> = const { RefCell::new(Vec::new()) };
+}
+
+struct ActiveRouteFenceGuard;
+
+impl Drop for ActiveRouteFenceGuard {
+    fn drop(&mut self) {
+        ACTIVE_ROUTE_FENCES.with(|fences| {
+            fences.borrow_mut().pop();
+        });
+    }
+}
+
+fn route_locked_by_fence(target: &str, key: i64) -> bool {
+    ACTIVE_ROUTE_FENCES.with(|fences| {
+        fences
+            .borrow()
+            .iter()
+            .any(|fence| fence.target == target && fence.keys.contains(&key))
+    })
+}
+
 pub(crate) fn append_clear_fenced(
     client: &mut PgClient,
     run_id: &str,
@@ -384,8 +415,10 @@ pub(crate) fn append_clear_fenced(
     let at = now.unix_timestamp();
     client.in_transaction(
         |tx| {
+            let mut locked_keys = BTreeSet::new();
             for &(provider, route) in &sorted {
                 crate::locks::lock_route_xact(tx, provider, route)?;
+                locked_keys.insert(crate::locks::route_key(provider, route));
             }
             let active = cooldowns_at(tx, at)?;
             if let Some((provider, route)) = routes
@@ -400,6 +433,14 @@ pub(crate) fn append_clear_fenced(
                 }))
                 .into());
             }
+            let target = tx.target().to_string();
+            ACTIVE_ROUTE_FENCES.with(|fences| {
+                fences.borrow_mut().push(ActiveRouteFence {
+                    target,
+                    keys: locked_keys,
+                });
+            });
+            let _guard = ActiveRouteFenceGuard;
             append()
         },
         PgError::into_store_error,

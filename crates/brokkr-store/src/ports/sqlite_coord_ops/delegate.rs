@@ -162,6 +162,9 @@ macro_rules! delegate_sqlite_coordination_common {
                 append,
             )
         }
+        fn fenced_append_handles_cooldown_lock(&self) -> bool {
+            true
+        }
         fn queue_latch(
             &self,
             entry: crate::EntryId,

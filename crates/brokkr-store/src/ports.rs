@@ -736,9 +736,7 @@ pub trait ProjectionStore {
         match check {
             RebuildCheck::LostRuns(runs) if runs.is_empty() => self.rebuild_from(log),
             RebuildCheck::LostRuns(_) => Err(LockProofLost.into()),
-            RebuildCheck::Callback(_) => {
-                Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
-            }
+            RebuildCheck::Callback(_) => Err(CallbackCheckUnsupported.into()),
         }
     }
 }
@@ -751,6 +749,17 @@ pub struct LockProofLost;
 impl From<LockProofLost> for StoreError {
     fn from(refusal: LockProofLost) -> Self {
         std::io::Error::new(std::io::ErrorKind::PermissionDenied, refusal).into()
+    }
+}
+
+/// A caller-supplied transaction check callback this port cannot run.
+#[derive(Debug, thiserror::Error)]
+#[error("a caller-supplied transaction check callback is not supported by this port")]
+pub struct CallbackCheckUnsupported;
+
+impl From<CallbackCheckUnsupported> for StoreError {
+    fn from(refusal: CallbackCheckUnsupported) -> Self {
+        std::io::Error::new(std::io::ErrorKind::Unsupported, refusal).into()
     }
 }
 
@@ -775,8 +784,11 @@ impl RebuildCheck<'_> {
 
 /// Check applied when a backend is about to try-lock its cool-down append lock.
 pub enum CooldownLockCheck<'a> {
+    /// No carried cool-down append proof is lost.
     Available,
+    /// A carried cool-down append proof is lost; refuse if the lock is touched.
     Lost,
+    /// A check only a backend that can invoke it before locking can use.
     Callback(&'a mut dyn FnMut() -> Result<(), StoreError>),
 }
 
@@ -1028,6 +1040,17 @@ pub trait CoordinationStore {
     ) -> Result<EventEnvelope, StoreError> {
         check_lock.check()?;
         self.append_clear_fenced(run_id, routes, now, load_pending, append)
+    }
+
+    /// Whether [`Self::append_clear_fenced_checked`] guarantees that a lost
+    /// cool-down append proof is handled before `append` runs — either by
+    /// checking [`CooldownLockCheck`] before invoking `append` or because this
+    /// backend never takes a cool-down append lock.
+    ///
+    /// Defaults to `false` so servers keep the outer refusal for adapters
+    /// whose fence invokes `append` before reaching the locking store.
+    fn fenced_append_handles_cooldown_lock(&self) -> bool {
+        false
     }
 
     /// Durably latch a realm-drift finding on waiting `entry` over `seen`

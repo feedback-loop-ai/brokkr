@@ -1331,7 +1331,13 @@ fn http_checked_rebuild_refuses_callbacks_for_served_and_shipped_runs() {
             )
             .unwrap_err();
         assert!(
-            matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::Unsupported)
+            matches!(
+                &err,
+                StoreError::Io(io)
+                    if io.kind() == std::io::ErrorKind::Unsupported
+                        && io.get_ref().is_some_and(|s| s.is::<brokkr_store::ports::CallbackCheckUnsupported>())
+            ),
+            "{err:?}"
         );
         assert_eq!(admin.list_runs().unwrap(), destination);
     }

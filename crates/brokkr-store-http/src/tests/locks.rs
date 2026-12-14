@@ -1272,7 +1272,16 @@ fn legacy_coordination_adapter_refuses_lost_lock_before_fence_and_sync() {
             CooldownLockCheck::Callback(&mut || Err(StoreError::UnknownHead { seq: 47 })),
         )
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::Unsupported));
+    assert!(
+        matches!(
+            &err,
+            StoreError::Io(io)
+                if io.kind() == std::io::ErrorKind::Unsupported
+                    && io.get_ref().is_some_and(|s| s.is::<brokkr_store::ports::CallbackCheckUnsupported>())
+        ),
+        "{err:?}"
+    );
+    assert!(!worker.fenced_append_handles_cooldown_lock());
     assert_eq!(journal.sync_pending_cooldowns().unwrap(), 1);
     assert_eq!(worker.pending_cooldown_runs().unwrap(), Vec::new());
 }
@@ -1299,22 +1308,22 @@ fn sync_pending_refuses_lost_cooldown_append_when_marker_deleted_before_tx() {
     drop(held_cd);
 }
 
-#[test]
-fn a_backend_whose_route_fence_skips_cooldown_append_passes_with_lost_cooldown_guard() {
-    use brokkr_store_pg::{test_support::MockPgServer, PgCoordinationStore, PgStore};
-
+fn append_pg_fenced_wait(
+    pg: &brokkr_store_pg::test_support::MockPgServer,
+    store: &brokkr_store_pg::PgStore,
+    coordination: &brokkr_store_pg::PgCoordinationStore,
+    run_id: &str,
+    fence_route: (&str, &str),
+) -> (u64, u64, Vec<(u64, i64)>) {
     use crate::body::{AppendReq, FenceReq, LockProof, LockSubject};
     use crate::server::dispatch::append;
     use crate::server::lock::LostLocks;
     use crate::wire::Text;
 
-    let pg = MockPgServer::start();
-    let store = PgStore::connect(&pg.config()).unwrap();
-    let coordination = PgCoordinationStore::connect(&pg.config()).unwrap();
     let manifest = super::manifest("pg-fence");
-    let started = super::started("run-b", &manifest);
+    let started = super::started(run_id, &manifest);
     store
-        .create_run_with_events("run-b", &manifest, std::slice::from_ref(&started))
+        .create_run_with_events(run_id, &manifest, std::slice::from_ref(&started))
         .unwrap();
     let wait = super::cooldowns::wait_after(&started);
     let stale = LockProof {
@@ -1322,31 +1331,194 @@ fn a_backend_whose_route_fence_skips_cooldown_append_passes_with_lost_cooldown_g
         proof: Text(uuid::Uuid::nil()),
     };
     let (lost, _) = LostLocks::from_request(&[stale], &Default::default());
+    {
+        let mut db = pg.db.lock().unwrap();
+        db.advisory_xact_locks.clear();
+        db.cooldowns.clear();
+    }
     append(
         crate::Ports {
-            event_log: &store,
-            projections: &store,
-            coordination: &coordination,
+            event_log: store,
+            projections: store,
+            coordination,
         },
         AppendReq {
-            run_id: "run-b".into(),
+            run_id: run_id.into(),
             head_seq: started.seq,
             head_hash: started.event_hash,
             envelopes: vec![wait.clone()],
             fence: Some(FenceReq {
-                routes: vec![("anthropic".into(), "messages".into())],
+                routes: vec![(fence_route.0.into(), fence_route.1.into())],
                 now: super::cooldowns::now(),
             }),
         },
         &lost,
     )
     .unwrap();
-    assert_eq!(store.head("run-b").unwrap(), (wait.seq, wait.event_hash));
-    assert!(pg
-        .db
-        .lock()
-        .unwrap()
-        .queries
-        .iter()
-        .any(|sql| { sql == "SELECT pg_advisory_xact_lock($1::bigint)" }));
+    assert_eq!(store.head(run_id).unwrap(), (wait.seq, wait.event_hash));
+    let (coord, event, locks) = pg.fence_lock_connections();
+    assert_ne!(coord, event);
+    (coord, event, locks)
+}
+
+#[test]
+fn a_backend_whose_route_fence_skips_cooldown_append_passes_with_lost_cooldown_guard() {
+    use brokkr_store_pg::test_support::{route_advisory_key, MockPgServer};
+    use brokkr_store_pg::{PgCoordinationStore, PgStore};
+
+    let pg = MockPgServer::start();
+    let store = PgStore::connect(&pg.config()).unwrap();
+    let coordination = PgCoordinationStore::connect(&pg.config()).unwrap();
+
+    let (coord, event, off_locks) = append_pg_fenced_wait(
+        &pg,
+        &store,
+        &coordination,
+        "run-b",
+        ("anthropic", "messages"),
+    );
+    assert_eq!(
+        off_locks,
+        vec![
+            (coord, route_advisory_key("anthropic", "messages")),
+            (event, route_advisory_key("openai", "responses")),
+        ]
+    );
+
+    let (coord_same, _, same_locks) = append_pg_fenced_wait(
+        &pg,
+        &store,
+        &coordination,
+        "run-same",
+        ("openai", "responses"),
+    );
+    assert_eq!(coord_same, coord);
+    assert_eq!(
+        same_locks,
+        vec![(coord, route_advisory_key("openai", "responses"))]
+    );
+}
+
+#[test]
+fn split_server_with_http_coordination_refuses_fenced_wait_on_lost_cooldown_lock() {
+    use brokkr_store::ports::{FsEventLog, SqliteProjectionStore};
+
+    struct HttpCoordSplit {
+        log: FsEventLog,
+        projections: SqliteProjectionStore,
+        coordination: HttpStore,
+    }
+
+    let upstream = Served::split();
+    let dir = tempfile::tempdir().unwrap();
+    let runs_dir = dir.path().join("runs");
+    let backend = HttpCoordSplit {
+        log: FsEventLog::open(&runs_dir).unwrap(),
+        projections: SqliteProjectionStore::open(dir.path().join("index.db")).unwrap(),
+        coordination: upstream.client(Scope::Worker),
+    };
+    let (hook, conn_rx, done_rx) = capture_hook();
+    let server = crate::Server::with_ports(
+        backend,
+        |b| crate::Ports {
+            event_log: &b.log,
+            projections: &b.projections,
+            coordination: &b.coordination,
+        },
+        config(),
+    )
+    .unwrap();
+    let served = Served::serving(server, dir, runs_dir.clone(), Some((1, hook)));
+    let worker = served.client(Scope::Worker);
+    let started = super::start(&super::journal(&worker), "run-split");
+    let wait = super::cooldowns::wait_after(&started);
+
+    let held_cd = worker.lock_cooldown_append().unwrap().unwrap();
+    cut_and_wait(conn_rx, done_rx);
+
+    let err = worker
+        .append_clear_fenced(
+            "run-split",
+            &[("anthropic", "messages")],
+            super::cooldowns::now(),
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                worker
+                    .append_envelopes(
+                        "run-split",
+                        (started.seq, &started.event_hash),
+                        std::slice::from_ref(&wait),
+                    )
+                    .map(|()| wait.clone())
+            },
+        )
+        .unwrap_err();
+    assert_lock_lost(&err, "append-envelopes");
+    let fs_log = FsEventLog::open(&runs_dir).unwrap();
+    assert_eq!(
+        fs_log.head("run-split").unwrap(),
+        (started.seq, started.event_hash)
+    );
+    drop(held_cd);
+}
+
+#[test]
+fn synthetic_lost_cooldown_proof_does_not_leak_to_another_http_store() {
+    let server_a = Served::split();
+    let server_b = Served::split();
+    let client_a = server_a.client(Scope::Worker);
+    let client_a_clone = client_a.clone();
+    let client_b = server_b.client(Scope::Worker);
+
+    let started_a = super::start(&super::journal(&client_a), "run-a");
+    let started_b = super::start(&super::journal(&client_b), "run-b");
+    let wait_a = super::cooldowns::wait_after(&started_a);
+    let wait_b = super::cooldowns::wait_after(&started_b);
+
+    let mut b_append_ok = false;
+    let err = client_a
+        .append_clear_fenced_checked(
+            "run-a",
+            &[("anthropic", "messages")],
+            super::cooldowns::now(),
+            &mut |_, _| Ok(Vec::new()),
+            CooldownLockCheck::Lost,
+            &mut || {
+                let b_lock = client_b.lock_cooldown_append().unwrap();
+                assert!(b_lock.is_some());
+                client_b
+                    .append_envelopes(
+                        "run-b",
+                        (started_b.seq, &started_b.event_hash),
+                        std::slice::from_ref(&wait_b),
+                    )
+                    .unwrap();
+                drop(b_lock);
+                assert_eq!(
+                    client_b
+                        .sync_pending_cooldowns(&mut |_, _| Ok(Vec::new()))
+                        .unwrap(),
+                    0
+                );
+                b_append_ok = true;
+                client_a_clone
+                    .append_envelopes(
+                        "run-a",
+                        (started_a.seq, &started_a.event_hash),
+                        std::slice::from_ref(&wait_a),
+                    )
+                    .map(|()| wait_a.clone())
+            },
+        )
+        .unwrap_err();
+    assert!(b_append_ok);
+    assert_eq!(
+        client_b.head("run-b").unwrap(),
+        (wait_b.seq, wait_b.event_hash)
+    );
+    assert_lock_lost(&err, "append-envelopes");
+    assert_eq!(
+        client_a.head("run-a").unwrap(),
+        (started_a.seq, started_a.event_hash)
+    );
 }
