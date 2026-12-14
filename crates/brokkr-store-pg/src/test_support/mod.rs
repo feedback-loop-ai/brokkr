@@ -1,7 +1,7 @@
 //! Stateful in-process PostgreSQL v3 wire-protocol mock server for offline tests.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -186,6 +186,8 @@ pub struct MockDb {
     pub created_tables: BTreeSet<String>,
     pub startup_options: Vec<String>,
     pub on_query: Option<(String, QueryHook)>,
+    pub system_identifier: String,
+    pub database_oid: u32,
 }
 
 #[derive(Default)]
@@ -201,14 +203,22 @@ struct ConnTx {
     repeatable_read: bool,
     rr_snapshot: Option<MockDb>,
     rollback_base: Option<MockDb>,
+    schema_override: Option<String>,
 }
+
+static NEXT_MOCK_SYSTEM_ID: AtomicU64 = AtomicU64::new(1);
+
+type ConnStreams = Arc<Mutex<BTreeMap<u64, TcpStream>>>;
 
 pub struct MockPgServer {
     pub port: u16,
     pub db: Arc<Mutex<MockDb>>,
     locks: Arc<(Mutex<LockTable>, Condvar)>,
+    conns: ConnStreams,
+    next_conn_id: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
+    alias_handles: Mutex<Vec<(SocketAddr, thread::JoinHandle<()>)>>,
 }
 
 impl MockPgServer {
@@ -216,22 +226,72 @@ impl MockPgServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock pg");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().unwrap().port();
-        let db = Arc::new(Mutex::new(MockDb::default()));
+        let sys_id = NEXT_MOCK_SYSTEM_ID.fetch_add(1, Ordering::Relaxed);
+        let db = Arc::new(Mutex::new(MockDb {
+            system_identifier: format!("700000000000000{sys_id:04}"),
+            database_oid: 16384,
+            ..MockDb::default()
+        }));
         let locks = Arc::new((Mutex::new(LockTable::default()), Condvar::new()));
+        let conns: ConnStreams = Arc::new(Mutex::new(BTreeMap::new()));
         let next_conn_id = Arc::new(AtomicU64::new(1));
         let stop = Arc::new(AtomicBool::new(false));
         let db_bg = Arc::clone(&db);
         let locks_bg = Arc::clone(&locks);
+        let conns_bg = Arc::clone(&conns);
+        let next_bg = Arc::clone(&next_conn_id);
         let stop_bg = Arc::clone(&stop);
-        let handle =
-            thread::spawn(move || accept_loop(listener, db_bg, locks_bg, next_conn_id, stop_bg));
+        let handle = thread::spawn(move || {
+            accept_loop(listener, db_bg, locks_bg, conns_bg, next_bg, stop_bg)
+        });
         Self {
             port,
             db,
             locks,
+            conns,
+            next_conn_id,
             stop,
             handle: Some(handle),
+            alias_handles: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn advisory_lock_holder(&self, key: i64) -> Option<u64> {
+        self.locks.0.lock().unwrap().held.get(&key).map(|&(c, _)| c)
+    }
+
+    pub fn kill_connection(&self, conn_id: u64) {
+        if let Some(stream) = self.conns.lock().unwrap().remove(&conn_id) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    pub fn wait_for_advisory_release(&self, key: i64) {
+        let (lock, cvar) = &*self.locks;
+        let table = lock.lock().unwrap();
+        let released = wait_lock_table_until(cvar, table, MOCK_LOCK_TIMEOUT, &mut |t| {
+            !t.held.contains_key(&key)
+        })
+        .1;
+        assert!(released, "timed out waiting for mock advisory lock release");
+    }
+
+    pub fn alias_url(&self) -> String {
+        let listener = TcpListener::bind("[::1]:0")
+            .or_else(|_| TcpListener::bind("127.0.0.1:0"))
+            .expect("bind mock pg alias");
+        listener.set_nonblocking(true).expect("nonblocking alias");
+        let addr = listener.local_addr().unwrap();
+        let db_bg = Arc::clone(&self.db);
+        let locks_bg = Arc::clone(&self.locks);
+        let conns_bg = Arc::clone(&self.conns);
+        let next_bg = Arc::clone(&self.next_conn_id);
+        let stop_bg = Arc::clone(&self.stop);
+        let handle = thread::spawn(move || {
+            accept_loop(listener, db_bg, locks_bg, conns_bg, next_bg, stop_bg)
+        });
+        self.alias_handles.lock().unwrap().push((addr, handle));
+        format!("postgres://brokkr:pw@{addr}/brokkr")
     }
 
     pub fn fence_lock_connections(&self) -> (u64, u64, Vec<(u64, i64)>) {
@@ -283,6 +343,10 @@ impl Drop for MockPgServer {
         self.stop.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(("127.0.0.1", self.port));
         let _ = self.handle.take().expect("mock server thread").join();
+        for (addr, handle) in self.alias_handles.lock().unwrap().drain(..) {
+            let _ = TcpStream::connect(addr);
+            let _ = handle.join();
+        }
     }
 }
 
@@ -290,6 +354,7 @@ fn accept_loop(
     listener: TcpListener,
     db: Arc<Mutex<MockDb>>,
     locks: Arc<(Mutex<LockTable>, Condvar)>,
+    streams: ConnStreams,
     next_conn_id: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
 ) {
@@ -303,9 +368,13 @@ fn accept_loop(
         stream.set_nodelay(true).expect("nodelay");
         let db_c = Arc::clone(&db);
         let locks_c = Arc::clone(&locks);
+        let streams_c = Arc::clone(&streams);
         let conn_id = next_conn_id.fetch_add(1, Ordering::Relaxed);
+        if let Ok(cloned) = stream.try_clone() {
+            streams_c.lock().unwrap().insert(conn_id, cloned);
+        }
         conns.push(thread::spawn(move || {
-            serve_conn(stream, db_c, locks_c, conn_id)
+            serve_conn(stream, db_c, locks_c, streams_c, conn_id)
         }));
     }
     for c in conns {
@@ -422,8 +491,10 @@ fn serve_conn(
     mut stream: TcpStream,
     db: Arc<Mutex<MockDb>>,
     locks: Arc<(Mutex<LockTable>, Condvar)>,
+    streams: ConnStreams,
     conn_id: u64,
 ) {
+    let mut tx = ConnTx::default();
     let startup_body = read_startup(&mut stream);
     if let Some(opt) = parse_startup_options(&startup_body) {
         let mut locked = db.lock().unwrap();
@@ -431,6 +502,7 @@ fn serve_conn(
         let schema = opt
             .strip_prefix("-c search_path=")
             .expect("mock startup options carry search_path");
+        tx.schema_override = Some(schema.to_string());
         locked.search_path = MockSearchPath::Schemas(vec![schema.to_string()]);
     }
     send_frame(&mut stream, b'R', &0i32.to_be_bytes());
@@ -438,7 +510,6 @@ fn serve_conn(
 
     let mut pending_sql = String::new();
     let mut pending_params: Vec<Option<String>> = Vec::new();
-    let mut tx = ConnTx::default();
 
     while let Some((tag, body)) = read_client_frame(&mut stream) {
         match tag {
@@ -489,6 +560,7 @@ fn serve_conn(
         rollback_mock_tx(&mut locked, &mut tx);
         drop(locked);
     }
+    streams.lock().unwrap().remove(&conn_id);
     release_all_conn_locks(&locks, conn_id);
 }
 
@@ -678,7 +750,7 @@ fn exec_sql(
     if let Some(res) = exec_emptiness_probe(read_view, &norm) {
         return res;
     }
-    if let Some(res) = exec_schema(read_view, &norm, params) {
+    if let Some(res) = exec_schema(read_view, tx.schema_override.as_deref(), &norm, params) {
         return res;
     }
     exec_event_log(read_view, &norm, params)

@@ -16,7 +16,7 @@ use brokkr_store::ports::{ClearAppend, CooldownLockCheck, PendingEvents, Rebuild
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::worktree::{TreeKey, TreeState};
@@ -42,6 +42,7 @@ mod config;
 mod coordination;
 mod error;
 mod event_log;
+mod fence;
 mod locks;
 mod migrate;
 mod projection;
@@ -60,6 +61,8 @@ mod coord_tests;
 #[cfg(test)]
 mod doctor_tests;
 #[cfg(test)]
+mod fence_tests;
+#[cfg(test)]
 mod mock_sql_tests;
 #[cfg(test)]
 mod ports_tests;
@@ -76,6 +79,7 @@ mod worktree_tests;
 use claim::CoordinationClient;
 pub use config::{PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT};
 pub use error::PgError;
+use fence::PgDbIdentity;
 pub use migrate::{PgMigrationRun, PgMigrationView};
 pub use wire::{PgClient, PgRow, QueryResult};
 
@@ -83,22 +87,37 @@ fn lock_client(mutex: &Mutex<PgClient>) -> MutexGuard<'_, PgClient> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+enum ConnectMode {
+    Initialize,
+    ReadOnly,
+}
+
+fn connect_store_client(
+    config: &PgConfig,
+    kind: schema::SchemaKind,
+    mode: ConnectMode,
+) -> Result<(Mutex<PgClient>, Arc<PgDbIdentity>), PgError> {
+    let mut client = PgClient::connect(config)?;
+    match mode {
+        ConnectMode::Initialize => schema::init_schema(&mut client, kind)?,
+        ConnectMode::ReadOnly => schema::verify_schema_read_only(&mut client, kind)?,
+    }
+    let identity = fence::read_db_identity(&mut client)?;
+    Ok((Mutex::new(client), identity))
+}
+
 fn connect_initialized(
     config: &PgConfig,
     kind: schema::SchemaKind,
-) -> Result<Mutex<PgClient>, PgError> {
-    let mut client = PgClient::connect(config)?;
-    schema::init_schema(&mut client, kind)?;
-    Ok(Mutex::new(client))
+) -> Result<(Mutex<PgClient>, Arc<PgDbIdentity>), PgError> {
+    connect_store_client(config, kind, ConnectMode::Initialize)
 }
 
 fn connect_read_only_checked(
     config: &PgConfig,
     kind: schema::SchemaKind,
-) -> Result<Mutex<PgClient>, PgError> {
-    let mut client = PgClient::connect(config)?;
-    schema::verify_schema_read_only(&mut client, kind)?;
-    Ok(Mutex::new(client))
+) -> Result<(Mutex<PgClient>, Arc<PgDbIdentity>), PgError> {
+    connect_store_client(config, kind, ConnectMode::ReadOnly)
 }
 
 macro_rules! impl_pg_event_log {
@@ -145,7 +164,8 @@ macro_rules! impl_pg_event_log {
                 envelopes: &[EventEnvelope],
             ) -> Result<(), StoreError> {
                 event_log::append_envelopes(
-                    &mut lock_client(&self.$field),
+                    &self.$field,
+                    &self.identity,
                     run_id,
                     expected_head,
                     envelopes,
@@ -168,7 +188,7 @@ macro_rules! impl_pg_event_log {
             }
 
             fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-                event_log::head(&mut lock_client(&self.$field), run_id)
+                event_log::head(&self.$field, &self.identity, run_id)
             }
 
             fn read_stream(
@@ -176,11 +196,11 @@ macro_rules! impl_pg_event_log {
                 run_id: &str,
                 from_seq: u64,
             ) -> Result<Vec<EventEnvelope>, StoreError> {
-                event_log::read_stream(&mut lock_client(&self.$field), run_id, from_seq)
+                event_log::read_stream(&self.$field, &self.identity, run_id, from_seq)
             }
 
             fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
-                event_log::manifest(&mut lock_client(&self.$field), run_id)
+                event_log::manifest_port(&self.$field, &self.identity, run_id)
             }
 
             fn run_metadata(&self, run_id: &str) -> Result<Option<RunMetadata>, StoreError> {
@@ -208,7 +228,8 @@ macro_rules! impl_pg_projection_store {
                 envelopes: &[EventEnvelope],
             ) -> Result<(), StoreError> {
                 projection::apply_envelopes(
-                    &mut lock_client(&self.$field),
+                    &self.$field,
+                    &self.identity,
                     run_id,
                     manifest,
                     envelopes,
@@ -537,6 +558,7 @@ macro_rules! impl_pg_coordination_store {
             ) -> Result<EventEnvelope, StoreError> {
                 coordination::append_clear_fenced(
                     &mut *self.$field.lock()?,
+                    &self.identity,
                     run_id,
                     routes,
                     now,
@@ -684,14 +706,17 @@ macro_rules! impl_pg_coordination_store {
 /// PostgreSQL [`EventLog`] backend over `brokkr_runs` and `brokkr_events`.
 pub struct PgEventLog {
     client: Mutex<PgClient>,
+    identity: Arc<PgDbIdentity>,
     colocated_coordination: bool,
 }
 
 impl PgEventLog {
     /// Connect to PostgreSQL and initialize the event-log tables idempotently.
     pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
+        let (client, identity) = connect_initialized(config, schema::SchemaKind::EventLog)?;
         Ok(Self {
-            client: connect_initialized(config, schema::SchemaKind::EventLog)?,
+            client,
+            identity,
             colocated_coordination: false,
         })
     }
@@ -704,14 +729,14 @@ impl_pg_event_log!(PgEventLog, client, |this: &PgEventLog| this
 /// `brokkr_projected_events`.
 pub struct PgProjectionStore {
     client: Mutex<PgClient>,
+    identity: Arc<PgDbIdentity>,
 }
 
 impl PgProjectionStore {
     /// Connect to PostgreSQL and initialize the projection tables idempotently.
     pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
-        Ok(Self {
-            client: connect_initialized(config, schema::SchemaKind::Projection)?,
-        })
+        let (client, identity) = connect_initialized(config, schema::SchemaKind::Projection)?;
+        Ok(Self { client, identity })
     }
 }
 
@@ -721,14 +746,16 @@ impl_pg_projection_store!(PgProjectionStore, client);
 /// `brokkr_queue_waits`, and `brokkr_provider_cooldowns`.
 pub struct PgCoordinationStore {
     client: CoordinationClient,
+    identity: Arc<PgDbIdentity>,
 }
 
 impl PgCoordinationStore {
     /// Connect to PostgreSQL and initialize the coordination tables idempotently.
     pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
-        let client = connect_initialized(config, schema::SchemaKind::Coordination)?;
+        let (client, identity) = connect_initialized(config, schema::SchemaKind::Coordination)?;
         Ok(Self {
             client: CoordinationClient::new(client, config.clone()),
+            identity,
         })
     }
 }
@@ -742,32 +769,37 @@ pub struct PgStore {
     event_log: Mutex<PgClient>,
     projections: Mutex<PgClient>,
     coordination: CoordinationClient,
+    identity: Arc<PgDbIdentity>,
 }
 
 impl PgStore {
     /// Connect to PostgreSQL and initialize all event-log, projection, and
     /// coordination tables idempotently.
     pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
-        let event_log = connect_initialized(config, schema::SchemaKind::EventLog)?;
-        let projections = connect_initialized(config, schema::SchemaKind::Projection)?;
-        let coordination = connect_initialized(config, schema::SchemaKind::Coordination)?;
+        let (event_log, identity) = connect_initialized(config, schema::SchemaKind::EventLog)?;
+        let (projections, _) = connect_initialized(config, schema::SchemaKind::Projection)?;
+        let (coordination, _) = connect_initialized(config, schema::SchemaKind::Coordination)?;
         Ok(Self {
             event_log,
             projections,
             coordination: CoordinationClient::new(coordination, config.clone()),
+            identity,
         })
     }
 
     /// Connect to an already-initialized PostgreSQL store strictly read-only,
     /// verifying schema compatibility without running any DDL or write queries.
     pub fn connect_read_only(config: &PgConfig) -> Result<Self, PgError> {
-        let event_log = connect_read_only_checked(config, schema::SchemaKind::EventLog)?;
-        let projections = connect_read_only_checked(config, schema::SchemaKind::Projection)?;
-        let coordination = connect_read_only_checked(config, schema::SchemaKind::Coordination)?;
+        let (event_log, identity) =
+            connect_read_only_checked(config, schema::SchemaKind::EventLog)?;
+        let (projections, _) = connect_read_only_checked(config, schema::SchemaKind::Projection)?;
+        let (coordination, _) =
+            connect_read_only_checked(config, schema::SchemaKind::Coordination)?;
         Ok(Self {
             event_log,
             projections,
             coordination: CoordinationClient::new(coordination, config.clone()),
+            identity,
         })
     }
 
@@ -842,13 +874,16 @@ impl PgStore {
     pub fn into_dyn_journal(self) -> DynJournal {
         let log = PgEventLog {
             client: self.event_log,
+            identity: Arc::clone(&self.identity),
             colocated_coordination: true,
         };
         let proj = PgProjectionStore {
             client: self.projections,
+            identity: Arc::clone(&self.identity),
         };
         let coord = PgCoordinationStore {
             client: self.coordination,
+            identity: self.identity,
         };
         Journal::new(Box::new(log), Box::new(proj), Box::new(coord))
     }

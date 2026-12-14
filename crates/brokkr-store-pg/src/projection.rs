@@ -1,6 +1,7 @@
 //! PostgreSQL implementation of [`brokkr_store::ports::ProjectionStore`] (decision 0128 ruling 5).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
@@ -17,6 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::error::PgError;
+use crate::fence::{try_with_active_tx, PgDbIdentity};
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
 use crate::wire::{PgClient, PgRow};
 
@@ -84,13 +86,19 @@ fn divergent(run_id: &str) -> StoreError {
 }
 
 pub(crate) fn apply_envelopes(
-    client: &mut PgClient,
+    client: &Mutex<PgClient>,
+    identity: &PgDbIdentity,
     run_id: &str,
     manifest: Option<&Value>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
     validate_projection_apply(run_id, manifest, envelopes)?;
-    client.in_transaction(
+    if let Some(res) = try_with_active_tx(identity, |tx| {
+        apply_batch_tx(tx, run_id, manifest, envelopes)
+    }) {
+        return res;
+    }
+    crate::lock_client(client).in_transaction(
         |tx| apply_batch_tx(tx, run_id, manifest, envelopes),
         PgError::into_store_error,
     )

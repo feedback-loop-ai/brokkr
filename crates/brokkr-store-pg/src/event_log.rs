@@ -1,7 +1,7 @@
 //! PostgreSQL implementation of [`brokkr_store::ports::EventLog`] (decision 0128 ruling 5).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{ChainError, EventEnvelope};
@@ -17,6 +17,7 @@ use brokkr_store::{QueueRefusal, StoreError};
 use serde_json::Value;
 
 use crate::error::{PgError, SQLSTATE_UNIQUE_VIOLATION};
+use crate::fence::{check_fenced_schema_conflict, try_with_active_tx, PgDbIdentity};
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
 use crate::wire::{PgClient, PgRow};
 
@@ -239,23 +240,58 @@ pub(crate) fn read_verified_log_tx(tx: &mut PgClient) -> Result<Vec<VerifiedRun>
     Ok(verified)
 }
 
-pub(crate) fn append_envelopes(
-    client: &mut PgClient,
+fn append_envelopes_with_cooldowns_tx(
+    tx: &mut PgClient,
     run_id: &str,
     expected_head: (u64, &str),
     envelopes: &[EventEnvelope],
     colocated_coordination: bool,
 ) -> Result<(), StoreError> {
-    client.in_transaction(
+    if !colocated_coordination {
+        return append_envelopes_tx(tx, run_id, expected_head, envelopes);
+    }
+    let derived = extract_cooldowns(envelopes)?;
+    if !derived.is_empty() {
+        crate::coordination::lock_derived_routes_tx(tx, &derived)?;
+    }
+    append_envelopes_tx(tx, run_id, expected_head, envelopes)?;
+    if !derived.is_empty() {
+        let _ = crate::coordination::apply_derived_rows_tx(tx, run_id, &derived)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn append_envelopes(
+    client: &Mutex<PgClient>,
+    identity: &PgDbIdentity,
+    run_id: &str,
+    expected_head: (u64, &str),
+    envelopes: &[EventEnvelope],
+    colocated_coordination: bool,
+) -> Result<(), StoreError> {
+    if let Some(res) = try_with_active_tx(identity, |tx| {
+        append_envelopes_with_cooldowns_tx(
+            tx,
+            run_id,
+            expected_head,
+            envelopes,
+            colocated_coordination,
+        )
+    }) {
+        return res;
+    }
+    if colocated_coordination {
+        check_fenced_schema_conflict(identity)?;
+    }
+    crate::lock_client(client).in_transaction(
         |tx| {
-            append_envelopes_tx(tx, run_id, expected_head, envelopes)?;
-            if colocated_coordination {
-                let derived = extract_cooldowns(envelopes)?;
-                if !derived.is_empty() {
-                    let _ = crate::coordination::apply_derived_tx(tx, run_id, &derived)?;
-                }
-            }
-            Ok(())
+            append_envelopes_with_cooldowns_tx(
+                tx,
+                run_id,
+                expected_head,
+                envelopes,
+                colocated_coordination,
+            )
         },
         PgError::into_store_error,
     )
@@ -319,19 +355,30 @@ pub(crate) fn import_run_stream(
     )
 }
 
-pub(crate) fn head(client: &mut PgClient, run_id: &str) -> Result<(u64, String), StoreError> {
-    client.in_transaction(
+pub(crate) fn head(
+    client: &Mutex<PgClient>,
+    identity: &PgDbIdentity,
+    run_id: &str,
+) -> Result<(u64, String), StoreError> {
+    if let Some(res) = try_with_active_tx(identity, |tx| load_verified_head(tx, run_id)) {
+        return res;
+    }
+    crate::lock_client(client).in_transaction(
         |tx| load_verified_head(tx, run_id),
         PgError::into_store_error,
     )
 }
 
 pub(crate) fn read_stream(
-    client: &mut PgClient,
+    client: &Mutex<PgClient>,
+    identity: &PgDbIdentity,
     run_id: &str,
     from_seq: u64,
 ) -> Result<Vec<EventEnvelope>, StoreError> {
-    client.in_transaction(
+    if let Some(res) = try_with_active_tx(identity, |tx| read_stream_tx(tx, run_id, from_seq)) {
+        return res;
+    }
+    crate::lock_client(client).in_transaction(
         |tx| read_stream_tx(tx, run_id, from_seq),
         PgError::into_store_error,
     )
@@ -352,6 +399,17 @@ pub(crate) fn read_stream_tx(
 
 pub(crate) fn manifest(client: &mut PgClient, run_id: &str) -> Result<Value, StoreError> {
     read_manifest_query(client, SELECT_RUN_MANIFEST_SQL, run_id)
+}
+
+pub(crate) fn manifest_port(
+    client: &Mutex<PgClient>,
+    identity: &PgDbIdentity,
+    run_id: &str,
+) -> Result<Value, StoreError> {
+    if let Some(res) = try_with_active_tx(identity, |tx| manifest(tx, run_id)) {
+        return res;
+    }
+    manifest(&mut crate::lock_client(client), run_id)
 }
 
 pub(crate) fn run_metadata(
