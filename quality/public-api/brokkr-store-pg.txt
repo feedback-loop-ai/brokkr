@@ -78,6 +78,7 @@ pub fn brokkr_store_pg::PgCoordinationStore::list_queue(&self) -> core::result::
 pub fn brokkr_store_pg::PgCoordinationStore::mark_lift_handled(&self, &str, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::pending_cooldown_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, u64)>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::queue_adopt_port(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::queue_adopt_port_pinned(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str, &str, core::option::Option<&brokkr_store::ports::lock::EntryPin>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::queue_entry(&self, brokkr_store::queue::EntryId) -> core::result::Result<brokkr_store::queue::QueueEntry, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::queue_entry_claim_generation(&self, brokkr_store::queue::EntryId) -> core::result::Result<core::option::Option<brokkr_store::queue::claim::Generation>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::queue_entry_claim_lease(&self, brokkr_store::queue::EntryId) -> core::result::Result<core::option::Option<(alloc::string::String, brokkr_store::queue::claim::Generation)>, brokkr_store::error::StoreError>
@@ -90,6 +91,7 @@ pub fn brokkr_store_pg::PgCoordinationStore::queue_reconcile_link(&self, brokkr_
 pub fn brokkr_store_pg::PgCoordinationStore::queue_reconcile_reclaim(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::queue_repin(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::beside::Seen, brokkr_store::queue::Attribution<'_>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::queue_spawn_port(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::queue_spawn_port_pinned(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str, core::option::Option<&brokkr_store::ports::lock::EntryPin>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>
@@ -173,6 +175,7 @@ pub fn brokkr_store_pg::PgStore::list_queue(&self) -> core::result::Result<alloc
 pub fn brokkr_store_pg::PgStore::mark_lift_handled(&self, &str, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::pending_cooldown_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, u64)>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::queue_adopt_port(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::queue_adopt_port_pinned(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str, &str, core::option::Option<&brokkr_store::ports::lock::EntryPin>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::queue_entry(&self, brokkr_store::queue::EntryId) -> core::result::Result<brokkr_store::queue::QueueEntry, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::queue_entry_claim_generation(&self, brokkr_store::queue::EntryId) -> core::result::Result<core::option::Option<brokkr_store::queue::claim::Generation>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::queue_entry_claim_lease(&self, brokkr_store::queue::EntryId) -> core::result::Result<core::option::Option<(alloc::string::String, brokkr_store::queue::claim::Generation)>, brokkr_store::error::StoreError>
@@ -185,6 +188,7 @@ pub fn brokkr_store_pg::PgStore::queue_reconcile_link(&self, brokkr_store::queue
 pub fn brokkr_store_pg::PgStore::queue_reconcile_reclaim(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::queue_repin(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::beside::Seen, brokkr_store::queue::Attribution<'_>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::queue_spawn_port(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::queue_spawn_port_pinned(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str, core::option::Option<&brokkr_store::ports::lock::EntryPin>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>

@@ -174,9 +174,14 @@ impl PgClient {
             return Ok(());
         };
         let held = match peer.postgres_advisory_lock() {
-            Some((pid, key)) => {
+            Some((pid, key, epoch)) => {
                 let key = key.to_string();
                 let pid = pid.to_string();
+                let fence = self.query(crate::locks::CHECK_PEER_FENCE_SQL, &[Some(&key)])?;
+                let current_epoch = fence.rows.first().and_then(|row| row.get_i64(0).ok());
+                if current_epoch != Some(epoch) {
+                    return Err(PgError::LockLost);
+                }
                 let result =
                     self.query(crate::locks::CHECK_PEER_LOCK_SQL, &[Some(&key), Some(&pid)])?;
                 crate::locks::pg_bool(&result)

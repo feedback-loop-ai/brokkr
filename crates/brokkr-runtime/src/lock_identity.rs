@@ -47,6 +47,18 @@ impl LockIdentity {
         let inode = probe_sqlite_path(&canonical, path)?;
         Ok(Self { canonical, inode })
     }
+
+    /// Re-probe the journal at `self.canonical` after taking a lock `flock`,
+    /// refusing hard links (`HardLinkRefused`), probe errors, or any inode
+    /// replacement (`JournalIdentityChanged`) (decision 0156 ruling 7).
+    pub(crate) fn verify_unchanged(&self, display_path: &Path) -> Result<(), StoreError> {
+        if probe_sqlite_path(&self.canonical, display_path)? != self.inode {
+            return Err(StoreError::JournalIdentityChanged(
+                display_path.to_path_buf(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Probe whether lock file `name` under `dir` is validly held right now,
@@ -342,5 +354,44 @@ mod tests {
             "child acquired conflicting write lock: LockIdentity::of dropped parent's POSIX lock"
         );
         drop(tx);
+    }
+
+    #[test]
+    fn run_lock_reprobes_journal_after_flock_for_hard_links_and_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Hard link added between LockIdentity::of and the run-sidecar flock.
+        let j1 = dir.path().join("race-link.db");
+        let alias = dir.path().join("race-link-alias.db");
+        drop(Store::open(&j1).unwrap());
+        let err_link = run_lock::locked_at_with(&j1, "r-link-race", || {
+            std::fs::hard_link(&j1, &alias).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                err_link,
+                run_lock::RunLockError::HardLinkRefused { links: 2, .. }
+            ),
+            "expected HardLinkRefused after post-flock re-probe, got: {err_link:?}"
+        );
+
+        // Journal replaced between LockIdentity::of and the run-sidecar flock.
+        let j2 = dir.path().join("race-swap.db");
+        let j2_new = dir.path().join("race-swap-new.db");
+        drop(Store::open(&j2).unwrap());
+        drop(Store::open(&j2_new).unwrap());
+        let err_swap = run_lock::locked_at_with(&j2, "r-swap-race", || {
+            std::fs::rename(&j2_new, &j2).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            matches!(err_swap, run_lock::RunLockError::JournalIdentityChanged(ref p) if p == &j2),
+            "expected JournalIdentityChanged after post-flock re-probe, got: {err_swap:?}"
+        );
+        assert!(
+            err_swap.to_string().contains("changed identity"),
+            "{err_swap}"
+        );
     }
 }

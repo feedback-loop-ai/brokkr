@@ -22,9 +22,9 @@ pub(crate) mod worktree_sql;
 
 use crate::PgConfig;
 use lock_table::{
-    acquire_advisory_lock, release_all_conn_locks, release_conn_locks, release_session_lock,
-    take_kill_after_check_hook, try_acquire_session_lock, wait_lock_table_until, LockTable,
-    MOCK_LOCK_TIMEOUT,
+    acquire_advisory_lock, bump_fence_epoch, check_fence_share, release_all_conn_locks,
+    release_conn_locks, release_session_lock, take_kill_after_check_hook, try_acquire_session_lock,
+    wait_lock_table_until, LockTable, MOCK_LOCK_TIMEOUT,
 };
 use schema_sql::{drop_mock_index, exec_schema};
 use store_sql::exec_event_log;
@@ -288,6 +288,42 @@ impl MockPgServer {
         let target = crate::locks::advisory_key(namespace, subject);
         let mut table = self.locks.0.lock().unwrap();
         table.kill_after_check.insert(target, Box::new(on_killed));
+    }
+
+    /// Arm a one-shot hook that pauses the next `COMMIT` statement BEFORE it
+    /// commits or releases transaction row locks (`FOR SHARE`).
+    pub fn pause_next_commit(&self, on_pause: impl FnOnce() + Send + 'static) {
+        let mut table = self.locks.0.lock().unwrap();
+        table.pause_next_commit = Some(Box::new(on_pause));
+    }
+
+    /// Wait until a new session lock holder is blocked trying to bump the
+    /// fence epoch for `(namespace, subject)` behind an active `FOR SHARE`.
+    pub fn wait_for_fence_bump_waiter(
+        &self,
+        namespace: &str,
+        subject: &str,
+        limit: std::time::Duration,
+    ) -> bool {
+        let target = crate::locks::advisory_key(namespace, subject);
+        let (lock, cvar) = &*self.locks;
+        let table = lock.lock().unwrap();
+        wait_lock_table_until(cvar, table, limit, &mut |t| {
+            t.fence_bump_waiters.get(&target).copied().unwrap_or(0) > 0
+        })
+        .1
+    }
+
+    /// Return the current committed fence epoch for `(namespace, subject)`.
+    pub fn fence_epoch(&self, namespace: &str, subject: &str) -> Option<i64> {
+        let target = crate::locks::advisory_key(namespace, subject);
+        self.locks
+            .0
+            .lock()
+            .unwrap()
+            .fence_epochs
+            .get(&target)
+            .copied()
     }
 
     fn close_advisory_lock_owners(&self, matches: impl Fn(i64) -> bool) {
@@ -608,6 +644,80 @@ fn run_on_query_hook(db: &mut MockDb, norm: &str) {
     }
 }
 
+fn norm_eq(norm: &str, target: &str) -> bool {
+    norm == target.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn exec_lock_sql<'a>(
+    db: std::sync::MutexGuard<'a, MockDb>,
+    locks: &(Mutex<LockTable>, Condvar),
+    conn_id: u64,
+    tx: &mut ConnTx,
+    norm: &str,
+    params: &[Option<String>],
+) -> Result<SqlRes, std::sync::MutexGuard<'a, MockDb>> {
+    if norm == "SELECT pg_advisory_xact_lock($1::bigint)" {
+        capture_rr_snapshot(&db, tx, false);
+        drop(db);
+        acquire_advisory_lock(locks, conn_id, pi64(params, 0));
+        return Ok(Ok((vec![vec![Some(String::new())]], "SELECT 1".into())));
+    }
+    if norm == "SELECT pg_try_advisory_lock($1::bigint)" {
+        drop(db);
+        let ok = try_acquire_session_lock(locks, conn_id, pi64(params, 0));
+        return Ok(Ok((
+            vec![vec![Some(if ok { "t" } else { "f" }.into())]],
+            "SELECT 1".into(),
+        )));
+    }
+    if norm == "SELECT pg_advisory_unlock($1::bigint)" {
+        drop(db);
+        let ok = release_session_lock(locks, conn_id, pi64(params, 0));
+        return Ok(Ok((
+            vec![vec![Some(if ok { "t" } else { "f" }.into())]],
+            "SELECT 1".into(),
+        )));
+    }
+    if norm_eq(norm, crate::locks::BUMP_LOCK_FENCE_SQL) {
+        drop(db);
+        let epoch = bump_fence_epoch(locks, conn_id, pi64(params, 0));
+        return Ok(Ok((
+            vec![vec![Some(epoch.to_string())]],
+            "INSERT 0 1".into(),
+        )));
+    }
+    if norm_eq(norm, crate::locks::CHECK_PEER_FENCE_SQL) {
+        drop(db);
+        let rows = check_fence_share(locks, conn_id, pi64(params, 0))
+            .map(|epoch| vec![vec![Some(epoch.to_string())]])
+            .unwrap_or_default();
+        return Ok(Ok((rows, "SELECT 1".into())));
+    }
+    let self_check = norm_eq(norm, crate::locks::CHECK_ADVISORY_LOCK_SQL);
+    let peer_check = norm_eq(norm, crate::locks::CHECK_PEER_LOCK_SQL);
+    if self_check || peer_check {
+        let pid = if peer_check {
+            pi64(params, 1) as u64
+        } else {
+            conn_id
+        };
+        let key = pi64(params, 0);
+        drop(db);
+        let ok = locks
+            .0
+            .lock()
+            .unwrap()
+            .session_held
+            .get(&key)
+            .is_some_and(|&(owner, _)| owner == pid);
+        return Ok(Ok((
+            vec![vec![Some(if ok { "t" } else { "f" }.into())]],
+            "SELECT 1".into(),
+        )));
+    }
+    Err(db)
+}
+
 fn exec_sql(
     db_arc: &Arc<Mutex<MockDb>>,
     locks: &(Mutex<LockTable>, Condvar),
@@ -617,6 +727,12 @@ fn exec_sql(
     params: &[Option<String>],
 ) -> SqlRes {
     let norm: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    if norm == "COMMIT" {
+        let pause = locks.0.lock().unwrap().pause_next_commit.take();
+        if let Some(hook) = pause {
+            hook();
+        }
+    }
     let mut db = db_arc.lock().unwrap();
     db.queries.push(norm.clone());
 
@@ -633,59 +749,10 @@ fn exec_sql(
             "invalid byte sequence for encoding \"UTF8\": 0x00".into(),
         ));
     }
-    if norm == "SELECT pg_advisory_xact_lock($1::bigint)" {
-        capture_rr_snapshot(&db, tx, false);
-        let key = pi64(params, 0);
-        drop(db);
-        acquire_advisory_lock(locks, conn_id, key);
-        return Ok((vec![vec![Some(String::new())]], "SELECT 1".into()));
-    }
-    if norm == "SELECT pg_try_advisory_lock($1::bigint)" {
-        let key = pi64(params, 0);
-        drop(db);
-        let ok = try_acquire_session_lock(locks, conn_id, key);
-        return Ok((
-            vec![vec![Some(if ok { "t" } else { "f" }.into())]],
-            "SELECT 1".into(),
-        ));
-    }
-    if norm == "SELECT pg_advisory_unlock($1::bigint)" {
-        let key = pi64(params, 0);
-        drop(db);
-        let ok = release_session_lock(locks, conn_id, key);
-        return Ok((
-            vec![vec![Some(if ok { "t" } else { "f" }.into())]],
-            "SELECT 1".into(),
-        ));
-    }
-    let self_check = norm
-        == crate::locks::CHECK_ADVISORY_LOCK_SQL
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-    let peer_check = norm
-        == crate::locks::CHECK_PEER_LOCK_SQL
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-    if self_check || peer_check {
-        let pid = if peer_check {
-            pi64(params, 1) as u64
-        } else {
-            conn_id
-        };
-        let key = pi64(params, 0);
-        drop(db);
-        let table = locks.0.lock().unwrap();
-        let ok = table
-            .session_held
-            .get(&key)
-            .is_some_and(|&(owner, _)| owner == pid);
-        return Ok((
-            vec![vec![Some(if ok { "t" } else { "f" }.into())]],
-            "SELECT 1".into(),
-        ));
-    }
+    let mut db = match exec_lock_sql(db, locks, conn_id, tx, &norm, params) {
+        Ok(res) => return res,
+        Err(db) => db,
+    };
     let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
     capture_rollback_base(&mut db, tx, is_read_only);
     if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
@@ -776,6 +843,7 @@ fn exec_ddl_or_lock(db: &mut MockDb, norm: &str) -> Option<SqlRes> {
             .next()
             .expect("CREATE TABLE names a table");
         db.created_tables.insert(table_name.to_string());
+        db.omit_tables.remove(table_name);
         return Some(Ok((vec![], "CREATE TABLE".into())));
     }
 

@@ -1849,3 +1849,46 @@ fn pass_uses_host_secrets_from_config_dir_even_when_host_file_lies_elsewhere() {
         "decoy beside host.file must never be bound"
     );
 }
+
+#[test]
+fn removing_both_dispatch_sidecars_after_claim_refuses_launch_commit() {
+    fn remove_sidecars_then_launch(
+        request: crate::launch::LaunchRequest,
+        run: crate::launch::NewRun,
+        notice: &mut dyn FnMut(&str),
+        host_secrets: Result<std::path::PathBuf, crate::admission::HostError>,
+    ) -> Result<crate::Engine, crate::launch::LaunchError> {
+        let dir = request.journal.parent().expect("journal parent");
+        let sidecars: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "lock"))
+            .collect();
+        assert_eq!(sidecars.len(), 2, "expected both dispatch sidecars");
+        for file in sidecars {
+            std::fs::remove_file(file).unwrap();
+        }
+        crate::launch::start_with_host(request, run, notice, host_secrets)
+    }
+
+    let (mut fixture, file, dispatcher, entries) = setup(1);
+    let entry = entries[0];
+    let watch = Watch {
+        observe: |_| {},
+        launch: remove_sidecars_then_launch,
+    };
+    let ended = run_pass_with(&mut fixture, &dispatcher, &file, quiet(), watch).unwrap_err();
+    assert!(
+        matches!(
+            ended.ending,
+            Ending::Store(brokkr_store::StoreError::LockLost)
+        ),
+        "expected LockLost when both sidecars vanish before launch commit, got: {:?}",
+        ended.ending
+    );
+    assert!(
+        runs(&fixture.store).is_empty(),
+        "run/started must not commit after dispatch sidecars are removed"
+    );
+    assert_eq!(state(&fixture.store, entry), EntryState::Launching);
+}

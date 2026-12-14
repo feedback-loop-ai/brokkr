@@ -91,6 +91,13 @@ pub enum RunLockError {
         }
     )]
     HardLinkRefused { path: PathBuf, links: u64 },
+    /// The journal changed identity while taking the run lock (decision 0156
+    /// ruling 7).
+    #[error(
+        "run lock: {}",
+        brokkr_store::StoreError::JournalIdentityChanged(.0.clone())
+    )]
+    JournalIdentityChanged(PathBuf),
     /// The journal path could not be probed for hard links or canonical
     /// identity (for example, `EACCES`, `ENOTDIR`, or a symlink cycle); fail
     /// closed without falling back.
@@ -235,6 +242,9 @@ pub(crate) fn try_lock_run_file(
         Err(RunLockError::HardLinkRefused { path, links }) => {
             Err(brokkr_store::StoreError::HardLinkRefused { path, links })
         }
+        Err(RunLockError::JournalIdentityChanged(path)) => {
+            Err(brokkr_store::StoreError::JournalIdentityChanged(path))
+        }
         Err(err) => Err(brokkr_store::StoreError::Io(std::io::Error::other(err))),
     }
 }
@@ -253,36 +263,55 @@ fn take_at(journal: &Path, run_id: &str, facts: &Facts) -> Result<RunLock, RunLo
     Ok(RunLock::File { _held: held })
 }
 
+fn map_probe_error(journal: &Path, err: brokkr_store::StoreError) -> RunLockError {
+    match err {
+        brokkr_store::StoreError::HardLinkRefused { path, links } => {
+            RunLockError::HardLinkRefused { path, links }
+        }
+        brokkr_store::StoreError::JournalIdentityChanged(path) => {
+            RunLockError::JournalIdentityChanged(path)
+        }
+        other => RunLockError::JournalProbe {
+            path: journal.to_path_buf(),
+            reason: other.to_string(),
+        },
+    }
+}
+
 /// The opened run lock `run_id` of `journal`, taken at once or not at all.
 fn locked_at(journal: &Path, run_id: &str) -> Result<lock_file::Held, RunLockError> {
+    locked_at_with(journal, run_id, || {})
+}
+
+pub(crate) fn locked_at_with(
+    journal: &Path,
+    run_id: &str,
+    before_flock: impl FnOnce(),
+) -> Result<lock_file::Held, RunLockError> {
     if !safe(run_id) {
         return Err(RunLockError::UnsafeId(run_id.to_string()));
     }
-    let root = match LockIdentity::of(journal) {
-        Ok(id) => id.canonical,
-        Err(brokkr_store::StoreError::HardLinkRefused { path, links }) => {
-            return Err(RunLockError::HardLinkRefused { path, links });
-        }
-        Err(err) => {
-            return Err(RunLockError::JournalProbe {
-                path: journal.to_path_buf(),
-                reason: err.to_string(),
+    let identity = LockIdentity::of(journal).map_err(|err| map_probe_error(journal, err))?;
+    before_flock();
+    let dir = directory(&identity.canonical)?;
+    let name = format!("{run_id}{SUFFIX}");
+    let Some(opened) = lock_file::opened(&dir, name.as_str()) else {
+        return Err(RunLockError::File(beside(&identity.canonical, run_id)));
+    };
+    // A lock that cannot be taken now, for whatever reason, is another's.
+    let held = match lock_file::hold(opened) {
+        Ok(held) => held,
+        Err(opened) => {
+            return Err(RunLockError::Driven {
+                run_id: run_id.to_string(),
+                holder: recorded(opened),
             });
         }
     };
-    let dir = directory(&root)?;
-    let name = format!("{run_id}{SUFFIX}");
-    let Some(opened) = lock_file::opened(&dir, name.as_str()) else {
-        return Err(RunLockError::File(beside(&root, run_id)));
-    };
-    // A lock that cannot be taken now, for whatever reason, is another's.
-    match lock_file::hold(opened) {
-        Ok(held) => Ok(held),
-        Err(opened) => Err(RunLockError::Driven {
-            run_id: run_id.to_string(),
-            holder: recorded(opened),
-        }),
-    }
+    identity
+        .verify_unchanged(journal)
+        .map_err(|err| map_probe_error(journal, err))?;
+    Ok(held)
 }
 
 /// The run lock directory: made owner-only where it is missing, opened

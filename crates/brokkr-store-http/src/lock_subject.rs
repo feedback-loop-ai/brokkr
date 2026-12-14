@@ -6,6 +6,7 @@
 
 use serde::de::DeserializeOwned;
 
+use brokkr_store::ports::EntryPin;
 use brokkr_store::EntryId;
 
 use crate::body::{
@@ -30,6 +31,7 @@ pub(crate) struct RequestSubjects {
     pub(crate) cooldown: bool,
     pub(crate) any_run: bool,
     pub(crate) runs: Vec<String>,
+    pub(crate) entry_pin: Option<EntryPin>,
 }
 
 impl RequestSubjects {

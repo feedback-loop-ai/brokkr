@@ -1,7 +1,7 @@
 //! Lock-session routing, subject resolution, and multi-lock co-guarding for
 //! `/v1` requests (decision 0156 ruling 4, decision 0071 rulings 2, 3 and 8).
 
-use brokkr_store::ports::{CoordinationStore, PortLock, SessionPorts};
+use brokkr_store::ports::{CoordinationStore, EntryPin, PortLock, SessionPorts};
 use brokkr_store::{EntryState, QueueRefusal, StoreError};
 
 use super::dispatch::WorkOp;
@@ -128,10 +128,15 @@ pub(crate) fn resolve_subjects(
         match coordination.queue_entry(entry) {
             Ok(row) => {
                 if let EntryState::Claimed { run, .. } = row.state {
+                    subjects.entry_pin = Some(EntryPin::Claimed(run.clone()));
                     subjects.runs.push(run);
+                } else {
+                    subjects.entry_pin = Some(EntryPin::NotClaimed);
                 }
             }
-            Err(StoreError::Queue(QueueRefusal::UnknownEntry(_))) => {}
+            Err(StoreError::Queue(QueueRefusal::UnknownEntry(_))) => {
+                subjects.entry_pin = Some(EntryPin::NotClaimed);
+            }
             Err(err) => return Err(err),
         }
     }

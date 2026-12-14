@@ -23,6 +23,14 @@ pub(crate) const CHECK_PEER_LOCK_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_lo
     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
     AND ((classid::bigint << 32) | objid::bigint) = $1::bigint AND objsubid = 1 AND granted)";
 
+pub(crate) const BUMP_LOCK_FENCE_SQL: &str = "INSERT INTO brokkr_lock_fences (lock_key, epoch)
+    VALUES ($1::bigint, 1)
+    ON CONFLICT (lock_key) DO UPDATE SET epoch = brokkr_lock_fences.epoch + 1
+    RETURNING epoch";
+
+pub(crate) const CHECK_PEER_FENCE_SQL: &str =
+    "SELECT epoch FROM brokkr_lock_fences WHERE lock_key = $1::bigint FOR SHARE";
+
 pub(crate) fn pg_bool(res: &QueryResult) -> bool {
     res.rows
         .first()
@@ -84,6 +92,7 @@ pub(crate) fn try_acquire_session_lock(
     }
     let pid = client.backend_pid().map_err(PgError::into_store_error)?;
     client.set_advisory_lock_guard(key.clone());
+    let epoch = bump_lock_fence(&mut client, &key).map_err(PgError::into_store_error)?;
     let shared = Arc::new(Mutex::new(client));
     let session = SessionPorts {
         event_log: colocated.then(|| {
@@ -120,7 +129,7 @@ pub(crate) fn try_acquire_session_lock(
             },
             session,
         )
-        .with_postgres_advisory_lock(pid, advisory)
+        .with_postgres_advisory_lock(pid, advisory, epoch)
         .with_co_guard_hook(move |guard| {
             hook_client
                 .lock()
@@ -128,6 +137,19 @@ pub(crate) fn try_acquire_session_lock(
                 .set_peer_guard(guard);
         }),
     ))
+}
+
+fn bump_lock_fence(client: &mut PgClient, key: &str) -> Result<i64, PgError> {
+    client.in_transaction(
+        |tx| {
+            let res = tx.query(BUMP_LOCK_FENCE_SQL, &[Some(key)])?;
+            res.rows
+                .first()
+                .ok_or_else(|| PgError::Protocol("missing lock fence epoch row".into()))?
+                .get_i64(0)
+        },
+        |err| err,
+    )
 }
 
 #[cfg(test)]
@@ -327,5 +349,169 @@ mod tests {
         log.create_run("co-guard", &sample_manifest("co")).unwrap();
         assert!(run_lock.set_peer_guard(None));
         assert_eq!(store.head("co-guard").unwrap().0, 0);
+    }
+
+    #[test]
+    fn pg_peer_fence_serializes_new_holder_until_after_commit() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::Duration;
+
+        use brokkr_store::ports::{ClaimOutcome, ClaimRequest, Judgement};
+        use brokkr_store::NewEntry;
+
+        struct ReleaseGate(Arc<(Mutex<(bool, bool)>, Condvar)>);
+        impl Drop for ReleaseGate {
+            fn drop(&mut self) {
+                let (lock, cvar) = &*self.0;
+                lock.lock().unwrap().1 = true;
+                cvar.notify_all();
+            }
+        }
+
+        let srv = MockPgServer::start();
+        let cfg = srv.config();
+        let store = PgStore::connect(&cfg).unwrap();
+        let gen1 = store.dispatch_hold(42).unwrap();
+        let entry = store
+            .enqueue(
+                &NewEntry {
+                    payload: "fence",
+                    priority: 0,
+                    waits: &[],
+                },
+                "2026-12-14T00:00:00Z",
+            )
+            .unwrap();
+        let claimed = store
+            .claim_next(
+                &ClaimRequest {
+                    worker: "w1",
+                    generation: gen1,
+                    now: "2026-12-14T00:00:01Z",
+                },
+                &mut |_| Judgement::Admit,
+            )
+            .unwrap();
+        assert!(matches!(claimed, ClaimOutcome::Claimed(c) if c.id == entry));
+        store
+            .queue_link_port(entry, "w1", gen1, "run-fence", "link")
+            .unwrap();
+
+        let PortLockOutcome::Acquired(dispatch_lock) = store.try_lock_dispatch().unwrap() else {
+            panic!("expected dispatch lock");
+        };
+        let PortLockOutcome::Acquired(run_lock_1) = store.try_lock_run("run-fence").unwrap() else {
+            panic!("expected run lock 1");
+        };
+        assert_eq!(srv.fence_epoch("run", "run-fence"), Some(1));
+        assert!(dispatch_lock.set_peer_guard(run_lock_1.liveness_probe()));
+
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let release_on_unwind = ReleaseGate(Arc::clone(&gate));
+        let gate_hook = Arc::clone(&gate);
+        srv.pause_next_commit(move || {
+            let (lock, cvar) = &*gate_hook;
+            let mut st = lock.lock().unwrap();
+            st.0 = true;
+            cvar.notify_all();
+            while !st.1 {
+                st = cvar.wait(st).unwrap();
+            }
+        });
+
+        let dispatch_handle = std::thread::spawn(move || {
+            let coord = dispatch_lock
+                .session_ports()
+                .unwrap()
+                .coordination
+                .as_deref()
+                .unwrap();
+            coord.queue_spawn_port(entry, "w1", gen1, "spawn")
+        });
+        {
+            let (lock, cvar) = &*gate;
+            let mut st = lock.lock().unwrap();
+            while !st.0 {
+                st = cvar.wait(st).unwrap();
+            }
+        }
+
+        srv.close_advisory_lock_session_for("run", "run-fence");
+        let h2_acquired = Arc::new(AtomicBool::new(false));
+        let h2_acquired_t = Arc::clone(&h2_acquired);
+        let cfg_h2 = cfg.clone();
+        let h2_handle = std::thread::spawn(move || {
+            let coord = PgCoordinationStore::connect(&cfg_h2).unwrap();
+            let outcome = coord.try_lock_run("run-fence").unwrap();
+            h2_acquired_t.store(true, Ordering::SeqCst);
+            (outcome, coord.queue_entry_spawned(entry).unwrap())
+        });
+
+        assert!(
+            srv.wait_for_fence_bump_waiter("run", "run-fence", Duration::from_millis(250)),
+            "new holder must block on FOR SHARE fence row while committing write is paused before COMMIT"
+        );
+        assert!(!h2_acquired.load(Ordering::SeqCst));
+        assert_eq!(srv.fence_epoch("run", "run-fence"), Some(1));
+
+        drop(release_on_unwind);
+        dispatch_handle.join().unwrap().unwrap();
+        let (h2_outcome, spawned_visible_to_h2) = h2_handle.join().unwrap();
+        assert!(matches!(h2_outcome, PortLockOutcome::Acquired(_)));
+        assert!(spawned_visible_to_h2);
+        assert_eq!(srv.fence_epoch("run", "run-fence"), Some(2));
+        drop(run_lock_1);
+    }
+
+    #[test]
+    fn pg_peer_fence_refuses_stale_epoch_and_missing_fence_row() {
+        use brokkr_store::ports::EventLog;
+
+        let srv = MockPgServer::start();
+        let store = PgStore::connect(&srv.config()).unwrap();
+        let PortLockOutcome::Acquired(dispatch_lock) = store.try_lock_dispatch().unwrap() else {
+            panic!("expected dispatch lock");
+        };
+        let PortLockOutcome::Acquired(run_lock_1) = store.try_lock_run("run-stale").unwrap() else {
+            panic!("expected run lock 1");
+        };
+        assert_eq!(srv.fence_epoch("run", "run-stale"), Some(1));
+        assert!(dispatch_lock.set_peer_guard(run_lock_1.liveness_probe()));
+
+        srv.close_advisory_lock_session_for("run", "run-stale");
+        let PortLockOutcome::Acquired(run_lock_2) = store.try_lock_run("run-stale").unwrap() else {
+            panic!("expected run lock 2");
+        };
+        assert_eq!(srv.fence_epoch("run", "run-stale"), Some(2));
+        let log = dispatch_lock
+            .session_ports()
+            .unwrap()
+            .event_log
+            .as_deref()
+            .unwrap();
+        let refused = log
+            .create_run("run-fence-stale", &sample_manifest("stale"))
+            .unwrap_err();
+        assert!(matches!(refused, StoreError::LockLost), "{refused:?}");
+        assert!(matches!(
+            store.head("run-fence-stale"),
+            Err(StoreError::RunNotFound(_))
+        ));
+
+        let missing = brokkr_store::ports::PortLock::checked(|| {}, || true)
+            .with_postgres_advisory_lock(1, 0x5555_5555, 1);
+        assert!(dispatch_lock.set_peer_guard(missing.liveness_probe()));
+        let missing_err = log
+            .create_run("run-fence-missing", &sample_manifest("missing"))
+            .unwrap_err();
+        assert!(
+            matches!(missing_err, StoreError::LockLost),
+            "{missing_err:?}"
+        );
+
+        drop(run_lock_2);
+        drop(run_lock_1);
+        drop(dispatch_lock);
     }
 }
