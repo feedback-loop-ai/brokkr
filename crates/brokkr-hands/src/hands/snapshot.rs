@@ -88,8 +88,6 @@ pub(crate) enum SnapshotKey {
     GitLinkTarget,
     /// Entry named `.git` on the discovery path to the checkout.
     GitMarker(PathBuf),
-    /// Regular Git file reached through a symlink on that discovery path.
-    GitMarkerTarget(PathBuf),
 }
 
 impl SnapshotKey {
@@ -101,9 +99,6 @@ impl SnapshotKey {
             SnapshotKey::GitBranchRef(refname) => ("git-ref", refname.as_slice()),
             SnapshotKey::GitLinkTarget => ("git-link", b".git".as_slice()),
             SnapshotKey::GitMarker(path) => ("git-marker", path.as_os_str().as_bytes()),
-            SnapshotKey::GitMarkerTarget(path) => {
-                ("git-marker-target", path.as_os_str().as_bytes())
-            }
         }
     }
 
@@ -120,7 +115,7 @@ impl SnapshotKey {
                 Path::new("[git-ref]").join(OsStr::from_bytes(refname))
             }
             SnapshotKey::GitLinkTarget => PathBuf::from("[git-link]"),
-            SnapshotKey::GitMarker(path) | SnapshotKey::GitMarkerTarget(path) => path.clone(),
+            SnapshotKey::GitMarker(path) => path.clone(),
         }
     }
 }

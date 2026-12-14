@@ -177,6 +177,25 @@ pub(crate) fn verify_snapshot(bundle: &Bundle) -> Option<&SnapshotConfig> {
     })
 }
 
+fn restore_host_git_config_with(cmd: &mut Command, get: impl Fn(&str) -> Option<OsString>) {
+    for key in [
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_GLOBAL",
+    ] {
+        cmd.env_remove(key);
+        if let Some(value) = get(key) {
+            cmd.env(key, value);
+        }
+    }
+}
+
+fn git_in_worktree_with_host_config(repo: &Path) -> Command {
+    let mut cmd = git_in_worktree(repo);
+    restore_host_git_config_with(&mut cmd, |key| std::env::var_os(key));
+    cmd
+}
+
 /// Validate that `repo` is a git worktree root with no active disallowed
 /// content filters and no in-progress merge, cherry-pick, revert, or rebase
 /// state (decision 0139, #1571).
@@ -187,6 +206,7 @@ pub(crate) fn verify_snapshot(bundle: &Bundle) -> Option<&SnapshotConfig> {
 pub(crate) fn preflight(repo: &Path) -> Result<PathBuf, SnapshotError> {
     verify_repository(repo, git_in_worktree(repo))?;
     refuse_active_content_filters(|| git_in_worktree(repo))?;
+    refuse_active_content_filters(|| git_in_worktree_with_host_config(repo))?;
     let git_dir = git_dir_path(repo)?;
     refuse_in_progress_operation(&git_dir)?;
     Ok(git_dir)

@@ -113,6 +113,60 @@ pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
     Some(arg)
 }
 
+/// Pinned `-c` options applied to every scrubbed engine Git invocation so
+/// repository-local configuration cannot alter bare-repo discovery, diff
+/// shaping, quoting, colors, or status listings (decision 0164).
+const SCRUBBED_GIT_CONFIG_ARGS: [&str; 36] = [
+    "-c",
+    "safe.bareRepository=explicit",
+    "-c",
+    "core.quotePath=true",
+    "-c",
+    "color.ui=false",
+    "-c",
+    "color.diff=false",
+    "-c",
+    "color.status=false",
+    "-c",
+    "diff.algorithm=myers",
+    "-c",
+    "diff.context=3",
+    "-c",
+    "diff.ignoreSubmodules=none",
+    "-c",
+    "diff.indentHeuristic=true",
+    "-c",
+    "diff.interHunkContext=0",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.orderFile=/dev/null",
+    "-c",
+    "diff.relative=false",
+    "-c",
+    "diff.renames=false",
+    "-c",
+    "diff.suppressBlankEmpty=false",
+    "-c",
+    "status.renames=false",
+    "-c",
+    "status.showUntrackedFiles=normal",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfigScope {
+    Isolated,
+    HostGlobal,
+}
+
+fn apply_safe_directory(cmd: &mut Command, worktree: &Path) {
+    if let Some(arg) = safe_directory_arg(worktree) {
+        cmd.arg("-c").arg(arg);
+    }
+}
+
 /// Build a `git` command rooted at `worktree` with a strictly scoped
 /// `-c safe.directory=<exact_worktree_path>` (never `*`) so internal git checks
 /// under `boundary: container` succeed under an isolated `HOME` or container
@@ -120,18 +174,17 @@ pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
 /// [`git_command_for`] so `namespace` mode never bypasses git ownership checks.
 pub(crate) fn scoped_git_command(worktree: &Path) -> Command {
     let mut cmd = base_git_command(worktree);
-    if let Some(arg) = safe_directory_arg(worktree) {
-        cmd.arg("-c").arg(arg);
-    }
+    apply_safe_directory(&mut cmd, worktree);
     cmd
 }
 
 /// Build a `git` command rooted at `worktree`, adding strictly scoped
 /// `-c safe.directory=<exact_worktree_path>` ONLY when `boundary` is
 /// [`crate::hands::HandsBoundary::Container`]. Under `namespace` mode, plain
-/// `git` runs with full ownership verification (#1570). Both modes clear
-/// ambient discovery, index, object-store and pathspec overrides and pin
-/// path-listing configuration (decision 0164).
+/// `git` runs with full ownership verification (#1570). Both modes scrub all
+/// inherited `GIT_*` environment variables, disable system and global Git
+/// configuration, and pin discovery, diff, and status configuration
+/// (decision 0164).
 pub fn git_command_for(worktree: &Path, boundary: super::HandsBoundary) -> Command {
     match boundary {
         super::HandsBoundary::Container => scoped_git_command(worktree),
@@ -145,35 +198,48 @@ fn base_git_command(worktree: &Path) -> Command {
     cmd
 }
 
-pub(super) fn scrubbed_git_command(program: &str) -> Command {
+fn keep_inherited_env(key: &OsStr, scope: ConfigScope) -> bool {
+    let bytes = key.as_bytes();
+    if !bytes.starts_with(b"GIT_") || bytes == b"GIT_TEST_ASSUME_DIFFERENT_OWNER" {
+        return true;
+    }
+    scope == ConfigScope::HostGlobal
+        && matches!(
+            bytes,
+            b"GIT_CONFIG_NOSYSTEM" | b"GIT_CONFIG_SYSTEM" | b"GIT_CONFIG_GLOBAL"
+        )
+}
+
+fn scrubbed_git_command_with_env(
+    program: &str,
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+    scope: ConfigScope,
+) -> Command {
     let mut cmd = Command::new(program);
-    cmd.args([
-        "-c",
-        "diff.ignoreSubmodules=none",
-        "-c",
-        "diff.relative=false",
-        "-c",
-        "diff.renames=false",
-        "-c",
-        "status.renames=false",
-        "-c",
-        "status.showUntrackedFiles=normal",
-    ]);
-    for key in [
-        "GIT_ICASE_PATHSPECS",
-        "GIT_GLOB_PATHSPECS",
-        "GIT_NOGLOB_PATHSPECS",
-        "GIT_LITERAL_PATHSPECS",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-    ] {
-        cmd.env_remove(key);
+    cmd.env_clear();
+    for (key, value) in inherited {
+        if keep_inherited_env(&key, scope) {
+            cmd.env(key, value);
+        }
+    }
+    if scope == ConfigScope::Isolated {
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    }
+    cmd.args(SCRUBBED_GIT_CONFIG_ARGS);
+    cmd
+}
+
+pub(super) fn scrubbed_git_command(program: &str) -> Command {
+    scrubbed_git_command_with_env(program, std::env::vars_os(), ConfigScope::Isolated)
+}
+
+fn git_identity_command(workdir: &Path, boundary: super::HandsBoundary) -> Command {
+    let mut cmd =
+        scrubbed_git_command_with_env("git", std::env::vars_os(), ConfigScope::HostGlobal);
+    cmd.current_dir(workdir);
+    if boundary == super::HandsBoundary::Container {
+        apply_safe_directory(&mut cmd, workdir);
     }
     cmd
 }
@@ -213,7 +279,7 @@ pub(super) fn git_identity_for(
     boundary: super::HandsBoundary,
 ) -> Vec<(String, String)> {
     let git = |args: &[&str]| -> Option<String> {
-        let out = output(git_command_for(workdir, boundary).args(args)).ok()?;
+        let out = output(git_identity_command(workdir, boundary).args(args)).ok()?;
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())

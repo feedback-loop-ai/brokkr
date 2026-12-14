@@ -1413,6 +1413,7 @@ fn snapshot_display_path_is_strictly_injective_against_bracketed_workspace_files
         SnapshotKey::GitCommon(PathBuf::from("config")),
         SnapshotKey::GitBranchRef(b"refs/heads/main".to_vec()),
         SnapshotKey::GitLinkTarget,
+        SnapshotKey::GitMarker(PathBuf::from("/repo/.git")),
     ];
     let rendered: std::collections::BTreeSet<PathBuf> =
         keys.iter().map(SnapshotKey::display_path).collect();
@@ -1593,25 +1594,26 @@ fn snapshot_with_explicit_git_dirs_covers_subdir_symlinked_gitfile_and_distinct_
         ]
     );
 
-    // 3. Symlinked local `.git` pointing to a gitfile, symlink to dir, and dangling symlink.
+    // 3. Symlinked local `.git` markers (to gitfile, to dir, or dangling) are refused.
     let sym_wt = dir.path().join("sym-wt");
     fs::create_dir_all(&sym_wt).unwrap();
     let gitfile = dir.path().join("real.gitfile");
     fs::write(&gitfile, format!("gitdir: {}\n", git_dir.display())).unwrap();
     symlink(&gitfile, sym_wt.join(".git")).unwrap();
-    let s1 = explicit_snapshot(&sym_wt, &sym_wt, &git_dir, &git_dir).unwrap();
-    fs::write(
-        &gitfile,
-        format!("gitdir: {}\n# edited\n", git_dir.display()),
-    )
-    .unwrap();
-    let s2 = explicit_snapshot(&sym_wt, &sym_wt, &git_dir, &git_dir).unwrap();
-    assert!(s1.diff(&s2).is_some());
+    assert!(matches!(
+        explicit_snapshot(&sym_wt, &sym_wt, &git_dir, &git_dir),
+        Err(SnapshotError::Io { path, source })
+            if path == sym_wt.canonicalize().unwrap().join(".git")
+                && source.kind() == ErrorKind::InvalidData
+    ));
 
     let dangling_ws = dir.path().join("dangling-ws");
     fs::create_dir_all(&dangling_ws).unwrap();
     symlink(dir.path().join("nonexistent"), dangling_ws.join(".git")).unwrap();
-    assert!(explicit_snapshot(&dangling_ws, &dangling_ws, &git_dir, &git_dir).is_ok());
+    assert!(matches!(
+        explicit_snapshot(&dangling_ws, &dangling_ws, &git_dir, &git_dir),
+        Err(SnapshotError::Io { source, .. }) if source.kind() == ErrorKind::InvalidData
+    ));
 
     // 4. Distinct (git_dir, common_dir) without a `commondir` file uses linked-worktree snapshot.
     let fake_wt = dir.path().join("fake-wt-git");
@@ -1637,7 +1639,10 @@ fn snapshot_with_explicit_git_dirs_covers_subdir_symlinked_gitfile_and_distinct_
     let sym_dir_ws = dir.path().join("sym-dir-ws");
     fs::create_dir_all(&sym_dir_ws).unwrap();
     symlink(&git_dir, sym_dir_ws.join(".git")).unwrap();
-    assert!(explicit_snapshot(&sym_dir_ws, &sym_dir_ws, &git_dir, &git_dir).is_ok());
+    assert!(matches!(
+        explicit_snapshot(&sym_dir_ws, &sym_dir_ws, &git_dir, &git_dir),
+        Err(SnapshotError::Io { source, .. }) if source.kind() == ErrorKind::InvalidData
+    ));
     let missing_common = dir.path().join("no-such-common");
     assert!(matches!(
         explicit_snapshot(&sub, &repo, &fake_wt, &missing_common),
@@ -1771,4 +1776,33 @@ fn explicit_snapshot_refuses_when_reported_common_dir_disagrees_with_commondir()
         explicit_snapshot(&app, &wt, &git_dir, &common),
         Err(SnapshotError::Io { path, .. }) if path == git_dir.join("commondir")
     ));
+}
+
+#[test]
+fn explicit_snapshot_refuses_symlinked_dot_git_through_external_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let store_a = root.join("store-a");
+    let store_b = root.join("store-b");
+    let repo_a = root.join("repo-a");
+    let repo_b = root.join("repo-b");
+    fs::create_dir(&repo_a).unwrap();
+    fs::create_dir(&repo_b).unwrap();
+    init_git_repo(&repo_a);
+    init_git_repo(&repo_b);
+    fs::rename(repo_a.join(".git"), &store_a).unwrap();
+    fs::rename(repo_b.join(".git"), &store_b).unwrap();
+
+    let alias_dir = root.join("alias");
+    symlink(&store_a, &alias_dir).unwrap();
+    let checkout = root.join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    symlink(&alias_dir, checkout.join(".git")).unwrap();
+
+    let err = explicit_snapshot(&checkout, &checkout, &store_a, &store_a).unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::Io { ref path, ref source }
+            if path == &checkout.join(".git") && source.kind() == ErrorKind::InvalidData),
+        "expected symlinked .git refusal, got: {err:?}"
+    );
 }

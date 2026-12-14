@@ -574,3 +574,67 @@ fn container_read_only_span_refuses_enclosing_linked_gitfile_mode_change() {
         refusal
     );
 }
+
+#[test]
+fn container_read_only_span_refuses_planted_bare_repository_without_running_filter() {
+    let (dir, mut engine) = engine(single_body(vec!["true".into()]));
+    engine.boundary = Boundary::Container;
+    let repo = engine.repo.clone();
+    let pkg = repo.join("packages");
+    let app = pkg.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("note.txt"), "clean\n").unwrap();
+    git_commit(&repo, "base");
+    let head_oid = git(&repo, &["rev-parse", "HEAD"]);
+    let branch_ref = git(&repo, &["symbolic-ref", "HEAD"]);
+    engine.repo = app.clone();
+
+    engine.begin_effect_span(false, false, true);
+
+    // Plant the exact implicit bare-repository layout in R/packages with core.worktree=R
+    // and a clean filter that drops a marker file if executed.
+    let marker = dir.path().join("planted-filter-ran");
+    std::fs::create_dir_all(pkg.join("refs/heads")).unwrap();
+    std::fs::create_dir_all(pkg.join("objects/info")).unwrap();
+    std::fs::create_dir_all(pkg.join("info")).unwrap();
+    std::fs::write(pkg.join("HEAD"), format!("ref: {branch_ref}\n")).unwrap();
+    std::fs::write(pkg.join(&branch_ref), format!("{head_oid}\n")).unwrap();
+    std::fs::write(
+        pkg.join("objects/info/alternates"),
+        format!(
+            "{}\n",
+            repo.join(".git/objects").canonicalize().unwrap().display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("config"),
+        format!(
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = {}\n[filter \"x\"]\n\tclean = sh -c 'touch \"{}\" && cat'\n",
+            repo.canonicalize().unwrap().display(),
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(pkg.join("info/attributes"), "* filter=x\n").unwrap();
+
+    let defect = engine.check_gate_span(heads::Span::Effect, "planted-bare-repo");
+    assert!(
+        defect
+            .as_deref()
+            .is_some_and(|d| d.starts_with("GATE-CHANGED-TREE ")),
+        "close-time discovery must refuse planted bare repository, got: {defect:?}"
+    );
+    assert!(
+        worktree::git_dirs_for_ro_guard(&app).is_err(),
+        "re-arming ro guard on planted bare repository must refuse"
+    );
+    assert_eq!(
+        worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container),
+        worktree::TreeReading::Refused
+    );
+    assert!(
+        !marker.exists(),
+        "planted bare-repository clean filter must never execute"
+    );
+}
