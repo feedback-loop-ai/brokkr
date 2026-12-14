@@ -178,6 +178,7 @@ pub struct MockDb {
     pub locked_queue_ids: BTreeSet<i64>,
     pub queries: Vec<String>,
     pub force_next_error: Option<(String, String)>,
+    pub close_after_next_commit: usize,
     pub force_insert_event_error: Option<(String, String)>,
     pub force_empty_returning: bool,
     pub force_zero_cooldown_insert: bool,
@@ -447,6 +448,9 @@ fn serve_conn(
                         }
                         let mut ctag = cmd.into_bytes();
                         ctag.push(0);
+                        if should_close_after_commit(&db, &ctag) {
+                            break;
+                        }
                         send_frame(&mut stream, b'C', &ctag);
                         send_frame(&mut stream, b'Z', if tx.active { b"T" } else { b"I" });
                     }
@@ -470,6 +474,18 @@ fn serve_conn(
         drop(locked);
     }
     release_all_conn_locks(&locks, conn_id);
+}
+
+fn should_close_after_commit(db: &Mutex<MockDb>, ctag: &[u8]) -> bool {
+    if ctag != b"COMMIT\0" {
+        return false;
+    }
+    let mut locked = db.lock().unwrap();
+    if locked.close_after_next_commit == 0 {
+        return false;
+    }
+    locked.close_after_next_commit -= 1;
+    true
 }
 
 fn decode_bind_params(body: &[u8]) -> Vec<Option<String>> {

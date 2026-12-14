@@ -9,9 +9,9 @@ use serde::de::DeserializeOwned;
 use brokkr_store::EntryId;
 
 use crate::body::{
-    AppendReq, ApplyReq, CommandReq, EffectReq, EnvelopesReq, FencedCreateReq, GrantReq, LinkReq,
-    ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq, SiteReq, StepReq,
-    StreamReq, WriterMarkReq, WriterReq,
+    AdoptReq, AppendReq, ApplyReq, CommandReq, EffectReq, EnvelopesReq, FencedCreateReq, GrantReq,
+    LinkReq, ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq, SiteReq,
+    StepReq, StreamReq, WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, ProjectionOp};
 
@@ -33,6 +33,11 @@ pub(crate) struct RequestSubjects {
 }
 
 impl RequestSubjects {
+    /// Whether this request touches no lock subjects at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.dispatch && !self.cooldown && !self.any_run && self.runs.is_empty()
+    }
+
     /// Whether this request touches `subject`.
     pub(crate) fn covers(&self, subject: &LockSubject) -> bool {
         match subject {
@@ -124,11 +129,11 @@ fn cooldown_subjects(op: CooldownOp, body: &[u8]) -> RequestSubjects {
         }
         CooldownOp::ClearPendingWriter => cooldown_run(one_run::<WriterReq>(body, |r| r.run_id)),
         CooldownOp::AppendRound => cooldown_run(one_run::<RoundReq>(body, |r| r.site.run_id)),
-        CooldownOp::SyncPending | CooldownOp::EndProbe => RequestSubjects {
-            cooldown: true,
-            any_run: true,
-            ..RequestSubjects::default()
-        },
+        // `EndProbe` always passes a `None` hold over HTTP (touching no run or
+        // cooldown), and `SyncPending` derives its exact runs (and whether
+        // cooldown is touched at all) from `pending_cooldown_runs()` in the
+        // server's `resolve_subjects`.
+        CooldownOp::SyncPending | CooldownOp::EndProbe => RequestSubjects::default(),
         CooldownOp::CooldownRounds | CooldownOp::CooldownHeldRounds => {
             run_only(one_run::<SiteReq>(body, |r| r.run_id))
         }
@@ -172,6 +177,14 @@ pub(crate) fn spawn_entry(body: &[u8]) -> Option<EntryId> {
     serde_json::from_slice::<StepReq>(body)
         .ok()
         .map(|req| req.lease.entry())
+}
+
+/// Decode the entry targeted by `ClaimOp::AdoptPort` so the server can scope
+/// its run subject to that entry's linked run, matching `SpawnPort`.
+pub(crate) fn adopt_entry(body: &[u8]) -> Option<EntryId> {
+    serde_json::from_slice::<AdoptReq>(body)
+        .ok()
+        .map(|req| req.step.lease.entry())
 }
 
 /// The lock subjects `op` with JSON payload `body` touches.

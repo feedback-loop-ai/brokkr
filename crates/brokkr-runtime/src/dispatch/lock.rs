@@ -1,16 +1,18 @@
 //! The journal's dispatch lock (decision 0095 ruling 2): an exclusive,
-//! non-blocking `flock` on `<journal>.dispatch.lock` beside the journal,
-//! opened through the shared lock-file home, and, held, the holder row of
-//! the next generation. Liveness is the lock, which the kernel lets go when
-//! its process dies: there is no lease, no heartbeat and no clock read for
-//! it.
+//! non-blocking `flock` on `<journal>.dispatch.lock` beside the journal plus a
+//! journal-identity lock `<parent>/.brokkr-dispatch-<dev>-<ino>.lock` keyed on
+//! the journal's `(dev, ino)` in its own parent directory (zero external or
+//! env-dependent lock directory, decision 0156 ruling 7), opened through the
+//! shared lock-file home, and, held, the holder row of the next generation.
+//! Liveness is the lock, which the kernel lets go when its process dies: there
+//! is no lease, no heartbeat and no clock read for it.
 //!
-//! The lock is named beside the journal's path as its store was opened.
-//! A lock file removed under a live dispatcher, or a journal reached by
-//! another path, lets a second dispatcher take a lock of its own; its
-//! holder row then fences the first out of the journal, which writes
-//! nothing after, as the operator ruled a fence-out crash-equivalent
-//! (#430, 2026-10-23).
+//! After taking each `flock`, acquisition re-`lstat`s the lock path to confirm
+//! it still names the locked inode (retrying or refusing if removed or
+//! replaced mid-acquire). Live file guards handed to `brokkr serve` carry a
+//! `stat`/`lstat` liveness check (opening no descriptor on the journal inode)
+//! that immediately reports lost if either lock file is removed/replaced or
+//! the journal is renamed.
 //!
 //! A generation is the journal's own count, so a dispatcher is bound to
 //! the journal it took by the id that journal names itself by (#430,
@@ -22,11 +24,13 @@
 
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use brokkr_store::ports::{DynJournal, PortLock, PortLockOutcome};
 use brokkr_store::{Generation, Store, StoreError};
-use rustix::fs::CWD;
+use rustix::fs::{fstat, CWD};
 use uuid::Uuid;
 
 use super::DispatcherError;
@@ -36,6 +40,59 @@ use crate::lock_identity::{probe_held, LockIdentity};
 /// What a journal's dispatch lock is named, after the journal's own name.
 const LOCK: &str = ".dispatch.lock";
 
+/// Maximum attempts to acquire and verify a lock file whose directory entry
+/// was unlinked or replaced concurrently during acquisition.
+const LOCK_VERIFY_RETRIES: usize = 4;
+
+/// Held local dispatch lock files plus the `(dev, ino)` identities verified on
+/// liveness probes (without opening or closing any descriptor on the journal).
+#[derive(Debug)]
+pub(super) struct LocalDispatchHold {
+    _path_lock: lock_file::Held,
+    path_file: PathBuf,
+    path_inode: (u64, u64),
+    identity_lock: Option<(lock_file::Held, PathBuf, (u64, u64))>,
+    journal_path: PathBuf,
+    journal_inode: Option<(u64, u64)>,
+}
+
+impl LocalDispatchHold {
+    fn is_intact(&self) -> bool {
+        path_still_matches(&self.path_file, self.path_inode)
+            && self
+                .identity_lock
+                .as_ref()
+                .is_none_or(|(_, path, inode)| path_still_matches(path, *inode))
+            && self
+                .journal_inode
+                .is_none_or(|inode| target_still_matches(&self.journal_path, inode))
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_clone(&self) -> std::io::Result<OwnedFd> {
+        self._path_lock.try_clone()
+    }
+
+    fn into_port_lock(self) -> PortLock {
+        let slot = Arc::new(Mutex::new(Some(self)));
+        let release_slot = Arc::clone(&slot);
+        PortLock::checked(
+            move || {
+                let _ = release_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+            },
+            move || {
+                slot.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(LocalDispatchHold::is_intact)
+            },
+        )
+    }
+}
+
 /// This process as a journal's dispatcher: its lock, held until this is
 /// dropped or the process ends, the generation its holder row recorded,
 /// the one each step it takes is journaled under, and the id of the
@@ -44,7 +101,7 @@ const LOCK: &str = ".dispatch.lock";
 pub struct Dispatcher {
     pub generation: Generation,
     pub(super) journal: Option<Uuid>,
-    pub(super) _held: lock_file::Held,
+    pub(super) _held: LocalDispatchHold,
 }
 
 impl Dispatcher {
@@ -57,6 +114,18 @@ impl Dispatcher {
             false => Err(DispatcherError::OtherJournal(self.journal, named)),
         }
     }
+
+    /// Hand the underlying dispatch lock guard — carrying its `lstat`/`stat`
+    /// removal and rename liveness check — to a caller that owns its lifetime
+    /// (such as `brokkr serve`).
+    pub fn into_lock(self) -> PortLock {
+        self._held.into_port_lock()
+    }
+
+    #[cfg(test)]
+    pub(super) fn drop_identity_lock_for_test(&mut self) {
+        self._held.identity_lock = None;
+    }
 }
 
 /// The dispatch lock beside `journal`.
@@ -64,6 +133,61 @@ fn beside(journal: &Path) -> PathBuf {
     let mut name = OsString::from(journal);
     name.push(LOCK);
     PathBuf::from(name)
+}
+
+/// The journal-identity dispatch lock in `identity.canonical`'s own parent
+/// directory, keyed by `(dev, ino)` so removing `.dispatch.lock` or renaming
+/// the journal within its directory cannot admit a second dispatcher.
+fn identity_lock_path(identity: &LockIdentity) -> Option<PathBuf> {
+    let (dev, ino) = identity.inode?;
+    let parent = identity.canonical.parent()?;
+    Some(parent.join(format!(".brokkr-dispatch-{dev:x}-{ino:x}.lock")))
+}
+
+fn fd_inode(held: &lock_file::Held) -> (u64, u64) {
+    let stat = fstat(held).expect("held lock descriptor is valid");
+    (stat.st_dev as u64, stat.st_ino as u64)
+}
+
+fn path_still_matches(path: &Path, expected: (u64, u64)) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.is_file() && meta.nlink() == 1 && (meta.dev(), meta.ino()) == expected
+    })
+}
+
+fn target_still_matches(path: &Path, expected: (u64, u64)) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| {
+        (meta.dev(), meta.ino()) == expected && (!meta.is_file() || meta.nlink() == 1)
+    })
+}
+
+type VerifiedLock = (lock_file::Held, (u64, u64));
+
+fn acquire_verified_lock(
+    path: &Path,
+    display_path: &Path,
+    open: &mut impl FnMut(&Path) -> Option<OwnedFd>,
+    holder: &mut impl FnMut() -> Result<Option<(Generation, u32, String)>, StoreError>,
+) -> Result<Result<VerifiedLock, DispatcherError>, StoreError> {
+    for _ in 0..LOCK_VERIFY_RETRIES {
+        let Some(opened) = open(path) else {
+            return Ok(Err(DispatcherError::Lock(path.to_path_buf())));
+        };
+        // A lock that cannot be taken now, for whatever reason, is another's.
+        // The diagnostic holder read is best-effort so a renamed WAL file
+        // cannot turn a lock refusal into a storage error.
+        let Ok(held) = lock_file::hold(opened) else {
+            return Ok(Err(DispatcherError::Dispatched(
+                display_path.to_path_buf(),
+                holder().ok().flatten(),
+            )));
+        };
+        let inode = fd_inode(&held);
+        if path_still_matches(path, inode) {
+            return Ok(Ok((held, inode)));
+        }
+    }
+    Ok(Err(DispatcherError::Lock(path.to_path_buf())))
 }
 
 /// Take the journal `store` holds as this process's dispatcher: its lock
@@ -88,33 +212,47 @@ pub fn dispatched(journal: &Path) -> bool {
         return false;
     };
     probe_held(CWD, beside(&identity.canonical))
+        || identity_lock_path(&identity).is_some_and(|path| probe_held(CWD, path))
 }
 
-/// Acquire the canonical path lock beside `identity.canonical` using `open`.
+/// Acquire both the journal-identity lock (when the journal exists on disk) and
+/// the canonical path lock beside `identity.canonical` using `open`, verifying
+/// each lock path still names the locked inode after taking `flock`.
 fn acquire_local_dispatch(
     identity: &LockIdentity,
     display_path: &Path,
-    open: impl FnOnce(&Path) -> Option<OwnedFd>,
-    holder: impl FnOnce() -> Result<Option<(Generation, u32, String)>, StoreError>,
-) -> Result<Result<lock_file::Held, DispatcherError>, StoreError> {
+    mut open: impl FnMut(&Path) -> Option<OwnedFd>,
+    mut holder: impl FnMut() -> Result<Option<(Generation, u32, String)>, StoreError>,
+) -> Result<Result<LocalDispatchHold, DispatcherError>, StoreError> {
+    let identity_lock = if let Some(id_path) = identity_lock_path(identity) {
+        let mut open_id = |p: &Path| lock_file::opened(CWD, p);
+        match acquire_verified_lock(&id_path, display_path, &mut open_id, &mut holder)? {
+            Ok((held, inode)) => Some((held, id_path, inode)),
+            Err(refused) => return Ok(Err(refused)),
+        }
+    } else {
+        None
+    };
     let path = beside(&identity.canonical);
-    let Some(opened) = open(&path) else {
-        return Ok(Err(DispatcherError::Lock(path)));
-    };
-    // A lock that cannot be taken now, for whatever reason, is another's.
-    let Ok(held) = lock_file::hold(opened) else {
-        return Ok(Err(DispatcherError::Dispatched(
-            display_path.to_path_buf(),
-            holder()?,
-        )));
-    };
-    Ok(Ok(held))
+    let (path_lock, path_inode) =
+        match acquire_verified_lock(&path, display_path, &mut open, &mut holder)? {
+            Ok(pair) => pair,
+            Err(refused) => return Ok(Err(refused)),
+        };
+    Ok(Ok(LocalDispatchHold {
+        _path_lock: path_lock,
+        path_file: path,
+        path_inode,
+        identity_lock,
+        journal_path: identity.canonical.clone(),
+        journal_inode: identity.inode,
+    }))
 }
 
 /// [`take_dispatch`], opening its lock file by `open`.
 pub(super) fn take_dispatch_with(
     store: &mut Store,
-    open: impl FnOnce(&Path) -> Option<OwnedFd>,
+    open: impl FnMut(&Path) -> Option<OwnedFd>,
 ) -> Result<Result<Dispatcher, DispatcherError>, StoreError> {
     let given = store.path().to_path_buf();
     let identity = LockIdentity::of(&given)?;
@@ -136,7 +274,7 @@ pub(super) fn take_dispatch_with(
 /// Held dispatch lock for a decoupled port store (`fs:<dir>` or `postgres://`).
 #[derive(Debug)]
 enum PortDispatchLock {
-    File { _held: lock_file::Held },
+    File { _held: LocalDispatchHold },
     Remote { _held: PortLock },
 }
 
@@ -154,7 +292,7 @@ impl PortDispatcher {
     /// lifetime and liveness checks (such as `brokkr serve`).
     pub fn into_lock(self) -> PortLock {
         match self._lock {
-            PortDispatchLock::File { _held } => PortLock::new(move || drop(_held)),
+            PortDispatchLock::File { _held } => _held.into_port_lock(),
             PortDispatchLock::Remote { _held } => _held,
         }
     }
@@ -169,8 +307,8 @@ pub fn try_lock_run_file(journal: &Path, run_id: &str) -> Result<PortLockOutcome
 
 /// Acquire a real per-store dispatch lock and monotonic generation for a
 /// decoupled [`DynJournal`]: canonical `flock` on `<canonical_root>.dispatch.lock`
-/// for `fs:<dir>`, or a PostgreSQL session advisory lock via
-/// `CoordinationStore::try_lock_dispatch` for `postgres://`.
+/// plus its journal-identity lock for `fs:<dir>`, or a PostgreSQL session
+/// advisory lock via `CoordinationStore::try_lock_dispatch` for `postgres://`.
 pub fn take_port_dispatch(
     journal: &DynJournal,
     local_path: Option<&Path>,

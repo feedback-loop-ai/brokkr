@@ -101,7 +101,7 @@ fn a_server_serving_all_its_connections_answers_busy() {
     }
 }
 
-fn whole(reply: Reply) -> (Status, String) {
+pub(super) fn whole(reply: Reply) -> (Status, String) {
     match reply {
         Reply::Whole(status, body) => (status, String::from_utf8(body).unwrap()),
         Reply::Held(_) => panic!("a held reply"),
@@ -433,27 +433,22 @@ fn live_dispatch_lease_and_run_lock_check_backend_liveness_by_subject() {
 }
 
 fn assert_lost_run_a_subject_refusals(client: &HttpStore) {
-    let checks: [(&'static str, brokkr_store::StoreError); 3] = [
-        ("run", client.try_lock_run("run-a").unwrap_err()),
-        (
-            "sync-pending",
-            client
-                .sync_pending_cooldowns(&mut |_, _| Ok(Vec::new()))
-                .unwrap_err(),
-        ),
-        (
-            "end-probe",
-            client
-                .end_probe(None, true, time::OffsetDateTime::UNIX_EPOCH)
-                .unwrap_err(),
-        ),
-    ];
-    for (op, err) in checks {
-        assert!(
-            matches!(http_refusal(&err), Some(HttpStoreError::LockLost(name)) if *name == op),
-            "expected LockLost({op:?}), got {err:?}"
-        );
-    }
+    let err = client.try_lock_run("run-a").unwrap_err();
+    assert!(
+        matches!(http_refusal(&err), Some(HttpStoreError::LockLost("run"))),
+        "expected LockLost(run), got {err:?}"
+    );
+    // Under touch-only refusal (0156 R4), an empty SyncPending and an EndProbe
+    // with None hold touch no runs and must not be refused by a lost run-a proof.
+    assert_eq!(
+        client
+            .sync_pending_cooldowns(&mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        0
+    );
+    client
+        .end_probe(None, true, time::OffsetDateTime::UNIX_EPOCH)
+        .unwrap();
 }
 
 fn sample_cooldown_or_lift_body(op: crate::op::Op) -> Vec<u8> {
@@ -680,7 +675,7 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
             | CooldownOp::ClearPendingWriter
             | CooldownOp::AppendRound,
         ) => (false, true, true, false),
-        Op::Cooldown(CooldownOp::SyncPending | CooldownOp::EndProbe) => (false, true, true, true),
+
         Op::Lock(LockOp::CooldownAppend) => (false, true, false, false),
         Op::Log(LogOp::ListRunIds | LogOp::Identity)
         | Op::Projection(ProjectionOp::ListRuns)
@@ -694,7 +689,12 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
             | EntryOp::ClaimLease
             | EntryOp::Spawned,
         )
-        | Op::Cooldown(CooldownOp::ActiveCooldowns | CooldownOp::PendingRuns)
+        | Op::Cooldown(
+            CooldownOp::ActiveCooldowns
+            | CooldownOp::PendingRuns
+            | CooldownOp::SyncPending
+            | CooldownOp::EndProbe,
+        )
         | Op::Lift(LiftOp::LiftHighWater) => (false, false, false, false),
     }
 }
@@ -718,6 +718,22 @@ fn lock_subjects_classify_every_operation_for_client_and_server() {
             expected_subject_flags(op),
             "subject classification mismatch for {op:?}"
         );
+    }
+}
+
+fn assert_subjectless_ok(
+    server: &crate::server::Server<brokkr_store::ports::OwnedSqlitePorts>,
+    tok: &Option<Vec<u8>>,
+    proof: uuid::Uuid,
+) {
+    for path in ["/v1/event-log/list-run-ids", "/v1/lift/high-water"] {
+        let (status, _) = whole(server.answer(&crate::server::http::Request {
+            path: path.into(),
+            token: tok.clone(),
+            locks: vec![proof],
+            body: b"{}".to_vec(),
+        }));
+        assert_eq!(status, Status::Ok, "proof over-refused {path}");
     }
 }
 
@@ -765,11 +781,17 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
     }));
     assert_eq!(status, Status::Ok);
 
+    // Under touch-only refusal (0156 R4), unknown or evicted proofs must NOT
+    // refuse subject-less operations (`ListRunIds`, `LiftHighWater`), while
+    // still failing closed on any subject-bearing operation (`DispatchHold`,
+    // `CreateRun`).
+    let unknown = uuid::Uuid::new_v4();
+    assert_subjectless_ok(&server, &tok, unknown);
     let (status, body) = whole(server.answer(&Request {
-        path: "/v1/event-log/list-run-ids".into(),
+        path: "/v1/queue/dispatch-hold".into(),
         token: tok.clone(),
-        locks: vec![uuid::Uuid::new_v4()],
-        body: b"{}".to_vec(),
+        locks: vec![unknown],
+        body: br#"{"pid":3}"#.to_vec(),
     }));
     assert_eq!(status, Status::Conflict);
     assert_eq!(
@@ -787,30 +809,38 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
     }));
     assert_eq!(status, Status::Ok);
 
-    // Evicting `disp_proof` past capacity makes it fail closed even on an unrelated subject,
-    // while the newest lost proof within capacity still passes on an unrelated subject.
+    // Evicting `disp_proof` past capacity still allows subject-less ops, while
+    // failing closed on subject-bearing ops; the newest lost dispatch proof
+    // within capacity still allows unrelated subjects (like `create-run`).
     let recent_lost = server.fill_lost_locks_for_test();
+    assert_subjectless_ok(&server, &tok, disp_proof);
     let (status, body) = whole(server.answer(&Request {
-        path: "/v1/event-log/list-run-ids".into(),
+        path: "/v1/queue/dispatch-hold".into(),
         token: tok.clone(),
         locks: vec![disp_proof],
-        body: b"{}".to_vec(),
+        body: br#"{"pid":4}"#.to_vec(),
     }));
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body).unwrap(),
         WireError::LockLost
     );
-    let (status, _) = whole(server.answer(&Request {
-        path: "/v1/event-log/list-run-ids".into(),
-        token: tok,
-        locks: vec![recent_lost],
-        body: b"{}".to_vec(),
-    }));
+    let (status, _) = whole(
+        server.answer(&Request {
+            path: "/v1/event-log/create-run".into(),
+            token: tok,
+            locks: vec![recent_lost],
+            body: serde_json::to_vec(&crate::body::ManifestReq {
+                run_id: "unrelated-after-lost".into(),
+                manifest: super::manifest("u"),
+            })
+            .unwrap(),
+        }),
+    );
     assert_eq!(status, Status::Ok);
 }
 
-struct DeadSessionLog(Arc<AtomicBool>);
+pub(super) struct DeadSessionLog(pub(super) Arc<AtomicBool>);
 
 impl brokkr_store::ports::EventLog for DeadSessionLog {
     fn create_run(&self, _: &str, _: &serde_json::Value) -> Result<(), brokkr_store::StoreError> {
@@ -1091,7 +1121,7 @@ fn spawn_port_and_lift_high_water_scope_subjects_accurately_on_server() {
     assert_eq!(unl_status, Status::Conflict);
 }
 
-fn sqlite_session_ports(
+pub(super) fn sqlite_session_ports(
     dir: &tempfile::TempDir,
     prefix: &str,
     seed_run: Option<&str>,
@@ -1119,8 +1149,10 @@ fn server_routes_fenced_create_projection_and_cooldown_through_session_ports() {
     use crate::server::http::{Request, Status};
     use crate::server::Server;
 
-    let base = super::Local::new();
-    let server = Server::new(base.ports, config()).unwrap();
+    let base_dir = tempfile::tempdir().unwrap();
+    let base_path = base_dir.path().join("forge.db");
+    let base_ports = OwnedSqlitePorts::new(brokkr_store::Store::open(&base_path).unwrap());
+    let server = Server::new(base_ports, config()).unwrap();
     let tok = Some(super::secret(Scope::Worker).into_bytes());
 
     let disp_dir = tempfile::tempdir().unwrap();
@@ -1167,6 +1199,108 @@ fn server_routes_fenced_create_projection_and_cooldown_through_session_ports() {
     );
     assert_eq!(EventLog::head(&disp_ro, "run-fenced").unwrap().0, 0);
 
+    // Base event log did NOT receive `run-fenced`.
+    let base_ro = OwnedSqlitePorts::new(brokkr_store::Store::open_read_only(&base_path).unwrap());
+    assert!(matches!(
+        EventLog::head(&base_ro, "run-fenced"),
+        Err(brokkr_store::StoreError::RunNotFound(_))
+    ));
+
+    assert_session_proj_and_coord_writes(
+        &server, &tok, disp_proof, run_proof, &disp_dir, &run_dir, &base_ro,
+    );
+
+    assert_dead_coord_session_refuses_writes(&server, &tok, &base_ro);
+}
+
+fn assert_dead_coord_session_refuses_writes(
+    server: &crate::server::Server<brokkr_store::ports::OwnedSqlitePorts>,
+    tok: &Option<Vec<u8>>,
+    base_ro: &brokkr_store::ports::OwnedSqlitePorts,
+) {
+    use crate::server::http::{Request, Status};
+
+    let dead_coord_alive = Arc::new(AtomicBool::new(true));
+    let dead_coord_check = Arc::clone(&dead_coord_alive);
+    let (dead_run_proof, dead_run_closed) = server.insert_lock_for_test(
+        LockSubject::Run("run-dead-c".into()),
+        PortLock::with_session(
+            || {},
+            move || dead_coord_check.load(Ordering::SeqCst),
+            brokkr_store::ports::SessionPorts {
+                event_log: None,
+                projections: None,
+                coordination: Some(Box::new(super::locks_session::FaultCoord::lock_lost(
+                    Arc::clone(&dead_coord_alive),
+                ))),
+            },
+        ),
+    );
+    let (status, body) = whole(
+        server.answer(&Request {
+            path: "/v1/cooldown/mark-pending".into(),
+            token: tok.clone(),
+            locks: vec![dead_run_proof],
+            body: serde_json::to_vec(&crate::body::MarkReq {
+                run_id: "run-dead-c".into(),
+                seq: 1,
+            })
+            .unwrap(),
+        }),
+    );
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<crate::wire::WireError>(&body).unwrap(),
+        crate::wire::WireError::LockLost
+    );
+    assert!(dead_run_closed.load(Ordering::SeqCst));
+    assert!(CoordinationStore::pending_cooldown_runs(&base_ro)
+        .unwrap()
+        .is_empty());
+
+    let dead_disp_alive = Arc::new(AtomicBool::new(true));
+    let dead_disp_check = Arc::clone(&dead_disp_alive);
+    let (dead_disp_proof, dead_disp_closed) = server.insert_lock_for_test(
+        LockSubject::Dispatch,
+        PortLock::with_session(
+            || {},
+            move || dead_disp_check.load(Ordering::SeqCst),
+            brokkr_store::ports::SessionPorts {
+                event_log: None,
+                projections: None,
+                coordination: Some(Box::new(super::locks_session::FaultCoord::lock_lost(
+                    Arc::clone(&dead_disp_alive),
+                ))),
+            },
+        ),
+    );
+    let (status, body) = whole(server.answer(&Request {
+        path: "/v1/queue/dispatch-hold".into(),
+        token: tok.clone(),
+        locks: vec![dead_disp_proof],
+        body: br#"{"pid":9}"#.to_vec(),
+    }));
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<crate::wire::WireError>(&body).unwrap(),
+        crate::wire::WireError::LockLost
+    );
+    assert!(dead_disp_closed.load(Ordering::SeqCst));
+    assert_eq!(CoordinationStore::dispatch_holder(&base_ro).unwrap(), None);
+}
+
+fn assert_session_proj_and_coord_writes(
+    server: &crate::server::Server<brokkr_store::ports::OwnedSqlitePorts>,
+    tok: &Option<Vec<u8>>,
+    disp_proof: uuid::Uuid,
+    run_proof: uuid::Uuid,
+    disp_dir: &tempfile::TempDir,
+    run_dir: &tempfile::TempDir,
+    base_ro: &brokkr_store::ports::OwnedSqlitePorts,
+) {
+    use crate::server::http::{Request, Status};
+    use brokkr_store::ports::{OwnedSqlitePorts, ProjectionStore};
+
     let (proj_status, _) = whole(
         server.answer(&Request {
             path: "/v1/projection/apply-envelopes".into(),
@@ -1181,6 +1315,11 @@ fn server_routes_fenced_create_projection_and_cooldown_through_session_ports() {
         }),
     );
     assert_eq!(proj_status, Status::Ok);
+    let run_p_ro = OwnedSqlitePorts::new(
+        brokkr_store::Store::open_read_only(&run_dir.path().join("run-p.db")).unwrap(),
+    );
+    assert_eq!(ProjectionStore::list_runs(&run_p_ro).unwrap().len(), 1);
+    assert!(ProjectionStore::list_runs(base_ro).unwrap().is_empty());
 
     let (mark_status, _) = whole(
         server.answer(&Request {
@@ -1195,12 +1334,32 @@ fn server_routes_fenced_create_projection_and_cooldown_through_session_ports() {
         }),
     );
     assert_eq!(mark_status, Status::Ok);
+    let run_c_ro = OwnedSqlitePorts::new(
+        brokkr_store::Store::open_read_only(&run_dir.path().join("run-c.db")).unwrap(),
+    );
+    assert_eq!(
+        CoordinationStore::pending_cooldown_runs(&run_c_ro).unwrap(),
+        vec![("run-s".to_string(), 1)]
+    );
+    assert!(CoordinationStore::pending_cooldown_runs(base_ro)
+        .unwrap()
+        .is_empty());
 
     let (hold_status, _) = whole(server.answer(&Request {
         path: "/v1/queue/dispatch-hold".into(),
-        token: tok,
+        token: tok.clone(),
         locks: vec![disp_proof],
         body: br#"{"pid":7}"#.to_vec(),
     }));
     assert_eq!(hold_status, Status::Ok);
+    let disp_c_ro = OwnedSqlitePorts::new(
+        brokkr_store::Store::open_read_only(&disp_dir.path().join("disp-c.db")).unwrap(),
+    );
+    assert_eq!(
+        CoordinationStore::dispatch_holder(&disp_c_ro)
+            .unwrap()
+            .map(|(_, pid, _)| pid),
+        Some(7)
+    );
+    assert_eq!(CoordinationStore::dispatch_holder(base_ro).unwrap(), None);
 }

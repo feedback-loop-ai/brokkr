@@ -124,6 +124,7 @@ pub(crate) fn classified(journal: &Path, error: StoreError) -> StoreError {
         | StoreError::SymlinkRefused(_)
         | StoreError::HardLinkRefused { .. }
         | StoreError::LockLost
+        | StoreError::CommitIndeterminate(_)
         | StoreError::InvalidPath(_)
         | StoreError::ForeignDatabase { .. }
         | StoreError::ProviderWait(_)

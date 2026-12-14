@@ -49,7 +49,7 @@ mod fs_openat;
 pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
 mod lock;
-pub use lock::{PortLock, PortLockOutcome, SessionPorts};
+pub use lock::{LivenessProbe, PortLock, PortLockOutcome, SessionPorts};
 mod open_sqlite;
 use open_sqlite::{open_standalone_store, read_only_store};
 mod owned_sqlite;

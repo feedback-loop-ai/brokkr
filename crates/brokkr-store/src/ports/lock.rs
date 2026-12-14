@@ -2,8 +2,23 @@
 //! decision 0156 ruling 4).
 
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{CoordinationStore, EventLog, ProjectionStore};
+
+type LivenessCheck = Arc<Mutex<Box<dyn FnMut() -> bool + Send>>>;
+type CoGuardHook = Box<dyn Fn(Option<LivenessProbe>) + Send>;
+
+/// Standalone liveness probe cloned from a checked [`PortLock`] so another
+/// session's transaction can verify the lock is still held before committing.
+pub struct LivenessProbe(Box<dyn Fn() -> bool + Send>);
+
+impl LivenessProbe {
+    /// Whether the probed lock is still held.
+    pub fn is_held(&self) -> bool {
+        (self.0)()
+    }
+}
 
 /// Session-bound storage ports backed by the exact database session holding a
 /// [`PortLock`] (for example, a PostgreSQL connection holding a session
@@ -19,8 +34,9 @@ pub struct SessionPorts {
 /// ruling 2 closure seam).
 pub struct PortLock {
     release: Option<Box<dyn FnOnce() + Send>>,
-    check: Option<Box<dyn FnMut() -> bool + Send>>,
+    check: Option<LivenessCheck>,
     session: Option<SessionPorts>,
+    co_guard: Option<CoGuardHook>,
 }
 
 impl PortLock {
@@ -30,6 +46,7 @@ impl PortLock {
             release: Some(Box::new(release)),
             check: None,
             session: None,
+            co_guard: None,
         }
     }
 
@@ -42,8 +59,9 @@ impl PortLock {
     ) -> Self {
         Self {
             release: Some(Box::new(release)),
-            check: Some(Box::new(check)),
+            check: Some(Arc::new(Mutex::new(Box::new(check)))),
             session: None,
+            co_guard: None,
         }
     }
 
@@ -56,15 +74,54 @@ impl PortLock {
     ) -> Self {
         Self {
             release: Some(Box::new(release)),
-            check: Some(Box::new(check)),
+            check: Some(Arc::new(Mutex::new(Box::new(check)))),
             session: Some(session),
+            co_guard: None,
         }
+    }
+
+    /// Attach a closure seam that binds or clears an additional peer-lock check
+    /// inside this session's transactions (used when a single write requires
+    /// two held locks, such as `CreateRunWithEventsFenced`; decision 0156
+    /// ruling 4).
+    pub fn with_co_guard_hook(
+        mut self,
+        hook: impl Fn(Option<LivenessProbe>) + Send + 'static,
+    ) -> Self {
+        self.co_guard = Some(Box::new(hook));
+        self
     }
 
     /// Whether the underlying backend lock is still held. Locks without a
     /// remote session check (such as local `flock` guards) report `true`.
     pub fn is_held(&mut self) -> bool {
-        self.check.as_mut().is_none_or(|check| check())
+        self.check
+            .as_ref()
+            .is_none_or(|check| (check.lock().unwrap_or_else(PoisonError::into_inner))())
+    }
+
+    /// Clone a standalone liveness probe for this lock when it carries a
+    /// liveness check, so a peer session's transaction can verify this lock is
+    /// still held before committing.
+    pub fn liveness_probe(&self) -> Option<LivenessProbe> {
+        self.check.as_ref().map(|check| {
+            let check = Arc::clone(check);
+            LivenessProbe(Box::new(move || {
+                (check.lock().unwrap_or_else(PoisonError::into_inner))()
+            }))
+        })
+    }
+
+    /// Bind or clear an additional peer-lock check for this lock's session
+    /// transactions. Returns `true` when the lock carries a co-guard hook.
+    pub fn set_peer_guard(&self, check: Option<LivenessProbe>) -> bool {
+        match self.co_guard.as_ref() {
+            Some(hook) => {
+                hook(check);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Session-bound storage ports executing writes on the session that holds

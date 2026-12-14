@@ -159,9 +159,8 @@ fn open_connection_untouched(
     };
     let uri = format!("file:{}?{query}", encoded(real.as_os_str()));
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-    let conn = Connection::open_with_flags(&uri, flags)
-        .map_err(|error| literal::as_given(error, path, &real))?;
-    literal::reject_hard_linked_sqlite(&real, path)?;
+    let conn =
+        literal::open_sqlite_verified(&real, path, || Connection::open_with_flags(&uri, flags))?;
     Ok((conn, unlocked))
 }
 

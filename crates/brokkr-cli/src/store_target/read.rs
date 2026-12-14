@@ -328,7 +328,8 @@ fn is_quarantinable_run_error(err: &StoreError) -> bool {
         | StoreError::InvalidPath(_)
         | StoreError::ForeignDatabase { .. }
         | StoreError::HardLinkRefused { .. }
-        | StoreError::LockLost => false,
+        | StoreError::LockLost
+        | StoreError::CommitIndeterminate(_) => false,
     }
 }
 

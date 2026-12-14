@@ -33,6 +33,8 @@ pub enum PgError {
     },
     #[error("postgres advisory lock session lost")]
     LockLost,
+    #[error("postgres commit outcome is indeterminate (the transaction may have committed): {0}")]
+    CommitIndeterminate(String),
 }
 
 impl PgError {
@@ -47,7 +49,8 @@ impl PgError {
             | PgError::Auth(_)
             | PgError::TransactionAborted
             | PgError::IncompatibleSchema(_)
-            | PgError::LockLost => None,
+            | PgError::LockLost
+            | PgError::CommitIndeterminate(_) => None,
         }
     }
 
@@ -64,7 +67,8 @@ impl PgError {
             | PgError::Protocol(_)
             | PgError::Auth(_)
             | PgError::TransactionAborted
-            | PgError::IncompatibleSchema(_) => false,
+            | PgError::IncompatibleSchema(_)
+            | PgError::CommitIndeterminate(_) => false,
         }
     }
 
@@ -72,6 +76,7 @@ impl PgError {
     pub fn into_store_error(self) -> StoreError {
         match self {
             PgError::LockLost => StoreError::LockLost,
+            PgError::CommitIndeterminate(msg) => StoreError::CommitIndeterminate(msg),
             PgError::Io(err) => StoreError::Io(err),
             other => StoreError::Io(io::Error::other(other)),
         }

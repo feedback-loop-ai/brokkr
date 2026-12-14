@@ -27,6 +27,7 @@ mod endpoint;
 mod events;
 mod http;
 mod locks;
+mod locks_session;
 mod queue;
 mod wire;
 

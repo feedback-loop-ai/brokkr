@@ -249,6 +249,9 @@ pub fn brokkr_store::ports::Journal<E, P, C>::reindex(&self) -> core::result::Re
 pub fn brokkr_store::ports::Journal<E, P, C>::start_run(&self, &str, &serde_json::value::Value, brokkr_store::ports::NewEvent<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::start_run_fenced(&self, &str, &serde_json::value::Value, brokkr_store::ports::NewEvent<'_>, brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::sync_pending_cooldowns(&self) -> core::result::Result<u64, brokkr_store::StoreError>
+pub struct brokkr_store::ports::LivenessProbe
+impl brokkr_store::ports::LivenessProbe
+pub fn brokkr_store::ports::LivenessProbe::is_held(&self) -> bool
 pub struct brokkr_store::ports::NewEvent<'a>
 pub brokkr_store::ports::NewEvent::attempt_id: core::option::Option<&'a str>
 pub brokkr_store::ports::NewEvent::causation_id: core::option::Option<&'a str>
@@ -343,8 +346,11 @@ pub struct brokkr_store::ports::PortLock
 impl brokkr_store::ports::PortLock
 pub fn brokkr_store::ports::PortLock::checked(impl core::ops::function::FnOnce() + core::marker::Send + 'static, impl core::ops::function::FnMut() -> bool + core::marker::Send + 'static) -> Self
 pub fn brokkr_store::ports::PortLock::is_held(&mut self) -> bool
+pub fn brokkr_store::ports::PortLock::liveness_probe(&self) -> core::option::Option<brokkr_store::ports::LivenessProbe>
 pub fn brokkr_store::ports::PortLock::new(impl core::ops::function::FnOnce() + core::marker::Send + 'static) -> Self
 pub fn brokkr_store::ports::PortLock::session_ports(&self) -> core::option::Option<&brokkr_store::ports::SessionPorts>
+pub fn brokkr_store::ports::PortLock::set_peer_guard(&self, core::option::Option<brokkr_store::ports::LivenessProbe>) -> bool
+pub fn brokkr_store::ports::PortLock::with_co_guard_hook(self, impl core::ops::function::Fn(core::option::Option<brokkr_store::ports::LivenessProbe>) + core::marker::Send + 'static) -> Self
 pub fn brokkr_store::ports::PortLock::with_session(impl core::ops::function::FnOnce() + core::marker::Send + 'static, impl core::ops::function::FnMut() -> bool + core::marker::Send + 'static, brokkr_store::ports::SessionPorts) -> Self
 impl core::fmt::Debug for brokkr_store::ports::PortLock
 pub fn brokkr_store::ports::PortLock::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -1270,6 +1276,7 @@ pub brokkr_store::StoreError::AppendConflict::seq: u64
 pub brokkr_store::StoreError::Chain(brokkr_core::envelope::ChainError)
 pub brokkr_store::StoreError::Clock
 pub brokkr_store::StoreError::Clock::now: alloc::string::String
+pub brokkr_store::StoreError::CommitIndeterminate(alloc::string::String)
 pub brokkr_store::StoreError::Contended
 pub brokkr_store::StoreError::Contended::operation: &'static str
 pub brokkr_store::StoreError::Contended::waited_ms: u128
