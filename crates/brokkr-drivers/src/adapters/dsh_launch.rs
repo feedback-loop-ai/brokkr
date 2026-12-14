@@ -538,7 +538,7 @@ pub(super) fn invoke_dsh_stream_json_with(
 
 /// The child's stdout, read line by line on its own thread so the
 /// transcript is polled on every pass whether stdout speaks or not.
-fn read_stdout_lines(
+pub(super) fn read_stdout_lines(
     stdout: std::process::ChildStdout,
 ) -> std::sync::mpsc::Receiver<std::io::Result<String>> {
     let (lines, reads) = std::sync::mpsc::channel();

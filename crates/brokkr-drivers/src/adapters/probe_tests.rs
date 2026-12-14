@@ -938,10 +938,8 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
     assert!(made.success(), "mkfifo {}", fifo.display());
     let (transcript, launch, command) =
         prepare_qualified_probe(dir.path(), "dsh-qualified-probe-noise", |_| {
-            format!(
-                "#!/bin/sh\nwhile :; do read _ <'{fifo}'; done\n",
-                fifo = fifo.display(),
-            )
+            "#!/bin/sh\nfifo=\"${0%/*}/hold.fifo\"\nwhile :; do read _ <\"$fifo\"; done\n"
+                .to_string()
         });
     let mode = launch.stream_mode.expect("stream-json launch");
     let mut hold = LaunchHold::new("deepseek", launch.plan());
@@ -962,6 +960,7 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
 
     let mut malformed_seen = 0usize;
     let mut probe_stopped = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let run = super::dsh_launch::invoke_dsh_stream_json_with(
         super::dsh_launch::DshStreamCall {
             command: &command,
@@ -989,7 +988,19 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
                 probe_stopped = true;
             }
         },
-        super::tests::wait_for_exit,
+        move |child| {
+            if let Some(code) = super::tests::wait_for_exit(child)? {
+                return Ok(Some(code));
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = super::stop_harness(child);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "the probe never answered after stdout closed; killed held child",
+                ));
+            }
+            Ok(None)
+        },
     )
     .expect("the qualified probe reports");
 
@@ -1049,6 +1060,55 @@ fn review_ordinary_qualified_dsh_closes_stdout_after_an_unreadable_line() {
         "the reader did not close stdout at the unreadable line: {elapsed:?}"
     );
     assert_eq!(invocation.answer, None, "no probe was requested");
+}
+
+/// #1659 (decision 0103 ruling 4(a); decision 0071 ruling 9): dropping the
+/// channel receiver ends [`dsh_launch::read_stdout_lines`] on its next line
+/// and closes the child's stdout pipe instead of draining forever into a dead
+/// channel.
+#[cfg(unix)]
+#[test]
+fn read_stdout_lines_stops_and_closes_pipe_when_receiver_drops() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf 'first\\n'; read _; while printf 'after-drop\\n' 2>/dev/null; do sleep 0.01; done; exit 1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().expect("piped stdin");
+    let reads = super::dsh_launch::read_stdout_lines(child.stdout.take().expect("piped stdout"));
+    let first = reads
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("reader forwards first line")
+        .expect("first line is valid utf-8");
+    assert_eq!(first, "first");
+
+    // Drop the receiver before unblocking the child, so the reader thread's
+    // next `lines.send(line)` deterministically observes `Err` and returns,
+    // dropping `stdout` and closing the read end of the pipe.
+    drop(reads);
+    drop(stdin);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("read_stdout_lines kept draining stdout after its receiver was dropped");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(
+        !status.success(),
+        "child should exit from broken stdout pipe, not cleanly: {status}"
+    );
 }
 
 /// The probe's bound at its own edge (decision 0103 ruling 4(a)): an
