@@ -2,9 +2,9 @@
 //! advisory fencing, and queries (`#1455` Slice 2B).
 
 use brokkr_store::ports::ClearAppend;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::sync::Arc;
 
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::Held;
@@ -16,6 +16,7 @@ use brokkr_store::ports::{
 use brokkr_store::{Cooldown, Cooling, QueueRefusal, StoreError, UnwrittenHold};
 
 use crate::error::PgError;
+use crate::fence::{ActiveFenceTxGuard, PgDbIdentity};
 use crate::schema::encode_pg_text;
 use crate::wire::{PgClient, PgRow};
 
@@ -154,11 +155,10 @@ pub(crate) fn sync_verified_cooldowns_tx(
     Ok(inserted)
 }
 
-pub(crate) fn apply_derived_tx(
+pub(crate) fn lock_derived_routes_tx(
     tx: &mut PgClient,
-    run_id: &str,
     derived: &[CooldownBatch<'_>],
-) -> Result<CooldownApply, StoreError> {
+) -> Result<(), StoreError> {
     let mut routes: BTreeSet<(&str, &str)> = BTreeSet::new();
     for (_, _, rows) in derived {
         for row in rows {
@@ -166,10 +166,25 @@ pub(crate) fn apply_derived_tx(
         }
     }
     for (provider, route) in routes {
-        if !route_locked_by_fence(tx.target(), crate::locks::route_key(provider, route)) {
-            crate::locks::lock_route_xact(tx, provider, route)?;
-        }
+        crate::locks::lock_route_xact(tx, provider, route)?;
     }
+    Ok(())
+}
+
+pub(crate) fn apply_derived_tx(
+    tx: &mut PgClient,
+    run_id: &str,
+    derived: &[CooldownBatch<'_>],
+) -> Result<CooldownApply, StoreError> {
+    lock_derived_routes_tx(tx, derived)?;
+    apply_derived_rows_tx(tx, run_id, derived)
+}
+
+pub(crate) fn apply_derived_rows_tx(
+    tx: &mut PgClient,
+    run_id: &str,
+    derived: &[CooldownBatch<'_>],
+) -> Result<CooldownApply, StoreError> {
     let mut total = CooldownApply::default();
     for (event_seq, recorded_at, rows) in derived {
         // `provider_waits` refuses empty `waits` arrays (tested by
@@ -376,36 +391,9 @@ pub(crate) fn cooldown_rounds(
     decode_cooldown_rows(&res.rows)
 }
 
-struct ActiveRouteFence {
-    target: String,
-    keys: BTreeSet<i64>,
-}
-
-thread_local! {
-    static ACTIVE_ROUTE_FENCES: RefCell<Vec<ActiveRouteFence>> = const { RefCell::new(Vec::new()) };
-}
-
-struct ActiveRouteFenceGuard;
-
-impl Drop for ActiveRouteFenceGuard {
-    fn drop(&mut self) {
-        ACTIVE_ROUTE_FENCES.with(|fences| {
-            fences.borrow_mut().pop();
-        });
-    }
-}
-
-fn route_locked_by_fence(target: &str, key: i64) -> bool {
-    ACTIVE_ROUTE_FENCES.with(|fences| {
-        fences
-            .borrow()
-            .iter()
-            .any(|fence| fence.target == target && fence.keys.contains(&key))
-    })
-}
-
 pub(crate) fn append_clear_fenced(
     client: &mut PgClient,
+    identity: &Arc<PgDbIdentity>,
     run_id: &str,
     routes: &[(&str, &str)],
     now: OffsetDateTime,
@@ -415,10 +403,8 @@ pub(crate) fn append_clear_fenced(
     let at = now.unix_timestamp();
     client.in_transaction(
         |tx| {
-            let mut locked_keys = BTreeSet::new();
             for &(provider, route) in &sorted {
                 crate::locks::lock_route_xact(tx, provider, route)?;
-                locked_keys.insert(crate::locks::route_key(provider, route));
             }
             let active = cooldowns_at(tx, at)?;
             if let Some((provider, route)) = routes
@@ -433,14 +419,7 @@ pub(crate) fn append_clear_fenced(
                 }))
                 .into());
             }
-            let target = tx.target().to_string();
-            ACTIVE_ROUTE_FENCES.with(|fences| {
-                fences.borrow_mut().push(ActiveRouteFence {
-                    target,
-                    keys: locked_keys,
-                });
-            });
-            let _guard = ActiveRouteFenceGuard;
+            let _guard = ActiveFenceTxGuard::enter(Arc::clone(identity), tx);
             append()
         },
         PgError::into_store_error,
