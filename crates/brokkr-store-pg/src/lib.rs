@@ -587,7 +587,26 @@ macro_rules! impl_pg_coordination_store {
                 worker: &str,
                 generation: Generation,
                 expected_lease: &str,
+                reason: &str,
+            ) -> Result<(), StoreError> {
+                self.queue_adopt_port_pinned(
+                    entry,
+                    worker,
+                    generation,
+                    expected_lease,
+                    reason,
+                    None,
+                )
+            }
+
+            fn queue_adopt_port_pinned(
+                &self,
+                entry: EntryId,
+                worker: &str,
+                generation: Generation,
+                expected_lease: &str,
                 _reason: &str,
+                pin: Option<&brokkr_store::ports::EntryPin>,
             ) -> Result<(), StoreError> {
                 coordination::queue_adopt_port(
                     &mut *self.$field.lock()?,
@@ -595,6 +614,7 @@ macro_rules! impl_pg_coordination_store {
                     worker,
                     generation,
                     expected_lease,
+                    pin,
                 )
             }
 
@@ -603,9 +623,26 @@ macro_rules! impl_pg_coordination_store {
                 entry: EntryId,
                 worker: &str,
                 generation: Generation,
-                _reason: &str,
+                reason: &str,
             ) -> Result<(), StoreError> {
-                coordination::queue_spawn_port(&mut *self.$field.lock()?, entry, worker, generation)
+                self.queue_spawn_port_pinned(entry, worker, generation, reason, None)
+            }
+
+            fn queue_spawn_port_pinned(
+                &self,
+                entry: EntryId,
+                worker: &str,
+                generation: Generation,
+                _reason: &str,
+                pin: Option<&brokkr_store::ports::EntryPin>,
+            ) -> Result<(), StoreError> {
+                coordination::queue_spawn_port(
+                    &mut *self.$field.lock()?,
+                    entry,
+                    worker,
+                    generation,
+                    pin,
+                )
             }
 
             fn queue_entry_spawned(&self, entry: EntryId) -> Result<bool, StoreError> {

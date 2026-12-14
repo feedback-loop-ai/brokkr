@@ -377,6 +377,21 @@ impl CoordinationStore for HttpStore {
         expected_lease: &str,
         reason: &str,
     ) -> Result<(), StoreError> {
+        self.queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, None)
+    }
+
+    fn queue_adopt_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        expected_lease: &str,
+        reason: &str,
+        pin: Option<&brokkr_store::ports::EntryPin>,
+    ) -> Result<(), StoreError> {
+        if matches!(pin, Some(brokkr_store::ports::EntryPin::NotClaimed)) {
+            return Err(brokkr_store::QueueRefusal::Superseded(generation).into());
+        }
         let req = AdoptReq {
             step: step(entry, worker, generation, reason),
             expected_lease: expected_lease.to_string(),
@@ -391,6 +406,20 @@ impl CoordinationStore for HttpStore {
         generation: Generation,
         reason: &str,
     ) -> Result<(), StoreError> {
+        self.queue_spawn_port_pinned(entry, worker, generation, reason, None)
+    }
+
+    fn queue_spawn_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        reason: &str,
+        pin: Option<&brokkr_store::ports::EntryPin>,
+    ) -> Result<(), StoreError> {
+        if matches!(pin, Some(brokkr_store::ports::EntryPin::NotClaimed)) {
+            return Err(brokkr_store::QueueRefusal::Superseded(generation).into());
+        }
         self.claim_step(ClaimOp::SpawnPort, step(entry, worker, generation, reason))
     }
 
@@ -463,7 +492,20 @@ impl CoordinationStore for HttpStore {
 
     /// Peers' streams are read from the server's own event log, so
     /// `load_pending` is not called.
-    fn sync_pending_cooldowns(&self, _load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
+    fn sync_pending_cooldowns(&self, load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
+        self.sync_pending_cooldowns_for(None, load_pending)
+    }
+
+    /// Delegate filtered cool-down sync upstream so the server keeps upstream
+    /// SQLite reconciliation (such as clearing abandoned-writer markers).
+    fn sync_pending_cooldowns_for(
+        &self,
+        runs: Option<&[String]>,
+        _load_pending: PendingEvents<'_>,
+    ) -> Result<u64, StoreError> {
+        if runs.is_some_and(<[String]>::is_empty) {
+            return Ok(0);
+        }
         self.call(Op::Cooldown(CooldownOp::SyncPending), &Empty {})
     }
 

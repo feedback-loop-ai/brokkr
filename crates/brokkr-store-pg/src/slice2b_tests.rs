@@ -1142,13 +1142,13 @@ fn pg_schema_v3_migrates_cleanly_to_v4_and_refuses_read_only_before_upgrade() {
         Some(&3)
     );
 
-    // Read-write open runs the idempotent v3 -> v4 ALTER TABLE migration and bumps meta to 4.
+    // Read-write open runs the idempotent v3 -> v4 -> v5 migration and bumps meta to 5.
     let store = PgStore::connect(&srv.config()).unwrap();
     {
         let db = srv.db.lock().unwrap();
-        assert_eq!(db.schema_meta.get("event_log"), Some(&4));
-        assert_eq!(db.schema_meta.get("projection"), Some(&4));
-        assert_eq!(db.schema_meta.get("coordination"), Some(&4));
+        assert_eq!(db.schema_meta.get("event_log"), Some(&5));
+        assert_eq!(db.schema_meta.get("projection"), Some(&5));
+        assert_eq!(db.schema_meta.get("coordination"), Some(&5));
         assert!(db.omit_columns.is_empty());
     }
 
@@ -1680,4 +1680,101 @@ fn b7_item5_pg_list_queue_and_queue_entry_read_single_snapshot_pin_and_payload()
     assert_eq!(after.payload, r#"{"pin":"P2"}"#);
     assert_eq!(after.seen().pin(), Some(1));
     assert!(after.latch.is_none());
+}
+
+#[test]
+fn pg_schema_v4_migrates_cleanly_to_v5_and_refuses_read_only_before_upgrade() {
+    use crate::PgError;
+    let srv = MockPgServer::start();
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.schema_meta.insert("event_log".into(), 4);
+        db.schema_meta.insert("projection".into(), 4);
+        db.schema_meta.insert("coordination".into(), 4);
+        db.omit_tables.insert("brokkr_lock_fences".into());
+    }
+
+    let ro_err = PgStore::connect_read_only(&srv.config()).err().unwrap();
+    assert!(
+        matches!(ro_err, PgError::IncompatibleSchema(_)),
+        "read-only open on v4 must refuse with IncompatibleSchema, got: {ro_err:?}"
+    );
+    {
+        let db = srv.db.lock().unwrap();
+        assert_eq!(db.schema_meta.get("coordination"), Some(&4));
+        assert!(db.omit_tables.contains("brokkr_lock_fences"));
+    }
+
+    let store = PgStore::connect(&srv.config()).unwrap();
+    {
+        let db = srv.db.lock().unwrap();
+        assert_eq!(db.schema_meta.get("event_log"), Some(&5));
+        assert_eq!(db.schema_meta.get("projection"), Some(&5));
+        assert_eq!(db.schema_meta.get("coordination"), Some(&5));
+        assert!(!db.omit_tables.contains("brokkr_lock_fences"));
+    }
+
+    drop(store);
+    let _ro_ok = PgStore::connect_read_only(&srv.config()).unwrap();
+    let _rw_ok = PgStore::connect(&srv.config()).unwrap();
+}
+
+#[test]
+fn pg_pinned_adopt_and_spawn_refuse_wrong_or_unclaimed_pin() {
+    use brokkr_store::ports::{ClaimOutcome, ClaimRequest, CoordinationStore, EntryPin, Judgement};
+    use brokkr_store::{NewEntry, QueueRefusal, StoreError};
+
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let gen1 = store.dispatch_hold(7).unwrap();
+    let entry = store
+        .enqueue(
+            &NewEntry {
+                payload: "pg-pin",
+                priority: 0,
+                waits: &[],
+            },
+            "2026-12-14T00:00:00Z",
+        )
+        .unwrap();
+    let claimed = store
+        .claim_next(
+            &ClaimRequest {
+                worker: "w1",
+                generation: gen1,
+                now: "2026-12-14T00:00:01Z",
+            },
+            &mut |_| Judgement::Admit,
+        )
+        .unwrap();
+    assert!(matches!(claimed, ClaimOutcome::Claimed(c) if c.id == entry));
+    store
+        .queue_link_port(entry, "w1", gen1, "run-a", "link")
+        .unwrap();
+
+    for bad in [EntryPin::NotClaimed, EntryPin::Claimed("run-b".into())] {
+        let adopt_err = store
+            .queue_adopt_port_pinned(entry, "w2", gen1, "1:w1", "adopt", Some(&bad))
+            .unwrap_err();
+        assert!(matches!(
+            adopt_err,
+            StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1
+        ));
+        let spawn_err = store
+            .queue_spawn_port_pinned(entry, "w1", gen1, "spawn", Some(&bad))
+            .unwrap_err();
+        assert!(matches!(
+            spawn_err,
+            StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1
+        ));
+    }
+
+    let good = EntryPin::Claimed("run-a".into());
+    store
+        .queue_adopt_port_pinned(entry, "w2", gen1, "1:w1", "adopt", Some(&good))
+        .unwrap();
+    store
+        .queue_spawn_port_pinned(entry, "w2", gen1, "spawn", Some(&good))
+        .unwrap();
+    assert!(store.queue_entry_spawned(entry).unwrap());
 }

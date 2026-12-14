@@ -168,12 +168,14 @@ where
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };
     run.claim = Some((claim, generation));
-    let engine = match (shared.launch)(
-        request,
-        run,
-        &mut silent,
-        Ok(shared.host_secrets.to_path_buf()),
-    ) {
+    let engine = match dispatcher.guarded(|| {
+        (shared.launch)(
+            request,
+            run,
+            &mut silent,
+            Ok(shared.host_secrets.to_path_buf()),
+        )
+    }) {
         Ok(engine) => engine,
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };
@@ -448,6 +450,8 @@ pub(crate) fn refused(error: StoreError) -> Refused {
         | StoreError::HardLinkRefused { .. }
         | StoreError::JournalIdentityChanged(_)
         | StoreError::SplitSessionUnsupported
+        | StoreError::RunLockHeld
+        | StoreError::MultipleRunSessions
         | StoreError::LockLost
         | StoreError::CommitIndeterminate(_)) => Refused::Store(other),
     }

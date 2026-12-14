@@ -13,7 +13,7 @@ type CoGuardHook = Box<dyn Fn(Option<LivenessProbe>) + Send>;
 /// session's transaction can verify the lock is still held before committing.
 pub struct LivenessProbe {
     check: Box<dyn Fn() -> bool + Send>,
-    postgres_advisory_lock: Option<(i32, i64)>,
+    postgres_advisory_lock: Option<(i32, i64, i64)>,
 }
 
 impl LivenessProbe {
@@ -22,8 +22,8 @@ impl LivenessProbe {
         (self.check)()
     }
 
-    /// The PostgreSQL backend PID and advisory key when this is a PG lock.
-    pub fn postgres_advisory_lock(&self) -> Option<(i32, i64)> {
+    /// The PostgreSQL backend PID, advisory key, and fence epoch when this is a PG lock.
+    pub fn postgres_advisory_lock(&self) -> Option<(i32, i64, i64)> {
         self.postgres_advisory_lock
     }
 }
@@ -45,7 +45,7 @@ pub struct PortLock {
     check: Option<LivenessCheck>,
     session: Option<SessionPorts>,
     co_guard: Option<CoGuardHook>,
-    postgres_advisory_lock: Option<(i32, i64)>,
+    postgres_advisory_lock: Option<(i32, i64, i64)>,
 }
 
 impl PortLock {
@@ -104,10 +104,10 @@ impl PortLock {
         self
     }
 
-    /// Identify this advisory lock so another PostgreSQL session can check
-    /// ownership from inside its own committing transaction.
-    pub fn with_postgres_advisory_lock(mut self, pid: i32, key: i64) -> Self {
-        self.postgres_advisory_lock = Some((pid, key));
+    /// Identify this advisory lock and its fence epoch so another PostgreSQL
+    /// session can serialize against it inside its own committing transaction.
+    pub fn with_postgres_advisory_lock(mut self, pid: i32, key: i64, epoch: i64) -> Self {
+        self.postgres_advisory_lock = Some((pid, key, epoch));
         self
     }
 
@@ -174,4 +174,16 @@ pub enum PortLockOutcome {
     /// This backend relies on local filesystem locks (`flock`) beside its
     /// configured local path rather than remote session locks.
     LocalFilesystem,
+}
+
+/// Queue-entry state observed during subject resolution and pinned inside the
+/// committing `queue_adopt_port` / `queue_spawn_port` transaction (decision
+/// 0156 ruling 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryPin {
+    /// Entry was `Claimed` for this exact `run_id`.
+    Claimed(String),
+    /// Entry was not `Claimed` (for example `Launching` with `run_id IS NULL`,
+    /// or absent), so any concurrent `LinkPort` moving it to `Claimed` refuses.
+    NotClaimed,
 }

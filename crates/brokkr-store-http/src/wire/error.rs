@@ -52,6 +52,8 @@ pub(crate) enum WireError {
     LockLost,
     JournalIdentityChanged(Vec<u8>),
     SplitSessionUnsupported,
+    RunLockHeld,
+    MultipleRunSessions,
     CommitIndeterminate(String),
     Port(PortRefusal),
     Other {
@@ -212,6 +214,8 @@ impl From<StoreError> for WireError {
                 Self::JournalIdentityChanged(path.as_os_str().as_bytes().to_vec())
             }
             StoreError::SplitSessionUnsupported => Self::SplitSessionUnsupported,
+            StoreError::RunLockHeld => Self::RunLockHeld,
+            StoreError::MultipleRunSessions => Self::MultipleRunSessions,
             StoreError::CommitIndeterminate(msg) => Self::CommitIndeterminate(msg),
             other => log_of(other),
         }
@@ -298,6 +302,8 @@ impl WireError {
                 StoreError::JournalIdentityChanged(std::ffi::OsString::from_vec(path).into())
             }
             Self::SplitSessionUnsupported => StoreError::SplitSessionUnsupported,
+            Self::RunLockHeld => StoreError::RunLockHeld,
+            Self::MultipleRunSessions => StoreError::MultipleRunSessions,
             Self::CommitIndeterminate(msg) => StoreError::CommitIndeterminate(msg),
             Self::ProbeHoldUnserved => HttpStoreError::ProbeHoldUnserved.into(),
             Self::Port(refusal) => refusal.into_store(),

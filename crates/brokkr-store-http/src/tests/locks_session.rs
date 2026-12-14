@@ -243,25 +243,27 @@ impl CoordinationStore for FaultCoord {
     ) -> Result<Option<(String, brokkr_store::Generation)>, StoreError> {
         Err(self.err())
     }
-    fn queue_adopt_port(
+    fn queue_adopt_port_pinned(
         &self,
         _: brokkr_store::EntryId,
         _: &str,
         _: brokkr_store::Generation,
         _: &str,
         _: &str,
+        _: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
         match self.0 {
             CoordFault::ReadErr => Ok(()),
             _ => Err(self.err()),
         }
     }
-    fn queue_spawn_port(
+    fn queue_spawn_port_pinned(
         &self,
         _: brokkr_store::EntryId,
         _: &str,
         _: brokkr_store::Generation,
         _: &str,
+        _: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
         match self.0 {
             CoordFault::ReadErr => Ok(()),
@@ -504,7 +506,10 @@ fn assert_projection_rebuild_refuses_split_session(
     use crate::server::http::{Request, Status};
     use crate::wire::WireError;
 
-    for locks in [vec![proof], vec![]] {
+    for (locks, expected) in [
+        (vec![proof], WireError::SplitSessionUnsupported),
+        (vec![], WireError::RunLockHeld),
+    ] {
         let (status, body) = whole(server.answer(&Request {
             path: "/v1/projection/rebuild-from".into(),
             token: Some(super::secret(Scope::Admin).into_bytes()),
@@ -512,10 +517,7 @@ fn assert_projection_rebuild_refuses_split_session(
             body: br#"{"shipped":{"runs":[]}}"#.to_vec(),
         }));
         assert_eq!(status, Status::Conflict);
-        assert_eq!(
-            serde_json::from_str::<WireError>(&body).unwrap(),
-            WireError::SplitSessionUnsupported
-        );
+        assert_eq!(serde_json::from_str::<WireError>(&body).unwrap(), expected);
     }
 }
 
@@ -1184,4 +1186,194 @@ fn sync_pending_leaves_runs_added_after_subject_resolution() {
         reader.pending_cooldown_runs().unwrap(),
         vec![("existing".to_string(), 1), ("racing".to_string(), 1)]
     );
+}
+
+fn claim_launching_sqlite(
+    db_path: &std::path::Path,
+    gen: brokkr_store::Generation,
+    payload: &str,
+    ts: &str,
+) -> brokkr_store::EntryId {
+    use brokkr_store::ports::{
+        ClaimOutcome, ClaimRequest, CoordinationStore, Judgement, OwnedSqlitePorts,
+    };
+    let side = OwnedSqlitePorts::new(brokkr_store::Store::open(db_path).unwrap());
+    let entry = side
+        .enqueue(
+            &brokkr_store::NewEntry {
+                payload,
+                priority: 0,
+                waits: &[],
+            },
+            ts,
+        )
+        .unwrap();
+    let claimed = side
+        .claim_next(
+            &ClaimRequest {
+                worker: "w1",
+                generation: gen,
+                now: ts,
+            },
+            &mut |_| Judgement::Admit,
+        )
+        .unwrap();
+    assert!(matches!(claimed, ClaimOutcome::Claimed(c) if c.id == entry));
+    entry
+}
+
+#[test]
+fn adopt_and_spawn_port_refuse_when_link_port_commits_between_resolution_and_write_sqlite() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use brokkr_store::ports::{CoordinationStore, EventLog, OwnedSqlitePorts};
+    use brokkr_store::{QueueRefusal, StoreError};
+
+    use crate::server::http::{Request, Status};
+    use crate::server::Server;
+    use crate::wire::WireError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("forge.db");
+    let local = OwnedSqlitePorts::new(brokkr_store::Store::open(&db_path).unwrap());
+    for run in ["run-a", "run-b"] {
+        local.create_run(run, &super::manifest(run)).unwrap();
+    }
+    let gen1 = local.dispatch_hold(10).unwrap();
+    let adopt_entry = claim_launching_sqlite(&db_path, gen1, "adopt-race", "2026-12-14T00:00:00Z");
+
+    let server = Server::new(local, config()).unwrap();
+    let (lost_a, _) =
+        server.insert_checked_lock_for_test(LockSubject::Run("run-a".into()), || false);
+    let (lost_b, _) =
+        server.insert_checked_lock_for_test(LockSubject::Run("run-b".into()), || false);
+    let link_once = |entry: brokkr_store::EntryId, run: &'static str| {
+        let linked = Arc::new(AtomicBool::new(false));
+        let linked_cb = Arc::clone(&linked);
+        let path = db_path.clone();
+        let (proof, _) = server.insert_checked_lock_for_test(LockSubject::Dispatch, move || {
+            if !linked_cb.swap(true, Ordering::SeqCst) {
+                let side = OwnedSqlitePorts::new(brokkr_store::Store::open(&path).unwrap());
+                side.queue_link_port(entry, "w1", gen1, run, "concurrent link")
+                    .unwrap();
+            }
+            true
+        });
+        (proof, linked)
+    };
+    let expected = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
+
+    let (dispatch_adopt, linked_adopt) = link_once(adopt_entry, "run-a");
+    let adopt_body = serde_json::to_vec(&crate::body::AdoptReq {
+        step: crate::body::StepReq {
+            lease: crate::body::LeaseReq {
+                entry: adopt_entry.0,
+                worker: "w2".into(),
+                generation: gen1.0,
+            },
+            reason: "adopt".into(),
+        },
+        expected_lease: format!("{}:w1", gen1.0),
+    })
+    .unwrap();
+    let (status, body) = whole(server.answer(&Request {
+        path: "/v1/queue/adopt-port".into(),
+        token: Some(super::secret(Scope::Worker).into_bytes()),
+        locks: vec![dispatch_adopt, lost_a],
+        body: adopt_body,
+    }));
+    assert_eq!(status, Status::Conflict, "body: {body}");
+    assert_eq!(serde_json::from_str::<WireError>(&body).unwrap(), expected);
+    assert!(linked_adopt.load(Ordering::SeqCst));
+    let reader = OwnedSqlitePorts::new(brokkr_store::Store::open(&db_path).unwrap());
+    assert_eq!(
+        reader.queue_entry_claim_lease(adopt_entry).unwrap(),
+        Some((format!("{}:w1", gen1.0), gen1))
+    );
+
+    let spawn_entry = claim_launching_sqlite(&db_path, gen1, "spawn-race", "2026-12-14T00:00:02Z");
+    let (dispatch_spawn, linked_spawn) = link_once(spawn_entry, "run-b");
+    let spawn_body = serde_json::to_vec(&crate::body::StepReq {
+        lease: crate::body::LeaseReq {
+            entry: spawn_entry.0,
+            worker: "w1".into(),
+            generation: gen1.0,
+        },
+        reason: "spawn".into(),
+    })
+    .unwrap();
+    let (status, body) = whole(server.answer(&Request {
+        path: "/v1/queue/spawn-port".into(),
+        token: Some(super::secret(Scope::Worker).into_bytes()),
+        locks: vec![dispatch_spawn, lost_b],
+        body: spawn_body,
+    }));
+    assert_eq!(status, Status::Conflict, "body: {body}");
+    assert_eq!(serde_json::from_str::<WireError>(&body).unwrap(), expected);
+    assert!(linked_spawn.load(Ordering::SeqCst));
+    assert!(!reader.queue_entry_spawned(spawn_entry).unwrap());
+}
+
+#[test]
+fn rebuild_and_sync_distinguish_held_run_lock_and_multiple_run_sessions() {
+    use brokkr_store::ports::{CoordinationStore, EventLog, OwnedSqlitePorts, PortLock};
+
+    use crate::server::http::{Request, Status};
+    use crate::server::Server;
+    use crate::wire::WireError;
+
+    let base_dir = tempfile::tempdir().unwrap();
+    let local = OwnedSqlitePorts::new(
+        brokkr_store::Store::open(&base_dir.path().join("forge.db")).unwrap(),
+    );
+    for run in ["run-a", "run-b"] {
+        local.create_run(run, &super::manifest(run)).unwrap();
+        local.mark_cooldown_pending(run, 1).unwrap();
+    }
+    let server = Server::new(local, config()).unwrap();
+    let sess_dir = tempfile::tempdir().unwrap();
+    let (proof_a, _) = server.insert_lock_for_test(
+        LockSubject::Run("run-a".into()),
+        PortLock::with_session(|| {}, || true, sqlite_session_ports(&sess_dir, "a", None)),
+    );
+
+    // Another client holds run-a -> proofless rebuild refuses with RunLockHeld.
+    let (status, body) = whole(server.answer(&Request {
+        path: "/v1/projection/rebuild-from".into(),
+        token: Some(super::secret(Scope::Admin).into_bytes()),
+        locks: vec![],
+        body: br#"{"shipped":{"runs":[]}}"#.to_vec(),
+    }));
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&body).unwrap(),
+        WireError::RunLockHeld
+    );
+
+    // Two presented run sessions -> rebuild and SyncPending refuse with MultipleRunSessions.
+    let (proof_b, _) = server.insert_lock_for_test(
+        LockSubject::Run("run-b".into()),
+        PortLock::with_session(|| {}, || true, sqlite_session_ports(&sess_dir, "b", None)),
+    );
+    for (path, scope, req_body) in [
+        (
+            "/v1/projection/rebuild-from",
+            Scope::Admin,
+            br#"{"shipped":{"runs":[]}}"#.as_slice(),
+        ),
+        ("/v1/cooldown/sync-pending", Scope::Worker, b"{}".as_slice()),
+    ] {
+        let (status, body) = whole(server.answer(&Request {
+            path: path.into(),
+            token: Some(super::secret(scope).into_bytes()),
+            locks: vec![proof_a, proof_b],
+            body: req_body.to_vec(),
+        }));
+        assert_eq!(status, Status::Conflict, "path={path} body={body}");
+        assert_eq!(
+            serde_json::from_str::<WireError>(&body).unwrap(),
+            WireError::MultipleRunSessions
+        );
+    }
 }

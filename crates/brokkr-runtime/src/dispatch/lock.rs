@@ -76,6 +76,11 @@ impl DispatchPaths {
 }
 
 impl LocalDispatchHold {
+    pub(super) fn guarded<T>(&self, write: impl FnOnce() -> T) -> T {
+        let paths = Arc::clone(&self.paths);
+        brokkr_store::with_sqlite_commit_guard(move || paths.is_intact(), write)
+    }
+
     #[cfg(test)]
     pub(super) fn try_clone(&self) -> std::io::Result<OwnedFd> {
         self._path_lock.try_clone()
@@ -113,6 +118,10 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
+    pub(super) fn guarded<T>(&self, write: impl FnOnce() -> T) -> T {
+        self._held.guarded(write)
+    }
+
     /// Refuse a store whose journal, `named` as the store's own
     /// transaction reads it, is not the one this dispatcher took; a
     /// journal with no id is none it took.
@@ -249,11 +258,7 @@ fn acquire_local_dispatch(
             Ok(pair) => pair,
             Err(refused) => return Ok(Err(refused)),
         };
-    if brokkr_store::probe_sqlite_path(&identity.canonical, display_path)? != identity.inode {
-        return Err(StoreError::JournalIdentityChanged(
-            display_path.to_path_buf(),
-        ));
-    }
+    identity.verify_unchanged(display_path)?;
     let (identity_lock, identity_file) = identity_lock
         .map_or((None, None), |(lock, path, inode)| {
             (Some(lock), Some((path, inode)))
@@ -305,10 +310,7 @@ enum PortDispatchLock {
 impl PortDispatchLock {
     fn guarded<T>(&self, write: impl FnOnce() -> T) -> T {
         match self {
-            Self::File { _held } => {
-                let paths = Arc::clone(&_held.paths);
-                brokkr_store::with_sqlite_commit_guard(move || paths.is_intact(), write)
-            }
+            Self::File { _held } => _held.guarded(write),
             Self::Remote { .. } => write(),
         }
     }

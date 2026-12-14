@@ -1643,3 +1643,4 @@ fn delivery_handlers_refuse_conflicting_store_and_db_before_opening_either() {
 
 #[path = "store_ports_cli/http.rs"]
 mod http;
+mod http_r7;

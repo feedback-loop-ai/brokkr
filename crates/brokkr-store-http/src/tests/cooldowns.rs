@@ -419,3 +419,86 @@ fn unwinding_a_fenced_append_leaves_the_next_append_unfenced() {
         (next.seq, next.event_hash)
     );
 }
+
+#[test]
+fn filtered_sync_over_http_store_delegates_upstream_and_clears_abandoned_writer_marker() {
+    use brokkr_store::ports::{CoordinationStore, EntryPin, EventLog, SqliteCoordinationStore};
+    use brokkr_store::{EntryId, Generation, QueueRefusal, StoreError};
+
+    let upstream = super::Served::split();
+    let upstream_client = upstream.client(Scope::Worker);
+    let manifest = super::manifest("run-a");
+    let ev = super::started("run-a", &manifest);
+    upstream_client
+        .create_run_with_events("run-a", &manifest, &[ev])
+        .unwrap();
+    // Abandoned writer marker at target 2 while run-a head is 1 and no live writer exists.
+    upstream_client
+        .mark_cooldown_pending_writer("run-a", 2, "dead-writer")
+        .unwrap();
+    assert_eq!(
+        upstream_client.pending_cooldown_runs().unwrap(),
+        vec![("run-a".to_string(), 2)]
+    );
+
+    let outer_server =
+        crate::server::Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopping = std::sync::Arc::clone(&stop);
+    let serving = std::thread::spawn(move || {
+        outer_server.serve(&listener, &stopping);
+    });
+    let outer_client = crate::HttpStore::connect(
+        &format!("http://127.0.0.1:{}", addr.port()),
+        crate::Token::new(super::secret(Scope::Worker)).unwrap(),
+    )
+    .unwrap();
+
+    // Hold a lock proof for unrelated run-b so the outer server resolves subjects and calls
+    // `sync_pending_cooldowns_for(&["run-a"])` on its backing `HttpStore`.
+    let unrelated = outer_client.try_lock_run("run-b").unwrap();
+    assert_eq!(journal(&outer_client).sync_pending_cooldowns().unwrap(), 0);
+
+    // Upstream SQLite reconciliation must have cleared the abandoned writer marker on run-a.
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert!(
+        check.pending_cooldown_runs().unwrap().is_empty(),
+        "abandoned-writer marker on run-a must be cleared by upstream SQLite reconciliation"
+    );
+
+    // Empty-slice filtered sync short-circuits cleanly; NotClaimed pins refuse cleanly.
+    assert_eq!(
+        outer_client
+            .sync_pending_cooldowns_for(Some(&[]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        0
+    );
+    assert!(matches!(
+        outer_client.queue_adopt_port_pinned(
+            EntryId(1),
+            "w",
+            Generation(1),
+            "1:w",
+            "r",
+            Some(&EntryPin::NotClaimed)
+        ),
+        Err(StoreError::Queue(QueueRefusal::Superseded(Generation(1))))
+    ));
+    assert!(matches!(
+        outer_client.queue_spawn_port_pinned(
+            EntryId(1),
+            "w",
+            Generation(1),
+            "r",
+            Some(&EntryPin::NotClaimed)
+        ),
+        Err(StoreError::Queue(QueueRefusal::Superseded(Generation(1))))
+    ));
+
+    drop(unrelated);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    serving.join().unwrap();
+}
