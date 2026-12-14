@@ -354,14 +354,6 @@ pub(in crate::engine) fn unhurried() -> Instant {
     Instant::now() + STARTUP
 }
 
-/// The deadline of a seal whose claim is about its deadline: a hook waits
-/// it out once the seal is committed or as it retires, so the test's run
-/// spends it whole. Five seconds from now, short enough to spend, and long
-/// enough that the steps before the commit finish first (#1099, #1124).
-fn to_outlast() -> Instant {
-    Instant::now() + Duration::from_secs(5)
-}
-
 /// A run of `worktree` that protects its evidence and starts no writer,
 /// its attempt standing in `home`'s coordination root, as its reservation
 /// shows it to every later admission: its lease.

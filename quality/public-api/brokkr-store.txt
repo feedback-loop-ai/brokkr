@@ -1794,6 +1794,7 @@ pub type brokkr_store::Wait::Err = brokkr_store::NotAWait
 pub fn brokkr_store::Wait::from_str(&str) -> core::result::Result<Self, Self::Err>
 pub const brokkr_store::DATABASE_SCHEMA: u32
 pub const brokkr_store::RUN_ID_MAX: usize
+pub fn brokkr_store::admit_queue_command(brokkr_store::EntryId, brokkr_store::EntryState, brokkr_store::QueueCommand) -> core::result::Result<(), brokkr_store::QueueRefusal>
 pub fn brokkr_store::canonical_worktree_path(&std::path::Path) -> core::result::Result<std::path::PathBuf, brokkr_store::WorktreeRefusal>
 pub fn brokkr_store::claim_stands(brokkr_store::Claim, brokkr_store::Generation, &str) -> impl core::ops::function::FnMut(&rusqlite::transaction::Transaction<'_>) -> core::result::Result<(), brokkr_store::StoreError> + '_
 pub fn brokkr_store::decode_worktree_row(&str, alloc::string::String, alloc::string::String, alloc::string::String, &str, &str, alloc::string::String) -> core::result::Result<brokkr_store::TreeRecord, brokkr_store::WorktreeRefusal>

@@ -3,12 +3,14 @@
 
 mod encoding;
 pub(crate) use encoding::{decode_pg_text, encode_pg_text, jsonb_param};
+mod event_indexes;
+use event_indexes::{event_log_extra_indexes, ExtraIndexSpec, EVENT_TABLE};
+pub(crate) use event_indexes::{
+    seat_candidate_predicate, terminal_predicate, CHECKPOINT_ATTEMPT_KEY_EXPR,
+    CHECKPOINT_PREDICATE, FIRST_STARTED_PREDICATE,
+};
 
 use std::collections::BTreeMap;
-
-use brokkr_core::envelope::EventType;
-use brokkr_core::fold::TERMINAL_EVENTS;
-use brokkr_store::ports::SEAT_CANDIDATE_KINDS;
 
 use crate::wire::PgClient;
 use crate::PgError;
@@ -141,12 +143,6 @@ pub(crate) struct CheckSpec {
     pub(crate) expr: &'static str,
 }
 
-struct ExtraIndexSpec {
-    name: &'static str,
-    create_sql: String,
-    required_tokens: Vec<String>,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct TableSpec {
     pub(crate) name: &'static str,
@@ -245,120 +241,6 @@ impl SchemaKind {
     }
 }
 
-fn event_log_extra_indexes() -> Vec<ExtraIndexSpec> {
-    let seq = "(run_id, seq)";
-    vec![
-        event_candidate_index("brokkr_events_terminal_idx", terminal_event_names()),
-        event_candidate_index(
-            "brokkr_events_seat_candidates_idx",
-            event_names(SEAT_CANDIDATE_KINDS),
-        ),
-        event_log_index(
-            "brokkr_events_started_idx",
-            seq,
-            FIRST_STARTED_PREDICATE,
-            ["envelope is null", "'run/started'", "event_type"],
-        ),
-        event_log_index(
-            "brokkr_events_checkpoint_attempt_idx",
-            &format!("(run_id, ({CHECKPOINT_ATTEMPT_KEY_EXPR}), seq)"),
-            CHECKPOINT_PREDICATE,
-            [
-                "md5(",
-                "'effect/checkpointed'",
-                "'attempt_id'",
-                "envelope is not null",
-                "event_type",
-            ],
-        ),
-        event_log_index(
-            "brokkr_events_nul_envelope_idx",
-            seq,
-            "envelope IS NULL",
-            ["envelope is null"],
-        ),
-    ]
-}
-
-/// Candidate `run/started` predicate over `brokkr_events` (including
-/// `envelope IS NULL` for `\u0000`-bearing rows and both `envelope->>'type'`
-/// and `event_type`), shared by `brokkr_events_started_idx` and
-/// `event_log::load_first_started` (decision 0071 ruling 5). Callers always
-/// parse canonical `envelope_json` to decide event type and payload.
-pub(crate) const FIRST_STARTED_PREDICATE: &str =
-    "envelope IS NULL OR (envelope->>'type') = 'run/started' OR event_type = 'run/started'";
-
-/// Candidate non-NUL `effect/checkpointed` predicate over `brokkr_events`,
-/// shared by `brokkr_events_checkpoint_attempt_idx` and
-/// `event_log::load_marked_members` (decision 0071 ruling 5). NUL-bearing rows
-/// (`envelope IS NULL`) are indexed separately by
-/// `brokkr_events_nul_envelope_idx`, and callers always parse canonical
-/// `envelope_json` before recording any checkpoint mark.
-pub(crate) const CHECKPOINT_PREDICATE: &str =
-    "envelope IS NOT NULL AND ((envelope->>'type') = 'effect/checkpointed' OR event_type = 'effect/checkpointed')";
-
-/// Fixed-width (32-byte MD5) checkpoint `attempt_id` expression over JSONB
-/// `brokkr_events.envelope`: avoids PostgreSQL's 2704-byte B-tree tuple
-/// ceiling for 16 KiB+ `attempt_id` values without calling `json ->>` on
-/// `\u0000`-bearing `envelope_json` (which raises SQLSTATE `22P05`). Shared by
-/// `brokkr_events_checkpoint_attempt_idx` and `event_log::load_marked_members`
-/// (decision 0071 ruling 5).
-pub(crate) const CHECKPOINT_ATTEMPT_KEY_EXPR: &str = "md5(COALESCE(
-    CASE WHEN jsonb_typeof(envelope->'payload'->'attempt_id') = 'string'
-         THEN envelope->'payload'->>'attempt_id'
-    END,
-    ''
-))";
-
-/// Candidate terminal-event predicate over `brokkr_events` (including
-/// `envelope IS NULL` for `\u0000`-bearing rows so PostgreSQL never runs
-/// `json ->>` on `\u0000` payloads). Shared by `brokkr_events_terminal_idx`
-/// and `event_log::load_terminal_status` (decision 0071 ruling 5). Callers
-/// always parse canonical `envelope_json` to confirm terminal status.
-pub(crate) fn terminal_predicate() -> String {
-    event_candidate_predicate(&terminal_event_names())
-}
-
-/// Seat-record candidates, including NUL-bearing rows and either stored
-/// representation of the event type. Validation reads the canonical envelope.
-pub(crate) fn seat_candidate_predicate() -> String {
-    event_candidate_predicate(&event_names(SEAT_CANDIDATE_KINDS))
-}
-
-fn terminal_event_names() -> Vec<String> {
-    event_names(TERMINAL_EVENTS.map(|(event, _)| event))
-}
-
-fn event_names<const N: usize>(events: [EventType; N]) -> Vec<String> {
-    events.map(|event| format!("'{}'", event.as_str())).into()
-}
-
-fn event_candidate_predicate(names: &[String]) -> String {
-    let list = names.join(", ");
-    format!("envelope IS NULL OR (envelope->>'type') IN ({list}) OR event_type IN ({list})")
-}
-
-fn event_candidate_index(name: &'static str, mut names: Vec<String>) -> ExtraIndexSpec {
-    let predicate = event_candidate_predicate(&names);
-    names.extend(["envelope is null".into(), "event_type".into()]);
-    event_log_index(name, "(run_id, seq)", &predicate, names)
-}
-
-fn event_log_index(
-    name: &'static str,
-    keys: &str,
-    predicate: &str,
-    tokens: impl IntoIterator<Item = impl Into<String>>,
-) -> ExtraIndexSpec {
-    ExtraIndexSpec {
-        name,
-        create_sql: format!(
-            "CREATE INDEX IF NOT EXISTS {name} ON {EVENT_TABLE} {keys} WHERE {predicate}"
-        ),
-        required_tokens: tokens.into_iter().map(Into::into).collect(),
-    }
-}
-
 pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
     name: "brokkr_pg_schema_meta",
     columns: &[
@@ -370,10 +252,48 @@ pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
     indexes: &[],
 };
 
-const EVENT_TABLE: &str = "brokkr_events";
+pub(crate) const QUEUE_AUDIT_COLUMNS: [ColumnSpec; 5] = [
+    col!("seq", BigSerial, false, "PRIMARY KEY"),
+    col!(
+        "entry_id",
+        BigInt,
+        false,
+        "REFERENCES brokkr_queue_entries(id)"
+    ),
+    col!("operator", Text, false, ""),
+    col!("reason", Text, false, ""),
+    col!("recorded_at", Text, false, ""),
+];
+
+const QUEUE_REPIN_COLUMNS: [ColumnSpec; 6] = [
+    QUEUE_AUDIT_COLUMNS[0],
+    QUEUE_AUDIT_COLUMNS[1],
+    col!("payload", Text, false, ""),
+    QUEUE_AUDIT_COLUMNS[2],
+    QUEUE_AUDIT_COLUMNS[3],
+    QUEUE_AUDIT_COLUMNS[4],
+];
+
+pub(crate) const fn queue_audit_table(
+    name: &'static str,
+    columns: &'static [ColumnSpec],
+    indexes: &'static [&'static str],
+) -> TableSpec {
+    TableSpec {
+        name,
+        columns,
+        checks: &[],
+        table_constraints: &[],
+        indexes,
+    }
+}
+
+mod merges;
+use merges::verify_queue_merges_columns;
+pub(crate) use merges::{queue_merges_table_exists, QUEUE_MERGES_TABLE};
 
 mod worktrees;
-use worktrees::{verify_no_stale_worktree_branch_index, ADDITIVE_COORDINATION_TABLES};
+use worktrees::{verify_no_stale_worktree_branch_index, WORKTREES_TABLE};
 pub(crate) use worktrees::{
     WORKTREES_BRANCH_CONSTRAINT, WORKTREES_PATH_CONSTRAINT, WORKTREES_PKEY_CONSTRAINT,
 };
@@ -580,26 +500,10 @@ const COORDINATION_TABLES: &[TableSpec] = &[
         table_constraints: &[],
         indexes: &[],
     },
-    TableSpec {
-        name: "brokkr_queue_repins",
-        columns: &[
-            col!("seq", BigSerial, false, "PRIMARY KEY"),
-            col!(
-                "entry_id",
-                BigInt,
-                false,
-                "REFERENCES brokkr_queue_entries(id)"
-            ),
-            col!("payload", Text, false, ""),
-            col!("operator", Text, false, ""),
-            col!("reason", Text, false, ""),
-            col!("recorded_at", Text, false, ""),
-        ],
-        checks: &[],
-        table_constraints: &[],
-        indexes: &[],
-    },
+    queue_audit_table("brokkr_queue_repins", &QUEUE_REPIN_COLUMNS, &[]),
 ];
+
+const ADDITIVE_COORDINATION_TABLES: &[TableSpec] = &[WORKTREES_TABLE, merges::QUEUE_MERGES_SPEC];
 
 pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
     client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err)
@@ -651,8 +555,8 @@ pub(crate) fn verify_schema_read_only(
                 verify_table_checks(tx, table)?;
             }
             for table in kind.additive_tables() {
-                if table_exists(tx, table.name)? {
-                    verify_table_columns(tx, table)?;
+                if additive_table_exists(tx, table.name)? {
+                    verify_additive_table_columns_read_only(tx, table)?;
                     verify_table_checks(tx, table)?;
                     verify_no_stale_worktree_branch_index(tx, table)?;
                 }
@@ -663,27 +567,74 @@ pub(crate) fn verify_schema_read_only(
     )
 }
 
+fn additive_table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError> {
+    if table == QUEUE_MERGES_TABLE {
+        queue_merges_table_exists(tx)
+    } else {
+        table_exists(tx, table)
+    }
+}
+
+fn verify_additive_table_columns_read_only(
+    tx: &mut PgClient,
+    table: &TableSpec,
+) -> Result<(), PgError> {
+    if table.name == QUEUE_MERGES_TABLE {
+        verify_queue_merges_columns(tx, table)
+    } else {
+        verify_table_columns(tx, table)
+    }
+}
+
 pub(crate) fn table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError> {
     let res = tx.query(SELECT_TABLE_COLUMNS_SQL, &[Some(table)])?;
     Ok(!res.rows.is_empty())
 }
 
+pub(super) enum ObservedColumn<'a> {
+    Readable {
+        data_type: &'a str,
+        is_nullable: &'a str,
+    },
+    Unreadable,
+}
+
 fn verify_table_columns(tx: &mut PgClient, table: &TableSpec) -> Result<(), PgError> {
     let res = tx.query(SELECT_TABLE_COLUMNS_SQL, &[Some(table.name)])?;
-    let mut present = BTreeMap::new();
+    let mut observed = BTreeMap::new();
     for row in &res.rows {
-        present.insert(row.get_str(0)?, (row.get_str(1)?, row.get_str(2)?));
+        observed.insert(
+            row.get_str(0)?,
+            ObservedColumn::Readable {
+                data_type: row.get_str(1)?,
+                is_nullable: row.get_str(2)?,
+            },
+        );
     }
+    check_table_columns(table, &observed)
+}
+
+pub(super) fn check_table_columns(
+    table: &TableSpec,
+    observed: &BTreeMap<&str, ObservedColumn<'_>>,
+) -> Result<(), PgError> {
     for col in table.columns {
-        let Some(&(actual_type, actual_nullable)) = present.get(col.name) else {
+        let Some(entry) = observed.get(col.name) else {
             return Err(PgError::IncompatibleSchema(format!(
                 "table '{}' missing required column '{}'",
                 table.name, col.name
             )));
         };
+        let ObservedColumn::Readable {
+            data_type: actual_type,
+            is_nullable: actual_nullable,
+        } = entry
+        else {
+            return Err(PgError::insufficient_privilege(table.name));
+        };
         let want_type = col.col_type.information_schema_type();
         let want_nullable = col.is_nullable_word();
-        if actual_type != want_type || actual_nullable != want_nullable {
+        if *actual_type != want_type || *actual_nullable != want_nullable {
             return Err(PgError::IncompatibleSchema(format!(
                 "table '{}' column '{}' has ({actual_type}, nullable={actual_nullable}), expected ({want_type}, nullable={want_nullable})",
                 table.name, col.name

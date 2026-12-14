@@ -5,7 +5,7 @@
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventType;
-use brokkr_store::ports::{CoordinationStore, NewEvent, SqliteCoordinationStore};
+use brokkr_store::ports::{ClaimOutcome, CoordinationStore, NewEvent, SqliteCoordinationStore};
 use brokkr_store::{EntryId, EntryState, QueueEntry, QueueRefusal, Store, StoreError, WaitOn};
 use brokkr_store_pg::test_support::{claim_admitting, MockPgServer};
 use brokkr_store_pg::PgStore;
@@ -92,12 +92,19 @@ fn list_of(workspace: &Path, words: &[&str]) -> (String, String) {
     )
 }
 
-/// All `brokkr queue list` says on stderr over the backend `label` names.
+/// All `brokkr queue list` says on stderr over an `fs:` backend.
 fn unjudged_notice(label: &str) -> String {
     format!(
         "{label}: admission is not judged over this backend; the queue is shown as stored, and \
-         `move`, `hold`, `drop` and the other commands that change an entry act on the SQLite \
-         journal only\n"
+         `judge`, `move`, `hold`, `release`, `drop` and `merged` act on the SQLite journal only\n"
+    )
+}
+
+/// All `brokkr queue list` says on stderr over a `postgres://` backend.
+fn unjudged_notice_pg(label: &str) -> String {
+    format!(
+        "{label}: admission is not judged over this backend; the queue is shown as stored, and \
+         `judge`, `move`, `hold`, `release` and `drop` act on the SQLite journal only\n"
     )
 }
 
@@ -420,9 +427,9 @@ fn a_postgres_target_queues_and_reads_without_writing_on_a_read() {
     let before = server.db.lock().unwrap().queries.len();
 
     let (printed, said) = list_of(ws, &["--store", &url]);
-    assert!(
-        said.starts_with("postgres://brokkr:***@127.0.0.1:"),
-        "{said}"
+    assert_eq!(
+        said,
+        unjudged_notice_pg(&crate::store_target::pg_label(&server.config()))
     );
     assert!(
         !said.contains(":pw@"),
@@ -484,14 +491,14 @@ fn a_claimed_entry_alone_carries_no_admission_over_a_backend() {
     );
 }
 
-/// The commands that go through [`journal_only`]: each accepts `--store`
-/// and acts on the SQLite journal only.
-const JOURNAL_COMMANDS: [&[&str]; 6] = [
+const MERGE_COMMAND: &[&str] = &["merged", "1", "--reason", "r"];
+
+/// The commands that act on the SQLite journal only for every target.
+const JOURNAL_COMMANDS: [&[&str]; 5] = [
     &["move", "1", "--to", "1", "--reason", "r"],
     &["hold", "1", "--reason", "r"],
     &["release", "1", "--reason", "r"],
     &["drop", "1", "--reason", "r"],
-    &["merged", "1", "--reason", "r"],
     &["judge", "--reason", "r"],
 ];
 
@@ -560,9 +567,15 @@ fn mapped_host_with_entry() -> (Host, PathBuf, String, PathBuf) {
     (host, store, target, journal)
 }
 
+fn refused_commands(target: &str) -> impl Iterator<Item = &'static [&'static str]> {
+    JOURNAL_COMMANDS
+        .into_iter()
+        .chain(target.starts_with("fs:").then_some(MERGE_COMMAND))
+}
+
 fn assert_all_refused_with_flag(ws: &Path, targets: &[(&str, String)]) {
     for (flag, label) in targets {
-        for words in JOURNAL_COMMANDS {
+        for words in refused_commands(flag) {
             let argv = [words, &["--store", flag]].concat();
             let err = queue_of(ws, &argv).unwrap_err();
             assert_refused_journal_only(&err, TargetSource::Flag, label, &argv);
@@ -587,7 +600,7 @@ fn a_command_with_no_backend_form_refuses_a_backend_the_environment_names() {
     ];
     for (url, label) in named {
         host.env.set("BROKKR_STORE_URL", url);
-        for words in JOURNAL_COMMANDS {
+        for words in refused_commands(url) {
             let err = queue_of(ws, words).unwrap_err();
             assert_refused_journal_only(&err, TargetSource::Env, &label, words);
         }
@@ -601,6 +614,42 @@ fn a_command_with_no_backend_form_refuses_a_backend_the_environment_names() {
     queue_of(ws, &words).unwrap();
     let held = Store::open(&journal).unwrap().queue_list().unwrap();
     assert_eq!(held[0].state, EntryState::Held);
+}
+
+#[test]
+fn queue_merged_records_on_the_selected_postgres_store() {
+    let mut host = Host::new();
+    let ws = host.dir.path();
+    let (srv, target) = mock_pg();
+    add(ws, &target, "prerequisite", &[]);
+    let pg = PgStore::connect(&srv.config()).unwrap();
+    let id = EntryId(1);
+    let now = "2026-12-01T10:00:00Z";
+    let ClaimOutcome::Claimed(claim) = claim_admitting(&pg, "worker", now).unwrap() else {
+        panic!("expected a claim");
+    };
+    assert_eq!(claim.id, id);
+    pg.queue_link_port(id, "worker", claim.generation, "run-1", "linked")
+        .unwrap();
+
+    let args = [MERGE_COMMAND, &["--store", &target]].concat();
+    assert_eq!(queue_of(ws, &args).unwrap(), ExitCode::SUCCESS);
+    assert_eq!(
+        pg.queue_entry(id).unwrap().state,
+        EntryState::Claimed {
+            run: "run-1".into(),
+            merged: true
+        }
+    );
+
+    host.env.set("BROKKR_STORE_URL", &target);
+    queue_of(host.ws(), &["merged", "1", "--reason", "also checked"]).unwrap();
+    let db = srv.db.lock().unwrap();
+    let reasons: Vec<_> = db.queue_merges[&id.0]
+        .iter()
+        .map(|(_, reason, _)| reason.as_str())
+        .collect();
+    assert_eq!(reasons, ["r", "also checked"]);
 }
 
 /// Every command that goes through [`journal_only`] accepts `--store`,
@@ -640,7 +689,7 @@ fn each_journal_only_command_refuses_a_backend_flag_without_touching_any_store()
     assert!(!missing.exists());
 
     // `--store` conflicts with `--db` on every journal-only command.
-    for words in JOURNAL_COMMANDS {
+    for words in refused_commands(&target) {
         let argv = [
             &["brokkr", "queue"][..],
             words,

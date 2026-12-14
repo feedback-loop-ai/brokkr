@@ -8,14 +8,12 @@ use crate::error::PgError;
 use crate::schema::encode_pg_text;
 use crate::wire::{PgClient, PgRow};
 
-use super::{decoded_text_col, query_entry_row};
+use super::{decoded_text_col, query_entry_row, SELECT_ENTRY_STATUS_FOR_UPDATE_SQL};
 
 const SELECT_ENTRY_LATCH_SQL: &str =
     "SELECT seq, finding FROM brokkr_queue_latches WHERE entry_id = $1::bigint AND released_at IS NULL ORDER BY seq DESC LIMIT 1";
 const SELECT_ENTRY_PIN_SQL: &str =
     "SELECT MAX(seq) FROM brokkr_queue_repins WHERE entry_id = $1::bigint";
-const SELECT_ENTRY_STATUS_FOR_UPDATE_SQL: &str =
-    "SELECT status, run_id FROM brokkr_queue_entries WHERE id = $1::bigint FOR UPDATE";
 const INSERT_QUEUE_LATCH_SQL: &str =
     "INSERT INTO brokkr_queue_latches (entry_id, finding, operator, reason, recorded_at) VALUES ($1::bigint, $2, $3, $4, $5)";
 const UPDATE_QUEUE_REPIN_SQL: &str =

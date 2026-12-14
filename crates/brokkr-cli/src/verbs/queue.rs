@@ -27,6 +27,7 @@ use crate::cli_args::{
     QueueShowArgs,
 };
 use crate::render::Safe;
+use crate::store_target::StoreTarget;
 use crate::{open_journal, Access, Exit, Invocation};
 
 mod cooldowns;
@@ -180,15 +181,9 @@ pub(super) fn attributed<T>(reason: &str, act: impl FnOnce(Attribution<'_>) -> T
     })
 }
 
-/// Open the journal for an entry-changing queue command, refusing any
-/// backend named by `--store` or `BROKKR_STORE_URL` before opening.
-fn open_entry_journal(
-    workspace: &Path,
-    args: QueueEntryArgs,
-) -> Result<(brokkr_store::EntryId, String, brokkr_store::Store)> {
-    let journal = journal_only(args.journal, args.backend.store.as_deref())?.journal(workspace)?;
-    let store = open_journal(&journal, Access::Append)?;
-    Ok((args.entry, args.reason, store))
+/// Open an entry command's resolved SQLite journal for writing.
+fn open_entry_journal(workspace: &Path, journal: JournalArgs) -> Result<brokkr_store::Store> {
+    open_journal(&journal.journal(workspace)?, Access::Append)
 }
 
 /// `brokkr queue move|hold|release|drop|merged`.
@@ -198,8 +193,24 @@ fn change(
     command: QueueCommand,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
-    let (entry, reason, mut store) = open_entry_journal(workspace, args)?;
-    let place = attributed(&reason, |by| store.queue_command(entry, command, by))?;
+    let QueueEntryArgs {
+        entry,
+        reason,
+        journal,
+        backend,
+    } = args;
+    let named = backend.store.as_deref();
+    let target = port::entry_target(&journal, named)?;
+    let place = if let (QueueCommand::Merged, Some(StoreTarget::Postgres(cfg))) = (command, &target)
+    {
+        crate::validate_realms(workspace, journal.realms.as_deref())?;
+        attributed(&reason, |by| port::record_merge(cfg, entry, by))?;
+        None
+    } else {
+        let journal = port::journal_target(journal, named, target)?;
+        let mut store = open_entry_journal(workspace, journal)?;
+        attributed(&reason, |by| store.queue_command(entry, command, by))?
+    };
     let said = match command {
         // Priority orders first, so the place held can be other than the
         // place asked for: say the one the command journaled.
@@ -290,9 +301,9 @@ fn list(
     writeln!(
         stderr,
         "{}: admission is not judged over this backend; the queue is shown as stored, and \
-         `move`, `hold`, `drop` and the other commands that change an entry act on the SQLite \
-         journal only",
-        coordination.label()
+         {} act on the SQLite journal only",
+        coordination.label(),
+        coordination.journal_only_commands()
     )?;
     show(&entries, &[], json, out, stderr)
 }
