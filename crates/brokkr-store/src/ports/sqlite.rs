@@ -38,10 +38,10 @@ use super::sqlite_probes::{
     read_prior_seat_events, read_verified_range, CarriedCache,
 };
 use super::{
-    checked_seq, divergent, lease_text, manifest_meta, parse_clock, read_verified_log,
+    checked_seq, divergent, lease_text, manifest_meta, parse_clock, read_verified_log_checked,
     started_feature, started_feature_of, validate_append_batch, validate_append_batch_bounded,
     validate_import_stream, validate_manifest, BoundedAppendChecks, ClaimLease, CoordinationStore,
-    EventLog, ProjectionStore, VerifiedRun,
+    EventLog, ProjectionStore, RebuildCheck, VerifiedRun,
 };
 
 const RUN_CLAIM_LEASE_PREFIX: &str = "run_claim_lease:";
@@ -76,6 +76,10 @@ const UPDATE_STARTED_META: &str = "UPDATE runs
      WHERE run_id = ?1";
 const LOCAL_RUNS: &str = "SELECT run_id FROM runs
      UNION SELECT DISTINCT run_id FROM events
+     ORDER BY run_id";
+const REBUILD_LOCAL_RUNS: &str = "SELECT run_id FROM runs
+     UNION SELECT DISTINCT run_id FROM events
+     UNION SELECT run_id FROM run_summary
      ORDER BY run_id";
 const PROJECTION_TABLES: [&str; 5] = [
     "run_summary",
@@ -747,9 +751,21 @@ pub(super) fn rebuild_from_cached(
     carried_cache: &RefCell<CarriedCache>,
     log: &dyn EventLog,
 ) -> Result<u64, StoreError> {
+    rebuild_from_cached_checked(store, carried_cache, log, &mut |_| Ok(()))
+}
+
+pub(super) fn rebuild_from_cached_checked(
+    store: &Store,
+    carried_cache: &RefCell<CarriedCache>,
+    log: &dyn EventLog,
+    check: RebuildCheck<'_>,
+) -> Result<u64, StoreError> {
     let total = patiently("rebuild", store.patience, &store.path, || {
         let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
-        let verified = read_verified_log(log)?;
+        for run_id in query_strings(&tx, REBUILD_LOCAL_RUNS)? {
+            check(&run_id)?;
+        }
+        let verified = read_verified_log_checked(log, check)?;
         verify_local_events_match(&tx, &verified)?;
         clear_projections(&tx)?;
         let mut total = 0u64;
@@ -780,6 +796,14 @@ impl ProjectionStore for SqlitePorts<'_> {
 
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
         rebuild_from_cached(self.store(), &self.0.carried, log)
+    }
+
+    fn rebuild_from_checked(
+        &self,
+        log: &dyn EventLog,
+        check: RebuildCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        rebuild_from_cached_checked(self.store(), &self.0.carried, log, check)
     }
 }
 

@@ -12,7 +12,7 @@
 //! PostgreSQL database via [`PgStore`], directly inside
 //! [`brokkr_store::ports::Journal`].
 
-use brokkr_store::ports::{ClearAppend, PendingEvents};
+use brokkr_store::ports::{ClearAppend, PendingEvents, RebuildCheck};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -225,6 +225,14 @@ macro_rules! impl_pg_projection_store {
 
             fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
                 projection::rebuild_from(&mut lock_client(&self.$field), log)
+            }
+
+            fn rebuild_from_checked(
+                &self,
+                log: &dyn EventLog,
+                check: RebuildCheck<'_>,
+            ) -> Result<u64, StoreError> {
+                projection::rebuild_from_checked(&mut lock_client(&self.$field), log, check)
             }
         }
     };

@@ -53,8 +53,12 @@ holds the lockfile to.
 ### Ruling 2 — The `/v1` contract maps one operation to one port method
 
 Every storage operation is one `POST /v1/<port>/<name>` (`event-log`,
-`projection`, `queue`, `cooldown`, `lift`, `lock`), its arguments one closed
-JSON body (`deny_unknown_fields`) and its result one JSON value. The table
+`projection`, `queue`, `cooldown`, `lift`, `lock`). Its request is a closed
+JSON envelope (`deny_unknown_fields`) of `{locks, expected_log_id, body}` —
+optional `locks` carrying the client's held lock proofs (ruling 4.4), optional
+`expected_log_id` pinning the expected serving log identity on forwarded
+rebuild traffic, and `body` carrying the operation's own closed JSON arguments
+(`deny_unknown_fields`) — and its result is one JSON value. The table
 of operations, with each path and scope, is written once and read by both
 sides. A port type `brokkr-store` gives no serde is mirrored field for
 field with a total conversion each way; an instant travels as whole Unix
@@ -68,11 +72,14 @@ A rebuild uses the authenticated read-only `event-log/identity` operation to
 get a remote source's serving instance identifier (a non-proxy server issues
 one per instance that changes when the server restarts, and a proxy forwards
 its upstream's). The destination accepts that identifier only when it serves
-the same instance, and carries the accepted identifier through to both
-forwarded served rebuilds and upstream event-log reads, so URL aliases, proxies
-and split HTTP-log targets rebuild against the accepted instance inside the
-projection write transaction. When the source is local, the rebuild ships the
-source's verified runs whole. When a remote source's per-instance identifier
+the same instance, and carries the accepted identifier in `expected_log_id`
+through to forwarded served rebuilds and upstream event-log reads whenever its
+own event log is remote, so URL aliases, proxies and split HTTP-log targets
+rebuild against the accepted instance inside the projection write transaction.
+A server whose own event log is local verifies `expected_log_id` against its
+own identity without forwarding it to a remote projection, and a shipped
+rebuild that carries `expected_log_id` is refused with `400`. When the source
+is local, the rebuild ships the source's verified runs whole. When a remote source's per-instance identifier
 does not match the destination's, the rebuild is refused rather than run across
 servers. A change to a published body, path or meaning is a `/v2`, never an
 edit of `/v1`.

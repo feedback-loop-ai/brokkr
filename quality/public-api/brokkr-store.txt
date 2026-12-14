@@ -267,6 +267,7 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::store_mut(&mut self) -> &mut brokk
 impl brokkr_store::ports::CoordinationStore for brokkr_store::ports::OwnedSqlitePorts
 pub fn brokkr_store::ports::OwnedSqlitePorts::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::append_round(&self, brokkr_store::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::StoreError>
@@ -308,6 +309,7 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::queue_repin(&self, brokkr_store::E
 pub fn brokkr_store::ports::OwnedSqlitePorts::queue_spawn_port(&self, brokkr_store::EntryId, &str, brokkr_store::Generation, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 impl brokkr_store::ports::EventLog for brokkr_store::ports::OwnedSqlitePorts
@@ -328,6 +330,7 @@ impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::OwnedSqlitePo
 pub fn brokkr_store::ports::OwnedSqlitePorts::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub struct brokkr_store::ports::Pending
 pub brokkr_store::ports::Pending::added_at: alloc::string::String
 pub brokkr_store::ports::Pending::id: brokkr_store::EntryId
@@ -366,6 +369,7 @@ pub fn brokkr_store::ports::SqliteCoordinationStore::sync_cooldowns_from(&self, 
 impl brokkr_store::ports::CoordinationStore for brokkr_store::ports::SqliteCoordinationStore
 pub fn brokkr_store::ports::SqliteCoordinationStore::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteCoordinationStore::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::append_round(&self, brokkr_store::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::StoreError>
@@ -407,6 +411,7 @@ pub fn brokkr_store::ports::SqliteCoordinationStore::queue_repin(&self, brokkr_s
 pub fn brokkr_store::ports::SqliteCoordinationStore::queue_spawn_port(&self, brokkr_store::EntryId, &str, brokkr_store::Generation, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteCoordinationStore::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub struct brokkr_store::ports::SqlitePorts<'a>(_)
@@ -415,6 +420,7 @@ pub fn brokkr_store::ports::SqlitePorts<'a>::new(&'a brokkr_store::Store) -> Sel
 impl brokkr_store::ports::CoordinationStore for brokkr_store::ports::SqlitePorts<'_>
 pub fn brokkr_store::ports::SqlitePorts<'_>::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::append_round(&self, brokkr_store::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::StoreError>
@@ -456,6 +462,7 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::queue_repin(&self, brokkr_store::En
 pub fn brokkr_store::ports::SqlitePorts<'_>::queue_spawn_port(&self, brokkr_store::EntryId, &str, brokkr_store::Generation, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 impl brokkr_store::ports::EventLog for brokkr_store::ports::SqlitePorts<'_>
@@ -476,6 +483,7 @@ impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqlitePorts<'
 pub fn brokkr_store::ports::SqlitePorts<'_>::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub struct brokkr_store::ports::SqliteProjectionStore
 impl brokkr_store::ports::SqliteProjectionStore
 pub fn brokkr_store::ports::SqliteProjectionStore::inspect_read_only(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), brokkr_store::StoreError>
@@ -488,10 +496,12 @@ impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqliteProject
 pub fn brokkr_store::ports::SqliteProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteProjectionStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub const brokkr_store::ports::SEAT_CANDIDATE_KINDS: [brokkr_core::envelope::EventType; 4]
 pub trait brokkr_store::ports::CoordinationStore
 pub fn brokkr_store::ports::CoordinationStore::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn brokkr_store::ports::CoordinationStore::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::append_round(&self, brokkr_store::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::StoreError>
@@ -533,11 +543,13 @@ pub fn brokkr_store::ports::CoordinationStore::queue_repin(&self, brokkr_store::
 pub fn brokkr_store::ports::CoordinationStore::queue_spawn_port(&self, brokkr_store::EntryId, &str, brokkr_store::Generation, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::CoordinationStore::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub fn brokkr_store::ports::CoordinationStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 impl brokkr_store::ports::CoordinationStore for brokkr_store::ports::OwnedSqlitePorts
 pub fn brokkr_store::ports::OwnedSqlitePorts::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::append_round(&self, brokkr_store::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::StoreError>
@@ -579,11 +591,13 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::queue_repin(&self, brokkr_store::E
 pub fn brokkr_store::ports::OwnedSqlitePorts::queue_spawn_port(&self, brokkr_store::EntryId, &str, brokkr_store::Generation, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 impl brokkr_store::ports::CoordinationStore for brokkr_store::ports::SqliteCoordinationStore
 pub fn brokkr_store::ports::SqliteCoordinationStore::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteCoordinationStore::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::append_round(&self, brokkr_store::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::StoreError>
@@ -625,11 +639,13 @@ pub fn brokkr_store::ports::SqliteCoordinationStore::queue_repin(&self, brokkr_s
 pub fn brokkr_store::ports::SqliteCoordinationStore::queue_spawn_port(&self, brokkr_store::EntryId, &str, brokkr_store::Generation, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteCoordinationStore::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 impl brokkr_store::ports::CoordinationStore for brokkr_store::ports::SqlitePorts<'_>
 pub fn brokkr_store::ports::SqlitePorts<'_>::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::append_round(&self, brokkr_store::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::StoreError>
@@ -671,11 +687,13 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::queue_repin(&self, brokkr_store::En
 pub fn brokkr_store::ports::SqlitePorts<'_>::queue_spawn_port(&self, brokkr_store::EntryId, &str, brokkr_store::Generation, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 impl<T: brokkr_store::ports::CoordinationStore + ?core::marker::Sized> brokkr_store::ports::CoordinationStore for &T
 pub fn &T::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn &T::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn &T::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn &T::append_round(&self, brokkr_store::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn &T::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn &T::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::StoreError>
@@ -717,11 +735,13 @@ pub fn &T::queue_repin(&self, brokkr_store::EntryId, &str, brokkr_store::Seen, b
 pub fn &T::queue_spawn_port(&self, brokkr_store::EntryId, &str, brokkr_store::Generation, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn &T::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn &T::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub fn &T::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 impl<T: brokkr_store::ports::CoordinationStore + ?core::marker::Sized> brokkr_store::ports::CoordinationStore for alloc::boxed::Box<T>
 pub fn alloc::boxed::Box<T>::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::append_round(&self, brokkr_store::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::StoreError>
@@ -763,6 +783,7 @@ pub fn alloc::boxed::Box<T>::queue_repin(&self, brokkr_store::EntryId, &str, bro
 pub fn alloc::boxed::Box<T>::queue_spawn_port(&self, brokkr_store::EntryId, &str, brokkr_store::Generation, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::StoreError>
 pub trait brokkr_store::ports::EventLog
@@ -853,26 +874,32 @@ pub trait brokkr_store::ports::ProjectionStore
 pub fn brokkr_store::ports::ProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::ProjectionStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::ProjectionStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::ProjectionStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::OwnedSqlitePorts
 pub fn brokkr_store::ports::OwnedSqlitePorts::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqlitePorts<'_>
 pub fn brokkr_store::ports::SqlitePorts<'_>::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqliteProjectionStore
 pub fn brokkr_store::ports::SqliteProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteProjectionStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 impl<T: brokkr_store::ports::ProjectionStore + ?core::marker::Sized> brokkr_store::ports::ProjectionStore for &T
 pub fn &T::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn &T::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn &T::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 impl<T: brokkr_store::ports::ProjectionStore + ?core::marker::Sized> brokkr_store::ports::ProjectionStore for alloc::boxed::Box<T>
 pub fn alloc::boxed::Box<T>::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::has_wait_event(&[brokkr_core::envelope::EventEnvelope]) -> bool
 pub fn brokkr_store::ports::lease_text(&str, brokkr_store::Generation) -> alloc::string::String
 pub fn brokkr_store::ports::normalize_storage_path(&std::path::Path) -> core::result::Result<std::path::PathBuf, brokkr_store::StoreError>
@@ -886,9 +913,11 @@ pub fn brokkr_store::ports::validate_claim_request(&brokkr_store::ports::ClaimRe
 pub type brokkr_store::ports::After = core::option::Option<(i64, brokkr_store::EntryId)>
 pub type brokkr_store::ports::ClaimCheck<'a> = &'a mut dyn core::ops::function::FnMut(u32) -> core::result::Result<(), brokkr_store::StoreError>
 pub type brokkr_store::ports::ClearAppend<'a> = &'a mut dyn core::ops::function::FnMut() -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub type brokkr_store::ports::CooldownLockCheck<'a> = &'a mut dyn core::ops::function::FnMut() -> core::result::Result<(), brokkr_store::StoreError>
 pub type brokkr_store::ports::DynJournal = brokkr_store::ports::Journal<alloc::boxed::Box<(dyn brokkr_store::ports::EventLog + core::marker::Send)>, alloc::boxed::Box<(dyn brokkr_store::ports::ProjectionStore + core::marker::Send)>, alloc::boxed::Box<(dyn brokkr_store::ports::CoordinationStore + core::marker::Send)>>
 pub type brokkr_store::ports::Judge<'a> = &'a mut dyn core::ops::function::FnMut(&brokkr_store::ports::ClaimCandidate<'_>) -> brokkr_store::ports::Judgement
 pub type brokkr_store::ports::PendingEvents<'a> = &'a mut dyn core::ops::function::FnMut(&str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
+pub type brokkr_store::ports::RebuildCheck<'a> = &'a mut dyn core::ops::function::FnMut(&str) -> core::result::Result<(), brokkr_store::StoreError>
 pub enum brokkr_store::CooldownAggregate
 pub brokkr_store::CooldownAggregate::Held
 pub brokkr_store::CooldownAggregate::Held::ordinary: core::option::Option<brokkr_store::RowEnd>

@@ -10,7 +10,7 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_store::ports::{
     has_wait_event, verify_chain_checked, ClaimLease, ClaimOutcome, CoordinationStore, EventLog,
-    Judgement, ProjectionStore,
+    Judgement,
 };
 use brokkr_store::{Attribution, CooldownRound, EntryId, NewEntry, NewLiftGrant, StoreError};
 use serde::de::DeserializeOwned;
@@ -43,25 +43,36 @@ pub(crate) struct DispatchCtx<'a> {
     pub(crate) issued: Uuid,
 }
 
+fn with_served_log<T>(
+    ctx: &DispatchCtx<'_>,
+    expected: Uuid,
+    call: impl FnOnce() -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    let remote = ctx.ports.event_log.remote_log_id()?;
+    if expected != remote.unwrap_or(ctx.log_id) {
+        return Err(PortRefusal::DifferentLog.into_store());
+    }
+    match remote {
+        Some(served) => crate::client::with_served_log_id(served, call),
+        None => call(),
+    }
+}
+
 fn with_expected_log<T>(
     ctx: &DispatchCtx<'_>,
     expected: Option<Uuid>,
     call: impl FnOnce() -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
-    let Some(expected) = expected else {
-        return call();
-    };
-    if expected != log_identity(ctx.ports, ctx.log_id)? {
-        return Err(PortRefusal::DifferentLog.into_store());
+    match expected {
+        Some(expected) => with_served_log(ctx, expected, call),
+        None => call(),
     }
-    crate::client::with_served_log_id(expected, call)
 }
 
-/// Decode `body` as a closed [`RequestBody`] and answer with what `call` makes
-/// of its inner payload and lost lock subjects.
-pub(super) fn answer_with<Q: DeserializeOwned>(
+fn answer_request<Q: DeserializeOwned>(
     ctx: &DispatchCtx<'_>,
     body: &[u8],
+    reject: impl FnOnce(&RequestBody<Q>) -> Option<&'static str>,
     call: impl FnOnce(Q, &LostLocks) -> Result<Reply, StoreError>,
 ) -> Reply {
     let req = match serde_json::from_slice::<RequestBody<Q>>(body) {
@@ -73,6 +84,9 @@ pub(super) fn answer_with<Q: DeserializeOwned>(
             );
         }
     };
+    if let Some(reason) = reject(&req) {
+        return Reply::refusal(Status::BadRequest, reason);
+    }
     let (lost, incoming) = LostLocks::from_request(&req.locks, ctx.live_locks);
     let lost_subjects = lost.subjects();
     let result = crate::client::with_lock_scope(&incoming, &lost_subjects, ctx.issued, || {
@@ -81,6 +95,16 @@ pub(super) fn answer_with<Q: DeserializeOwned>(
         })
     });
     result.unwrap_or_else(refused)
+}
+
+/// Decode `body` as a closed [`RequestBody`] and answer with what `call` makes
+/// of its inner payload and lost lock subjects.
+pub(super) fn answer_with<Q: DeserializeOwned>(
+    ctx: &DispatchCtx<'_>,
+    body: &[u8],
+    call: impl FnOnce(Q, &LostLocks) -> Result<Reply, StoreError>,
+) -> Reply {
+    answer_request(ctx, body, |_| None, call)
 }
 
 /// Decode `body` as `Q` and answer with `call`'s result as JSON.
@@ -192,7 +216,7 @@ fn load_pending(
 /// written inside the backend's route fence, in one step.
 pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Result<(), StoreError> {
     lost.check_run(&req.run_id)?;
-    if has_wait_event(&req.envelopes) || req.fence.is_some() {
+    if has_wait_event(&req.envelopes) {
         lost.check_cooldown_append()?;
     }
     let head = (req.head_seq, req.head_hash.as_str());
@@ -213,6 +237,7 @@ pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Resu
         .map(|(provider, route)| (provider.as_str(), route.as_str()))
         .collect();
     let mut load = |peer: &str, abandoned| load_pending(ports.event_log, lost, peer, abandoned);
+    let mut check_lock = || lost.check_cooldown_append();
     let mut write = || {
         ports
             .event_log
@@ -221,7 +246,14 @@ pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Resu
     };
     ports
         .coordination
-        .append_clear_fenced(&req.run_id, &routes, fence.now, &mut load, &mut write)
+        .append_clear_fenced_checked(
+            &req.run_id,
+            &routes,
+            fence.now,
+            &mut load,
+            &mut check_lock,
+            &mut write,
+        )
         .map(drop)
 }
 
@@ -317,51 +349,25 @@ fn log_identity(ports: Ports<'_>, log_id: Uuid) -> Result<Uuid, StoreError> {
     Ok(ports.event_log.remote_log_id()?.unwrap_or(log_id))
 }
 
-fn check_projected_runs(
-    projection: &dyn ProjectionStore,
-    lost: &LostLocks,
-) -> Result<(), StoreError> {
-    for (run_id, _, _) in projection.list_runs()? {
-        lost.check_run(&run_id)?;
-    }
-    Ok(())
-}
-
 fn rebuild_served(ctx: &DispatchCtx<'_>, lost: &LostLocks) -> Result<u64, StoreError> {
-    if lost.has_runs() {
-        check_projected_runs(ctx.ports.projections, lost)?;
-        for run_id in ctx.ports.event_log.list_run_ids()? {
-            lost.check_run(&run_id)?;
-        }
-    }
-    ctx.ports.projections.rebuild_from(ctx.ports.event_log)
+    ctx.ports
+        .projections
+        .rebuild_from_checked(ctx.ports.event_log, &mut |run_id| lost.check_run(run_id))
 }
 
 fn rebuild(ctx: &DispatchCtx<'_>, req: RebuildReq, lost: &LostLocks) -> Result<u64, StoreError> {
-    let projection = ctx.ports.projections;
     match req {
-        RebuildReq::Served { id } => {
-            let remote = ctx.ports.event_log.remote_log_id()?;
-            if id.0 != remote.unwrap_or(ctx.log_id) {
-                return Err(PortRefusal::DifferentLog.into_store());
-            }
-            match remote {
-                Some(served) => {
-                    crate::client::with_served_log_id(served, || rebuild_served(ctx, lost))
-                }
-                None => rebuild_served(ctx, lost),
-            }
-        }
-        RebuildReq::Shipped { runs } => {
-            if lost.has_runs() {
-                check_projected_runs(projection, lost)?;
-                for run in &runs {
-                    lost.check_run(&run.run_id)?;
-                }
-            }
-            projection.rebuild_from(&ShippedLog::new(runs))
-        }
+        RebuildReq::Served { id } => with_served_log(ctx, id.0, || rebuild_served(ctx, lost)),
+        RebuildReq::Shipped { runs } => ctx
+            .ports
+            .projections
+            .rebuild_from_checked(&ShippedLog::new(runs), &mut |run_id| lost.check_run(run_id)),
     }
+}
+
+fn reject_shipped_expected_log(req: &RequestBody<RebuildReq>) -> Option<&'static str> {
+    (matches!(req.body, RebuildReq::Shipped { .. }) && req.expected_log_id.is_some())
+        .then_some("a shipped projection rebuild may not carry expected_log_id")
 }
 
 fn projection(ctx: &DispatchCtx<'_>, op: ProjectionOp, body: &[u8]) -> Reply {
@@ -375,7 +381,11 @@ fn projection(ctx: &DispatchCtx<'_>, op: ProjectionOp, body: &[u8]) -> Reply {
             |r| projection.apply_envelopes(&r.run_id, r.manifest.as_ref(), &r.envelopes),
         ),
         ProjectionOp::ListRuns => answer(ctx, body, |_: Empty, _| projection.list_runs()),
-        ProjectionOp::RebuildFrom => answer(ctx, body, |r: RebuildReq, lost| rebuild(ctx, r, lost)),
+        ProjectionOp::RebuildFrom => {
+            answer_request(ctx, body, reject_shipped_expected_log, |r, lost| {
+                rebuild(ctx, r, lost).map(|value| Reply::json(Status::Ok, &value))
+            })
+        }
     }
 }
 
@@ -602,11 +612,11 @@ fn round(req: &RoundReq) -> CooldownRound<'_> {
 }
 
 fn sync_pending(ports: Ports<'_>, lost: &LostLocks) -> Result<u64, StoreError> {
-    let mut load = |peer: &str, abandoned| {
-        lost.check_cooldown_append()?;
-        load_pending(ports.event_log, lost, peer, abandoned)
-    };
-    ports.coordination.sync_pending_cooldowns(&mut load)
+    let mut load = |peer: &str, abandoned| load_pending(ports.event_log, lost, peer, abandoned);
+    let mut check_lock = || lost.check_cooldown_append();
+    ports
+        .coordination
+        .sync_pending_cooldowns_checked(&mut load, &mut check_lock)
 }
 
 fn cooldown(ctx: &DispatchCtx<'_>, op: CooldownOp, body: &[u8]) -> Reply {

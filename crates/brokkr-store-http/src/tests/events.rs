@@ -1160,3 +1160,146 @@ fn a_split_http_log_target_refuses_rebuild_if_its_log_endpoint_switches_before_r
     );
     assert_eq!(target_ok.client(Scope::Read).list_runs().unwrap().len(), 1);
 }
+
+fn projected_ids(served: &Served) -> Vec<String> {
+    served
+        .client(Scope::Read)
+        .list_runs()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.0)
+        .collect()
+}
+
+fn raw_post(path: &str, scope: Scope, json_body: &str) -> Vec<u8> {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json_body}",
+        super::secret(scope),
+        json_body.len()
+    )
+    .into_bytes()
+}
+
+#[test]
+fn a_shipped_rebuild_carrying_expected_log_id_is_refused_without_touching_projections() {
+    use crate::body::{RebuildReq, RequestBody, ShippedRun};
+    use crate::wire::Text;
+
+    let upstream = Served::split();
+    let ev_up = start(&journal(&upstream.client(Scope::Worker)), "run-upstream");
+    upstream
+        .client(Scope::Worker)
+        .apply_envelopes("run-upstream", Some(&manifest("feat")), &[ev_up])
+        .unwrap();
+    let upstream_id = upstream
+        .client(Scope::Read)
+        .remote_log_id()
+        .unwrap()
+        .unwrap();
+
+    let proxy_server = crate::Server::new(upstream.client(Scope::Admin), super::config()).unwrap();
+    let proxy = Served::serving(proxy_server, (), std::path::PathBuf::new(), None);
+
+    let mf = manifest("shipped");
+    let make_shipped = |expected_log_id| {
+        serde_json::to_string(&RequestBody {
+            locks: Vec::new(),
+            expected_log_id,
+            body: RebuildReq::Shipped {
+                runs: vec![ShippedRun {
+                    run_id: "run-shipped".into(),
+                    manifest: mf.clone(),
+                    metadata: None,
+                    events: vec![started("run-shipped", &mf)],
+                }],
+            },
+        })
+        .unwrap()
+    };
+
+    let refused = proxy.raw(&raw_post(
+        "/v1/projection/rebuild-from",
+        Scope::Admin,
+        &make_shipped(Some(Text(upstream_id))),
+    ));
+    assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+    assert!(refused.contains("expected_log_id"), "{refused}");
+    assert_eq!(projected_ids(&upstream), vec!["run-upstream"]);
+
+    // Without expected_log_id, the shipped rebuild projects exactly the runs shipped.
+    let ok = proxy.raw(&raw_post(
+        "/v1/projection/rebuild-from",
+        Scope::Admin,
+        &make_shipped(None),
+    ));
+    assert!(ok.starts_with("HTTP/1.1 200 "), "{ok}");
+    assert_eq!(projected_ids(&upstream), vec!["run-shipped"]);
+    drop(proxy);
+}
+
+#[test]
+fn a_local_log_with_remote_projection_ships_runs_through_an_outer_proxy() {
+    use brokkr_store::ports::{FsEventLog, SqliteCoordinationStore};
+
+    struct LocalLogRemoteProj {
+        log: FsEventLog,
+        projections: crate::HttpStore,
+        coordination: SqliteCoordinationStore,
+    }
+
+    let remote_proj = Served::split();
+    let dir = tempfile::tempdir().unwrap();
+    let middle_backend = LocalLogRemoteProj {
+        log: FsEventLog::open(dir.path().join("runs")).unwrap(),
+        projections: remote_proj.client(Scope::Admin),
+        coordination: SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap(),
+    };
+    let middle_server = crate::Server::with_ports(
+        middle_backend,
+        |b| crate::Ports {
+            event_log: &b.log,
+            projections: &b.projections,
+            coordination: &b.coordination,
+        },
+        super::config(),
+    )
+    .unwrap();
+    let middle = Served::serving(middle_server, dir, std::path::PathBuf::new(), None);
+
+    let outer_server = crate::Server::new(middle.client(Scope::Admin), super::config()).unwrap();
+    let outer = Served::serving(outer_server, (), std::path::PathBuf::new(), None);
+
+    // Seed a run in middle's local event log without projecting it remotely yet.
+    let mf = manifest("local-feat");
+    let ev = started("run-local", &mf);
+    middle
+        .client(Scope::Worker)
+        .create_run_with_events("run-local", &mf, &[ev])
+        .unwrap();
+    assert!(remote_proj
+        .client(Scope::Read)
+        .list_runs()
+        .unwrap()
+        .is_empty());
+
+    // Rebuilding through the outer proxy carries middle's expected_log_id;
+    // middle verifies it against its local identity and does NOT set
+    // SERVED_LOG_ID, so its remote HttpStore projection ships the local run.
+    assert_eq!(journal(&outer.client(Scope::Admin)).reindex().unwrap(), 1);
+    assert_eq!(projected_ids(&remote_proj), vec!["run-local"]);
+
+    // A mismatched expected_log_id against middle's local log is still refused.
+    let wrong_id = serde_json::json!({
+        "expected_log_id": uuid::Uuid::nil().to_string(),
+        "body": {}
+    })
+    .to_string();
+    let refused = middle.raw(&raw_post(
+        "/v1/event-log/list-run-ids",
+        Scope::Read,
+        &wrong_id,
+    ));
+    assert!(refused.starts_with("HTTP/1.1 409 "), "{refused}");
+    assert!(refused.contains("different_log"), "{refused}");
+    drop((outer, middle));
+}

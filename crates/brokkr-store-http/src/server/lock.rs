@@ -79,11 +79,6 @@ impl LostLocks {
         Ok(())
     }
 
-    /// Whether any carried run lock proof is lost.
-    pub(crate) fn has_runs(&self) -> bool {
-        !self.runs.is_empty()
-    }
-
     /// Refuse if a carried dispatch lock proof is lost.
     pub(crate) fn check_dispatch(&self) -> Result<(), StoreError> {
         if self.dispatch {

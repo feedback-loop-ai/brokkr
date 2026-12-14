@@ -16,12 +16,8 @@
 //! [`Journal`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, OsString};
 use std::fmt;
-use std::fs::{File, Metadata};
-use std::io;
 use std::num::NonZeroU32;
-use std::path::{Component, Path, PathBuf};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{verify_chain_after, ChainError, EventEnvelope, EventType};
@@ -46,6 +42,7 @@ mod claim_next;
 mod fs_log;
 #[cfg(unix)]
 mod fs_openat;
+mod fs_paths;
 #[cfg(unix)]
 pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
@@ -71,6 +68,11 @@ pub use claim_next::{
     ClaimRequest, Claimed, Judge, Judgement, Pending, Screened,
 };
 pub use fs_log::FsEventLog;
+#[cfg(test)]
+pub(crate) use fs_paths::{lexically_normalize, sync_dir_result};
+pub use fs_paths::{
+    normalize_storage_path, reject_symlink, reject_symlink_path, sqlite_sidecar_path, sync_dir,
+};
 pub use journal::{DynJournal, Journal, NewEvent};
 pub use owned_sqlite::OwnedSqlitePorts;
 #[doc(hidden)]
@@ -223,99 +225,6 @@ pub fn validate_import_stream(
     Ok(())
 }
 
-/// Lexically normalize an already-absolute path by dropping `.` and trailing
-/// separators and resolving `..` segments without touching the filesystem.
-pub(crate) fn lexically_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-/// Validate that `path` is non-empty and free of NUL bytes, make it absolute
-/// against the current directory, and lexically normalize it before any
-/// symlink check, sidecar check, or filesystem mutation.
-pub fn normalize_storage_path(path: &Path) -> Result<PathBuf, StoreError> {
-    if path.as_os_str().is_empty() || CString::new(path.as_os_str().as_encoded_bytes()).is_err() {
-        return Err(StoreError::InvalidPath(path.to_path_buf()));
-    }
-    let abs = std::path::absolute(path)?;
-    Ok(lexically_normalize(&abs))
-}
-
-/// Inspect `path` without following symlinks, refusing any symlink with
-/// [`StoreError::SymlinkRefused`] and returning `Ok(None)` when absent.
-pub fn reject_symlink(path: &Path) -> Result<Option<Metadata>, StoreError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            Err(StoreError::SymlinkRefused(path.to_path_buf()))
-        }
-        Ok(meta) => Ok(Some(meta)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(StoreError::Io(err)),
-    }
-}
-
-/// Walk every existing prefix of a normalized `path` from root to leaf,
-/// refusing any symlink ancestor or leaf with [`StoreError::SymlinkRefused`].
-pub fn reject_symlink_path(path: &Path) -> Result<Option<Metadata>, StoreError> {
-    let mut ancestors: Vec<&Path> = path.ancestors().collect();
-    ancestors.reverse();
-    let mut leaf = None;
-    for ancestor in ancestors {
-        if ancestor.as_os_str().is_empty() {
-            continue;
-        }
-        let is_leaf = ancestor == path;
-        if !is_leaf && ancestor == Path::new("/") {
-            continue;
-        }
-        #[cfg(target_os = "macos")]
-        if !is_leaf && matches!(ancestor.to_str(), Some("/tmp" | "/var" | "/etc")) {
-            continue;
-        }
-        match reject_symlink(ancestor)? {
-            Some(meta) => {
-                if is_leaf {
-                    leaf = Some(meta);
-                }
-            }
-            None => break,
-        }
-    }
-    Ok(leaf)
-}
-
-/// Append a SQLite sidecar suffix (`"-wal"`, `"-shm"`) to `path`.
-pub fn sqlite_sidecar_path(path: &Path, suffix: &str) -> PathBuf {
-    let mut raw = OsString::from(path.as_os_str());
-    raw.push(suffix);
-    PathBuf::from(raw)
-}
-
-/// fsync a directory so published directory entries survive power loss.
-/// macOS answers `EINVAL` for directory fsync; on Linux `EINVAL` is never
-/// suppressed.
-pub(crate) fn sync_dir_result(res: io::Result<()>) -> io::Result<()> {
-    match res {
-        Ok(()) => Ok(()),
-        #[cfg(target_os = "macos")]
-        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    sync_dir_result(File::open(dir).and_then(|file| file.sync_all()))
-}
-
 #[doc(hidden)]
 pub fn validate_append_batch(
     run_id: &str,
@@ -400,6 +309,16 @@ pub struct VerifiedRun {
 /// [`StoreError::InvalidManifest`], and broken chains with [`StoreError::Chain`].
 #[doc(hidden)]
 pub fn read_verified_log(log: &dyn EventLog) -> Result<Vec<VerifiedRun>, StoreError> {
+    read_verified_log_checked(log, &mut |_| Ok(()))
+}
+
+/// Like [`read_verified_log`], invoking `check` for each listed `run_id`
+/// before reading its manifest and stream.
+#[doc(hidden)]
+pub fn read_verified_log_checked(
+    log: &dyn EventLog,
+    check: RebuildCheck<'_>,
+) -> Result<Vec<VerifiedRun>, StoreError> {
     let run_ids = log.list_run_ids()?;
     let mut seen = BTreeSet::new();
     let mut verified = Vec::with_capacity(run_ids.len());
@@ -407,6 +326,7 @@ pub fn read_verified_log(log: &dyn EventLog) -> Result<Vec<VerifiedRun>, StoreEr
         if !seen.insert(run_id.clone()) {
             return Err(divergent(&run_id));
         }
+        check(&run_id)?;
         let manifest = log.manifest(&run_id)?;
         validate_manifest(&run_id, &manifest)?;
         let metadata = log.run_metadata(&run_id)?;
@@ -803,7 +723,27 @@ pub trait ProjectionStore {
     /// Rebuild projections from `log`, returning the total number of events
     /// projected across all runs.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError>;
+
+    /// Like [`Self::rebuild_from`], invoking `check` inside the rebuild write
+    /// transaction for every existing projected run and every run listed from
+    /// `log` before deleting or writing anything. A refusal writes and deletes
+    /// nothing.
+    fn rebuild_from_checked(
+        &self,
+        _log: &dyn EventLog,
+        _check: RebuildCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
 }
+
+/// Callback invoked inside [`ProjectionStore::rebuild_from_checked`] for each
+/// run the rebuild transaction reads or is about to delete.
+pub type RebuildCheck<'a> = &'a mut dyn FnMut(&str) -> Result<(), StoreError>;
+
+/// Callback invoked right before a [`CoordinationStore`] try-locks its
+/// cool-down append lock.
+pub type CooldownLockCheck<'a> = &'a mut dyn FnMut() -> Result<(), StoreError>;
 
 /// Persistence seam for mutable operational coordination state — the
 /// dispatcher queue and active provider cooldowns (decision 0128 rulings 1
@@ -1027,6 +967,22 @@ pub trait CoordinationStore {
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError>;
 
+    /// Like [`Self::append_clear_fenced`], invoking `check_lock` right before
+    /// the backend try-locks its cool-down append lock. Backends that never
+    /// try-lock a cool-down append lock (such as PostgreSQL) do not invoke
+    /// `check_lock`.
+    fn append_clear_fenced_checked(
+        &self,
+        run_id: &str,
+        routes: &[(&str, &str)],
+        now: OffsetDateTime,
+        load_pending: PendingEvents<'_>,
+        _check_lock: CooldownLockCheck<'_>,
+        append: ClearAppend<'_>,
+    ) -> Result<EventEnvelope, StoreError> {
+        self.append_clear_fenced(run_id, routes, now, load_pending, append)
+    }
+
     /// Durably latch a realm-drift finding on waiting `entry` over `seen`
     /// (decision 0068; `#430`).
     fn queue_latch(
@@ -1141,6 +1097,17 @@ pub trait CoordinationStore {
             }
         }
         Ok(inserted)
+    }
+
+    /// Like [`Self::sync_pending_cooldowns`], invoking `check_lock` right
+    /// before the backend try-locks its cool-down append lock. Backends that
+    /// never try-lock a cool-down append lock do not invoke `check_lock`.
+    fn sync_pending_cooldowns_checked(
+        &self,
+        load_pending: PendingEvents<'_>,
+        _check_lock: CooldownLockCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        self.sync_pending_cooldowns(load_pending)
     }
 
     /// Conditionally clear `run_id`'s pending-cooldown marker only if its

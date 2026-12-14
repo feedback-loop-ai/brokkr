@@ -7,9 +7,10 @@ use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::event_index::Indexed;
 use brokkr_store::ports::{
     checked_seq, envelope_seq_bounds, evaluate_projection_parity, manifest_meta,
-    missing_manifest_feature, read_verified_log, rebuild_run_header, reconcile_projection_batch,
-    sort_verified_runs, validate_projection_apply, EventLog, ProjectionBatchOps, ProjectionParity,
-    ProjectionPlan, StoredProjectionEvent, StoredProjectionRun, VerifiedRun,
+    missing_manifest_feature, read_verified_log_checked, rebuild_run_header,
+    reconcile_projection_batch, sort_verified_runs, validate_projection_apply, EventLog,
+    ProjectionBatchOps, ProjectionParity, ProjectionPlan, RebuildCheck, StoredProjectionEvent,
+    StoredProjectionRun, VerifiedRun,
 };
 use brokkr_store::StoreError;
 use serde_json::Value;
@@ -173,11 +174,22 @@ fn list_run_headers_with_bundle(
 }
 
 pub(crate) fn rebuild_from(client: &mut PgClient, log: &dyn EventLog) -> Result<u64, StoreError> {
+    rebuild_from_checked(client, log, &mut |_| Ok(()))
+}
+
+pub(crate) fn rebuild_from_checked(
+    client: &mut PgClient,
+    log: &dyn EventLog,
+    check: RebuildCheck<'_>,
+) -> Result<u64, StoreError> {
     client.in_transaction(
         |tx| {
             tx.query(LOCK_PROJECTION_TABLES_SQL, &[])
                 .map_err(PgError::into_store_error)?;
-            let mut verified = read_verified_log(log)?;
+            for (run_id, _, _) in list_runs(tx)? {
+                check(&run_id)?;
+            }
+            let mut verified = read_verified_log_checked(log, check)?;
             rebuild_from_verified_tx(tx, &mut verified)
         },
         PgError::into_store_error,
