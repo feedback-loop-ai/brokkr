@@ -927,8 +927,11 @@ agy's own, `brokkr-agy-homes-<uid>` under the engine's temporary root,
 mode 0700 and refused when it is anyone else's. A driver killed at the
 engine's deadline cannot remove its HOME, so each launch first removes
 every HOME there whose owner is dead and holds no lock, and leaves a live
-owner's, and one it cannot judge, alone. It holds a link to the operator's login,
-`~/.gemini/antigravity-cli/antigravity-oauth-token`, whose content the
+owner's, and one it cannot judge, alone. It holds a link at `.gemini/antigravity-cli/antigravity-oauth-token` to
+the operator's non-empty login file
+(`~/.gemini/antigravity-cli/antigravity-oauth-token`, or
+`~/.gemini/antigravity-cli/antigravity-oauth-token-unified` when the
+former is missing or empty, as agy 1.5.30 writes), whose content the
 driver never reads; the engine's MCP document as
 `<HOME>/.gemini/config/mcp_config.json`, `{"mcpServers":{}}` with no
 server; and the gate as `<HOME>/.gemini/config/hooks.json`. Every other
@@ -1245,8 +1248,11 @@ request holding a link made for one attempt, so the driver's own words
 stand in its place.
 
 **Sign in.** Run `agy` once and sign in through the browser. The login
-is one file, `~/.gemini/antigravity-cli/antigravity-oauth-token`. With
-no such file, the launch is refused before the CLI starts and says so.
+is `~/.gemini/antigravity-cli/antigravity-oauth-token` or (since agy
+1.5.30, which leaves that file empty)
+`~/.gemini/antigravity-cli/antigravity-oauth-token-unified`. When
+neither file exists with nonzero length, the launch is refused before
+the CLI starts and says so.
 A signed-out CLI waits 60 seconds and then fails "authentication failed
 or timed out", which refuses the seat with the same instruction. The record
 names six environment variables in the binary and exercised none.

@@ -11,7 +11,7 @@
       "GOOGLE_GEMINI_BASE_URL",
       "GOOGLE_GENAI_USE_VERTEXAI"
     ],
-    "measured": "Antigravity CLI 1.5.13 (Linux, 2026-11-20): strings of the installed binary name these six; none was exercised, and the measured login is one file under HOME, ~/.gemini/antigravity-cli/antigravity-oauth-token (docs/evidence/adapters/agy-cli-1-5.md, Host and versions, Facts and Not measured)"
+    "measured": "Antigravity CLI 1.5.13 (Linux, 2026-11-20) and 1.5.30 (Linux, 2026-12-14, #1720, measured by the operator's controller in scratch HOMEs): strings of the installed 1.5.13 binary name these six; none was exercised, and the measured login under HOME is ~/.gemini/antigravity-cli/antigravity-oauth-token (1.5.13) or ~/.gemini/antigravity-cli/antigravity-oauth-token-unified when 1.5.30 leaves antigravity-oauth-token empty, linked at antigravity-oauth-token in the engine HOME (docs/evidence/adapters/agy-cli-1-5.md, Host and versions, Facts and Not measured)"
   },
   "binary": "agy",
   "driver": [

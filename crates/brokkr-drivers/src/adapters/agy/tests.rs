@@ -487,9 +487,9 @@ fn a_print_timeout_and_a_signed_out_cli_are_refusals_quoting_nothing() {
 }
 
 /// The signed-out refusal's fixed words, naming how to sign in.
-const SIGNED_OUT_WORDS: &str = "not_logged_in: Antigravity CLI is signed out: run `agy` once \
-                                and sign in; the login is \
-                                ~/.gemini/antigravity-cli/antigravity-oauth-token";
+const SIGNED_OUT_WORDS: &str = "not_logged_in: agy is signed out: run `agy` and sign in; \
+                                ~/.gemini/antigravity-cli/antigravity-oauth-token or \
+                                antigravity-oauth-token-unified";
 
 /// `words`, a refusal's, with a result of `status` named first (K5, L5).
 fn status_first(words: &str, status: &str) -> String {
@@ -738,7 +738,7 @@ fn each_launch_refusal_states_what_was_written_and_never_a_value() {
         (LaunchError::Unrooted("w/sub".into(), io()), "the agy seat's working directory w/sub cannot be resolved: entity not found"),
         (LaunchError::Untexted, "the agy seat's working directory resolves to a path that is not UTF-8, so the child's PWD cannot name it (#1200)"),
         (LaunchError::Configured("/w/.agents/plugins".into()), "/w/.agents/plugins stands in the agy seat's working directory or a directory above it, and brokkr driver agy refuses a seat there; remove it, or run the seat elsewhere (#1200)"),
-        (LaunchError::SignedOut, "Antigravity CLI is signed out: run `agy` once and sign in; the login is ~/.gemini/antigravity-cli/antigravity-oauth-token (#1200)"),
+        (LaunchError::SignedOut, "agy is signed out: run `agy` and sign in; ~/.gemini/antigravity-cli/antigravity-oauth-token or antigravity-oauth-token-unified (#1200, #1720)"),
         (LaunchError::Unhomed(io()), "the engine's HOME for the agy seat was not made: entity not found"),
         (LaunchError::BoxedGrant, "the seat's arguments carry '--allow', and an agy seat whose hands are boxed takes no native grant: its gate switches off every native tool, so the grant would do nothing (#1224)"),
         (LaunchError::Unboxed(crate::native_controls::SealedBoundary::Seatbelt), "the agy seat stands under the seatbelt boundary, which boxes its hands, and the box's hands were not served, so agy would run with its native tools; an agy seat under a boundary that boxes is boxed or refused (#1224)"),
@@ -1821,6 +1821,75 @@ fn a_bound_secret_in_agys_stderr_or_error_text_reaches_no_word() {
     assert_eq!(answered.refusal, None);
     assert!(!answered.stderr.contains(SECRET), "{}", answered.stderr);
     assert!(answered.stderr.contains(&masked));
+}
+
+/// agy 1.5.30's unified login under a HOME (#1720).
+const UNIFIED_LOGIN: &str = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
+
+/// Login file selection (#1720): prefers a non-empty `antigravity-oauth-token`,
+/// falls back to a non-empty `antigravity-oauth-token-unified` linked at
+/// `antigravity-oauth-token`, and refuses empty or missing files as
+/// `SignedOut` before any engine HOME is made.
+#[test]
+fn the_engine_home_login_selection_carries_unified_and_refuses_empty() {
+    let set = empty_set();
+    let seed = |operator: &Path, old: Option<&str>, unified: Option<&str>| {
+        std::fs::remove_file(operator.join(LOGIN)).unwrap();
+        for (rel, content) in [(LOGIN, old), (UNIFIED_LOGIN, unified)] {
+            if let Some(bytes) = content {
+                std::fs::write(operator.join(rel), bytes).unwrap();
+            }
+        }
+    };
+    let linked_cases = [
+        ("old only", Some("OLD"), None, LOGIN),
+        ("both non-empty", Some("OLD"), Some("UNI"), LOGIN),
+        (
+            "old empty, unified non-empty",
+            Some(""),
+            Some("UNI"),
+            UNIFIED_LOGIN,
+        ),
+        (
+            "old missing, unified non-empty",
+            None,
+            Some("UNI"),
+            UNIFIED_LOGIN,
+        ),
+    ];
+    for (label, old, unified, expected) in linked_cases {
+        let (_root, operator, temp) = home_root();
+        seed(&operator, old, unified);
+        let homes = Homes {
+            temp: &temp,
+            operator: Some(&operator),
+        };
+        let home = home::made(homes, written(&set)).unwrap();
+        let target = std::fs::read_link(Path::new(home.path()).join(LOGIN)).unwrap();
+        assert_eq!(target, operator.join(expected), "{label}");
+    }
+    let refused_cases = [
+        ("both empty", Some(""), Some("")),
+        ("both missing", None, None),
+        ("old empty, unified missing", Some(""), None),
+        ("old missing, unified empty", None, Some("")),
+    ];
+    for (label, old, unified) in refused_cases {
+        let (_root, operator, temp) = home_root();
+        seed(&operator, old, unified);
+        let homes = Homes {
+            temp: &temp,
+            operator: Some(&operator),
+        };
+        assert!(
+            matches!(
+                home::made(homes, written(&set)),
+                Err(LaunchError::SignedOut)
+            ),
+            "{label}"
+        );
+        assert!(!home::parent(&temp).exists(), "{label}");
+    }
 }
 
 mod boxed;
