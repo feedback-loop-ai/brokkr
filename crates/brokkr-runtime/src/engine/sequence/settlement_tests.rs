@@ -36,7 +36,7 @@ pub(in crate::engine) fn settle_unproven_work_step(
     let ran = StepRun {
         record: None,
         outcome: report.settled_outcome(),
-        start_failures: Vec::new(),
+        site_failures: Default::default(),
         refused: Vec::new(),
         unproven: Unproven::seat(report),
         stderr: None,

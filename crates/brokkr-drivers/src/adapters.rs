@@ -24,6 +24,8 @@ pub mod capability_calls;
 pub(crate) mod claude_fold;
 pub(crate) mod codex;
 pub(crate) mod codex_fold;
+mod codex_thread_echo;
+pub(crate) use codex_thread_echo::CodexThreadEcho;
 mod composite;
 mod discovery;
 mod dsh_effort;
@@ -159,10 +161,7 @@ use probe::{seat_checkpoint, ProbeAnswer};
 use refusal::claude_refusal;
 #[cfg(test)]
 use refusal::dsh_refusal;
-use refusal::{
-    bounded_wire_line, codex_thread_refusal, find_codex_thread, thread_header, Now,
-    REFUSAL_TOKEN_LIMIT,
-};
+use refusal::{bounded_wire_line, REFUSAL_TOKEN_LIMIT};
 #[cfg(test)]
 use refusal::{codex_refusal, refusal_reason};
 pub(crate) use row::CapturedId;
@@ -400,14 +399,14 @@ pub(crate) struct Invocation {
     /// afterwards — no work exists for a different model to fail to
     /// inherit, and the attempt is reported with `result: failed` and NO
     /// `accepted` so the engine's structural fail-to-start predicate can
-    /// advance the chain. `None` is every other shape, including a
-    /// refusal that arrived after the first turn — that one stays a
-    /// mid-session failure under decision 0016.
+    /// advance the chain.
     ///
     /// The "if" is `run_seat`'s to settle, not the fold's: a harness may
     /// report an error and then go on to work, and a session that worked
     /// is not one that refused to start.
     pub(crate) refusal: Option<PreSessionRefusal>,
+    /// Separately typed from the Codex rollout’s terminal record after work.
+    pub(crate) refusal_after_start: Option<PreSessionRefusal>,
     /// A probe's first answer, and the only one this invocation admits
     /// (decision 0103 ruling 4(a)). `None` on every ordinary attempt and
     /// on a probe that ended without one, but an agy seat's, which carries
@@ -1249,210 +1248,6 @@ fn fold_result_meta(
     }
     if let Some(identity) = identity {
         transcript.record(Locator::Session(identity), session_meta, emit);
-    }
-}
-
-/// How deep below `<codex home>/sessions` the thread record may sit.
-/// Codex files a rollout under a dated `YYYY/MM/DD` path today; the
-/// walk is bounded rather than pinned to that shape so a re-filing does
-/// not silently stop reporting effort, and bounded rather than
-/// unlimited so a large harness home cannot turn one turn into a full
-/// filesystem scan.
-const CODEX_THREAD_DEPTH: usize = 6;
-
-/// The codex thread record, followed for the facts codex does NOT put on
-/// the stream its adapter folds: the model and effort it applied, and —
-/// since decision 0103 ruling 1(a) — the refusal an early exit left in
-/// its `task_complete.error` or `error` row.
-///
-/// Decision 0032 already retains the locator that reaches this file, so
-/// decision 0035 needed no new mechanism — only for something to open
-/// it. The file is found by the thread id codex itself announced, never
-/// by "the newest file" under the home: a concurrent seat's thread must
-/// not be able to lend this one its effort.
-///
-/// TRUST BOUNDARY, weaker than claude's and the same as the dsh tail's.
-/// This is an ordinary file in a directory the seat's own agent can write
-/// to, and the driver publishes its relative path in the shared
-/// transcript locator. An agent with filesystem tools can therefore
-/// append lines this reader will believe. Since decision 0103 ruling
-/// 1(a) that is not only telemetry: a `task_complete.error` or an `error`
-/// row can become this invocation's typed pre-session refusal, whose
-/// class can hold the provider's route for the reset it states. A forged
-/// row can therefore make Brokkr wait; it executes nothing. The read is
-/// correlated to this invocation — by the announced thread id, or by the
-/// zero-event fallback's cwd and session start — and a successful
-/// completion, a last message, a started turn or an item activity after
-/// the error makes it a notice, never a refusal. That is accepted on the
-/// same reasoning as dsh: an agent with the working tree is already
-/// trusted, every value taken is bounded and nothing executable is
-/// derived from any of it. A driver whose harness offers a real stdout
-/// stream should use it rather than inherit this.
-#[derive(Default)]
-pub(crate) struct CodexThreadEcho<'a> {
-    bindings: &'a [secret::BoundSecret],
-    /// The sessions root and the thread id codex announced, held
-    /// together because neither is ever known without the other.
-    announced: Option<(std::path::PathBuf, Ident)>,
-    path: Option<std::path::PathBuf>,
-}
-
-impl<'a> CodexThreadEcho<'a> {
-    pub(crate) fn new(bindings: &'a [secret::BoundSecret]) -> Self {
-        Self {
-            bindings,
-            ..Self::default()
-        }
-    }
-
-    /// Remember the thread codex announced, and try the walk now. The
-    /// id is held whether or not the file is there yet, because
-    /// announcing a thread and filing its rollout are two writes and
-    /// codex does not promise the order.
-    pub(crate) fn locate(&mut self, home: &std::path::Path, thread_id: Ident) {
-        let Some(thread_id) = Ident::for_rollout(thread_id) else {
-            return;
-        };
-        self.announced = Some((home.join("sessions"), thread_id));
-        self.resolve();
-    }
-
-    /// The walk, retried while it has not yet succeeded. Codex announces
-    /// `thread.started` before it necessarily has the rollout on disk;
-    /// resolving once and caching the miss would leave a codex seat
-    /// saying `not reported` for its whole life — dsh's sentinel, on a
-    /// harness that does echo its effort, which is exactly the
-    /// distinction ruling 3 makes load-bearing.
-    fn resolve(&mut self) {
-        if self.path.is_some() {
-            return;
-        }
-        let Some((sessions, thread_id)) = &self.announced else {
-            return;
-        };
-        self.path = find_codex_thread(sessions, thread_id, CODEX_THREAD_DEPTH);
-    }
-
-    /// The model and effort the thread record LAST named, as one pair
-    /// off one read. Codex writes a `turn_context` per turn, so
-    /// re-reading here is what makes a thread that changed either of
-    /// them mid-seat say so turn by turn.
-    ///
-    /// The model is here for the same reason the effort is: codex's
-    /// `exec --json` stream does not carry it (0.153 puts only `usage`
-    /// on `turn.completed`), and the value is sitting in the record
-    /// decision 0032's locator already names. Reading it is not
-    /// substituting our pin — this is codex's own echo of what served,
-    /// which is exactly what decision 0031 ruling 1 asks the record to
-    /// carry and what ruling 3 refuses to guess.
-    pub(crate) fn echo(&mut self) -> (Option<String>, Option<String>) {
-        self.resolve();
-        let Some(body) = self
-            .path
-            .as_ref()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-        else {
-            return (None, None);
-        };
-        // The NEWEST record that names either names both: a rollout's
-        // `turn_context` and its `thread_settings_applied` each carry
-        // the model beside the effort, and nothing in between carries
-        // one alone. Taking the pair off ONE record is what keeps the
-        // two from being spliced together out of different turns, and
-        // in every rollout codex actually writes that is what happens:
-        // the walk stops at the first record it reaches.
-        //
-        // A field that record cannot ANSWER is the one exception, and it
-        // has a single cause: the clamp above refused the value. That
-        // clamp is ours, not codex's shape — `_high` is the case its own
-        // doc names — so halting there would record `not reported` for a
-        // level the thread spells plainly one record up, and would spell
-        // it the same way as a harness that echoes nothing at all, which
-        // is the distinction ruling 3 makes load-bearing. So a field the
-        // anchor leaves empty keeps walking for the newest record that
-        // can answer it. The pair still binds every field one record
-        // answers; only a refusal splits it. A binding inside a value is
-        // not a refusal: that record answered, so the field settles as
-        // not reported there (decision 0114 D4).
-        let mut model = None;
-        let mut effort = None;
-        for line in body.lines().rev() {
-            if model.is_some() && effort.is_some() {
-                break;
-            }
-            if !names_thread_settings(line) {
-                continue;
-            }
-            let Ok(raw) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let line = Row::new(&raw, self.bindings);
-            if model.is_none() {
-                model = model_in_thread(&line);
-            }
-            if effort.is_none() {
-                effort = effort_in_thread(&line);
-            }
-        }
-        (model.flatten(), effort.flatten())
-    }
-
-    /// The refusal the thread record's own error states, read on the way
-    /// out of a process that ended before its first turn with no refusal
-    /// on the stream. It is the same locator and the same bounded read as
-    /// [`CodexThreadEcho::echo`]; a file that cannot be read, or that
-    /// names no usage- or rate-limit error, answers nothing rather than
-    /// guessing (decision 0053's boundary, decision 0103 ruling 1(a)).
-    /// Correlation is the same on the announced path as the unannounced
-    /// one: the header's own id must be the announced thread, its cwd must
-    /// be this seat's, and its session start at or after this
-    /// invocation's, so an announced foreign or older record is never
-    /// read (decision 0035).
-    pub(crate) fn refusal(
-        &mut self,
-        since_nanos: i128,
-        workdir: &str,
-        now: Option<&Now>,
-    ) -> Option<PreSessionRefusal> {
-        self.resolve();
-        let path = self.path.as_ref()?;
-        // `resolve` sets a path only from an announced thread, so there
-        // is one here; a guard would be an unreachable branch.
-        let (_, announced) = self
-            .announced
-            .as_ref()
-            .expect("a resolved codex thread path has an announced thread");
-        thread_header(path, Some(announced), workdir, since_nanos, self.bindings)?;
-        let body = std::fs::read_to_string(path).ok()?;
-        codex_thread_refusal(&body, Some(since_nanos), now, self.bindings)
-    }
-
-    /// The same read where the CLI never announced its thread, so the
-    /// locator is empty. A zero-event exit still leaves its rollout under
-    /// `CODEX_HOME/sessions`; exactly one file written since this
-    /// invocation began is this invocation's, and more than one is
-    /// ambiguous (a concurrent seat's thread), so it answers nothing
-    /// rather than borrowing another seat's failure. Every candidate is
-    /// correlated by its cwd and its session's start before either count
-    /// is taken, so a singleton gets the same check (decision 0035).
-    pub(crate) fn unannounced_refusal(
-        &mut self,
-        home: &std::path::Path,
-        since_nanos: i128,
-        workdir: &str,
-        now: Option<&Now>,
-    ) -> Option<PreSessionRefusal> {
-        if self.announced.is_some() {
-            return None;
-        }
-        refusal::codex_thread_refusal_since(
-            &home.join("sessions"),
-            since_nanos,
-            workdir,
-            now,
-            CODEX_THREAD_DEPTH,
-            self.bindings,
-        )
     }
 }
 
@@ -3186,6 +2981,7 @@ fn finish_dsh(
             stderr,
             state: None,
             refusal,
+            refusal_after_start: None,
             launch: LaunchTerminal::Cold,
             result_exists: None,
         },
@@ -3255,12 +3051,14 @@ fn invoke_with_stager(
         .as_deref()
         .and_then(|model| kind.served_route(model));
     let mut invocation = invocation;
-    if let Some(refusal) = invocation.refusal.take() {
-        invocation.refusal = Some(
-            refusal
-                .attributed(refusal::provider_name(kind), route)
-                .map_err(|error| error.to_string())?,
-        );
+    for field in [&mut invocation.refusal, &mut invocation.refusal_after_start] {
+        if let Some(refusal) = field.take() {
+            *field = Some(
+                refusal
+                    .attributed(refusal::provider_name(kind), route)
+                    .map_err(|error| error.to_string())?,
+            );
+        }
     }
     Ok(invocation)
 }
@@ -3725,10 +3523,7 @@ fn run_seat_with(
     // `result: failed` with NO `accepted` and NO checkpoint — exactly the
     // engine's structural fail-to-start predicate, so the chain advances
     // as it does for a driver the machine cannot reach at all. Every
-    // other path sends `accepted` exactly as it did before, so nothing
-    // widens but the refusal decision 0016 already calls a failure to
-    // start; a refusal after the first turn is still a mid-session
-    // failure under 0016.
+    // other path sends `accepted` exactly as it did before.
     let mut accepted_sent = false;
     // A checkpoint is withheld until one proves work began. The rows a
     // driver writes before the session opens — the transcript locator and
@@ -3849,6 +3644,7 @@ fn run_seat_with(
         stderr,
         state,
         refusal,
+        refusal_after_start,
         answer: _,
         launch,
         result_exists,
@@ -4013,14 +3809,13 @@ fn run_seat_with(
     }
 
     if exit_code != 0 {
-        send(Body::Result {
-            refusal: None,
+        send(lost::failed_result(
             effect_id,
             attempt_id,
-            status: ResultStatus::Failed,
-            result: None,
-            error: Some(format!("agent CLI exited {exit_code}")),
-        });
+            exit_code,
+            refusal_after_start,
+            &bindings,
+        ));
         return;
     }
     let Some(Ok(raw)) = result_path.map(std::fs::read) else {

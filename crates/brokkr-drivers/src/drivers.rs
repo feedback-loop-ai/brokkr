@@ -628,6 +628,7 @@ fn drive_fed<D: HarnessDriver, S, R: BufRead>(
         stderr,
         state: None,
         refusal: outcome.refusal,
+        refusal_after_start: None,
         answer: probe.take(),
         launch: crate::adapters::LaunchTerminal::Cold,
         result_exists: None,

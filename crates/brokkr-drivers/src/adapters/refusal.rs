@@ -11,10 +11,12 @@ use super::{row::Row, AdapterKind};
 use crate::{PreSessionRefusal, RefusalClass};
 
 mod codex_thread;
+#[cfg(test)]
+pub(super) use codex_thread::thread_header;
 
 pub(super) use codex_thread::{
-    codex_thread_refusal, codex_thread_refusal_since, find_codex_thread, thread_header,
-    walk_codex_threads, WalkOutcome, CODEX_WALK_MAX_DIRS,
+    codex_terminal_refusal, codex_thread_refusal, codex_thread_refusal_since, find_codex_thread,
+    thread_header_in, walk_codex_threads, WalkOutcome, CODEX_WALK_MAX_DIRS,
 };
 
 /// One line of wire text, whitespace-collapsed and clamped: every field a
@@ -211,16 +213,48 @@ fn codex_error(error: &Row<'_>, class: RefusalClass, now: Option<&Now>) -> PreSe
     refusal_reason_with(class, token, status, message.as_deref(), retry_after)
 }
 
+const CODEX_ERROR_INFO: &str = "/codex_error_info";
+
+// Measured in Codex 0.160.0 and in codex exec rollouts from 0.166.0
+// through 0.174.0. Only these terminal kinds end a candidate.
+const CODEX_TERMINAL_CLASSES: &[(&str, RefusalClass)] = &[
+    ("usage_limit_exceeded", RefusalClass::RateLimit),
+    ("rate_limit_exceeded", RefusalClass::RateLimit),
+    ("cyber_policy", RefusalClass::Other),
+    ("model_not_found", RefusalClass::Other),
+    ("unauthorized", RefusalClass::Other),
+];
+
 /// Whether codex's own machine fields mark this error as a rate limit.
 fn codex_class(error: &Row<'_>) -> RefusalClass {
-    if error.count("/status") == Some(429)
-        || error.is("/codex_error_info", "usage_limit_exceeded")
-        || error.is("/codex_error_info", "rate_limit_exceeded")
-    {
+    if error.count("/status") == Some(429) {
         RefusalClass::RateLimit
     } else {
-        RefusalClass::Other
+        error
+            .kind(CODEX_ERROR_INFO, CODEX_TERMINAL_CLASSES)
+            .unwrap_or(RefusalClass::Other)
     }
+}
+
+/// A terminal refusal gets its leading token from the closed list and its
+/// class from [`codex_class`], matching the pre-session classifier.
+fn codex_terminal_error(error: &Row<'_>) -> Option<PreSessionRefusal> {
+    let (token, _) = CODEX_TERMINAL_CLASSES
+        .iter()
+        .copied()
+        .find(|(token, _)| error.is(CODEX_ERROR_INFO, token))?;
+    let class = codex_class(error);
+    let status = error
+        .count("/status")
+        .filter(|status| (100..=599).contains(status));
+    let message = error.text("/message");
+    Some(refusal_reason_with(
+        class,
+        token,
+        status,
+        message.as_deref(),
+        None,
+    ))
 }
 
 /// One `rate_limits` window: how full it is and its Unix-second reset.

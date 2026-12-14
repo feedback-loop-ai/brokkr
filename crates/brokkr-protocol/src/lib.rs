@@ -56,8 +56,8 @@ pub enum RefusalClass {
     Other,
 }
 
-/// One provider refusal before the first turn (decisions 0053 and 0103
-/// ruling 1(a)): the machine class, the provider and route the driver
+/// One provider refusal before the first turn or after it where decision
+/// 0170 admits it: the machine class, the provider and route the driver
 /// already resolved, the provider's bounded evidence, and the two
 /// optional facts a later wait needs. It is built where the refusal text
 /// is built, crosses the driver boundary as the optional `refusal` object
@@ -425,8 +425,8 @@ pub struct AttemptReport {
     /// refused one of the attempt's checkpoints (decision 0034, ruling
     /// 6). It replaces the outcome acted on, never the one received.
     pub refused: Option<AttemptOutcome>,
-    /// The one typed provider refusal this invocation classified before
-    /// its first turn (decision 0103 ruling 1(a)). A panel or sequence
+    /// The one typed provider refusal this invocation classified, which
+    /// can follow `accepted` (decision 0170). A panel or sequence
     /// drives each member or step as its own invocation, so each report
     /// carries its own and a single seat carries at most one.
     pub refusal: Option<Box<PreSessionRefusal>>,

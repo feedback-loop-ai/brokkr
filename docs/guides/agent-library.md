@@ -137,15 +137,13 @@ not a portability claim: Brokkr never says the second choice equals
 the first, and `brokkr runs compare` reports a model difference as a
 first-class divergence.
 
-Fallback is narrow on purpose. An attempt that FAILS TO START — the
-driver binary is absent, or the provider rejects the model before
-accepting — retries on the next model in the chain, inside decision
-0006's existing attempt bounds, journaled as a fact. A mid-session
-failure is not fallback material: a seat that ran for forty turns and
-then hit a wall produced work a different model does not inherit, so it
-follows 0006 unchanged. The predicate is structural — `Failed`, never
-`Accepted`, no checkpoint — so once a session opens, fallback is
-unreachable by construction rather than by convention.
+If an attempt fails to start, the next attempt uses the next model in
+the chain. The same applies when a seat starts and its driver reads a
+typed provider refusal from the harness's own terminal record. The
+failed attempt records the refusal, and the next model starts with a
+fresh session. When the retry rules permit another attempt after any
+other failure in an open session, it uses the same model. The attempt
+limit applies in every case.
 
 **Three limits ship with it, stated as limits.**
 
@@ -161,14 +159,14 @@ unreachable by construction rather than by convention.
    determinate failure to start, classified at the driver (decision
    0053): the driver withholds `accepted` until a checkpoint proves a
    turn began, so the refused attempt reaches the engine as `Failed`,
-   never `Accepted`, no checkpoint — the structural predicate above —
+   never `Accepted` and with no checkpoint,
    and the chain hires the next model. The classification is the
    driver's, per adapter, from machine-readable records only:
 
-   | Adapter | Pre-session refusal in the wire protocol? | Behavior |
+   | Adapter | Refusal records the driver reads | Behavior |
    |---|---|---|
    | `claude`, `lanetally` | Yes: the `isApiErrorMessage` `assistant` record, the error `result`, or a `rate_limit_event` | Fails to start; the chain falls |
-   | `codex` | Yes: an `error` event or `turn.failed` before the first `turn.started` | Fails to start; the chain falls |
+   | `codex` | Before start, a typed stream error or rollout rate limit. After start, the rollout's final `task_complete` record can name a content policy refusal, usage or rate limit, unknown model, or failed sign-in. | A confirmed refusal advances the model chain on retry. Only a refusal before start can trigger a cool-down. |
    | `dsh` | Yes: a `turn/end` before the first `assistant/message` whose `data.reason.error` carries `code: "QUOTA"`, status 402 or status 429, read from its session record (a file the seat itself can write) | Fails to start; a quota is `rate_limit` and cools the route down |
    | `exec` | Not applicable: no model turn, no provider | Not classified |
 
@@ -192,11 +190,13 @@ unreachable by construction rather than by convention.
    checkpoints, so a live drilldown cannot locate a seat's prose during
    a long first turn — and an attempt the deadline killed inside that
    window journals no locator at all, so a retry after it opens a cold
-   session instead of rejoining the thread (decision 0053 ruling 8). A
-   refused attempt journals no checkpoint at all — including the
-   `<driver>-session-finished` row that carries exit code, served model,
-   usage and the ledger marker — and carries its locator in its failure
-   reason instead (`[transcript claude-session/<id>]`). And a refusal
+   session instead of rejoining the thread (decision 0053 ruling 8). An
+   attempt refused before the session opens journals no checkpoint at
+   all — including the `<driver>-session-finished` row that carries exit
+   code, served model, usage and the ledger marker — and carries its
+   locator in its failure reason instead (`[transcript claude-session/<id>]`);
+   a refusal read after the session opened keeps the turn and
+   session-finished checkpoints the driver already wrote. And a refusal
    that a later turn overtakes — the harness erred, retried and worked —
    is not a failure to start at all: the fold reads the whole stream,
    the attempt reports its own result, and a seat that delivered its

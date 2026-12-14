@@ -61,6 +61,10 @@ fn the_new_contracts_exist_beside_the_frozen_ones() {
             "contracts/provider-wait.v2.schema.json",
             "Forge provider wait v2",
         ),
+        (
+            "contracts/effect-refused-after-start.v1.schema.json",
+            "Forge effect refusal after start v1",
+        ),
         ("contracts/park-cause.v1.schema.json", "Forge park cause v1"),
         (
             "contracts/effect-usage.v1.schema.json",

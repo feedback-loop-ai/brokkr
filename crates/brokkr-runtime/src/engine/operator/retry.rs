@@ -161,7 +161,10 @@ impl Engine {
         reason: &str,
         mut before_command: impl FnMut(&mut Store),
     ) -> Result<MemberRetryOutcome, EngineError> {
-        let facts = self.carry_facts(&read.events, &read.deciding.0, read.attempts);
+        let facts = match self.carry_facts(&read.events, &read.deciding.0, read.attempts) {
+            Ok(facts) => facts,
+            Err(refusal) => return Ok(MemberRetryOutcome::CarryRefused(refusal)),
+        };
         let names: Vec<_> = names.iter().cloned().map(Tag).collect();
         let plan = match carry_plan(&facts, &names) {
             Ok(plan) => plan,

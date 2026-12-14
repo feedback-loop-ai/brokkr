@@ -34,8 +34,11 @@ pub(in crate::engine) struct RefusedMember {
     pub(in crate::engine) refusal: PreSessionRefusal,
 }
 
-/// Every member whose report carries a typed rate-limit refusal, in declared
-/// member order. A member refused for another reason is not one: it follows
+/// Every member whose report carries a pre-session typed rate-limit refusal,
+/// in declared member order. A refusal after start (anything accepted or
+/// checkpointed) never becomes a wait (decision 0170), while a pre-session
+/// refusal keeps its wait even if cleanup is unresolved (decision 0103
+/// ruling 2(a)). A member refused for another reason is not one: it follows
 /// decision 0006 unchanged and gets no wait and no probe. A step's waits and
 /// a seat-level panel's take this one assembly.
 pub(in crate::engine) fn refused_members(
@@ -44,6 +47,7 @@ pub(in crate::engine) fn refused_members(
 ) -> Vec<RefusedMember> {
     reports
         .iter()
+        .filter(|(_, report)| crate::engine::selection::before_session(report))
         .filter_map(|(name, report)| {
             let refusal = report.refusal.as_deref()?;
             (refusal.class() == RefusalClass::RateLimit).then(|| RefusedMember {
