@@ -151,13 +151,14 @@ fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_writt
     assert!(text.contains(&path.display().to_string()), "{text}");
     assert!(!text.contains("PARTIAL_SECRET_BYTES"), "{text}");
 
-    // verified_bindings returns the latched error without refreshing past it.
+    // verify_staged returns the latched error without clearing it.
     assert_eq!(
-        secrets.verified_bindings().err(),
-        Some(StagedRefreshError::InvalidContent { path: path.clone() })
+        secrets.verify_staged(),
+        Err(StagedRefreshError::InvalidContent { path: path.clone() })
     );
 
-    // When the file recovers to valid content before exit, verified_bindings succeeds.
+    // When the file recovers to valid content before exit, verify_staged succeeds,
+    // and bindings() borrows the verified set without refreshing again.
     let fresh = AttemptSecrets::new(Vec::new());
     std::fs::write(&path, b"VALID:initial-tok").unwrap();
     fresh.watch_staged(
@@ -170,9 +171,23 @@ fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_writt
     fresh.refresh();
     assert_eq!(fresh.violation(), None);
     std::fs::write(&path, b"VALID:refreshed-tok").unwrap();
-    let bindings = fresh.verified_bindings().unwrap();
+    fresh.verify_staged().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let bindings = fresh.bindings();
     assert_eq!(
         crate::secret::mask_projected("refreshed-tok", &bindings),
         "[secret:TOKEN]"
     );
+    drop(bindings);
+    assert_eq!(fresh.violation(), None);
+
+    // unwatch_staged stops watching before removal while keeping collected secrets.
+    fresh.unwatch_staged();
+    let after_unwatch = fresh.current();
+    assert_eq!(
+        crate::secret::mask_projected("refreshed-tok", &after_unwatch),
+        "[secret:TOKEN]"
+    );
+    drop(after_unwatch);
+    assert_eq!(fresh.violation(), None);
 }

@@ -135,6 +135,24 @@ EOF_END
     assert_eq!(answer(&inv), "[secret:GOOGLE_AI_ULTRA_CREDENTIAL]");
 }
 
+fn plan_boxed_ultra<'a>(
+    bin: &'a str,
+    fx: &'a UltraFixture,
+    input: &'a Value,
+) -> (LaunchContext<'a>, PiPlan) {
+    let ctx = launch_ctx(bin, &fx.seat, fx.workdir_str(), input);
+    let plan = PiDriver.plan_launch(&ctx, false).unwrap();
+    (ctx, plan)
+}
+
+fn replace_auth_with_fifo(dir: &Path) {
+    let auth = dir.join("auth.json");
+    fs::remove_file(&auth).unwrap();
+    let c_auth = CString::new(auth.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_auth` is a valid NUL-terminated path for `mkfifo`.
+    assert_eq!(unsafe { libc::mkfifo(c_auth.as_ptr(), 0o600) }, 0);
+}
+
 #[test]
 fn ultra_fifo_planted_after_probe_check_and_before_spawn_refuses_without_spawning() {
     let mut env = EnvGuard::lock();
@@ -143,27 +161,15 @@ fn ultra_fifo_planted_after_probe_check_and_before_spawn_refuses_without_spawnin
     let bin = executable(
         fx.dir.path(),
         "fake-pi-pre-spawn-fifo",
-        &format!(
-            "#!/bin/sh
-touch '{}'
-exit 63
-",
-            started.display()
-        ),
+        &format!("#!/bin/sh\ntouch '{}'\nexit 63\n", started.display()),
     );
     let input = boxed_ultra_input(fx.dir.path(), None);
-    let ctx = launch_ctx(&bin, &fx.seat, fx.workdir_str(), &input);
-    let mut plan = PiDriver.plan_launch(&ctx, false).unwrap();
+    let (ctx, mut plan) = plan_boxed_ultra(&bin, &fx, &input);
     // The post-probe check passes before the FIFO is planted.
     ctx.secrets.verify_staged().unwrap();
     let expected_auth = plan._engine_dir.path().join("auth.json");
-    let Err(err) = plan.run_turn_with(&ctx, &mut |_| {}, &mut |dir| {
-        let auth = dir.join("auth.json");
-        fs::remove_file(&auth).unwrap();
-        let c_auth = CString::new(auth.as_os_str().as_bytes()).unwrap();
-        // SAFETY: `c_auth` is a valid NUL-terminated path for `mkfifo`.
-        assert_eq!(unsafe { libc::mkfifo(c_auth.as_ptr(), 0o600) }, 0);
-    }) else {
+    let Err(err) = plan.run_turn_with(&ctx, &mut |_| {}, &mut replace_auth_with_fifo, &mut |_| {})
+    else {
         panic!("FIFO planted before spawn must refuse");
     };
     assert!(!started.exists(), "turn child must not spawn after FIFO");
@@ -178,6 +184,105 @@ exit 63
     for secret in ULTRA_SECRETS {
         assert!(!text.contains(secret), "{text}");
     }
+}
+
+#[test]
+fn ultra_spawn_site_does_not_refresh_after_pre_spawn_check() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (session, declared, settled) = stream_frame();
+    let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", "spawn-clean");
+    let restore_file = fx.dir.path().join("restore-auth.json");
+    fs::write(
+        &restore_file,
+        format!(r#"{{"google-ai-ultra":{ULTRA_ENTRY}}}"#),
+    )
+    .unwrap();
+    let bin = executable(
+        fx.dir.path(),
+        "fake-pi-after-check-fifo",
+        &format!(
+            "#!/bin/sh
+set -e
+cat >/dev/null
+auth=\"$PI_CODING_AGENT_DIR/auth.json\"
+rm -f \"$auth\"
+cp '{}' \"$auth\"
+cat <<'EOF_ROWS'
+{session}
+{declared}
+{answer_row}
+{settled}
+EOF_ROWS
+",
+            restore_file.display(),
+        ),
+    );
+    let input = boxed_ultra_input(fx.dir.path(), None);
+    let (ctx, mut plan) = plan_boxed_ultra(&bin, &fx, &input);
+    // Plant a FIFO strictly AFTER verify_staged() and BEFORE spawn_fed_in:
+    // the spawn site must borrow bindings without refreshing, so no violation latches.
+    let inv = plan
+        .run_turn_with(&ctx, &mut |_| {}, &mut |_| {}, &mut replace_auth_with_fifo)
+        .expect("spawn site must not refresh between pre-spawn check and spawn_fed_in");
+    assert_eq!(answer(&inv), "spawn-clean");
+    assert_eq!(
+        ctx.secrets.violation(),
+        None,
+        "a spawn-site refresh would have latched NotRegularFile on the post-check FIFO"
+    );
+    ctx.secrets.verify_staged().unwrap();
+}
+
+#[test]
+fn ultra_stage_cleanup_unwatches_file_without_latching_violation_or_dropping_secrets() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (session, declared, settled) = stream_frame();
+    let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", "done");
+    let staged_path_log = fx.dir.path().join("staged-path");
+    let bin = executable(
+        fx.dir.path(),
+        "fake-pi-clean-unwatch",
+        &format!(
+            "#!/bin/sh
+set -e
+if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
+cat >/dev/null
+printf '%s' \"$PI_CODING_AGENT_DIR/auth.json\" > '{}'
+cat <<'EOF_ROWS'
+{session}
+{declared}
+{answer_row}
+{settled}
+EOF_ROWS
+",
+            staged_path_log.display(),
+        ),
+    );
+    let input = boxed_ultra_input(fx.dir.path(), None);
+    let ctx = launch_ctx(&bin, &fx.seat, fx.workdir_str(), &input);
+    let (inv, _) = invoke_kind(AdapterKind::Pi, &ctx, false).unwrap();
+    assert_eq!(answer(&inv), "done");
+    let staged_auth: PathBuf = fs::read_to_string(&staged_path_log).unwrap().into();
+    assert!(
+        !staged_auth.exists(),
+        "stage dir must be cleaned up when invoke returns"
+    );
+    // Outer result masking calls secrets.current() after PiPlan has dropped.
+    let bindings = ctx.secrets.current();
+    for secret in ULTRA_SECRETS {
+        assert_eq!(
+            crate::secret::mask_projected(secret, &bindings),
+            "[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+        );
+    }
+    drop(bindings);
+    assert_eq!(
+        ctx.secrets.violation(),
+        None,
+        "post-cleanup secrets.current() must not latch a missing-file violation"
+    );
 }
 
 #[test]

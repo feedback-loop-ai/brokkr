@@ -226,14 +226,29 @@ impl Controls {
 
 enum StageDir {
     Standard(tempfile::TempDir),
-    Ultra(mcp::UltraStageDir),
+    Ultra {
+        dir: mcp::UltraStageDir,
+        secrets: Option<AttemptSecrets>,
+    },
 }
 
 impl StageDir {
     fn path(&self) -> &Path {
         match self {
             Self::Standard(dir) => dir.path(),
-            Self::Ultra(dir) => dir.path(),
+            Self::Ultra { dir, .. } => dir.path(),
+        }
+    }
+}
+
+impl Drop for StageDir {
+    fn drop(&mut self) {
+        if let Self::Ultra {
+            secrets: Some(secrets),
+            ..
+        } = self
+        {
+            secrets.unwatch_staged();
         }
     }
 }
@@ -465,14 +480,15 @@ impl PiPlan {
         ctx: &LaunchContext<'_>,
         emit: &mut dyn FnMut(&Emitted),
     ) -> Result<Invocation, DriverError> {
-        self.run_turn_with(ctx, emit, &mut |_| {})
+        self.run_turn_with(ctx, emit, &mut |_| {}, &mut |_| {})
     }
 
     fn run_turn_with(
         &mut self,
         ctx: &LaunchContext<'_>,
         emit: &mut dyn FnMut(&Emitted),
-        before_spawn: &mut dyn FnMut(&Path),
+        before_check: &mut dyn FnMut(&Path),
+        after_check: &mut dyn FnMut(&Path),
     ) -> Result<Invocation, DriverError> {
         // Both selectors name the same private directory, after seat bindings.
         let env = agent_environment(&self.agent_dir);
@@ -495,9 +511,11 @@ impl PiPlan {
                 )
             })
             .transpose()?;
-        before_spawn(self._engine_dir.path());
+        before_check(self._engine_dir.path());
+        ctx.secrets.verify_staged().map_err(LaunchError::from)?;
+        after_check(self._engine_dir.path());
         let fed = {
-            let bindings = ctx.secrets.verified_bindings().map_err(LaunchError::from)?;
+            let bindings = ctx.secrets.bindings();
             spawn_fed_in(&self.command, ctx.prompt, (&self.workdir, &env), &bindings)?
         };
         let mut fold = fold::Fold::new(
@@ -557,8 +575,12 @@ fn plan_with(
         models::check_effort(&controls.pin, &controls.effort).map_err(LaunchError::from)?;
     }
     hands.check_turn(ctx.session.is_some(), controls.grants.is_some())?;
-    let dir = stage_host(ctx, &hands, ultra)?;
-    if let StageDir::Ultra(ultra_dir) = &dir {
+    let mut dir = stage_host(ctx, &hands, ultra)?;
+    if let StageDir::Ultra {
+        dir: ultra_dir,
+        secrets,
+    } = &mut dir
+    {
         let staged = auth::stage(ultra_dir).map_err(LaunchError::from)?;
         ctx.secrets.watch_staged(
             staged.path,
@@ -566,6 +588,7 @@ fn plan_with(
             staged.secrets,
             auth::read_refreshed_secrets,
         );
+        *secrets = Some(ctx.secrets.clone());
     }
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
     let workdir = launch_workdir(ctx.workdir)?;
@@ -664,7 +687,7 @@ fn stage_host(
     if ultra {
         let dir = mcp::create_ultra_stage_dir(ctx.workdir, ctx.input, "brokkr-pi-")?;
         hands.stage(dir.path()).map_err(LaunchError::Stage)?;
-        Ok(StageDir::Ultra(dir))
+        Ok(StageDir::Ultra { dir, secrets: None })
     } else {
         let root = mcp::host_config_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?;
         stage(&root, hands).map(StageDir::Standard)
