@@ -48,11 +48,13 @@ a measured 2.x seat on 1.19.
    requests and error rows refuse the turn. A `provider.no-route`
    refusal names the pinned model and its provider key. The 2.x usage
    rows omit `total`. The driver sums the five buckets (input, output,
-   reasoning, cache read and cache write) across steps and uses their
-   sum to distinguish a reported zero cost from an unavailable cost.
-   Journal input includes both cache buckets. An answering turn's
-   `session export` must be readable and agree with the pinned session,
-   model and effort in its session info and every message model object.
+   reasoning, cache read and cache write) across steps. Journal input
+   includes cache reads, output includes reasoning, and cache writes
+   are recorded separately. The driver uses input plus output to
+   distinguish a reported zero cost from an unavailable cost.
+   An answering turn's `session export` must be readable and agree with
+   the pinned session, model and effort in its session info and every
+   message model object.
    [Stream and export measurements](../evidence/adapters/opencode-cli-2-5.md#facts)
 5. Level 2 uses the 2.x SQLite store under the site home governed by
    decision 0161. Cold turns use an engine-chosen `-s` ID. A kept

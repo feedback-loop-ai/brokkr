@@ -389,7 +389,7 @@ session)
         exit 0
     fi
     if [ -f detached-export ] && [ -f run-calls ]; then
-        setsid sh -c 'echo $$ > export-child.pid; exec sleep 30' </dev/null >/dev/null 2>&1 &
+        setsid sh -c 'echo $$ > export-child.pid; exec sleep 30' </dev/null >/dev/null &
         while [ ! -s export-child.pid ]; do sleep 0.01; done
     fi
     cat "$OPENCODE_DB"
@@ -1133,7 +1133,14 @@ fn post_turn_history_decline_reaps_warm_and_export_detached_descendants() {
     run_post_turn_decline(
         "opencode_driver::post_turn_history_decline_reaps_warm_and_export_detached_descendants",
         &["lost-history", "warm-detached", "detached-export"],
-        |root, _, _| {
+        |root, _, report| {
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode export could not be read for the turn"),
+                "the held stderr must decline as unreadable: {}",
+                report.stderr
+            );
             assert_pid_gone(&root.join("warm-child.pid"), "detached warm child");
             assert_pid_gone(&root.join("export-child.pid"), "detached export child");
         },

@@ -219,14 +219,18 @@ pub(crate) fn invoke(
         invoke_turn(&mut plan, ctx, observed_version, emit)
     });
     if !started {
-        publish_decline(
+        let checkpoint = publish_decline(
             AdapterKind::Opencode,
             OPENCODE_TRANSCRIPT_KIND,
             plan.decline.as_ref(),
             ctx.bindings,
             &mut *emit,
             TurnError::MaskedAddress,
-        )?;
+        );
+        // A masked checkpoint must not replace the typed config refusal.
+        if !matches!(outcome, Err(TurnError::ConfigWarning)) {
+            checkpoint?;
+        }
     }
     outcome
 }

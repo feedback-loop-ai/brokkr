@@ -80,6 +80,36 @@ fn recorded_ready_turns_end_on_stop() {
 }
 
 #[test]
+fn recorded_qwen_usage_keeps_cache_writes_separate_and_counts_reasoning_in_output() {
+    let pin = pin(QWEN, "high");
+    let turn = fold(stream(), &pin, &mut |_| {}).unwrap();
+    let meta = answer(turn, &pin, &[]).session_meta;
+    assert_eq!(meta["input_tokens"], 6);
+    assert_eq!(meta["output_tokens"], 94);
+    assert_eq!(meta["reasoning_output_tokens"], 91);
+    assert_eq!(meta["cache_read_tokens"], 0);
+    assert_eq!(meta["cache_write_tokens"], 2718);
+    assert_eq!(meta.get("total_cost_usd"), None);
+}
+
+#[test]
+fn cache_writes_alone_do_not_count_towards_the_zero_usage_cost_check() {
+    let row = json!({
+        "type": "step_finish", "sessionID": SESSION, "part": {
+            "reason": "stop", "cost": 0.0,
+            "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 5}},
+        },
+    });
+    let pin = pin(QWEN, "high");
+    let turn = fold(&row.to_string(), &pin, &mut |_| {}).unwrap();
+    let meta = answer(turn, &pin, &[]).session_meta;
+    assert_eq!(meta["input_tokens"], 0);
+    assert_eq!(meta["output_tokens"], 0);
+    assert_eq!(meta["cache_write_tokens"], 5);
+    assert_eq!(meta["total_cost_usd"], 0.0);
+}
+
+#[test]
 fn recorded_boxed_turns_fold_hands_and_refused_native_calls() {
     let hands = [("brokkr-hands_workspace_exec", "completed")];
     let refused = [

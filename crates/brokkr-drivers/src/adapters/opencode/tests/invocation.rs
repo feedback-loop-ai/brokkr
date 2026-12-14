@@ -687,6 +687,9 @@ case "$1" in
     if [ -f "$ROOT/version-warn" ]; then
         cat "$ROOT/config-warn.stderr" >&2
     fi
+    if [ -f "$ROOT/version-held-stderr" ]; then
+        sleep 1 </dev/null >/dev/null &
+    fi
     printf 'opencode v2.5.1\n'
     ;;
 session)
@@ -694,7 +697,7 @@ session)
         cat "$ROOT/config-warn.stderr" >&2
     fi
     if [ -f "$ROOT/pre-export-fail" ] && [ ! -f "$ROOT/run-calls" ]; then
-        printf 'sqlite failure\n' >&2
+        printf 'sqlite failure opening /db/Session not found: %s\n' "$5" >&2
         exit 7
     fi
     if [ -f "$ROOT/pre-export-missing" ] && [ ! -f "$ROOT/run-calls" ]; then
@@ -708,6 +711,9 @@ session)
         printf 'Session not found: %s\n' "$5" >&2
         exit 1
     fi
+    if [ -f "$ROOT/post-export-held-stderr" ] && [ -f "$ROOT/run-calls" ]; then
+        sleep 1 </dev/null >/dev/null &
+    fi
     if [ -f "$ROOT/post-export-bad-json" ] && [ -f "$ROOT/run-calls" ]; then
         printf '{{not json\n'
         exit 0
@@ -719,6 +725,9 @@ run)
     printf '%s\n' "$id" >> "$ROOT/run-calls"
     cat >/dev/null
     if [ "$id" != "{resume_id}" ]; then
+        if [ -f "$ROOT/cold-run-warn" ]; then
+            cat "$ROOT/config-warn.stderr" >&2
+        fi
         sed "s/{resume_id}/$id/g" "$ROOT/cold.json" > "$OPENCODE_DB"
         sed "s/{resume_id}/$id/g" "$ROOT/cold.ndjson"
         exit 0
@@ -975,6 +984,67 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     assert_eq!(launch["launch"], "cold");
     assert_eq!(launch["resume_refusal"], "instance-changed");
     fs::remove_file(fixture.root.join("pre-export-missing")).unwrap();
+}
+
+#[test]
+fn opencode_incomplete_version_stderr_refuses_before_launch() {
+    use crate::drivers::version_check;
+
+    let fixture = PostTurnDeclineFixture::new();
+    fs::write(fixture.root.join("version-held-stderr"), "").unwrap();
+    let plan = fixture.stage_warm(&[]);
+    let ctx = fixture.context(&[]);
+    let target = OpencodeDriver.version_probe_target(&plan, &ctx);
+    let result = version_check::check_launch_version(
+        "opencode",
+        target.as_ref(),
+        ctx.input,
+        false,
+        ctx.bindings,
+        true,
+    );
+    let error = result.unwrap_err();
+    assert!(matches!(error, DriverError::OpencodeVersionStderr));
+    assert_eq!(
+        error.to_string(),
+        "opencode version probe's stderr could not be read to EOF"
+    );
+    assert!(!fixture.run_log.exists());
+}
+
+#[test]
+fn opencode_cold_config_warning_survives_a_masked_preflight_decline() {
+    let fixture = PostTurnDeclineFixture::new();
+    fs::write(fixture.root.join("pre-export-missing"), "").unwrap();
+    fs::write(fixture.root.join("cold-run-warn"), "").unwrap();
+    for bindings in [vec![], vec![binding("TOKEN", "instance-changed")]] {
+        let plan = fixture.stage_warm(&bindings);
+        let ctx = fixture.context(&bindings);
+        let mut launches = Vec::new();
+        let refusal = invoke(plan, &ctx, Some("2.5.1".into()), &mut |row| {
+            if row.step == Step::HarnessStarted {
+                launches.push(row.row["resume_refusal"].clone());
+            }
+        });
+        assert!(matches!(refusal, Err(TurnError::ConfigWarning)));
+        let ran = fs::read_to_string(&fixture.run_log).unwrap();
+        assert_eq!(ran.lines().count(), 1);
+        assert_ne!(ran.trim(), RESUME_ID);
+        let expected = if bindings.is_empty() {
+            vec![json!("instance-changed")]
+        } else {
+            vec![]
+        };
+        assert_eq!(launches, expected);
+    }
+}
+
+#[test]
+fn opencode_post_turn_export_with_held_stderr_declines_as_unreadable() {
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
+    let error = fixture.invoke_declined(&ctx, "post-export-held-stderr");
+    assert!(matches!(error, TurnError::Export), "{error:?}");
 }
 
 impl PostTurnDeclineFixture {

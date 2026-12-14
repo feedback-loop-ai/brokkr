@@ -13,6 +13,7 @@ use super::version::{
     read_bounded_stdout_with, resolve_program, wait_bounded_exit_with, VersionProbeCommand,
     VersionProbeLimits,
 };
+use crate::adapters::stderr::StderrEnd;
 use crate::drivers::tests::helpers::{executable, shell_quote};
 
 enum Step {
@@ -273,19 +274,12 @@ fn observed_version_clean_captures_stderr_and_handles_spawn_errors() {
     let root = dir.path();
     let env = BTreeMap::new();
 
-    assert_eq!(
-        observed_version_clean(&[], root, &env, &[]),
-        (None, Vec::new())
-    );
-    assert_eq!(
-        observed_version_clean(
-            &[root.join("missing").display().to_string()],
-            root,
-            &env,
-            &[]
-        ),
-        (None, Vec::new())
-    );
+    for command in [vec![], vec![root.join("missing").display().to_string()]] {
+        assert!(matches!(
+            observed_version_clean(&command, root, &env, &[]),
+            (None, None)
+        ));
+    }
 
     let ok = executable(
         root,
@@ -297,11 +291,9 @@ printf 'opencode v2.5.1\n'
     );
     let (version, stderr) = observed_version_clean(&[ok], root, &env, &[]);
     assert_eq!(version.as_deref(), Some("2.5.1"));
-    assert_eq!(
-        stderr,
-        b"warning on stderr
-"
-    );
+    let stderr = stderr.unwrap();
+    assert_eq!(stderr.bytes(), b"warning on stderr\n");
+    assert!(matches!(stderr.end(), StderrEnd::Eof));
 
     let fail = executable(
         root,
@@ -313,11 +305,9 @@ exit 1
     );
     let (version, stderr) = observed_version_clean(&[fail], root, &env, &[]);
     assert_eq!(version, None);
-    assert_eq!(
-        stderr,
-        b"bad config
-"
-    );
+    let stderr = stderr.unwrap();
+    assert_eq!(stderr.bytes(), b"bad config\n");
+    assert!(matches!(stderr.end(), StderrEnd::Eof));
 }
 
 #[test]
@@ -355,5 +345,7 @@ fn observed_version_clean_bounds_stderr_when_a_descendant_inherits_it() {
         elapsed < Duration::from_secs(2),
         "version probe stderr join must be bounded even when a descendant inherits stderr (took {elapsed:?})"
     );
-    assert_eq!(stderr, b"warning on stderr\n");
+    let stderr = stderr.unwrap();
+    assert_eq!(stderr.bytes(), b"warning on stderr\n");
+    assert!(matches!(stderr.end(), StderrEnd::Incomplete));
 }
