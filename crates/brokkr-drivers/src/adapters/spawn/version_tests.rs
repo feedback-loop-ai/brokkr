@@ -319,3 +319,41 @@ exit 1
 "
     );
 }
+
+#[test]
+fn observed_version_clean_bounds_stderr_when_a_descendant_inherits_it() {
+    use std::collections::BTreeMap;
+
+    struct KillOnDrop(Option<i32>);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0.and_then(Pid::from_raw) {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let pid_file = root.join("descendant.pid");
+    let script = format!(
+        "#!/bin/sh\nsleep 4 </dev/null >/dev/null &\nprintf '%s\\n' \"$!\" > {}\nprintf 'warning on stderr\\n' >&2\nprintf 'opencode v2.5.1\\n'\n",
+        shell_quote(&pid_file.display().to_string())
+    );
+    let bin = executable(root, "clean-descendant", &script);
+    let env = BTreeMap::new();
+    let started = Instant::now();
+    let (version, stderr) = observed_version_clean(&[bin], root, &env, &[]);
+    let elapsed = started.elapsed();
+    let _guard = KillOnDrop(
+        std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse().ok()),
+    );
+    assert_eq!(version.as_deref(), Some("2.5.1"));
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "version probe stderr join must be bounded even when a descendant inherits stderr (took {elapsed:?})"
+    );
+    assert_eq!(stderr, b"warning on stderr\n");
+}

@@ -128,7 +128,7 @@ pub(crate) fn check_launch_version(
     let (observed, stderr) = target.observed_with_logs(bindings);
     if matches!(target, VersionProbeTarget::Clean { .. }) {
         crate::adapters::opencode::check_logs(&stderr, false)
-            .map_err(|error| super::opencode::masked(error, bindings))?;
+            .map_err(|error| super::opencode::masked_turn(error, bindings))?;
     }
     let Some(observed) = observed else {
         return Ok(None);

@@ -337,12 +337,8 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
             ..ctx
         };
         let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
-        let mut probe = ProbeAnswer::new(false);
-        let mut emit = |_: &Emitted| {};
-        let mut stage = |_: &str| unreachable!();
-        let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
         assert!(matches!(
-            OpencodeDriver.execute(plan, &ctx, &mut run),
+            execute_opencode(plan, &ctx, None),
             Err(DriverError::MaskedOpencode(words))
                 if words == "opencode wrote an [secret:REDACT] stream row"
         ));
@@ -446,6 +442,19 @@ fn opencode_boxed_refuses_the_recorded_mcp_failure_and_unexpected_tool() {
         Err(TurnError::HandsUnavailable(server)) if server == "unknown"
     ));
     check_logs(hands.as_bytes(), false).unwrap();
+
+    // ConfigWarning takes precedence over SoftDenial and HandsUnavailable regardless of line order.
+    let cfg_warn = record!("cap-invalid-json-deny", "stderr");
+    let soft_then_cfg = format!("permission requested: bash; auto-rejecting\n{cfg_warn}");
+    assert!(matches!(
+        check_logs(soft_then_cfg.as_bytes(), false),
+        Err(TurnError::ConfigWarning)
+    ));
+    let mcp_then_cfg = format!("{hands}\n{cfg_warn}");
+    assert!(matches!(
+        check_logs(mcp_then_cfg.as_bytes(), true),
+        Err(TurnError::ConfigWarning)
+    ));
 
     let mut fold = Fold {
         boxed: true,
@@ -684,8 +693,24 @@ session)
     if [ -f "$ROOT/pre-export-warn" ] && [ ! -f "$ROOT/run-calls" ]; then
         cat "$ROOT/config-warn.stderr" >&2
     fi
+    if [ -f "$ROOT/pre-export-fail" ] && [ ! -f "$ROOT/run-calls" ]; then
+        printf 'sqlite failure\n' >&2
+        exit 7
+    fi
+    if [ -f "$ROOT/pre-export-missing" ] && [ ! -f "$ROOT/run-calls" ]; then
+        printf 'Session not found: %s\n' "$5" >&2
+        exit 1
+    fi
     if [ -f "$ROOT/post-export-warn" ] && [ -f "$ROOT/run-calls" ]; then
         cat "$ROOT/config-warn.stderr" >&2
+    fi
+    if [ -f "$ROOT/post-export-missing" ] && [ -f "$ROOT/run-calls" ]; then
+        printf 'Session not found: %s\n' "$5" >&2
+        exit 1
+    fi
+    if [ -f "$ROOT/post-export-bad-json" ] && [ -f "$ROOT/run-calls" ]; then
+        printf '{{not json\n'
+        exit 0
     fi
     cat "$OPENCODE_DB"
     ;;
@@ -896,13 +921,60 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     )
     .unwrap_err();
     assert!(
-        matches!(err, DriverError::MaskedOpencode(ref msg) if msg == "opencode warned about configuration"),
+        matches!(err, DriverError::OpencodeConfigWarning),
         "unexpected version probe error: {err:?}"
     );
+    assert_eq!(err.to_string(), "opencode warned about configuration");
     assert!(
         !fixture.run_log.exists(),
         "version probe config warning must not spawn run"
     );
+    fs::remove_file(fixture.root.join("version-warn")).unwrap();
+
+    // OpencodeDriver::execute also preserves DriverError::OpencodeConfigWarning.
+    fs::write(fixture.root.join("pre-export-warn"), "").unwrap();
+    let plan = fixture.stage_warm(&[]);
+    let exec_err = execute_opencode(plan, &ctx, Some("2.5.1".into()))
+        .err()
+        .expect("config warning must refuse");
+    assert!(
+        matches!(exec_err, DriverError::OpencodeConfigWarning),
+        "unexpected execute error: {exec_err:?}"
+    );
+    assert!(!fixture.run_log.exists());
+    fs::remove_file(fixture.root.join("pre-export-warn")).unwrap();
+
+    // Unclassified pre-turn export failure propagates as Export and spawns no run.
+    fs::write(fixture.root.join("pre-export-fail"), "").unwrap();
+    let mut plan = fixture.stage_warm(&[]);
+    let mut fail_rows = Vec::new();
+    assert!(matches!(
+        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+            fail_rows.push(row.step);
+        }),
+        Err(TurnError::Export)
+    ));
+    assert!(!fixture.run_log.exists());
+    assert!(fail_rows.is_empty());
+    fs::remove_file(fixture.root.join("pre-export-fail")).unwrap();
+
+    // Recorded Session-not-found on pre-turn export declines cold with instance-changed.
+    fs::write(fixture.root.join("pre-export-missing"), "").unwrap();
+    let mut plan = fixture.stage_warm(&[]);
+    let mut missing_rows = Vec::new();
+    let inv = invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+        missing_rows.push((row.step, row.row.clone()));
+    })
+    .expect("pre-turn Session not found must decline cold and answer");
+    assert_eq!(inv.exit_code, 0);
+    let launch = missing_rows
+        .iter()
+        .find(|(step, _)| *step == Step::HarnessStarted)
+        .map(|(_, row)| row)
+        .unwrap();
+    assert_eq!(launch["launch"], "cold");
+    assert_eq!(launch["resume_refusal"], "instance-changed");
+    fs::remove_file(fixture.root.join("pre-export-missing")).unwrap();
 }
 
 impl PostTurnDeclineFixture {
@@ -950,6 +1022,26 @@ fn opencode_post_turn_directory_or_session_mismatch_declines_and_retracts() {
         session_err.to_string(),
         "opencode export names a different session"
     );
+
+    let missing_err = fixture.invoke_declined(&ctx, "post-export-missing");
+    assert!(
+        matches!(missing_err, TurnError::ExportMissing),
+        "{missing_err:?}"
+    );
+    assert_eq!(
+        missing_err.to_string(),
+        "opencode export did not find the offered session"
+    );
+
+    let bad_json_err = fixture.invoke_declined(&ctx, "post-export-bad-json");
+    assert!(
+        matches!(bad_json_err, TurnError::Export),
+        "{bad_json_err:?}"
+    );
+    assert_eq!(
+        bad_json_err.to_string(),
+        "opencode export could not be read for the turn"
+    );
 }
 
 #[test]
@@ -976,4 +1068,17 @@ fn opencode_post_turn_decline_with_directory_at_result_path_names_both_causes() 
         text.contains("opencode export does not contain the recorded pre-turn history"),
         "{text}"
     );
+}
+
+fn execute_opencode(
+    plan: Plan,
+    ctx: &LaunchContext<'_>,
+    observed_version: Option<String>,
+) -> Result<Invocation, DriverError> {
+    let mut probe = ProbeAnswer::new(false);
+    let mut emit = |_: &Emitted| {};
+    let mut stage = |_: &str| unreachable!();
+    let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
+    run.observed_version = observed_version;
+    OpencodeDriver.execute(plan, ctx, &mut run)
 }

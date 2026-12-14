@@ -71,14 +71,21 @@ impl HarnessDriver for OpencodeDriver {
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
         adapters::opencode::invoke(plan, ctx, run.observed_version.take(), run.emit)
-            .map_err(|error| masked(error, ctx.bindings))
+            .map_err(|error| masked_turn(error, ctx.bindings))
     }
 }
 
-pub(super) fn masked(
-    error: impl std::fmt::Display,
+pub(super) fn masked_turn(
+    error: adapters::opencode::TurnError,
     bindings: &[secret::BoundSecret],
 ) -> DriverError {
+    match error {
+        adapters::opencode::TurnError::ConfigWarning => DriverError::OpencodeConfigWarning,
+        other => masked(other, bindings),
+    }
+}
+
+fn masked(error: impl std::fmt::Display, bindings: &[secret::BoundSecret]) -> DriverError {
     let words = adapters::escapes::without_ansi(&error.to_string());
     DriverError::MaskedOpencode(secret::mask_projected(&words, bindings))
 }

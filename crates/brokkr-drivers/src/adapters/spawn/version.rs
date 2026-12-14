@@ -196,7 +196,9 @@ pub(crate) fn observed_version_clean(
             return (None, Vec::new());
         };
         let version = collect_bounded_version(&mut child, VersionProbeLimits::DEFAULT);
-        let captured = stderr.take(version.is_none());
+        // Always settle boundedly: a probe descendant inheriting stderr must
+        // never hold a successful `--version` check past its deadline.
+        let captured = stderr.take(true);
         (version, captured.bytes().to_vec())
     })
 }

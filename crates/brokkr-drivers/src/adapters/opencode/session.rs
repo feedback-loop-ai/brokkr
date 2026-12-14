@@ -5,6 +5,7 @@ use brokkr_core::seat::{
     is_clean_transcript_path, OPENCODE_TRANSCRIPT_KIND, TRANSCRIPT_SOURCE_CAP,
 };
 
+use super::super::escapes::without_ansi;
 use super::super::{lost, AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession};
 use super::export::{Export, WarmExport};
 use super::{
@@ -79,8 +80,8 @@ impl TurnProof {
         fold: &Fold,
         emit: &mut dyn FnMut(&Emitted),
     ) -> Result<ConfirmedTurn, TurnError> {
-        let bytes = export_bytes(plan, ctx, &fold.session)?;
-        let export = self.verify_post_turn(&bytes, plan, ctx, fold, emit)?;
+        let fetched = export_bytes(plan, ctx, &fold.session);
+        let (bytes, export) = self.verify_post_turn(fetched, plan, ctx, fold, emit)?;
         export.verify_pin(&plan.pin)?;
         if plan.transcript {
             plan.store.publish(&bytes).map_err(TurnError::Keep)?;
@@ -92,28 +93,29 @@ impl TurnProof {
 
     fn verify_post_turn(
         &self,
-        bytes: &[u8],
+        fetched: Result<Vec<u8>, TurnError>,
         plan: &Plan,
         ctx: &LaunchContext<'_>,
         fold: &Fold,
         emit: &mut dyn FnMut(&Emitted),
-    ) -> Result<Export, TurnError> {
+    ) -> Result<(Vec<u8>, Export), TurnError> {
         let message = fold.finished_message.as_deref();
         match self {
             Self::Cold { .. } => {
-                let export = Export::read(bytes, &fold.session)?;
+                let bytes = fetched?;
+                let export = Export::read(&bytes, &fold.session)?;
                 if plan.transcript {
                     plan.store.require_database()?;
                     export.verify_turn(&plan.directory, None, message)?;
                 }
-                Ok(export)
+                Ok((bytes, export))
             }
             Self::Warm(rejoin) => {
-                match Export::check_warm(bytes, &fold.session, &plan.directory, &rejoin.before)? {
-                    WarmExport::Confirmed(export) => {
+                match Export::check_warm(fetched, &fold.session, &plan.directory, &rejoin.before)? {
+                    WarmExport::Confirmed(bytes, export) => {
                         plan.store.require_database()?;
                         export.verify_appended(Some(&rejoin.before), message)?;
-                        Ok(export)
+                        Ok((bytes, export))
                     }
                     WarmExport::Declined(mismatch) => {
                         let decline = Decline::instance_changed(mismatch.error());
@@ -174,7 +176,7 @@ fn prepare_warm(
 fn is_preflight_decline(error: &TurnError) -> bool {
     matches!(
         error,
-        TurnError::Export
+        TurnError::ExportMissing
             | TurnError::ExportSession
             | TurnError::ExportDirectory
             | TurnError::ExportHistory
@@ -284,7 +286,19 @@ fn export_bytes(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Vec<u8
     let captured = stderr.take(halted);
     check_logs(captured.bytes(), plan.boxed)?;
     complete_capture(halted, captured.end())?;
-    status.success().then_some(output).ok_or(TurnError::Export)
+    if !status.success() {
+        return Err(failed_export(captured.bytes()));
+    }
+    Ok(output)
+}
+
+fn failed_export(stderr: &[u8]) -> TurnError {
+    let text = without_ansi(&String::from_utf8_lossy(stderr));
+    if text.lines().any(|line| line.contains("Session not found")) {
+        TurnError::ExportMissing
+    } else {
+        TurnError::Export
+    }
 }
 
 fn read_export(stdout: impl Read) -> (Vec<u8>, bool) {
