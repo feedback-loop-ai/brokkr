@@ -15,7 +15,10 @@ use serde_json::Value;
 
 use super::DriverError;
 use crate::adapter_data::{assess_harness_versions, VersionCompatibility};
-use crate::adapters::{mcp, spawn};
+use crate::adapters::{
+    mcp, spawn,
+    stderr::{CapturedStderr, StderrEnd},
+};
 use crate::secret;
 
 /// The executable, working directory and environment for one launch's bounded
@@ -53,7 +56,10 @@ impl<'a> VersionProbeTarget<'a> {
         version
     }
 
-    fn observed_with_logs(&self, bindings: &[secret::BoundSecret]) -> (Option<String>, Vec<u8>) {
+    fn observed_with_logs(
+        &self,
+        bindings: &[secret::BoundSecret],
+    ) -> (Option<String>, Option<CapturedStderr>) {
         match self {
             Self::Inherited {
                 bin,
@@ -67,7 +73,7 @@ impl<'a> VersionProbeTarget<'a> {
                     .build();
                 (
                     spawn::observed_version_in(&command, workdir, env, bindings),
-                    Vec::new(),
+                    None,
                 )
             }
             Self::Clean {
@@ -126,9 +132,12 @@ pub(crate) fn check_launch_version(
         return Ok(None);
     }
     let (observed, stderr) = target.observed_with_logs(bindings);
-    if matches!(target, VersionProbeTarget::Clean { .. }) {
-        crate::adapters::opencode::check_logs(&stderr, false)
+    if let Some(stderr) = stderr {
+        crate::adapters::opencode::check_logs(stderr.bytes(), false)
             .map_err(|error| super::opencode::masked_turn(error, bindings))?;
+        if !matches!(stderr.end(), StderrEnd::Eof) {
+            return Err(DriverError::OpencodeVersionStderr);
+        }
     }
     let Some(observed) = observed else {
         return Ok(None);

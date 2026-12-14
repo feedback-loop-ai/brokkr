@@ -108,6 +108,8 @@ pub(crate) enum DriverError {
     MaskedQoder(String),
     #[error("{}", crate::adapters::opencode::TurnError::ConfigWarning)]
     OpencodeConfigWarning,
+    #[error("opencode version probe's stderr could not be read to EOF")]
+    OpencodeVersionStderr,
     #[error("{0}")]
     MaskedOpencode(String),
     #[error(transparent)]

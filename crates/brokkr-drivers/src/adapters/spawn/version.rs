@@ -28,7 +28,7 @@ use super::cpu::{budget_with_affinity, run_with_cpu_budget};
 use super::{
     harness_command_clean, harness_command_in, set_nonblocking, HarnessCommandRefusal, Spawned,
 };
-use crate::adapters::lost;
+use crate::adapters::{lost, stderr::CapturedStderr};
 use crate::hands::cpu::{CpuBudget, CpuBudgetError};
 use crate::secret;
 
@@ -179,7 +179,7 @@ pub(crate) fn observed_version_clean(
     workdir: &Path,
     env: &BTreeMap<String, OsString>,
     bindings: &[secret::BoundSecret],
-) -> (Option<String>, Vec<u8>) {
+) -> (Option<String>, Option<CapturedStderr>) {
     lost::observing(|| {
         let Some((mut child, stderr)) = harness_command_clean(command, workdir, env, bindings)
             .ok()
@@ -193,13 +193,12 @@ pub(crate) fn observed_version_clean(
                 .ok()
             })
         else {
-            return (None, Vec::new());
+            return (None, None);
         };
         let version = collect_bounded_version(&mut child, VersionProbeLimits::DEFAULT);
         // Always settle boundedly: a probe descendant inheriting stderr must
         // never hold a successful `--version` check past its deadline.
-        let captured = stderr.take(true);
-        (version, captured.bytes().to_vec())
+        (version, Some(stderr.take(true)))
     })
 }
 

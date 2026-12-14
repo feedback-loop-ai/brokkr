@@ -283,18 +283,20 @@ fn export_bytes(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Vec<u8
     let mut fed = spawn_fed_clean(&argv, "", &plan.directory, &plan.env, ctx.bindings)?;
     let (output, halted) = read_export(fed.take_stdout());
     let (status, stderr) = fed.conclude(FoldDisposition::of(halted, true))?;
-    let captured = stderr.take(halted);
+    // Export descendants can keep the pipe open after the direct child exits.
+    let captured = stderr.take(true);
     check_logs(captured.bytes(), plan.boxed)?;
     complete_capture(halted, captured.end())?;
     if !status.success() {
-        return Err(failed_export(captured.bytes()));
+        return Err(failed_export(captured.bytes(), id));
     }
     Ok(output)
 }
 
-fn failed_export(stderr: &[u8]) -> TurnError {
+fn failed_export(stderr: &[u8], id: &str) -> TurnError {
     let text = without_ansi(&String::from_utf8_lossy(stderr));
-    if text.lines().any(|line| line.contains("Session not found")) {
+    let missing = format!("Session not found: {id}");
+    if text.lines().any(|line| line == missing) {
         TurnError::ExportMissing
     } else {
         TurnError::Export

@@ -140,16 +140,27 @@ fn failed_export_classifies_recorded_session_not_found_and_other_stderr() {
         "../../docs/evidence/adapters/opencode-cli-2-5/export-no-standalone-autostart.stderr",
     ))
     .unwrap();
-    assert!(matches!(failed_export(&recorded), TurnError::ExportMissing));
+    let id = "ses_d94c7d995ffezWxu98z45EtZ3X";
     assert!(matches!(
-        failed_export(b"\x1b[31mSession not found: ses_abc\x1b[0m\n"),
+        failed_export(&recorded, id),
         TurnError::ExportMissing
     ));
-    assert!(matches!(failed_export(b""), TurnError::Export));
     assert!(matches!(
-        failed_export(b"sqlite error: database is locked\n"),
-        TurnError::Export
+        failed_export(b"\x1b[31mSession not found: ses_abc\x1b[0m\n", "ses_abc"),
+        TurnError::ExportMissing
     ));
+    for stderr in [
+        &b""[..],
+        b"sqlite error: database is locked\n",
+        b"Session not found: ses_abcd\n",
+        b"Session not found: ses_abc (sqlite open failed)\n",
+        b"sqlite failed opening /db/Session not found: ses_abc\n",
+    ] {
+        assert!(
+            matches!(failed_export(stderr, "ses_abc"), TurnError::Export),
+            "{stderr:?}"
+        );
+    }
 }
 
 #[test]

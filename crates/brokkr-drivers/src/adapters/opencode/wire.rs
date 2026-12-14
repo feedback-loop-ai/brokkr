@@ -109,13 +109,13 @@ impl Usage {
         let tokens = &self.tokens;
         // The journal represents token counts as integers. Round only the
         // final sums, never the individual usage samples.
-        let input = tokens.input + tokens.cache.read + tokens.cache.write;
-        // The 2.x rows omit total. Each bucket contributes once to the
-        // zero-usage check for a reported zero cost.
-        let total = input + tokens.output + tokens.reasoning;
+        let input = tokens.input + tokens.cache.read;
+        let output = tokens.output + tokens.reasoning;
+        // Decision 0035 ruling 4 keeps cache writes on their own axis.
+        let total = input + output;
         let counts = [
             ("input_tokens", input),
-            ("output_tokens", tokens.output),
+            ("output_tokens", output),
             ("reasoning_output_tokens", tokens.reasoning),
             ("cache_read_tokens", tokens.cache.read),
             ("cache_write_tokens", tokens.cache.write),
