@@ -484,6 +484,12 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
         "OpenOptions",
         "temporary copy of the private Git worktree index under TMPDIR for gate tree reads: no run state's folder",
     ),
+    (
+        "brokkr-runtime/src/engine/worktree.rs",
+        "expected_enclosing_git_dir",
+        "fs::open(",
+        "enclosing checkout `.git` marker opened with O_NOFOLLOW | O_NONBLOCK to verify read-only guard git-dir identity: no run state's folder",
+    ),
     ("brokkr-runtime/src/engine/broker/admission.rs", "evidence", "read_dir(", "the artifact root `<state>/artifacts`, listed for whether it holds evidence: no hands or scratch"),
     ("brokkr-runtime/src/engine/broker/evidence.rs", "digests", "read_dir(", "an attempt's evidence below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/engine/broker/evidence.rs", "removed_tree", "read_dir(", "an archived evidence tree below the coordination root, listed: no run state's folder"),

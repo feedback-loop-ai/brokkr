@@ -469,3 +469,130 @@ fn parse_message_accepts_known_versions_and_refuses_unknown_or_incomplete() {
         Err(AnchorError::Mismatch(_))
     ));
 }
+
+#[test]
+fn verify_supports_explicit_bare_repo_and_refuses_planted_non_bare_gitdir() {
+    let dir = repo();
+    let store = empty_store(dir.path(), "run");
+    let first = anchor(&store, dir.path(), "run").unwrap();
+
+    // 1. A genuine bare clone (`git init --bare`) verifies under safe.bareRepository=explicit.
+    let bare = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new("git")
+        .args(["clone", "--bare", "--quiet"])
+        .arg(dir.path())
+        .arg(bare.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let fetch = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(bare.path())
+        .args(["fetch", "--quiet"])
+        .arg(dir.path())
+        .arg("refs/forge/run:refs/forge/run")
+        .status()
+        .unwrap();
+    assert!(fetch.success());
+    let bare_report = verify(&store, bare.path(), "run").unwrap();
+    assert_eq!(bare_report["verdict"], "anchored");
+    assert_eq!(bare_report["tip"], first);
+    assert_eq!(bare_report["chain_length"], 1);
+
+    // 2. A planted non-bare gitdir (`core.bare=false`, `core.worktree=<dir>`) is
+    //    never treated as an explicit bare repository, nor is a directory inside it.
+    let planted = dir.path().join("packages");
+    let planted_app = planted.join("app");
+    std::fs::create_dir_all(planted.join("refs/forge")).unwrap();
+    std::fs::create_dir_all(planted.join("objects/info")).unwrap();
+    std::fs::create_dir_all(&planted_app).unwrap();
+    std::fs::write(planted.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(planted.join("refs/forge/run"), format!("{first}\n")).unwrap();
+    std::fs::write(
+        planted.join("objects/info/alternates"),
+        format!("{}\n", dir.path().join(".git/objects").display()),
+    )
+    .unwrap();
+    std::fs::write(
+        planted.join("config"),
+        format!(
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = {}\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    assert!(!is_explicit_bare_repo(&planted, HandsBoundary::Namespace));
+    assert!(!is_explicit_bare_repo(
+        &planted_app,
+        HandsBoundary::Namespace
+    ));
+    assert!(matches!(
+        verify(&store, &planted, "run"),
+        Err(AnchorError::NoAnchor(ref id)) if id == "run"
+    ));
+    assert!(matches!(
+        verify(&store, &planted_app, "run"),
+        Err(AnchorError::NoAnchor(ref id)) if id == "run"
+    ));
+
+    // 3. Nonexistent and empty non-git directories are refused cleanly.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        verify(&store, empty.path(), "run"),
+        Err(AnchorError::NoAnchor(ref id)) if id == "run"
+    ));
+    let absent = empty.path().join("does-not-exist");
+    assert!(matches!(
+        verify(&store, &absent, "run"),
+        Err(AnchorError::NoAnchor(ref id)) if id == "run"
+    ));
+}
+
+#[test]
+fn verify_reports_git_errors_for_dangling_and_broken_anchor_chains() {
+    // 1. An anchor ref pointing to a missing object fails `log` with AnchorError::Git.
+    let dangling_repo = repo();
+    let dangling_store = empty_store(dangling_repo.path(), "run");
+    let ref_dir = dangling_repo.path().join(".git/refs/forge");
+    std::fs::create_dir_all(&ref_dir).unwrap();
+    std::fs::write(
+        ref_dir.join("run"),
+        "1111111111111111111111111111111111111111\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        verify(&dangling_store, dangling_repo.path(), "run"),
+        Err(AnchorError::Git {
+            verb: "command",
+            ..
+        })
+    ));
+
+    // 2. A chained anchor whose parent loose object is missing fails `rev-list` with AnchorError::Git.
+    let dir = repo();
+    let mut store = empty_store(dir.path(), "run");
+    let first = anchor(&store, dir.path(), "run").unwrap();
+    store
+        .append_next(
+            "run",
+            EventType::PhaseEntered,
+            json!({"phase": "review"}),
+            None,
+            None,
+        )
+        .unwrap();
+    let _second = anchor(&store, dir.path(), "run").unwrap();
+    let parent_obj = dir
+        .path()
+        .join(".git/objects")
+        .join(&first[..2])
+        .join(&first[2..]);
+    std::fs::remove_file(&parent_obj).unwrap();
+    assert!(matches!(
+        verify(&store, dir.path(), "run"),
+        Err(AnchorError::Git {
+            verb: "command",
+            ..
+        })
+    ));
+}

@@ -99,6 +99,10 @@ fn git_raw(
     } else {
         git_io(git_command_for(repo, boundary).args(args).output(), "run")?
     };
+    finish_git_output(args, out)
+}
+
+fn finish_git_output(args: &[&str], out: std::process::Output) -> Result<String, AnchorError> {
     if !out.status.success() {
         return Err(AnchorError::Git {
             verb: "command",
@@ -106,6 +110,40 @@ fn git_raw(
         });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// True only when `repo` itself (never an ancestor) is an explicit bare Git
+/// repository (`core.bare = true`, no local `.git` entry). Allows `verify` to
+/// inspect restored bare repositories (decision 0141) under
+/// `safe.bareRepository=explicit` without permitting implicit bare discovery or
+/// planted `core.bare=false` directories (decision 0164).
+fn is_explicit_bare_repo(repo: &Path, boundary: HandsBoundary) -> bool {
+    if brokkr_hands::hands::has_local_git(repo) {
+        return false;
+    }
+    let Ok(out) = git_command_for(repo, boundary)
+        .arg("--git-dir")
+        .arg(repo)
+        .args(["rev-parse", "--is-bare-repository"])
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && out.stdout.trim_ascii() == b"true"
+}
+
+fn verify_git(
+    repo: &Path,
+    boundary: HandsBoundary,
+    explicit_bare: bool,
+    args: &[&str],
+) -> Result<String, AnchorError> {
+    let mut cmd = git_command_for(repo, boundary);
+    if explicit_bare {
+        cmd.arg("--git-dir").arg(repo);
+    }
+    let out = git_io(cmd.args(args).output(), "run")?;
+    finish_git_output(args, out).map(|stdout| stdout.trim().to_string())
 }
 
 fn ref_name(run_id: &str) -> String {
@@ -356,15 +394,21 @@ pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorE
         HandsBoundary::Namespace,
         crate::container::manifest_boundary,
     );
+    let explicit_bare = is_explicit_bare_repo(repo, boundary);
     let reference = ref_name(run_id);
-    let tip = git_under(
+    let tip = verify_git(
         repo,
         boundary,
+        explicit_bare,
         &["rev-parse", "--verify", "--quiet", &reference],
-        None,
     )
     .map_err(|_| AnchorError::NoAnchor(run_id.to_string()))?;
-    let message = git_under(repo, boundary, &["log", "-1", "--format=%B", &tip], None)?;
+    let message = verify_git(
+        repo,
+        boundary,
+        explicit_bare,
+        &["log", "-1", "--format=%B", &tip],
+    )?;
     let recorded = parse_raw_message(&message)?;
     let (seq, head_hash) = store.head_hash(run_id)?;
     if recorded.run_id != run_id || recorded.seq != seq || recorded.journal_head_hash != head_hash {
@@ -375,7 +419,12 @@ pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorE
             recorded.run_id, recorded.seq, recorded.journal_head_hash, run_id
         )));
     }
-    let chain_length = git_under(repo, boundary, &["rev-list", "--count", &tip], None)?;
+    let chain_length = verify_git(
+        repo,
+        boundary,
+        explicit_bare,
+        &["rev-list", "--count", &tip],
+    )?;
     Ok(json!({
         "ref": reference,
         "tip": tip,
