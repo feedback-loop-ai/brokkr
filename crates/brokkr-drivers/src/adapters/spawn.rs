@@ -19,9 +19,9 @@ mod version_tests;
 use cpu::{budget_with_affinity, run_with_cpu_budget};
 pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
 pub(crate) use version::{
-    observed_version_clean, observed_version_in, planning_probe_workdir, read_bounded_pipe,
-    resolve_program, wait_bounded_exit_with, BoundedStdout, CleanVersionProbe, CleanVersionProbeFn,
-    VersionCacheGuard,
+    bounded_deadline, observed_version_clean, observed_version_in, planning_probe_workdir,
+    read_bounded_pipe, resolve_program, wait_bounded_exit_with, BoundedStdout, CleanVersionProbe,
+    CleanVersionProbeFn, VersionCacheGuard,
 };
 #[cfg(test)]
 pub(crate) use version::{

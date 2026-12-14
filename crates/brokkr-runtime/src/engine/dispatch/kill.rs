@@ -14,11 +14,16 @@
 //! The route's hold ends on no deadline: only the probe's answer, its
 //! renewed round or its tree's settlement ends it (fix round 0106b1r12, S1).
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::process::{By, DriverProcess, SpawnEnv, SpawnError};
+use brokkr_protocol::native_controls::Origin;
+use brokkr_protocol::process::{By, DriverProcess, SpawnEnv, SpawnError, ATTEMPT_BUDGET_MS_ENV};
 use time::OffsetDateTime;
+
+use crate::engine::SiteSpawn;
 
 /// A probe whose timeout puts its deadline past what the host's monotonic
 /// clock can represent (fix round 0106b1r10, H4): the seat accepts any
@@ -114,6 +119,29 @@ impl From<SpawnError> for Unspawned {
 }
 
 impl SpawnDeadline<'_> {
+    /// Overlay [`ATTEMPT_BUDGET_MS_ENV`] onto a model driver's inherited
+    /// environment so its bounded subcommands stay inside the attempt's
+    /// remaining wall clock before the watchdog fires. `exec`, raw commands,
+    /// and exact-environment spawns keep `spawn.env` unchanged.
+    pub(super) fn env_for(self, spawn: &SiteSpawn) -> Option<SpawnEnv> {
+        if !is_model_driver_spawn(spawn) {
+            return None;
+        }
+        let budget = self.remaining()?;
+        with_attempt_budget(&spawn.env, budget)
+    }
+
+    fn remaining(self) -> Option<Duration> {
+        match self {
+            SpawnDeadline::After(length) => Some(length),
+            SpawnDeadline::By { deadline, now } => {
+                let left = deadline.left(now())?;
+                let mono = deadline.kill.saturating_duration_since(Instant::now());
+                Some(left.min(mono))
+            }
+        }
+    }
+
     /// Spawn `argv` under this deadline: a probe's is read on the engine's
     /// clock at the fork itself, and one at or past it is not spawned.
     pub(super) fn spawn(
@@ -130,6 +158,38 @@ impl SpawnDeadline<'_> {
             }
         };
         spawned.map_err(Unspawned::from)
+    }
+}
+
+fn is_model_driver_spawn(spawn: &SiteSpawn) -> bool {
+    let launch: usize = spawn
+        .segments
+        .iter()
+        .take_while(|segment| segment.origin == Origin::Hands)
+        .map(|segment| segment.argv.len())
+        .sum();
+    let dispatch = crate::argv::Dispatch::of(&spawn.argv[launch..]);
+    matches!(dispatch, crate::argv::Dispatch::Driver { .. }) && !dispatch.is_exec()
+}
+
+fn with_attempt_budget(env: &SpawnEnv, budget: Duration) -> Option<SpawnEnv> {
+    let ms = budget.as_millis().to_string();
+    match env {
+        SpawnEnv::Inherit => Some(SpawnEnv::InheritWith(BTreeMap::from([(
+            ATTEMPT_BUDGET_MS_ENV.to_owned(),
+            ms,
+        )]))),
+        SpawnEnv::InheritWith(existing) => {
+            let mut overlay = existing.clone();
+            overlay.insert(ATTEMPT_BUDGET_MS_ENV.to_owned(), ms);
+            Some(SpawnEnv::InheritWith(overlay))
+        }
+        SpawnEnv::InheritOverlay(existing) => {
+            let mut overlay = existing.clone();
+            overlay.insert(OsString::from(ATTEMPT_BUDGET_MS_ENV), OsString::from(ms));
+            Some(SpawnEnv::InheritOverlay(overlay))
+        }
+        SpawnEnv::Exactly(_) | SpawnEnv::ExactlyOs(_) => None,
     }
 }
 

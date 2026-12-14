@@ -1361,3 +1361,37 @@ fn hung_and_over_cap_version_probes_do_not_hang_launch() {
         },
     );
 }
+
+#[test]
+fn clean_version_probe_target_observed_reads_version_and_handles_missing_binary() {
+    use super::VersionProbeTarget;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bin = executable(
+        root,
+        "opencode-clean",
+        "#!/bin/sh
+printf 'opencode v2.5.1\n'
+",
+    );
+    let env = BTreeMap::new();
+    let target = VersionProbeTarget::Clean {
+        bin: &bin,
+        workdir: root,
+        env: &env,
+        args: &["--standalone"],
+        attempt_deadline: None,
+    };
+    assert_eq!(target.observed(&[]).as_deref(), Some("2.5.1"));
+
+    let missing = root.join("missing-opencode").display().to_string();
+    let missing_target = VersionProbeTarget::Clean {
+        bin: &missing,
+        workdir: root,
+        env: &env,
+        args: &["--standalone"],
+        attempt_deadline: None,
+    };
+    assert_eq!(missing_target.observed(&[]), None);
+}

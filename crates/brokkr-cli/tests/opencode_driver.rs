@@ -388,6 +388,9 @@ session)
         printf '{not json\n'
         exit 0
     fi
+    if [ -f post-held-stdout ] && [ -f run-calls ]; then
+        sleep 20 </dev/null 2>/dev/null &
+    fi
     if [ -f detached-export ] && [ -f run-calls ]; then
         setsid sh -c 'echo $$ > export-child.pid; exec sleep 30' </dev/null >/dev/null &
         while [ ! -s export-child.pid ]; do sleep 0.01; done
@@ -470,7 +473,18 @@ fn resume_attempt_at(
     offer: Option<&Value>,
     tune: impl FnOnce(&mut Value),
 ) -> AttemptReport {
+    resume_attempt_at_deadline(root, workdir, offer, Duration::from_secs(8), tune)
+}
+
+fn resume_attempt_at_deadline(
+    root: &Path,
+    workdir: &Path,
+    offer: Option<&Value>,
+    deadline: Duration,
+    tune: impl FnOnce(&mut Value),
+) -> AttemptReport {
     use brokkr_protocol::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
+    use brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV;
 
     let binary = root.join("fake-opencode").to_string_lossy().into_owned();
     let process = DriverProcess::spawn(
@@ -484,8 +498,14 @@ fn resume_attempt_at(
             "low"
         ]),
         root,
-        Some(Duration::from_secs(8)),
-        &SpawnEnv::InheritWith(BTreeMap::from([("BROKKR_OPENCODE_BIN".into(), binary)])),
+        Some(deadline),
+        &SpawnEnv::InheritWith(BTreeMap::from([
+            ("BROKKR_OPENCODE_BIN".into(), binary),
+            (
+                ATTEMPT_BUDGET_MS_ENV.into(),
+                deadline.as_millis().to_string(),
+            ),
+        ])),
     )
     .unwrap();
     let mut sealed = SealedServing::default();
@@ -1308,5 +1328,25 @@ fn post_turn_decline_with_directory_at_result_path_journals_and_names_both_cause
                 report.stderr
             );
         },
+    );
+}
+
+#[test]
+fn post_turn_held_stdout_declines_and_retracts_before_attempt_watchdog() {
+    let Some((_temp, root, cold)) = staged_warm_offer(
+        "opencode_driver::post_turn_held_stdout_declines_and_retracts_before_attempt_watchdog",
+    ) else {
+        return;
+    };
+    std::fs::write(root.join("post-held-stdout"), "").unwrap();
+    let report =
+        resume_attempt_at_deadline(&root, &root, Some(&cold), Duration::from_secs(3), |_| {});
+    assert_post_turn_decline(&root, &cold, &report);
+    assert!(
+        report
+            .stderr
+            .contains("opencode export timed out before finishing"),
+        "driver must time out export locally before the watchdog fires: {}",
+        report.stderr
     );
 }

@@ -9,7 +9,7 @@
 //! [`assess_harness_versions`] rule answers
 //! [`VersionCompatibility::Incompatible`].
 
-use std::{collections::BTreeMap, ffi::OsString, path::Path};
+use std::{collections::BTreeMap, ffi::OsString, path::Path, time::Instant};
 
 use serde_json::Value;
 
@@ -32,7 +32,13 @@ pub(crate) enum VersionProbeTarget<'a> {
         workdir: &'a Path,
         env: &'a BTreeMap<String, OsString>,
         args: &'a [&'a str],
+        attempt_deadline: Option<Instant>,
     },
+}
+
+enum ProbeOutcome {
+    Inherited(Option<String>),
+    Clean(spawn::CleanVersionProbe),
 }
 
 impl<'a> VersionProbeTarget<'a> {
@@ -48,16 +54,28 @@ impl<'a> VersionProbeTarget<'a> {
         }
     }
 
+    pub(crate) fn with_attempt_deadline(mut self, deadline: Option<Instant>) -> Self {
+        if let Self::Clean {
+            attempt_deadline, ..
+        } = &mut self
+        {
+            *attempt_deadline = deadline;
+        }
+        self
+    }
+
     pub(crate) fn observed(&self, bindings: &[secret::BoundSecret]) -> Option<String> {
-        let (version, _) = self.probe_with(bindings, spawn::observed_version_clean);
-        version
+        match self.probe_with(bindings, spawn::observed_version_clean) {
+            ProbeOutcome::Inherited(version) => version,
+            ProbeOutcome::Clean(probe) => probe.version(),
+        }
     }
 
     fn probe_with(
         &self,
         bindings: &[secret::BoundSecret],
         probe_clean: spawn::CleanVersionProbeFn,
-    ) -> (Option<String>, Option<spawn::CleanVersionProbe>) {
+    ) -> ProbeOutcome {
         match self {
             Self::Inherited {
                 bin,
@@ -69,22 +87,28 @@ impl<'a> VersionProbeTarget<'a> {
                     .arg("--version")
                     .args(args.iter().cloned())
                     .build();
-                (
-                    spawn::observed_version_in(&command, workdir, env, bindings),
-                    None,
-                )
+                ProbeOutcome::Inherited(spawn::observed_version_in(
+                    &command, workdir, env, bindings,
+                ))
             }
             Self::Clean {
                 bin,
                 workdir,
                 env,
                 args,
+                attempt_deadline,
             } => {
                 let command = super::ArgvBuilder::new(*bin)
                     .arg("--version")
                     .args(args.iter().copied())
                     .build();
-                (None, Some(probe_clean(&command, workdir, env, bindings)))
+                ProbeOutcome::Clean(probe_clean(
+                    &command,
+                    workdir,
+                    env,
+                    bindings,
+                    *attempt_deadline,
+                ))
             }
         }
     }
@@ -150,12 +174,12 @@ pub(crate) fn check_launch_version_with(
         return Ok(None);
     }
     let observed = match target.probe_with(bindings, probe_clean) {
-        (version, None) => version,
-        (_, Some(spawn::CleanVersionProbe::NotSpawned)) => None,
-        (_, Some(spawn::CleanVersionProbe::StderrCaptureFailed(err))) => {
+        ProbeOutcome::Inherited(version) => version,
+        ProbeOutcome::Clean(spawn::CleanVersionProbe::NotSpawned) => None,
+        ProbeOutcome::Clean(spawn::CleanVersionProbe::StderrCaptureFailed(err)) => {
             return Err(DriverError::OpencodeVersionStderrCapture(err));
         }
-        (_, Some(spawn::CleanVersionProbe::Spawned { version, stderr })) => {
+        ProbeOutcome::Clean(spawn::CleanVersionProbe::Spawned { version, stderr }) => {
             crate::adapters::opencode::check_logs(stderr.bytes(), false)
                 .map_err(|error| super::opencode::masked_turn(error, bindings))?;
             if !matches!(stderr.end(), StderrEnd::Eof) {

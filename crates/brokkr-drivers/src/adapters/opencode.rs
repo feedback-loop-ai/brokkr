@@ -1,6 +1,7 @@
 //! Fold opencode stream rows and verify the completed turn against its export.
 
 use std::path::Path;
+use std::time::Instant;
 
 use brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND;
 use serde_json::{json, Map, Value};
@@ -224,10 +225,11 @@ pub(crate) fn invoke(
     mut plan: Plan,
     ctx: &LaunchContext<'_>,
     observed_version: Option<String>,
+    attempt_deadline: Option<Instant>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, TurnError> {
     let (outcome, started) = track_launch(emit, |emit| {
-        invoke_turn(&mut plan, ctx, observed_version, emit)
+        invoke_turn(&mut plan, ctx, observed_version, attempt_deadline, emit)
     });
     if !started {
         let checkpoint = publish_decline(
@@ -250,9 +252,10 @@ fn invoke_turn(
     plan: &mut Plan,
     ctx: &LaunchContext<'_>,
     observed_version: Option<String>,
+    attempt_deadline: Option<Instant>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, TurnError> {
-    let proof = session::TurnProof::prepare(plan, ctx, observed_version)?;
+    let proof = session::TurnProof::prepare(plan, ctx, observed_version, attempt_deadline)?;
     if let Some(decline) = &plan.decline {
         eprintln!("{}", decline_diagnostic(decline, ctx.bindings));
     }

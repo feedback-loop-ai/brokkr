@@ -55,7 +55,7 @@ pub mod usage;
 use attempts::{Attempt, Unspawned};
 pub use deadline::By;
 use deadline::{Arm, Deadline};
-pub use env::SpawnEnv;
+pub use env::{SpawnEnv, ATTEMPT_BUDGET_MS_ENV};
 pub use evidence::{DriverStderr, Evidence};
 pub use launched::Launched;
 use limits::{Exceeded, Frame, Limits, Retained, STDOUT_LINES};
