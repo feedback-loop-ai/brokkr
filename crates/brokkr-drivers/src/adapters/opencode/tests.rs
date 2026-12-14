@@ -341,6 +341,43 @@ fn export_refuses_a_substituted_provider_invalid_identity_and_no_assistant() {
         verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
         Err(TurnError::Export)
     ));
+
+    // Recorded no-model export deserializes cleanly and refuses with ExportModel at verify_pin.
+    let no_model_raw = record!("export-key-no-model", "json");
+    let no_model_val: Value = serde_json::from_str(no_model_raw).unwrap();
+    assert!(no_model_val["info"].get("model").is_none());
+    assert!(no_model_val["info"].get("directory").is_none());
+    let no_model_id = no_model_val["info"]["id"].as_str().unwrap();
+    assert!(matches!(
+        verify_export(no_model_raw.as_bytes(), no_model_id, &high),
+        Err(TurnError::ExportModel)
+    ));
+    let mut missing_variant: Value = serde_json::from_str(exported()).unwrap();
+    missing_variant["info"]["model"]
+        .as_object_mut()
+        .unwrap()
+        .remove("variant");
+    assert!(matches!(
+        verify_export(
+            &serde_json::to_vec(&missing_variant).unwrap(),
+            SESSION,
+            &high
+        ),
+        Err(TurnError::ExportModel)
+    ));
+    let mut missing_msg_model: Value = serde_json::from_str(exported()).unwrap();
+    missing_msg_model["messages"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("model");
+    assert!(matches!(
+        verify_export(
+            &serde_json::to_vec(&missing_msg_model).unwrap(),
+            SESSION,
+            &high
+        ),
+        Err(TurnError::ExportModel)
+    ));
 }
 
 #[test]
@@ -424,7 +461,11 @@ fn recorded_opencode_cold_requires_stable_session_and_export() {
     let export = read_history(&bytes).unwrap();
     export.verify_pin(&default).unwrap();
     export
-        .verify_turn(export.directory(), None, cold.finished_message.as_deref())
+        .verify_turn(
+            export.directory().unwrap(),
+            None,
+            cold.finished_message.as_deref(),
+        )
         .unwrap();
 
     let different = rows.replacen(RESUME_ID, "ses_other", 1);
@@ -453,7 +494,7 @@ fn recorded_opencode_warm_requires_appended_turn_and_served_pin() {
     after.verify_pin(&default).unwrap();
     let verify = |export: &export::Export| {
         export.verify_turn(
-            before.directory(),
+            before.directory().unwrap(),
             Some(&before),
             warm.finished_message.as_deref(),
         )
@@ -471,7 +512,7 @@ fn recorded_opencode_warm_requires_appended_turn_and_served_pin() {
     ));
     assert!(matches!(
         after.verify_turn(
-            before.directory(),
+            before.directory().unwrap(),
             Some(&after),
             warm.finished_message.as_deref()
         ),
@@ -569,7 +610,7 @@ fn opencode_export_refuses_rewritten_history_and_recycled_finish_ids() {
     let mut bytes = history_export(6);
     let verify = |bytes: &Value, before: &export::Export| {
         read_history(bytes).unwrap().verify_turn(
-            before.directory(),
+            before.directory().unwrap(),
             Some(before),
             warm.finished_message.as_deref(),
         )
@@ -601,7 +642,7 @@ fn opencode_export_requires_appended_assistant_rows_and_the_streamed_finish() {
     let bytes = history_export(6);
     let verify = |bytes: &Value| {
         read_history(bytes).unwrap().verify_turn(
-            before.directory(),
+            before.directory().unwrap(),
             Some(&before),
             warm.finished_message.as_deref(),
         )
@@ -634,7 +675,7 @@ fn opencode_export_requires_appended_assistant_rows_and_the_streamed_finish() {
     assert!(matches!(
         read_history(&bytes)
             .unwrap()
-            .verify_turn(before.directory(), Some(&before), None),
+            .verify_turn(before.directory().unwrap(), Some(&before), None),
         Err(TurnError::ExportTurn)
     ));
 }

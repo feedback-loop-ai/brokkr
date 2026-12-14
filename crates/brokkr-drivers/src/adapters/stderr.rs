@@ -403,11 +403,18 @@ impl StderrCapture {
     /// A reader that has not reached EOF is named
     /// [`StderrEnd::Incomplete`], never complete.
     fn settle(self) -> CapturedStderr {
+        self.take_within(STDERR_SETTLE)
+    }
+
+    /// Wait up to `bound` for the reader to reach EOF, then take what arrived.
+    /// Signals the cancel pipe before joining if EOF has not been reached so
+    /// a descendant holding stderr open never hangs past the caller's deadline.
+    pub(crate) fn take_within(self, bound: std::time::Duration) -> CapturedStderr {
         let state = self.buffer.state.lock().expect("stderr buffer");
         let (mut state, _) = self
             .buffer
             .finished
-            .wait_timeout_while(state, STDERR_SETTLE, |state| !state.finished)
+            .wait_timeout_while(state, bound, |state| !state.finished)
             .expect("stderr buffer");
         let finished = state.finished;
         let bytes = state.bytes.clone();

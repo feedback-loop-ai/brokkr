@@ -3,14 +3,96 @@ use crate::adapters::tests::binding;
 use crate::adapters::Step;
 
 #[test]
-fn opencode_export_capture_requires_unhalted_stdout_and_stderr_eof() {
-    for (halted, end) in [(true, StderrEnd::Eof), (false, StderrEnd::Incomplete)] {
-        assert!(matches!(
-            complete_capture(halted, &end),
-            Err(TurnError::Export)
-        ));
+fn finish_export_classifies_stdout_bounds_exit_timeout_and_stderr_end() {
+    use crate::adapters::spawn::{capture_reader, capture_settled_probe};
+    use crate::drivers::tests::helpers::executable;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ok_bin = executable(
+        dir.path(),
+        "ok",
+        "#!/bin/sh
+exit 0
+",
+    );
+    let hang_bin = executable(
+        dir.path(),
+        "hang",
+        "#!/bin/sh
+exec sleep 30
+",
+    );
+    let far = Instant::now() + Duration::from_secs(5);
+    let spawn = |bin: &str| {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        crate::process::spawned::spawn(&mut cmd).unwrap()
+    };
+
+    // Normal exit with complete stdout and EOF stderr succeeds.
+    let mut child = spawn(&ok_bin);
+    let out = finish_export(
+        &mut child,
+        capture_reader(std::io::empty()),
+        BoundedStdout::Complete(b"ok".to_vec()),
+        far,
+        false,
+        "ses_1",
+    )
+    .unwrap();
+    assert_eq!(out, b"ok");
+
+    // Normal exit whose stderr never reaches EOF within the bound returns Export.
+    let mut child = spawn(&ok_bin);
+    let (stderr, probe) = capture_settled_probe();
+    let err = finish_export(
+        &mut child,
+        stderr,
+        BoundedStdout::Complete(b"ok".to_vec()),
+        Instant::now() + Duration::from_millis(20),
+        false,
+        "ses_1",
+    )
+    .unwrap_err();
+    probe.assert_settled();
+    assert!(matches!(err, TurnError::Export), "{err:?}");
+
+    // Closed stdout followed by a child that hangs past the deadline returns ExportTimedOut.
+    let mut child = spawn(&hang_bin);
+    let err = finish_export(
+        &mut child,
+        capture_reader(std::io::empty()),
+        BoundedStdout::Complete(b"ok".to_vec()),
+        Instant::now() + Duration::from_millis(50),
+        false,
+        "ses_1",
+    )
+    .unwrap_err();
+    assert!(matches!(err, TurnError::ExportTimedOut), "{err:?}");
+
+    // TimedOut, ExceededCap and ReadError each kill the child and return their typed error.
+    for (read, expected) in [
+        (BoundedStdout::TimedOut, "timed out"),
+        (BoundedStdout::ExceededCap, "exceeded the"),
+        (BoundedStdout::ReadError, "could not be read"),
+    ] {
+        let mut child = spawn(&hang_bin);
+        let err = finish_export(
+            &mut child,
+            capture_reader(std::io::empty()),
+            read,
+            far,
+            false,
+            "ses_1",
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains(expected),
+            "expected {expected:?} in {err}"
+        );
     }
-    complete_capture(false, &StderrEnd::Eof).unwrap();
 }
 
 #[test]
@@ -53,8 +135,12 @@ fn the_kept_export_directory_must_be_absolute_and_clean() {
     .unwrap();
     let mut export: serde_json::Value = serde_json::from_str(exported()).unwrap();
     let id = export["info"]["id"].as_str().unwrap().to_owned();
-    for invalid in ["relative", "/control\ncharacter"] {
-        export["info"]["location"]["directory"] = json!(invalid);
+    for invalid in [
+        json!({"directory": "relative"}),
+        json!({"directory": "/control\ncharacter"}),
+        json!({}),
+    ] {
+        export["info"]["location"] = invalid.clone();
         plan.store
             .publish(&serde_json::to_vec(&export).unwrap())
             .unwrap();
@@ -63,7 +149,7 @@ fn the_kept_export_directory_must_be_absolute_and_clean() {
             "{invalid:?}"
         );
     }
-    export["info"]["location"]["directory"] = json!(root);
+    export["info"]["location"] = json!({"directory": root});
     plan.store
         .publish(&serde_json::to_vec(&export).unwrap())
         .unwrap();
@@ -95,15 +181,92 @@ fn emit_decline(
     )
 }
 
-#[test]
-fn export_stdout_read_error_and_overflow_each_halt_capture() {
+fn qwen_test_plan() -> (tempfile::TempDir, PathBuf, Plan, crate::drivers::SeatArgv) {
+    use crate::adapters::opencode::tests::QWEN;
+    use crate::drivers::opencode::launch::tests::plan_in;
+    use crate::drivers::SeatArgv;
+
     let dir = tempfile::tempdir().unwrap();
-    let unreadable = std::fs::File::open(dir.path()).unwrap();
-    assert_eq!(read_export(unreadable), (Vec::new(), true));
-    let (bytes, halted) = read_export(std::io::repeat(b'x'));
-    assert_eq!(bytes.len() as u64, TRANSCRIPT_SOURCE_CAP + 1);
-    assert!(halted);
-    assert_eq!(read_export(&b"export"[..]), (b"export".to_vec(), false));
+    let root = dir.path().canonicalize().unwrap();
+    let plan = plan_in(
+        &root,
+        root.to_str().unwrap(),
+        &["-m", QWEN, "--variant", "high"],
+        &serde_json::json!({}),
+        None,
+    )
+    .unwrap();
+    let extra = ["-m", QWEN, "--variant", "high"].map(str::to_string);
+    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
+    (dir, root, plan, seat)
+}
+
+#[test]
+fn export_bytes_with_bounds_stdout_size_and_time() {
+    use crate::drivers::tests::helpers::executable;
+    use serde_json::json;
+
+    let (_dir, root, plan, seat) = qwen_test_plan();
+    let input = json!({});
+
+    // Size cap breach returns ExportTooLarge.
+    let big = executable(
+        &root,
+        "big-export",
+        "#!/bin/sh
+printf '0123456789abcdef'
+",
+    );
+    let ctx = LaunchContext {
+        bin: &big,
+        seat: &seat,
+        prompt: "p",
+        workdir: root.to_str().unwrap(),
+        input: &input,
+        session: None,
+        bindings: &[],
+        idempotency_key: None,
+    };
+    let err = export_bytes_with(
+        &plan,
+        &ctx,
+        "ses_1",
+        ExportLimits {
+            deadline: Duration::from_secs(5),
+            output_cap: 8,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, TurnError::ExportTooLarge), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        format!("opencode export exceeded the {TRANSCRIPT_SOURCE_CAP}-byte size bound")
+    );
+
+    // Wall-clock breach returns ExportTimedOut promptly.
+    let hung = executable(
+        &root,
+        "hung-export",
+        "#!/bin/sh
+exec sleep 30
+",
+    );
+    let hung_ctx = LaunchContext { bin: &hung, ..ctx };
+    let err = export_bytes_with(
+        &plan,
+        &hung_ctx,
+        "ses_1",
+        ExportLimits {
+            deadline: Duration::from_millis(120),
+            output_cap: EXPORT_OUTPUT_CAP,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, TurnError::ExportTimedOut), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "opencode export timed out before finishing"
+    );
 }
 
 #[test]
@@ -113,6 +276,7 @@ fn preflight_decline_classifies_only_history_and_store_mismatches() {
         TurnError::ExportSession,
         TurnError::ExportDirectory,
         TurnError::ExportHistory,
+        TurnError::ExportModel,
         TurnError::Substitution {
             expected: "a".into(),
             served: "b".into(),
@@ -124,6 +288,8 @@ fn preflight_decline_classifies_only_history_and_store_mismatches() {
     }
     let refusals = [
         TurnError::Export,
+        TurnError::ExportTimedOut,
+        TurnError::ExportTooLarge,
         TurnError::ConfigWarning,
         TurnError::HandsUnavailable("brokkr".into()),
         TurnError::SoftDenial,
@@ -195,6 +361,14 @@ fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() 
             super::super::WarmMismatch::Missing,
         ),
         (
+            Err(TurnError::ExportTimedOut),
+            super::super::WarmMismatch::TimedOut,
+        ),
+        (
+            Err(TurnError::ExportTooLarge),
+            super::super::WarmMismatch::TooLarge,
+        ),
+        (
             Err(TurnError::Export),
             super::super::WarmMismatch::Unreadable,
         ),
@@ -221,6 +395,33 @@ fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() 
             "expected {expected:?}"
         );
     }
+
+    // Missing location or missing info.model with mismatched directory classifies as Directory.
+    let mut no_loc: serde_json::Value = serde_json::from_str(raw).unwrap();
+    no_loc["info"].as_object_mut().unwrap().remove("location");
+    assert!(matches!(
+        Export::check_warm(Ok(serde_json::to_vec(&no_loc).unwrap()), &id, &dir, &before),
+        Ok(WarmExport::Declined(super::super::WarmMismatch::Directory))
+    ));
+    let no_model_raw = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/evidence/adapters/opencode-cli-2-5/export-key-no-model.json"),
+    )
+    .unwrap();
+    let mut no_model: serde_json::Value = serde_json::from_str(&no_model_raw).unwrap();
+    assert!(no_model["info"].get("model").is_none());
+    assert!(no_model["info"].get("directory").is_none());
+    no_model["info"]["id"] = json!(id);
+    no_model["info"]["location"]["directory"] = json!("/elsewhere");
+    assert!(matches!(
+        Export::check_warm(
+            Ok(serde_json::to_vec(&no_model).unwrap()),
+            &id,
+            &dir,
+            &before
+        ),
+        Ok(WarmExport::Declined(super::super::WarmMismatch::Directory))
+    ));
 }
 
 #[test]
@@ -271,6 +472,8 @@ fn non_file_result_after_warm_mismatch_names_every_cause() {
 
     for mismatch in [
         WarmMismatch::Missing,
+        WarmMismatch::TimedOut,
+        WarmMismatch::TooLarge,
         WarmMismatch::Unreadable,
         WarmMismatch::Session,
         WarmMismatch::Directory,
@@ -296,21 +499,10 @@ fn non_file_result_after_warm_mismatch_names_every_cause() {
 
 #[test]
 fn verify_post_turn_retracts_even_if_decline_row_fails_to_publish() {
-    use crate::adapters::opencode::tests::{exported, QWEN};
-    use crate::drivers::opencode::launch::tests::plan_in;
-    use crate::drivers::SeatArgv;
+    use crate::adapters::opencode::tests::exported;
     use serde_json::json;
 
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let plan = plan_in(
-        &root,
-        root.to_str().unwrap(),
-        &["-m", QWEN, "--variant", "high"],
-        &json!({}),
-        None,
-    )
-    .unwrap();
+    let (_dir, root, plan, seat) = qwen_test_plan();
     let mut base: serde_json::Value = serde_json::from_str(exported()).unwrap();
     let id = base["info"]["id"].as_str().unwrap().to_owned();
     base["info"]["location"]["directory"] = json!(root);
@@ -332,8 +524,6 @@ fn verify_post_turn_retracts_even_if_decline_row_fails_to_publish() {
         before,
         retraction,
     }));
-    let extra = ["-m", QWEN, "--variant", "high"].map(str::to_string);
-    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
     let input = json!({});
     let bindings = [binding("TOKEN", "instance-changed")];
     let ctx = LaunchContext {

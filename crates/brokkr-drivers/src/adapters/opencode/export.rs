@@ -16,13 +16,16 @@ pub(super) struct Export {
 #[derive(Deserialize)]
 struct Info {
     id: String,
-    location: Location,
-    model: SessionModel,
+    #[serde(default)]
+    location: Option<Location>,
+    #[serde(default)]
+    model: Option<SessionModel>,
 }
 
 #[derive(Deserialize)]
 struct Location {
-    directory: PathBuf,
+    #[serde(default)]
+    directory: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -30,7 +33,8 @@ struct SessionModel {
     #[serde(rename = "providerID")]
     provider: String,
     id: String,
-    variant: String,
+    #[serde(default)]
+    variant: Option<String>,
 }
 
 struct Message {
@@ -79,10 +83,11 @@ impl<'de> Deserialize<'de> for Message {
 
 impl SessionModel {
     fn verify(&self, pin: &Pin) -> Result<(), TurnError> {
-        if self.provider == pin.provider && self.id == pin.model_id && self.variant == pin.effort {
+        let variant = self.variant.as_deref().ok_or(TurnError::ExportModel)?;
+        if self.provider == pin.provider && self.id == pin.model_id && variant == pin.effort {
             return Ok(());
         }
-        if ![self.provider.as_str(), self.id.as_str(), &self.variant]
+        if ![self.provider.as_str(), self.id.as_str(), variant]
             .into_iter()
             .all(plain)
         {
@@ -90,7 +95,7 @@ impl SessionModel {
         }
         Err(TurnError::Substitution {
             expected: format!("{} ({})", pin.model, pin.effort),
-            served: format!("{}/{} ({})", self.provider, self.id, self.variant),
+            served: format!("{}/{} ({})", self.provider, self.id, variant),
         })
     }
 }
@@ -104,12 +109,19 @@ impl Export {
         Ok(export)
     }
 
-    pub(super) fn directory(&self) -> &Path {
-        &self.info.location.directory
+    pub(super) fn directory(&self) -> Option<&Path> {
+        self.info
+            .location
+            .as_ref()
+            .and_then(|location| location.directory.as_deref())
     }
 
     pub(super) fn verify_pin(&self, pin: &Pin) -> Result<(), TurnError> {
-        self.info.model.verify(pin)?;
+        self.info
+            .model
+            .as_ref()
+            .ok_or(TurnError::ExportModel)?
+            .verify(pin)?;
         let mut assistant = false;
         for message in &self.messages {
             let fields = &message.fields;
@@ -117,7 +129,7 @@ impl Export {
                 fields
                     .model
                     .as_ref()
-                    .ok_or(TurnError::Export)?
+                    .ok_or(TurnError::ExportModel)?
                     .verify(pin)?;
                 assistant = true;
             } else if let Some(model) = &fields.model {
@@ -155,6 +167,12 @@ impl Export {
             Err(TurnError::ExportMissing) => {
                 return Ok(WarmExport::Declined(WarmMismatch::Missing));
             }
+            Err(TurnError::ExportTimedOut) => {
+                return Ok(WarmExport::Declined(WarmMismatch::TimedOut));
+            }
+            Err(TurnError::ExportTooLarge) => {
+                return Ok(WarmExport::Declined(WarmMismatch::TooLarge));
+            }
             Err(TurnError::Export) => {
                 return Ok(WarmExport::Declined(WarmMismatch::Unreadable));
             }
@@ -163,7 +181,7 @@ impl Export {
             }
             Err(error) => return Err(error),
         };
-        if export.directory() != directory {
+        if export.directory() != Some(directory) {
             return Ok(WarmExport::Declined(WarmMismatch::Directory));
         }
         if export.require_history(before).is_err() {
@@ -178,7 +196,7 @@ impl Export {
         before: Option<&Self>,
         message: Option<&str>,
     ) -> Result<(), TurnError> {
-        if self.directory() != directory {
+        if self.directory() != Some(directory) {
             return Err(TurnError::ExportDirectory);
         }
         if let Some(before) = before {
@@ -230,6 +248,8 @@ impl Export {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WarmMismatch {
     Missing,
+    TimedOut,
+    TooLarge,
     Unreadable,
     Session,
     Directory,
@@ -240,6 +260,8 @@ impl WarmMismatch {
     pub(super) fn error(self) -> TurnError {
         match self {
             Self::Missing => TurnError::ExportMissing,
+            Self::TimedOut => TurnError::ExportTimedOut,
+            Self::TooLarge => TurnError::ExportTooLarge,
             Self::Unreadable => TurnError::Export,
             Self::Session => TurnError::ExportSession,
             Self::Directory => TurnError::ExportDirectory,

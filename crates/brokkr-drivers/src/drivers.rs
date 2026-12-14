@@ -110,6 +110,8 @@ pub(crate) enum DriverError {
     OpencodeConfigWarning,
     #[error("opencode version probe's stderr could not be read to EOF")]
     OpencodeVersionStderr,
+    #[error("could not capture opencode version probe stderr: {0}")]
+    OpencodeVersionStderrCapture(#[source] std::io::Error),
     #[error("{0}")]
     MaskedOpencode(String),
     #[error(transparent)]
@@ -485,14 +487,31 @@ fn invoke_planned<D: HarnessDriver>(
     ctx: &LaunchContext<'_>,
     run: &mut DriverRun<'_>,
 ) -> Result<Invocation, DriverError> {
+    invoke_planned_with(
+        driver,
+        plan,
+        ctx,
+        run,
+        crate::adapters::spawn::observed_version_clean,
+    )
+}
+
+pub(crate) fn invoke_planned_with<D: HarnessDriver>(
+    driver: &D,
+    plan: D::Plan,
+    ctx: &LaunchContext<'_>,
+    run: &mut DriverRun<'_>,
+    probe_clean: crate::adapters::spawn::CleanVersionProbeFn,
+) -> Result<Invocation, DriverError> {
     driver.pre_spawn_check(&plan, ctx)?;
-    run.observed_version = version_check::check_launch_version(
+    run.observed_version = version_check::check_launch_version_with(
         driver.provider_name(),
         driver.version_probe_target(&plan, ctx).as_ref(),
         ctx.input,
         run.probe.requested(),
         ctx.bindings,
         driver.qualifies_rejoin(&plan),
+        probe_clean,
     )?;
     driver.execute(plan, ctx, run)
 }

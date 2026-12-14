@@ -19,11 +19,14 @@ mod version_tests;
 use cpu::{budget_with_affinity, run_with_cpu_budget};
 pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
 pub(crate) use version::{
-    observed_version_clean, observed_version_in, planning_probe_workdir, resolve_program,
+    observed_version_clean, observed_version_in, planning_probe_workdir, read_bounded_pipe,
+    resolve_program, wait_bounded_exit_with, BoundedStdout, CleanVersionProbe, CleanVersionProbeFn,
     VersionCacheGuard,
 };
 #[cfg(test)]
-pub(crate) use version::{observed_version_with, VersionProbeCommand, VersionProbeLimits};
+pub(crate) use version::{
+    observed_version_clean_with, observed_version_with, VersionProbeCommand, VersionProbeLimits,
+};
 
 pub(crate) use super::stderr::StderrCapture;
 pub(crate) use super::stderr::WaitReady;
@@ -632,6 +635,24 @@ pub(crate) fn spawn_fed_with(
 ) -> Result<FedChild, Unstarted> {
     let builder = harness_command_in(command, workdir, env, bindings)?;
     feed_builder(builder, prompt, spawn_stderr, spawn_prompt)
+}
+
+/// Inputs for spawning a child in a scratch-built environment (decision 0071 ruling 10).
+pub(crate) struct CleanCommand<'a> {
+    pub(crate) command: &'a [String],
+    pub(crate) workdir: &'a std::path::Path,
+    pub(crate) env: &'a std::collections::BTreeMap<String, std::ffi::OsString>,
+    pub(crate) bindings: &'a [secret::BoundSecret],
+}
+
+/// Spawn a child with an engine-built environment and piped stdout/stderr,
+/// closing stdin immediately and draining stderr on a background thread.
+pub(crate) fn spawn_draining_clean(
+    target: CleanCommand<'_>,
+) -> Result<(Spawned, StderrCapture), Unstarted> {
+    let builder =
+        harness_command_clean(target.command, target.workdir, target.env, target.bindings)?;
+    spawn_draining_builder(builder, Stdio::null(), Stdio::piped(), spawn_stderr_thread)
 }
 
 /// Feed a child with an engine-built environment through the registered spawn path.
