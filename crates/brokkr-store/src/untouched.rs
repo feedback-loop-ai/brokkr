@@ -23,9 +23,9 @@
 //!   and the main file are looked at again, and a read across any change
 //!   answers nothing.
 //! - Neither, and any other header (a rollback-mode journal, or a file
-//!   SQLite will refuse): opened read-only under SQLite's own locks, which
-//!   create no file in rollback mode, so a peer's lock refuses the read
-//!   once the patience is spent.
+//!   SQLite will refuse): a shared lock on the same SQLite VFS file guards
+//!   the read for the lifetime of the connection. An exclusive peer refuses
+//!   the read once the patience is spent.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ impl Store {
         patience: Duration,
         read: impl FnOnce(&Store) -> Result<T, E>,
     ) -> Result<T, E> {
-        read_connection_untouched_with(path, UntouchedPolicy::Read, |conn| {
+        read_connection_untouched_with(path, UntouchedPolicy::Read(patience), |conn| {
             let store = Store::reading(conn, path, patience)
                 .map_err(|error| damage::classified(path, error))?;
             read(&store)
@@ -86,7 +86,7 @@ impl Store {
 enum UntouchedPolicy {
     /// Decision 0119 journal read: open rollback-mode databases with SQLite's
     /// own read locks so an exclusive peer refuses within patience.
-    Read,
+    Read(Duration),
     /// Schema inspection (e.g. `SqliteProjectionStore::inspect_read_only`):
     /// always open `immutable=1` whenever no `-wal` sidecar stands beside it,
     /// so a concurrent DELETE-to-WAL transition never creates sidecars and is
@@ -110,8 +110,8 @@ fn read_connection_untouched_with<T, E: From<StoreError>>(
     policy: UntouchedPolicy,
     read: impl FnOnce(Connection) -> Result<T, E>,
 ) -> Result<T, E> {
-    let (conn, unlocked) =
-        open_connection_untouched(path, policy).map_err(|error| damage::classified(path, error))?;
+    let (conn, unlocked) = open_connection_untouched(path, policy, open_read_uri)
+        .map_err(|error| damage::classified(path, error))?;
     // Evaluate `read` (dropping `conn`) and re-check `Sight` unconditionally
     // before returning either `Ok` or `Err`: a torn or damaged read across a
     // concurrent change must always fail as unsettled, never as `Damaged`.
@@ -130,6 +130,7 @@ fn read_connection_untouched_with<T, E: From<StoreError>>(
 fn open_connection_untouched(
     path: &Path,
     policy: UntouchedPolicy,
+    open: impl FnOnce(&Path, &Path, &str) -> Result<Connection, StoreError>,
 ) -> Result<(Connection, Option<Sight>), StoreError> {
     let bound = literal::journal(path)?;
     // A missing file has nothing to follow: SQLite refuses it below.
@@ -148,20 +149,25 @@ fn open_connection_untouched(
             .into());
         }
         SideFiles::WalWithShm => {
-            return open_read_uri(&real, path, "readonly_shm=1").map(|conn| (conn, None));
+            return open(&real, path, "readonly_shm=1").map(|conn| (conn, None));
         }
         SideFiles::Clean | SideFiles::ShmOnly => {}
     }
-    if matches!(policy, UntouchedPolicy::Read) {
-        // Opening without reading pages creates no side files. SQLite owns
-        // this descriptor and defers closing it if the inode is locked in
-        // this process. A rollback-mode journal keeps the same connection.
-        let conn = open_read_uri(&real, path, "readonly_shm=1")?;
-        if !literal::wal_header(&conn) {
-            return Ok((conn, None));
+    let conn = open(&real, path, "immutable=1")?;
+    match policy {
+        UntouchedPolicy::Read(patience) if !literal::wal_header(&conn) => {
+            patiently("open_read_only", patience, path, || {
+                literal::lock_main_shared(&conn)
+            })?;
+            // Once locked, check that a rollback journal did not appear
+            // while opening. The immutable pager cannot recover it.
+            if Sight::of(&real) != before {
+                return Err(unsettled(path, "it changed while the read lock was acquired").into());
+            }
+            Ok((conn, None))
         }
+        UntouchedPolicy::Inspect | UntouchedPolicy::Read(_) => Ok((conn, Some(before))),
     }
-    open_read_uri(&real, path, "immutable=1").map(|conn| (conn, Some(before)))
 }
 
 fn open_read_uri(real: &Path, path: &Path, options: &str) -> Result<Connection, StoreError> {

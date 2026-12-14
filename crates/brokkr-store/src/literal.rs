@@ -131,6 +131,23 @@ fn sqlite_main_file(conn: &Connection) -> *mut rusqlite::ffi::sqlite3_file {
     p_file
 }
 
+/// Lock the VFS file for an untouched rollback-mode read. The immutable
+/// pager leaves it alone, and SQLite's Unix VFS unlocks it on connection close.
+pub(crate) fn lock_main_shared(conn: &Connection) -> Result<(), StoreError> {
+    let file = sqlite_main_file(conn);
+    // SAFETY: this connection owns the live main file on the bundled Unix VFS.
+    // Its xLock and xClose pair owns the shared lock for the file's lifetime.
+    let result = unsafe {
+        let lock = (*(*file).pMethods).xLock.expect("Unix VFS supports xLock");
+        lock(file, rusqlite::ffi::SQLITE_LOCK_SHARED)
+    };
+    if result == rusqlite::ffi::SQLITE_OK {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(result), None).into())
+    }
+}
+
 /// Read the main file header through SQLite's own descriptor. A short read
 /// (including an empty or damaged file) does not identify a WAL journal.
 pub(crate) fn wal_header(conn: &Connection) -> bool {
