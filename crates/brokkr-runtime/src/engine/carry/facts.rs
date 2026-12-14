@@ -307,13 +307,13 @@ impl Engine {
         events: &[EventEnvelope],
         state: &RunState,
         mut attempts: Vec<PanelAttempt>,
-    ) -> CarryFacts {
+    ) -> Result<CarryFacts, CarryRefusal> {
         let phase = state.phase.clone().unwrap_or_default();
         let selected = (self.bundle.seats.get(&phase))
             .and_then(|seat| seat.body.selected(state.strategy_for(&phase)));
         for at in &mut attempts {
             if let Some((body, case)) = selected {
-                at.writers = self.result_writers(events, at, body, (&phase, case));
+                at.writers = self.result_writers(events, at, body, (&phase, case))?;
             }
             let digest = events
                 .iter()
@@ -341,7 +341,7 @@ impl Engine {
             }
             _ => Vec::new(),
         };
-        CarryFacts {
+        Ok(CarryFacts {
             repo: self.repo.clone(),
             shape,
             attempts,
@@ -350,7 +350,7 @@ impl Engine {
             visit: state.visits.get(&phase).copied().unwrap_or_default(),
             phase,
             steps,
-        }
+        })
     }
 
     /// Who wrote each member's result in `at`, a panel attempt of the seat
@@ -363,9 +363,17 @@ impl Engine {
         at: &PanelAttempt,
         body: ExecutableBody<'_>,
         (seat, case): (&str, Option<&str>),
-    ) -> BTreeMap<Tag, Writer> {
+    ) -> Result<BTreeMap<Tag, Writer>, CarryRefusal> {
         let began = &events[..events.partition_point(|event| event.seq < at.seq)];
-        let (selection, _, _) = super::super::select_candidates(began, &at.effect, body);
+        let failures =
+            crate::engine::selection::ChainFailures::read(began, &at.effect).map_err(|detail| {
+                unread(
+                    &RecordId::Attempt(at.id.clone()),
+                    "refused_after_start",
+                    detail,
+                )
+            })?;
+        let (selection, _, _) = super::super::select_candidates(&failures, body);
         let site_name = super::super::dispatch::site_name(seat, case);
         // The class a site is read as names no harness, so `gate` is moot.
         let sites = super::super::resume::structural_sites(body, seat, case, false);
@@ -374,7 +382,7 @@ impl Engine {
             let seat = site_label(&site_name, &entry.site);
             Some((Tag(entry.site?), Writer { seat, kinds }))
         };
-        sites.into_iter().filter_map(writer).collect()
+        Ok(sites.into_iter().filter_map(writer).collect())
     }
 }
 

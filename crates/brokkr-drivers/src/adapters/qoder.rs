@@ -721,6 +721,7 @@ pub(crate) fn invoke_on(
         stderr: captured.evidence(|raw| plain_evidence(raw, bindings)),
         state: None,
         refusal,
+        refusal_after_start: None,
         answer: None,
         launch: LaunchTerminal::Cold,
         result_exists: None,

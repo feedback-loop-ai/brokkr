@@ -161,6 +161,7 @@ impl HarnessDriver for ExecDriver {
             // carries an empty chain anyway, so there is no fallback for a
             // refusal to reach.
             refusal: None,
+            refusal_after_start: None,
             launch: LaunchTerminal::Cold,
             result_exists: None,
         })

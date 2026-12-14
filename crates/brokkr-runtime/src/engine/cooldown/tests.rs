@@ -158,7 +158,7 @@ fn host_with(dir: &Path, name: &str, cooldowns: Value) -> PathBuf {
 }
 
 /// A v2 host file with one block-wide default and maximum.
-fn host(dir: &Path, default: u64, max: u64) -> PathBuf {
+pub(in crate::engine) fn host(dir: &Path, default: u64, max: u64) -> PathBuf {
     host_with(
         dir,
         "host.json",

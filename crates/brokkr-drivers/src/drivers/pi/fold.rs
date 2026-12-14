@@ -549,6 +549,7 @@ impl<'a> Fold<'a> {
             stderr: turn.captured.evidence(|raw| plain_evidence(raw, bindings)),
             state: None,
             refusal,
+            refusal_after_start: None,
             answer,
             launch: LaunchTerminal::Cold,
             result_exists: None,

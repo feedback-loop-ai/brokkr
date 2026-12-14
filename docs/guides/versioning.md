@@ -216,6 +216,7 @@ ruling 3).
 | `driver-replay/v1` | `contracts/driver-replay.v1.schema.json` | input | 0006 (2026-10-11 addendum) | drivers | label brokkr_protocol::DRIVER_REPLAY_SCHEMA | current | | decision |
 | `forge-dispatch/v2` | `contracts/dispatch-envelope.v2.schema.json` | input | no decision (PR #28), enacted, pending acceptance | Looper | label brokkr_core::dispatch::DISPATCH_SCHEMA_V2 | current | | decision |
 | `effect-provenance/v1` | `contracts/effect-provenance.v1.schema.json` | journal | 0016 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::seat::row::Seats::note | current | | |
+| `effect-refused-after-start/v1` | `contracts/effect-refused-after-start.v1.schema.json` | journal | 0170 | engine crates/brokkr-runtime/src/engine/refusal_after_start.rs | load brokkr_runtime::engine::refusal_after_start::read | current | | |
 | `effect-boundary/v1` | `contracts/effect-boundary.v1.schema.json` | journal | 0046 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::seat::boundary_entries | current | | |
 | `effect-cleanup/v1` | `contracts/effect-cleanup.v1.schema.json` | journal | 0006 (2026-09-27 addendum), enacted, pending acceptance | engine crates/brokkr-runtime/src/engine.rs | none | current | | |
 | `effect-replay/v1` | `contracts/effect-replay.v1.schema.json` | journal | 0006 (2026-10-11 addendum) | engine crates/brokkr-runtime/src/engine/effect_replay.rs | load brokkr_core::replay::ReplayBasis::read | current | | |

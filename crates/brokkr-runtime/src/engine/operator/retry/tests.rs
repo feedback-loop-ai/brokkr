@@ -66,6 +66,50 @@ fn member_refusals_precede_writes_and_unread_records_precede_building_the_engine
     );
 }
 
+#[test]
+fn retry_members_returns_carry_refused_when_a_prior_started_refusal_is_unreadable() {
+    let (_dir, mut runtime) =
+        crate::engine::effect_replay::tests::worktree_engine(body(), &["work:a", "work:b"]);
+    let mut bad_seq = 0;
+    parked_at_source_with(
+        &mut runtime,
+        |runtime, effect_id| {
+            append(
+                runtime,
+                EventType::EffectStarted,
+                json!({"effect_id": effect_id, "attempt_id": "prior", "driver": "panel"}),
+            );
+            append(
+                runtime,
+                EventType::EffectFailed,
+                json!({
+                    "effect_id": effect_id, "attempt_id": "prior", "error": "failed",
+                    "refused_after_start": [{"member": null}]
+                }),
+            );
+            bad_seq = events(runtime).last().unwrap().seq;
+        },
+        |_| {},
+    );
+    let before = events(&runtime).len();
+    let outcome = retry(&mut runtime, &["b"]);
+    let expected = format!(
+        "event {bad_seq} field 'refused_after_start' does not read as effect-refused-after-start/v1"
+    );
+    assert!(
+        matches!(
+            &outcome,
+            MemberRetryOutcome::CarryRefused(CarryRefusal(Refusal::RecordUnread {
+                record: RecordId::Attempt(id),
+                field,
+                error,
+            })) if id == "source" && field == "refused_after_start" && error == &expected
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(events(&runtime).len(), before);
+}
+
 fn fold_refusal(runtime: &mut Engine) -> FoldRefusal {
     let before = events(runtime).len();
     let outcome = Engine::read_member_retry(&mut runtime.store, &runtime.run_id).unwrap();

@@ -1131,8 +1131,8 @@ fn a_member_wait_resolves_the_declared_step_and_member_pair() {
 }
 
 /// A refused site is a wait even when its cleanup made the step
-/// indeterminate: the wait assembly reads every report's typed refusal,
-/// while the start-failure fact keeps only a failure to start.
+/// indeterminate: the wait assembly reads every pre-session report's typed
+/// refusal, while the start-failure fact keeps only a settled failure to start.
 #[test]
 fn a_refused_site_is_a_wait_even_when_its_cleanup_makes_the_step_indeterminate() {
     let dir = tempfile::tempdir().unwrap();
@@ -1145,8 +1145,17 @@ fn a_refused_site_is_a_wait_even_when_its_cleanup_makes_the_step_indeterminate()
     let unsettled = || brokkr_protocol::Cleanup::Unresolved {
         reason: brokkr_protocol::process::Unsettled::Stdout,
     };
-    let refused_report = report(Some(Box::new(rate)), unsettled(), Vec::new());
-    let indeterminate_report = report(None, unsettled(), Vec::new());
+    let refused_report = brokkr_protocol::AttemptReport {
+        accepted: false,
+        outcome: brokkr_protocol::AttemptOutcome::Failed {
+            error: "quota".into(),
+        },
+        ..report(Some(Box::new(rate)), unsettled(), Vec::new())
+    };
+    let indeterminate_report = brokkr_protocol::AttemptReport {
+        accepted: false,
+        ..report(None, unsettled(), Vec::new())
+    };
     let reports = vec![
         ("m".to_string(), refused_report),
         ("n".to_string(), indeterminate_report),
@@ -1168,6 +1177,69 @@ fn a_refused_site_is_a_wait_even_when_its_cleanup_makes_the_step_indeterminate()
         .unwrap();
     assert_eq!(terminal.payload["waits"][0]["site"], "review:m");
     assert!(terminal.park.is_none(), "{:?}", terminal.park);
+}
+
+/// A refusal after start (accepted or checkpointed) never becomes a member
+/// wait, whatever its class or cleanup state, while a pre-session rate limit
+/// keeps its wait.
+#[test]
+fn a_refusal_after_start_is_never_a_member_wait() {
+    let rate: brokkr_protocol::PreSessionRefusal = serde_json::from_value(json!({
+        "class": "rate_limit", "provider": "codex", "route": "first",
+        "words": "usage_limit_exceeded: slow down"
+    }))
+    .unwrap();
+    let other: brokkr_protocol::PreSessionRefusal = serde_json::from_value(json!({
+        "class": "other", "provider": "codex", "route": "first",
+        "words": "cyber_policy: blocked"
+    }))
+    .unwrap();
+    let failed = brokkr_protocol::AttemptOutcome::Failed {
+        error: "refused".into(),
+    };
+    let settled = brokkr_protocol::Cleanup::Settled;
+    let unsettled = brokkr_protocol::Cleanup::Unresolved {
+        reason: brokkr_protocol::process::Unsettled::Stdout,
+    };
+    let member_report = |accepted, refusal, cleanup, checkpoints| brokkr_protocol::AttemptReport {
+        accepted,
+        outcome: failed.clone(),
+        ..report(Some(Box::new(refusal)), cleanup, checkpoints)
+    };
+    let reports = vec![
+        (
+            "accepted_rate".to_string(),
+            member_report(true, rate.clone(), settled.clone(), Vec::new()),
+        ),
+        (
+            "checkpointed_rate".to_string(),
+            member_report(
+                false,
+                rate.clone(),
+                settled.clone(),
+                vec![json!({"step": "turn-started"})],
+            ),
+        ),
+        (
+            "accepted_other".to_string(),
+            member_report(true, other.clone(), settled.clone(), Vec::new()),
+        ),
+        (
+            "accepted_unsettled".to_string(),
+            member_report(true, rate.clone(), unsettled, Vec::new()),
+        ),
+        (
+            "pre_other".to_string(),
+            member_report(false, other, settled.clone(), Vec::new()),
+        ),
+        (
+            "pre_rate".to_string(),
+            member_report(false, rate, settled, Vec::new()),
+        ),
+    ];
+    let refused = refused_members(&reports, "review:");
+    let sites: Vec<_> = refused.iter().map(|entry| entry.site.as_str()).collect();
+    assert_eq!(sites, ["review:pre_rate"]);
 }
 
 /// A sequence wait that names no step, names a panel step without a member,
