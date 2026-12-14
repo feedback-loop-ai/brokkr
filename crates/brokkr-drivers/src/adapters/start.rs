@@ -115,6 +115,7 @@ pub(super) struct SeatStart {
     /// launch read it through their own types.
     pub(super) input: Value,
     pub(super) site: SiteInput,
+    pub(super) attempt_deadline: Option<std::time::Instant>,
 }
 
 /// A `start`'s fields as they arrive, each optional so that a missing one
@@ -198,6 +199,7 @@ impl SeatStart {
             idempotency_key,
             input,
             site,
+            attempt_deadline: None,
         })
     }
 }

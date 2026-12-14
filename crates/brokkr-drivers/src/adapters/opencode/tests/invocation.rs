@@ -37,7 +37,7 @@ fn with_context<T>(
 fn invoke_at(root: &Path, bin: &Path, prompt: &str) -> Result<Invocation, TurnError> {
     with_context(root, bin, prompt, |ctx| {
         let plan = Plan::build(&ctx, &root.join("managed"))?;
-        invoke(plan, &ctx, None, &mut |_| {})
+        invoke(plan, &ctx, None, None, &mut |_| {})
     })
 }
 
@@ -69,7 +69,7 @@ fn run_stream(rows: &str, body: &str) -> Result<Invocation, TurnError> {
             exported().replace(SESSION, &plan.session),
         )
         .unwrap();
-        invoke(plan, &ctx, None, &mut |_| {})
+        invoke(plan, &ctx, None, None, &mut |_| {})
     })
 }
 
@@ -83,8 +83,7 @@ fn opencode_records_a_decline_if_the_late_launch_check_refuses() {
         let managed = root.join("opencode.json");
         let plan = Plan::build(&ctx, root).unwrap();
         fs::write(&managed, "{}").unwrap();
-        let mut rows = Vec::new();
-        let outcome = invoke(plan, &ctx, None, &mut |event| rows.push(event.row.clone()));
+        let (outcome, rows) = invoke_collecting(plan, &ctx);
         assert!(
             matches!(outcome, Err(TurnError::Launch(LaunchError::Managed(path))) if path == managed)
         );
@@ -116,6 +115,17 @@ fn opencode_refuses_to_publish_a_masked_cold_decline() {
     assert!(rows.is_empty());
 }
 
+fn invoke_collecting(
+    plan: Plan,
+    ctx: &LaunchContext<'_>,
+) -> (Result<Invocation, TurnError>, Vec<Value>) {
+    let mut rows = Vec::new();
+    let outcome = invoke(plan, ctx, None, None, &mut |event| {
+        rows.push(event.row.clone())
+    });
+    (outcome, rows)
+}
+
 fn cold_decline_with_secret(secret: &str) -> (Result<Invocation, TurnError>, Vec<Value>) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -128,9 +138,7 @@ fn cold_decline_with_secret(secret: &str) -> (Result<Invocation, TurnError>, Vec
             ..ctx
         };
         let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
-        let mut rows = Vec::new();
-        let outcome = invoke(plan, &ctx, None, &mut |event| rows.push(event.row.clone()));
-        (outcome, rows)
+        invoke_collecting(plan, &ctx)
     })
 }
 
@@ -384,7 +392,7 @@ fn opencode_refuses_a_service_state_file_before_invocation() {
         fs::create_dir(state.parent().unwrap()).unwrap();
         fs::write(&state, "{}").unwrap();
         assert!(matches!(
-            invoke(plan, &ctx, None, &mut |_| {}),
+            invoke(plan, &ctx, None, None, &mut |_| {}),
             Err(TurnError::Launch(LaunchError::Service(path))) if path == state
         ));
     });
@@ -528,7 +536,7 @@ fn opencode_refuses_preexisting_result_files_before_spawning() {
     };
     let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
     assert!(matches!(
-        invoke(plan, &ctx, None, &mut |_| {}),
+        invoke(plan, &ctx, None, None, &mut |_| {}),
         Err(TurnError::StaleResult)
     ));
     assert!(!marker.exists(), "child must not spawn with a stale result");
@@ -821,7 +829,7 @@ fn opencode_post_turn_history_decline_journals_immediately_and_never_reruns() {
     let mut plan = fixture.stage_warm(&[]);
     let mut rows = Vec::new();
     assert!(matches!(
-        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
             rows.push((row.step, row.row.clone()));
         }),
         Err(TurnError::ExportHistory)
@@ -853,7 +861,7 @@ fn opencode_post_turn_history_decline_journals_immediately_and_never_reruns() {
     let plan = fixture.stage_warm(&[]);
     let mut invoked_rows = Vec::new();
     assert!(matches!(
-        invoke(plan, &ctx, Some("2.5.1".into()), &mut |row| {
+        invoke(plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
             invoked_rows.push(row.step);
         }),
         Err(TurnError::ExportHistory)
@@ -885,9 +893,15 @@ fn opencode_post_turn_decline_refuses_masked_retraction_or_decline_token() {
         let mut plan = fixture.stage_warm(&bindings);
         let masked_ctx = fixture.context(&bindings);
         let mut rows = Vec::new();
-        let invocation = invoke_turn(&mut plan, &masked_ctx, Some("2.5.1".into()), &mut |row| {
-            rows.push((row.step, row.row.clone()));
-        })
+        let invocation = invoke_turn(
+            &mut plan,
+            &masked_ctx,
+            Some("2.5.1".into()),
+            None,
+            &mut |row| {
+                rows.push((row.step, row.row.clone()));
+            },
+        )
         .expect("masked pre-spawn warm offer must start cold and answer");
         assert_eq!(invocation.exit_code, 0);
         let ran = fs::read_to_string(&fixture.run_log).unwrap();
@@ -916,7 +930,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     let ctx = fixture.context(&[]);
     let mut rows = Vec::new();
     assert!(matches!(
-        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
             rows.push(row.step);
         }),
         Err(TurnError::ConfigWarning)
@@ -933,7 +947,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     let mut plan = fixture.stage_warm(&[]);
     let mut post_rows = Vec::new();
     assert!(matches!(
-        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
             post_rows.push(row.step);
         }),
         Err(TurnError::ConfigWarning)
@@ -984,7 +998,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     let mut plan = fixture.stage_warm(&[]);
     let mut fail_rows = Vec::new();
     assert!(matches!(
-        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
             fail_rows.push(row.step);
         }),
         Err(TurnError::Export)
@@ -997,7 +1011,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     fs::write(fixture.root.join("pre-export-missing"), "").unwrap();
     let mut plan = fixture.stage_warm(&[]);
     let mut missing_rows = Vec::new();
-    let inv = invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |row| {
+    let inv = invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
         missing_rows.push((row.step, row.row.clone()));
     })
     .expect("pre-turn Session not found must decline cold and answer");
@@ -1047,7 +1061,7 @@ fn opencode_cold_config_warning_survives_a_masked_preflight_decline() {
         let plan = fixture.stage_warm(&bindings);
         let ctx = fixture.context(&bindings);
         let mut launches = Vec::new();
-        let refusal = invoke(plan, &ctx, Some("2.5.1".into()), &mut |row| {
+        let refusal = invoke(plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
             if row.step == Step::HarnessStarted {
                 launches.push(row.row["resume_refusal"].clone());
             }
@@ -1069,19 +1083,35 @@ fn opencode_cold_config_warning_survives_a_masked_preflight_decline() {
 fn opencode_post_turn_export_with_held_stderr_declines_as_unreadable() {
     let fixture = PostTurnDeclineFixture::new();
     let ctx = fixture.context(&[]);
-    let error = fixture.invoke_declined(&ctx, "post-export-held-stderr");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let error = fixture.invoke_declined_until(&ctx, "post-export-held-stderr", Some(deadline));
     assert!(matches!(error, TurnError::Export), "{error:?}");
 }
 
 impl PostTurnDeclineFixture {
     fn invoke_declined(&self, ctx: &LaunchContext<'_>, flag: &str) -> TurnError {
+        self.invoke_declined_until(ctx, flag, None)
+    }
+
+    fn invoke_declined_until(
+        &self,
+        ctx: &LaunchContext<'_>,
+        flag: &str,
+        attempt_deadline: Option<std::time::Instant>,
+    ) -> TurnError {
         let marker = self.root.join(flag);
         fs::write(&marker, "").unwrap();
         let mut plan = self.stage_warm(&[]);
         let mut rows = Vec::new();
-        let Err(err) = invoke_turn(&mut plan, ctx, Some("2.5.1".into()), &mut |row| {
-            rows.push((row.step, row.row.clone()));
-        }) else {
+        let Err(err) = invoke_turn(
+            &mut plan,
+            ctx,
+            Some("2.5.1".into()),
+            attempt_deadline,
+            &mut |row| {
+                rows.push((row.step, row.row.clone()));
+            },
+        ) else {
             panic!("{flag}: expected post-turn refusal");
         };
         fs::remove_file(&marker).unwrap();
@@ -1115,14 +1145,14 @@ impl PostTurnDeclineFixture {
     fn preflight_with(&self, ctx: &LaunchContext<'_>, db_export: &Value) -> Result<(), TurnError> {
         let plan = self.stage_warm(&[]);
         fs::write(&plan.env["OPENCODE_DB"], db_export.to_string()).unwrap();
-        session::preflight(&plan, ctx, RESUME_ID).map(|_| ())
+        session::preflight(&plan, ctx, RESUME_ID, None).map(|_| ())
     }
 
     fn invoke_pre_turn_cold_decline(&self, ctx: &LaunchContext<'_>, db_export: &Value) {
         let mut plan = self.stage_warm(&[]);
         fs::write(&plan.env["OPENCODE_DB"], db_export.to_string()).unwrap();
         let mut rows = Vec::new();
-        let inv = invoke_turn(&mut plan, ctx, Some("2.5.1".into()), &mut |row| {
+        let inv = invoke_turn(&mut plan, ctx, Some("2.5.1".into()), None, &mut |row| {
             rows.push((row.step, row.row.clone()));
         })
         .expect("pre-turn mismatch must decline cold and answer");
@@ -1274,13 +1304,21 @@ fn opencode_version_probe_stderr_capture_failure_refuses_retryably_without_run()
         plan,
         &ctx,
         &mut run,
-        |cmd, wd, env, bindings| {
-            observed_version_clean_with(cmd, wd, env, bindings, VersionProbeLimits::DEFAULT, |_| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    "stderr thread unavailable",
-                ))
-            })
+        |cmd, wd, env, bindings, attempt_deadline| {
+            observed_version_clean_with(
+                cmd,
+                wd,
+                env,
+                bindings,
+                VersionProbeLimits::DEFAULT,
+                attempt_deadline,
+                |_| {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "stderr thread unavailable",
+                    ))
+                },
+            )
         },
     )
     .err()
@@ -1328,15 +1366,21 @@ fn opencode_version_probe_stderr_capture_failure_refuses_retryably_without_run()
 #[test]
 fn opencode_post_turn_export_with_held_stdout_declines_and_retracts_promptly() {
     use crate::drivers::tests::helpers::run_bounded;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     run_bounded(
-        Duration::from_secs(12),
-        "held-stdout post-turn export must decline promptly within the export deadline",
+        Duration::from_secs(5),
+        "held-stdout post-turn export must decline promptly within the remaining attempt deadline",
         || {
             let fixture = PostTurnDeclineFixture::new();
             let ctx = fixture.context(&[]);
-            let err = fixture.invoke_declined(&ctx, "post-export-held-stdout");
+            let started = Instant::now();
+            let attempt_deadline = started + Duration::from_millis(500);
+            let err = fixture.invoke_declined_until(
+                &ctx,
+                "post-export-held-stdout",
+                Some(attempt_deadline),
+            );
             assert!(
                 matches!(err, TurnError::ExportTimedOut),
                 "expected ExportTimedOut, got {err:?}"
@@ -1344,6 +1388,10 @@ fn opencode_post_turn_export_with_held_stdout_declines_and_retracts_promptly() {
             assert_eq!(
                 err.to_string(),
                 "opencode export timed out before finishing"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "post-turn decline and retraction must finish promptly at attempt_deadline"
             );
         },
     );
@@ -1428,7 +1476,7 @@ fn opencode_slow_draining_stderr_on_normal_exit_is_read_whole() {
     let cold_id = "ses_d93c7d09dffeMItcDPT6eIL1Pz";
     plan.session = cold_id.into();
     *plan.argv.last_mut().unwrap() = cold_id.into();
-    let inv = invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), &mut |_| {})
+    let inv = invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |_| {})
         .expect("slow-draining export stderr on normal exit must be read to EOF");
     assert_eq!(inv.exit_code, 0);
     fs::remove_file(fixture.root.join("post-export-slow-stderr")).unwrap();

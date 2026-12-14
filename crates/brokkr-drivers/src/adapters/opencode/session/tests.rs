@@ -243,6 +243,7 @@ printf '0123456789abcdef'
         &plan,
         &ctx,
         "ses_1",
+        None,
         ExportLimits {
             deadline: Duration::from_secs(5),
             output_cap: 8,
@@ -268,6 +269,7 @@ exec sleep 30
         &plan,
         &hung_ctx,
         "ses_1",
+        None,
         ExportLimits {
             deadline: Duration::from_millis(120),
             output_cap: EXPORT_OUTPUT_CAP,
@@ -548,11 +550,14 @@ fn verify_post_turn_retracts_even_if_decline_row_fails_to_publish() {
         TurnError::MaskedAddress,
     )
     .unwrap();
-    let proof = TurnProof::Warm(Box::new(RejoinProof {
-        version: "2.5.1".into(),
-        before,
-        retraction,
-    }));
+    let proof = TurnProof {
+        mode: TurnMode::Warm(Box::new(RejoinProof {
+            version: "2.5.1".into(),
+            before,
+            retraction,
+        })),
+        attempt_deadline: None,
+    };
     let input = json!({});
     let bindings = [binding("TOKEN", "instance-changed")];
     let ctx = LaunchContext {
@@ -575,4 +580,67 @@ fn verify_post_turn_retracts_even_if_decline_row_fails_to_publish() {
     });
     assert!(matches!(result, Err(TurnError::MaskedAddress)));
     assert_eq!(emitted, vec![Step::RootRetracted]);
+}
+
+#[test]
+fn export_deadline_clears_recorded_exports_and_clamps_to_attempt_budget() {
+    use crate::drivers::tests::helpers::executable;
+    use serde_json::json;
+
+    // EXPORT_DEADLINE must clear the slowest recorded 2.5.1 export with margin.
+    let cmd_file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/evidence/adapters/opencode-cli-2-5/export-thinking-turn.cmd");
+    let cmd_text = std::fs::read_to_string(&cmd_file).unwrap();
+    let recorded_s: f64 = cmd_text
+        .lines()
+        .find_map(|line| line.strip_prefix("elapsed_s:"))
+        .expect("recorded export-thinking-turn.cmd must carry elapsed_s")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        EXPORT_DEADLINE > Duration::from_secs_f64(recorded_s * 2.0),
+        "EXPORT_DEADLINE ({EXPORT_DEADLINE:?}) must clear recorded export-thinking-turn ({recorded_s}s) with margin"
+    );
+
+    let (_dir, root, plan, seat) = qwen_test_plan();
+    let input = json!({});
+
+    // A tight attempt_deadline clamps the default 30s local bound and leaves the watchdog reserve.
+    let hung = executable(
+        &root,
+        "hung-attempt-export",
+        "#!/bin/sh
+exec sleep 30
+",
+    );
+    let ctx = LaunchContext {
+        bin: &hung,
+        seat: &seat,
+        prompt: "p",
+        workdir: root.to_str().unwrap(),
+        input: &input,
+        session: None,
+        bindings: &[],
+        idempotency_key: None,
+    };
+    let started = Instant::now();
+    let attempt_end = started + Duration::from_millis(200);
+    let err = export_bytes(&plan, &ctx, "ses_1", Some(attempt_end)).unwrap_err();
+    assert!(matches!(err, TurnError::ExportTimedOut), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "export must time out promptly at attempt_deadline, not wait 30s"
+    );
+
+    // When attempt_deadline is already reached, ExportTimedOut returns before spawn_draining_clean
+    // is called (so a nonexistent binary yields ExportTimedOut, never TurnError::Spawn).
+    let missing_bin = root.join("missing-export").display().to_string();
+    let missing_ctx = LaunchContext {
+        bin: &missing_bin,
+        ..ctx
+    };
+    let expired = Instant::now();
+    let err = export_bytes(&plan, &missing_ctx, "ses_1", Some(expired)).unwrap_err();
+    assert!(matches!(err, TurnError::ExportTimedOut), "{err:?}");
 }

@@ -1,5 +1,10 @@
 //! The environment a driver process starts in.
 
+/// Remaining attempt wall-clock budget in milliseconds, passed by the engine
+/// in a model driver process's environment so bounded subcommands finish and
+/// flush any decline/retraction checkpoint before the runtime watchdog fires.
+pub const ATTEMPT_BUDGET_MS_ENV: &str = "BROKKR_ATTEMPT_BUDGET_MS";
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::process::Command;

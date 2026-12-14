@@ -1167,6 +1167,7 @@ impl brokkr_protocol::process::Launched
 pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<core::option::Option<i32>, brokkr_protocol::process::Unsettled>
 pub fn brokkr_protocol::process::Launched::exited(&self) -> bool
 pub fn brokkr_protocol::process::Launched::spawn(&mut std::process::Command) -> core::io::error::Result<Self>
+pub const brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV: &str
 pub mod brokkr_protocol::seat_input
 pub enum brokkr_protocol::seat_input::SeatBody
 pub brokkr_protocol::seat_input::SeatBody::Sequence

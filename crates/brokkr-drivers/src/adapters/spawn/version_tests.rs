@@ -324,7 +324,7 @@ fn observed_version_clean_captures_stderr_and_handles_spawn_errors() {
 
     for command in [vec![], vec![root.join("missing").display().to_string()]] {
         assert!(matches!(
-            observed_version_clean(&command, root, &env, &[]),
+            observed_version_clean(&command, root, &env, &[], None),
             CleanVersionProbe::NotSpawned
         ));
     }
@@ -338,7 +338,7 @@ printf 'opencode v2.5.1\n'
 ",
     );
     let CleanVersionProbe::Spawned { version, stderr } =
-        observed_version_clean(std::slice::from_ref(&ok), root, &env, &[])
+        observed_version_clean(std::slice::from_ref(&ok), root, &env, &[], None)
     else {
         panic!("expected spawned probe");
     };
@@ -347,10 +347,15 @@ printf 'opencode v2.5.1\n'
     assert!(matches!(stderr.end(), StderrEnd::Eof));
 
     // A stderr capture failure after spawn reports StderrCaptureFailed, never NotSpawned.
-    let failed =
-        observed_version_clean_with(&[ok], root, &env, &[], VersionProbeLimits::DEFAULT, |_| {
-            Err(io::Error::new(ErrorKind::WouldBlock, "thread spawn failed"))
-        });
+    let failed = observed_version_clean_with(
+        &[ok],
+        root,
+        &env,
+        &[],
+        VersionProbeLimits::DEFAULT,
+        None,
+        |_| Err(io::Error::new(ErrorKind::WouldBlock, "thread spawn failed")),
+    );
     assert!(
         matches!(&failed, CleanVersionProbe::StderrCaptureFailed(err) if err.kind() == ErrorKind::WouldBlock),
         "unexpected outcome: {failed:?}"
@@ -365,7 +370,7 @@ exit 1
 ",
     );
     let CleanVersionProbe::Spawned { version, stderr } =
-        observed_version_clean(&[fail], root, &env, &[])
+        observed_version_clean(&[fail], root, &env, &[], None)
     else {
         panic!("expected spawned probe");
     };
@@ -408,6 +413,7 @@ fn observed_version_clean_bounds_stderr_and_joins_slow_drain_on_normal_exit() {
             deadline: Duration::from_millis(250),
             output_cap: VERSION_PROBE_OUTPUT_CAP,
         },
+        None,
         super::spawn_stderr_thread,
     ) else {
         panic!("expected spawned probe");
@@ -437,6 +443,7 @@ fn observed_version_clean_bounds_stderr_and_joins_slow_drain_on_normal_exit() {
             deadline: Duration::from_millis(150),
             output_cap: VERSION_PROBE_OUTPUT_CAP,
         },
+        None,
         super::spawn_stderr_thread,
     ) else {
         panic!("expected spawned probe");
@@ -451,11 +458,81 @@ fn observed_version_clean_bounds_stderr_and_joins_slow_drain_on_normal_exit() {
         "#!/bin/sh\n(sleep 0.25; printf 'last stderr line\\n' >&2) </dev/null >/dev/null &\nprintf 'first line\\n' >&2\nprintf 'opencode v2.5.1\\n'\n",
     );
     let CleanVersionProbe::Spawned { version, stderr } =
-        observed_version_clean(&[slow], root, &env, &[])
+        observed_version_clean(&[slow], root, &env, &[], None)
     else {
         panic!("expected spawned probe");
     };
     assert_eq!(version.as_deref(), Some("2.5.1"));
     assert!(matches!(stderr.end(), StderrEnd::Eof));
     assert_eq!(stderr.bytes(), b"first line\nlast stderr line\n");
+}
+
+#[test]
+fn bounded_deadline_and_clean_probe_version_cover_all_bounds_and_variants() {
+    let started = Instant::now();
+    let local = Duration::from_secs(30);
+
+    // Without an attempt deadline, uses the full local limit.
+    assert_eq!(
+        super::bounded_deadline(started, local, None),
+        started + local
+    );
+    // Long attempt deadline caps at local limit.
+    assert_eq!(
+        super::bounded_deadline(started, local, Some(started + Duration::from_secs(3600))),
+        started + local
+    );
+    // Tight attempt deadline clamps to the remaining wall clock.
+    assert_eq!(
+        super::bounded_deadline(started, local, Some(started + Duration::from_secs(2))),
+        started + Duration::from_secs(2)
+    );
+    // Exhausted attempt deadline yields zero usable time.
+    assert_eq!(
+        super::bounded_deadline(started, local, Some(started)),
+        started
+    );
+
+    // CleanVersionProbe::version extracts version only from Spawned.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let env = std::collections::BTreeMap::new();
+    let ok = executable(
+        root,
+        "clean-ver",
+        "#!/bin/sh
+printf 'opencode v2.5.1\n'
+",
+    );
+    let spawned = observed_version_clean(&[ok], root, &env, &[], None);
+    assert_eq!(spawned.version().as_deref(), Some("2.5.1"));
+    assert_eq!(CleanVersionProbe::NotSpawned.version(), None);
+    assert_eq!(
+        CleanVersionProbe::StderrCaptureFailed(io::Error::new(ErrorKind::WouldBlock, "e"))
+            .version(),
+        None
+    );
+
+    // Clean probe honours a tight attempt_deadline before the 5 s local limit.
+    let hung = executable(
+        root,
+        "clean-attempt-bound",
+        "#!/bin/sh
+exec sleep 10
+",
+    );
+    let t0 = Instant::now();
+    let probe = observed_version_clean(
+        &[hung],
+        root,
+        &env,
+        &[],
+        Some(t0 + Duration::from_millis(200)),
+    );
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "clean version probe must stop within attempt_deadline (took {elapsed:?})"
+    );
+    assert_eq!(probe.version(), None);
 }

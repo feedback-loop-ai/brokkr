@@ -737,6 +737,7 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
     let mut no_stage = |_: &str| unreachable!();
     let mut run = DriverRun {
         observed_version: None,
+        attempt_deadline: None,
         probe: &mut probe,
         emit: &mut noop_emit,
         stage: &mut no_stage,
@@ -2012,4 +2013,45 @@ fn a_kept_rule_requires_a_descriptor_standing() {
     let rule = super::kept_rejoin::Rule::kept(driver, kind.clone(), version);
     assert_eq!(Some(rule.standing), driver.kept_rejoin_standing());
     super::kept_rejoin::Rule::kept(AdapterKind::Exec, kind, version);
+}
+
+#[test]
+fn attempt_deadline_from_parses_bounds_and_rejects_invalid_values() {
+    use std::time::{Duration, Instant};
+
+    let started = Instant::now();
+    assert_eq!(super::attempt_deadline_from(started, None), None);
+    assert_eq!(super::attempt_deadline_from(started, Some("")), None);
+    assert_eq!(super::attempt_deadline_from(started, Some("abc")), None);
+    assert_eq!(super::attempt_deadline_from(started, Some("-5")), None);
+    assert_eq!(
+        super::attempt_deadline_from(started, Some("0")),
+        Some(started)
+    );
+    // Small budget reserves 1/4 (2000ms -> 500ms reserve -> 1500ms usable).
+    assert_eq!(
+        super::attempt_deadline_from(started, Some("2000")),
+        Some(started + Duration::from_millis(1500))
+    );
+    // Large budget caps reserve at MAX_WATCHDOG_RESERVE (2s).
+    assert_eq!(
+        super::attempt_deadline_from(started, Some("60000")),
+        Some(started + Duration::from_secs(58))
+    );
+    assert_eq!(
+        super::attempt_deadline_from(started, Some(&u64::MAX.to_string())),
+        Some(
+            started + Duration::from_millis(super::MAX_ATTEMPT_BUDGET_MS)
+                - super::MAX_WATCHDOG_RESERVE
+        )
+    );
+
+    let mut env = crate::env_guard::EnvGuard::lock();
+    env.remove(brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV);
+    assert_eq!(super::attempt_deadline_from_env(started), None);
+    env.set(brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV, "2000");
+    assert_eq!(
+        super::attempt_deadline_from_env(started),
+        Some(started + Duration::from_millis(1500))
+    );
 }

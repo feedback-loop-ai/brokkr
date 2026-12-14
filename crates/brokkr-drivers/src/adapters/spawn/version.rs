@@ -38,6 +38,21 @@ use crate::secret;
 /// killed, reaped, and treated as an unreadable version answer.
 pub(crate) const VERSION_PROBE_DEADLINE: Duration = Duration::from_secs(5);
 
+/// Compute the effective deadline for a bounded subcommand from `started`
+/// (taken before spawn), capped at `local_limit` and clamped inside
+/// `attempt_deadline` when the engine supplied an attempt budget.
+pub(crate) fn bounded_deadline(
+    started: Instant,
+    local_limit: Duration,
+    attempt_deadline: Option<Instant>,
+) -> Instant {
+    let cap = match attempt_deadline {
+        Some(end) => end.saturating_duration_since(started).min(local_limit),
+        None => local_limit,
+    };
+    started + cap
+}
+
 /// Maximum stdout bytes kept from a launch-time `--version` probe (#1240 M2).
 /// A probe writing past this cap is killed, reaped, and treated as unreadable.
 pub(crate) const VERSION_PROBE_OUTPUT_CAP: usize = 8192;
@@ -196,6 +211,15 @@ pub(crate) enum CleanVersionProbe {
     StderrCaptureFailed(std::io::Error),
 }
 
+impl CleanVersionProbe {
+    pub(crate) fn version(self) -> Option<String> {
+        match self {
+            Self::Spawned { version, .. } => version,
+            Self::NotSpawned | Self::StderrCaptureFailed(_) => None,
+        }
+    }
+}
+
 /// Probe a launch whose environment is built from scratch, through the same
 /// command builder as its session. The caller shares the observed answer and
 /// inspects the captured stderr for configuration diagnostics.
@@ -204,6 +228,7 @@ pub(crate) fn observed_version_clean(
     workdir: &Path,
     env: &BTreeMap<String, OsString>,
     bindings: &[secret::BoundSecret],
+    attempt_deadline: Option<Instant>,
 ) -> CleanVersionProbe {
     observed_version_clean_with(
         command,
@@ -211,12 +236,18 @@ pub(crate) fn observed_version_clean(
         env,
         bindings,
         VersionProbeLimits::DEFAULT,
+        attempt_deadline,
         super::spawn_stderr_thread,
     )
 }
 
-pub(crate) type CleanVersionProbeFn =
-    fn(&[String], &Path, &BTreeMap<String, OsString>, &[secret::BoundSecret]) -> CleanVersionProbe;
+pub(crate) type CleanVersionProbeFn = fn(
+    &[String],
+    &Path,
+    &BTreeMap<String, OsString>,
+    &[secret::BoundSecret],
+    Option<Instant>,
+) -> CleanVersionProbe;
 
 pub(crate) type SpawnStderrFn = fn(super::Worker) -> super::WorkerThread;
 
@@ -226,9 +257,12 @@ pub(crate) fn observed_version_clean_with(
     env: &BTreeMap<String, OsString>,
     bindings: &[secret::BoundSecret],
     limits: VersionProbeLimits,
+    attempt_deadline: Option<Instant>,
     spawn_stderr: SpawnStderrFn,
 ) -> CleanVersionProbe {
     lost::observing(|| {
+        let started = Instant::now();
+        let deadline = bounded_deadline(started, limits.deadline, attempt_deadline);
         let Ok(builder) = harness_command_clean(command, workdir, env, bindings) else {
             return CleanVersionProbe::NotSpawned;
         };
@@ -242,7 +276,6 @@ pub(crate) fn observed_version_clean_with(
             Err(Unstarted::Stderr(err)) => return CleanVersionProbe::StderrCaptureFailed(err),
             Err(_) => return CleanVersionProbe::NotSpawned,
         };
-        let deadline = Instant::now() + limits.deadline;
         let (version, halted) =
             collect_bounded_version_until(&mut child, deadline, limits.output_cap);
         let captured = if halted {

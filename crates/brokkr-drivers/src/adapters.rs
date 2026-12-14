@@ -3253,6 +3253,7 @@ fn invoke_with_stager(
     let mut probe = ProbeAnswer::new(start.probe);
     let mut forward = |data: &Emitted| emit(data);
     let mut run = DriverRun::new(&mut probe, &mut forward, &mut stage);
+    run.attempt_deadline = start.attempt_deadline;
     let invocation = Driver::of(kind)
         .invoke(&ctx, &mut run)
         .map_err(|e| e.to_string())?;
@@ -4118,12 +4119,24 @@ enum OfferState {
 /// start with no resume in front of it is a cold start, and an offer
 /// whose correlation does not match the next start reaches no provider
 /// and survives to no later start.
+#[cfg(test)]
 fn serve_with(
+    kind: AdapterKind,
+    extra: &[String],
+    input: impl BufRead,
+    output: impl Write,
+    confine: Confine,
+) -> std::io::Result<()> {
+    serve_with_deadline(kind, extra, input, output, confine, None)
+}
+
+fn serve_with_deadline(
     kind: AdapterKind,
     extra: &[String],
     input: impl BufRead,
     mut output: impl Write,
     confine: Confine,
+    attempt_deadline: Option<std::time::Instant>,
 ) -> std::io::Result<()> {
     let mut send = |body: Body| {
         let line = serde_json::to_string(&Message::new(body))
@@ -4172,13 +4185,14 @@ fn serve_with(
                 let offered = std::mem::replace(&mut offer, OfferState::None);
                 // The start is read once (#346); one that cannot be read
                 // launches nothing and says why.
-                let seat = match SeatStart::read(&message) {
+                let mut seat = match SeatStart::read(&message) {
                     Ok(seat) => seat,
                     Err(unstarted) => {
                         unstarted.refused(&mut send);
                         continue;
                     }
                 };
+                seat.attempt_deadline = attempt_deadline;
                 let (effect_id, attempt_id) = (seat.effect_id.clone(), seat.attempt_id.clone());
                 match start::admitted(&message, confine, offered, &effect_id, &attempt_id) {
                     // A start that sent no result ends the driver (`lost`).
@@ -4221,8 +4235,16 @@ pub fn serve(kind: AdapterKind, extra: Vec<String>, confine: Confine) -> std::io
     }
     #[cfg(target_os = "linux")]
     crate::process::reaper::start();
+    let attempt_deadline = crate::drivers::attempt_deadline_from_env(std::time::Instant::now());
     let input = std::io::stdin().lock();
-    serve_with(kind, &extra, input, std::io::stdout(), confine)
+    serve_with_deadline(
+        kind,
+        &extra,
+        input,
+        std::io::stdout(),
+        confine,
+        attempt_deadline,
+    )
 }
 
 #[cfg(test)]

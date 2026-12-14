@@ -6,6 +6,7 @@
 //! dispatch statically through [`Driver::of`] with zero wildcards (#347).
 
 use std::io::BufRead;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
@@ -157,6 +158,7 @@ pub(crate) struct LaunchContext<'a> {
 pub(crate) struct DriverRun<'a> {
     pub(crate) probe: &'a mut ProbeAnswer,
     pub(crate) observed_version: Option<String>,
+    pub(crate) attempt_deadline: Option<Instant>,
     pub(crate) emit: &'a mut dyn FnMut(&Emitted),
     pub(crate) stage: &'a mut dyn FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
 }
@@ -170,10 +172,38 @@ impl<'a> DriverRun<'a> {
         Self {
             probe,
             observed_version: None,
+            attempt_deadline: None,
             emit,
             stage,
         }
     }
+}
+
+/// Cap on a parsed `BROKKR_ATTEMPT_BUDGET_MS` value so `Instant + Duration`
+/// never overflows monotonic clocks on Linux or macOS.
+const MAX_ATTEMPT_BUDGET_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Maximum headroom reserved before the runtime watchdog fires so a bounded
+/// subcommand (`session export` or `--version`) can be halted, its stderr
+/// settled, and any retraction/decline checkpoint flushed even under load.
+const MAX_WATCHDOG_RESERVE: Duration = Duration::from_secs(2);
+
+/// Compute the usable monotonic attempt deadline from `started` and an optional
+/// millisecond budget string (`BROKKR_ATTEMPT_BUDGET_MS`), reserving up to
+/// [`MAX_WATCHDOG_RESERVE`] (a quarter of the budget, capped at 2 s) ahead of
+/// the runtime watchdog.
+pub(crate) fn attempt_deadline_from(started: Instant, raw: Option<&str>) -> Option<Instant> {
+    let ms: u64 = raw?.parse().ok()?;
+    let budget = Duration::from_millis(ms.min(MAX_ATTEMPT_BUDGET_MS));
+    let reserve = (budget / 4).min(MAX_WATCHDOG_RESERVE);
+    Some(started + budget.saturating_sub(reserve))
+}
+
+/// Read [`brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV`] from the driver
+/// process's environment relative to `started`.
+pub(crate) fn attempt_deadline_from_env(started: Instant) -> Option<Instant> {
+    let raw = std::env::var(brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV).ok();
+    attempt_deadline_from(started, raw.as_deref())
 }
 
 /// The launch plan and harness label handed to [`run_held`] (decision 0071
@@ -504,9 +534,12 @@ pub(crate) fn invoke_planned_with<D: HarnessDriver>(
     probe_clean: crate::adapters::spawn::CleanVersionProbeFn,
 ) -> Result<Invocation, DriverError> {
     driver.pre_spawn_check(&plan, ctx)?;
+    let target = driver
+        .version_probe_target(&plan, ctx)
+        .map(|target| target.with_attempt_deadline(run.attempt_deadline));
     run.observed_version = version_check::check_launch_version_with(
         driver.provider_name(),
-        driver.version_probe_target(&plan, ctx).as_ref(),
+        target.as_ref(),
         ctx.input,
         run.probe.requested(),
         ctx.bindings,

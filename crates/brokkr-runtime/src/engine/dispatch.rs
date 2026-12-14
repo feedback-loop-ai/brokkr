@@ -976,7 +976,8 @@ fn spawned(
         settlement::spawning(held, site, begun)
             .map_err(|refusal| Unspawned::Refused(refusal.to_string()))?;
     }
-    let process = deadline.spawn(&spawn.argv, workdir, &spawn.env)?;
+    let env = deadline.env_for(spawn);
+    let process = deadline.spawn(&spawn.argv, workdir, env.as_ref().unwrap_or(&spawn.env))?;
     if let Some(Door { held, site, .. }) = door {
         settlement::release::spawned(held, site, process.group());
     }
@@ -1022,6 +1023,15 @@ fn driver_label(body: ExecutableBody<'_>) -> String {
         }
         ExecutableBody::Sequence { steps } => format!("sequence[{}]", steps.len()),
     }
+}
+
+#[cfg(test)]
+pub(super) fn spawned_for_test(
+    spawn: &SiteSpawn,
+    workdir: &Path,
+    deadline: SpawnDeadline<'_>,
+) -> Result<DriverProcess, Unspawned> {
+    spawned(spawn, workdir, deadline, None)
 }
 
 #[cfg(test)]

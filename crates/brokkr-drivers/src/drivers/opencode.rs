@@ -57,6 +57,7 @@ impl HarnessDriver for OpencodeDriver {
             workdir: &plan.directory,
             env: &plan.env,
             args: &launch::INVOCATION_FLAGS,
+            attempt_deadline: None,
         })
     }
 
@@ -70,8 +71,14 @@ impl HarnessDriver for OpencodeDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        adapters::opencode::invoke(plan, ctx, run.observed_version.take(), run.emit)
-            .map_err(|error| masked_turn(error, ctx.bindings))
+        adapters::opencode::invoke(
+            plan,
+            ctx,
+            run.observed_version.take(),
+            run.attempt_deadline,
+            run.emit,
+        )
+        .map_err(|error| masked_turn(error, ctx.bindings))
     }
 }
 

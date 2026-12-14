@@ -241,6 +241,7 @@ fn exec_staging_failure_emits_transcript_and_exec_started_before_failing() {
     };
     let mut run = DriverRun {
         observed_version: None,
+        attempt_deadline: None,
         probe: &mut probe,
         emit: &mut record_emit,
         stage: &mut fail_stage,
@@ -275,6 +276,7 @@ fn exec_staging_failure_emits_transcript_and_exec_started_before_failing() {
     let mut no_stage = |_: &str| unreachable!("empty template never stages");
     let mut empty_run = DriverRun {
         observed_version: None,
+        attempt_deadline: None,
         probe: &mut empty_probe,
         emit: &mut empty_emit,
         stage: &mut no_stage,
@@ -296,6 +298,7 @@ fn exec_staging_failure_emits_transcript_and_exec_started_before_failing() {
     };
     let mut ok_run = DriverRun {
         observed_version: None,
+        attempt_deadline: None,
         probe: &mut ok_probe,
         emit: &mut noop_emit,
         stage: &mut ok_stage,
