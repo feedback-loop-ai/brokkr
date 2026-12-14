@@ -165,6 +165,11 @@ pub enum StoreError {
     /// was written (decision 0156 ruling 4).
     #[error("the backend lock session was lost; nothing was written")]
     LockLost,
+    /// The backend connection failed while confirming a transaction commit;
+    /// the write may have committed and the session is now closed (decision
+    /// 0156 ruling 4).
+    #[error("the backend commit outcome is indeterminate (the write may have committed): {0}")]
+    CommitIndeterminate(String),
     /// A storage path was empty or held a NUL byte and could not be bound.
     #[error("invalid storage path '{}'", .0.display())]
     InvalidPath(PathBuf),

@@ -498,7 +498,8 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::RunExists(_)
         | StoreError::RunNotFound(_)
         | StoreError::HardLinkRefused { .. }
-        | StoreError::LockLost => false,
+        | StoreError::LockLost
+        | StoreError::CommitIndeterminate(_) => false,
     }
 }
 

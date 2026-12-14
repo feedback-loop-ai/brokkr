@@ -45,18 +45,35 @@ pub(super) fn answer_with<Q: DeserializeOwned>(
     }
 }
 
-/// Decode `body` as `Q` and answer with `call`'s result as JSON.
+/// Outcome of dispatching one non-lock `/v1` operation: either a finished HTTP
+/// reply (`200 OK` / `400 Bad Request`) or the typed [`StoreError`] from the
+/// backend so the server can inspect session faults without comparing wire
+/// bytes (decision 0071 rulings 3 and 8).
+pub(crate) enum DispatchReply {
+    Ready(Reply),
+    Store(StoreError),
+}
+
+/// Decode `body` as `Q` and answer with `call`'s result as JSON or its typed
+/// store refusal.
 fn answer<Q: DeserializeOwned, R: Serialize>(
     body: &[u8],
     call: impl FnOnce(Q) -> Result<R, StoreError>,
-) -> Reply {
-    answer_with(body, |req| {
-        call(req).map(|value| Reply::json(Status::Ok, &value))
-    })
+) -> DispatchReply {
+    match serde_json::from_slice::<Q>(body) {
+        Ok(req) => match call(req) {
+            Ok(value) => DispatchReply::Ready(Reply::json(Status::Ok, &value)),
+            Err(err) => DispatchReply::Store(err),
+        },
+        Err(err) => DispatchReply::Ready(Reply::refusal(
+            Status::BadRequest,
+            &format!("the request body is not this operation's: {err}"),
+        )),
+    }
 }
 
 /// A store refusal, typed on the wire.
-fn refused(err: StoreError) -> Reply {
+pub(super) fn refused(err: StoreError) -> Reply {
     Reply::json(Status::Conflict, &WireError::from(err))
 }
 
@@ -82,7 +99,12 @@ pub(crate) enum WorkOp {
 }
 
 /// Answer a non-lock `op` over `ports`.
-pub(crate) fn dispatch(ports: Ports<'_>, log_id: uuid::Uuid, op: WorkOp, body: &[u8]) -> Reply {
+pub(crate) fn dispatch(
+    ports: Ports<'_>,
+    log_id: uuid::Uuid,
+    op: WorkOp,
+    body: &[u8],
+) -> DispatchReply {
     match op {
         WorkOp::Log(op) => log(ports, op, body, log_id),
         WorkOp::Projection(op) => projection(ports, op, body, log_id),
@@ -147,7 +169,7 @@ pub(crate) fn append(ports: Ports<'_>, req: AppendReq) -> Result<(), StoreError>
         .map(drop)
 }
 
-fn log(ports: Ports<'_>, op: LogOp, body: &[u8], log_id: uuid::Uuid) -> Reply {
+fn log(ports: Ports<'_>, op: LogOp, body: &[u8], log_id: uuid::Uuid) -> DispatchReply {
     let log = ports.event_log;
     match op {
         LogOp::CreateRun => answer(body, |r: ManifestReq| {
@@ -178,7 +200,12 @@ fn log(ports: Ports<'_>, op: LogOp, body: &[u8], log_id: uuid::Uuid) -> Reply {
     }
 }
 
-fn projection(ports: Ports<'_>, op: ProjectionOp, body: &[u8], log_id: uuid::Uuid) -> Reply {
+fn projection(
+    ports: Ports<'_>,
+    op: ProjectionOp,
+    body: &[u8],
+    log_id: uuid::Uuid,
+) -> DispatchReply {
     let projection = ports.projections;
     match op {
         ProjectionOp::ApplyEnvelopes => answer(body, |r: ApplyReq| {
@@ -254,7 +281,7 @@ pub(crate) fn claim_reply(
     }
 }
 
-fn claim(coordination: &dyn CoordinationStore, op: ClaimOp, body: &[u8]) -> Reply {
+fn claim(coordination: &dyn CoordinationStore, op: ClaimOp, body: &[u8]) -> DispatchReply {
     let c = coordination;
     match op {
         ClaimOp::ClaimCandidates => answer(body, |r: AskReq| candidates(c, &r)),
@@ -337,7 +364,7 @@ fn claim(coordination: &dyn CoordinationStore, op: ClaimOp, body: &[u8]) -> Repl
     }
 }
 
-fn entry(coordination: &dyn CoordinationStore, op: EntryOp, body: &[u8]) -> Reply {
+fn entry(coordination: &dyn CoordinationStore, op: EntryOp, body: &[u8]) -> DispatchReply {
     let c = coordination;
     match op {
         EntryOp::Enqueue => answer(body, |r: EnqueueReq| {
@@ -399,7 +426,7 @@ fn round(req: &RoundReq) -> CooldownRound<'_> {
     }
 }
 
-fn cooldown(ports: Ports<'_>, op: CooldownOp, body: &[u8]) -> Reply {
+fn cooldown(ports: Ports<'_>, op: CooldownOp, body: &[u8]) -> DispatchReply {
     let c = ports.coordination;
     match op {
         CooldownOp::ActiveCooldowns => answer(body, |r: NowReq| {
@@ -469,7 +496,7 @@ fn grants(req: &GrantReq) -> Vec<NewLiftGrant<'_>> {
         .collect()
 }
 
-fn lift(coordination: &dyn CoordinationStore, op: LiftOp, body: &[u8]) -> Reply {
+fn lift(coordination: &dyn CoordinationStore, op: LiftOp, body: &[u8]) -> DispatchReply {
     let c = coordination;
     match op {
         LiftOp::EffectLifts => answer(body, |r: EffectReq| {

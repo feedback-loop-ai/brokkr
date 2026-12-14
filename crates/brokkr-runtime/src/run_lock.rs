@@ -42,7 +42,7 @@ use time::OffsetDateTime;
 use crate::bundle::ENGINE_VERSION;
 use crate::engine::EngineError;
 use crate::lock_file;
-use crate::lock_identity::{resolve_lock_root, LockIdentity};
+use crate::lock_identity::LockIdentity;
 
 /// The directory the run locks stand in, named after the journal.
 pub(crate) const DIRECTORY: &str = ".runs";
@@ -84,10 +84,18 @@ pub enum RunLockError {
     /// which gives each name its own WAL and can corrupt the database
     /// (decision 0156 ruling 7).
     #[error(
-        "run lock: refusing hard-linked SQLite journal '{}' ({links} links): SQLite gives each name its own WAL and can corrupt the database",
-        path.display()
+        "run lock: {}",
+        brokkr_store::StoreError::HardLinkRefused {
+            path: path.clone(),
+            links: *links,
+        }
     )]
     HardLinkRefused { path: PathBuf, links: u64 },
+    /// The journal path could not be probed for hard links or canonical
+    /// identity (for example, `EACCES`, `ENOTDIR`, or a symlink cycle); fail
+    /// closed without falling back.
+    #[error("run lock: cannot probe journal '{}': {reason}", path.display())]
+    JournalProbe { path: PathBuf, reason: String },
 }
 
 /// The facts a driver records in its run lock, for the operator's eyes.
@@ -124,13 +132,6 @@ pub(crate) fn named(run_id: &str, holder: &Option<Holder>) -> String {
 pub(crate) enum RunLock {
     File { _held: lock_file::Held },
     Remote { _held: PortLock },
-}
-
-/// Canonicalize a local store/journal path so `fs:<dir>` and `fs:<dir>/` (or
-/// paths through symlinks/`.`/`..`, including dangling symlink chains) always
-/// contend on the exact same lock file.
-pub(crate) fn canonical_lock_root(path: &Path) -> PathBuf {
-    resolve_lock_root(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Take the run's lock as this process's driver: at once or not at all,
@@ -262,7 +263,12 @@ fn locked_at(journal: &Path, run_id: &str) -> Result<lock_file::Held, RunLockErr
         Err(brokkr_store::StoreError::HardLinkRefused { path, links }) => {
             return Err(RunLockError::HardLinkRefused { path, links });
         }
-        Err(_) => canonical_lock_root(journal),
+        Err(err) => {
+            return Err(RunLockError::JournalProbe {
+                path: journal.to_path_buf(),
+                reason: err.to_string(),
+            });
+        }
     };
     let dir = directory(&root)?;
     let name = format!("{run_id}{SUFFIX}");

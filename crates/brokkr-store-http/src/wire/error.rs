@@ -48,6 +48,7 @@ pub(crate) enum WireError {
     Claim(WireClaimRefusal),
     ProbeHoldUnserved,
     LockLost,
+    CommitIndeterminate(String),
     Port(PortRefusal),
     Other {
         message: String,
@@ -203,6 +204,7 @@ impl From<StoreError> for WireError {
             },
             StoreError::Queue(refusal) => queue::wire_of(refusal),
             StoreError::LockLost => Self::LockLost,
+            StoreError::CommitIndeterminate(msg) => Self::CommitIndeterminate(msg),
             other => log_of(other),
         }
     }
@@ -284,6 +286,7 @@ impl WireError {
             Self::Entry(refusal) => StoreError::Queue(refusal.into()),
             Self::Claim(refusal) => StoreError::Queue(refusal.into()),
             Self::LockLost => HttpStoreError::LockLost(op).into(),
+            Self::CommitIndeterminate(msg) => StoreError::CommitIndeterminate(msg),
             Self::ProbeHoldUnserved => HttpStoreError::ProbeHoldUnserved.into(),
             Self::Port(refusal) => refusal.into_store(),
             Self::Other { message } => HttpStoreError::Remote { op, message }.into(),

@@ -11,7 +11,6 @@ use serde_json::json;
 use crate::body::ShippedRun;
 use crate::op::{LogOp, Op};
 use crate::server::dispatch::dispatch;
-use crate::server::http::Status as Http;
 use crate::server::shipped::ShippedLog;
 use crate::server::Reply;
 use crate::wire::WireError;
@@ -291,10 +290,10 @@ fn refused_at(ports: crate::Ports<'_>, op: LogOp, body: serde_json::Value) -> Wi
         crate::server::dispatch::WorkOp::Log(op),
         body.to_string().as_bytes(),
     );
-    let Reply::Whole(Http::Conflict, body) = reply else {
+    let crate::server::dispatch::DispatchReply::Store(err) = reply else {
         panic!("not a store refusal");
     };
-    serde_json::from_slice(&body).unwrap()
+    WireError::from(err)
 }
 
 #[test]
