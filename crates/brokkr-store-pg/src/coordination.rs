@@ -95,8 +95,12 @@ const SELECT_ENTRY_CLAIMED_BY_SQL: &str =
 
 const ADOPT_QUEUE_CLAIM_SQL: &str =
     "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2";
+const ADOPT_QUEUE_CLAIM_PINNED_SQL: &str =
+    "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2 AND status = $4 AND run_id IS NOT DISTINCT FROM $5";
 const MARK_QUEUE_SPAWNED_SQL: &str =
     "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND claimed_by = $3";
+const MARK_QUEUE_SPAWNED_PINNED_SQL: &str =
+    "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND claimed_by = $3 AND status = $4 AND run_id IS NOT DISTINCT FROM $5";
 const SELECT_ENTRY_SPAWNED_SQL: &str =
     "SELECT spawned_at FROM brokkr_queue_entries WHERE id = $1::bigint";
 
@@ -519,12 +523,22 @@ pub(crate) fn queue_entry_claim_generation(
     Ok(queue_entry_claim_lease(client, entry)?.map(|(_, g)| g))
 }
 
+fn pin_columns(pin: &brokkr_store::ports::EntryPin) -> (&'static str, Option<String>) {
+    match pin {
+        brokkr_store::ports::EntryPin::Claimed(run) => {
+            ("claimed", Some(encode_pg_text(run).into_owned()))
+        }
+        brokkr_store::ports::EntryPin::NotClaimed => ("launching", None),
+    }
+}
+
 pub(crate) fn queue_adopt_port(
     client: &mut PgClient,
     entry: EntryId,
     worker: &str,
     generation: Generation,
     expected_lease: &str,
+    pin: Option<&brokkr_store::ports::EntryPin>,
 ) -> Result<(), StoreError> {
     let expected_gen = expected_lease
         .split_once(':')
@@ -535,16 +549,33 @@ pub(crate) fn queue_adopt_port(
     let old_lease = encode_pg_text(expected_lease).into_owned();
     let new_lease = encode_pg_text(&lease_text(worker, generation)).into_owned();
     let id_str = entry.0.to_string();
-    latest_holder_step(
-        client,
-        ADOPT_QUEUE_CLAIM_SQL,
-        &[
-            Some(id_str.as_str()),
-            Some(old_lease.as_str()),
-            Some(new_lease.as_str()),
-        ],
-        generation,
-    )
+    match pin {
+        None => latest_holder_step(
+            client,
+            ADOPT_QUEUE_CLAIM_SQL,
+            &[
+                Some(id_str.as_str()),
+                Some(old_lease.as_str()),
+                Some(new_lease.as_str()),
+            ],
+            generation,
+        ),
+        Some(pin) => {
+            let (pin_status, pin_run) = pin_columns(pin);
+            latest_holder_step(
+                client,
+                ADOPT_QUEUE_CLAIM_PINNED_SQL,
+                &[
+                    Some(id_str.as_str()),
+                    Some(old_lease.as_str()),
+                    Some(new_lease.as_str()),
+                    Some(pin_status),
+                    pin_run.as_deref(),
+                ],
+                generation,
+            )
+        }
+    }
 }
 
 pub(crate) fn queue_spawn_port(
@@ -552,19 +583,37 @@ pub(crate) fn queue_spawn_port(
     entry: EntryId,
     worker: &str,
     generation: Generation,
+    pin: Option<&brokkr_store::ports::EntryPin>,
 ) -> Result<(), StoreError> {
     let (id_str, lease) = queue_lease_args(entry, worker, generation);
     let now = now_rfc3339();
-    latest_holder_step(
-        client,
-        MARK_QUEUE_SPAWNED_SQL,
-        &[
-            Some(id_str.as_str()),
-            Some(now.as_str()),
-            Some(lease.as_str()),
-        ],
-        generation,
-    )
+    match pin {
+        None => latest_holder_step(
+            client,
+            MARK_QUEUE_SPAWNED_SQL,
+            &[
+                Some(id_str.as_str()),
+                Some(now.as_str()),
+                Some(lease.as_str()),
+            ],
+            generation,
+        ),
+        Some(pin) => {
+            let (pin_status, pin_run) = pin_columns(pin);
+            latest_holder_step(
+                client,
+                MARK_QUEUE_SPAWNED_PINNED_SQL,
+                &[
+                    Some(id_str.as_str()),
+                    Some(now.as_str()),
+                    Some(lease.as_str()),
+                    Some(pin_status),
+                    pin_run.as_deref(),
+                ],
+                generation,
+            )
+        }
+    }
 }
 
 pub(crate) fn queue_entry_spawned(

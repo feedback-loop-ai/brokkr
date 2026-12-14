@@ -287,7 +287,7 @@ impl<B> Backend<B> {
         op: WorkOp,
     ) -> Result<Option<&PortLock>, StoreError> {
         if subjects.any_run && self.has_unpresented_run_session(proofs) {
-            return Err(StoreError::SplitSessionUnsupported);
+            return Err(StoreError::RunLockHeld);
         }
         let mut covered = proofs.iter().filter_map(|proof| {
             let active = self.locks.get(proof)?;
@@ -306,7 +306,7 @@ impl<B> Backend<B> {
         let needs_one_session =
             subjects.any_run || op == WorkOp::Cooldown(crate::op::CooldownOp::SyncPending);
         if needs_one_session && sessions.any(|lock| !std::ptr::eq(primary, lock)) {
-            return Err(StoreError::SplitSessionUnsupported);
+            return Err(StoreError::MultipleRunSessions);
         }
         Ok(Some(primary))
     }

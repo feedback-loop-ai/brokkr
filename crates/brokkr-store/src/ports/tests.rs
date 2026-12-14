@@ -671,23 +671,25 @@ impl CoordinationStore for MemCoordinationStore {
         Ok(None)
     }
 
-    fn queue_adopt_port(
+    fn queue_adopt_port_pinned(
         &self,
         _entry: EntryId,
         _worker: &str,
         _generation: crate::Generation,
         _expected_lease: &str,
         _reason: &str,
+        _pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
         Ok(())
     }
 
-    fn queue_spawn_port(
+    fn queue_spawn_port_pinned(
         &self,
         _entry: EntryId,
         _worker: &str,
         _generation: crate::Generation,
         _reason: &str,
+        _pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
         Ok(())
     }

@@ -167,6 +167,12 @@ pub enum StoreError {
     /// A split server cannot guard a write on the session that holds its lock.
     #[error("the server configuration cannot route the request through its held lock sessions")]
     SplitSessionUnsupported,
+    /// Another client holds an active run lock session conflicting with this request.
+    #[error("another client holds an active run lock session that conflicts with this request")]
+    RunLockHeld,
+    /// Multiple held run lock sessions were presented for a single-session operation.
+    #[error("multiple held run lock sessions were presented for a single-session operation")]
+    MultipleRunSessions,
     /// The backend session holding an acquired advisory lock was lost; nothing
     /// was written (decision 0156 ruling 4).
     #[error("the backend lock session was lost; nothing was written")]

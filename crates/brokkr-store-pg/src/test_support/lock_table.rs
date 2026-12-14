@@ -1,6 +1,6 @@
 //! Mock PostgreSQL advisory lock table shared across mock connections.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::TcpStream;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -16,6 +16,10 @@ pub(super) struct LockTable {
     pub(super) session_streams: BTreeMap<u64, TcpStream>,
     pub(super) waiters: BTreeMap<i64, usize>,
     pub(super) kill_after_check: BTreeMap<i64, Box<dyn FnOnce() + Send>>,
+    pub(super) fence_epochs: BTreeMap<i64, i64>,
+    pub(super) fence_share_holders: BTreeMap<i64, BTreeSet<u64>>,
+    pub(super) fence_bump_waiters: BTreeMap<i64, usize>,
+    pub(super) pause_next_commit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub(super) fn wait_lock_table_until<'a>(
@@ -98,10 +102,65 @@ pub(super) fn release_session_lock(
     unlocked
 }
 
+fn release_fence_shares(table: &mut LockTable, conn_id: u64) {
+    for holders in table.fence_share_holders.values_mut() {
+        holders.remove(&conn_id);
+    }
+    table
+        .fence_share_holders
+        .retain(|_, holders| !holders.is_empty());
+}
+
+pub(super) fn check_fence_share(
+    locks: &(Mutex<LockTable>, Condvar),
+    conn_id: u64,
+    key: i64,
+) -> Option<i64> {
+    let (lock, _) = locks;
+    let mut table = lock.lock().unwrap();
+    let epoch = table.fence_epochs.get(&key).copied();
+    if epoch.is_some() {
+        table
+            .fence_share_holders
+            .entry(key)
+            .or_default()
+            .insert(conn_id);
+    }
+    epoch
+}
+
+pub(super) fn bump_fence_epoch(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: i64) -> i64 {
+    let (lock, cvar) = locks;
+    let mut table = lock.lock().unwrap();
+    let blocked = |t: &LockTable| {
+        t.fence_share_holders
+            .get(&key)
+            .is_some_and(|holders| holders.iter().any(|&o| o != conn_id))
+    };
+    if blocked(&table) {
+        *table.fence_bump_waiters.entry(key).or_insert(0) += 1;
+        cvar.notify_all();
+        let (guard, clear) =
+            wait_lock_table_until(cvar, table, MOCK_LOCK_TIMEOUT, &mut |t| !blocked(t));
+        table = guard;
+        *table
+            .fence_bump_waiters
+            .get_mut(&key)
+            .expect("waiter registered") -= 1;
+        assert!(clear, "timed out waiting for mock fence FOR SHARE holders");
+    }
+    let entry = table.fence_epochs.entry(key).or_insert(0);
+    *entry += 1;
+    let epoch = *entry;
+    cvar.notify_all();
+    epoch
+}
+
 pub(super) fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
     let (lock, cvar) = locks;
     let mut table = lock.lock().unwrap();
     table.held.retain(|_, (owner, _)| *owner != conn_id);
+    release_fence_shares(&mut table, conn_id);
     cvar.notify_all();
 }
 
@@ -111,6 +170,7 @@ pub(super) fn release_all_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_i
     table.held.retain(|_, (owner, _)| *owner != conn_id);
     table.session_held.retain(|_, (owner, _)| *owner != conn_id);
     table.session_streams.remove(&conn_id);
+    release_fence_shares(&mut table, conn_id);
     cvar.notify_all();
 }
 

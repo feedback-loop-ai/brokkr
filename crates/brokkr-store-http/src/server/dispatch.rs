@@ -113,7 +113,7 @@ pub(crate) fn dispatch(
     match op {
         WorkOp::Log(op) => log(ports, op, body, log_id),
         WorkOp::Projection(op) => projection(ports, op, body, log_id),
-        WorkOp::Claim(op) => claim(ports.coordination, op, body),
+        WorkOp::Claim(op) => claim(ports.coordination, op, body, subjects),
         WorkOp::Entry(op) => entry(ports.coordination, op, body),
         WorkOp::Cooldown(op) => cooldown(ports, op, body, subjects),
         WorkOp::Lift(op) => lift(ports.coordination, op, body),
@@ -286,8 +286,14 @@ pub(crate) fn claim_reply(
     }
 }
 
-fn claim(coordination: &dyn CoordinationStore, op: ClaimOp, body: &[u8]) -> DispatchReply {
+fn claim(
+    coordination: &dyn CoordinationStore,
+    op: ClaimOp,
+    body: &[u8],
+    subjects: Option<&crate::lock_subject::RequestSubjects>,
+) -> DispatchReply {
     let c = coordination;
+    let entry_pin = subjects.and_then(|s| s.entry_pin.as_ref());
     match op {
         ClaimOp::ClaimCandidates => answer(body, |r: AskReq| candidates(c, &r)),
         ClaimOp::ClaimNext => answer(body, |r: ClaimReq| claim_judged(c, r)),
@@ -350,20 +356,22 @@ fn claim(coordination: &dyn CoordinationStore, op: ClaimOp, body: &[u8]) -> Disp
         }),
         ClaimOp::AdoptPort => answer(body, |r: AdoptReq| {
             let lease = &r.step.lease;
-            c.queue_adopt_port(
+            c.queue_adopt_port_pinned(
                 lease.entry(),
                 &lease.worker,
                 lease.generation(),
                 &r.expected_lease,
                 &r.step.reason,
+                entry_pin,
             )
         }),
         ClaimOp::SpawnPort => answer(body, |r: StepReq| {
-            c.queue_spawn_port(
+            c.queue_spawn_port_pinned(
                 r.lease.entry(),
                 &r.lease.worker,
                 r.lease.generation(),
                 &r.reason,
+                entry_pin,
             )
         }),
     }

@@ -349,26 +349,28 @@ impl CoordinationStore for RemoteLockCoord {
         }
         self.inner.queue_entry_claim_lease(entry)
     }
-    fn queue_adopt_port(
+    fn queue_adopt_port_pinned(
         &self,
         entry: EntryId,
         worker: &str,
         generation: Generation,
         expected_lease: &str,
         reason: &str,
+        pin: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
         self.inner
-            .queue_adopt_port(entry, worker, generation, expected_lease, reason)
+            .queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, pin)
     }
-    fn queue_spawn_port(
+    fn queue_spawn_port_pinned(
         &self,
         entry: EntryId,
         worker: &str,
         generation: Generation,
         reason: &str,
+        pin: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
         self.inner
-            .queue_spawn_port(entry, worker, generation, reason)
+            .queue_spawn_port_pinned(entry, worker, generation, reason, pin)
     }
     fn queue_entry_spawned(&self, entry: EntryId) -> Result<bool, StoreError> {
         self.inner.queue_entry_spawned(entry)

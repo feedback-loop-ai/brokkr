@@ -188,6 +188,18 @@ fn journal_identity_refusal_preserves_path_bytes() {
         round_trip(StoreError::JournalIdentityChanged(path.clone())),
         StoreError::JournalIdentityChanged(found) if found == path
     ));
+    assert!(matches!(
+        round_trip(StoreError::RunLockHeld),
+        StoreError::RunLockHeld
+    ));
+    assert!(StoreError::RunLockHeld.to_string().contains("run lock"));
+    assert!(matches!(
+        round_trip(StoreError::MultipleRunSessions),
+        StoreError::MultipleRunSessions
+    ));
+    assert!(StoreError::MultipleRunSessions
+        .to_string()
+        .contains("multiple held run lock sessions"));
 }
 
 #[test]

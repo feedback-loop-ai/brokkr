@@ -49,7 +49,7 @@ mod fs_openat;
 pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
 mod lock;
-pub use lock::{LivenessProbe, PortLock, PortLockOutcome, SessionPorts};
+pub use lock::{EntryPin, LivenessProbe, PortLock, PortLockOutcome, SessionPorts};
 mod open_sqlite;
 use open_sqlite::{open_standalone_store, read_only_store};
 mod owned_sqlite;
@@ -1035,6 +1035,20 @@ pub trait CoordinationStore {
         generation: Generation,
         expected_lease: &str,
         reason: &str,
+    ) -> Result<(), StoreError> {
+        self.queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, None)
+    }
+
+    /// [`Self::queue_adopt_port`], pinning the pre-resolved queue-entry state
+    /// inside the committing transaction when supplied (decision 0156 ruling 4).
+    fn queue_adopt_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        expected_lease: &str,
+        reason: &str,
+        pin: Option<&EntryPin>,
     ) -> Result<(), StoreError>;
 
     /// Record that a driver has been spawned for linked `entry` under
@@ -1046,6 +1060,19 @@ pub trait CoordinationStore {
         worker: &str,
         generation: Generation,
         reason: &str,
+    ) -> Result<(), StoreError> {
+        self.queue_spawn_port_pinned(entry, worker, generation, reason, None)
+    }
+
+    /// [`Self::queue_spawn_port`], pinning the pre-resolved queue-entry state
+    /// inside the committing transaction when supplied (decision 0156 ruling 4).
+    fn queue_spawn_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        reason: &str,
+        pin: Option<&EntryPin>,
     ) -> Result<(), StoreError>;
 
     /// Return whether `entry`'s latest claim already has a recorded `spawn`

@@ -389,6 +389,18 @@ macro_rules! forward_coordination_store {
                 (**self).queue_adopt_port(entry, worker, generation, expected_lease, reason)
             }
 
+            fn queue_adopt_port_pinned(
+                &self,
+                entry: EntryId,
+                worker: &str,
+                generation: Generation,
+                expected_lease: &str,
+                reason: &str,
+                pin: Option<&super::EntryPin>,
+            ) -> Result<(), StoreError> {
+                (**self).queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, pin)
+            }
+
             fn queue_spawn_port(
                 &self,
                 entry: EntryId,
@@ -397,6 +409,17 @@ macro_rules! forward_coordination_store {
                 reason: &str,
             ) -> Result<(), StoreError> {
                 (**self).queue_spawn_port(entry, worker, generation, reason)
+            }
+
+            fn queue_spawn_port_pinned(
+                &self,
+                entry: EntryId,
+                worker: &str,
+                generation: Generation,
+                reason: &str,
+                pin: Option<&super::EntryPin>,
+            ) -> Result<(), StoreError> {
+                (**self).queue_spawn_port_pinned(entry, worker, generation, reason, pin)
             }
 
             fn queue_entry_spawned(&self, entry: EntryId) -> Result<bool, StoreError> {

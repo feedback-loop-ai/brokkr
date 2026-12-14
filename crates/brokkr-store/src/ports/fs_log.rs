@@ -580,6 +580,7 @@ pub(super) fn create_run_dir_atomic_with(
     let staging = root.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
     fs::create_dir(&staging)?;
     let published = populate(&staging).and_then(|()| {
+        crate::commit_guard::check_current_thread()?;
         fs::rename(&staging, &run_dir)?;
         Ok(())
     });
