@@ -227,6 +227,20 @@ fn ultra_allowance_429_is_distinct_from_other_provider_errors() {
         ),
         (
             NEON,
+            "429 You reached your monthly dashboard.\nPer-minute request limit reached.",
+            RefusalClass::Other,
+            None,
+            "api_error: pi refused the turn: ",
+        ),
+        (
+            NEON,
+            "429 You reached your monthly dashboard. Per-minute request limit reached.",
+            RefusalClass::Other,
+            None,
+            "api_error: pi refused the turn: ",
+        ),
+        (
+            NEON,
             "4290 You reached your monthly allowance.",
             RefusalClass::Other,
             None,
@@ -609,18 +623,74 @@ fn drive_seat(env: &mut EnvGuard, bin: &str, extra: &[String], start: &Value) ->
     bodies
 }
 
-fn assert_seat_hides(
+struct MaskedTurnExpectation<'a> {
+    tool_id: &'a str,
+    target: &'a str,
+    notes: &'a str,
+    needles: &'a [&'a str],
+}
+
+fn assert_seat_masked_turn(
     env: &mut EnvGuard,
     fx: &UltraFixture,
     bin: &str,
-    result_file: Option<&Path>,
-    needles: &[&str],
+    result_file: &Path,
+    expected: &MaskedTurnExpectation<'_>,
 ) {
-    let start = ultra_seat_start(fx.dir.path(), &fx.workdir, result_file, None, &[], false);
-    let wire = bodies_text(&drive_seat(env, bin, &fx.args, &start));
-    for needle in needles {
+    let start = ultra_seat_start(
+        fx.dir.path(),
+        &fx.workdir,
+        Some(result_file),
+        None,
+        &[],
+        false,
+    );
+    let bodies = drive_seat(env, bin, &fx.args, &start);
+    let wire = bodies_text(&bodies);
+    for needle in expected.needles {
         assert!(!wire.contains(needle), "wire leaked {needle}: {wire}");
     }
+    let tool_rows: Vec<&Value> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            crate::Body::Checkpoint { data, .. } if data.get("tool_use_id").is_some() => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tool_rows.len(),
+        2,
+        "expected both tool checkpoints (start and end): {wire}"
+    );
+    assert_eq!(
+        tool_rows[0].get("tool_use_id").and_then(Value::as_str),
+        Some(expected.tool_id)
+    );
+    assert_eq!(
+        tool_rows[0].get("target").and_then(Value::as_str),
+        Some(expected.target)
+    );
+    assert_eq!(
+        tool_rows[1].get("tool_use_id").and_then(Value::as_str),
+        Some(expected.tool_id)
+    );
+    let result = bodies
+        .iter()
+        .find_map(|body| match body {
+            crate::Body::Result {
+                status: crate::ResultStatus::Succeeded,
+                result: Some(value),
+                error: None,
+                refusal: None,
+                ..
+            } => Some(value),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected completed Result body: {wire}"));
+    assert_eq!(
+        result.get("notes").and_then(Value::as_str),
+        Some(expected.notes)
+    );
 }
 
 fn bodies_text(bodies: &[crate::Body]) -> String {
@@ -1019,16 +1089,21 @@ fn ultra_mid_turn_credential_refresh_is_masked_on_rows_answer_stderr_and_refusal
         result_file.display()
     );
     let bin = executable(fx.dir.path(), "fake-pi-refresh", &script);
-    assert_seat_hides(
+    assert_seat_masked_turn(
         &mut env,
         &fx,
         &bin,
-        Some(&result_file),
-        &[
-            "refreshed-access-tok-2",
-            "refreshed-dpop-nonce-2",
-            "fixture-access-token",
-        ],
+        &result_file,
+        &MaskedTurnExpectation {
+            tool_id: "call-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+            target: "nonce/[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+            notes: "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+            needles: &[
+                "refreshed-access-tok-2",
+                "refreshed-dpop-nonce-2",
+                "fixture-access-token",
+            ],
+        },
     );
     let boxed_input = boxed_ultra_input(fx.dir.path(), None);
     let ctx = launch_ctx(&bin, &fx.seat, fx.workdir_str(), &boxed_input);
@@ -1063,34 +1138,74 @@ fn ultra_half_written_refresh_keeps_prior_secrets_and_recovers_on_next_valid_wri
     let mut env = EnvGuard::lock();
     let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
     let (session, declared_row, settled) = stream_frame();
-    let refreshed_json = r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"post-partial-access-tok","expires":1720003600000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"post-partial-nonce"}}"#;
     let (partial_tool, partial_end) =
         tool_pair("call-fixture-access-token", "keep/fixture-refresh-token");
     let partial_answer = assistant_answer_row(
         "google-ai-ultra",
         "gemini-4-neon",
-        "fixture-refresh-token post-partial-access-tok post-partial-nonce",
+        "fixture-access-token fixture-refresh-token",
     );
     let result_file = fx.dir.path().join("partial-result.json");
+    // Leave auth.json truncated for the whole turn so every live refresh read
+    // deterministically observes the half-written file without a scheduler race.
     let bin = executable(
         fx.dir.path(),
         "fake-pi-partial-refresh",
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nprintf '%s\n%s\n' '{session}' '{declared_row}'\nprintf '{{\"google-ai-ultra\":{{\"access\":\"half' > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '%s\n%s\n' '{partial_tool}' '{partial_end}'\nprintf '%s' '{refreshed_json}' > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '{{\"result\":\"pass\",\"notes\":\"fixture-refresh-token post-partial-access-tok post-partial-nonce\"}}' > '{}'\nprintf '%s\n%s\n' '{partial_answer}' '{settled}'\n",
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nprintf '{{\"google-ai-ultra\":{{\"access\":\"half' > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '{{\"result\":\"pass\",\"notes\":\"fixture-access-token fixture-refresh-token\"}}' > '{}'\ncat <<'EOF'\n{session}\n{declared_row}\n{partial_tool}\n{partial_end}\n{partial_answer}\n{settled}\nEOF\nprintf 'stderr fixture-refresh-token\n' >&2\n",
             result_file.display()
         ),
     );
-    assert_seat_hides(
+    assert_seat_masked_turn(
         &mut env,
         &fx,
         &bin,
-        Some(&result_file),
-        &[
-            "fixture-access-token",
-            "fixture-refresh-token",
-            "post-partial-access-tok",
-            "post-partial-nonce",
-        ],
+        &result_file,
+        &MaskedTurnExpectation {
+            tool_id: "call-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+            target: "keep/[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+            notes: "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+            needles: &[
+                "fixture-access-token",
+                "fixture-refresh-token",
+                "fixture-private-key",
+            ],
+        },
+    );
+
+    // Deterministically step AttemptSecrets through half-written -> unreadable
+    // -> valid refresh -> half-written to prove monotonic retention and recovery.
+    let stage_dir = tempfile::tempdir().unwrap();
+    let staged = auth::stage(stage_dir.path()).unwrap();
+    let staged_path = staged.path.clone();
+    let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
+    secrets.watch_staged(
+        staged.path,
+        staged.digest,
+        staged.secrets,
+        auth::read_refreshed_secrets,
+    );
+    let mask = |text: &str| crate::secret::mask_projected(text, &secrets.current());
+    fs::write(&staged_path, r#"{"google-ai-ultra":{"access":"half"#).unwrap();
+    assert_eq!(
+        mask("fixture-access-token fixture-refresh-token"),
+        "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+    );
+    fs::remove_file(&staged_path).unwrap();
+    assert_eq!(
+        mask("fixture-access-token fixture-refresh-token"),
+        "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+    );
+    let refreshed_json = r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"post-partial-access-tok","expires":1720003600000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"post-partial-nonce"}}"#;
+    fs::write(&staged_path, refreshed_json).unwrap();
+    assert_eq!(
+        mask("fixture-access-token fixture-refresh-token post-partial-access-tok post-partial-nonce"),
+        "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+    );
+    fs::write(&staged_path, r#"{"google-ai-ultra":{"access":"half"#).unwrap();
+    assert_eq!(
+        mask("fixture-access-token post-partial-access-tok post-partial-nonce"),
+        "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
     );
 }
 
@@ -1116,6 +1231,16 @@ fn ultra_staging_refuses_short_secret_fields_and_preserves_non_secret_fields() {
             r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopNonce":"n12","dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}"#,
             "dpopNonce",
             "n12",
+        ),
+        (
+            r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"x123456","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}"#,
+            "dpopKey.x",
+            "x123456",
+        ),
+        (
+            r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"y123456","d":"fixture-private-key"}}"#,
+            "dpopKey.y",
+            "y123456",
         ),
         (
             r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"k123456"}}"#,
@@ -1159,7 +1284,76 @@ fn ultra_staging_refuses_short_secret_fields_and_preserves_non_secret_fields() {
             "masked non-secret {non_secret:?}"
         );
     }
+
+    for string_expires in ["123", "1720000000000"] {
+        let entry = format!(
+            r#"{{"type":"oauth","refresh":"12345678","access":"abcdefgh","expires":"{string_expires}","dpopKey":{{"kty":"EC","crv":"P-256","x":"dpopx123","y":"dpopy123","d":"dpopd123"}}}}"#
+        );
+        write_ultra_auth(&op_agent, &entry);
+        let stage_dir = tempfile::tempdir().unwrap();
+        let staged = auth::stage(stage_dir.path())
+            .expect("string-valued expires is non-secret and must not refuse");
+        let staged_values: Vec<&[u8]> = staged.secrets.iter().map(|(_, v)| v.as_slice()).collect();
+        assert!(
+            !staged_values.contains(&string_expires.as_bytes()),
+            "string-valued expires must not be collected as a secret: {string_expires}"
+        );
+    }
 }
+
+// Independent test table keyed by each API-key variable in help.ndjson order
+// so deleting any shared-variable provider row from production fails this test.
+const RECORDED_PROVIDERS_BY_VAR: &[(&str, &[&str])] = &[
+    ("ANTHROPIC_API_KEY", &["anthropic"]),
+    ("ANT_LING_API_KEY", &["ant-ling"]),
+    ("OPENAI_API_KEY", &["openai"]),
+    (
+        "AZURE_OPENAI_API_KEY",
+        &["azure-openai", "azure-openai-responses"],
+    ),
+    ("DEEPSEEK_API_KEY", &["deepseek"]),
+    ("NVIDIA_API_KEY", &["nvidia"]),
+    ("GEMINI_API_KEY", &["google"]),
+    ("GROQ_API_KEY", &["groq"]),
+    ("CEREBRAS_API_KEY", &["cerebras"]),
+    ("XAI_API_KEY", &["xai"]),
+    ("FIREWORKS_API_KEY", &["fireworks"]),
+    ("TOGETHER_API_KEY", &["together"]),
+    ("BASETEN_API_KEY", &["baseten"]),
+    ("OPENROUTER_API_KEY", &["openrouter"]),
+    ("AI_GATEWAY_API_KEY", &["ai-gateway", "vercel-ai-gateway"]),
+    ("ZAI_API_KEY", &["zai"]),
+    ("ZAI_CODING_CN_API_KEY", &["zai-coding-cn"]),
+    ("MISTRAL_API_KEY", &["mistral"]),
+    ("MINIMAX_API_KEY", &["minimax"]),
+    ("MOONSHOT_API_KEY", &["moonshot"]),
+    ("OPENCODE_API_KEY", &["opencode", "opencode-go"]),
+    ("KIMI_API_KEY", &["kimi-coding", "kimi-for-coding"]),
+    ("META_API_KEY", &["meta"]),
+    (
+        "CLOUDFLARE_API_KEY",
+        &[
+            "cloudflare",
+            "cloudflare-ai-gateway",
+            "cloudflare-workers-ai",
+        ],
+    ),
+    ("QWEN_TOKEN_PLAN_TEAM_API_KEY", &["qwen-token-plan"]),
+    ("QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", &["qwen-token-plan-cn"]),
+    (
+        "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+        &["qwen-token-plan-individual"],
+    ),
+    (
+        "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+        &["qwen-token-plan-individual-cn"],
+    ),
+    ("XIAOMI_API_KEY", &["xiaomi"]),
+    ("XIAOMI_TOKEN_PLAN_CN_API_KEY", &["xiaomi-token-plan-cn"]),
+    ("XIAOMI_TOKEN_PLAN_AMS_API_KEY", &["xiaomi-token-plan-ams"]),
+    ("XIAOMI_TOKEN_PLAN_SGP_API_KEY", &["xiaomi-token-plan-sgp"]),
+    ("AWS_BEARER_TOKEN_BEDROCK", &["amazon-bedrock"]),
+];
 
 #[test]
 fn signed_out_refusals_cover_every_provider_variable_in_the_help_record() {
@@ -1206,36 +1400,23 @@ fn signed_out_refusals_cover_every_provider_variable_in_the_help_record() {
         }
         recorded_vars.push(var.to_owned());
     }
-    for required in [
-        "GEMINI_API_KEY",
-        "AZURE_OPENAI_API_KEY",
-        "AI_GATEWAY_API_KEY",
-        "KIMI_API_KEY",
-        "CLOUDFLARE_API_KEY",
-        "AWS_BEARER_TOKEN_BEDROCK",
-    ] {
-        assert!(recorded_vars.iter().any(|v| v == required), "{required}");
-    }
-    let mapped_vars: Vec<&str> = fold::PROVIDER_API_KEY_VARS
+    let expected_vars: Vec<&str> = RECORDED_PROVIDERS_BY_VAR
         .iter()
-        .map(|&(_, var)| var)
+        .map(|&(var, _)| var)
         .collect();
-    for var in &recorded_vars {
-        assert!(
-            mapped_vars.contains(&var.as_str()),
-            "help.ndjson variable {var} missing from PROVIDER_API_KEY_VARS"
-        );
-    }
+    assert_eq!(recorded_vars, expected_vars);
 
     let missing = replay!("ultra-err-missing-credential");
-    for &(provider, var) in fold::PROVIDER_API_KEY_VARS {
-        let pin = format!("{provider}/sample-model");
-        let (inv, _) = missing.drive((&pin, "high"), Vec::new());
-        assert_eq!(
-            words(&inv.unwrap()),
-            format!("not_logged_in: pi found no API key; set {var}"),
-            "provider {provider}"
-        );
+    for &(var, providers) in RECORDED_PROVIDERS_BY_VAR {
+        for &provider in providers {
+            let pin = format!("{provider}/sample-model");
+            let (inv, _) = missing.drive((&pin, "high"), Vec::new());
+            assert_eq!(
+                words(&inv.unwrap()),
+                format!("not_logged_in: pi found no API key; set {var}"),
+                "provider {provider}"
+            );
+        }
     }
     let (unlisted, _) = missing.drive(("custom-unlisted/model", "high"), Vec::new());
     assert_eq!(

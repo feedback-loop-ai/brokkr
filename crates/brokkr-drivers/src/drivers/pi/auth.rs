@@ -90,9 +90,13 @@ pub(super) fn read_refreshed_secrets(raw: &[u8]) -> Option<Vec<(&'static str, Ve
     Some(collect_secrets(&auth.entry))
 }
 
+fn is_non_secret_entry_field(key: &str) -> bool {
+    matches!(key, "type" | "expires")
+}
+
 fn check_secret_lengths(entry: &Map<String, Value>) -> Result<(), StageError> {
     for (key, value) in entry {
-        if key != "type" {
+        if !is_non_secret_entry_field(key) {
             check_value_length(key, value)?;
         }
     }
@@ -121,7 +125,7 @@ fn check_value_length(field: &str, value: &Value) -> Result<(), StageError> {
 fn collect_secrets(entry: &Map<String, Value>) -> Vec<(&'static str, Vec<u8>)> {
     let mut secrets = Vec::new();
     for (key, value) in entry {
-        if key != "type" {
+        if !is_non_secret_entry_field(key) {
             collect_value(value, &mut secrets);
         }
     }

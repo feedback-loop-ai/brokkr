@@ -107,7 +107,9 @@ impl AttemptSecrets {
     }
 
     /// Refresh any watched staged credential and borrow the unified slice of
-    /// declared and staged secrets for a single-pass mask.
+    /// declared and staged secrets for a single-pass mask. Callers must drop
+    /// the returned `Ref` before invoking callbacks (such as `emit`) that may
+    /// call `current` or `refresh`.
     pub(crate) fn current(&self) -> Ref<'_, [BoundSecret]> {
         self.refresh();
         Ref::map(self.inner.state.borrow(), |state| state.bindings.as_slice())

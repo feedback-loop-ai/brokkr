@@ -209,7 +209,7 @@ fn provider_error(pin: &str, words: String) -> Refusal {
 /// Provider API-key environment variables from pi 1.9's `--help` record
 /// (`docs/evidence/adapters/pi-cli-1-9/help.ndjson` lines 138, 140-142,
 /// 147-166, 169-176 and 180).
-pub(super) const PROVIDER_API_KEY_VARS: &[(&str, &str)] = &[
+const PROVIDER_API_KEY_VARS: &[(&str, &str)] = &[
     ("ai-gateway", "AI_GATEWAY_API_KEY"),
     ("amazon-bedrock", "AWS_BEARER_TOKEN_BEDROCK"),
     ("ant-ling", "ANT_LING_API_KEY"),
@@ -275,13 +275,18 @@ fn signed_out_refusal(pin: &str) -> Refusal {
 }
 
 fn allowance_reached(words: &str) -> bool {
-    ["reached your monthly ", "reached today's "]
-        .iter()
-        .filter_map(|phrase| words.split_once(phrase))
-        .any(|(_, detail)| {
-            detail
-                .split(|c: char| !c.is_ascii_alphabetic())
-                .any(|word| matches!(word, "allowance" | "limit"))
+    words
+        .lines()
+        .flat_map(|line| line.split(". "))
+        .any(|sentence| {
+            ["reached your monthly ", "reached today's "]
+                .iter()
+                .filter_map(|phrase| sentence.split_once(phrase))
+                .any(|(_, detail)| {
+                    detail
+                        .split(|c: char| !c.is_ascii_alphabetic())
+                        .any(|word| matches!(word, "allowance" | "limit"))
+                })
         })
 }
 
