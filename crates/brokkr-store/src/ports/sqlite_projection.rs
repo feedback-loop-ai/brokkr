@@ -650,20 +650,20 @@ impl ProjectionStore for SqliteProjectionStore {
     }
 
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
-        self.rebuild_from_checked(log, &mut |_| Ok(()))
+        self.rebuild_from_checked(log, RebuildCheck::LostRuns(&BTreeSet::new()))
     }
 
     fn rebuild_from_checked(
         &self,
         log: &dyn EventLog,
-        check: RebuildCheck<'_>,
+        mut check: RebuildCheck<'_>,
     ) -> Result<u64, StoreError> {
         patiently("projection_rebuild", self.patience, &self.path, || {
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-            if let Err(err) = check_projected_runs_tx(&tx, check)? {
+            if let Err(err) = check_projected_runs_tx(&tx, &mut check)? {
                 return Ok(Err(err));
             }
-            let mut verified = match read_verified_log_checked(log, check) {
+            let mut verified = match read_verified_log_checked(log, &mut check) {
                 Ok(runs) => runs,
                 Err(log_err) => return Ok(Err(log_err)),
             };
@@ -685,7 +685,7 @@ impl ProjectionStore for SqliteProjectionStore {
 
 fn check_projected_runs_tx(
     tx: &Connection,
-    check: RebuildCheck<'_>,
+    check: &mut RebuildCheck<'_>,
 ) -> Result<Result<(), StoreError>, StoreError> {
     let mut stmt = tx.prepare(
         "SELECT run_id FROM projected_runs
@@ -696,7 +696,7 @@ fn check_projected_runs_tx(
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     for run_id in run_ids {
-        if let Err(err) = check(&run_id) {
+        if let Err(err) = check.run(&run_id) {
             return Ok(Err(err));
         }
     }

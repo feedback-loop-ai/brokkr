@@ -21,7 +21,7 @@ pub(crate) const LOCK_HEADER: &str = "x-brokkr-lock";
 
 /// What a held lock guards, carried with its proof in the request body
 /// (decision 0156 ruling 4.4).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub(crate) enum LockSubject {
     Run(String),

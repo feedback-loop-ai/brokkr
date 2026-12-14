@@ -309,7 +309,7 @@ pub struct VerifiedRun {
 /// [`StoreError::InvalidManifest`], and broken chains with [`StoreError::Chain`].
 #[doc(hidden)]
 pub fn read_verified_log(log: &dyn EventLog) -> Result<Vec<VerifiedRun>, StoreError> {
-    read_verified_log_checked(log, &mut |_| Ok(()))
+    read_verified_log_checked(log, &mut RebuildCheck::LostRuns(&BTreeSet::new()))
 }
 
 /// Like [`read_verified_log`], invoking `check` for each listed `run_id`
@@ -317,7 +317,7 @@ pub fn read_verified_log(log: &dyn EventLog) -> Result<Vec<VerifiedRun>, StoreEr
 #[doc(hidden)]
 pub fn read_verified_log_checked(
     log: &dyn EventLog,
-    check: RebuildCheck<'_>,
+    check: &mut RebuildCheck<'_>,
 ) -> Result<Vec<VerifiedRun>, StoreError> {
     let run_ids = log.list_run_ids()?;
     let mut seen = BTreeSet::new();
@@ -326,7 +326,7 @@ pub fn read_verified_log_checked(
         if !seen.insert(run_id.clone()) {
             return Err(divergent(&run_id));
         }
-        check(&run_id)?;
+        check.run(&run_id)?;
         let manifest = log.manifest(&run_id)?;
         validate_manifest(&run_id, &manifest)?;
         let metadata = log.run_metadata(&run_id)?;
@@ -724,26 +724,72 @@ pub trait ProjectionStore {
     /// projected across all runs.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError>;
 
-    /// Like [`Self::rebuild_from`], invoking `check` inside the rebuild write
-    /// transaction for every existing projected run and every run listed from
-    /// `log` before deleting or writing anything. A refusal writes and deletes
-    /// nothing.
+    /// Rebuild with a check inside the write transaction for every run the
+    /// rebuild reads or deletes, before deleting or writing anything.
+    /// Adapters implementing only the original port can rebuild with no lost
+    /// proofs. A check they cannot perform refuses before any writes.
     fn rebuild_from_checked(
         &self,
-        _log: &dyn EventLog,
-        _check: RebuildCheck<'_>,
+        log: &dyn EventLog,
+        check: RebuildCheck<'_>,
     ) -> Result<u64, StoreError> {
-        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+        match check {
+            RebuildCheck::LostRuns(runs) if runs.is_empty() => self.rebuild_from(log),
+            RebuildCheck::LostRuns(_) => Err(LockProofLost.into()),
+            RebuildCheck::Callback(_) => {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+            }
+        }
     }
 }
 
-/// Callback invoked inside [`ProjectionStore::rebuild_from_checked`] for each
-/// run the rebuild transaction reads or is about to delete.
-pub type RebuildCheck<'a> = &'a mut dyn FnMut(&str) -> Result<(), StoreError>;
+/// A held lock proof that the serving backend can no longer verify.
+#[derive(Debug, thiserror::Error)]
+#[error("a carried lock proof is lost")]
+pub struct LockProofLost;
 
-/// Callback invoked right before a [`CoordinationStore`] try-locks its
-/// cool-down append lock.
-pub type CooldownLockCheck<'a> = &'a mut dyn FnMut() -> Result<(), StoreError>;
+impl From<LockProofLost> for StoreError {
+    fn from(refusal: LockProofLost) -> Self {
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, refusal).into()
+    }
+}
+
+/// A rebuild check carried as lost run proofs or supplied by the caller.
+pub enum RebuildCheck<'a> {
+    /// The run proofs known lost. An empty set permits every run.
+    LostRuns(&'a BTreeSet<String>),
+    /// A check only a backend that can invoke it in the transaction can use.
+    Callback(&'a mut dyn FnMut(&str) -> Result<(), StoreError>),
+}
+
+impl RebuildCheck<'_> {
+    /// Check a run the rebuild reads or deletes.
+    pub fn run(&mut self, run_id: &str) -> Result<(), StoreError> {
+        match self {
+            Self::LostRuns(runs) if runs.contains(run_id) => Err(LockProofLost.into()),
+            Self::LostRuns(_) => Ok(()),
+            Self::Callback(check) => check(run_id),
+        }
+    }
+}
+
+/// Check applied when a backend is about to try-lock its cool-down append lock.
+pub enum CooldownLockCheck<'a> {
+    Available,
+    Lost,
+    Callback(&'a mut dyn FnMut() -> Result<(), StoreError>),
+}
+
+impl CooldownLockCheck<'_> {
+    /// Refuse a lost proof or invoke the caller's check.
+    pub fn check(&mut self) -> Result<(), StoreError> {
+        match self {
+            Self::Available => Ok(()),
+            Self::Lost => Err(LockProofLost.into()),
+            Self::Callback(check) => check(),
+        }
+    }
+}
 
 /// Persistence seam for mutable operational coordination state — the
 /// dispatcher queue and active provider cooldowns (decision 0128 rulings 1
@@ -970,16 +1016,17 @@ pub trait CoordinationStore {
     /// Like [`Self::append_clear_fenced`], invoking `check_lock` right before
     /// the backend try-locks its cool-down append lock. Backends that never
     /// try-lock a cool-down append lock (such as PostgreSQL) do not invoke
-    /// `check_lock`.
+    /// `check_lock`. The default checks before calling the original port.
     fn append_clear_fenced_checked(
         &self,
         run_id: &str,
         routes: &[(&str, &str)],
         now: OffsetDateTime,
         load_pending: PendingEvents<'_>,
-        _check_lock: CooldownLockCheck<'_>,
+        mut check_lock: CooldownLockCheck<'_>,
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError> {
+        check_lock.check()?;
         self.append_clear_fenced(run_id, routes, now, load_pending, append)
     }
 
@@ -1102,11 +1149,13 @@ pub trait CoordinationStore {
     /// Like [`Self::sync_pending_cooldowns`], invoking `check_lock` right
     /// before the backend try-locks its cool-down append lock. Backends that
     /// never try-lock a cool-down append lock do not invoke `check_lock`.
+    /// The default checks before calling the original port.
     fn sync_pending_cooldowns_checked(
         &self,
         load_pending: PendingEvents<'_>,
-        _check_lock: CooldownLockCheck<'_>,
+        mut check_lock: CooldownLockCheck<'_>,
     ) -> Result<u64, StoreError> {
+        check_lock.check()?;
         self.sync_pending_cooldowns(load_pending)
     }
 

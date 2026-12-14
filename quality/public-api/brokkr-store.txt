@@ -157,6 +157,12 @@ pub brokkr_store::ports::ClaimOutcome::Claimed(brokkr_store::ports::Claimed)
 pub brokkr_store::ports::ClaimOutcome::Deferred
 pub brokkr_store::ports::ClaimOutcome::Deferred::judged: u32
 pub brokkr_store::ports::ClaimOutcome::Empty
+pub enum brokkr_store::ports::CooldownLockCheck<'a>
+pub brokkr_store::ports::CooldownLockCheck::Available
+pub brokkr_store::ports::CooldownLockCheck::Callback(&'a mut dyn core::ops::function::FnMut() -> core::result::Result<(), brokkr_store::StoreError>)
+pub brokkr_store::ports::CooldownLockCheck::Lost
+impl brokkr_store::ports::CooldownLockCheck<'_>
+pub fn brokkr_store::ports::CooldownLockCheck<'_>::check(&mut self) -> core::result::Result<(), brokkr_store::StoreError>
 pub enum brokkr_store::ports::Judgement
 pub brokkr_store::ports::Judgement::Admit
 pub brokkr_store::ports::Judgement::Defer
@@ -170,6 +176,11 @@ pub enum brokkr_store::ports::PortLockOutcome
 pub brokkr_store::ports::PortLockOutcome::Acquired(brokkr_store::ports::PortLock)
 pub brokkr_store::ports::PortLockOutcome::Contended
 pub brokkr_store::ports::PortLockOutcome::LocalFilesystem
+pub enum brokkr_store::ports::RebuildCheck<'a>
+pub brokkr_store::ports::RebuildCheck::Callback(&'a mut dyn core::ops::function::FnMut(&str) -> core::result::Result<(), brokkr_store::StoreError>)
+pub brokkr_store::ports::RebuildCheck::LostRuns(&'a alloc::collections::btree::set::BTreeSet<alloc::string::String>)
+impl brokkr_store::ports::RebuildCheck<'_>
+pub fn brokkr_store::ports::RebuildCheck<'_>::run(&mut self, &str) -> core::result::Result<(), brokkr_store::StoreError>
 pub struct brokkr_store::ports::Awaited
 pub brokkr_store::ports::Awaited::state: brokkr_store::EntryState
 pub brokkr_store::ports::Awaited::wait: brokkr_store::Wait
@@ -248,6 +259,9 @@ pub fn brokkr_store::ports::Journal<E, P, C>::reindex(&self) -> core::result::Re
 pub fn brokkr_store::ports::Journal<E, P, C>::start_run(&self, &str, &serde_json::value::Value, brokkr_store::ports::NewEvent<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::start_run_fenced(&self, &str, &serde_json::value::Value, brokkr_store::ports::NewEvent<'_>, brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::sync_pending_cooldowns(&self) -> core::result::Result<u64, brokkr_store::StoreError>
+pub struct brokkr_store::ports::LockProofLost
+impl core::convert::From<brokkr_store::ports::LockProofLost> for brokkr_store::StoreError
+pub fn brokkr_store::StoreError::from(brokkr_store::ports::LockProofLost) -> Self
 pub struct brokkr_store::ports::NewEvent<'a>
 pub brokkr_store::ports::NewEvent::attempt_id: core::option::Option<&'a str>
 pub brokkr_store::ports::NewEvent::causation_id: core::option::Option<&'a str>
@@ -913,11 +927,9 @@ pub fn brokkr_store::ports::validate_claim_request(&brokkr_store::ports::ClaimRe
 pub type brokkr_store::ports::After = core::option::Option<(i64, brokkr_store::EntryId)>
 pub type brokkr_store::ports::ClaimCheck<'a> = &'a mut dyn core::ops::function::FnMut(u32) -> core::result::Result<(), brokkr_store::StoreError>
 pub type brokkr_store::ports::ClearAppend<'a> = &'a mut dyn core::ops::function::FnMut() -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
-pub type brokkr_store::ports::CooldownLockCheck<'a> = &'a mut dyn core::ops::function::FnMut() -> core::result::Result<(), brokkr_store::StoreError>
 pub type brokkr_store::ports::DynJournal = brokkr_store::ports::Journal<alloc::boxed::Box<(dyn brokkr_store::ports::EventLog + core::marker::Send)>, alloc::boxed::Box<(dyn brokkr_store::ports::ProjectionStore + core::marker::Send)>, alloc::boxed::Box<(dyn brokkr_store::ports::CoordinationStore + core::marker::Send)>>
 pub type brokkr_store::ports::Judge<'a> = &'a mut dyn core::ops::function::FnMut(&brokkr_store::ports::ClaimCandidate<'_>) -> brokkr_store::ports::Judgement
 pub type brokkr_store::ports::PendingEvents<'a> = &'a mut dyn core::ops::function::FnMut(&str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
-pub type brokkr_store::ports::RebuildCheck<'a> = &'a mut dyn core::ops::function::FnMut(&str) -> core::result::Result<(), brokkr_store::StoreError>
 pub enum brokkr_store::CooldownAggregate
 pub brokkr_store::CooldownAggregate::Held
 pub brokkr_store::CooldownAggregate::Held::ordinary: core::option::Option<brokkr_store::RowEnd>
@@ -1337,6 +1349,8 @@ pub brokkr_store::StoreError::Worktree(brokkr_store::WorktreeRefusal)
 impl brokkr_store::StoreError
 pub fn brokkr_store::StoreError::is_benign_latch_refusal(&self) -> bool
 pub fn brokkr_store::StoreError::is_contention(&self) -> bool
+impl core::convert::From<brokkr_store::ports::LockProofLost> for brokkr_store::StoreError
+pub fn brokkr_store::StoreError::from(brokkr_store::ports::LockProofLost) -> Self
 pub enum brokkr_store::Swept
 pub brokkr_store::Swept::Hands
 pub brokkr_store::Swept::Scratch(i64)

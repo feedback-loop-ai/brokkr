@@ -9,6 +9,7 @@
 //! store's own host and nowhere else.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, BufRead, BufReader};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -83,11 +84,11 @@ struct HeldLock {
 
 struct LockScope {
     incoming: Vec<Uuid>,
-    lost: Vec<LockSubject>,
     issued: Uuid,
 }
 
 thread_local! {
+    static LOST_PROOFS: RefCell<BTreeSet<LockSubject>> = const { RefCell::new(BTreeSet::new()) };
     static LOCK_SCOPE: RefCell<Option<LockScope>> = const { RefCell::new(None) };
     static SERVED_LOG_ID: Cell<Option<Uuid>> = const { Cell::new(None) };
 }
@@ -100,6 +101,28 @@ impl Drop for ScopeGuard {
             *slot.borrow_mut() = self.0.take();
         });
     }
+}
+
+struct LostProofsGuard(BTreeSet<LockSubject>);
+
+impl Drop for LostProofsGuard {
+    fn drop(&mut self) {
+        LOST_PROOFS.with(|slot| {
+            *slot.borrow_mut() = std::mem::take(&mut self.0);
+        });
+    }
+}
+
+/// Carry lost subjects to the server so it can check its own write transaction.
+fn with_lost_proofs<T>(lost: impl IntoIterator<Item = LockSubject>, call: impl FnOnce() -> T) -> T {
+    let previous = LOST_PROOFS.with(|slot| {
+        let mut current = slot.borrow_mut();
+        let previous = current.clone();
+        current.extend(lost);
+        previous
+    });
+    let _guard = LostProofsGuard(previous);
+    call()
 }
 
 struct ServedLogGuard(Option<Uuid>);
@@ -122,12 +145,11 @@ pub(crate) fn with_lock_scope<T>(
     let previous = LOCK_SCOPE.with(|slot| {
         slot.borrow_mut().replace(LockScope {
             incoming: incoming.to_vec(),
-            lost: lost.to_vec(),
             issued,
         })
     });
     let _guard = ScopeGuard(previous);
-    call()
+    with_lost_proofs(lost.iter().cloned(), call)
 }
 
 /// Bind a served rebuild and its upstream reads to the log identity the server
@@ -379,12 +401,12 @@ impl Client {
                     proof: Text(held.proof),
                 })
                 .collect();
-            if let Some(scope) = scope.as_ref() {
-                proofs.extend(scope.lost.iter().cloned().map(|subject| LockProof {
+            LOST_PROOFS.with(|slot| {
+                proofs.extend(slot.borrow().iter().cloned().map(|subject| LockProof {
                     subject,
                     proof: Text(Uuid::nil()),
                 }));
-            }
+            });
             proofs
         })
     }

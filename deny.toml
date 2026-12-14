@@ -74,7 +74,7 @@ deny = [
   { crate = "brokkr-hands", wrappers = ["brokkr-drivers", "brokkr-runtime", "brokkr-cli", "brokkr-seatbelt-probe"], reason = "the sandbox sits under the drivers, the engine and the binary, and is exercised by the seatbelt probe's tests (decision 0129 ruling 1, #341)" },
   { crate = "brokkr-drivers", wrappers = ["brokkr-runtime", "brokkr-cli"], reason = "the harness drivers are run by the binary alone; the engine reads them in its tests only (decision 0129 ruling 8)" },
   { crate = "brokkr-store", wrappers = ["brokkr-store-pg", "brokkr-store-http", "brokkr-runtime", "brokkr-bridge", "brokkr-cli"], reason = "the journal is written above core and view (decision 0071 ruling 1)" },
-  { crate = "brokkr-store-pg", wrappers = ["brokkr-cli"], reason = "the PostgreSQL storage backend is an optional adapter above brokkr-store (decision 0128 ruling 5)" },
+  { crate = "brokkr-store-pg", wrappers = ["brokkr-cli", "brokkr-store-http"], reason = "PostgreSQL is an optional adapter above brokkr-store (decision 0128 ruling 5). HTTP uses its test support for the route fence (decision 0156 ruling 4)" },
   { crate = "brokkr-store-http", wrappers = ["brokkr-cli"], reason = "the HTTP storage backend and its server are reached from the binary only, which #1463 Slice 2 wires (decision 0156)" },
   { crate = "brokkr-runtime", wrappers = ["brokkr-bridge", "brokkr-cli"], reason = "the engine sits under the bridge and the binary only (decision 0071 ruling 1)" },
   { crate = "brokkr-bridge", wrappers = ["brokkr-cli"], reason = "the bridge is reached from the binary only (decision 0071 ruling 1)" },
