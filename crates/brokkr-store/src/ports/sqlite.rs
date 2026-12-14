@@ -13,7 +13,7 @@
 //! ruling 4).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{verify_chain_after, ChainError, EventEnvelope, EventType};
@@ -76,10 +76,6 @@ const UPDATE_STARTED_META: &str = "UPDATE runs
      WHERE run_id = ?1";
 const LOCAL_RUNS: &str = "SELECT run_id FROM runs
      UNION SELECT DISTINCT run_id FROM events
-     ORDER BY run_id";
-const REBUILD_LOCAL_RUNS: &str = "SELECT run_id FROM runs
-     UNION SELECT DISTINCT run_id FROM events
-     UNION SELECT run_id FROM run_summary
      ORDER BY run_id";
 const PROJECTION_TABLES: [&str; 5] = [
     "run_summary",
@@ -751,21 +747,31 @@ pub(super) fn rebuild_from_cached(
     carried_cache: &RefCell<CarriedCache>,
     log: &dyn EventLog,
 ) -> Result<u64, StoreError> {
-    rebuild_from_cached_checked(store, carried_cache, log, &mut |_| Ok(()))
+    rebuild_from_cached_checked(
+        store,
+        carried_cache,
+        log,
+        RebuildCheck::LostRuns(&BTreeSet::new()),
+    )
 }
 
 pub(super) fn rebuild_from_cached_checked(
     store: &Store,
     carried_cache: &RefCell<CarriedCache>,
     log: &dyn EventLog,
-    check: RebuildCheck<'_>,
+    mut check: RebuildCheck<'_>,
 ) -> Result<u64, StoreError> {
+    let projection_runs = PROJECTION_TABLES
+        .map(|table| format!("SELECT run_id FROM {table}"))
+        .join(" UNION ");
+    let rebuild_runs =
+        format!("SELECT run_id FROM ({LOCAL_RUNS}) UNION {projection_runs} ORDER BY run_id");
     let total = patiently("rebuild", store.patience, &store.path, || {
         let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
-        for run_id in query_strings(&tx, REBUILD_LOCAL_RUNS)? {
-            check(&run_id)?;
+        for run_id in query_strings(&tx, &rebuild_runs)? {
+            check.run(&run_id)?;
         }
-        let verified = read_verified_log_checked(log, check)?;
+        let verified = read_verified_log_checked(log, &mut check)?;
         verify_local_events_match(&tx, &verified)?;
         clear_projections(&tx)?;
         let mut total = 0u64;

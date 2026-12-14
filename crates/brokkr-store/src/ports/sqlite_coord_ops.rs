@@ -339,7 +339,14 @@ impl SqliteCoordOps<'_> {
         load_pending: PendingEvents<'_>,
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError> {
-        self.append_clear_fenced_checked(run_id, routes, now, load_pending, &mut || Ok(()), append)
+        self.append_clear_fenced_checked(
+            run_id,
+            routes,
+            now,
+            load_pending,
+            CooldownLockCheck::Available,
+            append,
+        )
     }
 
     pub(super) fn append_clear_fenced_checked(
@@ -348,10 +355,10 @@ impl SqliteCoordOps<'_> {
         routes: &[(&str, &str)],
         now: OffsetDateTime,
         load_pending: PendingEvents<'_>,
-        check_lock: CooldownLockCheck<'_>,
+        mut check_lock: CooldownLockCheck<'_>,
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError> {
-        check_lock()?;
+        check_lock.check()?;
         let append_guard = try_lock_cooldown_append_file(self.path)?;
         let writers_active = matches!(append_guard, PortLockOutcome::Contended);
         let result = patiently("append_clear_fenced", self.patience, self.path, || {
@@ -521,7 +528,7 @@ impl SqliteCoordOps<'_> {
         &self,
         load_pending: PendingEvents<'_>,
     ) -> Result<u64, StoreError> {
-        self.sync_pending_cooldowns_checked(load_pending, &mut || Ok(()))
+        self.sync_pending_cooldowns_checked(load_pending, CooldownLockCheck::Available)
     }
 
     pub(super) fn sync_pending_cooldowns_checked(
@@ -535,14 +542,14 @@ impl SqliteCoordOps<'_> {
     pub(super) fn sync_pending_cooldowns_checked_with(
         &self,
         load_pending: PendingEvents<'_>,
-        check_lock: CooldownLockCheck<'_>,
+        mut check_lock: CooldownLockCheck<'_>,
         before_tx: impl FnOnce(),
     ) -> Result<u64, StoreError> {
         if self.pending_cooldown_runs()?.is_empty() {
             return Ok(0);
         }
         before_tx();
-        check_lock()?;
+        check_lock.check()?;
         let append_guard = try_lock_cooldown_append_file(self.path)?;
         let writers_active = matches!(append_guard, PortLockOutcome::Contended);
         patiently("sync_pending_cooldowns", self.patience, self.path, || {

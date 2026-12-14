@@ -31,4 +31,5 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+brokkr-store-pg = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

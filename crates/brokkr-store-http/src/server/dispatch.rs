@@ -216,7 +216,7 @@ fn load_pending(
 /// written inside the backend's route fence, in one step.
 pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Result<(), StoreError> {
     lost.check_run(&req.run_id)?;
-    if has_wait_event(&req.envelopes) {
+    if req.fence.is_none() && has_wait_event(&req.envelopes) {
         lost.check_cooldown_append()?;
     }
     let head = (req.head_seq, req.head_hash.as_str());
@@ -237,7 +237,6 @@ pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Resu
         .map(|(provider, route)| (provider.as_str(), route.as_str()))
         .collect();
     let mut load = |peer: &str, abandoned| load_pending(ports.event_log, lost, peer, abandoned);
-    let mut check_lock = || lost.check_cooldown_append();
     let mut write = || {
         ports
             .event_log
@@ -251,7 +250,7 @@ pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Resu
             &routes,
             fence.now,
             &mut load,
-            &mut check_lock,
+            lost.cooldown_check(),
             &mut write,
         )
         .map(drop)
@@ -352,7 +351,7 @@ fn log_identity(ports: Ports<'_>, log_id: Uuid) -> Result<Uuid, StoreError> {
 fn rebuild_served(ctx: &DispatchCtx<'_>, lost: &LostLocks) -> Result<u64, StoreError> {
     ctx.ports
         .projections
-        .rebuild_from_checked(ctx.ports.event_log, &mut |run_id| lost.check_run(run_id))
+        .rebuild_from_checked(ctx.ports.event_log, lost.rebuild_check())
 }
 
 fn rebuild(ctx: &DispatchCtx<'_>, req: RebuildReq, lost: &LostLocks) -> Result<u64, StoreError> {
@@ -361,7 +360,7 @@ fn rebuild(ctx: &DispatchCtx<'_>, req: RebuildReq, lost: &LostLocks) -> Result<u
         RebuildReq::Shipped { runs } => ctx
             .ports
             .projections
-            .rebuild_from_checked(&ShippedLog::new(runs), &mut |run_id| lost.check_run(run_id)),
+            .rebuild_from_checked(&ShippedLog::new(runs), lost.rebuild_check()),
     }
 }
 
@@ -613,10 +612,9 @@ fn round(req: &RoundReq) -> CooldownRound<'_> {
 
 fn sync_pending(ports: Ports<'_>, lost: &LostLocks) -> Result<u64, StoreError> {
     let mut load = |peer: &str, abandoned| load_pending(ports.event_log, lost, peer, abandoned);
-    let mut check_lock = || lost.check_cooldown_append();
     ports
         .coordination
-        .sync_pending_cooldowns_checked(&mut load, &mut check_lock)
+        .sync_pending_cooldowns_checked(&mut load, lost.cooldown_check())
 }
 
 fn cooldown(ctx: &DispatchCtx<'_>, op: CooldownOp, body: &[u8]) -> Reply {

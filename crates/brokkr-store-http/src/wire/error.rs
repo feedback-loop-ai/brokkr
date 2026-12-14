@@ -10,6 +10,7 @@
 
 use brokkr_core::envelope::{ChainError, EventType};
 use brokkr_core::fold::Status;
+use brokkr_store::ports::LockProofLost;
 use brokkr_store::{ManifestRefusal, SeatRecordError, SeatRecordVersion, StoreError};
 use serde::{Deserialize, Serialize};
 
@@ -252,7 +253,11 @@ fn http_wire(err: &StoreError) -> Option<WireError> {
     let StoreError::Io(io) = err else {
         return None;
     };
-    match io.get_ref()?.downcast_ref::<HttpStoreError>() {
+    let source = io.get_ref()?;
+    if source.is::<LockProofLost>() {
+        return Some(WireError::LockLost);
+    }
+    match source.downcast_ref::<HttpStoreError>() {
         Some(HttpStoreError::ProbeHoldUnserved) => Some(WireError::ProbeHoldUnserved),
         Some(HttpStoreError::LockLost(_)) => Some(WireError::LockLost),
         _ => None,

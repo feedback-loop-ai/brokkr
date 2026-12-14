@@ -1303,3 +1303,36 @@ fn a_local_log_with_remote_projection_ships_runs_through_an_outer_proxy() {
     assert!(refused.contains("different_log"), "{refused}");
     drop((outer, middle));
 }
+
+#[test]
+fn http_checked_rebuild_refuses_callbacks_for_served_and_shipped_runs() {
+    use brokkr_store::ports::RebuildCheck;
+
+    let served = Served::split();
+    let admin = served.client(Scope::Admin);
+    let local = Local::new();
+    let event = start(&journal(&admin), "run-a");
+    admin.apply_envelopes("run-a", None, &[event]).unwrap();
+    let destination = admin.list_runs().unwrap();
+    assert_eq!(destination[0].0, "run-a");
+    start(&journal(&local.ports), "run-b");
+
+    for log in [&admin as &dyn EventLog, &local.ports] {
+        let err = admin
+            .rebuild_from_checked(
+                log,
+                RebuildCheck::Callback(&mut |run_id| {
+                    if run_id == "run-a" {
+                        Err(StoreError::UnknownHead { seq: 47 })
+                    } else {
+                        Ok(())
+                    }
+                }),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::Unsupported)
+        );
+        assert_eq!(admin.list_runs().unwrap(), destination);
+    }
+}

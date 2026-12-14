@@ -156,6 +156,12 @@ through JSON and back and compare variant and text.
    its lock when the connection closes. A backend whose run and dispatch locks
    are local files has them held by name in the server, which is its remote
    clients' one way to it. The identifiers change across server restarts.
+
+   A legacy port that cannot check its write transaction refuses a carried
+   lost proof before invoking the original method. Remote rebuilds forward
+   lost run subjects for the serving transaction to check. A caller-supplied
+   rebuild callback must run in that transaction or the port returns a typed
+   unsupported error.
 5. **Probe holds** are refused as PostgreSQL refuses them
    (`ProbeHoldUnstorable`), so no probe runs on an HTTP store; a hold taken
    elsewhere is not ended through one (`ProbeHoldUnserved`). Settlement
