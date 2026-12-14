@@ -1537,3 +1537,96 @@ fn snapshot_gitdir_multiple_crlf_leading_space_dir_loose_ref_whitespace_and_non_
         .added
         .contains(&PathBuf::from("[git-worktree]/hooks/pre-commit")));
 }
+
+#[test]
+fn snapshot_with_explicit_git_dirs_covers_subdir_symlinked_gitfile_and_distinct_common() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let sub = repo.join("packages/app");
+    fs::create_dir_all(&sub).unwrap();
+    init_git_repo(&repo);
+    let git_dir = repo.join(".git");
+
+    // 1. Subdirectory with explicit primary git_dir catches enclosing info/exclude edits.
+    let before =
+        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&git_dir, &git_dir))).unwrap();
+    fs::write(git_dir.join("info/exclude"), "*.blocked\n").unwrap();
+    let after =
+        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&git_dir, &git_dir))).unwrap();
+    let diff = before
+        .diff(&after)
+        .expect("enclosing info/exclude edit must diff");
+    assert!(diff.all_paths().iter().any(|p| p.ends_with("info/exclude")));
+
+    // 2. Explicit git_dirs with symlinked primary git_dir alias matches via canonicalization.
+    let git_alias = dir.path().join("git-alias");
+    symlink(&git_dir, &git_alias).unwrap();
+    let aliased =
+        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&git_dir, &git_alias))).unwrap();
+    assert_eq!(aliased.root_sha256, after.root_sha256);
+
+    // 3. Symlinked local `.git` pointing to a gitfile, symlink to dir, and dangling symlink.
+    let sym_wt = dir.path().join("sym-wt");
+    fs::create_dir_all(&sym_wt).unwrap();
+    let gitfile = dir.path().join("real.gitfile");
+    fs::write(&gitfile, format!("gitdir: {}\n", git_dir.display())).unwrap();
+    symlink(&gitfile, sym_wt.join(".git")).unwrap();
+    let s1 =
+        snapshot_workspace_with_git_dirs(&sym_wt, &[], None, Some((&git_dir, &git_dir))).unwrap();
+    fs::write(
+        &gitfile,
+        format!("gitdir: {}\n# edited\n", git_dir.display()),
+    )
+    .unwrap();
+    let s2 =
+        snapshot_workspace_with_git_dirs(&sym_wt, &[], None, Some((&git_dir, &git_dir))).unwrap();
+    assert!(s1.diff(&s2).is_some());
+
+    let dangling_ws = dir.path().join("dangling-ws");
+    fs::create_dir_all(&dangling_ws).unwrap();
+    symlink(dir.path().join("nonexistent"), dangling_ws.join(".git")).unwrap();
+    assert!(
+        snapshot_workspace_with_git_dirs(&dangling_ws, &[], None, Some((&git_dir, &git_dir)))
+            .is_ok()
+    );
+
+    // 4. Distinct (git_dir, common_dir) without a `commondir` file uses linked-worktree snapshot.
+    let fake_wt = dir.path().join("fake-wt-git");
+    let fake_common = dir.path().join("fake-common-git");
+    fs::create_dir_all(&fake_wt).unwrap();
+    fs::create_dir_all(fake_common.join("info")).unwrap();
+    fs::write(fake_wt.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(fake_common.join("info/exclude"), "v1\n").unwrap();
+    let b =
+        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&fake_wt, &fake_common))).unwrap();
+    fs::write(fake_common.join("info/exclude"), "v2\n").unwrap();
+    let a =
+        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&fake_wt, &fake_common))).unwrap();
+    assert!(b.diff(&a).is_some());
+
+    // 5. Primary checkout root (`.git` is dir), linked worktree (`.git` is regular file + commondir),
+    //    symlink-to-dir `.git`, and non-existent path comparison in `same_git_dir`.
+    assert!(snapshot_workspace_with_git_dirs(&repo, &[], None, Some((&git_dir, &git_dir))).is_ok());
+    let wt = dir.path().join("linked-wt");
+    add_worktree_branch(&repo, "explicit-wt", &wt, None);
+    let wt_gitfile = fs::read_to_string(wt.join(".git")).unwrap();
+    let wt_git_dir = PathBuf::from(wt_gitfile.trim().strip_prefix("gitdir: ").unwrap());
+    assert!(
+        snapshot_workspace_with_git_dirs(&wt, &[], None, Some((&wt_git_dir, &git_dir))).is_ok()
+    );
+
+    let sym_dir_ws = dir.path().join("sym-dir-ws");
+    fs::create_dir_all(&sym_dir_ws).unwrap();
+    symlink(&git_dir, sym_dir_ws.join(".git")).unwrap();
+    assert!(
+        snapshot_workspace_with_git_dirs(&sym_dir_ws, &[], None, Some((&git_dir, &git_dir)))
+            .is_ok()
+    );
+    let missing_common = dir.path().join("no-such-common");
+    assert!(
+        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&fake_wt, &missing_common)))
+            .is_ok()
+    );
+}

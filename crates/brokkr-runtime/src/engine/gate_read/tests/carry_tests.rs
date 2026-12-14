@@ -579,3 +579,87 @@ fn assert_budget_plan(
         }
     );
 }
+
+#[test]
+fn subdir_delta_partitions_covered_and_uncovered_findings_with_top_relative_pathspec() {
+    let (dir, repo, _) = init_repo_on_main();
+    let sub = repo.join("packages/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    let original: String = (1..=20).map(|n| format!("line-{n}\n")).collect();
+    let since = commit_file(
+        &repo,
+        "packages/app/note.txt",
+        &original,
+        "add 20-line note",
+    );
+    let updated = format!("inserted-top\n{original}");
+    commit_file(
+        &repo,
+        "packages/app/note.txt",
+        &updated,
+        "insert line at top",
+    );
+
+    let mut events = env_with_prior_verdict("review", &since);
+    let site = events[1].payload["result"]["findings"][0]["site"].clone();
+    events[1].payload["result"]["findings"] = json!([
+        {
+            "site": site,
+            "id": "covered-low",
+            "file": "packages/app/note.txt",
+            "line": 1,
+            "summary": "covered by top insert",
+            "severity": "low",
+            "security": false
+        },
+        {
+            "site": site,
+            "id": "uncovered-low",
+            "file": "packages/app/note.txt",
+            "line": 20,
+            "summary": "outside top hunk",
+            "severity": "low",
+            "security": false
+        }
+    ]);
+
+    let plan = plan_for_request(
+        &sub,
+        GitTrust::Container,
+        &events,
+        "review",
+        &delta_policy(),
+    );
+    let GateReadPlan::Delta {
+        standing_findings,
+        carried_findings,
+        ..
+    } = &plan
+    else {
+        panic!("expected Delta plan from subdirectory, got {plan:?}");
+    };
+    let standing_ids: Vec<String> = standing_findings
+        .iter()
+        .map(|f| f.key().id().to_string())
+        .collect();
+    let carried: Vec<(String, Option<u64>)> = carried_findings
+        .iter()
+        .map(|f| (f.key().id().to_string(), f.line()))
+        .collect();
+    assert_eq!(standing_ids, vec!["covered-low"]);
+    assert_eq!(carried, vec![("uncovered-low".to_string(), Some(21))]);
+    let prior: Vec<Finding> =
+        serde_json::from_value(events[1].payload["result"]["findings"].clone()).unwrap();
+    let patch_path = dir.path().join("subdir.patch");
+    super::super::write_patch_summary(&sub, GitTrust::Container, &plan, &prior, &patch_path)
+        .unwrap();
+    let patch = std::fs::read_to_string(&patch_path).unwrap();
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let coverage = carry::PatchCoverage::new(&sub, GitTrust::Container, &since, &head, &patch);
+    assert!(carry::covers_standing(&coverage, standing_findings));
+    assert!(carry::preserves_carried(
+        &coverage,
+        carried_findings,
+        &prior
+    ));
+}

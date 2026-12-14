@@ -331,9 +331,6 @@ fn git_candidate_and_head_never_walk_upward_past_corrupt_nested_git_even_with_co
     std::fs::create_dir_all(subdir.join(".git")).unwrap();
     assert!(!has_local_git(&subdir));
     assert_eq!(git_head(&subdir).as_deref(), Some(valid_head.as_str()));
-    assert!(is_non_empty_or_unreadable_dir(Err(std::io::Error::from(
-        std::io::ErrorKind::PermissionDenied,
-    ))));
 
     // Direct helper edge-branch coverage (`same_canonical_dir`, `same_canonical_toplevel`,
     // `split_toplevel_and_tail`, `bounded_tail`).
@@ -423,4 +420,136 @@ fn container_trust_scopes_subdirectory_to_enclosing_checkout_root() {
         GitTrust::for_boundary_and_excludes(HandsBoundary::Namespace, &[]),
         GitTrust::Ownership
     );
+}
+
+#[test]
+fn ownership_refusal_never_collapses_into_not_a_git_repo_or_no_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("checkout");
+    let sub = repo.join("packages/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    let _head = git_commit(&repo, "init");
+
+    let empty_cfg = dir.path().join("empty.gitconfig");
+    std::fs::write(&empty_cfg, "").unwrap();
+
+    // Real Git ownership refusal from a subdirectory (and from the checkout root).
+    let mut sub_cmd = rev_parse_command(&sub, &["--git-dir"], GitTrust::Ownership);
+    sub_cmd
+        .env("LC_ALL", "C")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &empty_cfg)
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    let sub_out = sub_cmd.output().unwrap();
+    assert!(!sub_out.status.success());
+    assert!(is_ownership_refusal(&sub_out.stderr));
+    assert_eq!(
+        classify_missing_git_dir(Ok(sub_out), true),
+        Some(MissingCandidateProbe::OwnershipRefused)
+    );
+
+    let mut root_cmd = rev_parse_command(&repo, &["--show-toplevel"], GitTrust::Ownership);
+    root_cmd
+        .env("LC_ALL", "C")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &empty_cfg)
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    let root_out = root_cmd.output().unwrap();
+    assert!(!root_out.status.success());
+    assert_eq!(
+        classify_local_toplevel(&repo, Ok(root_out)),
+        Some(MissingCandidateProbe::OwnershipRefused)
+    );
+
+    // Invoke errors and enclosing-checkout non-ownership failures also fail closed.
+    assert_eq!(
+        classify_local_toplevel(
+            &repo,
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        ),
+        Some(MissingCandidateProbe::Unreadable)
+    );
+    assert_eq!(
+        classify_missing_git_dir(
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            false
+        ),
+        Some(MissingCandidateProbe::Unreadable)
+    );
+    let non_owner_fail = std::process::Command::new("git")
+        .current_dir(dir.path())
+        .args(["rev-parse", "--git-dir"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        classify_local_toplevel(&repo, Ok(non_owner_fail.clone())),
+        Some(MissingCandidateProbe::Unreadable)
+    );
+    assert_eq!(
+        classify_missing_git_dir(Ok(non_owner_fail), true),
+        Some(MissingCandidateProbe::Unreadable)
+    );
+    assert_eq!(
+        parse_candidate(None, || MissingCandidateProbe::OwnershipRefused),
+        GitCandidate::OwnershipRefused
+    );
+}
+
+#[test]
+fn ro_guard_git_dirs_fails_closed_on_malformed_escaped_or_unreadable_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let nested = repo.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let _ = git_commit(&repo, "init");
+
+    // Corrupt local `.git` inside an enclosing repo must fail closed rather than climb.
+    std::fs::create_dir_all(nested.join(".git")).unwrap();
+    std::fs::write(nested.join(".git/HEAD"), "garbage\n").unwrap();
+    assert!(git_dirs_for_ro_guard(&nested).is_err());
+
+    // Direct parser edge cases.
+    assert_eq!(parse_git_dir_pair(b"no-trailing-lf"), None);
+    assert_eq!(parse_git_dir_pair(b"/a\n/b\n/c\n"), None);
+    assert_eq!(parse_git_dir_pair(b"\n/b\n"), None);
+    assert_eq!(parse_git_dir_pair(b"/a\n"), None);
+    assert_eq!(parse_git_dir_pair(b"/a\n\n"), None);
+    assert_eq!(parse_bounded_git_dir_pair(&repo, b"no-lf"), None);
+    assert_eq!(
+        parse_bounded_git_dir_pair(&nested, format!("{}\n/a\n/b\n", repo.display()).as_bytes()),
+        None
+    );
+
+    // Ownership refusal without enclosing git still fails closed.
+    let empty_cfg = dir.path().join("empty.gitconfig");
+    std::fs::write(&empty_cfg, "").unwrap();
+    let mut cmd = rev_parse_command(&repo, &["--git-dir"], GitTrust::Ownership);
+    cmd.env("LC_ALL", "C")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &empty_cfg)
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    let refused = cmd.output().unwrap();
+    assert!(classify_ro_guard_git_dirs(&repo, false, false, Ok(refused)).is_err());
+    let non_repo_fail = std::process::Command::new("git")
+        .current_dir(dir.path())
+        .args(["rev-parse", "--git-dir"])
+        .output()
+        .unwrap();
+    assert!(classify_ro_guard_git_dirs(&repo, true, false, Ok(non_repo_fail.clone())).is_err());
+    assert!(classify_ro_guard_git_dirs(&repo, false, true, Ok(non_repo_fail)).is_err());
+    let bad_ok = std::process::Command::new("sh")
+        .args(["-c", "printf 'single-line\n'"])
+        .output()
+        .unwrap();
+    assert!(classify_ro_guard_git_dirs(&repo, false, false, Ok(bad_ok)).is_err());
+    assert!(classify_ro_guard_git_dirs(
+        &repo,
+        false,
+        false,
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    )
+    .is_err());
 }

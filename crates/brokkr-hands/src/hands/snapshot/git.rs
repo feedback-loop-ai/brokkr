@@ -57,6 +57,82 @@ const COMMON_INTEGRITY_DIRS: [&str; 1] = ["hooks"];
 /// (#1570).
 pub(super) fn snapshot_git_integrity(
     workdir: &Path,
+    git_dirs: Option<(&Path, &Path)>,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    match git_dirs {
+        Some((git_dir, common_dir)) => {
+            snapshot_local_dot_git_pointer(workdir, entries)?;
+            snapshot_explicit_git_dirs(git_dir, common_dir, entries)
+        }
+        None => snapshot_local_dot_git(workdir, entries),
+    }
+}
+
+fn snapshot_local_dot_git_pointer(
+    workdir: &Path,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    let dot_git = workdir.join(".git");
+    let Some(meta) = optional_symlink_metadata(&dot_git)? else {
+        return Ok(());
+    };
+    if meta.file_type().is_dir() {
+        return Ok(());
+    }
+    entries.insert(
+        SnapshotKey::Workspace(PathBuf::from(".git")),
+        hash_entry(&dot_git, &meta)?,
+    );
+    if meta.file_type().is_symlink() {
+        if let Some((resolved, target_meta)) = symlink_regular_target(&dot_git)? {
+            entries.insert(
+                SnapshotKey::GitLinkTarget,
+                hash_entry(&resolved, &target_meta)?,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn symlink_regular_target(
+    dot_git: &Path,
+) -> Result<Option<(PathBuf, fs::Metadata)>, SnapshotError> {
+    let Ok(resolved) = fs::canonicalize(dot_git) else {
+        return Ok(None);
+    };
+    let target_meta = io_err(&resolved, fs::symlink_metadata(&resolved))?;
+    Ok(target_meta
+        .file_type()
+        .is_file()
+        .then_some((resolved, target_meta)))
+}
+
+fn snapshot_explicit_git_dirs(
+    git_dir: &Path,
+    common_dir: &Path,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    if let Some(resolved_common) = resolve_commondir(git_dir, entries)? {
+        return snapshot_linked_worktree_git(git_dir, &resolved_common, entries);
+    }
+    if same_git_dir(git_dir, common_dir) {
+        snapshot_primary_git_dir(git_dir, entries)
+    } else {
+        snapshot_linked_worktree_git(git_dir, common_dir, entries)
+    }
+}
+
+fn same_git_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (fs::canonicalize(a), fs::canonicalize(b)),
+            (Ok(ca), Ok(cb)) if ca == cb
+        )
+}
+
+fn snapshot_local_dot_git(
+    workdir: &Path,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
     let dot_git = workdir.join(".git");

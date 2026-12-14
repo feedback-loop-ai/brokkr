@@ -92,3 +92,16 @@ fn toplevel_reports_typed_invoke_and_exit_errors() {
         "git rev-parse could not be run: entity not found"
     );
 }
+
+#[test]
+fn has_local_git_treats_unreadable_dir_as_bounding_and_empty_dir_as_non_bounding() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir_all(sub.join(".git")).unwrap();
+    assert!(!has_local_git(&sub));
+    assert!(is_non_empty_or_unreadable_dir(Err(std::io::Error::from(
+        ErrorKind::PermissionDenied,
+    ))));
+    std::fs::write(sub.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert!(has_local_git(&sub));
+}

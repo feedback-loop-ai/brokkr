@@ -356,6 +356,19 @@ pub fn snapshot_workspace_with_ledger(
     extra_excludes: &[&Path],
     ledger: Option<&Path>,
 ) -> Result<WorkspaceSnapshot, SnapshotError> {
+    snapshot_workspace_with_git_dirs(workdir, extra_excludes, ledger, None)
+}
+
+/// Snapshot with an optional run ledger exemption and explicit resolved Git
+/// directories (`(git_dir, common_dir)`), covering enclosing checkouts when
+/// `workdir` is a subdirectory as well as primary and linked worktrees
+/// (decision 0142 ruling 4; decision 0162 ruling 4).
+pub fn snapshot_workspace_with_git_dirs(
+    workdir: &Path,
+    extra_excludes: &[&Path],
+    ledger: Option<&Path>,
+    git_dirs: Option<(&Path, &Path)>,
+) -> Result<WorkspaceSnapshot, SnapshotError> {
     if !workdir.is_dir() {
         return Err(SnapshotError::NotADirectory {
             path: workdir.to_path_buf(),
@@ -372,7 +385,7 @@ pub fn snapshot_workspace_with_ledger(
         },
     );
     walk_dir(workdir, Path::new(""), &rel_excludes, ledger, &mut entries)?;
-    snapshot_git_integrity(workdir, &mut entries)?;
+    snapshot_git_integrity(workdir, git_dirs, &mut entries)?;
     let root_sha256 = compute_root_sha256(&entries);
     Ok(WorkspaceSnapshot {
         root_sha256,

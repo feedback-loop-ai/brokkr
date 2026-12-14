@@ -1647,3 +1647,49 @@ fn snapshot_preserves_live_index_permissions_after_concurrent_chmod() {
         "snapshot must preserve live .git/index permissions read under index.lock"
     );
 }
+
+#[test]
+fn ambient_content_filter_preflight_from_subdirectory_refuses_sibling_lfs_driver() {
+    let dir = test_tempdir();
+    let repo = dir.path().join("checkout");
+    let sub = repo.join("packages/app");
+    let sibling = repo.join("sibling");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    init_repo_without_identity(&repo);
+    std::fs::write(sub.join("note.txt"), "v1\n").unwrap();
+    std::fs::write(sibling.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+    std::fs::write(sibling.join("big.bin"), "payload-v1\n").unwrap();
+    git_ok(&repo, &["add", "."]);
+    git_ok(&repo, &["commit", "-m", "add subdir and sibling lfs asset"]);
+    // Modify the tracked sibling file so a subsequent `git status` would invoke the filter.
+    std::fs::write(sibling.join("big.bin"), "payload-v2\n").unwrap();
+
+    let marker = dir.path().join("lfs-clean-ran");
+    let global_cfg = dir.path().join("global.gitconfig");
+    std::fs::write(
+        &global_cfg,
+        format!(
+            "[filter \"lfs\"]\n\tclean = sh -c 'touch \"{}\"' --\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+
+    let err = refuse_active_content_filters(|| {
+        let mut cmd = git_in_worktree(&sub);
+        cmd.env_remove("GIT_CONFIG_SYSTEM")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global_cfg);
+        cmd
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.lfs.clean"),
+        "expected ambient filter.lfs.clean refusal from subdirectory, got {err:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "preflight must refuse sibling-bound ambient filter without executing it"
+    );
+}

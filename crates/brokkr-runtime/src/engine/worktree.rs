@@ -2,7 +2,7 @@
 //! (0093 ruling 6).
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use brokkr_core::realms::Boundary;
@@ -213,6 +213,7 @@ pub(crate) fn git_head_in_snapshot(repo: &Path) -> Option<String> {
 pub(super) enum GitCandidate {
     Present { head: String, tree: String },
     NoCommit,
+    OwnershipRefused,
     UnreadableTree,
 }
 
@@ -220,6 +221,7 @@ pub(super) enum GitCandidate {
 enum MissingCandidateProbe {
     NotAGitRepo,
     UnbornHead,
+    OwnershipRefused,
     Unreadable,
 }
 
@@ -237,6 +239,7 @@ fn parse_candidate(
         MissingCandidateProbe::NotAGitRepo | MissingCandidateProbe::UnbornHead => {
             GitCandidate::NoCommit
         }
+        MissingCandidateProbe::OwnershipRefused => GitCandidate::OwnershipRefused,
         MissingCandidateProbe::Unreadable => GitCandidate::UnreadableTree,
     }
 }
@@ -245,25 +248,11 @@ fn is_unborn_symref(refname: Option<&str>) -> bool {
     refname.is_some_and(|name| name.starts_with("refs/"))
 }
 
-/// Whether `repo/.git` marks a local repository boundary that upward Git
-/// discovery must not cross (#1570). Gitfiles, symlinks (including dangling
-/// ones), unreadable directories, and non-empty directories (including a
-/// repository whose `HEAD` is corrupt) all bound discovery. A completely empty
-/// `.git/` directory does not, matching Git so a planted empty `sub/.git/`
-/// inside a subdirectory of a repository cannot blind the gate tree check.
+/// Delegate local `.git` boundary detection to the single shared helper in
+/// `brokkr-hands` so `safe.directory` anchoring and discovery checks agree
+/// (decision 0071 ruling 5; #1570).
 fn has_local_git(repo: &Path) -> bool {
-    let dot_git = repo.join(".git");
-    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
-        return false;
-    };
-    !meta.is_dir() || is_non_empty_or_unreadable_dir(std::fs::read_dir(&dot_git))
-}
-
-fn is_non_empty_or_unreadable_dir(read: std::io::Result<std::fs::ReadDir>) -> bool {
-    match read {
-        Ok(mut entries) => entries.next().is_some(),
-        Err(_) => true,
-    }
+    brokkr_hands::hands::has_local_git(repo)
 }
 
 /// Verify Git's reported `--show-toplevel` resolves to the exact same canonical
@@ -340,14 +329,69 @@ fn rev_parse_bounded(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<Str
     bounded_tail(repo, stdout.as_deref(), specs.len())
 }
 
-fn probe_missing_candidate(repo: &Path, trust: GitTrust) -> MissingCandidateProbe {
+fn is_ownership_refusal(stderr: &[u8]) -> bool {
+    const MARKER: &[u8] = b"detected dubious ownership";
+    stderr.windows(MARKER.len()).any(|window| window == MARKER)
+}
+
+fn rev_parse_output(
+    repo: &Path,
+    specs: &[&str],
+    trust: GitTrust,
+) -> std::io::Result<std::process::Output> {
+    let mut cmd = rev_parse_command(repo, specs, trust);
+    cmd.env("LC_ALL", "C");
+    cmd.output()
+}
+
+fn classify_local_toplevel(
+    repo: &Path,
+    out: std::io::Result<std::process::Output>,
+) -> Option<MissingCandidateProbe> {
+    let Ok(out) = out else {
+        return Some(MissingCandidateProbe::Unreadable);
+    };
+    if out.status.success() {
+        (!same_canonical_toplevel(repo, Some(&out.stdout)))
+            .then_some(MissingCandidateProbe::Unreadable)
+    } else if is_ownership_refusal(&out.stderr) {
+        Some(MissingCandidateProbe::OwnershipRefused)
+    } else {
+        Some(MissingCandidateProbe::Unreadable)
+    }
+}
+
+fn classify_missing_git_dir(
+    out: std::io::Result<std::process::Output>,
+    enclosing_git: bool,
+) -> Option<MissingCandidateProbe> {
+    let Ok(out) = out else {
+        return Some(MissingCandidateProbe::Unreadable);
+    };
+    if out.status.success() {
+        return None;
+    }
+    if is_ownership_refusal(&out.stderr) {
+        Some(MissingCandidateProbe::OwnershipRefused)
+    } else if enclosing_git {
+        Some(MissingCandidateProbe::Unreadable)
+    } else {
+        Some(MissingCandidateProbe::NotAGitRepo)
+    }
+}
+
+fn probe_git_presence(repo: &Path, trust: GitTrust) -> Option<MissingCandidateProbe> {
     if has_local_git(repo) {
-        let top = command_stdout_bytes(rev_parse_command(repo, &["--show-toplevel"], trust));
-        if !same_canonical_toplevel(repo, top.as_deref()) {
-            return MissingCandidateProbe::Unreadable;
-        }
-    } else if rev_parse_scoped(repo, &["--git-dir"], trust).is_none() {
-        return MissingCandidateProbe::NotAGitRepo;
+        classify_local_toplevel(repo, rev_parse_output(repo, &["--show-toplevel"], trust))
+    } else {
+        let enclosing_git = repo.ancestors().any(has_local_git);
+        classify_missing_git_dir(rev_parse_output(repo, &["--git-dir"], trust), enclosing_git)
+    }
+}
+
+fn probe_missing_candidate(repo: &Path, trust: GitTrust) -> MissingCandidateProbe {
+    if let Some(early) = probe_git_presence(repo, trust) {
+        return early;
     }
     let head_missing = rev_parse_scoped(repo, &["--verify", "HEAD"], trust).is_none();
     let symref = git_stdout(repo, &["symbolic-ref", "-q", "HEAD"], trust);
@@ -400,6 +444,78 @@ pub(super) fn git_dirty_with_excludes_under(
     matches!(
         read_tree_with_excludes_under(repo, untracked, excludes, boundary),
         TreeReading::Dirty | TreeReading::Unrun
+    )
+}
+
+fn parse_git_dir_pair(stdout: &[u8]) -> Option<(PathBuf, PathBuf)> {
+    let trimmed = stdout.strip_suffix(b"\n")?;
+    let mut lines = trimmed.split(|&byte| byte == b'\n');
+    let git_dir = lines.next().filter(|line| !line.is_empty())?;
+    let common_dir = lines.next().filter(|line| !line.is_empty())?;
+    if lines.next().is_some() {
+        return None;
+    }
+    Some((
+        PathBuf::from(OsStr::from_bytes(git_dir)),
+        PathBuf::from(OsStr::from_bytes(common_dir)),
+    ))
+}
+
+fn parse_bounded_git_dir_pair(repo: &Path, stdout: &[u8]) -> Option<(PathBuf, PathBuf)> {
+    let split_at = stdout.iter().position(|&byte| byte == b'\n')?;
+    let top = &stdout[..split_at];
+    if !same_canonical_dir(repo, top) {
+        return None;
+    }
+    parse_git_dir_pair(&stdout[split_at + 1..])
+}
+
+fn classify_ro_guard_git_dirs(
+    workdir: &Path,
+    local_git: bool,
+    enclosing_git: bool,
+    out: std::io::Result<std::process::Output>,
+) -> std::io::Result<Option<(PathBuf, PathBuf)>> {
+    let out = out?;
+    if out.status.success() {
+        let parsed = if local_git {
+            parse_bounded_git_dir_pair(workdir, &out.stdout)
+        } else {
+            parse_git_dir_pair(&out.stdout)
+        };
+        return parsed
+            .map(Some)
+            .ok_or_else(|| std::io::Error::other("malformed or escaped git directory"));
+    }
+    if local_git || enclosing_git || is_ownership_refusal(&out.stderr) {
+        return Err(std::io::Error::other("git directory unreadable"));
+    }
+    Ok(None)
+}
+
+/// Resolve the exact `(git_dir, common_dir)` that HEAD and tree reads observe
+/// for `workdir` under `GitTrust::Container` (decision 0142 ruling 4;
+/// decision 0162 ruling 4). Fails closed when `workdir` is inside a checkout
+/// whose Git directory cannot be read, or when a local `.git` boundary would
+/// otherwise escape upward.
+pub(crate) fn git_dirs_for_ro_guard(workdir: &Path) -> std::io::Result<Option<(PathBuf, PathBuf)>> {
+    let local_git = has_local_git(workdir);
+    let specs: &[&str] = if local_git {
+        &[
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-dir",
+            "--git-common-dir",
+        ]
+    } else {
+        &["--path-format=absolute", "--git-dir", "--git-common-dir"]
+    };
+    let enclosing_git = !local_git && workdir.ancestors().any(has_local_git);
+    classify_ro_guard_git_dirs(
+        workdir,
+        local_git,
+        enclosing_git,
+        rev_parse_output(workdir, specs, GitTrust::Container),
     )
 }
 

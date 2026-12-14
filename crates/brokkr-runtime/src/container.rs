@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
-    snapshot_workspace_with_ledger, ContainerHandsPolicy, ContainerProfile, ContainerProfileError,
-    HandsBoundary, NetworkIsolation, SealedContainer, ServeOptions, SnapshotError,
-    WorkspaceSnapshot, CONTAINER_PROFILE_FILE,
+    snapshot_workspace_with_git_dirs, ContainerHandsPolicy, ContainerProfile,
+    ContainerProfileError, HandsBoundary, NetworkIsolation, SealedContainer, ServeOptions,
+    SnapshotError, WorkspaceSnapshot, CONTAINER_PROFILE_FILE,
 };
 use thiserror::Error;
 
@@ -437,8 +437,22 @@ pub(crate) fn snapshot_for_ro_guard(
     excludes: &[PathBuf],
     ledger: Option<&Path>,
 ) -> Result<WorkspaceSnapshot, SnapshotError> {
+    if !workdir.is_dir() {
+        return Err(SnapshotError::NotADirectory {
+            path: workdir.to_path_buf(),
+        });
+    }
+    let git_dirs = crate::engine::worktree::git_dirs_for_ro_guard(workdir).map_err(|source| {
+        SnapshotError::Io {
+            path: workdir.to_path_buf(),
+            source,
+        }
+    })?;
     let refs: Vec<&Path> = excludes.iter().map(PathBuf::as_path).collect();
-    snapshot_workspace_with_ledger(workdir, &refs, ledger)
+    let git_dirs_ref = git_dirs
+        .as_ref()
+        .map(|(git_dir, common_dir)| (git_dir.as_path(), common_dir.as_path()));
+    snapshot_workspace_with_git_dirs(workdir, &refs, ledger, git_dirs_ref)
 }
 
 /// Compare before- and after-snapshots and encode any workspace mutation or

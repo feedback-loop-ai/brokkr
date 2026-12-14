@@ -744,6 +744,7 @@ pub fn brokkr_hands::hands::git_command_for(&std::path::Path, brokkr_protocol::h
 pub fn brokkr_hands::hands::git_facts(&std::path::Path) -> brokkr_hands::hands::GitFacts
 pub fn brokkr_hands::hands::git_facts_for(&std::path::Path, brokkr_protocol::hands_data::container::HandsBoundary) -> brokkr_hands::hands::GitFacts
 pub fn brokkr_hands::hands::handle(&str, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_hands::hands::Executor) -> core::option::Option<serde_json::value::Value>
+pub fn brokkr_hands::hands::has_local_git(&std::path::Path) -> bool
 pub fn brokkr_hands::hands::home_dir(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> std::path::PathBuf
 pub fn brokkr_hands::hands::ids() -> (u32, u32)
 pub fn brokkr_hands::hands::io_context<T>(core::io::error::Result<T>, &str) -> core::result::Result<T, alloc::string::String>
@@ -783,6 +784,7 @@ pub fn brokkr_hands::hands::server_environment() -> impl core::iter::traits::ite
 pub fn brokkr_hands::hands::skip_boundary_proof(bool, &str)
 pub fn brokkr_hands::hands::snapshot_workspace(&std::path::Path) -> core::result::Result<brokkr_hands::hands::WorkspaceSnapshot, brokkr_hands::hands::SnapshotError>
 pub fn brokkr_hands::hands::snapshot_workspace_excluding(&std::path::Path, &[&std::path::Path]) -> core::result::Result<brokkr_hands::hands::WorkspaceSnapshot, brokkr_hands::hands::SnapshotError>
+pub fn brokkr_hands::hands::snapshot_workspace_with_git_dirs(&std::path::Path, &[&std::path::Path], core::option::Option<&std::path::Path>, core::option::Option<(&std::path::Path, &std::path::Path)>) -> core::result::Result<brokkr_hands::hands::WorkspaceSnapshot, brokkr_hands::hands::SnapshotError>
 pub fn brokkr_hands::hands::snapshot_workspace_with_ledger(&std::path::Path, &[&std::path::Path], core::option::Option<&std::path::Path>) -> core::result::Result<brokkr_hands::hands::WorkspaceSnapshot, brokkr_hands::hands::SnapshotError>
 pub fn brokkr_hands::hands::stage_seat_store(&brokkr_hands::hands::GitScope) -> core::result::Result<brokkr_hands::hands::SeatGitStore, brokkr_hands::hands::StoreError>
 pub fn brokkr_hands::hands::stage_seat_store_for_box(&brokkr_hands::hands::GitScope, core::option::Option<&str>, brokkr_hands::hands::BranchPolicy) -> core::result::Result<brokkr_hands::hands::SeatGitStore, brokkr_hands::hands::StoreError>

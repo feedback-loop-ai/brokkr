@@ -512,3 +512,37 @@ fn candidate_reading_refuses_checkout_during_status() {
         "{tree_drift:?}"
     );
 }
+
+#[test]
+fn ownership_refusal_fails_verified_witness_check_and_parks_bind_and_hold() {
+    assert_eq!(
+        candidate_reading_with(|| GitCandidate::OwnershipRefused, || TreeReading::Clean),
+        CandidateReading::OwnershipRefused
+    );
+
+    let mut bind_payload = json!({"next": "review", "severity": "soft", "inputs": {}});
+    apply_bind_reading(CandidateReading::OwnershipRefused, &mut bind_payload);
+    assert_eq!(
+        (&bind_payload["next"], &bind_payload["problem"]),
+        (&Value::Null, &json!(CANDIDATE_OWNERSHIP_REFUSED))
+    );
+
+    let (_dir, engine, verified_state) = fixture();
+    let no_witness = after_verify(&json!({"inputs": {}}));
+    let check_without =
+        engine.check_verified_witness("ship", &no_witness, || CandidateReading::OwnershipRefused);
+    assert_eq!(check_without, VerifiedWitnessCheck::OwnershipRefused);
+    assert_eq!(
+        engine.check_verified_witness("ship", &verified_state, || {
+            CandidateReading::OwnershipRefused
+        }),
+        VerifiedWitnessCheck::OwnershipRefused
+    );
+
+    let mut hold_payload = json!({"next": "done", "severity": "soft", "inputs": {}});
+    apply_witness_check(check_without, &mut hold_payload);
+    assert_eq!(
+        (&hold_payload["next"], &hold_payload["problem"]),
+        (&Value::Null, &json!(CANDIDATE_OWNERSHIP_REFUSED))
+    );
+}

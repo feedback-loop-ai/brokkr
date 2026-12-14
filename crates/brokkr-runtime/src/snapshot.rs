@@ -526,12 +526,15 @@ fn bound_ambient_filter(
     ambient_drivers: &BTreeMap<Vec<u8>, Vec<u8>>,
 ) -> Result<Option<String>, SnapshotError> {
     let mut ls = git();
+    ls.env_remove("GIT_LITERAL_PATHSPECS");
     ls.args([
         "ls-files",
         "-z",
         "--cached",
         "--others",
         "--exclude-standard",
+        "--",
+        ":/",
     ]);
     let paths = git_stdout(ls, "ls-files")?;
     if paths.is_empty() {
