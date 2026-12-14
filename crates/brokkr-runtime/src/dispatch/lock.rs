@@ -28,8 +28,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use brokkr_store::ports::{DynJournal, PortLock, PortLockOutcome};
-use brokkr_store::{Generation, Store, StoreError};
+use brokkr_store::ports::{CoordinationStore, DynJournal, PortLock, PortLockOutcome};
+use brokkr_store::{EntryId, Generation, Store, StoreError};
 use rustix::fs::{fstat, CWD};
 use uuid::Uuid;
 
@@ -326,6 +326,16 @@ pub struct PortDispatcher {
 impl PortDispatcher {
     pub(super) fn guarded<T>(&self, write: impl FnOnce() -> T) -> T {
         self._lock.guarded(write)
+    }
+
+    /// Record the detached driver spawn under this dispatcher's commit guard.
+    pub fn record_spawned(
+        &self,
+        coordination: &dyn CoordinationStore,
+        entry: EntryId,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        self.guarded(|| coordination.queue_spawn_port(entry, &self.worker, self.generation, reason))
     }
 
     /// Hand the underlying dispatch lock guard to a caller that owns its
