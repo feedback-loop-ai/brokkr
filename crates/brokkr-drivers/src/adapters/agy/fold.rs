@@ -604,7 +604,7 @@ pub(super) fn unconfirmed(
     refused("model_unconfirmed", &words, seen)
 }
 
-/// The signed-out refusal (decision 0163 ruling 2): short enough (81 chars)
+/// The signed-out refusal (decision 0171 ruling 2): short enough (81 chars)
 /// that both filenames stay intact inside `REFUSAL_TEXT_LIMIT` (160) behind
 /// any [`NAMED`] (40-char) status.
 pub(super) fn signed_out(seen: &Seen) -> PreSessionRefusal {

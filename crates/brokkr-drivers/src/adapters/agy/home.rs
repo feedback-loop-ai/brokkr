@@ -159,7 +159,7 @@ pub(super) fn made(homes: Homes<'_>, written: Written<'_>) -> Result<Home, Launc
 
 /// The operator's non-empty login file: [`LOGIN`] when it exists with nonzero
 /// length, otherwise [`UNIFIED_LOGIN`] when it exists with nonzero length
-/// (#1720, decision 0163 rulings 1 and 2). Only metadata length is checked;
+/// (#1720, decision 0171 rulings 1 and 2). Only metadata length is checked;
 /// neither file's content is read.
 fn operator_login(operator: &Path) -> Result<PathBuf, LaunchError> {
     let state = operator.join(STATE);
