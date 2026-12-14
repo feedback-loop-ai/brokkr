@@ -534,7 +534,7 @@ fn invoke_with(
         result_exists,
     } = concluded(fold, ended, session_meta, input, bindings, launch_terminal);
     if let Some(notice) = planned.restore_notice {
-        keep::report_notice(&mut outcome, &notice);
+        keep::report_notice(&mut outcome, &notice, bindings);
     }
     let refused_to_start = outcome.as_ref().is_ok_and(|inv| {
         super::lost::refusal_to_start(

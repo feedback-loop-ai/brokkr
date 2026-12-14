@@ -723,21 +723,16 @@ fn masked_reference_keeps_nothing_and_records_none() {
             json!({"kind": "none", "locator": "", "home": ""}),
             "{label}"
         );
-        assert_eq!(
-            inv.stderr,
-            format!("{}\n", KeepNotice::ReferenceMasked),
-            "{label}"
+        let expected_notice = crate::adapters::escapes::plain_evidence(
+            KeepNotice::ReferenceMasked.to_string().as_bytes(),
+            &bindings,
         );
-        if !KeepNotice::ReferenceMasked
-            .to_string()
-            .contains(secret_value)
-        {
-            assert!(
-                !inv.stderr.contains(secret_value),
-                "{label}: {}",
-                inv.stderr
-            );
-        }
+        assert_eq!(inv.stderr, format!("{expected_notice}\n"), "{label}");
+        assert!(
+            !inv.stderr.contains(secret_value),
+            "{label}: {}",
+            inv.stderr
+        );
         assert!(!kept.exists(), "{label}: direct drive must keep nothing");
     }
 }
