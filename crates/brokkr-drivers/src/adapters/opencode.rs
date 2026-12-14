@@ -19,6 +19,7 @@ use crate::secret;
 use crate::{PreSessionRefusal, RefusalClass};
 
 mod export;
+pub(crate) use export::WarmMismatch;
 mod session;
 pub(crate) use session::kept_directory;
 mod wire;
@@ -70,8 +71,14 @@ pub(crate) enum TurnError {
     Substitution { expected: String, served: String },
     #[error("opencode result file already existed before the turn started")]
     StaleResult,
-    #[error("opencode result path holds a {0}, not a regular file")]
-    NonFileResult(ResultEntryKind),
+    #[error(
+        "opencode result path holds a {kind}, not a regular file{after}",
+        after = .after.map(|cause| format!(" (after {})", cause.message())).unwrap_or_default()
+    )]
+    NonFileResult {
+        kind: ResultEntryKind,
+        after: Option<WarmMismatch>,
+    },
     #[error("opencode cannot bind the configuration variable {0}")]
     Binding(String),
     #[error(transparent)]
@@ -246,7 +253,7 @@ fn invoke_turn(
     Ok(invocation)
 }
 
-fn result_path(input: &Value) -> Option<&Path> {
+pub(super) fn result_path(input: &Value) -> Option<&Path> {
     input
         .get("result_path")
         .and_then(Value::as_str)
@@ -264,10 +271,21 @@ fn inspect_result(path: &Path) -> Result<Option<std::fs::FileType>, std::io::Err
 fn require_absent(path: Option<&Path>) -> Result<(), TurnError> {
     match path.map(inspect_result) {
         None | Some(Ok(None)) => Ok(()),
-        Some(Ok(Some(kind))) if !kind.is_file() => {
-            Err(TurnError::NonFileResult(ResultEntryKind::of(kind)))
-        }
+        Some(Ok(Some(kind))) if !kind.is_file() => Err(TurnError::NonFileResult {
+            kind: ResultEntryKind::of(kind),
+            after: None,
+        }),
         Some(_) => Err(TurnError::StaleResult),
+    }
+}
+
+pub(super) fn post_turn_result_error(path: Option<&Path>, mismatch: WarmMismatch) -> TurnError {
+    match path.map(inspect_result) {
+        Some(Ok(Some(kind))) if !kind.is_file() => TurnError::NonFileResult {
+            kind: ResultEntryKind::of(kind),
+            after: Some(mismatch),
+        },
+        _ => mismatch.error(),
     }
 }
 
@@ -323,7 +341,7 @@ fn run_turn(
 }
 
 /// Classify captured diagnostics in place. Only validated server names leave the driver.
-fn check_logs(stderr: &[u8], boxed: bool) -> Result<(), TurnError> {
+pub(crate) fn check_logs(stderr: &[u8], boxed: bool) -> Result<(), TurnError> {
     let text = without_ansi(&String::from_utf8_lossy(stderr));
     for line in text.lines() {
         if line.contains("configuration normalization diagnostic") {

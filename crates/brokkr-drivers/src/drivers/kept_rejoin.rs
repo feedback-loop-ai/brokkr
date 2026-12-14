@@ -141,6 +141,24 @@ pub(crate) fn checked_retraction<E>(
     Ok(row)
 }
 
+/// Build and verify a cold-decline launch row without emitting it so callers
+/// can prove before spawn that the decline token publishes unmasked.
+pub(crate) fn checked_decline<E>(
+    driver: AdapterKind,
+    kind: &'static str,
+    reason: &Decline,
+    bindings: &[BoundSecret],
+    masked: E,
+) -> Result<Emitted, E> {
+    let plan = LaunchPlan::cold(Vec::new(), kind, Some(reason.token()));
+    let hold = LaunchHold::new(driver.command_name(), plan);
+    let row = hold.build_launch_row(false, None, None);
+    if masks(driver, &row, bindings) {
+        return Err(masked);
+    }
+    Ok(row)
+}
+
 pub(crate) fn publish_decline<E>(
     driver: AdapterKind,
     kind: &'static str,
@@ -152,12 +170,7 @@ pub(crate) fn publish_decline<E>(
     let Some(reason) = reason else {
         return Ok(());
     };
-    let plan = LaunchPlan::cold(Vec::new(), kind, Some(reason.token()));
-    let hold = LaunchHold::new(driver.command_name(), plan);
-    let row = hold.build_launch_row(false, None, None);
-    if masks(driver, &row, bindings) {
-        return Err(masked);
-    }
+    let row = checked_decline(driver, kind, reason, bindings, masked)?;
     emit(&row);
     Ok(())
 }

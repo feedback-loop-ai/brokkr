@@ -1,16 +1,21 @@
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use brokkr_core::seat::{
     is_clean_transcript_path, OPENCODE_TRANSCRIPT_KIND, TRANSCRIPT_SOURCE_CAP,
 };
 
-use super::super::{AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession};
-use super::export::Export;
-use super::{check_logs, decline_diagnostic, spawn_fed_clean, Emitted, Fold, Plan, TurnError};
+use super::super::{lost, AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession};
+use super::export::{Export, WarmExport};
+use super::{
+    check_logs, decline_diagnostic, post_turn_result_error, result_path, spawn_fed_clean, Emitted,
+    Fold, Plan, TurnError,
+};
 use crate::adapters::spawn::FoldDisposition;
 use crate::adapters::stderr::StderrEnd;
-use crate::drivers::kept_rejoin::{checked_retraction, masks, publish_decline, Decline};
+use crate::drivers::kept_rejoin::{
+    checked_decline, checked_retraction, masks, publish_decline, Decline,
+};
 use crate::drivers::opencode::launch::{LaunchError, Store, INVOCATION_FLAGS, REJOIN};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::{secret, transcript::Transcript};
@@ -56,27 +61,14 @@ impl TurnProof {
             }
         };
         match preflight(plan, ctx, &id) {
-            Ok(before) => {
-                let retraction = checked_retraction(
-                    AdapterKind::Opencode,
-                    OPENCODE_TRANSCRIPT_KIND,
-                    &id,
-                    &version,
-                    ctx.bindings,
-                    TurnError::MaskedAddress,
-                )?;
-                Ok(Self::Warm(Box::new(RejoinProof {
-                    version,
-                    before,
-                    retraction,
-                })))
-            }
-            Err(error) => {
+            Ok(before) => prepare_warm(plan, ctx, &id, version, before),
+            Err(error) if is_preflight_decline(&error) => {
                 plan.decline_rejoin(ctx.bin, Decline::instance_changed(error))?;
                 Ok(Self::Cold {
                     version: Some(version),
                 })
             }
+            Err(error) => Err(error),
         }
     }
 
@@ -88,17 +80,7 @@ impl TurnProof {
         emit: &mut dyn FnMut(&Emitted),
     ) -> Result<ConfirmedTurn, TurnError> {
         let bytes = export_bytes(plan, ctx, &fold.session)?;
-        let export = Export::read(&bytes, &fold.session)?;
-        if plan.transcript {
-            plan.store.require_database()?;
-            self.verify_turn(
-                &export,
-                &plan.directory,
-                fold.finished_message.as_deref(),
-                ctx.bindings,
-                emit,
-            )?;
-        }
+        let export = self.verify_post_turn(&bytes, plan, ctx, fold, emit)?;
         export.verify_pin(&plan.pin)?;
         if plan.transcript {
             plan.store.publish(&bytes).map_err(TurnError::Keep)?;
@@ -108,23 +90,36 @@ impl TurnProof {
         })
     }
 
-    fn verify_turn(
+    fn verify_post_turn(
         &self,
-        export: &Export,
-        directory: &Path,
-        message: Option<&str>,
-        bindings: &[secret::BoundSecret],
+        bytes: &[u8],
+        plan: &Plan,
+        ctx: &LaunchContext<'_>,
+        fold: &Fold,
         emit: &mut dyn FnMut(&Emitted),
-    ) -> Result<(), TurnError> {
+    ) -> Result<Export, TurnError> {
+        let message = fold.finished_message.as_deref();
         match self {
-            Self::Cold { .. } => export.verify_turn(directory, None, message),
+            Self::Cold { .. } => {
+                let export = Export::read(bytes, &fold.session)?;
+                if plan.transcript {
+                    plan.store.require_database()?;
+                    export.verify_turn(&plan.directory, None, message)?;
+                }
+                Ok(export)
+            }
             Self::Warm(rejoin) => {
-                match export.verify_turn(directory, Some(&rejoin.before), message) {
-                    Err(TurnError::ExportHistory) => {
-                        decline_after_turn(&rejoin.retraction, bindings, emit)?;
-                        Err(TurnError::ExportHistory)
+                match Export::check_warm(bytes, &fold.session, &plan.directory, &rejoin.before)? {
+                    WarmExport::Confirmed(export) => {
+                        plan.store.require_database()?;
+                        export.verify_appended(Some(&rejoin.before), message)?;
+                        Ok(export)
                     }
-                    other => other,
+                    WarmExport::Declined(mismatch) => {
+                        let decline = Decline::instance_changed(mismatch.error());
+                        decline_after_turn(&rejoin.retraction, &decline, ctx.bindings, emit)?;
+                        Err(post_turn_result_error(result_path(ctx.input), mismatch))
+                    }
                 }
             }
         }
@@ -138,27 +133,76 @@ impl TurnProof {
     }
 }
 
+fn prepare_warm(
+    plan: &mut Plan,
+    ctx: &LaunchContext<'_>,
+    id: &str,
+    version: String,
+    before: Export,
+) -> Result<TurnProof, TurnError> {
+    let decline_probe = Decline::instance_changed(TurnError::ExportHistory);
+    let retraction = checked_retraction(
+        AdapterKind::Opencode,
+        OPENCODE_TRANSCRIPT_KIND,
+        id,
+        &version,
+        ctx.bindings,
+        TurnError::MaskedAddress,
+    );
+    let decline_ok = checked_decline(
+        AdapterKind::Opencode,
+        OPENCODE_TRANSCRIPT_KIND,
+        &decline_probe,
+        ctx.bindings,
+        TurnError::MaskedAddress,
+    );
+    match (retraction, decline_ok) {
+        (Ok(retraction), Ok(_)) => Ok(TurnProof::Warm(Box::new(RejoinProof {
+            version,
+            before,
+            retraction,
+        }))),
+        _ => {
+            plan.decline_rejoin(ctx.bin, Decline::Restrictions)?;
+            Ok(TurnProof::Cold {
+                version: Some(version),
+            })
+        }
+    }
+}
+
+fn is_preflight_decline(error: &TurnError) -> bool {
+    matches!(
+        error,
+        TurnError::Export
+            | TurnError::ExportSession
+            | TurnError::ExportDirectory
+            | TurnError::ExportHistory
+            | TurnError::Substitution { .. }
+            | TurnError::Keep(_)
+    )
+}
+
 fn decline_after_turn(
     retraction: &Emitted,
+    decline: &Decline,
     bindings: &[secret::BoundSecret],
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<(), TurnError> {
-    let decline = Decline::instance_changed(TurnError::ExportHistory);
-    eprintln!("{}", decline_diagnostic(&decline, bindings));
+    eprintln!("{}", decline_diagnostic(decline, bindings));
+    emit(retraction);
     publish_decline(
         AdapterKind::Opencode,
         OPENCODE_TRANSCRIPT_KIND,
-        Some(&decline),
+        Some(decline),
         bindings,
-        &mut *emit,
+        emit,
         TurnError::MaskedAddress,
-    )?;
-    emit(retraction);
-    Ok(())
+    )
 }
 
 fn preflight(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Export, TurnError> {
-    let bytes = export_bytes(plan, ctx, id)?;
+    let bytes = lost::observing(|| export_bytes(plan, ctx, id))?;
     let export = Export::read(&bytes, id)?;
     if export.directory() != plan.directory {
         return Err(TurnError::ExportDirectory);
@@ -238,8 +282,8 @@ fn export_bytes(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Vec<u8
     let (output, halted) = read_export(fed.take_stdout());
     let (status, stderr) = fed.conclude(FoldDisposition::of(halted, true))?;
     let captured = stderr.take(halted);
-    complete_capture(halted, captured.end())?;
     check_logs(captured.bytes(), plan.boxed)?;
+    complete_capture(halted, captured.end())?;
     status.success().then_some(output).ok_or(TurnError::Export)
 }
 

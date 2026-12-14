@@ -75,7 +75,10 @@ impl HarnessDriver for OpencodeDriver {
     }
 }
 
-fn masked(error: impl std::fmt::Display, bindings: &[secret::BoundSecret]) -> DriverError {
+pub(super) fn masked(
+    error: impl std::fmt::Display,
+    bindings: &[secret::BoundSecret],
+) -> DriverError {
     let words = adapters::escapes::without_ansi(&error.to_string());
     DriverError::MaskedOpencode(secret::mask_projected(&words, bindings))
 }

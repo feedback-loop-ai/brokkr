@@ -345,6 +345,14 @@ fn history(root: &Path) {
     let mut lost = history.clone();
     lost["messages"].as_array_mut().unwrap().drain(..3);
     std::fs::write(root.join("lost-history.json"), lost.to_string()).unwrap();
+    let mut moved = history.clone();
+    moved["info"]["location"]["directory"] = json!(root.join("other-dir"));
+    std::fs::write(root.join("moved-dir.json"), moved.to_string()).unwrap();
+    std::fs::write(
+        root.join("config-warn.stderr"),
+        recording("cap-invalid-json-deny.stderr"),
+    )
+    .unwrap();
     history["messages"][4]["model"]["variant"] = json!("high");
     std::fs::write(root.join("wrong-pin.json"), history.to_string()).unwrap();
 }
@@ -361,10 +369,12 @@ case "$1" in
     [ "$2" = --standalone ] && [ "$3" = --print-logs ]
     [ -r "$OPENCODE_MODELS_PATH" ]
     printf 'version\n' >> version-calls
+    if [ -f version-config-warn ]; then cat config-warn.stderr >&2; fi
     if [ -f drift ]; then printf 'opencode v2.5.2\n'; else printf 'opencode v2.5.1\n'; fi
     ;;
 session)
     [ "$2" = export ] && [ "$3" = --standalone ] && [ "$4" = --print-logs ]
+    if [ -f export-config-warn ]; then cat config-warn.stderr >&2; fi
     if [ -f unavailable-export ] && [ "$(cat unavailable-export)" = "$OPENCODE_DB" ]; then exit 7; fi
     if [ -f detached-export ] && [ -f run-calls ]; then
         setsid sh -c 'echo $$ > export-child.pid; exec sleep 30' </dev/null >/dev/null 2>&1 &
@@ -388,13 +398,18 @@ run)
         if [ -f exit-seven ]; then exit 7; fi
         if [ -f wrong-pin ]; then replay wrong-pin.json > "$OPENCODE_DB"; fi
         if [ -f lost-history ]; then replay lost-history.json > "$OPENCODE_DB"; fi
+        if [ -f moved-dir ]; then replay moved-dir.json > "$OPENCODE_DB"; fi
         if [ -f append ]; then replay warm.json > "$OPENCODE_DB"; fi
         if [ -f warm-detached ]; then
             setsid sh -c 'echo $$ > warm-child.pid; exec sleep 30' </dev/null >/dev/null 2>&1 &
             while [ ! -s warm-child.pid ]; do sleep 0.01; done
         fi
         replay warm.ndjson
-        printf '{"result":"complete","notes":"warm"}' > result.json
+        if [ -f warm-result-dir ]; then
+            mkdir result.json
+        else
+            printf '{"result":"complete","notes":"warm"}' > result.json
+        fi
     else
         if [ ! -f kept-db ]; then
             printf '%s' "$HOME" > cold-home
@@ -1024,9 +1039,9 @@ fn assert_post_turn_decline(root: &Path, offer: &Value, report: &AttemptReport) 
         report.refusal, None,
         "post-turn decline must never classify as a pre-session refusal"
     );
-    let [.., launched, retracted] = report.checkpoints.as_slice() else {
+    let [.., retracted, launched] = report.checkpoints.as_slice() else {
         panic!(
-            "expected decline and retraction checkpoints: {:?}",
+            "expected retraction and decline checkpoints: {:?}",
             report.checkpoints
         );
     };
@@ -1048,21 +1063,27 @@ fn assert_post_turn_decline(root: &Path, offer: &Value, report: &AttemptReport) 
     );
 }
 
-fn run_post_turn_decline(
-    name: &str,
-    flags: &[&str],
-    check: impl FnOnce(&Path, &Value, &AttemptReport),
-) {
+fn staged_warm_offer(name: &str) -> Option<(tempfile::TempDir, std::path::PathBuf, Value)> {
     if !brokkr_protocol::process::in_its_own_engine(name) {
-        return;
+        return None;
     }
-    let (_temp, root) = resume_root();
+    let (temp, root) = resume_root();
     let cold = replay(&root);
     let home = store_home(&cold);
     std::fs::copy(home.join("session-export.json"), home.join("sessions.db")).unwrap();
     let _ = std::fs::remove_file(root.join("run-calls"));
     let _ = std::fs::remove_file(root.join("result.json"));
-    std::fs::write(root.join("lost-history"), "").unwrap();
+    Some((temp, root, cold))
+}
+
+fn run_post_turn_decline(
+    name: &str,
+    flags: &[&str],
+    check: impl FnOnce(&Path, &Value, &AttemptReport),
+) {
+    let Some((_temp, root, cold)) = staged_warm_offer(name) else {
+        return;
+    };
     for flag in flags {
         std::fs::write(root.join(flag), "").unwrap();
     }
@@ -1075,7 +1096,7 @@ fn run_post_turn_decline(
 fn post_turn_history_decline_refuses_without_cold_rerun_and_next_offer_is_cold() {
     run_post_turn_decline(
         "opencode_driver::post_turn_history_decline_refuses_without_cold_rerun_and_next_offer_is_cold",
-        &[],
+        &["lost-history"],
         |root, cold, _| {
             // Even when the warm turn wrote result.json, it is never accepted;
             // the next attempt starts cold and answers with a replacement root.
@@ -1099,7 +1120,7 @@ fn post_turn_history_decline_refuses_without_cold_rerun_and_next_offer_is_cold()
 fn post_turn_history_decline_reaps_warm_and_export_detached_descendants() {
     run_post_turn_decline(
         "opencode_driver::post_turn_history_decline_reaps_warm_and_export_detached_descendants",
-        &["warm-detached", "detached-export"],
+        &["lost-history", "warm-detached", "detached-export"],
         |root, _, _| {
             assert_pid_gone(&root.join("warm-child.pid"), "detached warm child");
             assert_pid_gone(&root.join("export-child.pid"), "detached export child");
@@ -1126,23 +1147,96 @@ fn pre_turn_decline_with_directory_at_result_path_journals_decline_and_refuses_d
     std::fs::write(&db, serde_json::to_vec(&export).unwrap()).unwrap();
 
     let report = resume_attempt(&root, Some(&cold));
+    let AttemptOutcome::Failed { error } = &report.outcome else {
+        panic!("pre-spawn directory at result path must refuse pre-session: {report:?}");
+    };
     assert!(
-        matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
-        "directory at result path must refuse: {report:?}"
+        error.contains("opencode result path holds a directory, not a regular file"),
+        "refusal must name the directory: {error}"
     );
     let launched = launch(&report);
     assert_eq!(launched["launch"], "cold");
     assert_eq!(launched["resume_refusal"], "instance-changed");
-    assert!(
-        report
-            .stderr
-            .contains("opencode result path holds a directory, not a regular file"),
-        "refusal must name the directory: {}",
-        report.stderr
-    );
     assert!(root.join("result.json").is_dir());
     assert!(
         !root.join("run-calls").exists(),
         "no opencode run child may spawn when result path holds a directory"
+    );
+}
+
+#[test]
+fn opencode_config_warning_in_version_probe_or_pre_turn_export_refuses_pre_session() {
+    let Some((_temp, root, cold)) = staged_warm_offer(
+        "opencode_driver::opencode_config_warning_in_version_probe_or_pre_turn_export_refuses_pre_session",
+    ) else {
+        return;
+    };
+    for flag in ["export-config-warn", "version-config-warn"] {
+        let _ = std::fs::remove_file(root.join("run-calls"));
+        let _ = std::fs::remove_file(root.join("result.json"));
+        std::fs::write(root.join(flag), "").unwrap();
+        let report = resume_attempt(&root, Some(&cold));
+        let AttemptOutcome::Failed { error } = &report.outcome else {
+            panic!("{flag}: config warning before turn must refuse pre-session: {report:?}");
+        };
+        assert!(
+            error.contains("opencode warned about configuration"),
+            "{flag}: {error}"
+        );
+        assert!(
+            !root.join("run-calls").exists(),
+            "{flag}: config warning before turn must not spawn opencode run"
+        );
+        assert!(
+            report
+                .checkpoints
+                .iter()
+                .all(|row| row.get("launch").is_none()),
+            "{flag}: config warning must never decline: {:?}",
+            report.checkpoints
+        );
+        std::fs::remove_file(root.join(flag)).unwrap();
+    }
+}
+
+#[test]
+fn post_turn_directory_mismatch_declines_retracts_and_names_directory() {
+    run_post_turn_decline(
+        "opencode_driver::post_turn_directory_mismatch_declines_retracts_and_names_directory",
+        &["moved-dir"],
+        |_, _, report| {
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode export names a different session directory"),
+                "refusal must name the directory mismatch: {}",
+                report.stderr
+            );
+        },
+    );
+}
+
+#[test]
+fn post_turn_decline_with_directory_at_result_path_journals_and_names_both_causes() {
+    run_post_turn_decline(
+        "opencode_driver::post_turn_decline_with_directory_at_result_path_journals_and_names_both_causes",
+        &["lost-history", "warm-result-dir"],
+        |root, _, report| {
+            assert!(root.join("result.json").is_dir());
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode result path holds a directory, not a regular file"),
+                "refusal must name the directory: {}",
+                report.stderr
+            );
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode export does not contain the recorded pre-turn history"),
+                "refusal must also name the post-turn decline cause: {}",
+                report.stderr
+            );
+        },
     );
 }

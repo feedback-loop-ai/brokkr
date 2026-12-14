@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use rustix::process::{test_kill_process, Pid};
 
 use super::version::{
-    observed_version_bounded, planning_probe_workdir, read_bounded_stdout_with, resolve_program,
-    wait_bounded_exit_with, VersionProbeCommand, VersionProbeLimits,
+    observed_version_bounded, observed_version_clean, planning_probe_workdir,
+    read_bounded_stdout_with, resolve_program, wait_bounded_exit_with, VersionProbeCommand,
+    VersionProbeLimits,
 };
 use crate::drivers::tests::helpers::{executable, shell_quote};
 
@@ -261,5 +262,60 @@ fn observed_version_stays_in_callers_process_group() {
     assert_eq!(
         probe_pgid, own_pgid,
         "version probe must inherit the caller's process group so process::attempts does not reap it as a stray"
+    );
+}
+
+#[test]
+fn observed_version_clean_captures_stderr_and_handles_spawn_errors() {
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let env = BTreeMap::new();
+
+    assert_eq!(
+        observed_version_clean(&[], root, &env, &[]),
+        (None, Vec::new())
+    );
+    assert_eq!(
+        observed_version_clean(
+            &[root.join("missing").display().to_string()],
+            root,
+            &env,
+            &[]
+        ),
+        (None, Vec::new())
+    );
+
+    let ok = executable(
+        root,
+        "clean-ok",
+        "#!/bin/sh
+printf 'warning on stderr\n' >&2
+printf 'opencode v2.5.1\n'
+",
+    );
+    let (version, stderr) = observed_version_clean(&[ok], root, &env, &[]);
+    assert_eq!(version.as_deref(), Some("2.5.1"));
+    assert_eq!(
+        stderr,
+        b"warning on stderr
+"
+    );
+
+    let fail = executable(
+        root,
+        "clean-fail",
+        "#!/bin/sh
+printf 'bad config\n' >&2
+exit 1
+",
+    );
+    let (version, stderr) = observed_version_clean(&[fail], root, &env, &[]);
+    assert_eq!(version, None);
+    assert_eq!(
+        stderr,
+        b"bad config
+"
     );
 }

@@ -172,26 +172,33 @@ pub(crate) fn observed_version_in(
 }
 
 /// Probe a launch whose environment is built from scratch, through the same
-/// command builder as its session. The caller shares the observed answer.
+/// command builder as its session. The caller shares the observed answer and
+/// inspects the captured stderr for configuration diagnostics.
 pub(crate) fn observed_version_clean(
     command: &[String],
     workdir: &Path,
     env: &BTreeMap<String, OsString>,
     bindings: &[secret::BoundSecret],
-) -> Option<String> {
-    probe_version_with(
-        || harness_command_clean(command, workdir, env, bindings),
-        VersionProbeLimits::DEFAULT,
-        |builder| {
-            run_with_cpu_budget(
-                builder,
-                CpuBudget::detect,
-                budget_with_affinity,
-                crate::process::spawned::spawn,
-            )
+) -> (Option<String>, Vec<u8>) {
+    lost::observing(|| {
+        let Some((mut child, stderr)) = harness_command_clean(command, workdir, env, bindings)
             .ok()
-        },
-    )
+            .and_then(|builder| {
+                super::spawn_draining_builder(
+                    builder,
+                    Stdio::null(),
+                    Stdio::piped(),
+                    super::spawn_stderr_thread,
+                )
+                .ok()
+            })
+        else {
+            return (None, Vec::new());
+        };
+        let version = collect_bounded_version(&mut child, VersionProbeLimits::DEFAULT);
+        let captured = stderr.take(version.is_none());
+        (version, captured.bytes().to_vec())
+    })
 }
 
 #[cfg(test)]

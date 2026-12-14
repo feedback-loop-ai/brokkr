@@ -139,6 +139,30 @@ impl Export {
         matches.then_some(()).ok_or(TurnError::ExportHistory)
     }
 
+    /// Decide once whether a warm turn's post-turn export confirmed the offered
+    /// session, directory and pre-turn history, or declined as a mismatch.
+    pub(super) fn check_warm(
+        bytes: &[u8],
+        session: &str,
+        directory: &Path,
+        before: &Self,
+    ) -> Result<WarmExport, TurnError> {
+        let export = match Self::read(bytes, session) {
+            Ok(export) => export,
+            Err(TurnError::ExportSession) => {
+                return Ok(WarmExport::Declined(WarmMismatch::Session));
+            }
+            Err(error) => return Err(error),
+        };
+        if export.directory() != directory {
+            return Ok(WarmExport::Declined(WarmMismatch::Directory));
+        }
+        if export.require_history(before).is_err() {
+            return Ok(WarmExport::Declined(WarmMismatch::History));
+        }
+        Ok(WarmExport::Confirmed(export))
+    }
+
     pub(super) fn verify_turn(
         &self,
         directory: &Path,
@@ -148,9 +172,19 @@ impl Export {
         if self.directory() != directory {
             return Err(TurnError::ExportDirectory);
         }
+        if let Some(before) = before {
+            self.require_history(before)?;
+        }
+        self.verify_appended(before, message)
+    }
+
+    pub(super) fn verify_appended(
+        &self,
+        before: Option<&Self>,
+        message: Option<&str>,
+    ) -> Result<(), TurnError> {
         let message = message.ok_or(TurnError::ExportTurn)?;
         let start = if let Some(before) = before {
-            self.require_history(before)?;
             if before.messages.iter().any(|old| old.fields.id == message) {
                 return Err(TurnError::ExportTurn);
             }
@@ -182,4 +216,34 @@ impl Export {
             );
         same_turn.then_some(()).ok_or(TurnError::ExportTurn)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WarmMismatch {
+    Session,
+    Directory,
+    History,
+}
+
+impl WarmMismatch {
+    pub(super) fn error(self) -> TurnError {
+        match self {
+            Self::Session => TurnError::ExportSession,
+            Self::Directory => TurnError::ExportDirectory,
+            Self::History => TurnError::ExportHistory,
+        }
+    }
+
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Session => "opencode export names a different session",
+            Self::Directory => "opencode export names a different session directory",
+            Self::History => "opencode export does not contain the recorded pre-turn history",
+        }
+    }
+}
+
+pub(super) enum WarmExport {
+    Confirmed(Export),
+    Declined(WarmMismatch),
 }

@@ -4,15 +4,13 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Added
 
-- **OpenCode 2.5.1** (#1704). Level 1, 2 and 3 seats use standalone
-  invocations, a pinned model and effort, and fail-closed configuration
-  checks. A kept session rejoins only when the export contains its prior
-  history.
-
-- **OpenCode sessions and transcripts** (#1654). Unboxed OpenCode work
-  seats can rejoin their confirmed session on the measured 1.19.6 shape.
-  The local transcript reader shows messages, reasoning and tool state
-  from the retained export.
+- **OpenCode 2.5.1 sessions and transcripts** (#1654, #1704). Level 1, 2
+  and 3 seats run OpenCode 2.5.1 with standalone invocations, a pinned
+  model and effort, and fail-closed configuration checks (1.19.6 is
+  refused as another major). Unboxed OpenCode work seats rejoin their
+  confirmed session on the measured 2.5.1 shape only when the export
+  contains its prior history. The local transcript reader shows
+  messages, reasoning and tool state from the retained export.
 
 - **Boxed hands for opencode** (#1655). Listed provisional work and
   review offices can use the engine's workspace tool with native

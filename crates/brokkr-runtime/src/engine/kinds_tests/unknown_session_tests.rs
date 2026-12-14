@@ -320,7 +320,7 @@ fn assert_opencode_post_turn_decline(
         .unwrap();
     assert_eq!(
         &steps[steps.len() - 2..],
-        ["harness-started", "root-retracted"]
+        ["root-retracted", "harness-started"]
     );
     assert_eq!(
         (&declined["launch"], &declined["resume_refusal"]),

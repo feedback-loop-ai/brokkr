@@ -105,3 +105,208 @@ fn export_stdout_read_error_and_overflow_each_halt_capture() {
     assert!(halted);
     assert_eq!(read_export(&b"export"[..]), (b"export".to_vec(), false));
 }
+
+#[test]
+fn preflight_decline_classifies_only_history_and_store_mismatches() {
+    let declines = [
+        TurnError::Export,
+        TurnError::ExportSession,
+        TurnError::ExportDirectory,
+        TurnError::ExportHistory,
+        TurnError::Substitution {
+            expected: "a".into(),
+            served: "b".into(),
+        },
+        TurnError::Keep(std::io::Error::new(std::io::ErrorKind::NotFound, "gone")),
+    ];
+    for error in &declines {
+        assert!(is_preflight_decline(error), "{error:?}");
+    }
+    let refusals = [
+        TurnError::ConfigWarning,
+        TurnError::HandsUnavailable("brokkr".into()),
+        TurnError::SoftDenial,
+        TurnError::Launch(LaunchError::Service(PathBuf::from("/state/service.json"))),
+    ];
+    for error in &refusals {
+        assert!(!is_preflight_decline(error), "{error:?}");
+    }
+}
+
+#[test]
+fn check_warm_declines_session_directory_and_history_and_rejects_bad_json() {
+    use crate::adapters::opencode::tests::exported;
+    use serde_json::json;
+
+    let raw = exported();
+    let mut base: serde_json::Value = serde_json::from_str(raw).unwrap();
+    let id = base["info"]["id"].as_str().unwrap().to_owned();
+    let dir = PathBuf::from(base["info"]["location"]["directory"].as_str().unwrap());
+    let before = Export::read(raw.as_bytes(), &id).unwrap();
+
+    assert!(matches!(
+        Export::check_warm(b"{not json", &id, &dir, &before),
+        Err(TurnError::Export)
+    ));
+
+    assert!(matches!(
+        Export::check_warm(raw.as_bytes(), &id, &dir, &before),
+        Ok(WarmExport::Confirmed(_))
+    ));
+
+    let mut wrong_id = base.clone();
+    wrong_id["info"]["id"] = json!("ses_other");
+    let res = Export::check_warm(&serde_json::to_vec(&wrong_id).unwrap(), &id, &dir, &before);
+    assert!(matches!(
+        res,
+        Ok(WarmExport::Declined(mismatch)) if matches!(mismatch.error(), TurnError::ExportSession)
+    ));
+
+    let mut wrong_dir = base.clone();
+    wrong_dir["info"]["location"]["directory"] = json!("/elsewhere");
+    let res = Export::check_warm(&serde_json::to_vec(&wrong_dir).unwrap(), &id, &dir, &before);
+    assert!(matches!(
+        res,
+        Ok(WarmExport::Declined(mismatch)) if matches!(mismatch.error(), TurnError::ExportDirectory)
+    ));
+
+    base["messages"] = json!([]);
+    let res = Export::check_warm(&serde_json::to_vec(&base).unwrap(), &id, &dir, &before);
+    assert!(matches!(
+        res,
+        Ok(WarmExport::Declined(mismatch)) if matches!(mismatch.error(), TurnError::ExportHistory)
+    ));
+}
+
+#[test]
+fn decline_after_turn_emits_retraction_before_a_masked_decline_fails() {
+    let retraction = checked_retraction(
+        AdapterKind::Opencode,
+        OPENCODE_TRANSCRIPT_KIND,
+        "ses_d93c7d09dffeMItcDPT6eIL1Pc",
+        "2.5.1",
+        &[],
+        TurnError::MaskedAddress,
+    )
+    .unwrap();
+    let decline = Decline::instance_changed(TurnError::ExportHistory);
+    let mut emitted = Vec::new();
+    let result = decline_after_turn(
+        &retraction,
+        &decline,
+        &[binding("TOKEN", "instance-changed")],
+        &mut |row| emitted.push(row.step),
+    );
+    assert!(matches!(result, Err(TurnError::MaskedAddress)));
+    assert_eq!(emitted, vec![Step::RootRetracted]);
+}
+
+#[test]
+fn non_file_result_after_warm_mismatch_names_every_cause() {
+    use super::super::{post_turn_result_error, ResultEntryKind, WarmMismatch};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("result.json");
+    let subdir = dir.path().join("result-dir");
+    std::fs::write(&file, "{}").unwrap();
+    std::fs::create_dir(&subdir).unwrap();
+
+    assert!(matches!(
+        post_turn_result_error(None, WarmMismatch::History),
+        TurnError::ExportHistory
+    ));
+    assert!(matches!(
+        post_turn_result_error(Some(&dir.path().join("absent")), WarmMismatch::History),
+        TurnError::ExportHistory
+    ));
+    assert!(matches!(
+        post_turn_result_error(Some(&file), WarmMismatch::History),
+        TurnError::ExportHistory
+    ));
+
+    for mismatch in [
+        WarmMismatch::Session,
+        WarmMismatch::Directory,
+        WarmMismatch::History,
+    ] {
+        let err = post_turn_result_error(Some(&subdir), mismatch);
+        assert!(matches!(
+            err,
+            TurnError::NonFileResult {
+                kind: ResultEntryKind::Directory,
+                after: Some(got),
+            } if got == mismatch
+        ));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "opencode result path holds a directory, not a regular file (after {})",
+                mismatch.error()
+            )
+        );
+    }
+}
+
+#[test]
+fn verify_post_turn_retracts_even_if_decline_row_fails_to_publish() {
+    use crate::adapters::opencode::tests::{exported, QWEN};
+    use crate::drivers::opencode::launch::tests::plan_in;
+    use crate::drivers::SeatArgv;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let plan = plan_in(
+        &root,
+        root.to_str().unwrap(),
+        &["-m", QWEN, "--variant", "high"],
+        &json!({}),
+        None,
+    )
+    .unwrap();
+    let mut base: serde_json::Value = serde_json::from_str(exported()).unwrap();
+    let id = base["info"]["id"].as_str().unwrap().to_owned();
+    base["info"]["location"]["directory"] = json!(root);
+    let before = Export::read(&serde_json::to_vec(&base).unwrap(), &id).unwrap();
+    base["messages"] = json!([]);
+    let lost = serde_json::to_vec(&base).unwrap();
+
+    let retraction = checked_retraction(
+        AdapterKind::Opencode,
+        OPENCODE_TRANSCRIPT_KIND,
+        &id,
+        "2.5.1",
+        &[],
+        TurnError::MaskedAddress,
+    )
+    .unwrap();
+    let proof = TurnProof::Warm(Box::new(RejoinProof {
+        version: "2.5.1".into(),
+        before,
+        retraction,
+    }));
+    let extra = ["-m", QWEN, "--variant", "high"].map(str::to_string);
+    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
+    let input = json!({});
+    let bindings = [binding("TOKEN", "instance-changed")];
+    let ctx = LaunchContext {
+        bin: "/bin/true",
+        seat: &seat,
+        prompt: "p",
+        workdir: root.to_str().unwrap(),
+        input: &input,
+        session: None,
+        bindings: &bindings,
+        idempotency_key: None,
+    };
+    let fold = Fold {
+        session: id,
+        ..Fold::default()
+    };
+    let mut emitted = Vec::new();
+    let result = proof.verify_post_turn(&lost, &plan, &ctx, &fold, &mut |row| {
+        emitted.push(row.step);
+    });
+    assert!(matches!(result, Err(TurnError::MaskedAddress)));
+    assert_eq!(emitted, vec![Step::RootRetracted]);
+}
