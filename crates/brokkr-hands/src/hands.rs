@@ -200,6 +200,35 @@ pub const HOST_TOOLCHAIN_BINDS: &[&str] = &[
     "/etc/ld.so.conf.d",
 ];
 
+/// Every host path a workspace box can mount from the host: the read-only
+/// system and toolchain set ([`HOST_TOOLCHAIN_BINDS`], read through the box
+/// builder's `Profile::Workspace.system()`), followed by the sealed reach's
+/// worktree, Git directories, private common directories and declared binds.
+///
+/// The workspace box builder and the host stage-root guard both read from this
+/// single source so any mount added to the box is guarded without a second
+/// edit.
+pub fn workspace_host_mounts(reach: &Sealed) -> Vec<&Path> {
+    let mut mounts: Vec<&Path> = namespace::Profile::Workspace
+        .system()
+        .map(Path::new)
+        .collect();
+    let worktree = reach.worktree().path();
+    if !worktree.as_os_str().is_empty() {
+        mounts.push(worktree);
+    }
+    if let Some(git) = reach.git() {
+        mounts.push(git.dir().path());
+        mounts.push(git.common().path());
+    }
+    if let Some(private) = reach.private_common() {
+        mounts.push(private.store().path());
+        mounts.push(private.trusted().path());
+    }
+    mounts.extend(reach.binds().iter().map(|bind| bind.path()));
+    mounts
+}
+
 /// The engine's own uid and gid: what the box maps to `runner`, and what
 /// the unboxed network prefix maps root back to (decision 0046 ruling 4).
 pub fn ids() -> (u32, u32) {

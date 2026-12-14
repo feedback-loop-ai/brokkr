@@ -274,20 +274,37 @@ fn signed_out_refusal(pin: &str) -> Refusal {
     }
 }
 
+/// Recorded Google AI Ultra allowance prefixes from pi's
+/// `classifyGoogleInteractionsError` (`docs/evidence/adapters/pi-cli-1-9-google-ai-ultra.md`).
+const ALLOWANCE_PREFIXES: &[&str] = &["reached your monthly ", "reached today's "];
+
+/// Recorded allowance noun phrases that immediately follow [`ALLOWANCE_PREFIXES`]
+/// in a plan-allowance 429 message:
+/// - `reached your monthly Google AI Ultra allowance` / `limit`
+/// - `reached today's Google AI Ultra allowance` / `limit`
+/// - `reached your monthly Google AI Ultra plan allowance` / `limit`
+/// - `reached today's Google AI Ultra plan allowance` / `limit`
+/// - `reached your monthly allowance` / `limit`
+/// - `reached today's allowance` / `limit`
+const ALLOWANCE_PHRASES: &[&str] = &[
+    "Google AI Ultra allowance",
+    "Google AI Ultra limit",
+    "Google AI Ultra plan allowance",
+    "Google AI Ultra plan limit",
+    "allowance",
+    "limit",
+];
+
 fn allowance_reached(words: &str) -> bool {
-    words
-        .lines()
-        .flat_map(|line| line.split(". "))
-        .any(|sentence| {
-            ["reached your monthly ", "reached today's "]
-                .iter()
-                .filter_map(|phrase| sentence.split_once(phrase))
-                .any(|(_, detail)| {
-                    detail
-                        .split(|c: char| !c.is_ascii_alphabetic())
-                        .any(|word| matches!(word, "allowance" | "limit"))
-                })
+    ALLOWANCE_PREFIXES.iter().any(|prefix| {
+        words.match_indices(prefix).any(|(start, _)| {
+            let tail = &words[start + prefix.len()..];
+            ALLOWANCE_PHRASES.iter().any(|phrase| {
+                tail.strip_prefix(phrase)
+                    .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphabetic()))
+            })
         })
+    })
 }
 
 #[derive(PartialEq, Eq)]

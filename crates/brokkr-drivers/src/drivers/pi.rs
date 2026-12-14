@@ -83,6 +83,10 @@ pub(crate) enum LaunchError {
     Unnamed,
     #[error("could not stage pi's private engine directory and launch configuration: {}", .0.kind())]
     Stage(#[source] io::Error),
+    #[error(transparent)]
+    StageRoot(#[from] mcp::StageRootError),
+    #[error(transparent)]
+    StagedRefresh(#[from] crate::drivers::secret_mask::StagedRefreshError),
 }
 
 enum Hands {
@@ -420,6 +424,9 @@ impl HarnessDriver for PiDriver {
         }
         // Capture any final in-turn credential refresh before `_engine_dir` drops.
         ctx.secrets.refresh();
+        if let Some(err) = ctx.secrets.violation() {
+            return Err(LaunchError::StagedRefresh(err).into());
+        }
         outcome
     }
 }
@@ -634,11 +641,10 @@ fn stage_host(
     ultra: bool,
 ) -> Result<tempfile::TempDir, LaunchError> {
     let root = if ultra {
-        mcp::host_stage_root(ctx.workdir, ctx.input)
+        mcp::host_stage_root(ctx.workdir, ctx.input)?
     } else {
-        mcp::host_config_root(ctx.workdir, ctx.input)
-    }
-    .map_err(LaunchError::Stage)?;
+        mcp::host_config_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?
+    };
     stage(&root, hands)
 }
 
