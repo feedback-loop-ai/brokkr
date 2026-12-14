@@ -12,6 +12,8 @@ use serde_json::Value;
 
 use super::{sealed_reach, ARTIFACT_ROOT};
 
+const HOST_TEMP: &str = "/tmp";
+
 /// Why selecting a host stage root failed closed (decision 0162).
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StageRootError {
@@ -31,45 +33,50 @@ pub(crate) enum StageRootError {
 /// A workspace namespace has its own /tmp. The host's fixed temporary
 /// root also avoids inheriting a TMPDIR that another seat can write.
 pub fn host_config_root(workdir: &str, input: &Value) -> io::Result<PathBuf> {
-    outside_seat_paths(Path::new("/tmp"), workdir, input)
+    outside_seat_paths(Path::new(HOST_TEMP), workdir, input)
 }
 
-/// Stage inside `input["scratch_dir"]` when it names an existing directory
-/// outside every path the workspace box mounts and every seat data path.
-/// Absent or in-workdir `scratch_dir` falls back to [`host_config_root`].
-/// An external `scratch_dir` inside any mounted box path or seat path refuses
-/// naming both the root and the bind; it never falls back silently (O1).
+/// Stage Ultra credentials in an external scratch directory or the host root.
+/// Refuse a root that lies inside a box mount or another seat data path.
 pub(crate) fn host_stage_root(workdir: &str, input: &Value) -> Result<PathBuf, StageRootError> {
-    if let Some(scratch) = input
-        .get("scratch_dir")
-        .and_then(Value::as_str)
-        .filter(|path| !path.is_empty())
-    {
-        let workdir_path = workdir_or_dot(workdir);
-        let reach = sealed_reach(input);
-        let candidate = resolve_candidate(Path::new(scratch));
-        if !in_workdir(&candidate, workdir_path, &reach) {
-            if let Some(bind) = first_mounted_path(&candidate, workdir_path, input, &reach, false) {
-                return Err(StageRootError::InsideMount {
-                    root: candidate,
-                    bind,
-                });
-            }
-            if let Ok(root) = Path::new(scratch).canonicalize() {
-                if root.is_dir() {
-                    return Ok(root);
-                }
+    host_stage_root_with(workdir, input, |_| {})
+}
+
+fn host_stage_root_with(
+    workdir: &str,
+    input: &Value,
+    checked: impl FnOnce(&Path),
+) -> Result<PathBuf, StageRootError> {
+    let workdir_path = workdir_or_dot(workdir);
+    let reach = sealed_reach(input);
+    let scratch = scratch_dir(input).map(resolve_candidate);
+    if let Some(candidate) = scratch.as_deref() {
+        if !in_workdir(candidate, workdir_path, &reach) {
+            check_stage_root(candidate, workdir_path, input, &reach, None)?;
+            checked(candidate);
+            if candidate.is_dir() {
+                return Ok(candidate.to_path_buf());
             }
         }
     }
-    Ok(host_config_root(workdir, input)?)
+    let root = Path::new(HOST_TEMP).canonicalize()?;
+    check_stage_root(&root, workdir_path, input, &reach, scratch.as_deref())?;
+    Ok(root)
 }
 
 pub(super) fn outside_seat_paths(temp: &Path, workdir: &str, input: &Value) -> io::Result<PathBuf> {
-    let workdir_path = workdir_or_dot(workdir);
     let reach = sealed_reach(input);
     let root = temp.canonicalize()?;
-    if first_mounted_path(&root, workdir_path, input, &reach, true).is_some() {
+    let reachable = seat_paths(workdir_or_dot(workdir), input)
+        .into_iter()
+        .flatten()
+        .chain(scratch_dir(input))
+        .chain([reach.worktree().path()])
+        .chain(reach.binds().iter().map(|bind| bind.path()));
+    if reachable
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|path| root.starts_with(path))
+    {
         return Err(io::Error::other(
             "the host temporary directory is inside the seat's paths",
         ));
@@ -93,27 +100,45 @@ fn in_workdir(candidate: &Path, workdir: &Path, reach: &Sealed) -> bool {
         .any(|base| candidate.starts_with(resolve_candidate(base)))
 }
 
-fn first_mounted_path(
+fn scratch_dir(input: &Value) -> Option<&Path> {
+    input
+        .get("scratch_dir")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+}
+
+fn seat_paths<'a>(workdir: &'a Path, input: &'a Value) -> [Option<&'a Path>; 4] {
+    let path = |key| input.get(key).and_then(Value::as_str).map(Path::new);
+    [
+        Some(workdir),
+        path("result_path").and_then(Path::parent),
+        path(ARTIFACT_ROOT),
+        path(KEPT_SESSION_HOME),
+    ]
+}
+
+fn check_stage_root(
     candidate: &Path,
     workdir: &Path,
     input: &Value,
     reach: &Sealed,
-    include_scratch: bool,
-) -> Option<PathBuf> {
-    let path = |key| input.get(key).and_then(Value::as_str).map(Path::new);
-    let seat_paths = [
-        Some(workdir),
-        include_scratch.then(|| path("scratch_dir")).flatten(),
-        path("result_path").and_then(Path::parent),
-        path(ARTIFACT_ROOT),
-        path(KEPT_SESSION_HOME),
-    ];
-    workspace_host_mounts(reach)
+    resolved_scratch: Option<&Path>,
+) -> Result<(), StageRootError> {
+    let mounted = workspace_host_mounts(reach)
         .into_iter()
-        .chain(seat_paths.into_iter().flatten())
+        .chain(seat_paths(workdir, input).into_iter().flatten())
         .filter(|entry| !entry.as_os_str().is_empty())
         .map(resolve_candidate)
-        .find(|mounted| candidate.starts_with(mounted))
+        .chain(resolved_scratch.map(Path::to_path_buf))
+        .find(|mounted| candidate.starts_with(mounted));
+    if let Some(bind) = mounted {
+        return Err(StageRootError::InsideMount {
+            root: candidate.to_path_buf(),
+            bind,
+        });
+    }
+    Ok(())
 }
 
 fn resolve_candidate(path: &Path) -> PathBuf {

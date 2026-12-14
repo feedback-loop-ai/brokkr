@@ -153,7 +153,7 @@ use dsh_stderr::redact_dsh_reasoning;
 pub(crate) use mcp::served;
 #[cfg(test)]
 use probe::seat_row;
-use probe::{seat_checkpoint, ProbeAnswer};
+use probe::ProbeAnswer;
 #[cfg(test)]
 use refusal::claude_refusal;
 #[cfg(test)]
@@ -3788,16 +3788,10 @@ fn run_seat_with(
     // stream-json becomes a live protocol checkpoint on this attempt.
     lost::invoking();
     let invocation = match invoke(&prompt, &start, &secrets, &mut |data: &Emitted| {
-        // A probe's rows are not streamed: its one answer is reported
-        // after the invocation, as the checkpoint that answer emitted
-        // (decision 0103 ruling 4(a)). Streaming a `turn.started` here
-        // would make it look like an answer.
-        if probe {
+        let Some(row) = data.live_checkpoint(kind, &secrets, probe) else {
             return;
-        }
-        let starts = begins_work(data.step);
-        let row = seat_checkpoint(kind, &secrets.current(), data);
-        if began_work || starts {
+        };
+        if began_work || begins_work(data.step) {
             began_work = true;
             probe::accept_and_flush(
                 send,

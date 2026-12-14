@@ -1020,6 +1020,28 @@ fn pi_ultra_inline_pin_compiles_with_boxed_hands() {
 }
 
 #[test]
+fn pi_ultra_aliases_record_the_third_party_pilot_end() {
+    let path = shipped().join("docs/examples/adapters/pi.json");
+    let adapter: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let measured = adapter["models"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|model| {
+            model["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("google-ai-ultra/"))
+        })
+        .map(|model| model["measured"].as_str().unwrap());
+    assert_eq!(
+        measured
+            .map(|evidence| evidence.rsplit(". ").next().unwrap())
+            .collect::<Vec<_>>(),
+        ["Google's third-party pilot ends 2027-01-09."; 3]
+    );
+}
+
+#[test]
 fn pi_ultra_model_evidence_requires_a_nonempty_string() {
     let workspace = provisional_workspace("pi", "pi-gemini4-hydrogen");
     let path = workspace.path("adapters/pi.json");

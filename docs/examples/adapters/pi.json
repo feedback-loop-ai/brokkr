@@ -41,12 +41,12 @@
     "pi-gemini4-carbon": {
       "id": "google-ai-ultra/gemini-4-carbon",
       "tier": "provisional",
-      "measured": "docs/evidence/adapters/pi-cli-1-9-google-ai-ultra.md, l1-carbon and l3-carbon. These aliases require boxed hands. An unboxed seat needs a later, explicit operator grant because native read can reach the refresh token and DPoP private key."
+      "measured": "docs/evidence/adapters/pi-cli-1-9-google-ai-ultra.md, l1-carbon and l3-carbon. These aliases require boxed hands. An unboxed seat needs a later, explicit operator grant because native read can reach the refresh token and DPoP private key. Google's third-party pilot ends 2027-01-09."
     },
     "pi-gemini4-hydrogen": {
       "id": "google-ai-ultra/gemini-4-hydrogen",
       "tier": "provisional",
-      "measured": "docs/evidence/adapters/pi-cli-1-9-google-ai-ultra.md, l1-hydrogen and Credential staging. Each launch copies only its provider entry. Pi refreshes the copy in place and retains the refresh token, so the operator's file needs no write-back."
+      "measured": "docs/evidence/adapters/pi-cli-1-9-google-ai-ultra.md, l1-hydrogen and Credential staging. Each launch copies only its provider entry. Pi refreshes the copy in place and retains the refresh token, so the operator's file needs no write-back. Google's third-party pilot ends 2027-01-09."
     }
   },
   "judges": [],

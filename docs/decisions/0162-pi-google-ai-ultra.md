@@ -28,15 +28,21 @@ and kept the refresh token.
 3. Stage only the Ultra entry from the parent's pi agent directory into
    a new private auth.json with mode 0600 (O3). The driver opens the source
    for reading and creates a separate file. Missing or unreadable
-   credentials refuse with fixed sign-in advice.
+   credentials refuse with fixed sign-in advice. Guard the selected Ultra
+   staging root against the workspace mount sources and use the resolved path
+   checked by the guard. A missing, symlinked, non-regular, oversized or
+   unreadable staged file refuses the turn with the path and reason.
+   Unparseable JSON retains the previously collected secrets. Check the
+   staged file after the version probe and after the turn.
 4. Admit the recorded thinking levels in the driver's Ultra model table.
    The JSONL fold still requires the pinned provider, model and effort.
    Pi supplies its own selected model identifier for this route.
-5. The fold classifies a 429 with the plan allowance wording as quota
-   exhausted (O3). A pre-session refusal uses decision 0103's rate-limit
-   class. Other provider errors follow the ordinary refusal path. The
-   fold omits the catalogue cost and carries output tokens as reported,
-   with reasoning tokens already included in that count.
+5. Classify an Ultra 429 by the hint pi appends. The allowance hint
+   yields a quota-exhausted refusal (O3) in decision 0103's rate-limit class.
+   The not-on-plan hint yields the same refusal class as the corresponding
+   400. An unmarked 429 follows the retryable rate-limit path. The fold
+   omits the catalogue cost and carries output tokens as reported, with
+   reasoning tokens already included in that count.
 
 ## Consequences
 

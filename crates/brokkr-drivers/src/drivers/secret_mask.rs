@@ -6,7 +6,7 @@
 //! read opens it without following links and without blocking, requires a
 //! regular file within [`MAX_STAGED_REFRESH_BYTES`], and monotonically adds any
 //! newly observed secret strings so in-turn credential refreshes are redacted
-//! too. A symlink, non-regular file or oversize replacement latches a refusal.
+//! too. A missing, symlinked, non-regular or oversize file latches a refusal.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashSet;
@@ -122,8 +122,8 @@ impl AttemptSecrets {
 
     /// Re-read the watched staged credential file if its bytes changed since
     /// the last successful read and add any newly observed secret strings.
-    /// An absent or half-written regular file adds nothing and removes nothing.
-    /// A symlink, non-regular file, oversize file or I/O error latches a
+    /// A half-written regular file adds nothing and removes nothing.
+    /// A missing file, symlink, non-regular file, oversize file or I/O error latches a
     /// [`StagedRefreshError`] so the turn refuses cleanly without blocking.
     pub(crate) fn refresh(&self) {
         if !self.inner.has_staged.get() {
@@ -137,8 +137,7 @@ impl AttemptSecrets {
         } = &mut *state;
         let staged = staged.as_mut().expect("has_staged implies staged");
         let raw = match read_bounded_regular(&staged.path, MAX_STAGED_REFRESH_BYTES) {
-            Ok(Some(raw)) => raw,
-            Ok(None) => return,
+            Ok(raw) => raw,
             Err(err) => {
                 violation.get_or_insert(err);
                 return;
@@ -153,6 +152,12 @@ impl AttemptSecrets {
         };
         append_unseen(bindings, &mut staged.seen, entries);
         staged.last_digest = digest;
+    }
+
+    /// Refresh and return the first staged-file integrity violation.
+    pub(crate) fn verify_staged(&self) -> Result<(), StagedRefreshError> {
+        self.refresh();
+        self.violation().map_or(Ok(()), Err)
     }
 
     /// First staged-file integrity violation observed during refresh, if any.
@@ -170,7 +175,7 @@ impl AttemptSecrets {
     }
 }
 
-fn read_bounded_regular(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, StagedRefreshError> {
+fn read_bounded_regular(path: &Path, limit: usize) -> Result<Vec<u8>, StagedRefreshError> {
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let file = match OpenOptions::new().read(true).custom_flags(flags).open(path) {
         Ok(file) => file,
@@ -179,7 +184,6 @@ fn read_bounded_regular(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, St
                 path: path.to_path_buf(),
             });
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             return Err(StagedRefreshError::Unreadable {
                 path: path.to_path_buf(),
@@ -193,7 +197,7 @@ fn read_bounded_regular(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, St
             path: path.to_path_buf(),
         });
     }
-    read_bounded(file, path, limit).map(Some)
+    read_bounded(file, path, limit)
 }
 
 fn read_bounded(
@@ -232,89 +236,4 @@ fn append_unseen(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::symlink;
-
-    fn noop_reader(_: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
-        Some(Vec::new())
-    }
-
-    #[test]
-    fn refresh_refuses_fifo_symlink_oversize_and_unreadable_paths_promptly() {
-        let dir = tempfile::tempdir().unwrap();
-
-        let fifo = dir.path().join("auth.fifo");
-        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: `c_fifo` is a valid NUL-terminated path for `mkfifo`.
-        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
-        let secrets = AttemptSecrets::new(Vec::new());
-        secrets.watch_staged(fifo.clone(), [0; 32], Vec::new(), noop_reader);
-        secrets.refresh();
-        let err = secrets.violation().expect("FIFO must latch a refusal");
-        assert_eq!(
-            err,
-            StagedRefreshError::NotRegularFile { path: fifo.clone() }
-        );
-        assert!(err.to_string().contains(&fifo.display().to_string()));
-
-        let link = dir.path().join("auth.link");
-        symlink("/dev/zero", &link).unwrap();
-        let secrets = AttemptSecrets::new(Vec::new());
-        secrets.watch_staged(link.clone(), [0; 32], Vec::new(), noop_reader);
-        secrets.refresh();
-        let err = secrets.violation().expect("symlink must latch a refusal");
-        assert_eq!(err, StagedRefreshError::Symlink { path: link.clone() });
-        assert!(err.to_string().contains(&link.display().to_string()));
-
-        let big = dir.path().join("auth.big");
-        let mut payload = b"SECRET_OVERSIZE_SENTINEL".to_vec();
-        payload.resize(MAX_STAGED_REFRESH_BYTES + 1, b'x');
-        std::fs::write(&big, &payload).unwrap();
-        let secrets = AttemptSecrets::new(Vec::new());
-        secrets.watch_staged(big.clone(), [0; 32], Vec::new(), noop_reader);
-        secrets.refresh();
-        let err = secrets
-            .violation()
-            .expect("oversize file must latch a refusal");
-        assert_eq!(
-            err,
-            StagedRefreshError::Oversize {
-                path: big.clone(),
-                limit: MAX_STAGED_REFRESH_BYTES,
-            }
-        );
-        let text = err.to_string();
-        assert!(text.contains(&big.display().to_string()));
-        assert!(!text.contains("SECRET_OVERSIZE_SENTINEL"));
-
-        let regular = dir.path().join("regular");
-        std::fs::write(&regular, b"x").unwrap();
-        let bad_parent = regular.join("auth.json");
-        let secrets = AttemptSecrets::new(Vec::new());
-        secrets.watch_staged(bad_parent.clone(), [0; 32], Vec::new(), noop_reader);
-        secrets.refresh();
-        let err = secrets.violation().expect("ENOTDIR must latch a refusal");
-        assert!(
-            matches!(err, StagedRefreshError::Unreadable { ref path, .. } if path == &bad_parent)
-        );
-        assert!(err.to_string().contains(&bad_parent.display().to_string()));
-
-        struct FailingReader;
-        impl Read for FailingReader {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"))
-            }
-        }
-        let err = read_bounded(FailingReader, &big, MAX_STAGED_REFRESH_BYTES).unwrap_err();
-        assert_eq!(
-            err,
-            StagedRefreshError::Unreadable {
-                path: big,
-                kind: io::ErrorKind::BrokenPipe,
-            }
-        );
-    }
-}
+mod tests;

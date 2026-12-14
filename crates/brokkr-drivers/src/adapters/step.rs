@@ -2,7 +2,10 @@
 
 use serde_json::{json, Value};
 
+use super::probe::seat_checkpoint;
 use super::row::CapturedId;
+use super::AdapterKind;
+use crate::drivers::secret_mask::AttemptSecrets;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Step {
@@ -60,6 +63,24 @@ impl Emitted {
             row,
             identity: None,
         }
+    }
+
+    /// Probe output is reported after invocation. Live output requires a
+    /// valid staged credential so a row cannot reveal an unobserved refresh.
+    pub(super) fn live_checkpoint(
+        &self,
+        kind: AdapterKind,
+        secrets: &AttemptSecrets,
+        probe: bool,
+    ) -> Option<Value> {
+        if probe {
+            return None;
+        }
+        let bindings = secrets.current();
+        secrets
+            .violation()
+            .is_none()
+            .then(|| seat_checkpoint(kind, &bindings, self))
     }
 
     pub(crate) fn transcript(address: &Value, identity: Option<CapturedId>) -> Self {
