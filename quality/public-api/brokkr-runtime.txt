@@ -2000,6 +2000,7 @@ pub brokkr_runtime::dispatch::PortDispatcher::generation: brokkr_store::queue::c
 pub brokkr_runtime::dispatch::PortDispatcher::worker: alloc::string::String
 impl brokkr_runtime::dispatch::PortDispatcher
 pub fn brokkr_runtime::dispatch::PortDispatcher::into_lock(self) -> brokkr_store::ports::lock::PortLock
+pub fn brokkr_runtime::dispatch::PortDispatcher::record_spawned(&self, &dyn brokkr_store::ports::CoordinationStore, brokkr_store::queue::EntryId, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub struct brokkr_runtime::dispatch::PortPassReport
 pub brokkr_runtime::dispatch::PortPassReport::adopted: alloc::vec::Vec<brokkr_runtime::dispatch::PortStarted>
 pub brokkr_runtime::dispatch::PortPassReport::deferred: usize

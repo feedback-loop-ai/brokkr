@@ -210,10 +210,7 @@ fn run_tick(
                 "dispatch: run '{}' under claim {} of entry {} is handed to its driver",
                 item.run_id, item.generation.0, item.entry
             );
-            let (worker, gen) = (dispatcher.worker.as_str(), dispatcher.generation);
-            journal
-                .coordination()
-                .queue_spawn_port(item.entry, worker, gen, &reason)?;
+            dispatcher.record_spawned(journal.coordination(), item.entry, &reason)?;
         }
     }
     Ok(report)
