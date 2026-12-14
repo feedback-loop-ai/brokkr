@@ -91,7 +91,7 @@ impl Engine {
         Ok(StepVerdict::Goes(StepRun {
             record: None,
             outcome: dialect_attempt_outcome(driven, &mut unproven),
-            start_failures: Vec::new(),
+            site_failures: Default::default(),
             refused: Vec::new(),
             unproven,
             stderr,

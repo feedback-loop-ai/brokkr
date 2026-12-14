@@ -1130,11 +1130,10 @@ fn a_member_wait_resolves_the_declared_step_and_member_pair() {
     assert_eq!(logs(dir.path(), "c"), ["probe"]);
 }
 
-/// A refused site is a wait even when its cleanup made the step
-/// indeterminate: the wait assembly reads every report's typed refusal,
-/// while the start-failure fact keeps only a failure to start.
+/// A settled failure to start can keep its wait as evidence when another
+/// member's cleanup makes the step indeterminate.
 #[test]
-fn a_refused_site_is_a_wait_even_when_its_cleanup_makes_the_step_indeterminate() {
+fn a_settled_start_refusal_keeps_its_wait_when_another_member_is_indeterminate() {
     let dir = tempfile::tempdir().unwrap();
     let engine = sequence_engine(dir.path(), sequence(vec![publish_step(dir.path())]), 2);
     let rate: brokkr_protocol::PreSessionRefusal = serde_json::from_value(json!({
@@ -1142,18 +1141,30 @@ fn a_refused_site_is_a_wait_even_when_its_cleanup_makes_the_step_indeterminate()
         "words": "rate_limit: slow down"
     }))
     .unwrap();
-    let unsettled = || brokkr_protocol::Cleanup::Unresolved {
-        reason: brokkr_protocol::process::Unsettled::Stdout,
+    let refused_report = brokkr_protocol::AttemptReport {
+        accepted: false,
+        outcome: brokkr_protocol::AttemptOutcome::Failed {
+            error: "quota".into(),
+        },
+        ..report(
+            Some(Box::new(rate)),
+            brokkr_protocol::Cleanup::Settled,
+            Vec::new(),
+        )
     };
-    let refused_report = report(Some(Box::new(rate)), unsettled(), Vec::new());
-    let indeterminate_report = report(None, unsettled(), Vec::new());
+    let indeterminate_report = brokkr_protocol::AttemptReport {
+        cleanup: brokkr_protocol::Cleanup::Unresolved {
+            reason: brokkr_protocol::process::Unsettled::Stdout,
+        },
+        ..refused_report.clone()
+    };
     let reports = vec![
         ("m".to_string(), refused_report),
         ("n".to_string(), indeterminate_report),
     ];
-    assert!(
-        start_failure_sites(&reports, "review:").is_empty(),
-        "a cleanup-indeterminate report is not a failure to start"
+    assert_eq!(
+        start_failure_sites(&reports, "review:"),
+        [Some("review:m".into())]
     );
     let refused = refused_members(&reports, "review:");
     assert_eq!(refused.len(), 1, "{refused:?}");

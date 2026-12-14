@@ -44,6 +44,7 @@ pub(in crate::engine) fn refused_members(
 ) -> Vec<RefusedMember> {
     reports
         .iter()
+        .filter(|(_, report)| crate::engine::failed_to_start(report))
         .filter_map(|(name, report)| {
             let refusal = report.refusal.as_deref()?;
             (refusal.class() == RefusalClass::RateLimit).then(|| RefusedMember {

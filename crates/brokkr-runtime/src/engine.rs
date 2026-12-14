@@ -48,7 +48,7 @@ use brokkr_protocol::{AttemptReport, Cleanup};
 #[cfg(test)]
 use error::unbuilt_slice;
 #[cfg(test)]
-use selection::{offer_for_site, site_matches};
+use selection::offer_for_site;
 #[cfg(test)]
 use serde_json::json;
 #[cfg(test)]
@@ -122,6 +122,7 @@ mod verdict;
 use operator::operator_stop_reason;
 #[cfg(test)]
 use panel::panel_outcome;
+#[cfg(test)]
 use panel::start_failure_sites;
 #[cfg(test)]
 use panel::PanelAt;
@@ -154,6 +155,7 @@ use operator::{
 
 mod error;
 mod phase_guard;
+mod refusal_after_start;
 mod selection;
 mod single_seat;
 mod site_composer;

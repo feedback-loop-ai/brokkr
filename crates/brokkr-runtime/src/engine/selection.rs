@@ -1,16 +1,16 @@
 //! Candidate selection, session-resume site plans, and start-failure
 //! provenance extracted from `engine.rs` (`#288`, decision 0135).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::dispatch::bundle_manifest_from_run;
 use brokkr_core::envelope::EventType;
 use brokkr_core::EventEnvelope;
 use brokkr_protocol::native_controls::SealedBroker;
-use brokkr_protocol::{AttemptOutcome, AttemptReport};
+use brokkr_protocol::{AttemptOutcome, AttemptReport, PreSessionRefusal};
 use serde_json::Value;
 
-use super::{carry, payloads, resume};
+use super::{carry, payloads, refusal_after_start, resume};
 use crate::agents::kinds::SeatKinds;
 use crate::agents::Candidate;
 use crate::bundle::{Bundle, ExecutableBody, StepBody};
@@ -155,50 +155,66 @@ pub(super) fn invocation_sites(body: ExecutableBody<'_>) -> Vec<(Site, &[Candida
     }
 }
 
-/// How far along its chain a site has walked: the number of PRIOR
-/// attempts for this effect whose terminal event recorded a fail-to-start
-/// for this site, clamped to the last candidate.
-///
-/// Derived by scanning the effect's own events, the way `advance_running`
-/// already scans them for the last error — so `fold` and `RunState` are
-/// untouched, and a crash between attempts cannot change which model runs
-/// next.
-pub(super) fn chain_index(
-    events: &[EventEnvelope],
-    effect_id: &str,
-    site: &Site,
-    chain: usize,
-) -> usize {
-    let failures = events
-        .iter()
-        .filter(|event| {
+/// Candidate-ending terminal facts for one effect, rebuilt from its journal.
+#[derive(Default)]
+pub(super) struct ChainFailures(BTreeMap<Site, usize>);
+
+impl ChainFailures {
+    pub(super) fn read(
+        events: &[EventEnvelope],
+        effect_id: &str,
+    ) -> Result<Self, refusal_after_start::Unreadable> {
+        let mut failures = Self::default();
+        for event in events.iter().filter(|event| {
             event.event_type == EventType::EffectFailed
                 && event.payload.get("effect_id").and_then(Value::as_str) == Some(effect_id)
-        })
-        .filter(|event| {
-            event
-                .payload
-                .get("start_failure_sites")
-                .and_then(Value::as_array)
-                .is_some_and(|sites| sites.iter().any(|entry| site_matches(entry, site)))
-        })
-        .count();
-    failures.min(chain.saturating_sub(1))
+        }) {
+            let sites: BTreeSet<_> = start_failure_tags(event)
+                .chain(
+                    refusal_after_start::read(event)?
+                        .into_iter()
+                        .map(|entry| entry.member),
+                )
+                .collect();
+            for site in sites {
+                *failures.0.entry(site).or_default() += 1;
+            }
+        }
+        Ok(failures)
+    }
 }
 
-pub(super) fn site_matches(entry: &Value, site: &Site) -> bool {
-    match site {
-        None => entry.is_null(),
-        Some(tag) => entry.as_str() == Some(tag.as_str()),
-    }
+fn start_failure_tags(event: &EventEnvelope) -> impl Iterator<Item = Site> + '_ {
+    event
+        .payload
+        .get("start_failure_sites")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            if entry.is_null() {
+                Some(None)
+            } else {
+                entry.as_str().map(|tag| Some(tag.to_owned()))
+            }
+        })
+}
+
+/// Each earlier failed attempt can advance this site once, up to its last link.
+pub(super) fn chain_index(failures: &ChainFailures, site: &Site, chain: usize) -> usize {
+    failures
+        .0
+        .get(site)
+        .copied()
+        .unwrap_or_default()
+        .min(chain.saturating_sub(1))
 }
 
 /// The per-site selection for this attempt, plus the provenance list the
 /// `effect/started` payload carries. `None` when no site is
 /// agent-resolved: a non-adopting run's journal gains no field at all.
 pub(super) fn select_candidates(
-    events: &[EventEnvelope],
-    effect_id: &str,
+    failures: &ChainFailures,
     body: ExecutableBody<'_>,
 ) -> (Selection, Option<Value>, ChainIndexes) {
     let mut selection = Selection::new();
@@ -208,7 +224,7 @@ pub(super) fn select_candidates(
         if chain.is_empty() {
             continue;
         }
-        let index = chain_index(events, effect_id, &site, chain.len());
+        let index = chain_index(failures, &site, chain.len());
         let candidate = chain[index].clone();
         provenance.push(payloads::into_value(&payloads::SiteProvenanceEntry {
             member: site.as_deref(),
@@ -328,11 +344,8 @@ pub(super) fn argv_for<'a>(
 /// a provider's prose to make a control decision is the control-plane
 /// repair decision 0001 forbids.
 ///
-/// Once `Accepted` arrives, this is false and fallback is unreachable by
-/// construction: decision 0016's mid-session boundary is mechanised here
-/// rather than described in a comment. A seat that ran for forty turns
-/// and then hit a quota wall has produced work a different model does
-/// not inherit, and it follows 0006 unchanged.
+/// Once `Accepted` arrives, the attempt can only qualify for the
+/// separate provider-refusal rule after start (decision 0170).
 ///
 /// The fourth fact is the engine's own (decision 0053 ruling 5): an
 /// attempt this watchdog KILLED is `Failed` because the kill made
@@ -356,6 +369,20 @@ pub(super) fn failed_to_start(report: &AttemptReport) -> bool {
         && report.checkpoints.is_empty()
         && !report.deadline_killed
         && report.refused.is_none()
+}
+
+/// A settled failure carrying a typed provider refusal on the started
+/// side of the same acceptance boundary.
+pub(super) fn refused_after_start(report: &AttemptReport) -> Option<&PreSessionRefusal> {
+    if matches!(report.settled_outcome(), AttemptOutcome::Failed { .. })
+        && (report.accepted || !report.checkpoints.is_empty())
+        && !report.deadline_killed
+        && report.refused.is_none()
+    {
+        report.refusal.as_deref()
+    } else {
+        None
+    }
 }
 
 /// The fail-to-start fields for a terminal `effect/failed` payload —

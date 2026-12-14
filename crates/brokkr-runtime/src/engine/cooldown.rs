@@ -843,4 +843,4 @@ pub(crate) fn host_file_here() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

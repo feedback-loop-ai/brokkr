@@ -120,7 +120,7 @@ fn the_rule_preserves_the_aggregate_and_checks_identity_and_selection() {
     let result = json!({"result":"residual", "inputs":{"has_security_residual":true,"max_residual_severity":"low"}, "notes":"kept"});
     let events = subject(&runtime, &initial, result.clone());
     let attempts = facts::read_visit(&events, &initial, u64::MAX).unwrap();
-    let mut facts = runtime.carry_facts(&events, &initial, attempts);
+    let mut facts = runtime.carry_facts(&events, &initial, attempts).unwrap();
     let plan = carry_plan(&facts, &[Tag("b".into())]).unwrap();
     assert_eq!(plan.fresh(), [Tag("b".into())]);
     assert_eq!(plan.carried()[0].attempt_id, "settled");
@@ -937,7 +937,7 @@ fn the_visit_reader_places_only_what_the_journal_names_and_stamps_only_known_hea
             super::fixture_tests::clean(),
         )],
     });
-    let facts = singles.carry_facts(&[], &initial, vec![]);
+    let facts = singles.carry_facts(&[], &initial, vec![]).unwrap();
     assert!(matches!(facts.shape, PanelShape::NoPanel { phase } if phase == "work"));
     let mut span = PanelSpan::open(&runtime.repo);
     span.head.at_end = None;
@@ -1005,11 +1005,13 @@ fn observed(
     events: &[EventEnvelope],
     cutoff: u64,
 ) -> CarryFacts {
-    runtime.carry_facts(
-        events,
-        initial,
-        facts::read_visit(events, initial, cutoff).unwrap(),
-    )
+    runtime
+        .carry_facts(
+            events,
+            initial,
+            facts::read_visit(events, initial, cutoff).unwrap(),
+        )
+        .unwrap()
 }
 
 fn clean_visit() -> (tempfile::TempDir, Engine, RunState, Vec<EventEnvelope>) {

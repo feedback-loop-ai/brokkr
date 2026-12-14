@@ -579,7 +579,7 @@ impl Engine {
         };
         let attempts = facts::read_visit(events, state, cutoff)?;
         Ok(Some(carry_plan(
-            &self.carry_facts(events, state, attempts),
+            &self.carry_facts(events, state, attempts)?,
             &names,
         )?))
     }

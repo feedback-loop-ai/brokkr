@@ -259,6 +259,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0160](0160-opencode-boxed-hands.md) | Boxed hands for opencode | Level 3 with the sealed workspace MCP server, native tools off, and startup-failure refusal. | accepted | built |
 | [0161](0161-keyed-kept-harness-sessions.md) | One keyed home for kept harness sessions | Declared driver sessions share the engine facility for site-specific homes and run-lifetime retention. | accepted | built |
 | [0162](0162-a-scaffold-finishes-under-the-container-boundary.md) | A scaffold finishes under the container boundary | For [#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570), amends decision 0142 with container-only Codex launch policy, the active ledger exemption, omission of empty store creation and exact checkout Git trust for seats and engine commands. | proposed | built |
+| [0170](0170-a-provider-refusal-after-start-advances-the-chain.md) | A provider refusal after start advances the chain | A typed terminal provider refusal ends that candidate, is recorded on the failed attempt, and never starts a cool-down. Codex is the first adapter to classify it. | accepted | partial ([#481](https://github.com/feedback-loop-ai/brokkr/issues/481)) |
 
 ## Numbers without a decision
 
@@ -268,6 +269,13 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0097 | Claimed by the open PR #899 for "What ships is what verification passed and review judged", which has not landed on this branch. This story's decision was renumbered to 0098; this row goes when #899 lands. |
 | 0152 | Claimed by the open #1587 work for "Per-realm logical queues inside a shared journal", which has not landed on this branch. This story's decision was renumbered to 0153; this row goes when #1587 lands. |
 | 0156 | Allocated to the open #1463 work (brokkr-server and an HTTPS store target), which has not landed on this branch. This row goes when #1463's decision lands. |
+| 0163 | Allocated to open work which has not landed on this branch. This row goes when that work’s decision lands. |
+| 0164 | Allocated to open work which has not landed on this branch. This row goes when that work’s decision lands. |
+| 0165 | Allocated to open work which has not landed on this branch. This row goes when that work’s decision lands. |
+| 0166 | Allocated to open work which has not landed on this branch. This row goes when that work’s decision lands. |
+| 0167 | Allocated to open work which has not landed on this branch. This row goes when that work’s decision lands. |
+| 0168 | Allocated to open work which has not landed on this branch. This row goes when that work’s decision lands. |
+| 0169 | Allocated to open work which has not landed on this branch. This row goes when that work’s decision lands. |
 
 ## How a decision is made
 
