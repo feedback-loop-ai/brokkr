@@ -342,6 +342,9 @@ fn every_refusal_that_names_a_status_names_it_whole_before_its_words() {
         };
         let lead = format!("{token}: agy's result had status {named}; ");
         assert!(words.starts_with(&lead), "{words}");
+        if named == authenticating {
+            assert_eq!(words, signed_out_words(authenticating));
+        }
     }
     // Each builder that takes what the result showed, called with the long
     // status and pin, the unconfirmed model's among them, which no stream
