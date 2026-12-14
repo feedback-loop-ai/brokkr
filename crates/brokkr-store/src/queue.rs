@@ -435,7 +435,7 @@ fn record(
 /// Refuse a command the entry's standing cannot take: a `merged` record
 /// only of an entry that started a run, every other command only of one
 /// that waits.
-fn admit(entry: EntryId, state: EntryState, command: QueueCommand) -> Result<(), QueueRefusal> {
+pub fn admit(entry: EntryId, state: EntryState, command: QueueCommand) -> Result<(), QueueRefusal> {
     use QueueCommand::{Drop, Hold, Merged, Move, Release};
     match (state, command) {
         (EntryState::Dropped, _) => Err(QueueRefusal::Dropped(entry)),

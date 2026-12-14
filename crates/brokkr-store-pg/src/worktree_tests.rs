@@ -252,6 +252,19 @@ fn start_seeded_pg(configure: impl FnOnce(&mut crate::test_support::MockDb)) -> 
     MockPgServer::seeded(crate::schema::CURRENT_SCHEMA_VERSION, configure)
 }
 
+pub(crate) fn assert_read_only_without_table(srv: &MockPgServer, omitted_table: &str) {
+    let queries = srv.db.lock().unwrap().queries.clone();
+    let forbidden_from = format!("FROM {omitted_table}");
+    assert!(
+        queries.iter().all(|q| !q.starts_with("CREATE ")
+            && !q.starts_with("DROP ")
+            && !q.starts_with("INSERT ")
+            && !q.starts_with("ALTER ")
+            && !q.contains(&forbidden_from)),
+        "read-only open executed mutating or missing-table SQL: {queries:?}"
+    );
+}
+
 #[test]
 fn pg_read_only_v017_database_without_worktrees_table_succeeds_without_ddl() {
     let srv = start_seeded_pg(|db| {
@@ -268,15 +281,7 @@ fn pg_read_only_v017_database_without_worktrees_table_succeeds_without_ddl() {
         .unwrap()
         .is_none());
 
-    let queries = srv.db.lock().unwrap().queries.clone();
-    assert!(
-        queries.iter().all(|q| !q.starts_with("CREATE ")
-            && !q.starts_with("DROP ")
-            && !q.starts_with("INSERT ")
-            && !q.starts_with("ALTER ")
-            && !q.contains("FROM brokkr_worktrees")),
-        "read-only open executed mutating or missing-table SQL: {queries:?}"
-    );
+    assert_read_only_without_table(&srv, "brokkr_worktrees");
 }
 
 #[test]
