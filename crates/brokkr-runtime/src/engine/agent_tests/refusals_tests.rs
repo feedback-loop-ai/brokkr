@@ -307,7 +307,13 @@ fn restart_after_first_failure(mut engine: Engine, dir: &Path) -> Engine {
         assert!(engine.drive_once().unwrap().is_none());
     }
     let events = engine.store.load(&engine.run_id).unwrap();
-    assert_eq!(events.last().unwrap().event_type, EventType::EffectFailed);
+    let terminal = events.last().unwrap();
+    assert_eq!(
+        terminal.event_type,
+        EventType::EffectFailed,
+        "first attempt: {}",
+        terminal.payload
+    );
     let bundle = engine.bundle.clone();
     let run_id = engine.run_id.clone();
     let repo = engine.repo.clone();
@@ -328,6 +334,7 @@ fn started(events: &[EventEnvelope]) -> Vec<&Value> {
 
 #[test]
 fn a_started_refusal_advances_only_its_site_without_waiting_or_offering_its_session() {
+    crate::engine::tests::own_engine!();
     for shape in [Shape::Single, Shape::Panel, Shape::Step, Shape::StepPanel] {
         let dir = tempfile::tempdir().unwrap();
         let (body, sites, tag) = shape.body(dir.path(), true);
