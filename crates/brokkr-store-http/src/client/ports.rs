@@ -2,6 +2,7 @@
 //! the request forms its coordination port shares: each method one call of
 //! the `/v1` contract, its arguments and result in their wire forms.
 
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 use brokkr_core::envelope::EventEnvelope;
@@ -15,8 +16,8 @@ use serde_json::Value;
 use super::{HttpStore, Locked};
 use crate::body::{
     AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, Empty, EntryReq, FencedCreateReq,
-    LeaseReq, LinkReq, ManifestReq, PendingReadReq, ReadReq, RebuildReq, RunReq, ShippedRun,
-    StepReq, StreamReq,
+    LeaseReq, LinkReq, LockSubject, ManifestReq, PendingReadReq, ReadReq, RebuildReq, RunReq,
+    ShippedRun, StepReq, StreamReq,
 };
 use crate::op::{ClaimOp, LogOp, Op, ProjectionOp};
 use crate::wire::{OwnedCandidate, PortRefusal, Text, WireCandidate, WireJudgement};
@@ -212,7 +213,7 @@ impl ProjectionStore for HttpStore {
     /// ships its verified runs whole; a remote log with a mismatched
     /// per-instance serving identity is refused.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
-        self.rebuild_from_checked(log, &mut |_| Ok(()))
+        self.rebuild_from_checked(log, RebuildCheck::LostRuns(&BTreeSet::new()))
     }
 
     fn rebuild_from_checked(
@@ -220,36 +221,42 @@ impl ProjectionStore for HttpStore {
         log: &dyn EventLog,
         check: RebuildCheck<'_>,
     ) -> Result<u64, StoreError> {
-        let op = Op::Projection(ProjectionOp::RebuildFrom);
-        if let Some(id) = super::served_log_id() {
-            return self.call(op, &RebuildReq::Served { id: Text(id) });
-        }
-        let started = Instant::now();
-        let mut previous = None;
-        for _ in 0..REBUILD_ROUNDS {
-            let Some(id) = log.remote_log_id()? else {
-                return self.ship_rebuild(op, log, check);
-            };
-            if previous == Some(id) {
-                return Err(PortRefusal::DifferentLog.into_store());
+        let RebuildCheck::LostRuns(runs) = check else {
+            // The caller's closure cannot run inside a remote write transaction.
+            return Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into());
+        };
+        super::with_lost_proofs(runs.iter().cloned().map(LockSubject::Run), || {
+            let op = Op::Projection(ProjectionOp::RebuildFrom);
+            if let Some(id) = super::served_log_id() {
+                return self.call(op, &RebuildReq::Served { id: Text(id) });
             }
-            match self.call(op, &RebuildReq::Served { id: Text(id) }) {
-                Err(err) if PortRefusal::DifferentLog.matches(&err) => previous = Some(id),
-                result => return result,
+            let started = Instant::now();
+            let mut previous = None;
+            for _ in 0..REBUILD_ROUNDS {
+                let Some(id) = log.remote_log_id()? else {
+                    return self.ship_rebuild(op, log, RebuildCheck::LostRuns(runs));
+                };
+                if previous == Some(id) {
+                    return Err(PortRefusal::DifferentLog.into_store());
+                }
+                match self.call(op, &RebuildReq::Served { id: Text(id) }) {
+                    Err(err) if PortRefusal::DifferentLog.matches(&err) => previous = Some(id),
+                    result => return result,
+                }
             }
-        }
-        Err(StoreError::Contended {
-            operation: "rebuild_from",
-            waited_ms: started.elapsed().as_millis(),
+            Err(StoreError::Contended {
+                operation: "rebuild_from",
+                waited_ms: started.elapsed().as_millis(),
+            })
         })
     }
 }
 
 fn shipped_runs(
     log: &dyn EventLog,
-    check: RebuildCheck<'_>,
+    mut check: RebuildCheck<'_>,
 ) -> Result<Vec<ShippedRun>, StoreError> {
-    Ok(read_verified_log_checked(log, check)?
+    Ok(read_verified_log_checked(log, &mut check)?
         .into_iter()
         .map(|run| ShippedRun {
             run_id: run.run_id,

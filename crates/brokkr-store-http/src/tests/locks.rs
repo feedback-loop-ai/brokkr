@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use brokkr_store::ports::{CoordinationStore, EventLog, PortLock, PortLockOutcome};
+use brokkr_store::ports::{
+    CooldownLockCheck, CoordinationStore, EventLog, PortLock, PortLockOutcome,
+};
 use brokkr_store::StoreError;
 
 use super::{config, http_refusal, Served};
@@ -972,17 +974,14 @@ impl brokkr_store::ports::ProjectionStore for WindowProjection {
     }
 }
 
-enum CoordMode {
-    ClearMarkerBeforeTx {
-        db_path: std::path::PathBuf,
-        armed: AtomicBool,
-    },
-    RouteOnlyFence,
+struct CoordMode {
+    db_path: std::path::PathBuf,
+    armed: AtomicBool,
 }
 
-struct TestCoord {
+struct TestCoord<M> {
     inner: brokkr_store::ports::SqliteCoordinationStore,
-    mode: CoordMode,
+    mode: M,
 }
 
 macro_rules! unimpl_coord {
@@ -994,7 +993,9 @@ macro_rules! unimpl_coord {
     };
 }
 
-impl CoordinationStore for TestCoord {
+macro_rules! impl_test_coord {
+    ($mode:ty, $($checked:item)*) => {
+    impl CoordinationStore for TestCoord<$mode> {
     unimpl_coord! {
         enqueue(e: &brokkr_store::NewEntry<'_>, n: &str) -> brokkr_store::EntryId;
         list_queue() -> Vec<brokkr_store::QueueEntry>;
@@ -1064,67 +1065,61 @@ impl CoordinationStore for TestCoord {
     ) -> Result<brokkr_core::envelope::EventEnvelope, StoreError> {
         self.inner.append_clear_fenced(r, routes, now, load, append)
     }
-    fn append_clear_fenced_checked(
-        &self,
-        r: &str,
-        routes: &[(&str, &str)],
-        now: time::OffsetDateTime,
-        load: brokkr_store::ports::PendingEvents<'_>,
-        check_lock: brokkr_store::ports::CooldownLockCheck<'_>,
-        append: brokkr_store::ports::ClearAppend<'_>,
-    ) -> Result<brokkr_core::envelope::EventEnvelope, StoreError> {
-        match &self.mode {
-            CoordMode::RouteOnlyFence => {
-                self.inner.append_clear_fenced(r, routes, now, load, append)
-            }
-            CoordMode::ClearMarkerBeforeTx { .. } => self
-                .inner
-                .append_clear_fenced_checked(r, routes, now, load, check_lock, append),
-        }
-    }
     fn sync_pending_cooldowns(
         &self,
         load: brokkr_store::ports::PendingEvents<'_>,
     ) -> Result<u64, StoreError> {
-        self.sync_pending_cooldowns_checked(load, &mut || Ok(()))
+        self.inner.sync_pending_cooldowns(load)
     }
+    $($checked)*
+    }
+    };
+}
+
+impl_test_coord!((),);
+impl_test_coord!(
+    CoordMode,
+    // This double binds HTTP dispatch wiring. The real SQLite window is
+    // exercised by sync_pending_checked_refuses_lost_lock_when_marker_is_deleted_before_tx.
     fn sync_pending_cooldowns_checked(
         &self,
         load: brokkr_store::ports::PendingEvents<'_>,
-        check_lock: brokkr_store::ports::CooldownLockCheck<'_>,
+        mut check_lock: CooldownLockCheck<'_>,
     ) -> Result<u64, StoreError> {
-        if let CoordMode::ClearMarkerBeforeTx { db_path, armed } = &self.mode {
-            if armed.swap(false, Ordering::SeqCst) {
-                let pending = self.inner.pending_cooldown_runs()?;
-                if pending.is_empty() {
-                    return Ok(0);
-                }
-                let peer = brokkr_store::ports::SqliteCoordinationStore::open(db_path)?;
-                for (run_id, seq) in pending {
-                    peer.clear_cooldown_pending(&run_id, seq)?;
-                }
-                check_lock()?;
-                return self.inner.sync_pending_cooldowns(load);
+        let CoordMode { db_path, armed } = &self.mode;
+        if armed.swap(false, Ordering::SeqCst) {
+            let pending = self.inner.pending_cooldown_runs()?;
+            if pending.is_empty() {
+                return Ok(0);
             }
+            let peer = brokkr_store::ports::SqliteCoordinationStore::open(db_path)?;
+            for (run_id, seq) in pending {
+                peer.clear_cooldown_pending(&run_id, seq)?;
+            }
+            check_lock.check()?;
+            return self.inner.sync_pending_cooldowns(load);
         }
         self.inner.sync_pending_cooldowns_checked(load, check_lock)
     }
-}
+);
 
-fn serve_test_coord(
-    make_mode: impl FnOnce(&std::path::Path) -> CoordMode,
+fn serve_test_coord<M: Send + 'static>(
+    make_mode: impl FnOnce(&std::path::Path) -> M,
     skip: usize,
 ) -> (
     Served,
     std::sync::mpsc::Receiver<std::net::TcpStream>,
     std::sync::mpsc::Receiver<()>,
-) {
+)
+where
+    TestCoord<M>: CoordinationStore,
+{
     use brokkr_store::ports::{FsEventLog, SqliteCoordinationStore, SqliteProjectionStore};
 
-    struct CoordSplit {
+    struct CoordSplit<M> {
         log: FsEventLog,
         projections: SqliteProjectionStore,
-        coordination: TestCoord,
+        coordination: TestCoord<M>,
     }
 
     let dir = tempfile::tempdir().unwrap();
@@ -1247,9 +1242,45 @@ fn a_rebuild_refuses_a_run_projected_or_created_after_outer_check_inside_tx() {
 }
 
 #[test]
+fn legacy_coordination_adapter_refuses_lost_lock_before_fence_and_sync() {
+    let (served, conn_rx, done_rx) = serve_test_coord(|_| (), 4);
+    let worker = served.client(Scope::Worker);
+    seed_pending_wait(&worker, "run-a");
+    super::start(&super::journal(&worker), "run-b");
+    let held = worker.lock_cooldown_append().unwrap().unwrap();
+    cut_and_wait(conn_rx, done_rx);
+
+    let journal = super::journal(&worker);
+    let fenced =
+        super::cooldowns::fenced_append_route(&journal, "run-b", ("anthropic", "messages"));
+    let synced = journal.sync_pending_cooldowns();
+    assert_lock_lost(&fenced.unwrap_err(), "append-envelopes");
+    assert_lock_lost(&synced.unwrap_err(), "sync-pending");
+    assert_eq!(worker.head("run-b").unwrap().0, 1);
+    assert_eq!(
+        worker.pending_cooldown_runs().unwrap(),
+        vec![("run-a".to_string(), 2)]
+    );
+
+    drop(held);
+    let lost =
+        worker.sync_pending_cooldowns_checked(&mut |_, _| unreachable!(), CooldownLockCheck::Lost);
+    assert_lock_lost(&lost.unwrap_err(), "sync-pending");
+    let err = worker
+        .sync_pending_cooldowns_checked(
+            &mut |_, _| unreachable!(),
+            CooldownLockCheck::Callback(&mut || Err(StoreError::UnknownHead { seq: 47 })),
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::Unsupported));
+    assert_eq!(journal.sync_pending_cooldowns().unwrap(), 1);
+    assert_eq!(worker.pending_cooldown_runs().unwrap(), Vec::new());
+}
+
+#[test]
 fn sync_pending_refuses_lost_cooldown_append_when_marker_deleted_before_tx() {
     let (served, conn_rx, done_rx) = serve_test_coord(
-        |db| CoordMode::ClearMarkerBeforeTx {
+        |db| CoordMode {
             db_path: db.to_path_buf(),
             armed: AtomicBool::new(true),
         },
@@ -1270,30 +1301,52 @@ fn sync_pending_refuses_lost_cooldown_append_when_marker_deleted_before_tx() {
 
 #[test]
 fn a_backend_whose_route_fence_skips_cooldown_append_passes_with_lost_cooldown_guard() {
-    let (served, conn_rx, done_rx) = serve_test_coord(|_| CoordMode::RouteOnlyFence, 1);
-    let client = served.client(Scope::Worker);
-    let clone = client.clone();
-    super::start(&super::journal(&client), "run-b");
-    let held_cd = client.lock_cooldown_append().unwrap().unwrap();
-    cut_and_wait(conn_rx, done_rx);
+    use brokkr_store_pg::{test_support::MockPgServer, PgCoordinationStore, PgStore};
 
-    assert_eq!(
-        super::cooldowns::fenced_append_route(
-            &super::journal(&clone),
-            "run-b",
-            ("anthropic", "messages"),
-        )
-        .unwrap(),
-        2
-    );
-    assert_eq!(served.client(Scope::Read).head("run-b").unwrap().0, 2);
-    let ev_a = super::start(&super::journal(&clone), "run-a");
-    let wait = super::cooldowns::wait_after(&ev_a);
-    assert_lock_lost(
-        &clone
-            .append_envelopes("run-a", (ev_a.seq, &ev_a.event_hash), &[wait])
-            .unwrap_err(),
-        "append-envelopes",
-    );
-    drop(held_cd);
+    use crate::body::{AppendReq, FenceReq, LockProof, LockSubject};
+    use crate::server::dispatch::append;
+    use crate::server::lock::LostLocks;
+    use crate::wire::Text;
+
+    let pg = MockPgServer::start();
+    let store = PgStore::connect(&pg.config()).unwrap();
+    let coordination = PgCoordinationStore::connect(&pg.config()).unwrap();
+    let manifest = super::manifest("pg-fence");
+    let started = super::started("run-b", &manifest);
+    store
+        .create_run_with_events("run-b", &manifest, std::slice::from_ref(&started))
+        .unwrap();
+    let wait = super::cooldowns::wait_after(&started);
+    let stale = LockProof {
+        subject: LockSubject::CooldownAppend,
+        proof: Text(uuid::Uuid::nil()),
+    };
+    let (lost, _) = LostLocks::from_request(&[stale], &Default::default());
+    append(
+        crate::Ports {
+            event_log: &store,
+            projections: &store,
+            coordination: &coordination,
+        },
+        AppendReq {
+            run_id: "run-b".into(),
+            head_seq: started.seq,
+            head_hash: started.event_hash,
+            envelopes: vec![wait.clone()],
+            fence: Some(FenceReq {
+                routes: vec![("anthropic".into(), "messages".into())],
+                now: super::cooldowns::now(),
+            }),
+        },
+        &lost,
+    )
+    .unwrap();
+    assert_eq!(store.head("run-b").unwrap(), (wait.seq, wait.event_hash));
+    assert!(pg
+        .db
+        .lock()
+        .unwrap()
+        .queries
+        .iter()
+        .any(|sql| { sql == "SELECT pg_advisory_xact_lock($1::bigint)" }));
 }

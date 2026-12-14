@@ -12,7 +12,7 @@
 //! PostgreSQL database via [`PgStore`], directly inside
 //! [`brokkr_store::ports::Journal`].
 
-use brokkr_store::ports::{ClearAppend, PendingEvents, RebuildCheck};
+use brokkr_store::ports::{ClearAppend, CooldownLockCheck, PendingEvents, RebuildCheck};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -544,6 +544,19 @@ macro_rules! impl_pg_coordination_store {
                 )
             }
 
+            // PostgreSQL fences route locks and has no cool-down append lock.
+            fn append_clear_fenced_checked(
+                &self,
+                fenced_run: &str,
+                routes: &[(&str, &str)],
+                now: OffsetDateTime,
+                pending_events: PendingEvents<'_>,
+                _check_lock: CooldownLockCheck<'_>,
+                write_events: ClearAppend<'_>,
+            ) -> Result<EventEnvelope, StoreError> {
+                self.append_clear_fenced(fenced_run, routes, now, pending_events, write_events)
+            }
+
             fn queue_latch(
                 &self,
                 entry: EntryId,
@@ -615,6 +628,14 @@ macro_rules! impl_pg_coordination_store {
                 envelopes: &[EventEnvelope],
             ) -> Result<CooldownApply, StoreError> {
                 coordination::apply_cooldowns_counted(&mut *self.$field.lock()?, run_id, envelopes)
+            }
+
+            fn sync_pending_cooldowns_checked(
+                &self,
+                load_pending: PendingEvents<'_>,
+                _check_lock: CooldownLockCheck<'_>,
+            ) -> Result<u64, StoreError> {
+                self.sync_pending_cooldowns(load_pending)
             }
 
             fn clear_cooldown_pending(

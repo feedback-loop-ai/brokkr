@@ -8,8 +8,8 @@ use std::num::NonZeroU32;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::Held;
 use brokkr_store::ports::{
-    ClaimCheck, ClaimOutcome, ClaimRequest, ClearAppend, CooldownApply, CoordinationStore, Judge,
-    OffsetDateTime, PendingEvents, PortLock, PortLockOutcome,
+    ClaimCheck, ClaimOutcome, ClaimRequest, ClearAppend, CooldownApply, CooldownLockCheck,
+    CoordinationStore, Judge, OffsetDateTime, PendingEvents, PortLock, PortLockOutcome,
 };
 use brokkr_store::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -29,6 +29,19 @@ use crate::wire::{
     WireQueueEntry, WireRoundAppend,
 };
 use crate::HttpStoreError;
+
+fn with_cooldown_lock_check<T>(
+    check: CooldownLockCheck<'_>,
+    call: impl FnOnce() -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    match check {
+        CooldownLockCheck::Available => call(),
+        CooldownLockCheck::Lost => super::with_lost_proofs([LockSubject::CooldownAppend], call),
+        CooldownLockCheck::Callback(_) => {
+            Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+        }
+    }
+}
 
 impl CoordinationStore for HttpStore {
     fn enqueue(&self, new: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError> {
@@ -340,6 +353,20 @@ impl CoordinationStore for HttpStore {
         self.fenced(run_id, routes, append)
     }
 
+    fn append_clear_fenced_checked(
+        &self,
+        run_id: &str,
+        clear_routes: &[(&str, &str)],
+        now: OffsetDateTime,
+        load_peer: PendingEvents<'_>,
+        lock_check: CooldownLockCheck<'_>,
+        append: ClearAppend<'_>,
+    ) -> Result<EventEnvelope, StoreError> {
+        with_cooldown_lock_check(lock_check, || {
+            self.append_clear_fenced(run_id, clear_routes, now, load_peer, append)
+        })
+    }
+
     fn queue_latch(
         &self,
         entry: EntryId,
@@ -475,6 +502,14 @@ impl CoordinationStore for HttpStore {
     /// `load_pending` is not called.
     fn sync_pending_cooldowns(&self, _load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
         self.call(Op::Cooldown(CooldownOp::SyncPending), &Empty {})
+    }
+
+    fn sync_pending_cooldowns_checked(
+        &self,
+        load_pending: PendingEvents<'_>,
+        check_lock: CooldownLockCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        with_cooldown_lock_check(check_lock, || self.sync_pending_cooldowns(load_pending))
     }
 
     fn clear_cooldown_pending(&self, run_id: &str, through_seq: u64) -> Result<(), StoreError> {

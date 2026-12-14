@@ -40,6 +40,7 @@ pub fn brokkr_store_http::HttpStore::connect(&str, brokkr_store_http::Token) -> 
 impl brokkr_store::ports::CoordinationStore for brokkr_store_http::HttpStore
 pub fn brokkr_store_http::HttpStore::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::queue::cooldown::Cooldown>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::append_clear_fenced(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::append_clear_fenced_checked(&self, &str, &[(&str, &str)], time::offset_date_time::OffsetDateTime, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>, brokkr_store::ports::ClearAppend<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::append_round(&self, brokkr_store::queue::cooldown::CooldownRound<'_>, core::option::Option<brokkr_core::payload::provider_wait::Held>) -> core::result::Result<brokkr_store::queue::cooldown::RoundAppend, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::apply_cooldowns_counted(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<brokkr_store::ports::CooldownApply, brokkr_store::error::StoreError>
@@ -81,6 +82,7 @@ pub fn brokkr_store_http::HttpStore::queue_repin(&self, brokkr_store::queue::Ent
 pub fn brokkr_store_http::HttpStore::queue_spawn_port(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::sync_pending_cooldowns_checked(&self, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::error::StoreError>
 impl brokkr_store::ports::EventLog for brokkr_store_http::HttpStore

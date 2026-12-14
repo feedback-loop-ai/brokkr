@@ -1670,6 +1670,8 @@ fn b7_item5_pg_list_queue_and_queue_entry_read_single_snapshot_pin_and_payload()
 
 #[test]
 fn pg_fenced_append_checked_never_checks_cooldown_append_lock() {
+    use brokkr_store::ports::CooldownLockCheck;
+
     let srv = MockPgServer::start();
     let cfg = srv.config();
     let store = PgStore::connect(&cfg).unwrap();
@@ -1685,35 +1687,40 @@ fn pg_fenced_append_checked_never_checks_cooldown_append_lock() {
     .seal("run-pg-fence", 1, "ev-1".into(), ZERO_HASH);
 
     let mut lock_checks = 0usize;
-    let passed = store
-        .append_clear_fenced_checked(
-            "run-pg-fence",
-            &[("anthropic", "messages")],
-            now,
-            &mut |_, _| Ok(Vec::new()),
-            &mut || {
-                lock_checks += 1;
-                Err(StoreError::Io(std::io::Error::other("cooldown lock lost")))
-            },
-            &mut || Ok(env.clone()),
-        )
-        .unwrap();
-    assert_eq!(passed.seq, 1);
-    assert_eq!(
-        coord
-            .sync_pending_cooldowns_checked(&mut |_, _| Ok(Vec::new()), &mut || {
-                lock_checks += 1;
-                Err(StoreError::Io(std::io::Error::other("cooldown lock lost")))
-            })
-            .unwrap(),
-        0
-    );
+    for backend in [&store as &dyn CoordinationStore, &coord] {
+        let passed = backend
+            .append_clear_fenced_checked(
+                "run-pg-fence",
+                &[("anthropic", "messages")],
+                now,
+                &mut |_, _| Ok(Vec::new()),
+                CooldownLockCheck::Callback(&mut || {
+                    lock_checks += 1;
+                    Err(StoreError::Io(std::io::Error::other("cooldown lock lost")))
+                }),
+                &mut || Ok(env.clone()),
+            )
+            .unwrap();
+        assert_eq!(passed.seq, 1);
+        assert_eq!(
+            backend
+                .sync_pending_cooldowns_checked(
+                    &mut |_, _| Ok(Vec::new()),
+                    CooldownLockCheck::Callback(&mut || {
+                        lock_checks += 1;
+                        Err(StoreError::Io(std::io::Error::other("cooldown lock lost")))
+                    })
+                )
+                .unwrap(),
+            0
+        );
+    }
     assert_eq!(lock_checks, 0);
 }
 
 #[test]
 fn pg_rebuild_from_checked_checks_projected_and_log_runs_inside_tx() {
-    use brokkr_store::ports::{EventLog, ProjectionStore};
+    use brokkr_store::ports::{EventLog, ProjectionStore, RebuildCheck};
 
     let srv = MockPgServer::start();
     let cfg = srv.config();
@@ -1742,34 +1749,79 @@ fn pg_rebuild_from_checked_checks_projected_and_log_runs_inside_tx() {
 
     // Refusing existing projected run-a rolls back without deleting run-a.
     let err = store
-        .rebuild_from_checked(&store, &mut |run_id| {
-            if run_id == "run-a" {
-                Err(StoreError::Io(std::io::Error::other("lost run-a")))
-            } else {
-                Ok(())
-            }
-        })
+        .rebuild_from_checked(
+            &store,
+            RebuildCheck::Callback(&mut |run_id| {
+                if run_id == "run-a" {
+                    Err(StoreError::UnknownHead { seq: 47 })
+                } else {
+                    Ok(())
+                }
+            }),
+        )
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(ref e) if e.to_string() == "lost run-a"));
+    assert!(matches!(err, StoreError::UnknownHead { seq: 47 }));
     assert_eq!(proj.list_runs().unwrap()[0].0, "run-a");
 
     // Refusing log run-b also rolls back without deleting run-a.
     let err = proj
-        .rebuild_from_checked(&store, &mut |run_id| {
-            if run_id == "run-b" {
-                Err(StoreError::Io(std::io::Error::other("lost run-b")))
-            } else {
-                Ok(())
-            }
-        })
+        .rebuild_from_checked(
+            &store,
+            RebuildCheck::Callback(&mut |run_id| {
+                if run_id == "run-b" {
+                    Err(StoreError::UnknownHead { seq: 48 })
+                } else {
+                    Ok(())
+                }
+            }),
+        )
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(ref e) if e.to_string() == "lost run-b"));
+    assert!(matches!(err, StoreError::UnknownHead { seq: 48 }));
     assert_eq!(proj.list_runs().unwrap()[0].0, "run-a");
 
     // Allowing all rebuilds cleanly.
     assert_eq!(
-        proj.rebuild_from_checked(&store, &mut |_| Ok(())).unwrap(),
+        proj.rebuild_from_checked(&store, RebuildCheck::LostRuns(&Default::default()))
+            .unwrap(),
         1
     );
     assert_eq!(proj.list_runs().unwrap()[0].0, "run-b");
+}
+
+#[test]
+fn pg_rebuild_checks_a_run_present_only_in_projected_events() {
+    use crate::test_support::sealed_env;
+    use brokkr_store::ports::{ProjectionStore, RebuildCheck};
+
+    let srv = MockPgServer::start();
+    let cfg = srv.config();
+    let store = PgStore::connect(&cfg).unwrap();
+    let manifest = sample_manifest("pg-rebuild");
+    let event = sealed_env(
+        "run-a",
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({"feature": "pg-rebuild", "manifest": manifest}),
+        "2026-12-10T00:00:00Z",
+    );
+    store
+        .apply_envelopes("run-a", Some(&manifest), &[event])
+        .unwrap();
+    srv.db.lock().unwrap().proj_runs.remove("run-a").unwrap();
+
+    let err = store
+        .rebuild_from_checked(
+            &store,
+            RebuildCheck::Callback(&mut |run_id| {
+                assert_eq!(run_id, "run-a");
+                Err(StoreError::UnknownHead { seq: 47 })
+            }),
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::UnknownHead { seq: 47 }));
+    assert_eq!(
+        srv.db.lock().unwrap().proj_events.keys().next(),
+        Some(&("run-a".to_string(), 1))
+    );
 }

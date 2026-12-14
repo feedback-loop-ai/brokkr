@@ -2,12 +2,13 @@
 //! queue and cooldown edges the earlier revisions left unexercised.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fs::TryLockError;
 use std::io;
 
 use crate::ports::{
-    ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, FsEventLog, Journal, Judgement,
-    PortLockOutcome, SqliteCoordinationStore,
+    ClaimOutcome, ClaimRequest, CooldownLockCheck, CoordinationStore, EventLog, FsEventLog,
+    Journal, Judgement, LockProofLost, PortLockOutcome, RebuildCheck, SqliteCoordinationStore,
 };
 use crate::{EntryId, Generation, NewEntry, QueueRefusal, StoreError};
 
@@ -207,10 +208,13 @@ fn sync_pending_checked_refuses_lost_lock_when_marker_is_deleted_before_tx() {
     let mut empty_checks = 0usize;
     assert_eq!(
         coord
-            .sync_pending_cooldowns_checked(&mut |_, _| Ok(Vec::new()), &mut || {
-                empty_checks += 1;
-                Err(StoreError::Io(io::Error::other("lock lost")))
-            })
+            .sync_pending_cooldowns_checked(
+                &mut |_, _| Ok(Vec::new()),
+                CooldownLockCheck::Callback(&mut || {
+                    empty_checks += 1;
+                    Err(StoreError::UnknownHead { seq: 47 })
+                })
+            )
             .unwrap(),
         0
     );
@@ -227,12 +231,12 @@ fn sync_pending_checked_refuses_lost_lock_when_marker_is_deleted_before_tx() {
                 loads += 1;
                 Ok(Vec::new())
             },
-            &mut || Err(StoreError::Io(io::Error::other("cooldown lock lost"))),
+            CooldownLockCheck::Callback(&mut || Err(StoreError::UnknownHead { seq: 47 })),
             || peer.clear_cooldown_pending("run-a", 2).unwrap(),
         )
         .unwrap_err();
     assert!(
-        matches!(err, StoreError::Io(ref e) if e.to_string() == "cooldown lock lost"),
+        matches!(err, StoreError::UnknownHead { seq: 47 }),
         "{err:?}"
     );
     assert_eq!(loads, 0);
@@ -248,13 +252,29 @@ fn sync_pending_checked_refuses_lost_lock_when_marker_is_deleted_before_tx() {
                     loads += 1;
                     Ok(Vec::new())
                 },
-                &mut || Ok(()),
+                CooldownLockCheck::Available,
                 || peer.clear_cooldown_pending("run-a", 2).unwrap(),
             )
             .unwrap(),
         0
     );
     assert_eq!(loads, 0);
+}
+
+fn assert_lock_proof_lost(err: StoreError) {
+    assert!(
+        matches!(&err, StoreError::Io(io) if io.kind() == io::ErrorKind::PermissionDenied
+            && io.get_ref().is_some_and(|source| source.is::<LockProofLost>())),
+        "{err:?}"
+    );
+}
+
+fn refuse_rebuild_run(run_id: &str, refused_run: &str, seq: u64) -> Result<(), StoreError> {
+    if run_id == refused_run {
+        Err(StoreError::UnknownHead { seq })
+    } else {
+        Ok(())
+    }
 }
 
 #[test]
@@ -268,15 +288,26 @@ fn rebuild_from_checked_covers_default_sqlite_and_by_ref() {
     let _ = started_before_a_wait(&log, "run-b");
     let mf = serde_json::json!({"feature": "f"});
 
-    // Default ProjectionStore::rebuild_from_checked fails closed as Unsupported.
     let mem_proj = super::MemProjectionStore::default();
-    let unsupported = mem_proj
-        .rebuild_from_checked(&log, &mut |_| Ok(()))
-        .unwrap_err();
-    assert!(
-        matches!(unsupported, StoreError::Io(ref e) if e.kind() == io::ErrorKind::Unsupported),
-        "{unsupported:?}"
+    assert_eq!(
+        mem_proj
+            .rebuild_from_checked(&log, RebuildCheck::LostRuns(&BTreeSet::new()))
+            .unwrap(),
+        2
     );
+
+    let lost = BTreeSet::from(["run-a".to_string()]);
+    let err = mem_proj
+        .rebuild_from_checked(&log, RebuildCheck::LostRuns(&lost))
+        .unwrap_err();
+    assert_lock_proof_lost(err);
+    let err = mem_proj
+        .rebuild_from_checked(
+            &log,
+            RebuildCheck::Callback(&mut |_| panic!("no transaction")),
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Io(ref e) if e.kind() == io::ErrorKind::Unsupported));
 
     // SqliteProjectionStore checks existing projected runs and log runs inside tx.
     let proj = SqliteProjectionStore::open(tmp.path().join("index.db")).unwrap();
@@ -287,31 +318,30 @@ fn rebuild_from_checked_covers_default_sqlite_and_by_ref() {
     )
     .unwrap();
     let proj_ref: &SqliteProjectionStore = &proj;
-    let err = ProjectionStore::rebuild_from_checked(&proj_ref, &log, &mut |run_id| {
-        if run_id == "run-only-proj" {
-            Err(StoreError::Io(io::Error::other("lost projected")))
-        } else {
-            Ok(())
-        }
-    })
+    let err = ProjectionStore::rebuild_from_checked(
+        &proj_ref,
+        &log,
+        RebuildCheck::Callback(&mut |run_id| refuse_rebuild_run(run_id, "run-only-proj", 51)),
+    )
     .unwrap_err();
-    assert!(matches!(err, StoreError::Io(ref e) if e.to_string() == "lost projected"));
+    assert!(matches!(err, StoreError::UnknownHead { seq: 51 }));
     assert_eq!(proj.list_runs().unwrap().len(), 1);
 
     let boxed: Box<dyn ProjectionStore> =
         Box::new(SqliteProjectionStore::open(tmp.path().join("index.db")).unwrap());
     let err = boxed
-        .rebuild_from_checked(&log, &mut |run_id| {
-            if run_id == "run-b" {
-                Err(StoreError::Io(io::Error::other("lost log")))
-            } else {
-                Ok(())
-            }
-        })
+        .rebuild_from_checked(
+            &log,
+            RebuildCheck::Callback(&mut |run_id| refuse_rebuild_run(run_id, "run-b", 52)),
+        )
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(ref e) if e.to_string() == "lost log"));
+    assert!(matches!(err, StoreError::UnknownHead { seq: 52 }));
     assert_eq!(proj.list_runs().unwrap()[0].0, "run-only-proj");
-    assert_eq!(proj.rebuild_from_checked(&log, &mut |_| Ok(())).unwrap(), 2);
+    assert_eq!(
+        proj.rebuild_from_checked(&log, RebuildCheck::LostRuns(&BTreeSet::new()))
+            .unwrap(),
+        2
+    );
 
     // Co-located SqlitePorts and OwnedSqlitePorts check inside tx.
     let db = tmp.path().join("mono.db");
@@ -321,24 +351,25 @@ fn rebuild_from_checked_covers_default_sqlite_and_by_ref() {
         .create_run_with_events("run-a", &mf, std::slice::from_ref(&ev_a))
         .unwrap();
     let err = ports
-        .rebuild_from_checked(&ports, &mut |run_id| {
-            if run_id == "run-a" {
-                Err(StoreError::Io(io::Error::other("lost mono")))
-            } else {
-                Ok(())
-            }
-        })
+        .rebuild_from_checked(
+            &ports,
+            RebuildCheck::Callback(&mut |run_id| refuse_rebuild_run(run_id, "run-a", 53)),
+        )
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(ref e) if e.to_string() == "lost mono"));
+    assert!(matches!(err, StoreError::UnknownHead { seq: 53 }));
     assert_eq!(
-        ports.rebuild_from_checked(&ports, &mut |_| Ok(())).unwrap(),
+        ports
+            .rebuild_from_checked(&ports, RebuildCheck::LostRuns(&BTreeSet::new()))
+            .unwrap(),
         1
     );
     drop(store);
 
     let owned = OwnedSqlitePorts::new(Store::open(&db).unwrap());
     assert_eq!(
-        owned.rebuild_from_checked(&owned, &mut |_| Ok(())).unwrap(),
+        owned
+            .rebuild_from_checked(&owned, RebuildCheck::LostRuns(&BTreeSet::new()))
+            .unwrap(),
         1
     );
 }
@@ -352,34 +383,48 @@ fn coordination_checked_methods_cover_defaults_sqlite_and_by_ref() {
 
     let mem_coord = super::MemCoordinationStore::default();
     let mem_ref: &super::MemCoordinationStore = &mem_coord;
-    let mut mem_lock_checks = 0usize;
-    let appended = CoordinationStore::append_clear_fenced_checked(
+    let err = CoordinationStore::append_clear_fenced_checked(
         &mem_ref,
         "run-b",
         &[("openai", "responses")],
         now,
         &mut |_, _| Ok(Vec::new()),
-        &mut || {
-            mem_lock_checks += 1;
-            Err(StoreError::Io(io::Error::other("never called")))
-        },
+        CooldownLockCheck::Lost,
         &mut || Ok(ev_b.clone()),
     )
-    .unwrap();
-    assert_eq!(appended.seq, ev_b.seq);
+    .unwrap_err();
+    assert_lock_proof_lost(err);
+    let err = CoordinationStore::sync_pending_cooldowns_checked(
+        &mem_ref,
+        &mut |_, _| Ok(Vec::new()),
+        CooldownLockCheck::Lost,
+    )
+    .unwrap_err();
+    assert_lock_proof_lost(err);
+
+    assert_eq!(
+        CoordinationStore::append_clear_fenced_checked(
+            &mem_ref,
+            "run-b",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            CooldownLockCheck::Available,
+            &mut || Ok(ev_b.clone()),
+        )
+        .unwrap()
+        .event_hash,
+        ev_b.event_hash,
+    );
     assert_eq!(
         CoordinationStore::sync_pending_cooldowns_checked(
             &mem_ref,
             &mut |_, _| Ok(Vec::new()),
-            &mut || {
-                mem_lock_checks += 1;
-                Err(StoreError::Io(io::Error::other("never called")))
-            },
+            CooldownLockCheck::Available,
         )
         .unwrap(),
-        0
+        0,
     );
-    assert_eq!(mem_lock_checks, 0);
 
     let sqlite_coord = SqliteCoordinationStore::open(tmp.path().join("q2.db")).unwrap();
     let boxed: Box<dyn CoordinationStore> = Box::new(sqlite_coord);
@@ -389,17 +434,50 @@ fn coordination_checked_methods_cover_defaults_sqlite_and_by_ref() {
             &[("openai", "responses")],
             now,
             &mut |_, _| Ok(Vec::new()),
-            &mut || Err(StoreError::Io(io::Error::other("sqlite fence lost"))),
+            CooldownLockCheck::Callback(&mut || Err(StoreError::UnknownHead { seq: 54 })),
             &mut || Ok(ev_b.clone()),
         )
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(ref e) if e.to_string() == "sqlite fence lost"));
+    assert!(matches!(err, StoreError::UnknownHead { seq: 54 }));
     assert_eq!(
         boxed
-            .sync_pending_cooldowns_checked(&mut |_, _| Ok(Vec::new()), &mut || {
-                Err(StoreError::Io(io::Error::other("empty skips")))
-            })
+            .sync_pending_cooldowns_checked(&mut |_, _| Ok(Vec::new()), CooldownLockCheck::Lost)
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn sqlite_rebuild_checks_a_run_present_only_in_event_index() {
+    use crate::ports::{ProjectionStore, SqlitePorts};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("mono.db");
+    let store = crate::Store::open(&db).unwrap();
+    let ports = SqlitePorts::new(&store);
+    let peer = rusqlite::Connection::open(&db).unwrap();
+    peer.execute(
+        "INSERT INTO event_index (run_id, seq) VALUES ('run-a', 1)",
+        [],
+    )
+    .unwrap();
+
+    let err = ports
+        .rebuild_from_checked(
+            &ports,
+            RebuildCheck::Callback(&mut |run_id| {
+                assert_eq!(run_id, "run-a");
+                Err(StoreError::UnknownHead { seq: 47 })
+            }),
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::UnknownHead { seq: 47 }));
+    let remaining: i64 = peer
+        .query_row(
+            "SELECT seq FROM event_index WHERE run_id = 'run-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 1);
 }

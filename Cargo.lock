@@ -529,6 +529,7 @@ version = "0.18.0"
 dependencies = [
  "brokkr-core",
  "brokkr-store",
+ "brokkr-store-pg",
  "httparse",
  "serde",
  "serde_json",

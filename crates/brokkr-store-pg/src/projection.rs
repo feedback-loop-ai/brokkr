@@ -58,6 +58,8 @@ const LIST_ALL_PROJECTED_EVENTS_SQL: &str =
      ORDER BY run_id, seq";
 const LOCK_PROJECTION_TABLES_SQL: &str =
     "LOCK TABLE brokkr_projected_runs, brokkr_projected_events IN EXCLUSIVE MODE";
+const REBUILD_PROJECTED_RUNS_SQL: &str =
+    "SELECT run_id FROM brokkr_projected_runs UNION SELECT run_id FROM brokkr_projected_events";
 const DELETE_PROJECTED_EVENTS_SQL: &str = "DELETE FROM brokkr_projected_events";
 const DELETE_PROJECTED_RUNS_SQL: &str = "DELETE FROM brokkr_projected_runs";
 const COUNT_ALL_PROJECTED_EVENTS_SQL: &str = "SELECT COUNT(*) FROM brokkr_projected_events";
@@ -174,22 +176,25 @@ fn list_run_headers_with_bundle(
 }
 
 pub(crate) fn rebuild_from(client: &mut PgClient, log: &dyn EventLog) -> Result<u64, StoreError> {
-    rebuild_from_checked(client, log, &mut |_| Ok(()))
+    rebuild_from_checked(client, log, RebuildCheck::LostRuns(&BTreeSet::new()))
 }
 
 pub(crate) fn rebuild_from_checked(
     client: &mut PgClient,
     log: &dyn EventLog,
-    check: RebuildCheck<'_>,
+    mut check: RebuildCheck<'_>,
 ) -> Result<u64, StoreError> {
     client.in_transaction(
         |tx| {
             tx.query(LOCK_PROJECTION_TABLES_SQL, &[])
                 .map_err(PgError::into_store_error)?;
-            for (run_id, _, _) in list_runs(tx)? {
-                check(&run_id)?;
+            let projected = tx
+                .query(REBUILD_PROJECTED_RUNS_SQL, &[])
+                .map_err(PgError::into_store_error)?;
+            for row in projected.rows {
+                check.run(row.get_str(0).map_err(PgError::into_store_error)?)?;
             }
-            let mut verified = read_verified_log_checked(log, check)?;
+            let mut verified = read_verified_log_checked(log, &mut check)?;
             rebuild_from_verified_tx(tx, &mut verified)
         },
         PgError::into_store_error,

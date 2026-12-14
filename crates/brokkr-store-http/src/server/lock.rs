@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use brokkr_store::ports::{PortLock, PortLockOutcome};
+use brokkr_store::ports::{CooldownLockCheck, PortLock, PortLockOutcome, RebuildCheck};
 use brokkr_store::StoreError;
 
 use uuid::Uuid;
@@ -71,12 +71,21 @@ impl LostLocks {
         subjects
     }
 
+    pub(crate) fn rebuild_check(&self) -> RebuildCheck<'_> {
+        RebuildCheck::LostRuns(&self.runs)
+    }
+
+    pub(crate) fn cooldown_check(&self) -> CooldownLockCheck<'static> {
+        if self.cooldown_append {
+            CooldownLockCheck::Lost
+        } else {
+            CooldownLockCheck::Available
+        }
+    }
+
     /// Refuse if `run_id`'s carried lock proof is lost.
     pub(crate) fn check_run(&self, run_id: &str) -> Result<(), StoreError> {
-        if self.runs.contains(run_id) {
-            return Err(HttpStoreError::LockLost("server").into());
-        }
-        Ok(())
+        self.rebuild_check().run(run_id)
     }
 
     /// Refuse if a carried dispatch lock proof is lost.
@@ -89,10 +98,7 @@ impl LostLocks {
 
     /// Refuse if a carried cool-down append lock proof is lost.
     pub(crate) fn check_cooldown_append(&self) -> Result<(), StoreError> {
-        if self.cooldown_append {
-            return Err(HttpStoreError::LockLost("server").into());
-        }
-        Ok(())
+        self.cooldown_check().check()
     }
 }
 
