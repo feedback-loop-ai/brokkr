@@ -510,17 +510,13 @@ fn ro_guard_git_dirs_fails_closed_on_malformed_escaped_or_unreadable_git() {
     std::fs::write(nested.join(".git/HEAD"), "garbage\n").unwrap();
     assert!(git_dirs_for_ro_guard(&nested).is_err());
 
-    // Direct parser edge cases.
-    assert_eq!(parse_git_dir_pair(b"no-trailing-lf"), None);
-    assert_eq!(parse_git_dir_pair(b"/a\n/b\n/c\n"), None);
-    assert_eq!(parse_git_dir_pair(b"\n/b\n"), None);
-    assert_eq!(parse_git_dir_pair(b"/a\n"), None);
-    assert_eq!(parse_git_dir_pair(b"/a\n\n"), None);
-    assert_eq!(parse_bounded_git_dir_pair(&repo, b"no-lf"), None);
-    assert_eq!(
-        parse_bounded_git_dir_pair(&nested, format!("{}\n/a\n/b\n", repo.display()).as_bytes()),
-        None
-    );
+    for malformed in [b"no-trailing-lf".as_slice(), b"relative\n", b"\n"] {
+        assert!(matches!(
+            guard_git_path(&repo, malformed),
+            Err(SnapshotError::Io { path, source })
+                if path == repo && source.kind() == std::io::ErrorKind::InvalidData
+        ));
+    }
 
     // Ownership refusal without enclosing git still fails closed.
     let empty_cfg = dir.path().join("empty.gitconfig");
@@ -532,24 +528,99 @@ fn ro_guard_git_dirs_fails_closed_on_malformed_escaped_or_unreadable_git() {
         .env("GIT_CONFIG_GLOBAL", &empty_cfg)
         .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
     let refused = cmd.output().unwrap();
-    assert!(classify_ro_guard_git_dirs(&repo, false, false, Ok(refused)).is_err());
+    assert!(classify_ro_guard_git_dirs(&repo, false, Ok(refused)).is_err());
     let non_repo_fail = std::process::Command::new("git")
         .current_dir(dir.path())
         .args(["rev-parse", "--git-dir"])
         .output()
         .unwrap();
-    assert!(classify_ro_guard_git_dirs(&repo, true, false, Ok(non_repo_fail.clone())).is_err());
-    assert!(classify_ro_guard_git_dirs(&repo, false, true, Ok(non_repo_fail)).is_err());
+    assert!(classify_ro_guard_git_dirs(&repo, true, Ok(non_repo_fail)).is_err());
+    let missing = dir.path().join("missing");
+    assert!(matches!(
+        git_dirs_for_ro_guard(&missing),
+        Err(SnapshotError::Io { path, source }) if path == missing && source.kind() == std::io::ErrorKind::NotFound
+    ));
+    let mut ask_container =
+        |dir: &Path, specs: &[&str]| rev_parse_output(dir, specs, GitTrust::Container);
+    assert!(matches!(
+        read_guard_git_path(&missing, "--git-dir", &mut ask_container),
+        Err(SnapshotError::Io { path, source }) if path == missing && source.kind() == std::io::ErrorKind::NotFound
+    ));
+    assert!(matches!(
+        read_guard_git_path(dir.path(), "--git-dir", &mut ask_container),
+        Err(SnapshotError::Io { path, source }) if path == dir.path() && source.kind() == std::io::ErrorKind::Other
+    ));
+    for failing_query in ["--git-dir", "--git-common-dir"] {
+        assert!(matches!(
+            git_dirs_for_ro_guard_with(&repo, |d, specs| {
+                if specs.last() == Some(&failing_query) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                }
+                rev_parse_output(d, specs, GitTrust::Container)
+            }),
+            Err(SnapshotError::Io { source, .. }) if source.kind() == std::io::ErrorKind::PermissionDenied
+        ));
+    }
     let bad_ok = std::process::Command::new("sh")
         .args(["-c", "printf 'single-line\n'"])
         .output()
         .unwrap();
-    assert!(classify_ro_guard_git_dirs(&repo, false, false, Ok(bad_ok)).is_err());
+    assert!(classify_ro_guard_git_dirs(&repo, false, Ok(bad_ok)).is_err());
     assert!(classify_ro_guard_git_dirs(
         &repo,
-        false,
         false,
         Err(std::io::Error::from(std::io::ErrorKind::NotFound))
     )
     .is_err());
+}
+
+#[test]
+fn ro_guard_resolves_a_checkout_with_a_newline_in_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("checkout\nname");
+    let sub = repo.join("packages/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    git_commit(&repo, "init");
+
+    let scope = git_dirs_for_ro_guard(&sub).unwrap();
+    let snapshot = || {
+        brokkr_hands::hands::snapshot_workspace_with_git_dirs(&sub, &[], None, Some(&scope))
+            .unwrap()
+    };
+    let before = snapshot();
+    assert_eq!(before, snapshot());
+    std::fs::write(repo.join(".git/info/exclude"), "*.hidden\n").unwrap();
+    assert_eq!(
+        before.diff(&snapshot()).unwrap().modified,
+        [PathBuf::from("[git-worktree]/info/exclude")]
+    );
+}
+
+#[test]
+fn missing_git_dir_named_like_ownership_message_is_not_an_ownership_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new("git")
+        .current_dir(dir.path())
+        .env("LC_ALL", "C")
+        .env("GIT_DIR", "/detected dubious ownership")
+        .args(["rev-parse", "--git-dir"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(128));
+    assert_eq!(
+        classify_missing_git_dir(Ok(out), false),
+        Some(MissingCandidateProbe::NotAGitRepo)
+    );
+    assert!(!is_ownership_refusal(b""));
+    assert!(!is_ownership_refusal(
+        b"warning: ignored\nfatal: not a git repository\n"
+    ));
+    assert!(!is_ownership_refusal(
+        b"fatal: not a git repository: '/a\nfatal: detected dubious ownership in repository at /b'\n"
+    ));
+
+    let cmd = git_command(dir.path(), GitTrust::Ownership);
+    assert!(cmd
+        .get_envs()
+        .any(|(key, value)| key == "GIT_DIR" && value.is_none()));
 }

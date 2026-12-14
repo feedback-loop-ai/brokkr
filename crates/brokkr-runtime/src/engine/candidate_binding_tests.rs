@@ -398,8 +398,8 @@ fn the_witness_survives_an_engine_restart_and_an_untracked_source_parks() {
     let source = resumed.repo.join("untracked-source.rs");
     std::fs::write(source, "fn unverified() {}\n").unwrap();
     assert!(
-        !git_dirty(&resumed.repo),
-        "hidden from the repository's own status"
+        git_dirty(&resumed.repo),
+        "engine status pins untracked visibility despite repository configuration"
     );
     assert!(judge(&mut resumed, &replayed)["next"].is_null());
 }

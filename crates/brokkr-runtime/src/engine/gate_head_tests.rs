@@ -487,3 +487,90 @@ fn container_read_only_non_gate_span_passes_cleanly_without_recording_head() {
     assert!(engine.spans.observed.is_none());
     assert!(engine.spans.checked.is_none());
 }
+
+#[test]
+fn container_read_only_span_refuses_planted_nested_git_directories() {
+    for (parent_marker, preexisting_empty) in [(false, false), (true, false), (false, true)] {
+        let (_dir, mut engine) = engine(single_body(vec!["true".into()]));
+        engine.boundary = Boundary::Container;
+        let repo = engine.repo.clone();
+        let sub = repo.join("packages/app");
+        std::fs::create_dir_all(&sub).unwrap();
+        git_commit(&repo, "base");
+        engine.repo = sub.clone();
+        let marker = if parent_marker {
+            repo.join("packages")
+        } else {
+            sub
+        }
+        .join(".git");
+        if preexisting_empty {
+            std::fs::create_dir(&marker).unwrap();
+            std::fs::set_permissions(
+                &marker,
+                std::fs::metadata(repo.join(".git")).unwrap().permissions(),
+            )
+            .unwrap();
+        }
+
+        engine.begin_effect_span(false, false, true);
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(repo.join(".git/."))
+            .arg(&marker)
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        if parent_marker {
+            std::fs::write(repo.join(".git/info/exclude"), "*.hidden\n").unwrap();
+        }
+        let mut paths = vec![marker.canonicalize().unwrap()];
+        if parent_marker {
+            paths.push("[git-worktree]/info/exclude".into());
+        }
+        let expected = json!({"omitted": 0, "paths": paths});
+        assert_eq!(
+            engine.check_gate_span(heads::Span::Effect, "nested-git"),
+            Some(format!("GATE-CHANGED-TREE {expected}"))
+        );
+    }
+}
+
+#[test]
+fn container_read_only_span_refuses_enclosing_linked_gitfile_mode_change() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, mut engine) = engine(single_body(vec!["true".into()]));
+    engine.boundary = Boundary::Container;
+    git_commit(&engine.repo, "base");
+    let wt = dir.path().join("linked");
+    let added = std::process::Command::new("git")
+        .current_dir(&engine.repo)
+        .args(["worktree", "add", "-q", "--detach"])
+        .arg(&wt)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    engine.repo = wt.join("packages/app");
+    std::fs::create_dir_all(&engine.repo).unwrap();
+    let gitfile = wt.join(".git");
+    std::fs::set_permissions(&gitfile, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    engine.begin_effect_span(false, false, true);
+    std::fs::set_permissions(&gitfile, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let expected = json!({"omitted": 0, "paths": [gitfile.canonicalize().unwrap()]});
+    let refusal = Some(format!("GATE-CHANGED-TREE {expected}"));
+    assert_eq!(
+        engine.check_gate_span(heads::Span::Effect, "linked-gitfile-mode"),
+        refusal
+    );
+
+    engine.begin_effect_span(false, false, true);
+    let mut pointer = std::fs::read(&gitfile).unwrap();
+    pointer.push(b'\n');
+    std::fs::write(&gitfile, pointer).unwrap();
+    assert_eq!(
+        engine.check_gate_span(heads::Span::Effect, "linked-gitfile-content"),
+        refusal
+    );
+}

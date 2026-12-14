@@ -34,6 +34,7 @@ use thiserror::Error;
 
 mod git;
 use git::snapshot_git_integrity;
+pub use git::SnapshotGitScope;
 #[cfg(test)]
 use git::{find_packed_ref_oid, is_per_worktree_ref, parse_gitdir_bytes, parse_symref_target};
 
@@ -85,6 +86,10 @@ pub(crate) enum SnapshotKey {
     GitBranchRef(Vec<u8>),
     /// External regular gitfile targeted by a symlinked top-level `.git`.
     GitLinkTarget,
+    /// Entry named `.git` on the discovery path to the checkout.
+    GitMarker(PathBuf),
+    /// Regular Git file reached through a symlink on that discovery path.
+    GitMarkerTarget(PathBuf),
 }
 
 impl SnapshotKey {
@@ -95,6 +100,10 @@ impl SnapshotKey {
             SnapshotKey::GitCommon(rel) => ("git-common", rel.as_os_str().as_bytes()),
             SnapshotKey::GitBranchRef(refname) => ("git-ref", refname.as_slice()),
             SnapshotKey::GitLinkTarget => ("git-link", b".git".as_slice()),
+            SnapshotKey::GitMarker(path) => ("git-marker", path.as_os_str().as_bytes()),
+            SnapshotKey::GitMarkerTarget(path) => {
+                ("git-marker-target", path.as_os_str().as_bytes())
+            }
         }
     }
 
@@ -111,6 +120,7 @@ impl SnapshotKey {
                 Path::new("[git-ref]").join(OsStr::from_bytes(refname))
             }
             SnapshotKey::GitLinkTarget => PathBuf::from("[git-link]"),
+            SnapshotKey::GitMarker(path) | SnapshotKey::GitMarkerTarget(path) => path.clone(),
         }
     }
 }
@@ -167,6 +177,13 @@ pub(crate) enum EntryDigest {
     Directory {
         mode: u32,
     },
+    GitDirectory {
+        canonical: PathBuf,
+    },
+    GitMarkerDirectory {
+        mode: u32,
+        bounds_discovery: bool,
+    },
     Symlink {
         target_sha256: String,
     },
@@ -182,6 +199,8 @@ impl EntryDigest {
         match self {
             EntryDigest::Regular { .. } => "file",
             EntryDigest::Directory { .. } => "dir",
+            EntryDigest::GitDirectory { .. } => "git-dir",
+            EntryDigest::GitMarkerDirectory { .. } => "git-marker-dir",
             EntryDigest::Symlink { .. } => "link",
             EntryDigest::Special { kind, .. } => kind.tag(),
         }
@@ -194,6 +213,15 @@ impl EntryDigest {
             }
             EntryDigest::Directory { mode } => {
                 hasher.update(format!("{mode:04o}").as_bytes());
+            }
+            EntryDigest::GitDirectory { canonical } => {
+                hasher.update(canonical.as_os_str().as_bytes());
+            }
+            EntryDigest::GitMarkerDirectory {
+                mode,
+                bounds_discovery,
+            } => {
+                hasher.update(format!("{mode:04o}:{bounds_discovery}").as_bytes());
             }
             EntryDigest::Symlink { target_sha256 } => hasher.update(target_sha256.as_bytes()),
             EntryDigest::Special { mode, rdev, .. } => {
@@ -359,15 +387,14 @@ pub fn snapshot_workspace_with_ledger(
     snapshot_workspace_with_git_dirs(workdir, extra_excludes, ledger, None)
 }
 
-/// Snapshot with an optional run ledger exemption and explicit resolved Git
-/// directories (`(git_dir, common_dir)`), covering enclosing checkouts when
-/// `workdir` is a subdirectory as well as primary and linked worktrees
-/// (decision 0142 ruling 4; decision 0162 ruling 4).
+/// Snapshot with an optional run ledger exemption and an armed Git scope
+/// (decisions 0142 ruling 4, 0162 ruling 4 and 0164). Without a scope it
+/// inspects only the workspace's local Git metadata.
 pub fn snapshot_workspace_with_git_dirs(
     workdir: &Path,
     extra_excludes: &[&Path],
     ledger: Option<&Path>,
-    git_dirs: Option<(&Path, &Path)>,
+    git_scope: Option<&SnapshotGitScope>,
 ) -> Result<WorkspaceSnapshot, SnapshotError> {
     if !workdir.is_dir() {
         return Err(SnapshotError::NotADirectory {
@@ -385,7 +412,7 @@ pub fn snapshot_workspace_with_git_dirs(
         },
     );
     walk_dir(workdir, Path::new(""), &rel_excludes, ledger, &mut entries)?;
-    snapshot_git_integrity(workdir, git_dirs, &mut entries)?;
+    snapshot_git_integrity(&resolved_root, git_scope, &mut entries)?;
     let root_sha256 = compute_root_sha256(&entries);
     Ok(WorkspaceSnapshot {
         root_sha256,

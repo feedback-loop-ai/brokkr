@@ -263,7 +263,6 @@ pub(super) use super::worktree::GitTrust;
 fn git_cmd(repo: &Path, trust: GitTrust) -> Command {
     let mut cmd = super::worktree::git_command(repo, trust);
     if trust == GitTrust::Ownership {
-        cmd.env_remove("GIT_INDEX_FILE");
         apply_git_hardening(&mut cmd);
     }
     cmd.env("GIT_NO_LAZY_FETCH", "1");
@@ -677,12 +676,10 @@ fn diff_numstat(
 /// The commit-to-commit listing in `format`, under the same hardening as the
 /// patch: no renames, no attribute or submodule configuration that hides an
 /// entry, and paths as literal bytes.
-fn diff_listing_args<'a>(format: &'a str, a: &'a str, b: &'a str) -> [&'a str; 16] {
+fn diff_listing_args<'a>(format: &'a str, a: &'a str, b: &'a str) -> [&'a str; 14] {
     [
         "-c",
         "core.attributesFile=/dev/null",
-        "-c",
-        "diff.ignoreSubmodules=none",
         "--literal-pathspecs",
         "diff",
         "--ignore-submodules=none",
@@ -716,12 +713,10 @@ fn diff_has_gitlink(
     )
 }
 
-fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 24] {
+fn diff_patch_args<'a>(since_head: &'a str, current_head: &'a str) -> [&'a str; 22] {
     [
         "-c",
         "core.attributesFile=/dev/null",
-        "-c",
-        "diff.ignoreSubmodules=none",
         "-c",
         "diff.submodule=short",
         "diff",

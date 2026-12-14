@@ -4,7 +4,8 @@
 //! (decision 0065 slice two, U8a2c): Git is asked them to seal a reach and
 //! to observe it again, never for where a box mounts them.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -81,13 +82,13 @@ fn is_non_empty_or_unreadable_dir(read: std::io::Result<std::fs::ReadDir>) -> bo
 /// path, a path containing a NUL byte, or a scope with a terminal literal `*`
 /// (which Git treats as a subtree).
 pub fn safe_directory_value(worktree: &Path) -> Option<PathBuf> {
-    let root = worktree
+    let absolute = std::fs::canonicalize(worktree)
+        .or_else(|_| std::path::absolute(worktree))
+        .ok()?;
+    let resolved = absolute
         .ancestors()
         .find(|at| has_local_git(at))
-        .unwrap_or(worktree);
-    let resolved = std::fs::canonicalize(root)
-        .or_else(|_| std::path::absolute(root))
-        .ok()?;
+        .unwrap_or(&absolute);
     // `fs::canonicalize` and `std::path::absolute` on Unix only succeed with a
     // non-empty `/`-rooted path (never empty, relative, or `*`); that invariant
     // is pinned by `safe_directory_value_is_always_absolute_and_never_wildcard`
@@ -100,7 +101,7 @@ pub fn safe_directory_value(worktree: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    Some(resolved)
+    Some(resolved.to_path_buf())
 }
 
 /// Format `safe.directory=<exact_worktree_path>` as an `OsString` suitable for
@@ -118,27 +119,63 @@ pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
 /// UID mismatch (#1570). Callers outside container mode must use
 /// [`git_command_for`] so `namespace` mode never bypasses git ownership checks.
 pub(crate) fn scoped_git_command(worktree: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = base_git_command(worktree);
     if let Some(arg) = safe_directory_arg(worktree) {
         cmd.arg("-c").arg(arg);
     }
-    cmd.current_dir(worktree);
     cmd
 }
 
 /// Build a `git` command rooted at `worktree`, adding strictly scoped
 /// `-c safe.directory=<exact_worktree_path>` ONLY when `boundary` is
 /// [`crate::hands::HandsBoundary::Container`]. Under `namespace` mode, plain
-/// `git` runs with full ownership verification (#1570).
+/// `git` runs with full ownership verification (#1570). Both modes clear
+/// ambient discovery, index, object-store and pathspec overrides and pin
+/// path-listing configuration (decision 0164).
 pub fn git_command_for(worktree: &Path, boundary: super::HandsBoundary) -> Command {
     match boundary {
         super::HandsBoundary::Container => scoped_git_command(worktree),
-        super::HandsBoundary::Namespace => {
-            let mut cmd = Command::new("git");
-            cmd.current_dir(worktree);
-            cmd
-        }
+        super::HandsBoundary::Namespace => base_git_command(worktree),
     }
+}
+
+fn base_git_command(worktree: &Path) -> Command {
+    let mut cmd = scrubbed_git_command("git");
+    cmd.current_dir(worktree);
+    cmd
+}
+
+pub(super) fn scrubbed_git_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args([
+        "-c",
+        "diff.ignoreSubmodules=none",
+        "-c",
+        "diff.relative=false",
+        "-c",
+        "diff.renames=false",
+        "-c",
+        "status.renames=false",
+        "-c",
+        "status.showUntrackedFiles=normal",
+    ]);
+    for key in [
+        "GIT_ICASE_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd
 }
 
 /// The two Git directories Git names for `workdir` under `boundary`:
@@ -148,15 +185,19 @@ pub(super) fn git_dirs_for(
     workdir: &Path,
     boundary: super::HandsBoundary,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
-    match output(git_command_for(workdir, boundary).args([
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-dir",
-        "--git-common-dir",
-    ])) {
-        Ok(out) if out.status.success() => parse_git_dirs(&String::from_utf8_lossy(&out.stdout)),
-        _ => (None, None),
-    }
+    let ask = |question| {
+        let out = output(git_command_for(workdir, boundary).args([
+            "rev-parse",
+            "--path-format=absolute",
+            question,
+        ]))
+        .ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    let Some((git, common)) = ask("--git-dir").zip(ask("--git-common-dir")) else {
+        return (None, None);
+    };
+    parse_git_dirs(&git, &common)
 }
 
 /// Who the seat commits as in `workdir`, as the host resolves it (plain `git`
@@ -195,6 +236,9 @@ pub(super) enum ToplevelError {
     /// Git itself could not be invoked in the workdir.
     #[error("git rev-parse could not be run: {0}")]
     Invoke(std::io::ErrorKind),
+    /// The successful answer did not name an absolute path.
+    #[error("git rev-parse --show-toplevel returned a malformed absolute path")]
+    MalformedPath,
     /// Git ran and answered with a non-zero status.
     #[error("git rev-parse answered {status}: {stderr}")]
     Answered {
@@ -215,8 +259,7 @@ pub(super) enum ToplevelError {
 /// the refusal; nothing is guessed.
 pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, ToplevelError> {
     toplevel_with(workdir, |question| {
-        Command::new("git")
-            .current_dir(workdir)
+        git_command_for(workdir, super::HandsBoundary::Namespace)
             .args(["rev-parse", question])
             .output()
     })
@@ -233,9 +276,9 @@ fn toplevel_with(
         return Ok(None);
     }
     match ask("--show-toplevel") {
-        Ok(out) if out.status.success() => Ok(Some(PathBuf::from(
-            String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'),
-        ))),
+        Ok(out) if out.status.success() => parse_git_directory(&out.stdout)
+            .map(Some)
+            .ok_or(ToplevelError::MalformedPath),
         _ if !in_a_checkout(workdir) => Ok(None),
         Ok(out) => Err(ToplevelError::Answered {
             status: out.status,
@@ -250,22 +293,19 @@ fn in_a_checkout(dir: &Path) -> bool {
     dir.ancestors().any(has_local_git)
 }
 
-/// The two git directories `git rev-parse --git-dir --git-common-dir`
-/// printed: one path per line, in the order asked, and no trim — a path
-/// may end in a space. A path that itself spans a line makes the output
-/// ambiguous, and an ambiguous git directory is no git directory: both
-/// stay `None` and the box has no git to bind.
-pub(super) fn parse_git_dirs(reported: &str) -> (Option<PathBuf>, Option<PathBuf>) {
-    let mut lines = reported.lines();
-    match (lines.next(), lines.next(), lines.next()) {
-        (Some(git_dir), Some(common_dir), None)
-            if !git_dir.is_empty() && !common_dir.is_empty() =>
-        {
-            (
-                Some(PathBuf::from(git_dir)),
-                Some(PathBuf::from(common_dir)),
-            )
-        }
+/// Read one absolute directory answer from `git rev-parse`. Git does not
+/// offer NUL-delimited output for this query. Asking for one path at a time
+/// leaves only the last newline as a delimiter.
+pub fn parse_git_directory(stdout: &[u8]) -> Option<PathBuf> {
+    let path = PathBuf::from(OsStr::from_bytes(stdout.strip_suffix(b"\n")?));
+    path.is_absolute().then_some(path)
+}
+
+/// Interpret the two independent answers as a pair so a partial reading
+/// supplies neither directory to the box.
+pub(super) fn parse_git_dirs(git: &[u8], common: &[u8]) -> (Option<PathBuf>, Option<PathBuf>) {
+    match (parse_git_directory(git), parse_git_directory(common)) {
+        (Some(git), Some(common)) => (Some(git), Some(common)),
         _ => (None, None),
     }
 }

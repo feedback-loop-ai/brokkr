@@ -1538,6 +1538,16 @@ fn snapshot_gitdir_multiple_crlf_leading_space_dir_loose_ref_whitespace_and_non_
         .contains(&PathBuf::from("[git-worktree]/hooks/pre-commit")));
 }
 
+fn explicit_snapshot(
+    workdir: &Path,
+    checkout: &Path,
+    git_dir: &Path,
+    common_dir: &Path,
+) -> Result<WorkspaceSnapshot, SnapshotError> {
+    let scope = SnapshotGitScope::new(workdir)?.with_checkout(checkout, git_dir, common_dir)?;
+    snapshot_workspace_with_git_dirs(workdir, &[], None, Some(&scope))
+}
+
 #[test]
 fn snapshot_with_explicit_git_dirs_covers_subdir_symlinked_gitfile_and_distinct_common() {
     use std::os::unix::fs::symlink;
@@ -1550,11 +1560,9 @@ fn snapshot_with_explicit_git_dirs_covers_subdir_symlinked_gitfile_and_distinct_
     let git_dir = repo.join(".git");
 
     // 1. Subdirectory with explicit primary git_dir catches enclosing info/exclude edits.
-    let before =
-        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&git_dir, &git_dir))).unwrap();
+    let before = explicit_snapshot(&sub, &repo, &git_dir, &git_dir).unwrap();
     fs::write(git_dir.join("info/exclude"), "*.blocked\n").unwrap();
-    let after =
-        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&git_dir, &git_dir))).unwrap();
+    let after = explicit_snapshot(&sub, &repo, &git_dir, &git_dir).unwrap();
     let diff = before
         .diff(&after)
         .expect("enclosing info/exclude edit must diff");
@@ -1563,9 +1571,27 @@ fn snapshot_with_explicit_git_dirs_covers_subdir_symlinked_gitfile_and_distinct_
     // 2. Explicit git_dirs with symlinked primary git_dir alias matches via canonicalization.
     let git_alias = dir.path().join("git-alias");
     symlink(&git_dir, &git_alias).unwrap();
-    let aliased =
-        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&git_dir, &git_alias))).unwrap();
+    let aliased = explicit_snapshot(&sub, &repo, &git_dir, &git_alias).unwrap();
     assert_eq!(aliased.root_sha256, after.root_sha256);
+
+    let copied_git = dir.path().join("copied.git");
+    let copy = Command::new("cp")
+        .arg("-a")
+        .arg(&git_dir)
+        .arg(&copied_git)
+        .status()
+        .unwrap();
+    assert_eq!(copy.code(), Some(0));
+    let copied = explicit_snapshot(&sub, &repo, &copied_git, &copied_git).unwrap();
+    let identity_diff = after.diff(&copied).unwrap();
+    assert_ne!(after.root_sha256, copied.root_sha256);
+    assert_eq!(
+        identity_diff.modified,
+        [
+            PathBuf::from("[git-worktree]"),
+            PathBuf::from("[git-common]")
+        ]
+    );
 
     // 3. Symlinked local `.git` pointing to a gitfile, symlink to dir, and dangling symlink.
     let sym_wt = dir.path().join("sym-wt");
@@ -1573,24 +1599,19 @@ fn snapshot_with_explicit_git_dirs_covers_subdir_symlinked_gitfile_and_distinct_
     let gitfile = dir.path().join("real.gitfile");
     fs::write(&gitfile, format!("gitdir: {}\n", git_dir.display())).unwrap();
     symlink(&gitfile, sym_wt.join(".git")).unwrap();
-    let s1 =
-        snapshot_workspace_with_git_dirs(&sym_wt, &[], None, Some((&git_dir, &git_dir))).unwrap();
+    let s1 = explicit_snapshot(&sym_wt, &sym_wt, &git_dir, &git_dir).unwrap();
     fs::write(
         &gitfile,
         format!("gitdir: {}\n# edited\n", git_dir.display()),
     )
     .unwrap();
-    let s2 =
-        snapshot_workspace_with_git_dirs(&sym_wt, &[], None, Some((&git_dir, &git_dir))).unwrap();
+    let s2 = explicit_snapshot(&sym_wt, &sym_wt, &git_dir, &git_dir).unwrap();
     assert!(s1.diff(&s2).is_some());
 
     let dangling_ws = dir.path().join("dangling-ws");
     fs::create_dir_all(&dangling_ws).unwrap();
     symlink(dir.path().join("nonexistent"), dangling_ws.join(".git")).unwrap();
-    assert!(
-        snapshot_workspace_with_git_dirs(&dangling_ws, &[], None, Some((&git_dir, &git_dir)))
-            .is_ok()
-    );
+    assert!(explicit_snapshot(&dangling_ws, &dangling_ws, &git_dir, &git_dir).is_ok());
 
     // 4. Distinct (git_dir, common_dir) without a `commondir` file uses linked-worktree snapshot.
     let fake_wt = dir.path().join("fake-wt-git");
@@ -1599,34 +1620,155 @@ fn snapshot_with_explicit_git_dirs_covers_subdir_symlinked_gitfile_and_distinct_
     fs::create_dir_all(fake_common.join("info")).unwrap();
     fs::write(fake_wt.join("HEAD"), "ref: refs/heads/main\n").unwrap();
     fs::write(fake_common.join("info/exclude"), "v1\n").unwrap();
-    let b =
-        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&fake_wt, &fake_common))).unwrap();
+    let b = explicit_snapshot(&sub, &repo, &fake_wt, &fake_common).unwrap();
     fs::write(fake_common.join("info/exclude"), "v2\n").unwrap();
-    let a =
-        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&fake_wt, &fake_common))).unwrap();
+    let a = explicit_snapshot(&sub, &repo, &fake_wt, &fake_common).unwrap();
     assert!(b.diff(&a).is_some());
 
     // 5. Primary checkout root (`.git` is dir), linked worktree (`.git` is regular file + commondir),
-    //    symlink-to-dir `.git`, and non-existent path comparison in `same_git_dir`.
-    assert!(snapshot_workspace_with_git_dirs(&repo, &[], None, Some((&git_dir, &git_dir))).is_ok());
+    //    symlink-to-dir `.git`, and refusal of a missing reported common directory.
+    assert!(explicit_snapshot(&repo, &repo, &git_dir, &git_dir).is_ok());
     let wt = dir.path().join("linked-wt");
     add_worktree_branch(&repo, "explicit-wt", &wt, None);
     let wt_gitfile = fs::read_to_string(wt.join(".git")).unwrap();
     let wt_git_dir = PathBuf::from(wt_gitfile.trim().strip_prefix("gitdir: ").unwrap());
-    assert!(
-        snapshot_workspace_with_git_dirs(&wt, &[], None, Some((&wt_git_dir, &git_dir))).is_ok()
-    );
+    assert!(explicit_snapshot(&wt, &wt, &wt_git_dir, &git_dir).is_ok());
 
     let sym_dir_ws = dir.path().join("sym-dir-ws");
     fs::create_dir_all(&sym_dir_ws).unwrap();
     symlink(&git_dir, sym_dir_ws.join(".git")).unwrap();
-    assert!(
-        snapshot_workspace_with_git_dirs(&sym_dir_ws, &[], None, Some((&git_dir, &git_dir)))
-            .is_ok()
-    );
+    assert!(explicit_snapshot(&sym_dir_ws, &sym_dir_ws, &git_dir, &git_dir).is_ok());
     let missing_common = dir.path().join("no-such-common");
+    assert!(matches!(
+        explicit_snapshot(&sub, &repo, &fake_wt, &missing_common),
+        Err(SnapshotError::Io { path, source }) if path == missing_common && source.kind() == ErrorKind::NotFound
+    ));
+}
+
+#[test]
+fn armed_snapshot_refuses_retargeted_git_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    let git_dir = repo.join(".git");
+
+    let missing = root.join("missing");
+    assert!(matches!(
+        SnapshotGitScope::new(&missing),
+        Err(SnapshotError::Io { path, source }) if path == missing && source.kind() == ErrorKind::NotFound
+    ));
+    let scope_at_repo = SnapshotGitScope::new(&repo).unwrap();
+    assert_eq!(scope_at_repo.workdir(), repo.as_path());
+    assert!(matches!(
+        SnapshotGitScope::new(&repo)
+            .unwrap()
+            .with_checkout(&missing, &git_dir, &git_dir),
+        Err(SnapshotError::Io { path, source }) if path == missing && source.kind() == ErrorKind::NotFound
+    ));
+    assert!(matches!(
+        SnapshotGitScope::new(&repo)
+            .unwrap()
+            .with_checkout(&repo, &missing, &git_dir),
+        Err(SnapshotError::Io { path, source }) if path == missing && source.kind() == ErrorKind::NotFound
+    ));
+
+    let outside = SnapshotGitScope::new(&root)
+        .unwrap()
+        .with_checkout(&repo, &git_dir, &git_dir);
+    assert!(matches!(outside, Err(SnapshotError::Io { path, source })
+        if path == repo && source.kind() == ErrorKind::InvalidData));
+
+    let scope = SnapshotGitScope::new(&repo)
+        .unwrap()
+        .with_checkout(&repo, &git_dir, &git_dir)
+        .unwrap();
+    let wrong_workdir = snapshot_workspace_with_git_dirs(&root, &[], None, Some(&scope));
     assert!(
-        snapshot_workspace_with_git_dirs(&sub, &[], None, Some((&fake_wt, &missing_common)))
-            .is_ok()
+        matches!(wrong_workdir, Err(SnapshotError::Io { path, source })
+        if path == root && source.kind() == ErrorKind::InvalidData)
     );
+
+    let moved = root.join("moved.git");
+    fs::rename(&git_dir, &moved).unwrap();
+    symlink(&moved, &git_dir).unwrap();
+    let retargeted = snapshot_workspace_with_git_dirs(&repo, &[], None, Some(&scope));
+    assert!(matches!(retargeted, Err(SnapshotError::Io { path, source })
+        if path == git_dir && source.kind() == ErrorKind::InvalidData));
+
+    fs::remove_file(&git_dir).unwrap();
+    let disappeared = snapshot_workspace_with_git_dirs(&repo, &[], None, Some(&scope));
+    assert!(
+        matches!(disappeared, Err(SnapshotError::Io { path, source })
+        if path == git_dir && source.kind() == ErrorKind::NotFound)
+    );
+
+    // Broken or non-regular commondir fails closed under explicit scope.
+    let broken = root.join("broken");
+    fs::create_dir(&broken).unwrap();
+    init_git_repo(&broken);
+    let broken_git = broken.join(".git");
+    let broken_scope = SnapshotGitScope::new(&broken)
+        .unwrap()
+        .with_checkout(&broken, &broken_git, &broken_git)
+        .unwrap();
+    fs::write(
+        broken_git.join("commondir"),
+        "missing-common
+",
+    )
+    .unwrap();
+    assert!(matches!(
+        snapshot_workspace_with_git_dirs(&broken, &[], None, Some(&broken_scope)),
+        Err(SnapshotError::Io { path, source })
+            if path == broken_git.join("commondir") && source.kind() == ErrorKind::NotFound
+    ));
+    fs::remove_file(broken_git.join("commondir")).unwrap();
+    fs::create_dir(broken_git.join("commondir")).unwrap();
+    assert!(matches!(
+        snapshot_workspace_with_git_dirs(&broken, &[], None, Some(&broken_scope)),
+        Err(SnapshotError::NotRegularFile { path }) if path == broken_git.join("commondir")
+    ));
+}
+
+#[test]
+fn explicit_snapshot_refuses_when_reported_common_dir_disagrees_with_commondir() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let wt = dir.path().join("linked");
+    let other = dir.path().join("other");
+    fs::create_dir(&repo).unwrap();
+    fs::create_dir(&other).unwrap();
+    init_git_repo(&repo);
+    init_git_repo(&other);
+    add_worktree_branch(&repo, "linked", &wt, None);
+    let app = wt.join("app");
+    fs::create_dir(&app).unwrap();
+
+    let ask = |question: &str| {
+        let out = Command::new("git")
+            .current_dir(&app)
+            .env("GIT_COMMON_DIR", other.join(".git"))
+            .args(["rev-parse", "--path-format=absolute", question])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        PathBuf::from(OsStr::from_bytes(out.stdout.strip_suffix(b"\n").unwrap()))
+    };
+    let git_dir = ask("--git-dir");
+    let common = ask("--git-common-dir");
+    assert_eq!(
+        common.canonicalize().unwrap(),
+        other.join(".git").canonicalize().unwrap()
+    );
+    assert!(matches!(
+        explicit_snapshot(&app, &wt, &git_dir, &common),
+        Err(SnapshotError::Io { path, .. }) if path == git_dir.join("commondir")
+    ));
 }
