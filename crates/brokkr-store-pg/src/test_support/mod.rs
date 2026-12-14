@@ -707,21 +707,32 @@ fn exec_sql(
             "SELECT 1".into(),
         ));
     }
+    exec_statement(&mut db, &locks.0, conn_id, tx, &norm, params)
+}
+
+fn exec_statement(
+    db: &mut MockDb,
+    locks: &Mutex<LockTable>,
+    conn_id: u64,
+    tx: &mut ConnTx,
+    norm: &str,
+    params: &[Option<String>],
+) -> SqlRes {
     let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
-    capture_rollback_base(&mut db, tx, is_read_only);
-    if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
+    capture_rollback_base(db, tx, is_read_only);
+    if let Some(res) = exec_ddl_or_lock(db, norm) {
         return res;
     }
     if tx.active {
-        capture_rr_snapshot(&db, tx, true);
+        capture_rr_snapshot(db, tx, true);
     }
-    run_on_query_hook(&mut db, &norm);
+    run_on_query_hook(db, norm);
     let read_view: &mut MockDb = if is_read_only {
-        tx.rr_snapshot.as_mut().unwrap_or(&mut db)
+        tx.rr_snapshot.as_mut().unwrap_or(db)
     } else {
-        &mut db
+        db
     };
-    if let Some(res) = exec_emptiness_probe(read_view, &norm) {
+    if let Some(res) = exec_emptiness_probe(read_view, norm) {
         return res;
     }
     if norm == "SELECT current_schema()" {
@@ -731,12 +742,12 @@ fn exec_sql(
             .or_else(|| read_view.search_path.current_schema());
         return Ok((vec![vec![schema]], "SELECT 1".into()));
     }
-    if let Some(res) = exec_schema(read_view, &norm, params) {
+    if let Some(res) = exec_schema(read_view, norm, params) {
         return res;
     }
-    let res = exec_event_log(read_view, &norm, params);
+    let res = exec_event_log(read_view, norm, params);
     if tx.active {
-        note_candidate_lock(&locks.0, conn_id, &norm, &res);
+        note_candidate_lock(locks, conn_id, norm, &res);
     }
     res
 }
