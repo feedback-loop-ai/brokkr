@@ -4905,7 +4905,7 @@ pub(super) fn synthetic_dsh_composite(digest: &str) -> DshComposite {
 }
 
 #[cfg(unix)]
-pub(super) fn dsh_version_shim(dir: &Path, name: &str, version: &str) -> std::path::PathBuf {
+pub(crate) fn dsh_version_shim(dir: &Path, name: &str, version: &str) -> std::path::PathBuf {
     executable(
         dir,
         name,
