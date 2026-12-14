@@ -9,8 +9,8 @@ import { analyticsDoc, fleetDoc, graphDoc, provenance, recipeRow, row, runViewDo
 
 for (const [what, parse, doc] of [
   ['brokkr runs', fleetOf, fleetDoc([['brokkr', [row()]]])],
-  ['brokkr inspect', runViewOf, runViewDoc()],
-  ['brokkr analytics', analyticsOf, analyticsDoc()],
+  ['brokkr runs inspect', runViewOf, runViewDoc()],
+  ['brokkr stats analytics', analyticsOf, analyticsDoc()],
 ]) {
   test(`${what} at another view version is refused, not painted`, () => {
     assert.throws(
@@ -23,10 +23,10 @@ for (const [what, parse, doc] of [
 test('the graph is read at its own wire version, 2, and any other is refused naming the version found', () => {
   assert.equal(graphOf(graphDoc()).recipe, 'self')
   for (const found of [1, 3]) {
-    assert.throws(() => graphOf(graphDoc({ view_version: found })), new ReadoutRefused('version', `brokkr graph is at view version ${found}; this console paints version 2 only`))
+    assert.throws(() => graphOf(graphDoc({ view_version: found })), new ReadoutRefused('version', `brokkr stats graph is at view version ${found}; this console paints version 2 only`))
   }
   // The shared wire's number is not the graph's.
-  assert.throws(() => graphOf(graphDoc({ view_version: VIEW_VERSION })), new ReadoutRefused('version', `brokkr graph is at view version ${VIEW_VERSION}; this console paints version 2 only`))
+  assert.throws(() => graphOf(graphDoc({ view_version: VIEW_VERSION })), new ReadoutRefused('version', `brokkr stats graph is at view version ${VIEW_VERSION}; this console paints version 2 only`))
 })
 
 test('a graph is read whole: a park rule has no next, a terminal no seat, and a table not found says where', () => {
@@ -61,15 +61,15 @@ test('analytics carries each recipe of each realm through, its cost as Brokkr fi
 })
 
 test('a one-hearth listing is one hearth with no journal to name', () => {
-  const fleet = fleetOf({ view_version: 29, runs: [row()], count: 1 })
+  const fleet = fleetOf({ view_version: VIEW_VERSION, runs: [row()], count: 1 })
   assert.deepEqual(fleet.hearths.map((hearth) => [hearth.realm, hearth.journal, hearth.runs.length]), [[ONE_HEARTH, null, 1]])
 })
 
 test('a one-run read is the paged wire holding exactly that row, and no page with another count', () => {
   const served = row({ run_id: 'only-run', seq: 7 })
-  assert.deepEqual(oneRunOf({ view_version: 29, runs: [served], count: 1 }), fleetOf({ view_version: 29, runs: [served], count: 1 }).hearths[0].runs[0])
+  assert.deepEqual(oneRunOf({ view_version: VIEW_VERSION, runs: [served], count: 1 }), fleetOf({ view_version: VIEW_VERSION, runs: [served], count: 1 }).hearths[0].runs[0])
   assert.throws(
-    () => oneRunOf({ view_version: 29, runs: [served, row()], count: 2 }),
+    () => oneRunOf({ view_version: VIEW_VERSION, runs: [served, row()], count: 2 }),
     new ReadoutRefused('shape', 'brokkr runs --run did not list exactly one run'),
   )
 })
@@ -115,15 +115,15 @@ test('a carried verdict keeps the view’s status, activity and original attempt
   const activity = { text: 'carried from review attempt 2', absent: false, note: 'source-attempt' }
   const source = { attempt_id: 'source-attempt', ordinal: 2 }
   const doc = runViewDoc({ participants: [seat({ status: 'carried', working: false, activity, carried_from: source })] })
-  assert.equal(doc.view_version, 29)
+  assert.equal(doc.view_version, VIEW_VERSION)
   const part = runViewOf(doc).participants[0]
   assert.deepEqual([part.status, part.working, part.activity, part.carried_from], ['carried', false, activity, source])
   assert.equal(runViewOf(runViewDoc({ participants: [seat()] })).participants[0].carried_from, null)
-  assert.throws(() => runViewOf({ ...doc, view_version: 23 }), new ReadoutRefused('version', `brokkr inspect is at view version 23; this console paints version ${VIEW_VERSION} only`))
+  assert.throws(() => runViewOf({ ...doc, view_version: 23 }), new ReadoutRefused('version', `brokkr runs inspect is at view version 23; this console paints version ${VIEW_VERSION} only`))
 })
 
 test('a run view summary keeps the shared standing, its word and its why (#909)', () => {
-  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr conclude` closes it.'
+  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr runs conclude` closes it.'
   const doc = runViewDoc({ summary: { ...runViewDoc().summary, status: 'running', status_word: 'stopping', standing: 'stopping', detail, park_reason: null } })
   const summary = runViewOf(doc).summary
   assert.deepEqual([summary.status, summary.status_word, summary.standing, summary.detail], ['running', 'stopping', 'stopping', detail])
@@ -134,4 +134,13 @@ test('an inspect field no surface paints is left unread: no summary feature and 
   assert.equal('feature' in view.summary, false)
   assert.equal('next' in view.ruling, false)
   assert.equal('from' in view.ruling, true)
+})
+
+test('a provider-waiting run is accepted on the fleet and run-view wire at version 34', () => {
+  assert.equal(VIEW_VERSION, 34)
+  const waitingRow = row({ status: 'running', verdict: { standing: 'waiting', rule: null, reason: null, text: 'waiting on provider', detail: null } })
+  const fleet = fleetOf(fleetDoc([['brokkr', [waitingRow]]]))
+  assert.equal(fleet.hearths[0].runs[0].verdict.standing, 'waiting')
+  const view = runViewOf(runViewDoc({ summary: { ...runViewDoc().summary, status: 'running', status_word: 'waiting', standing: 'waiting', park_reason: null } }))
+  assert.deepEqual([view.summary.standing, view.summary.status_word], ['waiting', 'waiting'])
 })
