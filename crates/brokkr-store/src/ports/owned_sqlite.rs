@@ -10,13 +10,14 @@ use serde_json::Value;
 
 use crate::{summary, Cooldown, QueueEntry, Store, StoreError};
 
-use super::sqlite::{apply_envelopes_cached, rebuild_from_cached};
+use super::sqlite::{apply_envelopes_cached, rebuild_from_cached, rebuild_from_cached_checked};
 use super::sqlite_coord_ops::{
     delegate_sqlite_coordination_common, SqliteCoordOps, SqliteCoordTarget,
 };
 use super::sqlite_probes::CarriedCache;
 use super::{
-    ClaimLease, CoordinationStore, EventLog, Journal, ProjectionStore, RunMetadata, SqlitePorts,
+    ClaimLease, CoordinationStore, EventLog, Journal, ProjectionStore, RebuildCheck, RunMetadata,
+    SqlitePorts,
 };
 
 /// Owned SQLite port adapter implementing [`EventLog`], [`ProjectionStore`],
@@ -124,6 +125,14 @@ impl ProjectionStore for OwnedSqlitePorts {
 
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
         rebuild_from_cached(&self.store, &self.carried, log)
+    }
+
+    fn rebuild_from_checked(
+        &self,
+        log: &dyn EventLog,
+        check: RebuildCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        rebuild_from_cached_checked(&self.store, &self.carried, log, check)
     }
 }
 

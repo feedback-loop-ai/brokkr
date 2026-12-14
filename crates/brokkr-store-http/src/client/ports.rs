@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_store::ports::{
-    read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, EventLog, Judge,
-    Judgement, PortLockOutcome, ProjectionStore, RunMetadata,
+    read_verified_log_checked, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, EventLog, Judge,
+    Judgement, PortLockOutcome, ProjectionStore, RebuildCheck, RunMetadata,
 };
 use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
 use serde_json::Value;
@@ -212,6 +212,14 @@ impl ProjectionStore for HttpStore {
     /// ships its verified runs whole; a remote log with a mismatched
     /// per-instance serving identity is refused.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
+        self.rebuild_from_checked(log, &mut |_| Ok(()))
+    }
+
+    fn rebuild_from_checked(
+        &self,
+        log: &dyn EventLog,
+        check: RebuildCheck<'_>,
+    ) -> Result<u64, StoreError> {
         let op = Op::Projection(ProjectionOp::RebuildFrom);
         if let Some(id) = super::served_log_id() {
             return self.call(op, &RebuildReq::Served { id: Text(id) });
@@ -220,7 +228,7 @@ impl ProjectionStore for HttpStore {
         let mut previous = None;
         for _ in 0..REBUILD_ROUNDS {
             let Some(id) = log.remote_log_id()? else {
-                return self.ship_rebuild(op, log);
+                return self.ship_rebuild(op, log, check);
             };
             if previous == Some(id) {
                 return Err(PortRefusal::DifferentLog.into_store());
@@ -237,8 +245,11 @@ impl ProjectionStore for HttpStore {
     }
 }
 
-fn shipped_runs(log: &dyn EventLog) -> Result<Vec<ShippedRun>, StoreError> {
-    Ok(read_verified_log(log)?
+fn shipped_runs(
+    log: &dyn EventLog,
+    check: RebuildCheck<'_>,
+) -> Result<Vec<ShippedRun>, StoreError> {
+    Ok(read_verified_log_checked(log, check)?
         .into_iter()
         .map(|run| ShippedRun {
             run_id: run.run_id,
@@ -269,8 +280,13 @@ fn judge_all(
 }
 
 impl HttpStore {
-    fn ship_rebuild(&self, op: Op, log: &dyn EventLog) -> Result<u64, StoreError> {
-        let runs = shipped_runs(log)?;
+    fn ship_rebuild(
+        &self,
+        op: Op,
+        log: &dyn EventLog,
+        check: RebuildCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        let runs = shipped_runs(log, check)?;
         self.call(op, &RebuildReq::Shipped { runs })
     }
 

@@ -101,6 +101,7 @@ impl brokkr_store::ports::ProjectionStore for brokkr_store_http::HttpStore
 pub fn brokkr_store_http::HttpStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
 impl core::fmt::Debug for brokkr_store_http::HttpStore
 pub fn brokkr_store_http::HttpStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_store_http::Ports<'a>
