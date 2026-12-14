@@ -395,6 +395,46 @@ fn a_wal_without_shm_sidecar_is_refused_as_unsettled() {
 }
 
 #[test]
+fn an_untouched_clean_wal_read_opens_the_journal_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    journal(&db);
+    let mut opens = 0;
+    let (conn, _) = super::open_connection_untouched(
+        &db,
+        super::UntouchedPolicy::Read(PATIENCE),
+        |real, path, mode| {
+            opens += 1;
+            super::open_read_uri(real, path, mode)
+        },
+    )
+    .unwrap();
+    let store = Store::reading(conn, &db, PATIENCE).unwrap();
+    assert_eq!(ids(&store).unwrap(), ["run-a"]);
+    assert_eq!(names(dir.path()), ["forge.db"]);
+    assert_eq!(opens, 1);
+}
+
+#[test]
+fn an_untouched_rollback_read_refuses_a_journal_that_appears_while_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    rollback_journal(&db);
+    let side = dir.path().join("forge.db-journal");
+    let result = super::open_connection_untouched(
+        &db,
+        super::UntouchedPolicy::Read(PATIENCE),
+        |real, path, mode| {
+            let conn = super::open_read_uri(real, path, mode)?;
+            std::fs::write(&side, b"rollback")?;
+            Ok(conn)
+        },
+    );
+    assert!(busy(&result), "{result:?}");
+    assert_eq!(std::fs::read(side).unwrap(), b"rollback");
+}
+
+#[test]
 fn untouched_read_preserves_same_process_rollback_writer_lock() {
     const CHILD: &str = "BROKKR_TEST_UNTOUCHED_LOCK_CHILD";
     if let Some(path) = std::env::var_os(CHILD) {
