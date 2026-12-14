@@ -202,6 +202,36 @@ fn foreign_coordination_db(path: &Path) -> StoreError {
     }
 }
 
+fn classify_coordination_schema(
+    conn: &Connection,
+    path: &Path,
+) -> Result<CoordinationSchemaState, StoreError> {
+    match EXPECTED_COORDINATION_SCHEMA.matches(conn)? {
+        SchemaMatch::Empty => Ok(CoordinationSchemaState::Fresh),
+        SchemaMatch::Exact => Ok(CoordinationSchemaState::Ready),
+        SchemaMatch::Foreign => {
+            if EXPECTED_COORDINATION_V8_SCHEMA.matches(conn)? == SchemaMatch::Exact {
+                Ok(CoordinationSchemaState::V8)
+            } else {
+                Err(foreign_coordination_db(path))
+            }
+        }
+    }
+}
+
+fn verify_coordination_meta(
+    conn: &Connection,
+    path: &Path,
+    expected_version: u32,
+) -> Result<(), StoreError> {
+    let monolith_meta: i64 =
+        conn.query_row(MONOLITH_META_SQL, [DATABASE_SCHEMA_KEY], |row| row.get(0))?;
+    if monolith_meta > 0 || queue::queue_schema(conn)? != Some(expected_version) {
+        return Err(foreign_coordination_db(path));
+    }
+    Ok(())
+}
+
 fn inspect_coordination_schema(
     conn: &Connection,
     path: &Path,
@@ -210,26 +240,14 @@ fn inspect_coordination_schema(
     if user_version != 0 || queue::has_foreign_queue_triggers(conn)? {
         return Err(foreign_coordination_db(path));
     }
-    let version = match EXPECTED_COORDINATION_SCHEMA.matches(conn)? {
-        SchemaMatch::Empty => return Ok(CoordinationSchemaState::Fresh),
-        SchemaMatch::Exact => queue::QUEUE_SCHEMA,
-        SchemaMatch::Foreign => {
-            if EXPECTED_COORDINATION_V8_SCHEMA.matches(conn)? != SchemaMatch::Exact {
-                return Err(foreign_coordination_db(path));
-            }
-            queue::QUEUE_SCHEMA_V8
-        }
+    let state = classify_coordination_schema(conn, path)?;
+    let expected_version = match state {
+        CoordinationSchemaState::Fresh => return Ok(state),
+        CoordinationSchemaState::V8 => queue::QUEUE_SCHEMA_V8,
+        CoordinationSchemaState::Ready => queue::QUEUE_SCHEMA,
     };
-    let monolith_meta: i64 =
-        conn.query_row(MONOLITH_META_SQL, [DATABASE_SCHEMA_KEY], |row| row.get(0))?;
-    if monolith_meta > 0 || queue::queue_schema(conn)? != Some(version) {
-        return Err(foreign_coordination_db(path));
-    }
-    Ok(if version == queue::QUEUE_SCHEMA_V8 {
-        CoordinationSchemaState::V8
-    } else {
-        CoordinationSchemaState::Ready
-    })
+    verify_coordination_meta(conn, path, expected_version)?;
+    Ok(state)
 }
 
 fn ensure_schema(conn: &Connection, path: &Path) -> Result<(), StoreError> {
