@@ -8,6 +8,8 @@
 //! as its own text in [`WireError::Other`] and is rebuilt as
 //! [`HttpStoreError::Remote`]: still an error, never a success.
 
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
 use brokkr_core::envelope::{ChainError, EventType};
 use brokkr_core::fold::Status;
 use brokkr_store::{ManifestRefusal, SeatRecordError, SeatRecordVersion, StoreError};
@@ -48,6 +50,8 @@ pub(crate) enum WireError {
     Claim(WireClaimRefusal),
     ProbeHoldUnserved,
     LockLost,
+    JournalIdentityChanged(Vec<u8>),
+    SplitSessionUnsupported,
     CommitIndeterminate(String),
     Port(PortRefusal),
     Other {
@@ -204,6 +208,10 @@ impl From<StoreError> for WireError {
             },
             StoreError::Queue(refusal) => queue::wire_of(refusal),
             StoreError::LockLost => Self::LockLost,
+            StoreError::JournalIdentityChanged(path) => {
+                Self::JournalIdentityChanged(path.as_os_str().as_bytes().to_vec())
+            }
+            StoreError::SplitSessionUnsupported => Self::SplitSessionUnsupported,
             StoreError::CommitIndeterminate(msg) => Self::CommitIndeterminate(msg),
             other => log_of(other),
         }
@@ -286,6 +294,10 @@ impl WireError {
             Self::Entry(refusal) => StoreError::Queue(refusal.into()),
             Self::Claim(refusal) => StoreError::Queue(refusal.into()),
             Self::LockLost => HttpStoreError::LockLost(op).into(),
+            Self::JournalIdentityChanged(path) => {
+                StoreError::JournalIdentityChanged(std::ffi::OsString::from_vec(path).into())
+            }
+            Self::SplitSessionUnsupported => StoreError::SplitSessionUnsupported,
             Self::CommitIndeterminate(msg) => StoreError::CommitIndeterminate(msg),
             Self::ProbeHoldUnserved => HttpStoreError::ProbeHoldUnserved.into(),
             Self::Port(refusal) => refusal.into_store(),

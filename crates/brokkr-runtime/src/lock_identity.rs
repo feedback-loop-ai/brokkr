@@ -10,10 +10,9 @@
 
 use std::ffi::CString;
 use std::os::fd::AsFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_store::{canonical_worktree_path, reject_hard_linked_sqlite, StoreError};
+use brokkr_store::{canonical_worktree_path, probe_sqlite_path, StoreError};
 use rustix::fs::{flock, openat, FlockOperation, Mode, OFlags};
 use rustix::path::Arg;
 
@@ -40,15 +39,12 @@ pub fn resolve_lock_root(path: &Path) -> Result<PathBuf, StoreError> {
 
 impl LockIdentity {
     /// Resolve `path` to its canonical lock root and enforce the shared
-    /// single-link rule (`brokkr_store::reject_hard_linked_sqlite`, decision
+    /// single-link rule (`brokkr_store::probe_sqlite_path`, decision
     /// 0156 ruling 7; one home per decision 0071 ruling 5) without opening or
     /// closing a descriptor on the journal inode.
     pub(crate) fn of(path: &Path) -> Result<Self, StoreError> {
         let canonical = resolve_lock_root(path)?;
-        reject_hard_linked_sqlite(&canonical, path)?;
-        let inode = std::fs::metadata(&canonical)
-            .ok()
-            .map(|meta| (meta.dev(), meta.ino()));
+        let inode = probe_sqlite_path(&canonical, path)?;
         Ok(Self { canonical, inode })
     }
 }
@@ -232,6 +228,26 @@ mod tests {
             brokkr_store::ports::PortLockOutcome::Acquired(_)
         ));
         drop(single_c);
+    }
+
+    #[test]
+    fn unreadable_single_link_journal_refuses_run_lock() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unreadable.db");
+        drop(Store::open(&path).unwrap());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = try_lock_run_file(&path, "run");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let Err(StoreError::Io(err)) = result else {
+            panic!("expected a probe refusal, got {result:?}");
+        };
+        assert!(matches!(
+            err.get_ref()
+                .and_then(|source| source.downcast_ref::<run_lock::RunLockError>()),
+            Some(run_lock::RunLockError::JournalProbe { .. })
+        ));
     }
 
     /// High 3 (EACCES fail-closed) and High 2 (POSIX record lock preservation):

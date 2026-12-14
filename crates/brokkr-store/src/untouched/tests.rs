@@ -393,3 +393,33 @@ fn a_wal_without_shm_sidecar_is_refused_as_unsettled() {
     });
     assert!(busy(&removed), "expected unsettled busy, got {removed:?}");
 }
+
+#[test]
+fn untouched_read_preserves_same_process_rollback_writer_lock() {
+    const CHILD: &str = "BROKKR_TEST_UNTOUCHED_LOCK_CHILD";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let peer = rusqlite::Connection::open(path).unwrap();
+        peer.busy_timeout(Duration::ZERO).unwrap();
+        let result = peer.execute_batch("BEGIN IMMEDIATE");
+        assert_eq!(
+            result.unwrap_err().sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    rollback_journal(&db);
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(listed(&db).unwrap(), ["run-a"]);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "untouched::tests::untouched_read_preserves_same_process_rollback_writer_lock",
+        ])
+        .env(CHILD, &db)
+        .status()
+        .unwrap();
+    assert!(status.success(), "peer acquired the live writer's lock");
+}

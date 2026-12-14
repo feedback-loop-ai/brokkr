@@ -270,6 +270,14 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
             .sync_pending_cooldowns(&mut |peer, abandoned| self.load_pending(peer, abandoned))
     }
 
+    /// Process only markers whose run subjects were checked by the caller.
+    pub fn sync_pending_cooldowns_for(&self, runs: &[String]) -> Result<u64, StoreError> {
+        self.coordination
+            .sync_pending_cooldowns_for(Some(runs), &mut |peer, abandoned| {
+                self.load_pending(peer, abandoned)
+            })
+    }
+
     fn load_pending(
         &self,
         run_id: &str,

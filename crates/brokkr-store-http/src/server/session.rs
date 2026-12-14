@@ -1,8 +1,6 @@
 //! Lock-session routing, subject resolution, and multi-lock co-guarding for
 //! `/v1` requests (decision 0156 ruling 4, decision 0071 rulings 2, 3 and 8).
 
-use std::io;
-
 use brokkr_store::ports::{CoordinationStore, PortLock, SessionPorts};
 use brokkr_store::{EntryState, QueueRefusal, StoreError};
 
@@ -28,7 +26,7 @@ pub(crate) struct ActiveLocks<'a> {
     pub(crate) dispatch_lock: Option<&'a PortLock>,
     pub(crate) run_session: Option<&'a PortLock>,
     pub(crate) run_lock: Option<&'a PortLock>,
-    pub(crate) cooldown_session: Option<&'a SessionPorts>,
+    pub(crate) cooldown_lock: Option<&'a PortLock>,
 }
 
 /// Whether `err` (or a wrapped `ProjectionLag` source) reports a lost or
@@ -147,47 +145,16 @@ pub(crate) fn resolve_subjects(
     Ok(subjects)
 }
 
-fn missing_session_port(port: &str) -> StoreError {
-    StoreError::Io(io::Error::other(format!(
-        "split session configuration cannot route writes without a session-bound {port} port"
-    )))
+fn missing_session_port() -> StoreError {
+    StoreError::SplitSessionUnsupported
 }
 
-fn route_fenced_create<'a>(
-    mut ports: Ports<'a>,
-    locks: &ActiveLocks<'a>,
-) -> Result<(Ports<'a>, Option<PeerGuardReset<'a>>), StoreError> {
-    let (primary, peer_probe) = match (locks.run_session, locks.dispatch_session) {
-        (Some(run), _) => (
-            Some(run),
-            locks.dispatch_lock.and_then(PortLock::liveness_probe),
-        ),
-        (None, Some(disp)) => (
-            Some(disp),
-            locks.run_lock.and_then(PortLock::liveness_probe),
-        ),
-        (None, None) => (None, None),
-    };
-    if let Some(primary) = primary {
-        let log = primary
-            .session_ports()
-            .and_then(|s| s.event_log.as_deref())
-            .ok_or_else(|| missing_session_port("event_log"))?;
-        ports.event_log = log;
-        if let Some(probe) = peer_probe {
-            if !primary.set_peer_guard(Some(probe)) {
-                return Err(missing_session_port("co-guard"));
-            }
-            return Ok((ports, Some(PeerGuardReset(primary))));
-        }
-    }
-    Ok((ports, None))
+fn route_fenced_create<'a>(locks: &ActiveLocks<'a>) -> Option<&'a PortLock> {
+    locks.run_session.or(locks.dispatch_session)
 }
 
-/// Substitute session-bound ports for `op`, refusing writes when a session-backed
-/// lock lacks the required port (preventing split-PG fallback to unguarded base
-/// connections) and co-guarding `CreateRunWithEventsFenced` when both run and
-/// dispatch locks are held.
+/// Route writes through a session holding their subject. Attach the other
+/// held lock to the committing session for every write that touches both.
 pub(crate) fn route_ports<'a>(
     mut ports: Ports<'a>,
     op: WorkOp,
@@ -195,43 +162,86 @@ pub(crate) fn route_ports<'a>(
     locks: &ActiveLocks<'a>,
 ) -> Result<(Ports<'a>, Option<PeerGuardReset<'a>>), StoreError> {
     let writing = is_write_op(op);
-    let run_session = locks.run_session.and_then(PortLock::session_ports);
-    let dispatch_session = locks.dispatch_session.and_then(PortLock::session_ports);
-    match op {
-        WorkOp::Log(LogOp::CreateRunWithEventsFenced) => return route_fenced_create(ports, locks),
-        WorkOp::Log(_) => {
-            if let Some(session) = run_session {
-                if let Some(log) = session.event_log.as_deref() {
-                    ports.event_log = log;
-                } else if writing {
-                    return Err(missing_session_port("event_log"));
+    let primary = match op {
+        WorkOp::Log(LogOp::CreateRunWithEventsFenced) => route_fenced_create(locks),
+        WorkOp::Log(_) | WorkOp::Projection(_) => locks.run_session,
+        WorkOp::Claim(_) | WorkOp::Entry(_) | WorkOp::Cooldown(_) | WorkOp::Lift(_) => {
+            if subjects.dispatch {
+                if writing && locks.run_session.is_some() && locks.dispatch_session.is_none() {
+                    return Err(missing_session_port());
                 }
+                locks.dispatch_session
+            } else {
+                locks
+                    .cooldown_lock
+                    .filter(|lock| lock.session_ports().is_some())
+                    .or(locks.run_session)
+            }
+        }
+    };
+    let Some(primary) = primary else {
+        return Ok((ports, None));
+    };
+    if let Some(session) = primary.session_ports() {
+        bind_port(&mut ports, op, session, writing)?;
+    }
+    let peer = if subjects.dispatch {
+        [locks.dispatch_lock, locks.run_lock]
+    } else {
+        [locks.cooldown_lock, locks.run_lock]
+    };
+    let guard = if writing {
+        attach_peer(primary, peer)?
+    } else {
+        None
+    };
+    Ok((ports, guard))
+}
+
+fn bind_port<'a>(
+    ports: &mut Ports<'a>,
+    op: WorkOp,
+    session: &'a SessionPorts,
+    writing: bool,
+) -> Result<(), StoreError> {
+    match op {
+        WorkOp::Log(_) => {
+            if let Some(log) = session.event_log.as_deref() {
+                ports.event_log = log;
+            } else if writing {
+                return Err(missing_session_port());
             }
         }
         WorkOp::Projection(_) => {
-            if let Some(session) = run_session {
-                ports.projections = session
-                    .projections
-                    .as_deref()
-                    .ok_or_else(|| missing_session_port("projections"))?;
-            }
+            ports.projections = session
+                .projections
+                .as_deref()
+                .ok_or_else(missing_session_port)?;
         }
         WorkOp::Claim(_) | WorkOp::Entry(_) | WorkOp::Cooldown(_) | WorkOp::Lift(_) => {
-            let chosen = if subjects.dispatch {
-                dispatch_session
-            } else if subjects.cooldown {
-                locks.cooldown_session.or(run_session)
-            } else {
-                run_session
-            };
-            if let Some(session) = chosen {
-                if let Some(coord) = session.coordination.as_deref() {
-                    ports.coordination = coord;
-                } else if writing {
-                    return Err(missing_session_port("coordination"));
-                }
+            if let Some(coord) = session.coordination.as_deref() {
+                ports.coordination = coord;
+            } else if writing {
+                return Err(missing_session_port());
             }
         }
     }
-    Ok((ports, None))
+    Ok(())
+}
+
+fn attach_peer<'a>(
+    primary: &'a PortLock,
+    locks: [Option<&PortLock>; 2],
+) -> Result<Option<PeerGuardReset<'a>>, StoreError> {
+    let peer = locks
+        .into_iter()
+        .flatten()
+        .find(|peer| !std::ptr::eq(primary, *peer));
+    if let Some(probe) = peer.and_then(PortLock::liveness_probe) {
+        if !primary.set_peer_guard(Some(probe)) {
+            return Err(missing_session_port());
+        }
+        return Ok(Some(PeerGuardReset(primary)));
+    }
+    Ok(None)
 }

@@ -289,6 +289,7 @@ fn refused_at(ports: crate::Ports<'_>, op: LogOp, body: serde_json::Value) -> Wi
         uuid::Uuid::nil(),
         crate::server::dispatch::WorkOp::Log(op),
         body.to_string().as_bytes(),
+        None,
     );
     let crate::server::dispatch::DispatchReply::Store(err) = reply else {
         panic!("not a store refusal");

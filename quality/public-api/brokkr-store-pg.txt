@@ -91,8 +91,8 @@ pub fn brokkr_store_pg::PgCoordinationStore::queue_reconcile_reclaim(&self, brok
 pub fn brokkr_store_pg::PgCoordinationStore::queue_repin(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::beside::Seen, brokkr_store::queue::Attribution<'_>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::queue_spawn_port(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgCoordinationStore::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::error::StoreError>
-pub fn brokkr_store_pg::PgCoordinationStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::error::StoreError>
-pub fn brokkr_store_pg::PgCoordinationStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgCoordinationStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>
 pub struct brokkr_store_pg::PgEventLog
 impl brokkr_store_pg::PgEventLog
 pub fn brokkr_store_pg::PgEventLog::connect(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
@@ -186,8 +186,8 @@ pub fn brokkr_store_pg::PgStore::queue_reconcile_reclaim(&self, brokkr_store::qu
 pub fn brokkr_store_pg::PgStore::queue_repin(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::beside::Seen, brokkr_store::queue::Attribution<'_>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::queue_spawn_port(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::error::StoreError>
-pub fn brokkr_store_pg::PgStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::error::StoreError>
-pub fn brokkr_store_pg::PgStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::PortLockOutcome, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>
 impl brokkr_store::ports::EventLog for brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::error::StoreError>

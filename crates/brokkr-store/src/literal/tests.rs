@@ -283,7 +283,7 @@ fn rename_swap_between_probe_and_open_is_refused() {
     })
     .unwrap_err();
     assert!(
-        matches!(err, StoreError::Io(ref io_err) if io_err.to_string().contains("changed identity")),
+        matches!(err, StoreError::JournalIdentityChanged(ref path) if path == &journal),
         "expected identity mismatch refusal, got {err:?}"
     );
 
@@ -399,4 +399,20 @@ fn hard_link_probe_fails_closed_on_eacces_and_preserves_posix_locks() {
     assert!(probe.is_held());
     let hooked = crate::ports::PortLock::checked(|| {}, || true).with_co_guard_hook(|_| {});
     assert!(hooked.set_peer_guard(Some(probe)));
+}
+
+#[test]
+fn sqlite_descriptor_unlinked_during_open_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unlinked.db");
+    drop(rusqlite::Connection::open(&path).unwrap());
+    let refused = super::open_sqlite_verified(&path, &path, || {
+        let conn = rusqlite::Connection::open(&path)?;
+        std::fs::remove_file(&path).unwrap();
+        Ok(conn)
+    });
+    assert!(matches!(
+        refused,
+        Err(StoreError::HardLinkRefused { links: 0, .. })
+    ));
 }

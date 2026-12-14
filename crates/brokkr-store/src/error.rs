@@ -14,7 +14,7 @@ use crate::{
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[source] rusqlite::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     /// A journal its own bytes say is damaged, the one refusal every read
@@ -161,6 +161,12 @@ pub enum StoreError {
         path.display()
     )]
     HardLinkRefused { path: PathBuf, links: u64 },
+    /// The opened or locked journal no longer matches the observed file.
+    #[error("refusing SQLite journal '{}': file changed identity while opening or locking", .0.display())]
+    JournalIdentityChanged(PathBuf),
+    /// A split server cannot guard a write on the session that holds its lock.
+    #[error("the server configuration cannot route the request through its held lock sessions")]
+    SplitSessionUnsupported,
     /// The backend session holding an acquired advisory lock was lost; nothing
     /// was written (decision 0156 ruling 4).
     #[error("the backend lock session was lost; nothing was written")]
@@ -189,6 +195,19 @@ pub enum StoreError {
         "provider cool-down field '{field}' value {value} exceeds 64-bit integer bound; nothing was written"
     )]
     CooldownFieldOutOfRange { field: &'static str, value: u64 },
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_COMMITHOOK =>
+            {
+                Self::LockLost
+            }
+            error => Self::Sqlite(error),
+        }
+    }
 }
 
 impl StoreError {

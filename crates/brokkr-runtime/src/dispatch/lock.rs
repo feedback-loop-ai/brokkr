@@ -49,25 +49,33 @@ const LOCK_VERIFY_RETRIES: usize = 4;
 #[derive(Debug)]
 pub(super) struct LocalDispatchHold {
     _path_lock: lock_file::Held,
+    _identity_lock: Option<lock_file::Held>,
+    paths: Arc<DispatchPaths>,
+}
+
+#[derive(Debug, Clone)]
+struct DispatchPaths {
     path_file: PathBuf,
     path_inode: (u64, u64),
-    identity_lock: Option<(lock_file::Held, PathBuf, (u64, u64))>,
+    identity_file: Option<(PathBuf, (u64, u64))>,
     journal_path: PathBuf,
     journal_inode: Option<(u64, u64)>,
 }
 
-impl LocalDispatchHold {
+impl DispatchPaths {
     fn is_intact(&self) -> bool {
         path_still_matches(&self.path_file, self.path_inode)
             && self
-                .identity_lock
+                .identity_file
                 .as_ref()
-                .is_none_or(|(_, path, inode)| path_still_matches(path, *inode))
+                .is_none_or(|(path, inode)| path_still_matches(path, *inode))
             && self
                 .journal_inode
                 .is_none_or(|inode| target_still_matches(&self.journal_path, inode))
     }
+}
 
+impl LocalDispatchHold {
     #[cfg(test)]
     pub(super) fn try_clone(&self) -> std::io::Result<OwnedFd> {
         self._path_lock.try_clone()
@@ -87,7 +95,7 @@ impl LocalDispatchHold {
                 slot.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
-                    .is_some_and(LocalDispatchHold::is_intact)
+                    .is_some_and(|held| held.paths.is_intact())
             },
         )
     }
@@ -119,12 +127,16 @@ impl Dispatcher {
     /// removal and rename liveness check — to a caller that owns its lifetime
     /// (such as `brokkr serve`).
     pub fn into_lock(self) -> PortLock {
-        self._held.into_port_lock()
+        // The server scopes the check to dispatch-subject writes.
+        // Transfer the same witness data with a separate lifetime.
+        let mut held = self._held;
+        held.paths = Arc::new((*held.paths).clone());
+        held.into_port_lock()
     }
 
     #[cfg(test)]
     pub(super) fn drop_identity_lock_for_test(&mut self) {
-        self._held.identity_lock = None;
+        self._held._identity_lock = None;
     }
 }
 
@@ -156,9 +168,7 @@ fn path_still_matches(path: &Path, expected: (u64, u64)) -> bool {
 }
 
 fn target_still_matches(path: &Path, expected: (u64, u64)) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| {
-        (meta.dev(), meta.ino()) == expected && (!meta.is_file() || meta.nlink() == 1)
-    })
+    brokkr_store::probe_sqlite_path(path, path).is_ok_and(|found| found == Some(expected))
 }
 
 type VerifiedLock = (lock_file::Held, (u64, u64));
@@ -239,13 +249,25 @@ fn acquire_local_dispatch(
             Ok(pair) => pair,
             Err(refused) => return Ok(Err(refused)),
         };
+    if brokkr_store::probe_sqlite_path(&identity.canonical, display_path)? != identity.inode {
+        return Err(StoreError::JournalIdentityChanged(
+            display_path.to_path_buf(),
+        ));
+    }
+    let (identity_lock, identity_file) = identity_lock
+        .map_or((None, None), |(lock, path, inode)| {
+            (Some(lock), Some((path, inode)))
+        });
     Ok(Ok(LocalDispatchHold {
         _path_lock: path_lock,
-        path_file: path,
-        path_inode,
-        identity_lock,
-        journal_path: identity.canonical.clone(),
-        journal_inode: identity.inode,
+        _identity_lock: identity_lock,
+        paths: Arc::new(DispatchPaths {
+            path_file: path,
+            path_inode,
+            identity_file,
+            journal_path: identity.canonical.clone(),
+            journal_inode: identity.inode,
+        }),
     }))
 }
 
@@ -262,6 +284,8 @@ pub(super) fn take_dispatch_with(
     };
     // Held from here, so a holder row the journal does not record lets
     // the lock go as surely as a dispatcher dropped.
+    let paths = Arc::downgrade(&held.paths);
+    store.guard_dispatch_commits(move || paths.upgrade().is_none_or(|paths| paths.is_intact()))?;
     let journal = store.journal()?;
     let generation = store.dispatch_hold(std::process::id())?;
     Ok(Ok(Dispatcher {
@@ -278,6 +302,18 @@ enum PortDispatchLock {
     Remote { _held: PortLock },
 }
 
+impl PortDispatchLock {
+    fn guarded<T>(&self, write: impl FnOnce() -> T) -> T {
+        match self {
+            Self::File { _held } => {
+                let paths = Arc::clone(&_held.paths);
+                brokkr_store::with_sqlite_commit_guard(move || paths.is_intact(), write)
+            }
+            Self::Remote { .. } => write(),
+        }
+    }
+}
+
 /// Active dispatcher holding a per-store dispatch lock, a monotonic
 /// `Generation`, and a unique worker lease token (`#1455` Slice 2B).
 #[derive(Debug)]
@@ -288,6 +324,10 @@ pub struct PortDispatcher {
 }
 
 impl PortDispatcher {
+    pub(super) fn guarded<T>(&self, write: impl FnOnce() -> T) -> T {
+        self._lock.guarded(write)
+    }
+
     /// Hand the underlying dispatch lock guard to a caller that owns its
     /// lifetime and liveness checks (such as `brokkr serve`).
     pub fn into_lock(self) -> PortLock {
@@ -342,7 +382,7 @@ pub fn take_port_dispatch(
             }
         }
     };
-    let generation = journal.coordination().dispatch_hold(std::process::id())?;
+    let generation = lock.guarded(|| journal.coordination().dispatch_hold(std::process::id()))?;
     let worker = format!("dispatch-{}-{}", std::process::id(), Uuid::new_v4());
     Ok(Ok(PortDispatcher {
         generation,

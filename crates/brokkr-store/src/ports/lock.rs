@@ -11,12 +11,20 @@ type CoGuardHook = Box<dyn Fn(Option<LivenessProbe>) + Send>;
 
 /// Standalone liveness probe cloned from a checked [`PortLock`] so another
 /// session's transaction can verify the lock is still held before committing.
-pub struct LivenessProbe(Box<dyn Fn() -> bool + Send>);
+pub struct LivenessProbe {
+    check: Box<dyn Fn() -> bool + Send>,
+    postgres_advisory_lock: Option<(i32, i64)>,
+}
 
 impl LivenessProbe {
     /// Whether the probed lock is still held.
     pub fn is_held(&self) -> bool {
-        (self.0)()
+        (self.check)()
+    }
+
+    /// The PostgreSQL backend PID and advisory key when this is a PG lock.
+    pub fn postgres_advisory_lock(&self) -> Option<(i32, i64)> {
+        self.postgres_advisory_lock
     }
 }
 
@@ -37,6 +45,7 @@ pub struct PortLock {
     check: Option<LivenessCheck>,
     session: Option<SessionPorts>,
     co_guard: Option<CoGuardHook>,
+    postgres_advisory_lock: Option<(i32, i64)>,
 }
 
 impl PortLock {
@@ -47,6 +56,7 @@ impl PortLock {
             check: None,
             session: None,
             co_guard: None,
+            postgres_advisory_lock: None,
         }
     }
 
@@ -62,6 +72,7 @@ impl PortLock {
             check: Some(Arc::new(Mutex::new(Box::new(check)))),
             session: None,
             co_guard: None,
+            postgres_advisory_lock: None,
         }
     }
 
@@ -77,6 +88,7 @@ impl PortLock {
             check: Some(Arc::new(Mutex::new(Box::new(check)))),
             session: Some(session),
             co_guard: None,
+            postgres_advisory_lock: None,
         }
     }
 
@@ -89,6 +101,13 @@ impl PortLock {
         hook: impl Fn(Option<LivenessProbe>) + Send + 'static,
     ) -> Self {
         self.co_guard = Some(Box::new(hook));
+        self
+    }
+
+    /// Identify this advisory lock so another PostgreSQL session can check
+    /// ownership from inside its own committing transaction.
+    pub fn with_postgres_advisory_lock(mut self, pid: i32, key: i64) -> Self {
+        self.postgres_advisory_lock = Some((pid, key));
         self
     }
 
@@ -106,9 +125,10 @@ impl PortLock {
     pub fn liveness_probe(&self) -> Option<LivenessProbe> {
         self.check.as_ref().map(|check| {
             let check = Arc::clone(check);
-            LivenessProbe(Box::new(move || {
-                (check.lock().unwrap_or_else(PoisonError::into_inner))()
-            }))
+            LivenessProbe {
+                check: Box::new(move || (check.lock().unwrap_or_else(PoisonError::into_inner))()),
+                postgres_advisory_lock: self.postgres_advisory_lock,
+            }
         })
     }
 

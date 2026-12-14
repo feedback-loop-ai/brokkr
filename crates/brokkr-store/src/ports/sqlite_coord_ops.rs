@@ -342,7 +342,7 @@ impl SqliteCoordOps<'_> {
         let result = patiently("append_clear_fenced", self.patience, self.path, || {
             let is_journal = matches!(self.target, SqliteCoordTarget::Journal(_));
             let mut sync_pending =
-                |tx: &Transaction<'_>| sync_pending_in_tx(tx, load_pending, writers_active);
+                |tx: &Transaction<'_>| sync_pending_in_tx(tx, load_pending, writers_active, None);
             queue::append_clear_fenced_conn(
                 self.conn(),
                 is_journal,
@@ -504,6 +504,7 @@ impl SqliteCoordOps<'_> {
 
     pub(super) fn sync_pending_cooldowns(
         &self,
+        runs: Option<&[String]>,
         load_pending: PendingEvents<'_>,
     ) -> Result<u64, StoreError> {
         if self.pending_cooldown_runs()?.is_empty() {
@@ -514,7 +515,7 @@ impl SqliteCoordOps<'_> {
         patiently("sync_pending_cooldowns", self.patience, self.path, || {
             let tx =
                 Transaction::new_unchecked(self.conn(), rusqlite::TransactionBehavior::Immediate)?;
-            let synced = sync_pending_in_tx(&tx, load_pending, writers_active)?;
+            let synced = sync_pending_in_tx(&tx, load_pending, writers_active, runs)?;
             tx.commit()?;
             Ok(synced.inserted)
         })
@@ -798,8 +799,8 @@ macro_rules! delegate_sqlite_coordination_common {
         fn lock_cooldown_append(&self) -> Result<Option<super::PortLock>, crate::StoreError> {
             self.$method().lock_cooldown_append()
         }
-        fn sync_pending_cooldowns(&self, load_pending: super::PendingEvents<'_>) -> Result<u64, crate::StoreError> {
-            self.$method().sync_pending_cooldowns(load_pending)
+        fn sync_pending_cooldowns_for(&self, runs: Option<&[String]>, load_pending: super::PendingEvents<'_>) -> Result<u64, crate::StoreError> {
+            self.$method().sync_pending_cooldowns(runs, load_pending)
         }
         fn clear_cooldown_pending(
             &self,

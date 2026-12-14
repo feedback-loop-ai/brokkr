@@ -123,6 +123,8 @@ pub(crate) fn classified(journal: &Path, error: StoreError) -> StoreError {
         | StoreError::UnsafeRunId(_)
         | StoreError::SymlinkRefused(_)
         | StoreError::HardLinkRefused { .. }
+        | StoreError::JournalIdentityChanged(_)
+        | StoreError::SplitSessionUnsupported
         | StoreError::LockLost
         | StoreError::CommitIndeterminate(_)
         | StoreError::InvalidPath(_)
