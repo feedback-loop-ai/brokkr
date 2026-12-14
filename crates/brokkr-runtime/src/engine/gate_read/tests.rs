@@ -158,37 +158,57 @@ fn gate_read_git_hardens_every_trust_path() {
         ] {
             let args: Vec<&str> = command.get_args().filter_map(|arg| arg.to_str()).collect();
             for flag in [
+                "safe.bareRepository=explicit",
+                "core.quotePath=true",
+                "color.ui=false",
+                "color.diff=false",
+                "color.status=false",
+                "diff.algorithm=myers",
+                "diff.context=3",
+                "diff.ignoreSubmodules=none",
+                "diff.indentHeuristic=true",
+                "diff.interHunkContext=0",
+                "diff.mnemonicPrefix=false",
+                "diff.noprefix=false",
+                "diff.orderFile=/dev/null",
+                "diff.relative=false",
+                "diff.renames=false",
+                "diff.suppressBlankEmpty=false",
+                "status.renames=false",
+                "status.showUntrackedFiles=normal",
                 "core.hooksPath=/dev/null",
                 "core.fsmonitor=false",
                 "core.useBuiltinFSMonitor=false",
                 "core.useReplaceRefs=false",
-                "diff.ignoreSubmodules=none",
-                "diff.relative=false",
-                "diff.renames=false",
-                "status.renames=false",
-                "status.showUntrackedFiles=normal",
             ] {
                 assert!(args.contains(&flag), "missing {flag} in {args:?}");
             }
             let envs: Vec<_> = command.get_envs().collect();
-            for key in [
-                "GIT_ICASE_PATHSPECS",
-                "GIT_GLOB_PATHSPECS",
-                "GIT_NOGLOB_PATHSPECS",
-                "GIT_LITERAL_PATHSPECS",
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_COMMON_DIR",
-                "GIT_INDEX_FILE",
-                "GIT_OBJECT_DIRECTORY",
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                "GIT_CEILING_DIRECTORIES",
-                "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-            ] {
-                assert!(
-                    envs.contains(&(OsStr::new(key), None)),
-                    "missing {key} removal in {envs:?}"
-                );
+            assert!(
+                envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))),
+                "missing GIT_CONFIG_NOSYSTEM=1 in {envs:?}"
+            );
+            assert!(
+                envs.contains(&(
+                    OsStr::new("GIT_CONFIG_GLOBAL"),
+                    Some(OsStr::new("/dev/null"))
+                )),
+                "missing GIT_CONFIG_GLOBAL=/dev/null in {envs:?}"
+            );
+            for (key, _) in &envs {
+                let bytes = key.as_encoded_bytes();
+                if bytes.starts_with(b"GIT_") {
+                    assert!(
+                        matches!(
+                            bytes,
+                            b"GIT_CONFIG_NOSYSTEM"
+                                | b"GIT_CONFIG_GLOBAL"
+                                | b"GIT_NO_LAZY_FETCH"
+                                | b"GIT_TEST_ASSUME_DIFFERENT_OWNER"
+                        ),
+                        "unexpected GIT_* env var {key:?} in {envs:?}"
+                    );
+                }
             }
             assert!(
                 envs.contains(&(OsStr::new("GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")))),

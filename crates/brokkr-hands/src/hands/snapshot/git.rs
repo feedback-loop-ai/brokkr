@@ -44,13 +44,13 @@ const COMMON_INTEGRITY_FILES: [&str; 2] = ["config", "info/exclude"];
 const COMMON_INTEGRITY_DIRS: [&str; 1] = ["hooks"];
 
 /// Canonical paths fixed when the read-only guard arms (decision 0164).
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct SnapshotGitScope {
     workdir: PathBuf,
     checkout: Option<CheckoutGit>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct CheckoutGit {
     toplevel: PathBuf,
     git_dir: PathBuf,
@@ -148,6 +148,12 @@ fn snapshot_local_dot_git_pointer(
     let Some(meta) = optional_symlink_metadata(&dot_git)? else {
         return Ok(());
     };
+    if meta.is_symlink() {
+        return Err(git_path_error(
+            &dot_git,
+            "symlinked .git marker is not permitted for read-only guard",
+        ));
+    }
     let digest = if meta.is_dir() {
         EntryDigest::GitMarkerDirectory {
             mode: meta.permissions().mode() & PERM_MODE_MASK,
@@ -156,29 +162,8 @@ fn snapshot_local_dot_git_pointer(
     } else {
         hash_entry(&dot_git, &meta)?
     };
-    if meta.is_symlink() {
-        if let Some((resolved, target_meta)) = symlink_regular_target(&dot_git)? {
-            entries.insert(
-                SnapshotKey::GitMarkerTarget(dot_git.clone()),
-                hash_entry(&resolved, &target_meta)?,
-            );
-        }
-    }
     entries.insert(SnapshotKey::GitMarker(dot_git), digest);
     Ok(())
-}
-
-fn symlink_regular_target(
-    dot_git: &Path,
-) -> Result<Option<(PathBuf, fs::Metadata)>, SnapshotError> {
-    let Ok(resolved) = fs::canonicalize(dot_git) else {
-        return Ok(None);
-    };
-    let target_meta = io_err(&resolved, fs::symlink_metadata(&resolved))?;
-    Ok(target_meta
-        .file_type()
-        .is_file()
-        .then_some((resolved, target_meta)))
 }
 
 fn snapshot_explicit_git_dirs(

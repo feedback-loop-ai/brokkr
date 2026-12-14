@@ -386,7 +386,12 @@ fn probe_git_presence(repo: &Path, trust: GitTrust) -> Option<MissingCandidatePr
     if has_local_git(repo) {
         classify_local_toplevel(repo, rev_parse_output(repo, &["--show-toplevel"], trust))
     } else {
-        let enclosing_git = repo.ancestors().any(has_local_git);
+        let canonical = std::fs::canonicalize(repo);
+        let enclosing_git = canonical
+            .as_deref()
+            .unwrap_or(repo)
+            .ancestors()
+            .any(has_local_git);
         classify_missing_git_dir(rev_parse_output(repo, &["--git-dir"], trust), enclosing_git)
     }
 }
@@ -510,6 +515,63 @@ pub(crate) fn git_dirs_for_ro_guard(workdir: &Path) -> Result<SnapshotGitScope, 
     })
 }
 
+fn guard_io<T>(path: &Path, result: std::io::Result<T>) -> Result<T, SnapshotError> {
+    result.map_err(|source| guard_git_error(path, source))
+}
+
+fn parse_enclosing_gitfile_target(
+    enclosing: &Path,
+    dot_git: &Path,
+    mut raw: &[u8],
+) -> Result<PathBuf, SnapshotError> {
+    while matches!(raw.last(), Some(b'\n' | b'\r')) {
+        raw = &raw[..raw.len() - 1];
+    }
+    let Some(target) = raw.strip_prefix(b"gitdir: ").filter(|b| !b.is_empty()) else {
+        return Err(guard_git_error(
+            dot_git,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "malformed enclosing gitfile",
+            ),
+        ));
+    };
+    Ok(enclosing.join(Path::new(OsStr::from_bytes(target))))
+}
+
+fn expected_enclosing_git_dir(enclosing: &Path) -> Result<PathBuf, SnapshotError> {
+    let dot_git = enclosing.join(".git");
+    let fd = guard_io(
+        &dot_git,
+        rustix::fs::open(
+            &dot_git,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::NONBLOCK,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(std::io::Error::from),
+    )?;
+    let mut file = std::fs::File::from(fd);
+    let kind = guard_io(&dot_git, file.metadata())?.file_type();
+    if kind.is_dir() {
+        return guard_io(&dot_git, std::fs::canonicalize(&dot_git));
+    }
+    if !kind.is_file() {
+        return Err(guard_git_error(
+            &dot_git,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "enclosing .git must be a directory or regular gitfile",
+            ),
+        ));
+    }
+    let mut raw = Vec::new();
+    guard_io(&dot_git, std::io::Read::read_to_end(&mut file, &mut raw))?;
+    let target = parse_enclosing_gitfile_target(enclosing, &dot_git, &raw)?;
+    guard_io(&dot_git, std::fs::canonicalize(&target))
+}
+
 fn git_dirs_for_ro_guard_with(
     workdir: &Path,
     mut ask: impl FnMut(&Path, &[&str]) -> std::io::Result<std::process::Output>,
@@ -527,9 +589,20 @@ fn git_dirs_for_ro_guard_with(
             std::io::Error::other("Git discovery escaped its checkout boundary"),
         ));
     }
+    let expected_git_dir = expected_enclosing_git_dir(&toplevel)?;
     let git_dir = read_guard_git_path(workdir, "--git-dir", &mut ask)?;
+    let canonical_git_dir = guard_io(&git_dir, std::fs::canonicalize(&git_dir))?;
+    if canonical_git_dir != expected_git_dir {
+        return Err(guard_git_error(
+            workdir,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Git directory does not match enclosing .git",
+            ),
+        ));
+    }
     let common_dir = read_guard_git_path(workdir, "--git-common-dir", &mut ask)?;
-    scope.with_checkout(&toplevel, &git_dir, &common_dir)
+    scope.with_checkout(&toplevel, &canonical_git_dir, &common_dir)
 }
 
 #[cfg(test)]

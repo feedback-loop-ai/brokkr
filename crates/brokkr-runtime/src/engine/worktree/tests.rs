@@ -378,9 +378,7 @@ fn container_trust_scopes_subdirectory_to_enclosing_checkout_root() {
         .all(|flag| args.windows(2).any(|pair| pair == ["-c", *flag])),
         "missing hardening flag: {args:?}"
     );
-    assert!(cmd
-        .get_envs()
-        .any(|(k, v)| k == "GIT_INDEX_FILE" && v.is_none()));
+    assert_scrubbed_git_envs(&cmd, "GIT_INDEX_FILE");
 
     // Under GIT_TEST_ASSUME_DIFFERENT_OWNER=1, Container trust scopes to the
     // enclosing checkout root so a subdirectory --repo reads HEAD cleanly,
@@ -620,7 +618,151 @@ fn missing_git_dir_named_like_ownership_message_is_not_an_ownership_refusal() {
     ));
 
     let cmd = git_command(dir.path(), GitTrust::Ownership);
-    assert!(cmd
-        .get_envs()
-        .any(|(key, value)| key == "GIT_DIR" && value.is_none()));
+    assert_scrubbed_git_envs(&cmd, "GIT_DIR");
+}
+
+#[test]
+fn git_candidate_classifies_aliased_subdir_of_corrupt_checkout_as_unreadable_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let checkout = dir.path().join("checkout");
+    let sub = checkout.join("packages/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    let _ = git_commit(&checkout, "init");
+    std::fs::write(checkout.join(".git/HEAD"), "corrupt-head\n").unwrap();
+
+    let alias = dir.path().join("alias-app");
+    std::os::unix::fs::symlink(&sub, &alias).unwrap();
+
+    for trust in [
+        GitTrust::Ownership,
+        GitTrust::VerifySnapshot,
+        GitTrust::Container,
+    ] {
+        assert_eq!(
+            git_candidate_scoped(&sub, trust),
+            GitCandidate::UnreadableTree,
+            "physical path under {trust:?}"
+        );
+        assert_eq!(
+            git_candidate_scoped(&alias, trust),
+            GitCandidate::UnreadableTree,
+            "aliased path must not collapse to NoCommit under {trust:?}"
+        );
+    }
+}
+
+#[test]
+fn ro_guard_refuses_symlinked_enclosing_dot_git_and_mismatched_git_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    let sub = repo.join("packages/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    let _ = git_commit(&repo, "init");
+
+    // 1. Arm-time check refuses when Git reports a git-dir other than enclosing .git.
+    let rogue_git = repo.join("packages");
+    let mismatch = ro_guard_with_fake_git_dir(&sub, &rogue_git);
+    assert!(
+        matches!(mismatch, Err(SnapshotError::Io { ref source, .. }) if source.kind() == std::io::ErrorKind::InvalidData),
+        "expected git-dir mismatch refusal, got: {mismatch:?}"
+    );
+
+    // 2. Arm-time check refuses when enclosing .git is a symlink to an external store.
+    let ext_git = root.join("ext.git");
+    let sym_repo = root.join("sym-repo");
+    std::fs::create_dir(&sym_repo).unwrap();
+    let _ = git_commit(&sym_repo, "init");
+    std::fs::rename(sym_repo.join(".git"), &ext_git).unwrap();
+    std::os::unix::fs::symlink(&ext_git, sym_repo.join(".git")).unwrap();
+    assert!(
+        git_dirs_for_ro_guard(&sym_repo).is_err(),
+        "symlinked enclosing .git must be refused by ro guard"
+    );
+}
+
+#[test]
+fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let _ = git_commit(&repo, "init");
+
+    let rel_wt = root.join("rel-wt");
+    std::fs::create_dir(&rel_wt).unwrap();
+    std::fs::write(rel_wt.join(".git"), "gitdir: ../repo/.git\r\n").unwrap();
+    assert_eq!(
+        expected_enclosing_git_dir(&rel_wt).unwrap(),
+        repo.join(".git")
+    );
+
+    for bad in [
+        b"".as_slice(),
+        b"not-a-gitfile\n".as_slice(),
+        b"gitdir: \n".as_slice(),
+    ] {
+        assert!(matches!(
+            parse_enclosing_gitfile_target(&rel_wt, &rel_wt.join(".git"), bad),
+            Err(SnapshotError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+    }
+    let broken_wt = root.join("broken-wt");
+    std::fs::create_dir(&broken_wt).unwrap();
+    std::fs::write(broken_wt.join(".git"), "gitdir: ../does-not-exist\n").unwrap();
+    assert!(matches!(
+        expected_enclosing_git_dir(&broken_wt),
+        Err(SnapshotError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound
+    ));
+
+    let fifo_wt = root.join("fifo-wt");
+    std::fs::create_dir(&fifo_wt).unwrap();
+    let mkfifo = Command::new("mkfifo")
+        .arg(fifo_wt.join(".git"))
+        .status()
+        .unwrap();
+    assert!(mkfifo.success());
+    assert!(matches!(
+        expected_enclosing_git_dir(&fifo_wt),
+        Err(SnapshotError::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::InvalidData
+                && source.to_string().contains("directory or regular gitfile")
+    ));
+
+    let missing_git = root.join("missing-git-dir");
+    let unresolvable = ro_guard_with_fake_git_dir(&repo, &missing_git);
+    assert!(matches!(
+        unresolvable,
+        Err(SnapshotError::Io { path, source })
+            if path == missing_git && source.kind() == std::io::ErrorKind::NotFound
+    ));
+
+    let gone = repo.join("no-such-subdir");
+    assert_eq!(
+        probe_git_presence(&gone, GitTrust::Container),
+        Some(MissingCandidateProbe::Unreadable)
+    );
+}
+
+fn assert_scrubbed_git_envs(cmd: &Command, excluded: &str) {
+    let envs: Vec<_> = cmd.get_envs().collect();
+    assert!(envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))));
+    assert!(envs.contains(&(
+        OsStr::new("GIT_CONFIG_GLOBAL"),
+        Some(OsStr::new("/dev/null"))
+    )));
+    assert!(!envs.iter().any(|(k, _)| *k == OsStr::new(excluded)));
+}
+
+fn ro_guard_with_fake_git_dir(
+    workdir: &Path,
+    reported: &Path,
+) -> Result<SnapshotGitScope, SnapshotError> {
+    git_dirs_for_ro_guard_with(workdir, |d, specs| {
+        let mut out = rev_parse_output(d, specs, GitTrust::Container)?;
+        if specs.last() == Some(&"--git-dir") {
+            out.stdout = format!("{}\n", reported.display()).into_bytes();
+        }
+        Ok(out)
+    })
 }

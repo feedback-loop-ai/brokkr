@@ -386,9 +386,32 @@ fn git_in_worktree_scopes_safe_directory_without_wildcard() {
     }
     let envs: Vec<_> = cmd.get_envs().collect();
     assert!(
-        envs.contains(&(OsStr::new("GIT_INDEX_FILE"), None)),
-        "must explicitly remove ambient GIT_INDEX_FILE: {envs:?}"
+        envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))),
+        "must pin GIT_CONFIG_NOSYSTEM=1: {envs:?}"
     );
+    assert!(
+        envs.contains(&(
+            OsStr::new("GIT_CONFIG_GLOBAL"),
+            Some(OsStr::new("/dev/null"))
+        )),
+        "must pin GIT_CONFIG_GLOBAL=/dev/null: {envs:?}"
+    );
+    assert!(
+        !envs.iter().any(|(k, _)| *k == OsStr::new("GIT_INDEX_FILE")),
+        "must exclude ambient GIT_INDEX_FILE: {envs:?}"
+    );
+    let mut restored = git_in_worktree(dir.path());
+    restore_host_git_config_with(&mut restored, |k| {
+        (k == "GIT_CONFIG_GLOBAL").then(|| OsString::from("/tmp/custom.gitconfig"))
+    });
+    let restored_envs: Vec<_> = restored.get_envs().collect();
+    assert!(restored_envs.contains(&(
+        OsStr::new("GIT_CONFIG_GLOBAL"),
+        Some(OsStr::new("/tmp/custom.gitconfig"))
+    )));
+    assert!(!restored_envs
+        .iter()
+        .any(|(k, _)| *k == OsStr::new("GIT_CONFIG_NOSYSTEM")));
 
     // Non-existent path still constructs a command cleanly (canonicalize Err branch).
     let missing_cmd = git_in_worktree(&dir.path().join("does-not-exist"));
@@ -1661,7 +1684,18 @@ fn ambient_content_filter_preflight_from_subdirectory_refuses_sibling_lfs_driver
     std::fs::write(sibling.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
     std::fs::write(sibling.join("big.bin"), "payload-v1\n").unwrap();
     git_ok(&repo, &["add", "."]);
-    git_ok(&repo, &["commit", "-m", "add subdir and sibling lfs asset"]);
+    git_ok(
+        &repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@local",
+            "commit",
+            "-m",
+            "add subdir and sibling lfs asset",
+        ],
+    );
     // Modify the tracked sibling file so a subsequent `git status` would invoke the filter.
     std::fs::write(sibling.join("big.bin"), "payload-v2\n").unwrap();
 
@@ -1692,4 +1726,74 @@ fn ambient_content_filter_preflight_from_subdirectory_refuses_sibling_lfs_driver
         !marker.exists(),
         "preflight must refuse sibling-bound ambient filter without executing it"
     );
+}
+
+#[test]
+fn preflight_refuses_local_clean_filter_under_ambient_git_config_dev_null() {
+    const FLAG_REPO: &str = "BROKKR_TEST_GIT_CONFIG_SPLIT_REPO";
+    const FLAG_MARKER: &str = "BROKKR_TEST_GIT_CONFIG_SPLIT_MARKER";
+    if std::env::var_os(FLAG_REPO).is_none() {
+        let dir = test_tempdir();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo_without_identity(&repo);
+        std::fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        std::fs::write(repo.join("tracked.txt"), "before\n").unwrap();
+        git_ok(&repo, &["add", "."]);
+        git_ok(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@local",
+                "commit",
+                "-m",
+                "seed tracked",
+            ],
+        );
+
+        let marker = dir.path().join("filter-ran");
+        git_ok(
+            &repo,
+            &[
+                "config",
+                "--local",
+                "filter.evil.clean",
+                &format!("sh -c 'touch \"{}\" && cat'", marker.display()),
+            ],
+        );
+        std::fs::write(repo.join("tracked.txt"), "after-edit\n").unwrap();
+
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::preflight_refuses_local_clean_filter_under_ambient_git_config_dev_null"
+                )
+                .strip_prefix("brokkr_runtime::")
+                .unwrap(),
+            ])
+            .env(FLAG_REPO, &repo)
+            .env(FLAG_MARKER, &marker)
+            .env("GIT_CONFIG", "/dev/null")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        assert!(!marker.exists(), "local clean filter must not execute");
+        return;
+    }
+
+    let repo = PathBuf::from(std::env::var_os(FLAG_REPO).unwrap());
+    let marker = PathBuf::from(std::env::var_os(FLAG_MARKER).unwrap());
+    let err = preflight(&repo).unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.evil.clean"),
+        "expected local clean filter refusal despite GIT_CONFIG=/dev/null, got: {err:?}"
+    );
+    assert!(!marker.exists(), "local clean filter must not execute");
 }

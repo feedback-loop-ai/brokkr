@@ -546,3 +546,21 @@ fn ownership_refusal_fails_verified_witness_check_and_parks_bind_and_hold() {
         (&Value::Null, &json!(CANDIDATE_OWNERSHIP_REFUSED))
     );
 }
+
+#[test]
+fn verified_witness_check_refuses_aliased_subdir_of_corrupt_checkout() {
+    let (dir, engine, _verified_state) = fixture();
+    let sub = engine.repo.join("packages/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(engine.repo.join(".git/HEAD"), "invalid\n").unwrap();
+    let alias = dir.path().join("outside-alias");
+    std::os::unix::fs::symlink(&sub, &alias).unwrap();
+
+    let no_witness = after_verify(&json!({"inputs": {}}));
+    let reading = candidate_reading(&alias, &[], HandsBoundary::Container);
+    assert_eq!(reading, CandidateReading::Unreadable);
+    assert_eq!(
+        engine.check_verified_witness("ship", &no_witness, || reading),
+        VerifiedWitnessCheck::Unreadable
+    );
+}

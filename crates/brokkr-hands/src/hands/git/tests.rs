@@ -112,3 +112,95 @@ fn has_local_git_treats_unreadable_dir_as_bounding_and_empty_dir_as_non_bounding
     std::fs::write(sub.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     assert!(has_local_git(&sub));
 }
+
+#[test]
+fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
+    let inherited = [
+        (OsString::from("PATH"), OsString::from("/usr/bin")),
+        (OsString::from("GIT_CONFIG"), OsString::from("/dev/null")),
+        (
+            OsString::from("GIT_CONFIG_PARAMETERS"),
+            OsString::from("'diff.relative'='true'"),
+        ),
+        (OsString::from("GIT_CONFIG_COUNT"), OsString::from("1")),
+        (
+            OsString::from("GIT_CONFIG_KEY_0"),
+            OsString::from("diff.orderFile"),
+        ),
+        (
+            OsString::from("GIT_CONFIG_VALUE_0"),
+            OsString::from("/nonexistent"),
+        ),
+        (
+            OsString::from("GIT_DIFF_OPTS"),
+            OsString::from("--unified=40"),
+        ),
+        (OsString::from("GIT_EXTERNAL_DIFF"), OsString::from("false")),
+        (OsString::from("GIT_DIR"), OsString::from("/nonexistent")),
+        (
+            OsString::from("GIT_CONFIG_GLOBAL"),
+            OsString::from("/tmp/host.gitconfig"),
+        ),
+        (
+            OsString::from("GIT_CONFIG_SYSTEM"),
+            OsString::from("/tmp/sys.gitconfig"),
+        ),
+        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("0")),
+        (
+            OsString::from("GIT_TEST_ASSUME_DIFFERENT_OWNER"),
+            OsString::from("1"),
+        ),
+    ];
+
+    let isolated = scrubbed_git_command_with_env("git", inherited.clone(), ConfigScope::Isolated);
+    let iso_envs: Vec<_> = isolated.get_envs().collect();
+    assert!(iso_envs.contains(&(OsStr::new("PATH"), Some(OsStr::new("/usr/bin")))));
+    assert!(iso_envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))));
+    assert!(iso_envs.contains(&(
+        OsStr::new("GIT_CONFIG_GLOBAL"),
+        Some(OsStr::new("/dev/null"))
+    )));
+    assert!(iso_envs.contains(&(
+        OsStr::new("GIT_TEST_ASSUME_DIFFERENT_OWNER"),
+        Some(OsStr::new("1"))
+    )));
+    for dropped in [
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_DIFF_OPTS",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_DIR",
+        "GIT_CONFIG_SYSTEM",
+    ] {
+        assert!(
+            !iso_envs.iter().any(|(k, _)| *k == OsStr::new(dropped)),
+            "isolated scope must drop {dropped}: {iso_envs:?}"
+        );
+    }
+    let args: Vec<&str> = isolated.get_args().map(|a| a.to_str().unwrap()).collect();
+    for pair in SCRUBBED_GIT_CONFIG_ARGS.as_chunks::<2>().0 {
+        assert!(
+            args.windows(2).any(|w| w == pair),
+            "missing pinned option {pair:?} in {args:?}"
+        );
+    }
+
+    let host = scrubbed_git_command_with_env("git", inherited, ConfigScope::HostGlobal);
+    let host_envs: Vec<_> = host.get_envs().collect();
+    assert!(host_envs.contains(&(
+        OsStr::new("GIT_CONFIG_GLOBAL"),
+        Some(OsStr::new("/tmp/host.gitconfig"))
+    )));
+    assert!(host_envs.contains(&(
+        OsStr::new("GIT_CONFIG_SYSTEM"),
+        Some(OsStr::new("/tmp/sys.gitconfig"))
+    )));
+    assert!(host_envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("0")))));
+    assert!(!host_envs
+        .iter()
+        .any(|(k, _)| *k == OsStr::new("GIT_CONFIG")));
+    assert!(!host_envs.iter().any(|(k, _)| *k == OsStr::new("GIT_DIR")));
+}

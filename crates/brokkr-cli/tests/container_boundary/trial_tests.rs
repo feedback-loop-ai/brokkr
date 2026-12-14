@@ -243,13 +243,26 @@ fn container_bundle_and_tree_git_scope_to_the_nested_bundles_checkout() {
     let journal = repo.join(".forge/forge.db");
     fs::create_dir_all(journal.parent().unwrap()).unwrap();
     let bin = bin_without_sandbox_tools(dir.path());
+    let real_git = fs::read_link(bin.join("git")).unwrap();
+    fs::remove_file(bin.join("git")).unwrap();
+    let git_wrapper = bin.join("git");
+    fs::write(
+        &git_wrapper,
+        format!(
+            "#!/bin/sh\nif [ -n \"$BROKKR_TEST_GIT_TRACE\" ]; then\n  printf '%s\\t' \"$@\" >> \"$BROKKR_TEST_GIT_TRACE\"\n  printf '\\n' >> \"$BROKKR_TEST_GIT_TRACE\"\nfi\nexec '{}' \"$@\"\n",
+            real_git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&git_wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     let scoped = format!("safe.directory={}", repo.canonicalize().unwrap().display());
 
     for boundary in ["container", "namespace"] {
         write_realms(&repo, boundary);
-        let trace = dir.path().join(format!("{boundary}.git.jsonl"));
+        let trace = dir.path().join(format!("{boundary}.git.log"));
         let mut cmd = brokkr_run_cmd(&repo, &bundle, &journal, boundary, &bin);
-        cmd.env("container", "oci").env("GIT_TRACE2_EVENT", &trace);
+        cmd.env("container", "oci")
+            .env("BROKKR_TEST_GIT_TRACE", &trace);
         let out = apply_different_owner_env(&mut cmd, &config)
             .output()
             .unwrap();
@@ -257,9 +270,12 @@ fn container_bundle_and_tree_git_scope_to_the_nested_bundles_checkout() {
         let trace = fs::read_to_string(trace).unwrap();
         let commands: Vec<Vec<String>> = trace
             .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|event| event["event"] == "start")
-            .map(|event| serde_json::from_value(event["argv"].clone()).unwrap())
+            .map(|line| {
+                line.split('\t')
+                    .filter(|arg| !arg.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
             .collect();
         if boundary == "container" {
             assert!(out.status.success(), "{stderr}");

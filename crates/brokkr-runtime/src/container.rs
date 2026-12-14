@@ -471,6 +471,13 @@ fn read_ro_snapshot(
 }
 
 pub(crate) fn check_ro_guard(start: Result<ReadOnlyStart, SnapshotError>) -> Option<String> {
+    check_ro_guard_with(start, crate::engine::worktree::git_dirs_for_ro_guard)
+}
+
+fn check_ro_guard_with(
+    start: Result<ReadOnlyStart, SnapshotError>,
+    discover: impl FnOnce(&Path) -> Result<SnapshotGitScope, SnapshotError>,
+) -> Option<String> {
     let Ok(start) = start else {
         return Some(encode_tree_unreadable(Unreadable::Start));
     };
@@ -480,7 +487,13 @@ pub(crate) fn check_ro_guard(start: Result<ReadOnlyStart, SnapshotError>) -> Opt
         start.ledger.as_deref(),
         &start.git_scope,
     );
-    encode_ro_tree_defect(start.before, after)
+    if let Some(defect) = encode_ro_tree_defect(start.before, after) {
+        return Some(defect);
+    }
+    match discover(&start.workdir) {
+        Ok(after_scope) if after_scope == start.git_scope => None,
+        Ok(_) | Err(_) => Some(encode_tree_unreadable(Unreadable::End)),
+    }
 }
 
 /// Compare before- and after-snapshots and encode any workspace mutation or

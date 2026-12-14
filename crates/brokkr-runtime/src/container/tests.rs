@@ -940,3 +940,37 @@ fn ro_guard_from_subdirectory_catches_enclosing_git_info_exclude_and_linked_work
         Err(SnapshotError::Io { .. })
     ));
 }
+
+#[test]
+fn check_ro_guard_refuses_close_time_discovery_mismatch_and_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_a = dir.path().join("repo-a");
+    let repo_b = dir.path().join("repo-b");
+    fs::create_dir(&repo_a).unwrap();
+    fs::create_dir(&repo_b).unwrap();
+    let _ = crate::engine::tests::git_commit(&repo_a, "init-a");
+    let _ = crate::engine::tests::git_commit(&repo_b, "init-b");
+    let scope_b = crate::engine::worktree::git_dirs_for_ro_guard(&repo_b).unwrap();
+
+    let start_ok = snapshot_for_ro_guard(repo_a.clone(), vec![], None);
+    let same = crate::engine::worktree::git_dirs_for_ro_guard(&repo_a).unwrap();
+    assert_eq!(check_ro_guard_with(start_ok, |_| Ok(same)), None);
+
+    let start_mismatch = snapshot_for_ro_guard(repo_a.clone(), vec![], None);
+    let defect_mismatch = check_ro_guard_with(start_mismatch, |_| Ok(scope_b));
+    assert_eq!(
+        defect_mismatch.as_deref(),
+        Some(r#"GATE-CHANGED-TREE {"end_unreadable":true,"start_unreadable":false}"#)
+    );
+
+    let start_err = snapshot_for_ro_guard(repo_a.clone(), vec![], None);
+    let defect_err = check_ro_guard_with(start_err, |p| {
+        Err(SnapshotError::NotADirectory {
+            path: p.to_path_buf(),
+        })
+    });
+    assert_eq!(
+        defect_err.as_deref(),
+        Some(r#"GATE-CHANGED-TREE {"end_unreadable":true,"start_unreadable":false}"#)
+    );
+}

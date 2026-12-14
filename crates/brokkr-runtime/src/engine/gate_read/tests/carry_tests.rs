@@ -44,6 +44,7 @@ fn patch_regeneration_accepts_interleaved_sections_of_a_directory_pathspec() {
         GateReadPlan::Delta { changed_files_total: 4, standing_findings, .. }
         if standing_findings.len() == 1 && standing_findings[0].line() == Some(1)
     ));
+    // Pinned `diff.orderFile=/dev/null` keeps published sections in canonical path order.
     let published = render_patch_summary(&repo, GitTrust::Ownership, &since, &head, 4).unwrap();
     assert_eq!(
         published
@@ -51,15 +52,31 @@ fn patch_regeneration_accepts_interleaved_sections_of_a_directory_pathspec() {
             .filter(|line| line.starts_with("diff --git "))
             .collect::<Vec<_>>(),
         [
-            "diff --git a/base.txt/a b/base.txt/a",
-            "diff --git a/other.txt b/other.txt",
-            "diff --git a/base.txt/b b/base.txt/b",
             "diff --git a/base.txt b/base.txt",
+            "diff --git a/base.txt/a b/base.txt/a",
+            "diff --git a/base.txt/b b/base.txt/b",
+            "diff --git a/other.txt b/other.txt",
         ]
     );
     let path = dir.path().join("interleaved.patch");
     write_patch_summary(&repo, GitTrust::Ownership, &plan, &path).unwrap();
     assert_eq!(std::fs::read_to_string(path).unwrap(), published);
+    let GateReadPlan::Delta {
+        standing_findings, ..
+    } = &plan
+    else {
+        panic!("expected delta plan");
+    };
+    let mut parts = published.split("\ndiff --git ");
+    let header = parts.next().unwrap();
+    let sections: Vec<&str> = parts.map(|s| s.trim_end_matches('\n')).collect();
+    let interleaved = format!(
+        "{header}\ndiff --git {}\n",
+        [sections[1], sections[3], sections[2], sections[0]].join("\ndiff --git ")
+    );
+    let coverage =
+        carry::PatchCoverage::new(&repo, GitTrust::Ownership, &since, &head, &interleaved);
+    assert!(carry::covers_standing(&coverage, standing_findings));
 }
 
 #[test]
@@ -69,39 +86,54 @@ fn patch_regeneration_refuses_a_standing_line_dropped_by_git_config() {
     events[1].payload["result"]["findings"][0]["line"] = json!(14);
     events[1].payload["result"]["findings"][0]["severity"] = json!("high");
 
+    // Pinned `diff.interHunkContext=0` keeps line 14 outside both hunks, so a high
+    // finding there triggers `OutsideThreshold` instead of being swallowed as standing.
     git(&repo, &["config", "diff.interHunkContext", "15"]);
-    let plan = plan_for_request(
+    assert_eq!(
+        plan_for_request(
+            &repo,
+            GitTrust::Ownership,
+            &events,
+            "review",
+            &delta_policy()
+        ),
+        GateReadPlan::Full {
+            trigger: WholeReadTrigger::OutsideThreshold,
+            since_head: Some(since.clone()),
+            current_head: Some(head.clone()),
+            worktree_dirty: false,
+        }
+    );
+
+    events[1].payload["result"]["findings"][0]["severity"] = json!("low");
+    let carried_plan = plan_for_request(
         &repo,
         GitTrust::Ownership,
         &events,
         "review",
         &delta_policy(),
     );
-    let GateReadPlan::Delta {
-        standing_findings, ..
-    } = &plan
-    else {
-        panic!("joined hunks must cover the standing finding: {plan:?}");
-    };
-    assert_eq!(
-        standing_findings
-            .iter()
-            .map(Finding::line)
-            .collect::<Vec<_>>(),
-        [Some(14)]
-    );
-    let initial = dir.path().join("initial.patch");
-    write_patch_summary(&repo, GitTrust::Ownership, &plan, &initial).unwrap();
-    let original = std::fs::read_to_string(initial).unwrap();
-    assert!(original.lines().any(|line| line == " line 14"));
+    let prior = prior_verdict(&events, "review").unwrap();
+    let mut stale_plan = carried_plan;
+    if let GateReadPlan::Delta {
+        standing_findings,
+        carried_findings,
+        ..
+    } = &mut stale_plan
+    {
+        *standing_findings = prior.findings.clone();
+        carried_findings.clear();
+    }
+    let original = render_patch_summary(&repo, GitTrust::Ownership, &since, &head, 1).unwrap();
+    assert!(!original.lines().any(|line| line == " line 14"));
     let coverage = carry::PatchCoverage::new(&repo, GitTrust::Ownership, &since, &head, "");
-    assert!(!carry::covers_standing(&coverage, standing_findings));
+    assert!(!carry::covers_standing(&coverage, &prior.findings));
     let coverage = carry::PatchCoverage::new(&repo, GitTrust::Ownership, &since, &since, &original);
-    assert!(!carry::covers_standing(&coverage, standing_findings));
+    assert!(!carry::covers_standing(&coverage, &prior.findings));
 
-    git(&repo, &["config", "diff.interHunkContext", "0"]);
     let regenerated = dir.path().join("regenerated.patch");
-    let refusal = write_patch_summary(&repo, GitTrust::Ownership, &plan, &regenerated).unwrap_err();
+    let refusal =
+        write_patch_summary(&repo, GitTrust::Ownership, &stale_plan, &regenerated).unwrap_err();
     assert!(matches!(
         refusal,
         GateReadPatchError::IncompleteDelta {
@@ -166,12 +198,17 @@ fn patch_regeneration_refuses_a_carried_line_covered_by_wider_hunks() {
     assert!(!wrong_line.exists());
 
     git(&repo, &["config", "diff.interHunkContext", "15"]);
+    let stable = dir.path().join("stable.patch");
+    gate_read::write_patch_summary(&repo, GitTrust::Ownership, &plan, &prior.findings, &stable)
+        .unwrap();
+    events[1].payload["result"]["findings"][0]["line"] = json!(4);
+    let inside_hunk = prior_verdict(&events, "review").unwrap();
     let widened = dir.path().join("widened.patch");
     let refusal = gate_read::write_patch_summary(
         &repo,
         GitTrust::Ownership,
         &plan,
-        &prior.findings,
+        &inside_hunk.findings,
         &widened,
     )
     .unwrap_err();
@@ -664,13 +701,12 @@ fn subdir_delta_partitions_covered_and_uncovered_findings_with_top_relative_path
     ));
 }
 
-#[test]
-fn subdir_delta_lists_sibling_edit_despite_diff_relative_and_fires_trigger() {
+fn assert_subdir_sibling_trigger(config_key: &str, config_value: &str) {
     let (_dir, repo, _) = init_repo_on_main();
     std::fs::create_dir(repo.join("app")).unwrap();
     let since = commit_file(&repo, "app/base.txt", "unchanged\n", "add app file");
     let head = commit_file(&repo, "sibling.txt", "outside app\n", "edit sibling");
-    git(&repo, &["config", "diff.relative", "true"]);
+    git(&repo, &["config", config_key, config_value]);
 
     let app = repo.join("app");
     assert_eq!(
@@ -694,6 +730,11 @@ fn subdir_delta_lists_sibling_edit_despite_diff_relative_and_fires_trigger() {
             worktree_dirty: false,
         }
     );
+}
+
+#[test]
+fn subdir_delta_lists_sibling_edit_despite_diff_relative_and_fires_trigger() {
+    assert_subdir_sibling_trigger("diff.relative", "true");
 }
 
 #[test]
@@ -770,4 +811,248 @@ fn env_with_prior_line(since: &str, path: &str, line: u64) -> Vec<EventEnvelope>
     prior["file"] = json!(path);
     prior["line"] = json!(line);
     events
+}
+
+#[test]
+fn gate_read_ignores_stale_diff_order_file() {
+    assert_subdir_sibling_trigger("diff.orderFile", "/nonexistent/brokkr-orderfile");
+}
+
+const HOSTILE_ENV_REPO: &str = "BROKKR_TEST_HOSTILE_REPO";
+const HOSTILE_ENV_FILTER: &str = "BROKKR_TEST_HOSTILE_FILTER_REPO";
+const HOSTILE_ENV_SINCE: &str = "BROKKR_TEST_HOSTILE_SINCE";
+const HOSTILE_ENV_HEAD: &str = "BROKKR_TEST_HOSTILE_HEAD";
+const HOSTILE_ENV_PATCH: &str = "BROKKR_TEST_HOSTILE_PATCH";
+const HOSTILE_ENV_MARKER: &str = "BROKKR_TEST_HOSTILE_MARKER";
+
+struct HostileReadFixture {
+    _repo_dir: tempfile::TempDir,
+    _filter_dir: tempfile::TempDir,
+    _env_dir: tempfile::TempDir,
+    app: PathBuf,
+    filter_repo: PathBuf,
+    since: String,
+    head: String,
+    expected_patch: PathBuf,
+    marker: PathBuf,
+    global_cfg: PathBuf,
+    system_cfg: PathBuf,
+}
+
+fn seed_hostile_read_fixture() -> HostileReadFixture {
+    let (repo_dir, repo, _) = init_repo_on_main();
+    let note = "app/note.txt";
+    std::fs::create_dir(repo.join("app")).unwrap();
+    let original: String = (1..=30).map(|n| format!("line-{n}\n")).collect();
+    let since = commit_file(&repo, note, &original, "add note");
+    let head = commit_file(
+        &repo,
+        note,
+        &format!("inserted-top\n{original}"),
+        "insert top",
+    );
+
+    let app = repo.join("app");
+    let clean_obs = observe_git_diff(&app, Some(&since), GitTrust::Container);
+    let events = env_with_prior_line(&since, note, 20);
+    let clean_plan = plan_for_request(
+        &app,
+        GitTrust::Container,
+        &events,
+        "review",
+        &delta_policy(),
+    );
+    let clean_patch = render_patch_summary(&app, GitTrust::Container, &since, &head, 1).unwrap();
+    assert_eq!(
+        clean_obs,
+        GitDiffObservation::Delta {
+            current_head: head.clone(),
+            changed_files: vec![note.into()],
+            patch: PatchObservation::Complete,
+        }
+    );
+    assert!(matches!(
+        clean_plan,
+        GateReadPlan::Delta { ref standing_findings, ref carried_findings, .. }
+            if standing_findings.is_empty()
+                && carried_findings.iter().map(|f| f.line()).collect::<Vec<_>>() == [Some(21)]
+    ));
+
+    for (k, v) in [
+        ("diff.interHunkContext", "80"),
+        ("diff.orderFile", "/nonexistent/local-order"),
+        ("diff.context", "40"),
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.renames", "true"),
+        ("diff.algorithm", "histogram"),
+        ("diff.relative", "true"),
+        ("core.quotePath", "false"),
+        ("color.ui", "always"),
+        ("color.diff", "always"),
+        ("color.status", "always"),
+    ] {
+        git(&repo, &["config", "--local", k, v]);
+    }
+
+    let (filter_dir, filter_repo, _) = init_repo_on_main();
+    std::fs::write(filter_repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+    commit_file(&filter_repo, "tracked.txt", "before\n", "seed");
+    let marker = filter_repo.parent().unwrap().join("gate-filter-ran");
+    git(
+        &filter_repo,
+        &[
+            "config",
+            "--local",
+            "filter.evil.clean",
+            &format!("sh -c 'touch \"{}\" && cat'", marker.display()),
+        ],
+    );
+    std::fs::write(filter_repo.join("tracked.txt"), "after\n").unwrap();
+
+    let env_dir = tempfile::tempdir().unwrap();
+    let global_cfg = env_dir.path().join("global.gitconfig");
+    let system_cfg = env_dir.path().join("system.gitconfig");
+    let expected_patch = env_dir.path().join("clean.patch");
+    std::fs::write(&expected_patch, &clean_patch).unwrap();
+    std::fs::write(
+        &global_cfg,
+        "[diff]\n\tinterHunkContext = 80\n\torderFile = /nonexistent/global-order\n\tcontext = 40\n\tnoprefix = true\n\tmnemonicPrefix = true\n\trelative = true\n[color]\n\tui = always\n\tdiff = always\n[filter \"lfs\"]\n\tclean = false\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &system_cfg,
+        "[diff]\n\torderFile = /nonexistent/system-order\n\talgorithm = patience\n",
+    )
+    .unwrap();
+
+    HostileReadFixture {
+        _repo_dir: repo_dir,
+        _filter_dir: filter_dir,
+        _env_dir: env_dir,
+        app,
+        filter_repo,
+        since,
+        head,
+        expected_patch,
+        marker,
+        global_cfg,
+        system_cfg,
+    }
+}
+
+fn spawn_hostile_env_child(fx: &HostileReadFixture) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            concat!(
+                module_path!(),
+                "::gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env"
+            )
+            .strip_prefix("brokkr_runtime::")
+            .unwrap(),
+        ])
+        .env(HOSTILE_ENV_REPO, &fx.app)
+        .env(HOSTILE_ENV_FILTER, &fx.filter_repo)
+        .env(HOSTILE_ENV_SINCE, &fx.since)
+        .env(HOSTILE_ENV_HEAD, &fx.head)
+        .env(HOSTILE_ENV_PATCH, &fx.expected_patch)
+        .env(HOSTILE_ENV_MARKER, &fx.marker)
+        .env("GIT_CONFIG", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", &fx.global_cfg)
+        .env("GIT_CONFIG_SYSTEM", &fx.system_cfg)
+        .env("GIT_CONFIG_NOSYSTEM", "0")
+        .env(
+            "GIT_CONFIG_PARAMETERS",
+            "'diff.orderFile'='/nonexistent/param'",
+        )
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "diff.interHunkContext")
+        .env("GIT_CONFIG_VALUE_0", "80")
+        .env("GIT_DIFF_OPTS", "--unified=40")
+        .env("GIT_EXTERNAL_DIFF", "false")
+        .env("GIT_ICASE_PATHSPECS", "1")
+        .env("GIT_GLOB_PATHSPECS", "1")
+        .env("GIT_NOGLOB_PATHSPECS", "1")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_DIR", "/nonexistent/git-dir")
+        .env("GIT_WORK_TREE", "/nonexistent/work-tree")
+        .env("GIT_COMMON_DIR", "/nonexistent/common-dir")
+        .env("GIT_INDEX_FILE", "/nonexistent/index")
+        .env("GIT_OBJECT_DIRECTORY", "/nonexistent/objects")
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", "/nonexistent/alt")
+        .env("GIT_CEILING_DIRECTORIES", "/")
+        .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "0")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "hostile env child failed: {}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !fx.marker.exists(),
+        "gate_read must not run local clean filter"
+    );
+}
+
+#[test]
+fn gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env() {
+    if std::env::var_os(HOSTILE_ENV_REPO).is_none() {
+        let fx = seed_hostile_read_fixture();
+        spawn_hostile_env_child(&fx);
+        return;
+    }
+
+    let app = PathBuf::from(std::env::var_os(HOSTILE_ENV_REPO).unwrap());
+    let filter_repo = PathBuf::from(std::env::var_os(HOSTILE_ENV_FILTER).unwrap());
+    let since = std::env::var(HOSTILE_ENV_SINCE).unwrap();
+    let head = std::env::var(HOSTILE_ENV_HEAD).unwrap();
+    let expected_patch =
+        std::fs::read_to_string(std::env::var_os(HOSTILE_ENV_PATCH).unwrap()).unwrap();
+    let marker = PathBuf::from(std::env::var_os(HOSTILE_ENV_MARKER).unwrap());
+
+    assert!(check_content_filters(&filter_repo, GitTrust::Container).is_err());
+    assert!(!is_worktree_clean(&filter_repo, GitTrust::Container));
+    assert!(
+        !marker.exists(),
+        "gate_read must not run local clean filter"
+    );
+
+    let obs = observe_git_diff(&app, Some(&since), GitTrust::Container);
+    assert_eq!(
+        obs,
+        GitDiffObservation::Delta {
+            current_head: head.clone(),
+            changed_files: vec!["app/note.txt".into()],
+            patch: PatchObservation::Complete,
+        }
+    );
+    let events = env_with_prior_line(&since, "app/note.txt", 20);
+    let plan = plan_for_request(
+        &app,
+        GitTrust::Container,
+        &events,
+        "review",
+        &delta_policy(),
+    );
+    let GateReadPlan::Delta {
+        standing_findings,
+        carried_findings,
+        ..
+    } = plan
+    else {
+        panic!("expected delta plan under hostile env, got {plan:?}");
+    };
+    assert_eq!(standing_findings, vec![]);
+    assert_eq!(
+        carried_findings
+            .iter()
+            .map(|f| f.line())
+            .collect::<Vec<_>>(),
+        [Some(21)]
+    );
+    let patch = render_patch_summary(&app, GitTrust::Container, &since, &head, 1).unwrap();
+    assert_eq!(patch, expected_patch);
 }
