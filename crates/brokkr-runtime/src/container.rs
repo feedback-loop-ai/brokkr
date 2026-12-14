@@ -9,7 +9,7 @@ use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
     snapshot_workspace_with_git_dirs, ContainerHandsPolicy, ContainerProfile,
     ContainerProfileError, HandsBoundary, NetworkIsolation, SealedContainer, ServeOptions,
-    SnapshotError, WorkspaceSnapshot, CONTAINER_PROFILE_FILE,
+    SnapshotError, SnapshotGitScope, WorkspaceSnapshot, CONTAINER_PROFILE_FILE,
 };
 use thiserror::Error;
 
@@ -429,30 +429,58 @@ pub fn ensure_workspace_work_dir(workdir: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Take the deterministic full-tree workspace snapshot for read-only seat
-/// enforcement under `boundary: container` (decision 0142 ruling 4),
-/// excluding only the exact caller-configured active scratch/state paths.
+/// The full-tree read-only guard retains the paths it observed at arm time
+/// so a seat cannot change where the verification reads Git metadata.
+#[derive(Debug)]
+pub(crate) struct ReadOnlyStart {
+    workdir: PathBuf,
+    excludes: Vec<PathBuf>,
+    ledger: Option<PathBuf>,
+    git_scope: SnapshotGitScope,
+    before: Result<WorkspaceSnapshot, SnapshotError>,
+}
+
+/// Arm the deterministic read-only workspace snapshot (decision 0142 ruling 4).
 pub(crate) fn snapshot_for_ro_guard(
+    workdir: PathBuf,
+    excludes: Vec<PathBuf>,
+    ledger: Option<PathBuf>,
+) -> Result<ReadOnlyStart, SnapshotError> {
+    if !workdir.is_dir() {
+        return Err(SnapshotError::NotADirectory { path: workdir });
+    }
+    let git_scope = crate::engine::worktree::git_dirs_for_ro_guard(&workdir)?;
+    let before = read_ro_snapshot(&workdir, &excludes, ledger.as_deref(), &git_scope);
+    Ok(ReadOnlyStart {
+        workdir,
+        excludes,
+        ledger,
+        git_scope,
+        before,
+    })
+}
+
+fn read_ro_snapshot(
     workdir: &Path,
     excludes: &[PathBuf],
     ledger: Option<&Path>,
+    git_scope: &SnapshotGitScope,
 ) -> Result<WorkspaceSnapshot, SnapshotError> {
-    if !workdir.is_dir() {
-        return Err(SnapshotError::NotADirectory {
-            path: workdir.to_path_buf(),
-        });
-    }
-    let git_dirs = crate::engine::worktree::git_dirs_for_ro_guard(workdir).map_err(|source| {
-        SnapshotError::Io {
-            path: workdir.to_path_buf(),
-            source,
-        }
-    })?;
     let refs: Vec<&Path> = excludes.iter().map(PathBuf::as_path).collect();
-    let git_dirs_ref = git_dirs
-        .as_ref()
-        .map(|(git_dir, common_dir)| (git_dir.as_path(), common_dir.as_path()));
-    snapshot_workspace_with_git_dirs(workdir, &refs, ledger, git_dirs_ref)
+    snapshot_workspace_with_git_dirs(workdir, &refs, ledger, Some(git_scope))
+}
+
+pub(crate) fn check_ro_guard(start: Result<ReadOnlyStart, SnapshotError>) -> Option<String> {
+    let Ok(start) = start else {
+        return Some(encode_tree_unreadable(Unreadable::Start));
+    };
+    let after = read_ro_snapshot(
+        &start.workdir,
+        &start.excludes,
+        start.ledger.as_deref(),
+        &start.git_scope,
+    );
+    encode_ro_tree_defect(start.before, after)
 }
 
 /// Compare before- and after-snapshots and encode any workspace mutation or

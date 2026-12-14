@@ -2,7 +2,9 @@
 
 use std::ffi::OsStr;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+use crate::hands::git::scrubbed_git_command;
 
 use super::errors::StoreError;
 
@@ -17,7 +19,7 @@ pub(super) fn run_git_with_env(
     args: &[&str],
     envs: &[(&str, &OsStr)],
 ) -> Result<GitRun, StoreError> {
-    let mut cmd = Command::new(program);
+    let mut cmd = scrubbed_git_command(program);
     cmd.args(args);
     for (k, v) in envs {
         cmd.env(k, v);
@@ -59,7 +61,7 @@ pub(super) fn git_with_stdin(
     args: &[&str],
     stdin_bytes: &[u8],
 ) -> Result<String, StoreError> {
-    let out = Command::new(program)
+    let out = scrubbed_git_command(program)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

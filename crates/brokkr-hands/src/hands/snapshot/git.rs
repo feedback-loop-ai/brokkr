@@ -43,6 +43,64 @@ const COMMON_INTEGRITY_FILES: [&str; 2] = ["config", "info/exclude"];
 /// Shared common-dir directories watched recursively for a linked worktree.
 const COMMON_INTEGRITY_DIRS: [&str; 1] = ["hooks"];
 
+/// Canonical paths fixed when the read-only guard arms (decision 0164).
+#[derive(Debug)]
+pub struct SnapshotGitScope {
+    workdir: PathBuf,
+    checkout: Option<CheckoutGit>,
+}
+
+#[derive(Debug)]
+struct CheckoutGit {
+    toplevel: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+}
+
+impl SnapshotGitScope {
+    /// Record the operated directory before resolving a checkout there.
+    pub fn new(workdir: &Path) -> Result<Self, SnapshotError> {
+        Ok(Self {
+            workdir: io_err(workdir, fs::canonicalize(workdir))?,
+            checkout: None,
+        })
+    }
+
+    /// Canonical operated directory fixed when this scope was constructed.
+    pub fn workdir(&self) -> &Path {
+        &self.workdir
+    }
+
+    /// Pin the checkout and metadata directories reported by Git.
+    pub fn with_checkout(
+        mut self,
+        toplevel: &Path,
+        git_dir: &Path,
+        common_dir: &Path,
+    ) -> Result<Self, SnapshotError> {
+        let toplevel = io_err(toplevel, fs::canonicalize(toplevel))?;
+        if !self.workdir.starts_with(&toplevel) {
+            return Err(git_path_error(
+                &toplevel,
+                "Git checkout does not contain workspace",
+            ));
+        }
+        self.checkout = Some(CheckoutGit {
+            toplevel,
+            git_dir: io_err(git_dir, fs::canonicalize(git_dir))?,
+            common_dir: io_err(common_dir, fs::canonicalize(common_dir))?,
+        });
+        Ok(self)
+    }
+}
+
+fn git_path_error(path: &Path, detail: &'static str) -> SnapshotError {
+    SnapshotError::Io {
+        path: path.to_path_buf(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, detail),
+    }
+}
+
 /// Capture integrity-critical `.git` metadata for primary checkouts, symlinked
 /// `.git` directories or gitfiles, and linked git worktrees so read-only
 /// reviewers cannot move `HEAD`, rewrite watched refs/config, or plant hooks
@@ -57,16 +115,29 @@ const COMMON_INTEGRITY_DIRS: [&str; 1] = ["hooks"];
 /// (#1570).
 pub(super) fn snapshot_git_integrity(
     workdir: &Path,
-    git_dirs: Option<(&Path, &Path)>,
+    scope: Option<&SnapshotGitScope>,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    match git_dirs {
-        Some((git_dir, common_dir)) => {
-            snapshot_local_dot_git_pointer(workdir, entries)?;
-            snapshot_explicit_git_dirs(git_dir, common_dir, entries)
-        }
-        None => snapshot_local_dot_git(workdir, entries),
+    let Some(scope) = scope else {
+        return snapshot_local_dot_git(workdir, entries);
+    };
+    if workdir != scope.workdir {
+        return Err(git_path_error(
+            workdir,
+            "workspace changed its canonical path",
+        ));
     }
+    let checkout = scope.checkout.as_ref();
+    for dir in workdir
+        .ancestors()
+        .take_while(|dir| checkout.is_none_or(|checkout| dir.starts_with(&checkout.toplevel)))
+    {
+        snapshot_local_dot_git_pointer(dir, entries)?;
+    }
+    if let Some(checkout) = checkout {
+        snapshot_explicit_git_dirs(&checkout.git_dir, &checkout.common_dir, entries)?;
+    }
+    Ok(())
 }
 
 fn snapshot_local_dot_git_pointer(
@@ -77,21 +148,23 @@ fn snapshot_local_dot_git_pointer(
     let Some(meta) = optional_symlink_metadata(&dot_git)? else {
         return Ok(());
     };
-    if meta.file_type().is_dir() {
-        return Ok(());
-    }
-    entries.insert(
-        SnapshotKey::Workspace(PathBuf::from(".git")),
-        hash_entry(&dot_git, &meta)?,
-    );
-    if meta.file_type().is_symlink() {
+    let digest = if meta.is_dir() {
+        EntryDigest::GitMarkerDirectory {
+            mode: meta.permissions().mode() & PERM_MODE_MASK,
+            bounds_discovery: crate::hands::has_local_git(workdir),
+        }
+    } else {
+        hash_entry(&dot_git, &meta)?
+    };
+    if meta.is_symlink() {
         if let Some((resolved, target_meta)) = symlink_regular_target(&dot_git)? {
             entries.insert(
-                SnapshotKey::GitLinkTarget,
+                SnapshotKey::GitMarkerTarget(dot_git.clone()),
                 hash_entry(&resolved, &target_meta)?,
             );
         }
     }
+    entries.insert(SnapshotKey::GitMarker(dot_git), digest);
     Ok(())
 }
 
@@ -113,22 +186,37 @@ fn snapshot_explicit_git_dirs(
     common_dir: &Path,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    if let Some(resolved_common) = resolve_commondir(git_dir, entries)? {
-        return snapshot_linked_worktree_git(git_dir, &resolved_common, entries);
+    for (path, key) in [
+        (git_dir, SnapshotKey::GitWorktree(PathBuf::new())),
+        (common_dir, SnapshotKey::GitCommon(PathBuf::new())),
+    ] {
+        if io_err(path, fs::canonicalize(path))? != path {
+            return Err(git_path_error(
+                path,
+                "pinned Git directory changed its canonical path",
+            ));
+        }
+        entries.insert(
+            key,
+            EntryDigest::GitDirectory {
+                canonical: path.to_path_buf(),
+            },
+        );
     }
-    if same_git_dir(git_dir, common_dir) {
+    if let Some(resolved_common) = resolve_commondir(git_dir, entries)? {
+        let marker = git_dir.join("commondir");
+        if io_err(&marker, fs::canonicalize(&resolved_common))? != common_dir {
+            return Err(git_path_error(
+                &marker,
+                "commondir disagrees with Git's reported common directory",
+            ));
+        }
+    }
+    if git_dir == common_dir {
         snapshot_primary_git_dir(git_dir, entries)
     } else {
         snapshot_linked_worktree_git(git_dir, common_dir, entries)
     }
-}
-
-fn same_git_dir(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (fs::canonicalize(a), fs::canonicalize(b)),
-            (Ok(ca), Ok(cb)) if ca == cb
-        )
 }
 
 fn snapshot_local_dot_git(
@@ -204,7 +292,9 @@ fn snapshot_resolved_git_dir(
     git_dir: &Path,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    if let Some(common_dir) = resolve_commondir(git_dir, entries)? {
+    if let Some(common_dir) = resolve_commondir(git_dir, entries)?
+        .filter(|resolved| resolved.is_dir() && resolved != git_dir)
+    {
         snapshot_linked_worktree_git(git_dir, &common_dir, entries)
     } else {
         snapshot_primary_git_dir(git_dir, entries)
@@ -253,7 +343,7 @@ fn resolve_commondir(
     } else {
         git_dir.join(path)
     };
-    Ok((resolved.is_dir() && resolved != git_dir).then_some(resolved))
+    Ok(Some(resolved))
 }
 
 pub(super) fn parse_symref_target(bytes: &[u8]) -> Option<Vec<u8>> {

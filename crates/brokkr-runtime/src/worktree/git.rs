@@ -4,7 +4,6 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use brokkr_core::worktree::{CommitOid, TreeKey};
 use brokkr_store::TreeRecord;
@@ -66,11 +65,10 @@ pub(super) struct GitOutput {
 }
 
 fn run_git(repo: &Path, args: &[&str]) -> io::Result<GitOutput> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()?;
+    let output =
+        brokkr_hands::hands::git_command_for(repo, brokkr_hands::hands::HandsBoundary::Namespace)
+            .args(args)
+            .output()?;
     Ok(GitOutput {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),

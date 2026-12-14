@@ -663,3 +663,111 @@ fn subdir_delta_partitions_covered_and_uncovered_findings_with_top_relative_path
         &prior
     ));
 }
+
+#[test]
+fn subdir_delta_lists_sibling_edit_despite_diff_relative_and_fires_trigger() {
+    let (_dir, repo, _) = init_repo_on_main();
+    std::fs::create_dir(repo.join("app")).unwrap();
+    let since = commit_file(&repo, "app/base.txt", "unchanged\n", "add app file");
+    let head = commit_file(&repo, "sibling.txt", "outside app\n", "edit sibling");
+    git(&repo, &["config", "diff.relative", "true"]);
+
+    let app = repo.join("app");
+    assert_eq!(
+        observe_git_diff(&app, Some(&since), GitTrust::Container),
+        GitDiffObservation::Delta {
+            current_head: head.clone(),
+            changed_files: vec!["sibling.txt".into()],
+            patch: PatchObservation::Complete,
+        }
+    );
+
+    let events = env_with_prior_line(&since, "app/base.txt", 1);
+    let mut policy = delta_policy();
+    policy.delta_touches = vec![DeltaGlob::parse("sibling.txt").unwrap()];
+    assert_eq!(
+        plan_for_request(&app, GitTrust::Container, &events, "review", &policy),
+        GateReadPlan::Full {
+            trigger: WholeReadTrigger::DeltaTouches,
+            since_head: Some(since),
+            current_head: Some(head),
+            worktree_dirty: false,
+        }
+    );
+}
+
+#[test]
+fn delta_carry_keeps_case_distinct_paths_under_icase_pathspecs() {
+    if std::env::var("GIT_ICASE_PATHSPECS").as_deref() != Ok("1") {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::delta_carry_keeps_case_distinct_paths_under_icase_pathspecs"
+                )
+                .strip_prefix("brokkr_runtime::")
+                .unwrap(),
+            ])
+            .env("GIT_ICASE_PATHSPECS", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+    let (_dir, repo, _) = init_repo_on_main();
+    let note = "app/note.txt";
+    let other = "app/Note.txt";
+    std::fs::create_dir(repo.join("app")).unwrap();
+    let original: String = (1..=20).map(|n| format!("line-{n}\n")).collect();
+    commit_file(&repo, note, &original, "add note");
+    if repo.join(other).exists() {
+        // This fixture needs a filesystem which can check out both names.
+        return;
+    }
+    std::fs::write(repo.join(other), &original).unwrap();
+    git(&repo, &["add", "--all"]);
+    git(&repo, &["commit", "-q", "-m", "add distinct note"]);
+    let since = git(&repo, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join(note), format!("inserted-top\n{original}")).unwrap();
+    git(&repo, &["commit", "-qa", "-m", "insert at top"]);
+    let edited = original.replace("line-20\n", "changed last line\n");
+    std::fs::write(repo.join(other), edited).unwrap();
+    git(&repo, &["commit", "-qa", "-m", "edit other note"]);
+
+    let events = env_with_prior_line(&since, note, 20);
+    let app = repo.join("app");
+    let plan = plan_for_request(
+        &app,
+        GitTrust::Container,
+        &events,
+        "review",
+        &delta_policy(),
+    );
+    let GateReadPlan::Delta {
+        standing_findings,
+        carried_findings,
+        ..
+    } = plan
+    else {
+        panic!("expected delta, got {plan:?}");
+    };
+    assert_eq!(standing_findings, vec![]);
+    assert_eq!(
+        carried_findings
+            .iter()
+            .map(|finding| finding.line())
+            .collect::<Vec<_>>(),
+        [Some(21)]
+    );
+}
+
+fn env_with_prior_line(since: &str, path: &str, line: u64) -> Vec<EventEnvelope> {
+    let mut events = env_with_prior_verdict("review", since);
+    let prior = &mut events[1].payload["result"]["findings"][0];
+    prior["file"] = json!(path);
+    prior["line"] = json!(line);
+    events
+}

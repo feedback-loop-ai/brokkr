@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use brokkr_core::realms::Boundary;
-use brokkr_hands::hands::{git_command_for, HandsBoundary};
+use brokkr_hands::hands::{git_command_for, HandsBoundary, SnapshotError, SnapshotGitScope};
 use serde::{Deserialize, Serialize};
 
 use crate::snapshot::{apply_git_hardening, git_in_worktree, is_excluded_path};
@@ -52,9 +52,8 @@ pub(crate) enum TreeReading {
     Unrun,
 }
 
-/// Which untracked files a status reading counts: the ones the
-/// repository's own `status.showUntrackedFiles` admits, or every one,
-/// which is what a verified candidate is held to (decision 0122 ruling 1).
+/// Whether status groups untracked directory contents or lists every file
+/// to apply exact exclusions and check verified candidates (decision 0122 ruling 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Untracked {
     AsConfigured,
@@ -82,7 +81,6 @@ pub(super) fn git_command(repo: &Path, trust: GitTrust) -> Command {
         GitTrust::VerifySnapshot => git_in_worktree(repo),
         GitTrust::Container => {
             let mut cmd = git_command_for(repo, HandsBoundary::Container);
-            cmd.env_remove("GIT_INDEX_FILE");
             apply_git_hardening(&mut cmd);
             cmd
         }
@@ -102,7 +100,7 @@ fn status_command_scoped(
     trust: GitTrust,
 ) -> Command {
     let mut status = git_command(repo, trust);
-    status.args(["status", "--porcelain"]);
+    status.args(["status", "--porcelain", "--ignore-submodules=none"]);
     if !excludes.is_empty() {
         status.arg("-z");
     }
@@ -330,8 +328,12 @@ fn rev_parse_bounded(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<Str
 }
 
 fn is_ownership_refusal(stderr: &[u8]) -> bool {
-    const MARKER: &[u8] = b"detected dubious ownership";
-    stderr.windows(MARKER.len()).any(|window| window == MARKER)
+    stderr
+        .split(|&byte| byte == b'\n')
+        .find(|line| line.starts_with(b"fatal: "))
+        .is_some_and(|line| {
+            line.starts_with(b"fatal: detected dubious ownership in repository at ")
+        })
 }
 
 fn rev_parse_output(
@@ -447,76 +449,87 @@ pub(super) fn git_dirty_with_excludes_under(
     )
 }
 
-fn parse_git_dir_pair(stdout: &[u8]) -> Option<(PathBuf, PathBuf)> {
-    let trimmed = stdout.strip_suffix(b"\n")?;
-    let mut lines = trimmed.split(|&byte| byte == b'\n');
-    let git_dir = lines.next().filter(|line| !line.is_empty())?;
-    let common_dir = lines.next().filter(|line| !line.is_empty())?;
-    if lines.next().is_some() {
-        return None;
-    }
-    Some((
-        PathBuf::from(OsStr::from_bytes(git_dir)),
-        PathBuf::from(OsStr::from_bytes(common_dir)),
-    ))
+fn guard_git_path(workdir: &Path, stdout: &[u8]) -> Result<PathBuf, SnapshotError> {
+    brokkr_hands::hands::parse_git_directory(stdout).ok_or_else(|| {
+        guard_git_error(
+            workdir,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "malformed absolute Git directory answer",
+            ),
+        )
+    })
 }
 
-fn parse_bounded_git_dir_pair(repo: &Path, stdout: &[u8]) -> Option<(PathBuf, PathBuf)> {
-    let split_at = stdout.iter().position(|&byte| byte == b'\n')?;
-    let top = &stdout[..split_at];
-    if !same_canonical_dir(repo, top) {
-        return None;
+fn guard_git_error(workdir: &Path, source: std::io::Error) -> SnapshotError {
+    SnapshotError::Io {
+        path: workdir.to_path_buf(),
+        source,
     }
-    parse_git_dir_pair(&stdout[split_at + 1..])
 }
 
 fn classify_ro_guard_git_dirs(
     workdir: &Path,
-    local_git: bool,
     enclosing_git: bool,
     out: std::io::Result<std::process::Output>,
-) -> std::io::Result<Option<(PathBuf, PathBuf)>> {
-    let out = out?;
+) -> Result<Option<PathBuf>, SnapshotError> {
+    let out = out.map_err(|source| guard_git_error(workdir, source))?;
     if out.status.success() {
-        let parsed = if local_git {
-            parse_bounded_git_dir_pair(workdir, &out.stdout)
-        } else {
-            parse_git_dir_pair(&out.stdout)
-        };
-        return parsed
-            .map(Some)
-            .ok_or_else(|| std::io::Error::other("malformed or escaped git directory"));
+        return guard_git_path(workdir, &out.stdout).map(Some);
     }
-    if local_git || enclosing_git || is_ownership_refusal(&out.stderr) {
-        return Err(std::io::Error::other("git directory unreadable"));
+    if enclosing_git || is_ownership_refusal(&out.stderr) {
+        return Err(guard_git_error(
+            workdir,
+            std::io::Error::other("git directory unreadable"),
+        ));
     }
     Ok(None)
 }
 
-/// Resolve the exact `(git_dir, common_dir)` that HEAD and tree reads observe
-/// for `workdir` under `GitTrust::Container` (decision 0142 ruling 4;
-/// decision 0162 ruling 4). Fails closed when `workdir` is inside a checkout
-/// whose Git directory cannot be read, or when a local `.git` boundary would
-/// otherwise escape upward.
-pub(crate) fn git_dirs_for_ro_guard(workdir: &Path) -> std::io::Result<Option<(PathBuf, PathBuf)>> {
-    let local_git = has_local_git(workdir);
-    let specs: &[&str] = if local_git {
-        &[
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--git-dir",
-            "--git-common-dir",
-        ]
-    } else {
-        &["--path-format=absolute", "--git-dir", "--git-common-dir"]
+fn read_guard_git_path(
+    workdir: &Path,
+    question: &str,
+    ask: &mut impl FnMut(&Path, &[&str]) -> std::io::Result<std::process::Output>,
+) -> Result<PathBuf, SnapshotError> {
+    let out = ask(workdir, &["--path-format=absolute", question])
+        .map_err(|source| guard_git_error(workdir, source))?;
+    if !out.status.success() {
+        return Err(guard_git_error(
+            workdir,
+            std::io::Error::other(format!("git directory unreadable ({question})")),
+        ));
+    }
+    guard_git_path(workdir, &out.stdout)
+}
+
+/// Pin the checkout and metadata directories used by HEAD and tree reads
+/// (decisions 0142 ruling 4, 0162 ruling 4 and 0164).
+pub(crate) fn git_dirs_for_ro_guard(workdir: &Path) -> Result<SnapshotGitScope, SnapshotError> {
+    git_dirs_for_ro_guard_with(workdir, |dir, specs| {
+        rev_parse_output(dir, specs, GitTrust::Container)
+    })
+}
+
+fn git_dirs_for_ro_guard_with(
+    workdir: &Path,
+    mut ask: impl FnMut(&Path, &[&str]) -> std::io::Result<std::process::Output>,
+) -> Result<SnapshotGitScope, SnapshotError> {
+    let scope = SnapshotGitScope::new(workdir)?;
+    let workdir = scope.workdir();
+    let enclosing = workdir.ancestors().find(|dir| has_local_git(dir));
+    let out = ask(workdir, &["--show-toplevel"]);
+    let Some(toplevel) = classify_ro_guard_git_dirs(workdir, enclosing.is_some(), out)? else {
+        return Ok(scope);
     };
-    let enclosing_git = !local_git && workdir.ancestors().any(has_local_git);
-    classify_ro_guard_git_dirs(
-        workdir,
-        local_git,
-        enclosing_git,
-        rev_parse_output(workdir, specs, GitTrust::Container),
-    )
+    if enclosing != Some(toplevel.as_path()) {
+        return Err(guard_git_error(
+            workdir,
+            std::io::Error::other("Git discovery escaped its checkout boundary"),
+        ));
+    }
+    let git_dir = read_guard_git_path(workdir, "--git-dir", &mut ask)?;
+    let common_dir = read_guard_git_path(workdir, "--git-common-dir", &mut ask)?;
+    scope.with_checkout(&toplevel, &git_dir, &common_dir)
 }
 
 #[cfg(test)]

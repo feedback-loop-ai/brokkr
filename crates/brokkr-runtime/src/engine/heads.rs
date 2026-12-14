@@ -19,7 +19,9 @@ use std::sync::{Arc, Mutex};
 use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
 use brokkr_core::EventEnvelope;
-use brokkr_hands::hands::{GitScope, SeatGitStore, SnapshotError, WorkspaceSnapshot};
+use brokkr_hands::hands::{GitScope, SeatGitStore, SnapshotError};
+
+use crate::container::ReadOnlyStart;
 
 use super::worktree::{git_head_scoped, GitTrust};
 use super::{Engine, EngineError};
@@ -193,7 +195,7 @@ struct HostReading {
 #[derive(Debug, Default)]
 struct SpanStart {
     gate: Option<GateStart>,
-    container_ro: Option<Result<WorkspaceSnapshot, SnapshotError>>,
+    container_ro: Option<Result<ReadOnlyStart, SnapshotError>>,
 }
 
 impl Spans {
@@ -379,11 +381,11 @@ impl Engine {
         Some(crate::places::ledger_path(rel_state, &self.run_id))
     }
 
-    fn read_container_ro_start(&self) -> Result<WorkspaceSnapshot, SnapshotError> {
+    fn read_container_ro_start(&self) -> Result<ReadOnlyStart, SnapshotError> {
         let workdir = self.workdir();
         let excludes = self.container_ro_excludes(&workdir);
         let ledger = self.container_ro_ledger(&workdir);
-        crate::container::snapshot_for_ro_guard(&workdir, &excludes, ledger.as_deref())
+        crate::container::snapshot_for_ro_guard(workdir, excludes, ledger)
     }
 
     /// Arm the container guard after the engine publishes its gate-read patch.
@@ -460,11 +462,11 @@ impl Engine {
             }
             None => None,
         };
-        if let Some(before) = armed.container_ro {
-            let after = self.read_container_ro_start();
-            if let Some(reason) = crate::container::encode_ro_tree_defect(before, after) {
-                return Some(reason);
-            }
+        if let Some(reason) = armed
+            .container_ro
+            .and_then(crate::container::check_ro_guard)
+        {
+            return Some(reason);
         }
         if let Some(observed) = observation {
             self.spans.checked = Some(observed.clone());

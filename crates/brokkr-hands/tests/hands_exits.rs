@@ -61,10 +61,18 @@ case \"$last\" in\n\
   *) exit \"$last\" ;;\n\
 esac\n";
 
-/// A `git` that prints two absolute directories, as `rev-parse` does, and
-/// then exits with `status`.
+/// A `git` that prints the requested absolute directory and exits with `status`.
 fn git(status: u8) -> String {
-    format!("#!/bin/sh\nprintf '/stand-in/git-dir\\n/stand-in/common-dir\\n'\nexit {status}\n")
+    format!(
+        "#!/bin/sh\n\
+         for last do :; done\n\
+         case \"$last\" in\n\
+           --git-dir) printf '/stand-in/git-dir\\n' ;;\n\
+           --git-common-dir) printf '/stand-in/common-dir\\n' ;;\n\
+           *) exit 1 ;;\n\
+         esac\n\
+         exit {status}\n"
+    )
 }
 
 /// A directory holding the two stand-ins, for a PATH of its own.

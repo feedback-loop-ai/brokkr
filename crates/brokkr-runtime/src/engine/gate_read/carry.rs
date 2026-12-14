@@ -183,7 +183,6 @@ fn patch_sections(patch: &str) -> impl Iterator<Item = &str> {
 }
 
 fn path_patch(cmd: &mut Command, since: &str, head: &str, path: &str) -> Option<String> {
-    cmd.env_remove("GIT_LITERAL_PATHSPECS");
     let pathspec = format!(":(top,literal){path}");
     let bytes = read_bounded_patch(cmd.args(diff_patch_args(since, head)).arg(pathspec)).ok()?;
     let text = std::str::from_utf8(&bytes).ok()?;

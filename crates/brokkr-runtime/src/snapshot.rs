@@ -125,11 +125,10 @@ pub(crate) enum SnapshotError {
 /// `-c core.hooksPath=/dev/null`, `-c core.fsmonitor=false`,
 /// `-c core.useBuiltinFSMonitor=false`, and `-c core.useReplaceRefs=false` so
 /// no repository hook, fsmonitor script, or replace ref executes in the host
-/// engine process, and cleared of ambient `GIT_INDEX_FILE`.
+/// engine process. The shared invocation clears ambient Git path overrides.
 pub(crate) fn git_in_worktree(repo: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(repo);
-    cmd.env_remove("GIT_INDEX_FILE");
+    let mut cmd =
+        brokkr_hands::hands::git_command_for(repo, brokkr_hands::hands::HandsBoundary::Namespace);
     cmd.arg("-c").arg(safe_directory_arg(repo));
     if let Ok(canonical) = std::fs::canonicalize(repo) {
         if canonical != repo {
@@ -526,7 +525,6 @@ fn bound_ambient_filter(
     ambient_drivers: &BTreeMap<Vec<u8>, Vec<u8>>,
 ) -> Result<Option<String>, SnapshotError> {
     let mut ls = git();
-    ls.env_remove("GIT_LITERAL_PATHSPECS");
     ls.args([
         "ls-files",
         "-z",

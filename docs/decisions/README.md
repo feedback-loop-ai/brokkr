@@ -260,6 +260,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0161](0161-keyed-kept-harness-sessions.md) | One keyed home for kept harness sessions | Declared driver sessions share the engine facility for site-specific homes and run-lifetime retention. | accepted | built |
 | [0162](0162-a-scaffold-finishes-under-the-container-boundary.md) | A scaffold finishes under the container boundary | For [#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570), amends decision 0142 with container-only Codex launch policy, the active ledger exemption, omission of empty store creation and exact checkout Git trust for seats and engine commands. | proposed | built |
 | [0163](0163-bind-gate-delta-carries-to-the-read.md) | Bind gate delta carries to the read | For #1088 Slice 2, count distinct verified objects before finding placement, preserve dirty-worktree trigger precedence, and bind carried locators to the requested input and the published hunks. | proposed | built |
+| [0164](0164-pin-git-observations.md) | Pin Git observations | For #1088 Slice 2, pin the container read-only guard to its initial Git directories and stabilize engine Git discovery, status and diff paths. | proposed | built |
 
 ## Numbers without a decision
 

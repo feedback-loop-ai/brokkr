@@ -162,14 +162,34 @@ fn gate_read_git_hardens_every_trust_path() {
                 "core.fsmonitor=false",
                 "core.useBuiltinFSMonitor=false",
                 "core.useReplaceRefs=false",
+                "diff.ignoreSubmodules=none",
+                "diff.relative=false",
+                "diff.renames=false",
+                "status.renames=false",
+                "status.showUntrackedFiles=normal",
             ] {
                 assert!(args.contains(&flag), "missing {flag} in {args:?}");
             }
             let envs: Vec<_> = command.get_envs().collect();
-            assert!(
-                envs.contains(&(OsStr::new("GIT_INDEX_FILE"), None)),
-                "missing GIT_INDEX_FILE removal in {envs:?}"
-            );
+            for key in [
+                "GIT_ICASE_PATHSPECS",
+                "GIT_GLOB_PATHSPECS",
+                "GIT_NOGLOB_PATHSPECS",
+                "GIT_LITERAL_PATHSPECS",
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_COMMON_DIR",
+                "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_CEILING_DIRECTORIES",
+                "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+            ] {
+                assert!(
+                    envs.contains(&(OsStr::new(key), None)),
+                    "missing {key} removal in {envs:?}"
+                );
+            }
             assert!(
                 envs.contains(&(OsStr::new("GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")))),
                 "missing GIT_NO_LAZY_FETCH=1 in {envs:?}"

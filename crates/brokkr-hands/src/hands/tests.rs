@@ -1519,59 +1519,31 @@ fn a_required_boundary_proof_may_not_skip() {
     skip_boundary_proof(true, "no bubblewrap here");
 }
 
-/// Decision 0054: the two git paths arrive one per line, so a path that
-/// itself spans a line makes the answer ambiguous — and an ambiguous git
-/// directory is no git directory. The box then has no git to bind, which
-/// is the fail-closed reading.
-#[cfg(unix)]
 #[test]
-fn a_git_directory_whose_path_spans_a_line_is_not_a_git_directory() {
+fn git_directory_facts_preserve_newlines_in_checkout_paths() {
     let dir = tempfile::tempdir().unwrap();
-    let weird = dir.path().join("line\nbreak");
+    let weird = dir.path().join("line\nbreak\n");
     std::fs::create_dir_all(&weird).unwrap();
-    let out = Command::new("git")
-        .args(["init", "-q", "-b", "main"])
-        .current_dir(&weird)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    git(&weird, &["init", "-q", "-b", "main"]);
+    let expected = weird.canonicalize().unwrap().join(".git");
     let facts = git_facts(&weird);
-    assert_eq!(facts.git_dir, None);
-    assert_eq!(facts.common_dir, None);
+    assert_eq!(facts.git_dir.as_ref(), Some(&expected));
+    assert_eq!(facts.common_dir, Some(expected));
+    assert_eq!(git_facts(&dir.path().join("missing")), GitFacts::default());
 }
 
-/// The same ambiguity read directly, so every arm of the parse is a plain
-/// test: two non-empty lines and nothing else is the only shape that names
-/// a git directory.
 #[test]
-fn two_non_empty_lines_and_nothing_else_are_a_git_directory() {
-    let two = |reported: &str| {
-        let (git_dir, common_dir) = parse_git_dirs(reported);
-        (git_dir.map(|p| p.display().to_string()), common_dir)
-    };
+fn git_directory_facts_require_two_absolute_answers() {
     assert_eq!(
-        two("/repo/.git\n/repo/.git"),
+        parse_git_dirs(b"/repo/.git \n", b"/repo\nroot/.git\n"),
         (
-            Some("/repo/.git".to_string()),
-            Some(PathBuf::from("/repo/.git"))
+            Some(PathBuf::from("/repo/.git ")),
+            Some(PathBuf::from("/repo\nroot/.git"))
         )
     );
-    // No trim: a path may end in a space.
-    assert_eq!(
-        two("/repo/.git \n/repo/.git \n"),
-        (
-            Some("/repo/.git ".to_string()),
-            Some(PathBuf::from("/repo/.git "))
-        )
-    );
-    // An empty line on either side, a missing line, or a third line makes
-    // the answer ambiguous and both stay absent.
-    for reported in ["", "\n", "/repo/.git\n\n", "\n/repo/.git\n", "/a\n/b\n/c\n"] {
-        assert_eq!(two(reported), (None, None), "{reported:?}");
+    for malformed in [b"".as_slice(), b"\n", b"/a", b"relative\n"] {
+        assert_eq!(parse_git_dirs(malformed, b"/b\n"), (None, None));
+        assert_eq!(parse_git_dirs(b"/a\n", malformed), (None, None));
     }
 }
 

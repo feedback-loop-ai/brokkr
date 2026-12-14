@@ -164,9 +164,7 @@ fn scoped_git_command_uses_exact_worktree_path_and_never_wildcard() {
 
     let cmd = scoped_git_command(dir.path());
     let args: Vec<_> = cmd.get_args().collect();
-    assert_eq!(args.len(), 2);
-    assert_eq!(args[0], "-c");
-    assert_eq!(args[1], arg.as_os_str());
+    assert_eq!(&args[args.len() - 2..], ["-c", arg.to_str().unwrap()]);
 
     // `seat_git_environment_for` quotes `'`, and omits `safe.directory` on NUL or non-UTF-8 paths.
     use std::ffi::OsStr;
@@ -520,13 +518,17 @@ fn safe_directory_value_is_always_absolute_and_never_wildcard() {
     std::os::unix::fs::symlink(&literal_star, &alias).unwrap();
     for path in [&literal_star, &alias] {
         assert_eq!(safe_directory_value(path), None);
-        assert_eq!(scoped_git_command(path).get_args().len(), 0);
+        assert!(!scoped_git_command(path)
+            .get_args()
+            .any(|arg| arg.as_encoded_bytes().starts_with(b"safe.directory=")));
     }
 
     let with_nul = Path::new("/tmp/brokkr\0bad");
     assert_eq!(crate::hands::git::safe_directory_value(with_nul), None);
     let cmd = crate::hands::git::scoped_git_command(with_nul);
-    assert!(cmd.get_args().next().is_none());
+    assert!(!cmd
+        .get_args()
+        .any(|arg| arg.as_encoded_bytes().starts_with(b"safe.directory=")));
 }
 
 #[test]
@@ -756,5 +758,42 @@ fn safe_directory_value_skips_empty_subdir_dot_git_and_anchors_enclosing_checkou
     assert_eq!(
         safe_directory_value(&sub),
         Some(std::fs::canonicalize(&sub).unwrap())
+    );
+}
+
+#[test]
+fn safe_directory_value_anchors_a_direct_subdirectory_alias() {
+    use std::{fs, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("checkout");
+    let sub = repo.join("packages/app");
+    fs::create_dir_all(&sub).unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&sub, &alias).unwrap();
+
+    let empty_config = dir.path().join("empty.gitconfig");
+    fs::write(&empty_config, "").unwrap();
+    let out = crate::hands::git_command_for(&alias, HandsBoundary::Container)
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", empty_config)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        out.stdout,
+        format!("{}\n", fs::canonicalize(repo).unwrap().display()).into_bytes()
     );
 }

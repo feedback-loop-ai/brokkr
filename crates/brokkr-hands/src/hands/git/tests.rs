@@ -27,7 +27,7 @@ fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
 fn toplevel_reports_typed_invoke_and_exit_errors() {
     let dir = tempfile::tempdir().unwrap();
     let outside = dir.path().join("outside");
-    let checkout = dir.path().join("checkout");
+    let checkout = dir.path().join("checkout\n");
     std::fs::create_dir(&outside).unwrap();
     std::fs::create_dir(&checkout).unwrap();
     std::fs::write(checkout.join(".git"), "corrupt\n").unwrap();
@@ -63,6 +63,13 @@ fn toplevel_reports_typed_invoke_and_exit_errors() {
             )),
         }),
         Ok(Some(expected))
+    );
+
+    let malformed = toplevel_with(&checkout, |_| Ok(output(0, b"relative\n", b"")));
+    assert_eq!(malformed, Err(ToplevelError::MalformedPath));
+    assert_eq!(
+        malformed.unwrap_err().to_string(),
+        "git rev-parse --show-toplevel returned a malformed absolute path"
     );
 
     // In a checkout, a non-zero exit status returns `ToplevelError::Answered`.
