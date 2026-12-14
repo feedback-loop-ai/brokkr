@@ -11,6 +11,7 @@ use crate::adapters::tests::{
 use crate::adapters::{dsh_launch_with_gate, dsh_session_file};
 use crate::drivers::dsh::DSH_SHAPE;
 use crate::env_guard::EnvGuard;
+use crate::fixtures_tests::DshLaunchFixture;
 
 use super::{owned_dsh_root, pre_version_gate};
 
@@ -22,12 +23,10 @@ use super::{owned_dsh_root, pre_version_gate};
 #[cfg(unix)]
 #[test]
 fn non_linux_preserves_closed_gate_and_operator_unverified_refusals() {
-    let mut env = EnvGuard::lock();
-    let dir = tempfile::tempdir().unwrap();
-    env.set("DSH_HOME", dir.path());
-    let workdir = dir.path().to_str().unwrap();
-    let shim = dsh_version_shim(dir.path(), "dsh-mac-order", "0.1.5-rc.1");
-    let shim_text = shim.to_string_lossy().into_owned();
+    let fixture = DshLaunchFixture::new("dsh-mac-order", "0.1.5-rc.1");
+    let dir = &fixture.dir;
+    let workdir = fixture.workdir();
+    let shim_text = fixture.shim.to_string_lossy().into_owned();
     let mac_gate =
         |input: &Value, isolation, hands| pre_version_gate(input, isolation, hands, "macos");
 
