@@ -181,6 +181,10 @@ impl Engine {
         max_attempts: u64,
         strategy: Option<&str>,
     ) -> Result<Recorded, EngineError> {
+        if let Err(detail) = super::selection::ChainFailures::read(events, effect_id) {
+            self.park_unreadable(effect_id, detail)?;
+            return Ok(Recorded::Parked);
+        }
         let waits = self.recorded_waits(events, effect_id);
         let refused = self.recorded_refusal(events, effect_id);
         if failed_attempts >= max_attempts {
@@ -196,7 +200,7 @@ impl Engine {
 
     /// Park an effect record that does not read, naming it: an engine
     /// refusal, never a guessed cause.
-    fn park_unreadable(
+    pub(super) fn park_unreadable(
         &mut self,
         effect_id: &str,
         detail: impl std::fmt::Display,

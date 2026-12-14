@@ -32,6 +32,11 @@ Changes merged since v0.19.0 that the next release's notes carry.
   Antigravity CLI 1.5.30 no longer lists Argon, so
   `docs/examples/adapters/agy.json` drops the `agy-argon` alias.
 
+- When a provider refuses a Codex seat after it starts, the next attempt uses
+  the next model in the chain. The failed attempt records the refusal for
+  content policy, a usage or rate limit, an unknown model, or failed sign-in.
+  Other failures after start retry the same model.
+
 - **Codex `astra` now maps to `gpt-6.3-astra`** (#1675).
   With a ChatGPT login, hosts need `codex-cli 0.177.1` or later to use it.
 

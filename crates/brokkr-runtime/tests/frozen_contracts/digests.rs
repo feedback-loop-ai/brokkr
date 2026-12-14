@@ -11,7 +11,7 @@ use super::{contracts_tree, digest, workspace};
 /// Recorded from this tree before the agent library existed, plus the
 /// realms map v1 — pinned when decision 0026 landed `forge.realms/v2`
 /// beside it, so "beside, never inside" is machine-checked.
-const FROZEN: [(&str, &str); 68] = [
+const FROZEN: [(&str, &str); 69] = [
     // Decision 0109 ruling 8 (#1088 Slice 1; decision 0154) adds
     // `gate-read.v1` as an optional additive payload extension at event_schema 1.
     (
@@ -60,6 +60,10 @@ const FROZEN: [(&str, &str); 68] = [
     (
         "contracts/driver-refusal.v1.schema.json",
         "92f02dbd90fa0de181790ba0b5883d0f77f741bc55fcbc1abc72c2421aa49f66",
+    ),
+    (
+        "contracts/effect-refused-after-start.v1.schema.json",
+        "731e8a745ba87ff40bc4a6e17c694b73121e38be5f8a57d3ba806431238e96b4",
     ),
     // Decision 0064's 2026-11-03 addendum mints `operator-ending.v1`; its
     // bytes are frozen from here, beside the envelope it rides in.

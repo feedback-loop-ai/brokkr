@@ -142,6 +142,7 @@ fn direct_probe_with_eligible_version_is_stopped_by_publication_probe_guard() {
         stderr: String::new(),
         state: None,
         refusal: None,
+        refusal_after_start: None,
         answer: None,
         launch: LaunchTerminal::Cold,
         result_exists: Some(true),

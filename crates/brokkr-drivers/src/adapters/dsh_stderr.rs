@@ -112,6 +112,7 @@ mod tests {
             stderr: stderr.to_string(),
             state: None,
             refusal: None,
+            refusal_after_start: None,
             launch: LaunchTerminal::Cold,
             result_exists: None,
         }

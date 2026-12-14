@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://feedback-loop.ai/forge/contracts/effect-refused-after-start.v1.json",
+  "title": "Forge effect refusal after start v1",
+  "description": "Decision 0170: an effect/failed payload optionally names the sites where a provider refused a started invocation. Entries are in declared site order. This evidence advances candidate selection and does not request a cool-down.",
+  "type": "object",
+  "properties": {
+    "refused_after_start": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["member", "provider", "route", "class", "words"],
+        "additionalProperties": false,
+        "properties": {
+          "member": {
+            "type": ["string", "null"],
+            "description": "Null for a single seat, otherwise its member, step, or step:member tag."
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$"
+          },
+          "route": {
+            "type": ["string", "null"],
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$"
+          },
+          "class": {
+            "enum": ["rate_limit", "other"]
+          },
+          "words": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 599
+          }
+        }
+      }
+    }
+  }
+}

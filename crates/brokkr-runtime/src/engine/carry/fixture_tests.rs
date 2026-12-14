@@ -123,6 +123,14 @@ pub(crate) fn parked_record(
 /// panel attempt a released engine ended indeterminate with member `a`
 /// settled, unmarked, its terminal as `record` edits it.
 pub(crate) fn parked_at_source(runtime: &mut Engine, record: impl FnOnce(&mut Value)) {
+    parked_at_source_with(runtime, |_, _| {}, record);
+}
+
+pub(crate) fn parked_at_source_with(
+    runtime: &mut Engine,
+    before_source: impl FnOnce(&mut Engine, &str),
+    record: impl FnOnce(&mut Value),
+) {
     // Runtime files are not changes to the reviewed subject.
     std::fs::write(runtime.repo.join(".gitignore"), ".forge/\n").unwrap();
     git_commit(&runtime.repo, "base");
@@ -130,6 +138,7 @@ pub(crate) fn parked_at_source(runtime: &mut Engine, record: impl FnOnce(&mut Va
     runtime.drive_once().unwrap();
     let requested = events(runtime).last().unwrap().payload.clone();
     assert!(requested.get("input_digest").is_some());
+    before_source(runtime, requested["effect_id"].as_str().unwrap());
     let mut terminal =
         json!({"effect_id":requested["effect_id"],"attempt_id":"source", "reason":"b vanished"});
     PanelRecord {
