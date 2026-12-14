@@ -381,7 +381,7 @@ fn an_engine_run_of_a_signed_out_agy_journals_no_piece_of_the_sign_in_url() {
     );
     assert!(
         journal.contains(
-            "not_logged_in: agy's result had status ERROR; Antigravity CLI is signed out"
+            "not_logged_in: agy's result had status ERROR; agy is signed out: run `agy` and sign in; ~/.gemini/antigravity-cli/antigravity-oauth-token or antigravity-oauth-token-unified"
         ),
         "{journal}"
     );

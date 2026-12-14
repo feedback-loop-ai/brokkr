@@ -607,8 +607,8 @@ pub(super) fn unconfirmed(
 pub(super) fn signed_out(seen: &Seen) -> PreSessionRefusal {
     refused(
         "not_logged_in",
-        "Antigravity CLI is signed out: run `agy` once and sign in; the login is \
-         ~/.gemini/antigravity-cli/antigravity-oauth-token",
+        "agy is signed out: run `agy` and sign in; \
+         ~/.gemini/antigravity-cli/antigravity-oauth-token or antigravity-oauth-token-unified",
         seen,
     )
 }

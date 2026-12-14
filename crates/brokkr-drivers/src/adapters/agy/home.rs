@@ -39,10 +39,13 @@ use super::LaunchError;
 use crate::adapters::mcp;
 use crate::hands::{Session, SessionError};
 
-/// The operator's login, below a HOME: the one file a signed-in agy reads
-/// (the record's Host and versions). Its content is never read here.
+/// The operator's login, below a HOME: the file a signed-in agy reads
+/// (the record's Host and versions, #1200) and the unified login agy 1.5.30
+/// writes while leaving the old name empty (#1720). Neither file's content is
+/// ever read here.
 const STATE: &str = ".gemini/antigravity-cli";
 const LOGIN: &str = "antigravity-oauth-token";
+const UNIFIED_LOGIN: &str = "antigravity-oauth-token-unified";
 
 /// The name of the one parent every engine HOME is made under, below the
 /// temporary root, before the effective uid that owns it.
@@ -123,19 +126,17 @@ pub(super) fn parent(temp: &Path) -> PathBuf {
 }
 
 /// The engine's HOME for a launch under `homes`, holding a link to the
-/// operator's login, the engine's `written` configuration, and a link to
-/// each other top-level entry of the operator's HOME whose name is UTF-8,
-/// [`UNLINKED`] left out. With no login file, the launch is refused before
-/// anything is made. Each HOME a dead owner left beside it is reaped first.
+/// operator's non-empty login (preferring [`LOGIN`] and falling back to
+/// [`UNIFIED_LOGIN`], linked at [`LOGIN`]), the engine's `written`
+/// configuration, and a link to each other top-level entry of the operator's
+/// HOME whose name is UTF-8, [`UNLINKED`] left out. With no non-empty login
+/// file, the launch is refused before anything is made. Each HOME a dead owner
+/// left beside it is reaped first.
 pub(super) fn made(homes: Homes<'_>, written: Written<'_>) -> Result<Home, LaunchError> {
     let operator = (homes.operator)
         .filter(|home| !home.as_os_str().is_empty())
         .ok_or(LaunchError::SignedOut)?;
-    let login = operator.join(STATE).join(LOGIN);
-    // Only whether it is there: what it holds is the operator's.
-    std::fs::metadata(&login)
-        .ok()
-        .ok_or(LaunchError::SignedOut)?;
+    let login = operator_login(operator)?;
     let parent = owned_parent(homes.temp)?;
     // Resolve OS or operator symlinks above the verified parent (such as
     // macOS `/var` -> `/private/var`) so the descriptor reaper's unlinked walk
@@ -154,6 +155,18 @@ pub(super) fn made(homes: Homes<'_>, written: Written<'_>) -> Result<Home, Launc
         _session: session,
         path,
     })
+}
+
+/// The operator's non-empty login file: [`LOGIN`] when it exists with nonzero
+/// length, otherwise [`UNIFIED_LOGIN`] when it exists with nonzero length
+/// (#1720). Only metadata length is checked; neither file's content is read.
+fn operator_login(operator: &Path) -> Result<PathBuf, LaunchError> {
+    let state = operator.join(STATE);
+    [LOGIN, UNIFIED_LOGIN]
+        .into_iter()
+        .map(|name| state.join(name))
+        .find(|path| std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0))
+        .ok_or(LaunchError::SignedOut)
 }
 
 /// The one parent under `temp`, made owner-only where it is missing, and

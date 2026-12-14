@@ -28,8 +28,8 @@ No implementing seat can re-run these figures, because none has a signed-in
 | Item | Value |
 | --- | --- |
 | Host | Linux x86-64, Ubuntu, `kernel.apparmor_restrict_unprivileged_userns = 1`. macOS: pending |
-| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, the ninth, which ran on 1.5.18, the tenth, which ran on 1.5.19, the eleventh and twelfth, which ran on 1.5.20, and the thirteenth, which ran on 1.5.23; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
-| Account | a personal Google account on the Google AI Ultra plan, signed in through the browser; the login is one file, `~/.gemini/antigravity-cli/antigravity-oauth-token`, mode 0600 |
+| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, the ninth, which ran on 1.5.18, the tenth, which ran on 1.5.19, the eleventh and twelfth, which ran on 1.5.20, the thirteenth, which ran on 1.5.23, the fourteenth and fifteenth, which ran on 1.5.25, and the 2026-12-14 login-file measurement (#1720, measured by the operator's controller in scratch HOMEs), which ran on 1.5.30; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
+| Account | a personal Google account on the Google AI Ultra plan, signed in through the browser; on 1.5.13 the login is one file, `~/.gemini/antigravity-cli/antigravity-oauth-token`, mode 0600; on 1.5.30 (2026-12-14, #1720, measured by the operator's controller in scratch HOMEs), sign-in writes `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` and leaves `~/.gemini/antigravity-cli/antigravity-oauth-token` empty, while agy still reads `~/.gemini/antigravity-cli/antigravity-oauth-token` |
 | Working directory | a scratch directory under `/var/tmp/probe-agy/` for each lab turn (the eighth measurement's two engine seats ran in linked git worktrees) |
 | Model | `--model gemini-3.8-flash-low` for the first through seventh measurements and the ninth, except the named-model and model-refusal turns and the ninth's three `gemini-4-neon` turns; the eighth measurement ran on `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5-5-high` and `claude-sonnet-5-5-low` as its section states |
 | HOME | the operator's own for the turns of the first table; a scratch HOME holding only a link to the login file for every isolation, web and hook turn |
@@ -165,7 +165,12 @@ The prompt is the value of `-p` unless the row says otherwise.
   `brain/<id>/.system_generated/logs/transcript.jsonl` and
   `transcript_full.jsonl`. No flag switches persistence off. A scratch HOME
   that holds a link to the login file runs signed in, and every state file
-  lands in the scratch HOME.
+  lands in the scratch HOME. On Antigravity CLI 1.5.30 (2026-12-14, #1720,
+  measured by the operator's controller in scratch HOMEs), sign-in writes
+  `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` and leaves
+  `~/.gemini/antigravity-cli/antigravity-oauth-token` empty (0 bytes), while
+  agy reads `~/.gemini/antigravity-cli/antigravity-oauth-token`: linking the
+  unified file at `antigravity-oauth-token` in a scratch HOME runs signed in.
 - **Environment names in the binary:** `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
   `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI`,
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`. None was
