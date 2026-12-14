@@ -1,7 +1,7 @@
 //! Forwarding impls of the three storage ports for `&T` and `Box<T>`, so
 //! borrowed and boxed backends are themselves ports (decision 0128 ruling 1).
 
-use super::{ClaimCheck, ClearAppend, PendingEvents};
+use super::{ClaimCheck, ClearAppend, CooldownLockCheck, PendingEvents, RebuildCheck};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -132,6 +132,14 @@ macro_rules! forward_projection_store {
 
             fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
                 (**self).rebuild_from(log)
+            }
+
+            fn rebuild_from_checked(
+                &self,
+                log: &dyn EventLog,
+                check: RebuildCheck<'_>,
+            ) -> Result<u64, StoreError> {
+                (**self).rebuild_from_checked(log, check)
             }
         }
     };
@@ -340,6 +348,25 @@ macro_rules! forward_coordination_store {
                 (**self).append_clear_fenced(run_id, routes, now, load_pending, append)
             }
 
+            fn append_clear_fenced_checked(
+                &self,
+                run_id: &str,
+                routes: &[(&str, &str)],
+                now: OffsetDateTime,
+                load_pending: PendingEvents<'_>,
+                check_lock: CooldownLockCheck<'_>,
+                append: ClearAppend<'_>,
+            ) -> Result<EventEnvelope, StoreError> {
+                (**self).append_clear_fenced_checked(
+                    run_id,
+                    routes,
+                    now,
+                    load_pending,
+                    check_lock,
+                    append,
+                )
+            }
+
             fn queue_latch(
                 &self,
                 entry: EntryId,
@@ -438,6 +465,14 @@ macro_rules! forward_coordination_store {
 
             fn sync_pending_cooldowns(&self, load_pending: super::PendingEvents<'_>) -> Result<u64, StoreError> {
                 (**self).sync_pending_cooldowns(load_pending)
+            }
+
+            fn sync_pending_cooldowns_checked(
+                &self,
+                load_pending: super::PendingEvents<'_>,
+                check_lock: CooldownLockCheck<'_>,
+            ) -> Result<u64, StoreError> {
+                (**self).sync_pending_cooldowns_checked(load_pending, check_lock)
             }
 
             fn clear_cooldown_pending(

@@ -24,9 +24,9 @@ use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 use super::{
     checked_seq, divergent, envelope_seq_bounds, missing_manifest_feature, normalize_storage_path,
     open_standalone_store, projection_ops::resolve_projection_listing, read_only_store,
-    read_verified_log, rebuild_run_header, reconcile_projection_batch, sort_verified_runs,
+    read_verified_log_checked, rebuild_run_header, reconcile_projection_batch, sort_verified_runs,
     validate_projection_apply, EventLog, ProjectionBatchOps, ProjectionPlan, ProjectionSnapshot,
-    ProjectionStore, RunMetadata, StoredProjectionEvent, StoredProjectionRun,
+    ProjectionStore, RebuildCheck, RunMetadata, StoredProjectionEvent, StoredProjectionRun,
 };
 
 const PROJECTION_SCHEMA_VERSION_V1: &str = "1";
@@ -650,9 +650,20 @@ impl ProjectionStore for SqliteProjectionStore {
     }
 
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
+        self.rebuild_from_checked(log, &mut |_| Ok(()))
+    }
+
+    fn rebuild_from_checked(
+        &self,
+        log: &dyn EventLog,
+        check: RebuildCheck<'_>,
+    ) -> Result<u64, StoreError> {
         patiently("projection_rebuild", self.patience, &self.path, || {
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-            let mut verified = match read_verified_log(log) {
+            if let Err(err) = check_projected_runs_tx(&tx, check)? {
+                return Ok(Err(err));
+            }
+            let mut verified = match read_verified_log_checked(log, check) {
                 Ok(runs) => runs,
                 Err(log_err) => return Ok(Err(log_err)),
             };
@@ -670,4 +681,24 @@ impl ProjectionStore for SqliteProjectionStore {
             Ok(Ok(total))
         })?
     }
+}
+
+fn check_projected_runs_tx(
+    tx: &Connection,
+    check: RebuildCheck<'_>,
+) -> Result<Result<(), StoreError>, StoreError> {
+    let mut stmt = tx.prepare(
+        "SELECT run_id FROM projected_runs
+         UNION SELECT run_id FROM projected_events
+         ORDER BY run_id",
+    )?;
+    let run_ids: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for run_id in run_ids {
+        if let Err(err) = check(&run_id) {
+            return Ok(Err(err));
+        }
+    }
+    Ok(Ok(()))
 }

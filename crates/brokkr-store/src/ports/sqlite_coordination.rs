@@ -235,6 +235,17 @@ impl SqliteCoordinationStore {
             path: &self.path,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn sync_pending_cooldowns_checked_with(
+        &self,
+        load_pending: super::PendingEvents<'_>,
+        check_lock: super::CooldownLockCheck<'_>,
+        before_tx: impl FnOnce(),
+    ) -> Result<u64, StoreError> {
+        self.ops()
+            .sync_pending_cooldowns_checked_with(load_pending, check_lock, before_tx)
+    }
 }
 
 impl CoordinationStore for SqliteCoordinationStore {

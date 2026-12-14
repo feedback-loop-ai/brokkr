@@ -124,6 +124,7 @@ impl brokkr_store::ports::ProjectionStore for brokkr_store_pg::PgProjectionStore
 pub fn brokkr_store_pg::PgProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgProjectionStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgProjectionStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgProjectionStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub struct brokkr_store_pg::PgRow
 impl brokkr_store_pg::PgRow
 pub fn brokkr_store_pg::PgRow::get_i64(&self, usize) -> core::result::Result<i64, brokkr_store_pg::PgError>
@@ -202,6 +203,7 @@ impl brokkr_store::ports::ProjectionStore for brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub struct brokkr_store_pg::QueryResult
 pub brokkr_store_pg::QueryResult::rows: alloc::vec::Vec<brokkr_store_pg::PgRow>
 pub brokkr_store_pg::QueryResult::rows_affected: u64
