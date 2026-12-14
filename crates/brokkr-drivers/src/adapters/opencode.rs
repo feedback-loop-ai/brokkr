@@ -355,6 +355,7 @@ fn invocation(
         stderr: String::new(),
         state: None,
         refusal,
+        refusal_after_start: None,
         answer,
         launch: LaunchTerminal::Cold,
         result_exists: None,

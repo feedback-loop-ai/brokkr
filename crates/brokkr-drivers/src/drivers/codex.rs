@@ -66,12 +66,13 @@ pub(crate) struct CodexPlan {
     pub(crate) validated_cold: Vec<String>,
 }
 
-struct CodexStream<'a> {
-    fold: CodexFoldState<'a>,
+struct CodexStream<'a, 'bindings> {
+    fold: CodexFoldState<'bindings>,
     started: Option<i128>,
     workdir: &'a str,
     saw_refusal: bool,
     early_refusal: &'a mut Option<PreSessionRefusal>,
+    finished_echo: &'a mut CodexThreadEcho<'bindings>,
 }
 
 impl HarnessDriver for CodexDriver {
@@ -194,6 +195,7 @@ impl CodexDriver {
         };
         let started = epoch_now_nanos();
         let mut early_refusal = None;
+        let mut finished_echo = CodexThreadEcho::default();
         let state = CodexStream {
             fold: CodexFoldState {
                 turn: 0,
@@ -206,6 +208,7 @@ impl CodexDriver {
             workdir: ctx.workdir,
             saw_refusal: false,
             early_refusal: &mut early_refusal,
+            finished_echo: &mut finished_echo,
         };
         let mut invocation = run_held_on(
             self,
@@ -231,6 +234,14 @@ impl CodexDriver {
         }
         hold.finish(&mut |data| (run.emit)(data));
         invocation.launch = hold.terminal();
+        if !run.probe.requested()
+            && hold.began_work
+            && hold.plan.rejoining.is_none()
+            && lost::exited_non_zero(invocation.exit_code)
+        {
+            invocation.refusal_after_start =
+                started.and_then(|since| finished_echo.refusal_after_start(since, ctx.workdir));
+        }
         Ok(invocation)
     }
 }
@@ -238,7 +249,7 @@ impl CodexDriver {
 fn fold_codex_stream_row(
     row: &Row<'_>,
     classify: RefusalClassifier<'_>,
-    state: &mut CodexStream<'_>,
+    state: &mut CodexStream<'_, '_>,
     session_meta: &mut Map<String, Value>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> RowOutcome {
@@ -256,7 +267,7 @@ fn fold_codex_stream_row(
 }
 
 fn finish_codex_stream(
-    mut state: CodexStream<'_>,
+    mut state: CodexStream<'_, '_>,
     session_meta: &mut Map<String, Value>,
     emit: &mut dyn FnMut(&Emitted),
 ) {
@@ -283,6 +294,7 @@ fn finish_codex_stream(
         .fold
         .transcript
         .finish(session_meta, &mut |data| emit(data));
+    *state.finished_echo = state.fold.echo;
 }
 
 fn codex_early_refusal(

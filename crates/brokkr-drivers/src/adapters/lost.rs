@@ -140,6 +140,31 @@ pub(super) fn refusal_to_start(
     refusal.filter(|_| !worked && exit_code != SIGNALLED && !launch.is_unsettled())
 }
 
+/// The ordinary nonzero exit, with separately classified terminal evidence
+/// masked at the same boundary as a refusal to start.
+pub(super) fn failed_result(
+    effect_id: String,
+    attempt_id: String,
+    exit_code: i32,
+    refusal: Option<crate::PreSessionRefusal>,
+    bindings: &[crate::secret::BoundSecret],
+) -> Body {
+    let refusal = super::refusal::masked_refusal(refusal, bindings);
+    let mut error = format!("agent CLI exited {exit_code}");
+    if let Some(reason) = &refusal {
+        error.push_str(": ");
+        error.push_str(reason.words());
+    }
+    Body::Result {
+        refusal,
+        effect_id,
+        attempt_id,
+        status: ResultStatus::Failed,
+        result: None,
+        error: Some(error),
+    }
+}
+
 /// Did the command end by a signal? It then returned no exit status, and
 /// so no result of its own.
 pub(super) fn by_signal(exit_code: i32) -> bool {

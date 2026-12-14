@@ -22,9 +22,9 @@ use std::path::{Path, PathBuf};
 
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
+use super::super::codex_thread_echo::CODEX_THREAD_DEPTH;
 use super::super::refusal::{walk_codex_threads, WalkOutcome, CODEX_WALK_MAX_DIRS};
 use super::super::row::Ident;
-use super::super::CODEX_THREAD_DEPTH;
 
 /// Maximum byte length of a pre-resume rollout file read for baseline totals.
 const MAX_ROLLOUT_BYTES: u64 = 64 * 1024 * 1024;
