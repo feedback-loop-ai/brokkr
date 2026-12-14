@@ -419,6 +419,34 @@ fn once_with_records_spawn_fact_only_after_successful_spawn() {
 }
 
 #[test]
+fn detached_spawn_fact_refuses_after_dispatch_sidecars_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = PortTarget::Fs(dir.path().join("store"));
+    let (journal, _) = open_port_journal(&target).unwrap();
+    let entry = seed_adopted_run(&journal, "run-spawn-lost", None, "2026-12-06T00:00:01Z");
+    let mut spawn =
+        |_: Option<&std::path::Path>, _: &brokkr_store::ports::DynJournal, item: &PortStarted| {
+            assert_eq!(item.entry, entry);
+            let sidecars: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|file| file.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
+                .collect();
+            assert_eq!(sidecars.len(), 2);
+            for sidecar in sidecars {
+                std::fs::remove_file(sidecar).unwrap();
+            }
+            Ok(spawn_sh("true"))
+        };
+    let err = once_with(&target, &mut Vec::new(), &mut spawn).unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<brokkr_store::StoreError>(),
+        Some(brokkr_store::StoreError::LockLost)
+    ));
+    assert!(!journal.coordination().queue_entry_spawned(entry).unwrap());
+}
+
+#[test]
 fn a_dispatch_pass_refuses_a_corrupt_linked_run_without_spawning() {
     use brokkr_runtime::{launch::LaunchError, EngineError};
     use brokkr_store::StoreError;
