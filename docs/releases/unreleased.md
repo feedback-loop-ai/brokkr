@@ -47,3 +47,11 @@ Changes merged since v0.19.0 that the next release's notes carry.
   cannot read leaves nothing.
 
 ## Fixed
+
+- **Scaffolded runs finish under `boundary: container`** ([#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570)).
+  Seat harnesses and engine Git reads trust the exact checkout. Container
+  startup leaves an absent secrets store untouched, and the read-only
+  tree check permits the active run's ledger and its directory entry.
+  Codex runs with its sandbox off and approvals never under the outer
+  container, with read-only seats still covered by the tree check
+  ([decision 0162](../decisions/0162-a-scaffold-finishes-under-the-container-boundary.md)).

@@ -188,7 +188,7 @@ fn finding_line(phase: &str, finding: &GateFinding) -> String {
         Safe::new(&finding.id).as_str(),
         Safe::new(&finding.producer).as_str(),
         finding.site.get(..12).unwrap_or(&finding.site),
-        finding.severity,
+        finding.severity.name(),
         Safe::new(&at).as_str(),
         Safe::new(&finding.summary).as_str()
     )

@@ -164,9 +164,6 @@ fn writable(at: &Path) {
     std::fs::set_permissions(run, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-/// What arms a seal's hook, given the deadline the seal is begun under.
-type Arming = fn(Instant) -> Late;
-
 /// M2 (run four's second review): a reseal whose undoing itself fails —
 /// the link back refused, or the directory's sync after it failing — is
 /// refused as unsealed. The reservation that stood is the one every read
@@ -174,17 +171,14 @@ type Arming = fn(Instant) -> Late;
 /// back, or back at its name. The next seal puts that file back at its name
 /// before anything else, so even cut short it leaves it there; and the
 /// run's next attempt joins that reservation, not the refused one, leaving
-/// no prior name behind. No seal here spends time before its commit: each
-/// is cut short by a failed step, or, the two late, wait out their own
-/// deadline only once committed or as they retire, so the refusal of a late
-/// seal whose undo fails is bound at both of the seal's undos. Under the
-/// house's deadline no load before the commit changes what it meets (#1099
-/// F1, F2).
+/// no prior name behind. The deadline check reports expiry only once the
+/// seal is committed or as it retires, so both late cases bind their own
+/// undo path without relying on a short setup deadline (#1099 F1, F2).
 #[test]
 fn a_reseal_whose_undoing_fails_leaves_the_reservation_that_stood_read() {
-    let cases: [(Arming, bool, &str); 4] = [
-        (|_| Late::DenyCommitted, true, "its link back refused"),
-        (|_| Late::FailUndone, false, "its undoing's sync failed"),
+    let cases = [
+        (Late::DenyCommitted, true, "its link back refused"),
+        (Late::FailUndone, false, "its undoing's sync failed"),
         (
             Late::OutlastUndone,
             false,
@@ -197,10 +191,10 @@ fn a_reseal_whose_undoing_fails_leaves_the_reservation_that_stood_read() {
         ),
     ];
     for (armed, under_prior, how) in cases {
-        let deadline = to_outlast();
-        let (host, at, before) = joining(armed(deadline));
+        let (host, at, before) = joining(armed);
         let work = host.worktree("work");
-        let joined = admit(&host.root, &open(&work, ["run-a", "a2"]), deadline);
+        let next = open(&work, ["run-a", "a2"]);
+        let joined = admit(&host.root, &next, unhurried());
         writable(&at);
         assert_eq!(joined, mb3(Unknown::Unsealed), "{how}");
         assert_eq!(prior(&at).exists(), under_prior, "{how}: its prior name");

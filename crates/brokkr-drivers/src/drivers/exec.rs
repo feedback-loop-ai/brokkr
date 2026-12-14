@@ -59,11 +59,11 @@ impl HarnessDriver for ExecDriver {
         // A name the reader refuses labels the driver `exec`, and `run_seat`
         // refuses every start on it by that name.
         overrides::read(self.binary_override())
-            .unwrap_or_else(|_| self.binary_override().fallback().to_string())
+            .unwrap_or_else(|_| self.binary_override().fallback().to_owned())
     }
 
     fn provider_name(&self) -> &'static str {
-        "exec"
+        crate::adapter_data::AdapterKind::Exec.command_name()
     }
 
     fn default_sentinels(&self) -> (&'static str, &'static str) {

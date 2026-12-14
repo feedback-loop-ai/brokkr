@@ -216,9 +216,7 @@ pub(crate) fn write(
 ) -> Result<std::path::PathBuf> {
     let ledger = render(run_id, events, repo)?;
     // In the repository's run-local state (decision 0083 ruling 3).
-    let path = crate::folder::run_local(repo)?
-        .join("ledger")
-        .join(format!("{run_id}.md"));
+    let path = brokkr_runtime::places::ledger_path(&crate::folder::run_local(repo)?, run_id);
     std::fs::create_dir_all(path.parent().expect("ledger path has a parent"))
         .with_context(|| format!("creating ledger directory for {}", path.display()))?;
     std::fs::write(&path, ledger).with_context(|| format!("writing ledger {}", path.display()))?;
