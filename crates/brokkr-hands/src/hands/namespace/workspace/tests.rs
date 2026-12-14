@@ -197,3 +197,53 @@ fn a_private_directory_widened_in_place_after_the_walk_refuses_the_box() {
         assert_eq!(inner, Some(&widened), "{leaf}");
     }
 }
+
+#[test]
+fn workspace_host_mounts_covers_system_and_sealed_reach_mounts() {
+    use crate::hands::workspace_host_mounts;
+    use crate::hands_data::{Git, PrivateCommon, Sealed, Source};
+
+    let empty = Sealed::default();
+    let base_mounts = workspace_host_mounts(&empty);
+    let ns = Namespace::open(Profile::Workspace, false);
+    for bind in &ns.binds {
+        assert!(
+            base_mounts.contains(&bind.host.as_path()),
+            "workspace system mount {} missing from workspace_host_mounts",
+            bind.host.display()
+        );
+    }
+    assert!(
+        base_mounts.contains(&Path::new("/usr/local")),
+        "HOST_TOOLCHAIN_BINDS entry /usr/local must be in workspace_host_mounts"
+    );
+
+    let work = PathBuf::from("/w/repo");
+    let git_dir = PathBuf::from("/g/worktrees/wt");
+    let git_common = PathBuf::from("/g/common");
+    let store = PathBuf::from("/p/store");
+    let trusted = PathBuf::from("/p/trusted");
+    let declared = PathBuf::from("/d/cache");
+    let reach = Sealed::new(
+        PathBuf::from("/home/u"),
+        Source::new(work.clone(), None),
+        Some(Git::new(
+            Source::new(git_dir.clone(), None),
+            Source::new(git_common.clone(), None),
+        )),
+        vec![Source::new(declared.clone(), None)],
+        None,
+    )
+    .with_private_common(PrivateCommon::new(
+        Source::new(store.clone(), None),
+        Source::new(trusted.clone(), None),
+    ));
+    let full = workspace_host_mounts(&reach);
+    for expected in [&work, &git_dir, &git_common, &store, &trusted, &declared] {
+        assert!(
+            full.contains(&expected.as_path()),
+            "expected {} in workspace_host_mounts",
+            expected.display()
+        );
+    }
+}

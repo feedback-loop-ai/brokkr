@@ -36,12 +36,21 @@ pub(crate) enum StageError {
     #[error("not_logged_in: pi could not read a {PI_ULTRA_ROUTE} credential; run `{SIGN_IN}`")]
     SignIn,
     #[error(
-        "pi's {PI_ULTRA_ROUTE} credential field '{field}' is shorter than \
-         {MIN_STAGED_SECRET_BYTES} bytes and cannot be safely staged"
+        "pi's {PI_ULTRA_ROUTE} credential field '{field}' is shorter than {MIN_STAGED_SECRET_BYTES} bytes and cannot be safely staged"
     )]
     ShortSecret { field: String },
+    #[error(
+        "pi's {PI_ULTRA_ROUTE} credential field '{field}' is not a string and cannot be safely staged"
+    )]
+    NonStringSecret { field: String },
     #[error("could not write pi's private {PI_ULTRA_ROUTE} credential file: {}", .0.kind())]
     Write(#[source] io::Error),
+}
+
+#[derive(Clone, Copy)]
+enum WalkMode {
+    Stage,
+    Refresh,
 }
 
 fn non_empty_env(name: &str) -> Option<PathBuf> {
@@ -63,8 +72,7 @@ pub(super) fn operator_file() -> Result<PathBuf, StageError> {
 pub(super) fn stage(dir: &Path) -> Result<StagedAuth, StageError> {
     let source = File::open(operator_file()?).map_err(|_| StageError::SignIn)?;
     let auth: UltraAuth = serde_json::from_reader(source).map_err(|_| StageError::SignIn)?;
-    check_secret_lengths(&auth.entry)?;
-    let secrets = collect_secrets(&auth.entry);
+    let secrets = walk_entry(&auth.entry, WalkMode::Stage)?;
     let body = format!(r#"{{"{PI_ULTRA_ROUTE}":{}}}"#, Value::Object(auth.entry));
     let path = dir.join(FILE);
     let mut target = OpenOptions::new()
@@ -84,64 +92,67 @@ pub(super) fn stage(dir: &Path) -> Result<StagedAuth, StageError> {
 }
 
 /// Re-read secret strings from a staged `auth.json` after an in-turn refresh.
-/// Secret strings of any length are collected; non-secret fields are skipped.
+/// Uses the same recursive walk as [`stage`]: secret strings of any length
+/// under objects and arrays are collected; non-secret fields are skipped.
 pub(super) fn read_refreshed_secrets(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
     let auth: UltraAuth = serde_json::from_slice(raw).ok()?;
-    Some(collect_secrets(&auth.entry))
+    walk_entry(&auth.entry, WalkMode::Refresh).ok()
 }
 
+/// Entry fields that the pi 1.9 Ultra record shows are non-secret metadata:
+/// `type` (`"oauth"`) and `expires` (numeric millisecond epoch).
 fn is_non_secret_entry_field(key: &str) -> bool {
     matches!(key, "type" | "expires")
 }
 
-fn check_secret_lengths(entry: &Map<String, Value>) -> Result<(), StageError> {
+fn walk_entry(
+    entry: &Map<String, Value>,
+    mode: WalkMode,
+) -> Result<Vec<(&'static str, Vec<u8>)>, StageError> {
+    let mut secrets = Vec::new();
     for (key, value) in entry {
         if !is_non_secret_entry_field(key) {
-            check_value_length(key, value)?;
+            walk_value(key, value, mode, &mut secrets)?;
         }
     }
-    Ok(())
+    Ok(secrets)
 }
 
-fn check_value_length(field: &str, value: &Value) -> Result<(), StageError> {
+fn walk_value(
+    field: &str,
+    value: &Value,
+    mode: WalkMode,
+    out: &mut Vec<(&'static str, Vec<u8>)>,
+) -> Result<(), StageError> {
     match value {
-        Value::String(text) if text.len() < MIN_STAGED_SECRET_BYTES => {
-            Err(StageError::ShortSecret {
-                field: field.to_owned(),
-            })
+        Value::String(text) => {
+            if matches!(mode, WalkMode::Stage) && text.len() < MIN_STAGED_SECRET_BYTES {
+                return Err(StageError::ShortSecret {
+                    field: field.to_owned(),
+                });
+            }
+            out.push((MASK_NAME, text.as_bytes().to_vec()));
+            Ok(())
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                walk_value(&format!("{field}[{index}]"), item, mode, out)?;
+            }
+            Ok(())
         }
         Value::Object(map) => {
             for (key, inner) in map {
                 if !matches!(key.as_str(), "kty" | "crv") {
-                    check_value_length(&format!("{field}.{key}"), inner)?;
+                    walk_value(&format!("{field}.{key}"), inner, mode, out)?;
                 }
             }
             Ok(())
         }
-        _ => Ok(()),
-    }
-}
-
-fn collect_secrets(entry: &Map<String, Value>) -> Vec<(&'static str, Vec<u8>)> {
-    let mut secrets = Vec::new();
-    for (key, value) in entry {
-        if !is_non_secret_entry_field(key) {
-            collect_value(value, &mut secrets);
-        }
-    }
-    secrets
-}
-
-fn collect_value(value: &Value, out: &mut Vec<(&'static str, Vec<u8>)>) {
-    match value {
-        Value::String(text) => out.push((MASK_NAME, text.as_bytes().to_vec())),
-        Value::Object(map) => {
-            for (key, inner) in map {
-                if !matches!(key.as_str(), "kty" | "crv") {
-                    collect_value(inner, out);
-                }
-            }
-        }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) => match mode {
+            WalkMode::Stage => Err(StageError::NonStringSecret {
+                field: field.to_owned(),
+            }),
+            WalkMode::Refresh => Ok(()),
+        },
     }
 }

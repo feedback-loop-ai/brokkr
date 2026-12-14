@@ -187,80 +187,148 @@ fn ultra_recorded_errors_refuse_with_pi_provider_words() {
     }
 }
 
+const QUOTA_PREFIX: &str = "quota_exhausted: pi's Google AI Ultra plan allowance was reached: ";
+const PROVIDER_PREFIX: &str = "api_error: pi refused the turn: ";
+
+const ULTRA_429_CASES: &[(&str, &str, RefusalClass, Option<i64>, &str)] = &[
+    (
+        NEON,
+        "429 You reached your monthly Google AI Ultra allowance.",
+        RefusalClass::RateLimit,
+        Some(429),
+        QUOTA_PREFIX,
+    ),
+    (
+        NEON,
+        "429: You reached today's Google AI Ultra limit.",
+        RefusalClass::RateLimit,
+        Some(429),
+        QUOTA_PREFIX,
+    ),
+    (
+        NEON,
+        "429\nYou reached your monthly Google AI Ultra allowance.",
+        RefusalClass::RateLimit,
+        Some(429),
+        QUOTA_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached your monthly Google AI Ultra limit.",
+        RefusalClass::RateLimit,
+        Some(429),
+        QUOTA_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached today's Google AI Ultra allowance.",
+        RefusalClass::RateLimit,
+        Some(429),
+        QUOTA_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached your monthly Google AI Ultra plan allowance.",
+        RefusalClass::RateLimit,
+        Some(429),
+        QUOTA_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached today's Google AI Ultra plan limit.",
+        RefusalClass::RateLimit,
+        Some(429),
+        QUOTA_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached your monthly allowance",
+        RefusalClass::RateLimit,
+        Some(429),
+        QUOTA_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached today's limit",
+        RefusalClass::RateLimit,
+        Some(429),
+        QUOTA_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached your monthly dashboard, but the per-minute request limit was exceeded.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached your monthly allowances.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached today's limited quota.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached today's maximum.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+    (
+        NEON,
+        "429 Per-minute request limit reached.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached your monthly dashboard.\nPer-minute request limit reached.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+    (
+        NEON,
+        "429 You reached your monthly dashboard. Per-minute request limit reached.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+    (
+        NEON,
+        "4290 You reached your monthly allowance.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+    (
+        NEON,
+        "400 You reached your monthly allowance.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+    (
+        FLASH,
+        "429 You reached your monthly allowance.",
+        RefusalClass::Other,
+        None,
+        PROVIDER_PREFIX,
+    ),
+];
+
 #[test]
 fn ultra_allowance_429_is_distinct_from_other_provider_errors() {
-    for (pin, error, class, status, prefix) in [
-        (
-            NEON,
-            "429 You reached your monthly Google AI Ultra allowance.",
-            RefusalClass::RateLimit,
-            Some(429),
-            "quota_exhausted: pi's Google AI Ultra plan allowance was reached: ",
-        ),
-        (
-            NEON,
-            "429: You reached today's Google AI Ultra limit.",
-            RefusalClass::RateLimit,
-            Some(429),
-            "quota_exhausted: pi's Google AI Ultra plan allowance was reached: ",
-        ),
-        (
-            NEON,
-            "429\nYou reached your monthly Google AI Ultra allowance.",
-            RefusalClass::RateLimit,
-            Some(429),
-            "quota_exhausted: pi's Google AI Ultra plan allowance was reached: ",
-        ),
-        (
-            NEON,
-            "429 You reached today's maximum.",
-            RefusalClass::Other,
-            None,
-            "api_error: pi refused the turn: ",
-        ),
-        (
-            NEON,
-            "429 Per-minute request limit reached.",
-            RefusalClass::Other,
-            None,
-            "api_error: pi refused the turn: ",
-        ),
-        (
-            NEON,
-            "429 You reached your monthly dashboard.\nPer-minute request limit reached.",
-            RefusalClass::Other,
-            None,
-            "api_error: pi refused the turn: ",
-        ),
-        (
-            NEON,
-            "429 You reached your monthly dashboard. Per-minute request limit reached.",
-            RefusalClass::Other,
-            None,
-            "api_error: pi refused the turn: ",
-        ),
-        (
-            NEON,
-            "4290 You reached your monthly allowance.",
-            RefusalClass::Other,
-            None,
-            "api_error: pi refused the turn: ",
-        ),
-        (
-            NEON,
-            "400 You reached your monthly allowance.",
-            RefusalClass::Other,
-            None,
-            "api_error: pi refused the turn: ",
-        ),
-        (
-            FLASH,
-            "429 You reached your monthly allowance.",
-            RefusalClass::Other,
-            None,
-            "api_error: pi refused the turn: ",
-        ),
-    ] {
+    for &(pin, error, class, status, prefix) in ULTRA_429_CASES {
         let (provider, model) = pin.split_once('/').unwrap();
         let row = json!({
             "type": "message_end",
@@ -1472,4 +1540,229 @@ fn non_ultra_seat_with_external_scratch_dir_stages_under_host_root_as_on_main() 
     assert_eq!(answer(&inv), "READY");
 
     fs::set_permissions(&external_scratch, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn ultra_stage_root_under_box_toolchain_bind_refuses_launch() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let external = fx.dir.path().join("external-scratch");
+    let in_work = fx.workdir.join(".brokkr/work/scratch");
+    fs::create_dir_all(&external).unwrap();
+    fs::create_dir_all(&in_work).unwrap();
+    let cwd = fx.workdir_str();
+
+    // External scratch_dir under /usr/local/var (mounted RoBindTry via /usr/local) must refuse.
+    let bad_input = boxed_ultra_input(fx.dir.path(), Some(Path::new("/usr/local/var")));
+    let bad_ctx = launch_ctx("pi", &fx.seat, cwd, &bad_input);
+    let err = match PiDriver.plan_launch(&bad_ctx, false) {
+        Err(err) => err,
+        Ok(_) => panic!("scratch_dir under /usr/local/var must refuse"),
+    };
+    let text = err.to_string();
+    assert!(
+        matches!(
+            err,
+            DriverError::PiLaunch(LaunchError::StageRoot(
+                crate::adapters::mcp::StageRootError::InsideMount { .. }
+            ))
+        ),
+        "expected StageRoot::InsideMount refusal, got: {err:?}"
+    );
+    assert!(
+        text.contains("/usr/local/var"),
+        "must name stage root: {text}"
+    );
+    assert!(
+        text.contains("/usr/local"),
+        "must name mounted bind: {text}"
+    );
+
+    // External scratch_dir outside box mounts stages there.
+    let ok_input = boxed_ultra_input(fx.dir.path(), Some(&external));
+    let ok_ctx = launch_ctx("pi", &fx.seat, cwd, &ok_input);
+    let ok_plan = PiDriver.plan_launch(&ok_ctx, false).unwrap();
+    assert!(ok_plan
+        ._engine_dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .starts_with(external.canonicalize().unwrap()));
+    drop(ok_plan);
+
+    // Absent and in-workdir scratch_dir stage under host_config_root as today.
+    let host_root = crate::adapters::mcp::host_config_root(cwd, &json!({})).unwrap();
+    for scratch in [None, Some(in_work.as_path())] {
+        let input = boxed_ultra_input(fx.dir.path(), scratch);
+        let ctx = launch_ctx("pi", &fx.seat, cwd, &input);
+        let plan = PiDriver.plan_launch(&ctx, false).unwrap();
+        assert!(plan
+            ._engine_dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .starts_with(&host_root));
+    }
+}
+
+#[test]
+fn ultra_secret_walk_covers_arrays_and_refuses_non_string_secrets() {
+    let mut env = EnvGuard::lock();
+    let array_entry = r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":["fixture-array-key-one","fixture-array-key-two"]}}"#;
+    let fx = UltraFixture::open(&mut env, array_entry);
+    let stage_dir = fx.dir.path().join("stage");
+    fs::create_dir_all(&stage_dir).unwrap();
+
+    // Array of sufficiently long strings under dpopKey.d is staged, length-checked and masked.
+    let staged = auth::stage(&stage_dir).expect("array of >=8-byte strings stages");
+    let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
+    secrets.watch_staged(
+        staged.path.clone(),
+        staged.digest,
+        staged.secrets,
+        auth::read_refreshed_secrets,
+    );
+    let masked = crate::secret::mask_projected(
+        "first=fixture-array-key-one second=fixture-array-key-two",
+        &secrets.current(),
+    );
+    assert_eq!(
+        masked,
+        "first=[secret:GOOGLE_AI_ULTRA_CREDENTIAL] second=[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+    );
+
+    // Refresh walk also collects strings inside arrays and ignores non-string metadata scalars.
+    let refreshed_array = r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"refreshCount":2,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":["refreshed-array-secret"]}}}"#;
+    fs::write(&staged.path, refreshed_array).unwrap();
+    let masked_refreshed =
+        crate::secret::mask_projected("new=refreshed-array-secret", &secrets.current());
+    assert_eq!(masked_refreshed, "new=[secret:GOOGLE_AI_ULTRA_CREDENTIAL]");
+
+    // Array containing a short string refuses naming the field, never the value.
+    write_ultra_auth(
+        &fx.op_agent,
+        r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":["abc"]}}"#,
+    );
+    let sub = fx.dir.path().join("stage-short-arr");
+    fs::create_dir_all(&sub).unwrap();
+    let err = auth::stage(&sub)
+        .err()
+        .expect("short string inside array must refuse");
+    let text = err.to_string();
+    assert!(
+        matches!(err, auth::StageError::ShortSecret { ref field } if field == "dpopKey.d[0]"),
+        "expected ShortSecret on dpopKey.d[0], got: {err:?}"
+    );
+    assert!(text.contains("dpopKey.d[0]"), "{text}");
+    assert!(!text.contains("abc"), "must not echo secret bytes: {text}");
+
+    // Non-string scalar values (number, bool, null, and number inside array) refuse naming field.
+    for (case_name, d_json, expected_field, forbidden) in [
+        ("number", "123456789", "dpopKey.d", "123456789"),
+        ("bool", "true", "dpopKey.d", "true"),
+        ("null", "null", "dpopKey.d", "null"),
+        (
+            "number-in-array",
+            r#"["fixture-array-key-one",987654321]"#,
+            "dpopKey.d[1]",
+            "987654321",
+        ),
+    ] {
+        write_ultra_auth(
+            &fx.op_agent,
+            &format!(
+                r#"{{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":{d_json}}}}}"#
+            ),
+        );
+        let sub = fx.dir.path().join(format!("stage-{case_name}"));
+        fs::create_dir_all(&sub).unwrap();
+        let err = auth::stage(&sub)
+            .err()
+            .unwrap_or_else(|| panic!("{case_name} must refuse"));
+        let text = err.to_string();
+        assert!(
+            matches!(err, auth::StageError::NonStringSecret { ref field } if field == expected_field),
+            "{case_name}: expected NonStringSecret on {expected_field}, got: {err:?}"
+        );
+        assert!(text.contains(expected_field), "{case_name}: {text}");
+        assert!(
+            !text.contains(forbidden),
+            "{case_name}: must not leak value: {text}"
+        );
+    }
+}
+
+#[test]
+fn ultra_turn_refuses_promptly_when_child_replaces_staged_auth_with_fifo_symlink_or_oversize() {
+    use crate::drivers::secret_mask::StagedRefreshError;
+
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (session, declared, settled) = stream_frame();
+    let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", "READY");
+    let input = boxed_ultra_input(fx.dir.path(), None);
+
+    for (name, tamper, check) in [
+        (
+            "fake-pi-fifo-auth",
+            r#"rm -f "$PI_CODING_AGENT_DIR/auth.json" && mkfifo "$PI_CODING_AGENT_DIR/auth.json""#,
+            "fifo",
+        ),
+        (
+            "fake-pi-symlink-auth",
+            r#"rm -f "$PI_CODING_AGENT_DIR/auth.json" && ln -s /dev/zero "$PI_CODING_AGENT_DIR/auth.json""#,
+            "symlink",
+        ),
+        (
+            "fake-pi-oversize-auth",
+            r#"{ printf 'OVERSIZE_SENTINEL_BYTES'; dd if=/dev/zero bs=1024 count=1025 2>/dev/null | tr '\0' 'A'; } > "$PI_CODING_AGENT_DIR/auth.json""#,
+            "oversize",
+        ),
+    ] {
+        let bin = executable(
+            fx.dir.path(),
+            name,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi\ncat >/dev/null\n{tamper}\ncat <<'EOF'\n{session}\n{declared}\n{answer_row}\n{settled}\nEOF\n"
+            ),
+        );
+        let ctx = launch_ctx(&bin, &fx.seat, fx.workdir_str(), &input);
+        let began = std::time::Instant::now();
+        let err = match invoke_kind(AdapterKind::Pi, &ctx, false) {
+            Err(err) => err,
+            Ok(_) => panic!("{name}: tampered auth.json must refuse the turn"),
+        };
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(5),
+            "{name}: refusal must be prompt, took {:?}",
+            began.elapsed()
+        );
+        let text = err.to_string();
+        assert!(text.contains("auth.json"), "{name}: must name path: {text}");
+        assert!(
+            !text.contains("OVERSIZE_SENTINEL_BYTES"),
+            "{name}: must never leak file bytes: {text}"
+        );
+        match (check, err) {
+            (
+                "fifo",
+                DriverError::PiLaunch(LaunchError::StagedRefresh(
+                    StagedRefreshError::NotRegularFile { .. },
+                )),
+            )
+            | (
+                "symlink",
+                DriverError::PiLaunch(LaunchError::StagedRefresh(StagedRefreshError::Symlink {
+                    ..
+                })),
+            )
+            | (
+                "oversize",
+                DriverError::PiLaunch(LaunchError::StagedRefresh(StagedRefreshError::Oversize {
+                    ..
+                })),
+            ) => {}
+            (_, other) => panic!("{name}: unexpected error variant: {other:?}"),
+        }
+    }
 }

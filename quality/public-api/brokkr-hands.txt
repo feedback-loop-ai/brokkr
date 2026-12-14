@@ -790,6 +790,7 @@ pub fn brokkr_hands::hands::unchanged(&brokkr_hands::hands::Anchor, &std::path::
 pub fn brokkr_hands::hands::validate_container_hands(&brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_protocol::hands_data::sealed::Sealed, brokkr_hands::hands::ContainerHandsPolicy) -> core::result::Result<(), brokkr_hands::hands::ContainerHandsError>
 pub fn brokkr_hands::hands::validate_linked_scope(&brokkr_hands::hands::GitScope) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_hands::hands::ScopeRefusal>
 pub fn brokkr_hands::hands::within(&std::path::Path, &std::path::Path) -> bool
+pub fn brokkr_hands::hands::workspace_host_mounts(&brokkr_protocol::hands_data::sealed::Sealed) -> alloc::vec::Vec<&std::path::Path>
 pub type brokkr_hands::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub mod brokkr_hands::protected
 pub enum brokkr_hands::protected::Unprotected

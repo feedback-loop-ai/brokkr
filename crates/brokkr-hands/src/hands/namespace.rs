@@ -84,7 +84,7 @@ impl Profile {
     /// where a server keeps of `/etc/ssl` only its public `certs`, so
     /// `/etc/ssl/private` and every other sibling stays outside its box
     /// (MB3). A projection of the one table, never a second list.
-    fn system(self) -> impl Iterator<Item = &'static str> {
+    pub(super) fn system(self) -> impl Iterator<Item = &'static str> {
         HOST_TOOLCHAIN_BINDS
             .iter()
             .map(move |host| match (self, *host) {

@@ -804,17 +804,24 @@ fn dsh_append_answer(file: &std::path::Path) -> String {
 }
 
 /// One qualified probe shim: the init event, then `before_answer` (what
-/// stdout does before the transcript moves), then the answer and a hang.
+/// stdout does before the transcript moves), then the answer and `after_answer`.
 #[cfg(unix)]
-fn dsh_probe_body(file: &std::path::Path, before_answer: &str) -> String {
+fn dsh_probe_body_with(file: &std::path::Path, before_answer: &str, after_answer: &str) -> String {
     format!(
         "#!/bin/sh\n\
          printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\"}}'\n\
          {before_answer}\
          {answer}\
-         sleep 2\n",
+         {after_answer}",
         answer = dsh_append_answer(file),
     )
+}
+
+/// One qualified probe shim: the init event, then `before_answer`, then the
+/// answer and a brief hang.
+#[cfg(unix)]
+fn dsh_probe_body(file: &std::path::Path, before_answer: &str) -> String {
+    dsh_probe_body_with(file, before_answer, "sleep 2\n")
 }
 
 /// Drive one qualified cold probe whose shim is `body` and report what it
@@ -875,10 +882,18 @@ fn assert_turn_one_answer(invocation: Invocation) {
 #[cfg(unix)]
 #[test]
 fn a_qualified_dsh_probe_that_answers_then_hangs_reports_its_answer() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
     let dir = tempfile::tempdir().unwrap();
+    let hold = dir.path().join("hold.fifo");
+    let c_hold = CString::new(hold.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_hold` is a valid NUL-terminated path for `mkfifo`.
+    assert_eq!(unsafe { libc::mkfifo(c_hold.as_ptr(), 0o600) }, 0);
+    let wait_forever = format!("read _ < '{}'\n", hold.display());
     let (invocation, _) =
         run_qualified_probe(dir.path(), "dsh-qualified-probe-answer", true, |file| {
-            dsh_probe_body(file, "sleep 0.2\n")
+            dsh_probe_body_with(file, "sleep 0.2\n", &wait_forever)
         });
     assert!(
         super::lost::by_signal(invocation.exit_code),
