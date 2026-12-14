@@ -73,13 +73,9 @@ exec sleep 30
     assert!(matches!(err, TurnError::ExportTimedOut), "{err:?}");
 
     // TimedOut, ExceededCap and ReadError each kill the child and return their typed error.
-    for (read, expected) in [
-        (BoundedStdout::TimedOut, "timed out"),
-        (BoundedStdout::ExceededCap, "exceeded the"),
-        (BoundedStdout::ReadError, "could not be read"),
-    ] {
+    let run_bound = |read| {
         let mut child = spawn(&hang_bin);
-        let err = finish_export(
+        finish_export(
             &mut child,
             capture_reader(std::io::empty()),
             read,
@@ -87,12 +83,28 @@ exec sleep 30
             false,
             "ses_1",
         )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains(expected),
-            "expected {expected:?} in {err}"
-        );
-    }
+        .unwrap_err()
+    };
+    let err = run_bound(BoundedStdout::TimedOut);
+    assert!(matches!(err, TurnError::ExportTimedOut), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "opencode export timed out before finishing"
+    );
+
+    let err = run_bound(BoundedStdout::ExceededCap);
+    assert!(matches!(err, TurnError::ExportTooLarge), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        format!("opencode export exceeded the {TRANSCRIPT_SOURCE_CAP}-byte size bound")
+    );
+
+    let err = run_bound(BoundedStdout::ReadError);
+    assert!(matches!(err, TurnError::Export), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "opencode export could not be read for the turn"
+    );
 }
 
 #[test]
@@ -288,8 +300,12 @@ fn preflight_decline_classifies_only_history_and_store_mismatches() {
     }
     let refusals = [
         TurnError::Export,
+        TurnError::ExportSpawn,
         TurnError::ExportTimedOut,
         TurnError::ExportTooLarge,
+        TurnError::Spawn(crate::adapters::spawn::Unstarted::Stderr(
+            std::io::Error::new(std::io::ErrorKind::WouldBlock, "eagain"),
+        )),
         TurnError::ConfigWarning,
         TurnError::HandsUnavailable("brokkr".into()),
         TurnError::SoftDenial,
@@ -359,6 +375,18 @@ fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() 
         (
             Err(TurnError::ExportMissing),
             super::super::WarmMismatch::Missing,
+        ),
+        (
+            Err(TurnError::Spawn(crate::adapters::spawn::Unstarted::Stderr(
+                std::io::Error::new(std::io::ErrorKind::WouldBlock, "eagain"),
+            ))),
+            super::super::WarmMismatch::Spawn,
+        ),
+        (
+            Err(TurnError::Spawn(crate::adapters::spawn::Unstarted::Spawn(
+                std::io::Error::new(std::io::ErrorKind::NotFound, "missing"),
+            ))),
+            super::super::WarmMismatch::Spawn,
         ),
         (
             Err(TurnError::ExportTimedOut),
@@ -472,6 +500,7 @@ fn non_file_result_after_warm_mismatch_names_every_cause() {
 
     for mismatch in [
         WarmMismatch::Missing,
+        WarmMismatch::Spawn,
         WarmMismatch::TimedOut,
         WarmMismatch::TooLarge,
         WarmMismatch::Unreadable,

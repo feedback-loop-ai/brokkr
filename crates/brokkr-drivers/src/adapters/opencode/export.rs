@@ -179,6 +179,9 @@ impl Export {
             Err(TurnError::ExportSession) => {
                 return Ok(WarmExport::Declined(WarmMismatch::Session));
             }
+            Err(TurnError::Spawn(_)) => {
+                return Ok(WarmExport::Declined(WarmMismatch::Spawn));
+            }
             Err(error) => return Err(error),
         };
         if export.directory() != Some(directory) {
@@ -248,6 +251,7 @@ impl Export {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WarmMismatch {
     Missing,
+    Spawn,
     TimedOut,
     TooLarge,
     Unreadable,
@@ -260,6 +264,7 @@ impl WarmMismatch {
     pub(super) fn error(self) -> TurnError {
         match self {
             Self::Missing => TurnError::ExportMissing,
+            Self::Spawn => TurnError::ExportSpawn,
             Self::TimedOut => TurnError::ExportTimedOut,
             Self::TooLarge => TurnError::ExportTooLarge,
             Self::Unreadable => TurnError::Export,

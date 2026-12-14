@@ -374,6 +374,10 @@ pub(super) fn read_bounded_stdout_with(
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return BoundedStdout::TimedOut;
+        }
         match reader.read(&mut chunk) {
             Ok(0) => return BoundedStdout::Complete(buf),
             Ok(n) => {
@@ -383,10 +387,6 @@ pub(super) fn read_bounded_stdout_with(
                 buf.extend_from_slice(&chunk[..n]);
             }
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return BoundedStdout::TimedOut;
-                }
                 let _ = wait_readable(remaining.min(PROBE_POLL_SLICE));
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,

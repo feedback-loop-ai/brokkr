@@ -21,7 +21,8 @@ use crate::adapters::spawn::{
 use crate::adapters::stderr::StderrEnd;
 
 /// Wall-clock bound for one `opencode session export` invocation (matching
-/// `VERSION_PROBE_DEADLINE`).
+/// `VERSION_PROBE_DEADLINE`). `forge-driver/v1` carries no attempt deadline to
+/// drivers, so the driver enforces this named fixed bound.
 const EXPORT_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Byte bound for one `opencode session export` stdout stream, matching the
@@ -230,7 +231,11 @@ fn decline_after_turn(
     )
 }
 
-fn preflight(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Export, TurnError> {
+pub(super) fn preflight(
+    plan: &Plan,
+    ctx: &LaunchContext<'_>,
+    id: &str,
+) -> Result<Export, TurnError> {
     let bytes = lost::observing(|| export_bytes(plan, ctx, id))?;
     let export = Export::read(&bytes, id)?;
     if export.directory() != Some(plan.directory.as_path()) {
