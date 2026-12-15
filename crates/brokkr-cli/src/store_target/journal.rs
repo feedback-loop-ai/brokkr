@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use brokkr_store::ports::{
-    normalize_storage_path, reject_symlink_path, DynJournal, FsEventLog, Journal,
-    SqliteCoordinationStore, SqliteProjectionStore,
+    normalize_storage_path, reject_symlink_path, DynJournal, FsEventLog, SqliteCoordinationStore,
+    SqliteProjectionStore,
 };
 use brokkr_store::StoreError;
 use brokkr_store_pg::{PgConfig, PgError, PgStore};
@@ -75,7 +75,7 @@ fn open_fs_journal(root: &Path) -> Result<(DynJournal, PathBuf), StoreError> {
     let proj = SqliteProjectionStore::open(&paths.index)?;
     let coord = SqliteCoordinationStore::open(&paths.queue)?;
     Ok((
-        Journal::new(Box::new(log), Box::new(proj), Box::new(coord)),
+        DynJournal::new(Box::new(log), Box::new(proj), Box::new(coord))?,
         paths.root,
     ))
 }

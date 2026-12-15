@@ -246,11 +246,9 @@ fn assert_split_interleaving_b(
 }
 
 fn split_journal(cfg_ev: &PgConfig, cfg_co: &PgConfig) -> DynJournal {
-    Journal::new(
-        Box::new(PgEventLog::connect(cfg_ev).unwrap()),
-        Box::new(PgProjectionStore::connect(cfg_ev).unwrap()),
-        Box::new(PgCoordinationStore::connect(cfg_co).unwrap()),
-    )
+    PgStore::connect_split(cfg_ev, cfg_ev, cfg_co)
+        .unwrap()
+        .into_dyn_journal()
 }
 
 fn role_cfgs(port: u16) -> (PgConfig, PgConfig) {
@@ -424,11 +422,9 @@ fn split_topology_cloned_identity_different_live_server() {
         .create_run_with_events("run-clone-head", &mf, &[e1.clone(), e2.clone()])
         .unwrap();
 
-    let cloned_journal = Journal::new(
-        Box::new(PgEventLog::connect(&cfg_clone).unwrap()),
-        Box::new(PgProjectionStore::connect(&cfg_clone).unwrap()),
-        Box::new(PgCoordinationStore::connect(&cfg_orig).unwrap()),
-    );
+    let cloned_journal = PgStore::connect_split(&cfg_clone, &cfg_clone, &cfg_orig)
+        .unwrap()
+        .into_dyn_journal();
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
     let stale = sealed_env(
         "run-clone-head",
@@ -469,11 +465,9 @@ fn split_topology_cloned_identity_different_live_server() {
 
     assert_split_topology_holds(
         || {
-            Journal::new(
-                Box::new(PgEventLog::connect(&cfg_clone).unwrap()),
-                Box::new(PgProjectionStore::connect(&cfg_clone).unwrap()),
-                Box::new(PgCoordinationStore::connect(&cfg_orig).unwrap()),
-            )
+            PgStore::connect_split(&cfg_clone, &cfg_clone, &cfg_orig)
+                .unwrap()
+                .into_dyn_journal()
         },
         &srv_orig,
         &srv_clone,
@@ -630,7 +624,7 @@ fn assert_journal_over_pg_store_bumps_once(
 ) {
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
     let subject = route_epoch_subject("openai", "responses");
-    let j = Journal::new(store, store, store);
+    let j = Journal::new(store, store, store).unwrap();
     let mf = sample_manifest(run_id);
     j.start_run(
         run_id,
@@ -796,60 +790,29 @@ fn two_route_wait_fixture(run_id: &str, prev_hash: &str) -> brokkr_core::envelop
     )
 }
 
-fn in_nested_xy_fences(
-    cfg_s1: &PgConfig,
-    log: &PgEventLog,
-    now: OffsetDateTime,
-    prepare_both: bool,
-    body: &mut dyn FnMut() -> Result<brokkr_core::envelope::EventEnvelope, StoreError>,
-) -> Result<brokkr_core::envelope::EventEnvelope, StoreError> {
-    let coord_x = PgCoordinationStore::connect(cfg_s1).unwrap();
-    let coord_y = PgCoordinationStore::connect(cfg_s1).unwrap();
-    coord_x.append_clear_fenced(
-        "run-xy",
-        &[("openai", "responses")],
-        now,
-        &mut |_, _| Ok(Vec::new()),
-        &mut || {
-            if prepare_both {
-                log.prepare_route_fence("run-xy", &[("openai", "responses")])?;
-            }
-            coord_y.append_clear_fenced(
-                "run-xy",
-                &[("anthropic", "messages")],
-                now,
-                &mut |_, _| Ok(Vec::new()),
-                &mut || {
-                    if prepare_both {
-                        log.prepare_route_fence("run-xy", &[("anthropic", "messages")])?;
-                    }
-                    body()
-                },
-            )
-        },
-    )
-}
-
 fn append_xy_env(
-    log: &PgEventLog,
+    store: &PgStore,
     e1: &brokkr_core::envelope::EventEnvelope,
     wait: &brokkr_core::envelope::EventEnvelope,
 ) -> Result<brokkr_core::envelope::EventEnvelope, StoreError> {
-    log.append_envelopes(
-        "run-xy",
-        (e1.seq, &e1.event_hash),
-        std::slice::from_ref(wait),
-    )
-    .map(|()| wait.clone())
+    store
+        .append_envelopes(
+            "run-xy",
+            (e1.seq, &e1.event_hash),
+            std::slice::from_ref(wait),
+        )
+        .map(|()| wait.clone())
 }
 
 #[test]
 fn high2_nested_split_fences_check_every_covered_route_and_refuse_uncovered() {
+    use brokkr_store::TopologyRefusal;
+
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
     let srv = MockPgServer::start();
     let (cfg_s1, cfg_s2) = schema_cfgs(&srv);
-    let log = PgEventLog::connect(&cfg_s2).unwrap();
-    let j_succ = split_journal(&cfg_s2, &cfg_s1);
+    let split = PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1).unwrap();
+    let split_inner = PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1).unwrap();
     let mf = sample_manifest("nested-xy");
     let e1 = sealed_env(
         "run-xy",
@@ -859,27 +822,10 @@ fn high2_nested_split_fences_check_every_covered_route_and_refuse_uncovered() {
         json!({"feature": "nested-xy", "manifest": mf}),
         "2026-12-10T00:00:00Z",
     );
-    log.create_run_with_events("run-xy", &mf, std::slice::from_ref(&e1))
+    split
+        .create_run_with_events("run-xy", &mf, std::slice::from_ref(&e1))
         .unwrap();
     let wait_xy = two_route_wait_fixture("run-xy", &e1.event_hash);
-    let key_x = route_advisory_key("openai", "responses");
-    let outer_err = in_nested_xy_fences(&cfg_s1, &log, now, true, &mut || {
-        let conn_x = srv.advisory_lock_holder(key_x).unwrap();
-        srv.kill_connection(conn_x);
-        srv.wait_for_advisory_release(key_x);
-        let _ =
-            j_succ.append_clear_fenced("run-succ-x", &[("openai", "responses")], now, &mut || {
-                Err(StoreError::RunNotFound("bump-only".into()))
-            });
-        append_xy_env(&log, &e1, &wait_xy)
-    })
-    .unwrap_err();
-    assert!(is_lock_proof_lost(&outer_err), "{outer_err:?}");
-    assert_eq!(log.head("run-xy").unwrap().0, 1);
-
-    // An uncovered route (both partial overlap X+Y and completely disjoint Y)
-    // inside a split fence on X refuses with LockProofLost.
-    let coord_x2 = PgCoordinationStore::connect(&cfg_s1).unwrap();
     let wait_y = sealed_wait_env(
         "run-xy",
         &e1.event_hash,
@@ -887,41 +833,62 @@ fn high2_nested_split_fences_check_every_covered_route_and_refuse_uncovered() {
         "messages",
         "2027-01-16T00:00:00Z",
     );
-    for candidate in [&wait_xy, &wait_y] {
-        let uncov_err = coord_x2
-            .append_clear_fenced(
-                "run-xy",
-                &[("openai", "responses")],
-                now,
-                &mut |_, _| Ok(Vec::new()),
-                &mut || {
-                    log.prepare_route_fence("run-xy", &[("openai", "responses")])?;
-                    append_xy_env(&log, &e1, candidate)
-                },
-            )
-            .unwrap_err();
-        assert!(is_lock_proof_lost(&uncov_err), "{uncov_err:?}");
+
+    // Nested split fences on one thread (X outer + Y inner) refuse with NestedRouteFence.
+    let nested_err = split
+        .append_clear_fenced(
+            "run-xy",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                split_inner.append_clear_fenced(
+                    "run-xy",
+                    &[("anthropic", "messages")],
+                    now,
+                    &mut |_, _| Ok(Vec::new()),
+                    &mut || append_xy_env(&split, &e1, &wait_xy),
+                )
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        nested_err,
+        StoreError::UnsupportedTopology(TopologyRefusal::NestedRouteFence)
+    ));
+    assert_eq!(split.head("run-xy").unwrap().0, 1);
+
+    // An uncovered route (both partial overlap X+Y and completely disjoint Y)
+    // refuses with LockProofLost on BOTH split AND shared single fences (Fix 5).
+    let shared = PgStore::connect(&cfg_s2).unwrap();
+    for store in [&split, &shared] {
+        for candidate in [&wait_xy, &wait_y] {
+            let uncov_err = store
+                .append_clear_fenced(
+                    "run-xy",
+                    &[("openai", "responses")],
+                    now,
+                    &mut |_, _| Ok(Vec::new()),
+                    &mut || append_xy_env(store, &e1, candidate),
+                )
+                .unwrap_err();
+            assert!(is_lock_proof_lost(&uncov_err), "{uncov_err:?}");
+        }
     }
-    assert_eq!(log.head("run-xy").unwrap().0, 1);
+    assert_eq!(split.head("run-xy").unwrap().0, 1);
 
-    // Unprepared dead outer fence in nested X+Y fails closed during multi-fence check.
-    let dead_multi = in_nested_xy_fences(&cfg_s1, &log, now, false, &mut || {
-        let conn_x = srv.advisory_lock_holder(key_x).unwrap();
-        srv.kill_connection(conn_x);
-        srv.wait_for_advisory_release(key_x);
-        append_xy_env(&log, &e1, &wait_xy)
-    })
-    .unwrap_err();
-    assert!(matches!(dead_multi, StoreError::Io(_)), "{dead_multi:?}");
-    assert_eq!(log.head("run-xy").unwrap().0, 1);
-
-    // When both X and Y fences remain live, the batch touching both succeeds.
-    let ok = in_nested_xy_fences(&cfg_s1, &log, now, true, &mut || {
-        append_xy_env(&log, &e1, &wait_xy)
-    })
-    .unwrap();
+    // A single fence covering BOTH X and Y admits the batch touching both routes.
+    let ok = split
+        .append_clear_fenced(
+            "run-xy",
+            &[("openai", "responses"), ("anthropic", "messages")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || append_xy_env(&split, &e1, &wait_xy),
+        )
+        .unwrap();
     assert_eq!(ok.seq, 2);
-    assert_eq!(log.head("run-xy").unwrap().0, 2);
+    assert_eq!(split.head("run-xy").unwrap().0, 2);
 }
 
 #[test]
@@ -1022,7 +989,6 @@ fn medium2_first_standalone_peer_proof_never_inverts_event_mutex_and_route_lock(
     let srv = MockPgServer::start();
     let cfg = short_cfg(&srv.url());
     let store = Arc::new(PgStore::connect(&cfg).unwrap());
-    let standalone_coord = PgCoordinationStore::connect(&cfg).unwrap();
     let mf = sample_manifest("standalone-order");
     let e1_f = sealed_env(
         "run-m2-f",
@@ -1078,7 +1044,7 @@ fn medium2_first_standalone_peer_proof_never_inverts_event_mutex_and_route_lock(
             .unwrap();
     });
 
-    let ok = standalone_coord
+    let ok = store
         .append_clear_fenced(
             "run-m2-f",
             &[("openai", "responses")],
@@ -1087,7 +1053,6 @@ fn medium2_first_standalone_peer_proof_never_inverts_event_mutex_and_route_lock(
             &mut || {
                 fence_took_route.wait();
                 srv.wait_for_advisory_waiter(key);
-                store.prepare_route_fence("run-m2-f", &[("openai", "responses")])?;
                 store
                     .append_envelopes(
                         "run-m2-f",
@@ -1162,11 +1127,9 @@ fn medium4_separate_projection_on_other_server_or_role_never_publishes_uncommitt
     let cfg_b = short_cfg(&srv_b.url());
     assert_separate_projection_deferred_until_commit(
         || {
-            Journal::new(
-                Box::new(PgEventLog::connect(&cfg_a).unwrap()),
-                Box::new(PgProjectionStore::connect(&cfg_b).unwrap()),
-                Box::new(PgCoordinationStore::connect(&cfg_a).unwrap()),
-            )
+            PgStore::connect_split(&cfg_a, &cfg_b, &cfg_a)
+                .unwrap()
+                .into_dyn_journal()
         },
         &srv_a,
         &srv_b,
@@ -1186,11 +1149,9 @@ fn medium4_separate_projection_on_other_server_or_role_never_publishes_uncommitt
     ));
     assert_separate_projection_deferred_until_commit(
         || {
-            Journal::new(
-                Box::new(PgEventLog::connect(&cfg_r1).unwrap()),
-                Box::new(PgProjectionStore::connect(&cfg_r2).unwrap()),
-                Box::new(PgCoordinationStore::connect(&cfg_r1).unwrap()),
-            )
+            PgStore::connect_split(&cfg_r1, &cfg_r2, &cfg_r1)
+                .unwrap()
+                .into_dyn_journal()
         },
         &srv_r,
         &srv_r,
@@ -1216,11 +1177,9 @@ fn medium4_separate_projection_on_other_server_or_role_never_publishes_uncommitt
         .get_mut("run-m4-srv")
         .unwrap()
         .4 = "corrupt-deferred".into();
-    let j_lag: DynJournal = Journal::new(
-        Box::new(PgEventLog::connect(&cfg_a).unwrap()),
-        Box::new(PgProjectionStore::connect(&cfg_b).unwrap()),
-        Box::new(PgCoordinationStore::connect(&cfg_a).unwrap()),
-    );
+    let j_lag: DynJournal = PgStore::connect_split(&cfg_a, &cfg_b, &cfg_a)
+        .unwrap()
+        .into_dyn_journal();
     let lag_err = j_lag
         .append_clear_fenced(
             "run-m4-srv",
@@ -1311,41 +1270,84 @@ fn direct_standalone_shared_port_bumps_epoch_and_checks_pending_non_colocated_wa
         "ev-ds-succ-2".into(),
         &succ_seed.event_hash,
     );
+    // 1a. Standalone same-schema PgCoordinationStore successor refuses MixedStoreHandles.
     let raw_coord = PgCoordinationStore::connect(&cfg_ev).unwrap();
     let raw_log = PgEventLog::connect(&cfg_ev).unwrap();
+    let standalone_err = raw_coord
+        .append_clear_fenced(
+            "run-ds-succ",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || unreachable!("standalone coordination must refuse"),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        standalone_err,
+        StoreError::UnsupportedTopology(brokkr_store::TopologyRefusal::MixedStoreHandles)
+    ));
+
+    // 1b. Fix 2: Real shared PgStore successor bumps brokkr_fence_epochs AT ACQUISITION
+    // BEFORE its callback appends; resuming the dead split predecessor BEFORE the
+    // successor appends MUST refuse with LockProofLost.
+    let succ_entered = Arc::new(Barrier::new(2));
+    let pred_done = Arc::new(Barrier::new(2));
+    let cfg_ev_bg = cfg_ev.clone();
+    let succ_seed_bg = succ_seed.clone();
+    let succ_phase_bg = succ_phase.clone();
+    let succ_entered_bg = Arc::clone(&succ_entered);
+    let pred_done_bg = Arc::clone(&pred_done);
+    let mut succ_thread: Option<thread::JoinHandle<()>> = None;
     let stale_err = j1
         .append_clear_fenced("run-ds-stale", &[("openai", "responses")], now, &mut || {
             let conn = srv.advisory_lock_holder(route_key).unwrap();
             srv.kill_connection(conn);
             srv.wait_for_advisory_release(route_key);
-            raw_coord
-                .append_clear_fenced(
-                    "run-ds-succ",
-                    &[("openai", "responses")],
-                    now,
-                    &mut |_, _| Ok(Vec::new()),
-                    &mut || {
-                        raw_log
-                            .append_envelopes(
-                                "run-ds-succ",
-                                (succ_seed.seq, &succ_seed.event_hash),
-                                std::slice::from_ref(&succ_phase),
-                            )
-                            .map(|()| succ_phase.clone())
-                    },
-                )
-                .unwrap();
-            j1.append_event("run-ds-stale", phase_event("stale", "2026-12-10T00:00:02Z"))
+            let cfg_t = cfg_ev_bg.clone();
+            let seed_t = succ_seed_bg.clone();
+            let phase_t = succ_phase_bg.clone();
+            let b_enter = Arc::clone(&succ_entered_bg);
+            let b_done = Arc::clone(&pred_done_bg);
+            succ_thread = Some(thread::spawn(move || {
+                let succ_store = PgStore::connect(&cfg_t).unwrap();
+                succ_store
+                    .append_clear_fenced(
+                        "run-ds-succ",
+                        &[("openai", "responses")],
+                        now,
+                        &mut |_, _| Ok(Vec::new()),
+                        &mut || {
+                            // Signal predecessor BEFORE successor appends!
+                            b_enter.wait();
+                            b_done.wait();
+                            succ_store
+                                .append_envelopes(
+                                    "run-ds-succ",
+                                    (seed_t.seq, &seed_t.event_hash),
+                                    std::slice::from_ref(&phase_t),
+                                )
+                                .map(|()| phase_t.clone())
+                        },
+                    )
+                    .unwrap();
+            }));
+            succ_entered.wait();
+            let res = j1.append_event("run-ds-stale", phase_event("stale", "2026-12-10T00:00:02Z"));
+            pred_done.wait();
+            res
         })
         .unwrap_err();
+    succ_thread.unwrap().join().unwrap();
     assert!(is_lock_proof_lost(&stale_err), "{stale_err:?}");
     assert_eq!(raw_log.head("run-ds-stale").unwrap().0, 1);
+    assert_eq!(raw_log.head("run-ds-succ").unwrap().0, 2);
 
-    assert_direct_standalone_shared_checks_pending_waits(&raw_coord, &raw_log, &j1, now);
+    let shared_store = PgStore::connect(&cfg_ev).unwrap();
+    assert_direct_standalone_shared_checks_pending_waits(&shared_store, &raw_log, &j1, now);
 }
 
 fn assert_direct_standalone_shared_checks_pending_waits(
-    raw_coord: &PgCoordinationStore,
+    shared_store: &PgStore,
     raw_log: &PgEventLog,
     j1: &DynJournal,
     now: OffsetDateTime,
@@ -1416,24 +1418,13 @@ fn assert_direct_standalone_shared_checks_pending_waits(
             std::slice::from_ref(&multi_wait),
         )
         .unwrap();
-    let held_err = raw_coord
+    let held_err = shared_store
         .append_clear_fenced(
             "run-ds-succ",
             &[("anthropic", "messages")],
             now,
             &mut |_, _| Ok(Vec::new()),
-            &mut || {
-                let h = raw_log.head("run-ds-succ")?;
-                let next = phase_event("blocked", "2026-12-10T00:00:04Z").seal(
-                    "run-ds-succ",
-                    h.0 + 1,
-                    "ev-ds-blocked".into(),
-                    &h.1,
-                );
-                raw_log
-                    .append_envelopes("run-ds-succ", (h.0, &h.1), std::slice::from_ref(&next))
-                    .map(|()| next)
-            },
+            &mut || unreachable!("pending non-colocated wait must refuse before callback"),
         )
         .unwrap_err();
     assert!(
@@ -1445,4 +1436,512 @@ fn assert_direct_standalone_shared_checks_pending_waits(
         "direct standalone shared port must refuse StartHeld on unapplied wait, got: {held_err:?}"
     );
     assert_eq!(raw_log.head("run-ds-succ").unwrap().0, 2);
+}
+
+#[test]
+fn r16_cooldown_writer_bumps_event_log_epoch_before_coord_commit_with_prerecorded_wait() {
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let route_key = route_advisory_key("openai", "responses");
+    let srv = Arc::new(MockPgServer::start());
+    let (cfg_s1, cfg_s2) = schema_cfgs(&srv);
+    let j_pred = split_journal(&cfg_s2, &cfg_s1);
+    start_run(&j_pred, "run-r16-cd", "r16-cd");
+
+    // Pre-record a sealed wait envelope BEFORE the takeover (never freshly appended
+    // during takeover so only the cooldown writer's in-tenure bump can invalidate).
+    let head1 = j_pred.head("run-r16-cd").unwrap();
+    let pre_wait = sealed_wait_env(
+        "run-r16-cd",
+        &head1.1,
+        "openai",
+        "responses",
+        "2027-01-16T00:00:00Z",
+    );
+
+    // Pause cooldown writer INSIDE its coordination transaction (after inserting
+    // cooldown row, BEFORE coordination COMMIT) and resume predecessor right then.
+    let writer_before_commit = Arc::new(Barrier::new(2));
+    let pred_checked = Arc::new(Barrier::new(2));
+    let b_before = Arc::clone(&writer_before_commit);
+    let b_after = Arc::clone(&pred_checked);
+    srv.db.lock().unwrap().on_query_unlocked = Some((
+        "INSERT INTO brokkr_provider_cooldowns (run_id, event_seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, recorded_at, held, max_seconds) VALUES ($1, $2::bigint, $3, $4, $5, $6::bigint, $7, $8::bigint, $9::bigint, $10::bigint, $11::bigint, $12::bigint) ON CONFLICT (run_id, event_seq, site, rounds) DO NOTHING".into(),
+        Arc::new(move || {
+            b_before.wait();
+            b_after.wait();
+        }),
+    ));
+
+    let cfg_s1_bg = cfg_s1.clone();
+    let cfg_s2_bg = cfg_s2.clone();
+    let pre_wait_bg = pre_wait.clone();
+    let mut writer_handle: Option<thread::JoinHandle<u64>> = None;
+    let pred_err = j_pred
+        .append_clear_fenced("run-r16-cd", &[("openai", "responses")], now, &mut || {
+            let conn = srv.advisory_lock_holder(route_key).unwrap();
+            srv.kill_connection(conn);
+            srv.wait_for_advisory_release(route_key);
+            let c1 = cfg_s1_bg.clone();
+            let c2 = cfg_s2_bg.clone();
+            let w = pre_wait_bg.clone();
+            // Direct CoordinationStore::apply_cooldowns on a split PgStore (also covers adversarial Low).
+            writer_handle = Some(thread::spawn(move || {
+                let writer_store = PgStore::connect_split(&c2, &c2, &c1).unwrap();
+                writer_store
+                    .apply_cooldowns("run-r16-cd", std::slice::from_ref(&w))
+                    .unwrap()
+            }));
+            // Wait until writer is inside its coordination tx, BEFORE COMMIT!
+            writer_before_commit.wait();
+            let res = j_pred.append_event(
+                "run-r16-cd",
+                phase_event("stale-before-coord-commit", "2026-12-10T00:00:02Z"),
+            );
+            pred_checked.wait();
+            res
+        })
+        .unwrap_err();
+    assert_eq!(writer_handle.unwrap().join().unwrap(), 1);
+    assert!(
+        is_lock_proof_lost(&pred_err),
+        "predecessor token must already be dead before coordination COMMIT, got: {pred_err:?}"
+    );
+    assert_eq!(j_pred.head("run-r16-cd").unwrap().0, 1);
+
+    // Same-schema single PgStore apply_cooldowns bumps brokkr_fence_epochs exactly once (Low 1).
+    let srv_same = MockPgServer::start();
+    let same_j = PgStore::connect(&short_cfg(&srv_same.url()))
+        .unwrap()
+        .into_dyn_journal();
+    start_run(&same_j, "run-r16-once", "r16-once");
+    let h = same_j.head("run-r16-once").unwrap();
+    let w_once = sealed_wait_env(
+        "run-r16-once",
+        &h.1,
+        "openai",
+        "responses",
+        "2027-01-16T00:00:00Z",
+    );
+    assert_eq!(
+        same_j
+            .apply_cooldowns("run-r16-once", std::slice::from_ref(&w_once))
+            .unwrap(),
+        1
+    );
+    let subj = crate::fence_epochs::route_epoch_subject("openai", "responses");
+    assert_eq!(
+        srv_same
+            .db
+            .lock()
+            .unwrap()
+            .fence_epochs
+            .get(&("public".into(), subj))
+            .copied(),
+        Some(1),
+        "colocated Journal::apply_cooldowns must bump fence epoch once, not twice"
+    );
+}
+
+#[test]
+fn r16_shared_append_checks_pending_wait_inside_event_tx() {
+    use brokkr_store::QueueRefusal;
+
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let srv_a = MockPgServer::start();
+    let cfg_a = short_cfg(&srv_a.url());
+
+    // Fix 3: Pause a shared PgStore fence after preparation; commit a future wait
+    // via a standalone PgEventLog on the same schema (no cooldown applied); resume
+    // the shared append -> MUST refuse StartHeld inside the event transaction.
+    let shared_j = PgStore::connect(&cfg_a).unwrap().into_dyn_journal();
+    start_run(&shared_j, "run-r16-p3", "r16-p3");
+    start_run(&shared_j, "run-r16-w3", "r16-w3");
+    let standalone_log = PgEventLog::connect(&cfg_a).unwrap();
+    let w3_head = standalone_log.head("run-r16-w3").unwrap();
+    let post_prep_wait = sealed_wait_env(
+        "run-r16-w3",
+        &w3_head.1,
+        "openai",
+        "responses",
+        "2027-01-16T00:00:00Z",
+    );
+    let err_p3 = shared_j
+        .append_clear_fenced("run-r16-p3", &[("openai", "responses")], now, &mut || {
+            standalone_log
+                .append_envelopes(
+                    "run-r16-w3",
+                    (w3_head.0, &w3_head.1),
+                    std::slice::from_ref(&post_prep_wait),
+                )
+                .unwrap();
+            shared_j.append_event(
+                "run-r16-p3",
+                phase_event("after-post-prep-wait", "2026-12-10T00:00:02Z"),
+            )
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err_p3,
+            StoreError::Queue(QueueRefusal::StartHeld(h))
+                if h.provider == "openai" && h.route == "responses"
+        ),
+        "shared append must re-check pending waits inside event tx, got: {err_p3:?}"
+    );
+    assert_eq!(standalone_log.head("run-r16-p3").unwrap().0, 1);
+
+    // Also cover epoch-changed-without-cooldown and missing-epoch-row branches in
+    // require_shared_fence_epochs_clear_tx.
+    let subj_b = crate::fence_epochs::route_epoch_subject("anthropic", "messages");
+    for delete_row in [false, true] {
+        let err_ep = shared_j
+            .append_clear_fenced("run-r16-p3", &[("anthropic", "messages")], now, &mut || {
+                let mut db = srv_a.db.lock().unwrap();
+                let key = ("public".to_string(), subj_b.clone());
+                if delete_row {
+                    db.fence_epochs.remove(&key);
+                } else {
+                    *db.fence_epochs.entry(key).or_insert(0) += 1;
+                }
+                drop(db);
+                shared_j.append_event(
+                    "run-r16-p3",
+                    phase_event("after-epoch-move", "2026-12-10T00:00:03Z"),
+                )
+            })
+            .unwrap_err();
+        assert!(is_lock_proof_lost(&err_ep), "{err_ep:?}");
+    }
+    assert_eq!(standalone_log.head("run-r16-p3").unwrap().0, 1);
+}
+
+#[test]
+fn r16_colocated_waits_and_pre_epoch_waits_seed_cooldown_until() {
+    use brokkr_store::QueueRefusal;
+
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let srv_a = MockPgServer::start();
+    let srv_b = MockPgServer::start();
+    let cfg_a = short_cfg(&srv_a.url());
+    let cfg_b = short_cfg(&srv_b.url());
+
+    // Fix 4a: Colocated wait append (unfenced AND fenced) records cooldown_until in
+    // brokkr_fence_epochs, so a split peer (A's event log + empty coord on B) refuses StartHeld.
+    let unified_a = PgStore::connect(&cfg_a).unwrap().into_dyn_journal();
+    start_run(&unified_a, "run-r16-coloc-u", "coloc-u");
+    let _ = unified_a
+        .append_event(
+            "run-r16-coloc-u",
+            wait_event_for_route(
+                "gemini",
+                "generate",
+                "2027-01-16T00:00:00Z",
+                1,
+                "2026-12-10T00:00:01Z",
+            ),
+        )
+        .unwrap();
+    start_run(&unified_a, "run-r16-coloc-f", "coloc-f");
+    let _ = unified_a
+        .append_clear_fenced("run-r16-coloc-f", &[("cohere", "embed")], now, &mut || {
+            unified_a.append_event(
+                "run-r16-coloc-f",
+                wait_event_for_route(
+                    "cohere",
+                    "embed",
+                    "2027-01-16T00:00:00Z",
+                    1,
+                    "2026-12-10T00:00:01Z",
+                ),
+            )
+        })
+        .unwrap();
+
+    let split_ab = split_journal(&cfg_a, &cfg_b);
+    start_run(&split_ab, "run-r16-peer", "r16-peer");
+    for route in [("gemini", "generate"), ("cohere", "embed")] {
+        let held = split_ab
+            .append_clear_fenced("run-r16-peer", &[route], now, &mut || {
+                unreachable!("colocated wait must block split peer clear check")
+            })
+            .unwrap_err();
+        assert!(
+            matches!(
+                &held,
+                StoreError::Queue(QueueRefusal::StartHeld(h))
+                    if h.provider == route.0 && h.route == route.1
+            ),
+            "expected StartHeld for {route:?}, got: {held:?}"
+        );
+    }
+
+    // Fix 4b: Pre-epoch wait (committed in brokkr_events with NO brokkr_fence_epochs
+    // row) is seeded on the first prepare that finds no epoch row.
+    let subj_pre = crate::fence_epochs::route_epoch_subject("gemini", "generate");
+    {
+        let mut db = srv_a.db.lock().unwrap();
+        let key = ("public".to_string(), subj_pre.clone());
+        db.fence_epochs.remove(&key);
+        db.fence_cooldown_until.remove(&key);
+    }
+    for attempt in 0..2 {
+        let held = split_ab
+            .append_clear_fenced("run-r16-peer", &[("gemini", "generate")], now, &mut || {
+                unreachable!("pre-epoch wait must block on prepare #{attempt}")
+            })
+            .unwrap_err();
+        assert!(
+            matches!(
+                &held,
+                StoreError::Queue(QueueRefusal::StartHeld(h))
+                    if h.provider == "gemini" && h.route == "generate"
+            ),
+            "attempt {attempt}: expected StartHeld from seeded pre-epoch wait, got: {held:?}"
+        );
+    }
+    assert_eq!(
+        srv_a
+            .db
+            .lock()
+            .unwrap()
+            .fence_epochs
+            .get(&("public".into(), subj_pre))
+            .copied(),
+        Some(2),
+        "first prepare seeds at epoch 1 and second prepare reads seeded cooldown at epoch 2"
+    );
+}
+
+#[test]
+fn r16_mixed_handle_journals_are_refused() {
+    use brokkr_store::TopologyRefusal;
+    let srv_ev = MockPgServer::start();
+    let srv_co = MockPgServer::start();
+    let cfg_ev = short_cfg(&srv_ev.url());
+    let cfg_co = short_cfg(&srv_co.url());
+
+    // Adversarial member's exact two-server mixed Journal::new refuses MixedStoreHandles.
+    let err_adv = Journal::new(
+        Box::new(PgStore::connect(&cfg_ev).unwrap()),
+        Box::new(PgProjectionStore::connect(&cfg_ev).unwrap()),
+        Box::new(PgCoordinationStore::connect(&cfg_co).unwrap()),
+    )
+    .err()
+    .expect("two-server mixed Journal must refuse");
+    assert!(matches!(
+        err_adv,
+        StoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles)
+    ));
+
+    // Two distinct PgStore instances mixed in Journal::new refuse MixedStoreHandles.
+    let s1 = PgStore::connect(&cfg_ev).unwrap();
+    let s2 = PgStore::connect(&cfg_ev).unwrap();
+    assert!(matches!(
+        Journal::new(&s1, &s1, &s2).err(),
+        Some(StoreError::UnsupportedTopology(
+            TopologyRefusal::MixedStoreHandles
+        ))
+    ));
+    assert!(matches!(
+        Journal::new(&s1, &s2, &s1).err(),
+        Some(StoreError::UnsupportedTopology(
+            TopologyRefusal::MixedStoreHandles
+        ))
+    ));
+    // Standalone same-schema trio refuses at Journal::new.
+    assert!(matches!(
+        Journal::new(
+            PgEventLog::connect(&cfg_ev).unwrap(),
+            PgProjectionStore::connect(&cfg_ev).unwrap(),
+            PgCoordinationStore::connect(&cfg_ev).unwrap(),
+        )
+        .err(),
+        Some(StoreError::UnsupportedTopology(
+            TopologyRefusal::MixedStoreHandles
+        ))
+    ));
+}
+
+#[test]
+fn r16_mixed_prepare_and_projection_refuse_and_lows_hold() {
+    use brokkr_store::ports::{NewEvent, ProjectionStore};
+    use brokkr_store::TopologyRefusal;
+
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let srv_ev = MockPgServer::start();
+    let cfg_ev = short_cfg(&srv_ev.url());
+    let s1 = PgStore::connect(&cfg_ev).unwrap();
+    let s2 = PgStore::connect(&cfg_ev).unwrap();
+
+    // Direct mixed prepare_route_fence and mixed projection apply inside an active
+    // PgStore fence refuse MixedStoreHandles and poison the fence so nothing commits.
+    let j1 = Journal::new(&s1, &s1, &s1).unwrap();
+    let mf_mix = sample_manifest("r16-mix");
+    j1.start_run(
+        "run-r16-mix",
+        &mf_mix,
+        NewEvent {
+            event_type: EventType::RunStarted,
+            payload: json!({"feature": "r16-mix", "manifest": mf_mix}),
+            causation_id: None,
+            attempt_id: None,
+            ts: "2026-12-10T00:00:00Z",
+        },
+    )
+    .unwrap();
+    let err_mix_prep = s1
+        .append_clear_fenced(
+            "run-r16-mix",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                s2.prepare_route_fence("run-r16-mix", &[("openai", "responses")])?;
+                j1.append_event("run-r16-mix", phase_event("never", "2026-12-10T00:00:01Z"))
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err_mix_prep,
+        StoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles)
+    ));
+    let mf = j1.manifest("run-r16-mix").unwrap();
+    let err_mix_proj = s1
+        .append_clear_fenced(
+            "run-r16-mix",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                let h = s1.head("run-r16-mix")?;
+                let ev = phase_event("rolled-back", "2026-12-10T00:00:01Z").seal(
+                    "run-r16-mix",
+                    h.0 + 1,
+                    "ev-mix-proj".into(),
+                    &h.1,
+                );
+                s1.append_envelopes("run-r16-mix", (h.0, &h.1), std::slice::from_ref(&ev))?;
+                s2.apply_envelopes("run-r16-mix", Some(&mf), std::slice::from_ref(&ev))?;
+                Ok(ev)
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err_mix_proj,
+        StoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles)
+    ));
+    assert_eq!(s1.head("run-r16-mix").unwrap().0, 1);
+
+    // Low 3: Zero sentinel (cooldown_until = 0) is NOT treated as an active hold at
+    // a negative Unix timestamp (1969-12-31T23:59:59Z).
+    let neg_now = OffsetDateTime::from_unix_timestamp(-1).unwrap();
+    let ok_neg = j1
+        .append_clear_fenced("run-r16-mix", &[("fresh", "route")], neg_now, &mut || {
+            j1.append_event("run-r16-mix", phase_event("neg-ts", "2026-12-10T00:00:02Z"))
+        })
+        .unwrap();
+    assert_eq!(ok_neg.seq, 2);
+
+    // Low 2: Batch with a valid wait followed by a malformed wait returns ProviderWait
+    // on a single decode pass and writes nothing.
+    let h2 = s1.head("run-r16-mix").unwrap();
+    let valid_wait = sealed_wait_env(
+        "run-r16-mix",
+        &h2.1,
+        "openai",
+        "responses",
+        "2027-01-16T00:00:00Z",
+    );
+    let bad_wait = NewEvent {
+        event_type: EventType::EffectFailed,
+        payload: json!({"effect_id": "fx-bad", "error": "bad", "waits": []}),
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-12-10T00:00:03Z",
+    }
+    .seal(
+        "run-r16-mix",
+        h2.0 + 2,
+        "ev-bad".into(),
+        &valid_wait.event_hash,
+    );
+    let err_bad = s1
+        .append_envelopes("run-r16-mix", (h2.0, &h2.1), &[valid_wait, bad_wait])
+        .unwrap_err();
+    assert!(
+        matches!(err_bad, StoreError::ProviderWait(_)),
+        "{err_bad:?}"
+    );
+    assert_eq!(s1.head("run-r16-mix").unwrap().0, 2);
+}
+
+#[test]
+fn r16_writer_fallback_refuses_missing_stale_and_legacy_indexes() {
+    // Writer fallback index checks (schema.rs:611): DML-only role on a v5 schema
+    // missing brokkr_events_checkpoint_attempt_idx refuses with IncompatibleSchema
+    // naming the missing index (plus malformed-def and legacy-index branches).
+    let srv_idx = MockPgServer::start();
+    let _admin = PgStore::connect(&short_cfg(&srv_idx.url())).unwrap();
+    srv_idx
+        .db
+        .lock()
+        .unwrap()
+        .denied_ddl_roles
+        .insert("dml_role".into());
+    let cfg_dml = short_cfg(&format!(
+        "postgres://dml_role:pw@127.0.0.1:{}/brokkr",
+        srv_idx.port
+    ));
+    let idx_key = (
+        "public".to_string(),
+        "brokkr_events_checkpoint_attempt_idx".to_string(),
+    );
+    let saved_def = srv_idx
+        .db
+        .lock()
+        .unwrap()
+        .index_defs
+        .remove(&idx_key)
+        .expect("admin created checkpoint attempt index");
+    let err_missing = PgStore::connect(&cfg_dml).err().unwrap();
+    assert!(
+        matches!(
+            &err_missing,
+            crate::PgError::IncompatibleSchema(msg)
+                if msg.contains("brokkr_events_checkpoint_attempt_idx")
+        ),
+        "expected IncompatibleSchema naming missing index, got: {err_missing:?}"
+    );
+    srv_idx.db.lock().unwrap().index_defs.insert(
+        idx_key.clone(),
+        "CREATE INDEX brokkr_events_checkpoint_attempt_idx ON public.brokkr_events (run_id, envelope_json)".into(),
+    );
+    let err_stale = PgStore::connect(&cfg_dml).err().unwrap();
+    assert!(
+        matches!(
+            &err_stale,
+            crate::PgError::IncompatibleSchema(msg)
+                if msg.contains("brokkr_events_checkpoint_attempt_idx")
+        ),
+        "expected IncompatibleSchema for stale index def, got: {err_stale:?}"
+    );
+    srv_idx
+        .db
+        .lock()
+        .unwrap()
+        .index_defs
+        .insert(idx_key, saved_def);
+    srv_idx.db.lock().unwrap().indexes.insert(
+        ("public".into(), "brokkr_projected_runs_created_idx".into()),
+        "brokkr_projected_runs".into(),
+    );
+    let err_legacy = PgStore::connect(&cfg_dml).err().unwrap();
+    assert!(
+        matches!(
+            &err_legacy,
+            crate::PgError::IncompatibleSchema(msg)
+                if msg.contains("brokkr_projected_runs_created_idx")
+        ),
+        "expected IncompatibleSchema naming legacy index, got: {err_legacy:?}"
+    );
 }

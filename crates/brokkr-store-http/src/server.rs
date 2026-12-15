@@ -18,7 +18,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use brokkr_store::ports::{CoordinationStore, EventLog, ProjectionStore};
+use brokkr_store::ports::{check_port_topology, CoordinationStore, EventLog, ProjectionStore};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -143,6 +143,14 @@ impl<B: Send> Server<B> {
         ports: fn(&B) -> Ports<'_>,
         config: ServerConfig,
     ) -> Result<Server<B>, HttpStoreError> {
+        let borrowed = ports(&backend);
+        if let Err(brokkr_store::StoreError::UnsupportedTopology(refusal)) = check_port_topology(
+            borrowed.event_log.store_identity(),
+            borrowed.projections.store_identity(),
+            borrowed.coordination.store_identity(),
+        ) {
+            return Err(HttpStoreError::UnsupportedTopology(refusal));
+        }
         Ok(Server {
             backend: Mutex::new(Backend {
                 value: backend,

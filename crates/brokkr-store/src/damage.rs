@@ -127,7 +127,8 @@ pub(crate) fn classified(journal: &Path, error: StoreError) -> StoreError {
         | StoreError::InvalidPath(_)
         | StoreError::ForeignDatabase { .. }
         | StoreError::ProviderWait(_)
-        | StoreError::CooldownFieldOutOfRange { .. } => return error,
+        | StoreError::CooldownFieldOutOfRange { .. }
+        | StoreError::UnsupportedTopology(_) => return error,
     };
     StoreError::Damaged {
         journal: journal.to_path_buf(),

@@ -907,7 +907,8 @@ fn append_ops_and_journal_seq_gap_edge_branches() {
             SqlitePorts::new(&store),
             SeqGapProjection(expected),
             SqlitePorts::new(&store),
-        );
+        )
+        .unwrap();
         journal.create_run(run_id, &manifest).unwrap();
         let err = journal
             .append_event(

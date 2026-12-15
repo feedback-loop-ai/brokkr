@@ -1308,13 +1308,15 @@ fn sync_pending_refuses_lost_cooldown_append_when_marker_deleted_before_tx() {
     drop(held_cd);
 }
 
+type FencedWaitOutcome = Result<(u64, u64, Vec<(u64, i64)>), StoreError>;
+
 fn append_pg_fenced_wait(
     pg: &brokkr_store_pg::test_support::MockPgServer,
     store: &brokkr_store_pg::PgStore,
-    coordination: &brokkr_store_pg::PgCoordinationStore,
+    coordination: &dyn CoordinationStore,
     run_id: &str,
-    fence_route: (&str, &str),
-) -> (u64, u64, Vec<(u64, i64)>) {
+    fence_routes: &[(&str, &str)],
+) -> FencedWaitOutcome {
     use crate::body::{AppendReq, FenceReq, LockProof, LockSubject};
     use crate::server::dispatch::append;
     use crate::server::lock::LostLocks;
@@ -1348,52 +1350,34 @@ fn append_pg_fenced_wait(
             head_hash: started.event_hash,
             envelopes: vec![wait.clone()],
             fence: Some(FenceReq {
-                routes: vec![(fence_route.0.into(), fence_route.1.into())],
+                routes: fence_routes
+                    .iter()
+                    .map(|&(p, r)| (p.into(), r.into()))
+                    .collect(),
                 now: super::cooldowns::now(),
             }),
         },
         &lost,
-    )
-    .unwrap();
+    )?;
     assert_eq!(store.head(run_id).unwrap(), (wait.seq, wait.event_hash));
     let (coord, event, locks) = pg.fence_lock_connections();
     assert_eq!(coord, event);
-    (coord, event, locks)
+    Ok((coord, event, locks))
 }
 
 #[test]
 fn a_backend_whose_route_fence_skips_cooldown_append_passes_with_lost_cooldown_guard() {
+    use brokkr_store::ports::LockProofLost;
     use brokkr_store_pg::test_support::{route_advisory_key, MockPgServer};
     use brokkr_store_pg::{PgCoordinationStore, PgStore};
 
     let pg = MockPgServer::start();
     let store = PgStore::connect(&pg.config()).unwrap();
-    let coordination = PgCoordinationStore::connect(&pg.config()).unwrap();
 
-    let (coord, event, off_locks) = append_pg_fenced_wait(
-        &pg,
-        &store,
-        &coordination,
-        "run-b",
-        ("anthropic", "messages"),
-    );
+    // Covered route batch passes on one PgStore even with a lost CooldownAppend guard.
+    let (coord, event, same_locks) =
+        append_pg_fenced_wait(&pg, &store, &store, "run-same", &[("openai", "responses")]).unwrap();
     assert_eq!(coord, event);
-    assert_eq!(
-        off_locks,
-        vec![
-            (coord, route_advisory_key("anthropic", "messages")),
-            (coord, route_advisory_key("openai", "responses")),
-        ]
-    );
-
-    let (coord_same, _, same_locks) = append_pg_fenced_wait(
-        &pg,
-        &store,
-        &coordination,
-        "run-same",
-        ("openai", "responses"),
-    );
-    assert_eq!(coord_same, coord);
     assert_eq!(
         same_locks,
         vec![
@@ -1401,6 +1385,40 @@ fn a_backend_whose_route_fence_skips_cooldown_append_passes_with_lost_cooldown_g
             (coord, route_advisory_key("openai", "responses")),
         ]
     );
+
+    // Uncovered wait route inside a shared fence refuses with LockProofLost and writes nothing.
+    let err_uncovered = append_pg_fenced_wait(
+        &pg,
+        &store,
+        &store,
+        "run-uncovered",
+        &[("anthropic", "messages")],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            &err_uncovered,
+            StoreError::Io(io) if io.get_ref().and_then(|s| s.downcast_ref::<LockProofLost>()).is_some()
+        ),
+        "expected LockProofLost for uncovered wait route, got: {err_uncovered:?}"
+    );
+    assert_eq!(store.head("run-uncovered").unwrap().0, 1);
+
+    // Mixed standalone PgCoordinationStore refuses with MixedStoreHandles and writes nothing.
+    let standalone_coord = PgCoordinationStore::connect(&pg.config()).unwrap();
+    let err_mixed = append_pg_fenced_wait(
+        &pg,
+        &store,
+        &standalone_coord,
+        "run-mixed",
+        &[("openai", "responses")],
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err_mixed,
+        StoreError::UnsupportedTopology(brokkr_store::TopologyRefusal::MixedStoreHandles)
+    ));
+    assert_eq!(store.head("run-mixed").unwrap().0, 1);
 }
 
 #[test]
@@ -1527,75 +1545,13 @@ fn synthetic_lost_cooldown_proof_does_not_leak_to_another_http_store() {
     );
 }
 
-struct PreparingPgLog {
-    inner: brokkr_store_pg::PgEventLog,
-    prepares: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl EventLog for PreparingPgLog {
-    fn create_run(&self, _: &str, _: &serde_json::Value) -> Result<(), StoreError> {
-        unimplemented!("unused by served split-fence test")
-    }
-    fn create_run_with_events(
-        &self,
-        id: &str,
-        mf: &serde_json::Value,
-        evs: &[brokkr_core::envelope::EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner.create_run_with_events(id, mf, evs)
-    }
-    fn append_envelopes(
-        &self,
-        id: &str,
-        head: (u64, &str),
-        evs: &[brokkr_core::envelope::EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner.append_envelopes(id, head, evs)
-    }
-    fn import_run_stream(
-        &self,
-        _: &str,
-        _: &serde_json::Value,
-        _: &[brokkr_core::envelope::EventEnvelope],
-    ) -> Result<(), StoreError> {
-        unimplemented!("unused by served split-fence test")
-    }
-    fn head(&self, id: &str) -> Result<(u64, String), StoreError> {
-        self.inner.head(id)
-    }
-    fn read_stream(
-        &self,
-        _: &str,
-        _: u64,
-    ) -> Result<Vec<brokkr_core::envelope::EventEnvelope>, StoreError> {
-        unimplemented!("unused by served split-fence test")
-    }
-    fn manifest(&self, _: &str) -> Result<serde_json::Value, StoreError> {
-        unimplemented!("unused by served split-fence test")
-    }
-    fn run_metadata(
-        &self,
-        _: &str,
-    ) -> Result<Option<brokkr_store::ports::RunMetadata>, StoreError> {
-        unimplemented!("unused by served split-fence test")
-    }
-    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-        unimplemented!("unused by served split-fence test")
-    }
-    fn prepare_route_fence(&self, id: &str, routes: &[(&str, &str)]) -> Result<(), StoreError> {
-        self.prepares
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner.prepare_route_fence(id, routes)
-    }
-}
-
-struct SplitPgBackend {
-    log: PreparingPgLog,
+struct MixedPgBackend {
+    log: brokkr_store_pg::PgEventLog,
     projections: brokkr_store_pg::PgProjectionStore,
     coordination: brokkr_store_pg::PgCoordinationStore,
 }
 
-impl SplitPgBackend {
+impl MixedPgBackend {
     fn ports(&self) -> crate::Ports<'_> {
         crate::Ports {
             event_log: &self.log,
@@ -1606,25 +1562,19 @@ impl SplitPgBackend {
 }
 
 #[test]
-fn served_fenced_append_prepares_route_epochs_on_standalone_split_pg_event_log() {
-    use brokkr_store::ports::NewEvent;
-    use brokkr_store_pg::test_support::{route_epoch_subject, MockPgServer};
-    use brokkr_store_pg::{PgConfig, PgCoordinationStore, PgEventLog, PgProjectionStore};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+fn served_split_pg_store_fences_and_bumps_epochs_while_refusing_mixed_handles() {
+    use brokkr_store::ports::{LockProofLost, NewEvent};
+    use brokkr_store_pg::test_support::{route_advisory_key, route_epoch_subject, MockPgServer};
+    use brokkr_store_pg::{PgConfig, PgStore};
 
     let pg = MockPgServer::start();
     let cfg_s1 = PgConfig::parse(&format!("{}?search_path=s1", pg.url())).unwrap();
     let cfg_s2 = PgConfig::parse(&format!("{}?search_path=s2", pg.url())).unwrap();
-    let prepares = Arc::new(AtomicUsize::new(0));
-    let backend = SplitPgBackend {
-        log: PreparingPgLog {
-            inner: PgEventLog::connect(&cfg_s2).unwrap(),
-            prepares: Arc::clone(&prepares),
-        },
-        projections: PgProjectionStore::connect(&cfg_s2).unwrap(),
-        coordination: PgCoordinationStore::connect(&cfg_s1).unwrap(),
-    };
-    let server = crate::Server::with_ports(backend, SplitPgBackend::ports, config()).unwrap();
+
+    // One split PgStore served over HTTP prepares route epochs and applies cooldowns
+    // through the store-level operation that bumps the event-log epoch before COMMIT.
+    let pg_store = PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1).unwrap();
+    let server = crate::Server::new(pg_store, config()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let runs_dir = dir.path().join("runs");
     let served = Served::serving(server, dir, runs_dir, None);
@@ -1662,11 +1612,6 @@ fn served_fenced_append_prepares_route_epochs_on_standalone_split_pg_event_log()
         )
         .unwrap();
     assert_eq!(out.seq, 2);
-    assert_eq!(
-        prepares.load(Ordering::SeqCst),
-        1,
-        "served fenced append must invoke prepare_route_fence before append_envelopes"
-    );
     let subj = route_epoch_subject("openai", "responses");
     assert_eq!(
         pg.db
@@ -1677,5 +1622,74 @@ fn served_fenced_append_prepares_route_epochs_on_standalone_split_pg_event_log()
         Some(&1)
     );
     assert_eq!(client.head("run-served-split").unwrap().0, 2);
+
+    // Served ApplyCooldowns with a pre-recorded wait invalidates a dead split predecessor
+    // before coordination COMMIT (removing the in-tenure event-log bump fails this test).
+    let pred_store = PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1).unwrap();
+    let pred_journal = super::journal(&pred_store);
+    let pred_started = super::start(&pred_journal, "run-served-cd");
+    let pre_wait = super::cooldowns::wait_after(&pred_started);
+    let route_key = route_advisory_key("openai", "responses");
+    let pred_err = pred_journal
+        .append_clear_fenced(
+            "run-served-cd",
+            &[("openai", "responses")],
+            super::cooldowns::now(),
+            &mut || {
+                let conn = pg
+                    .advisory_lock_holder(route_key)
+                    .expect("predecessor holds route advisory lock");
+                pg.kill_connection(conn);
+                pg.wait_for_advisory_release(route_key);
+                assert_eq!(
+                    client
+                        .apply_cooldowns("run-served-cd", std::slice::from_ref(&pre_wait))
+                        .unwrap(),
+                    1
+                );
+                pred_journal.append_event(
+                    "run-served-cd",
+                    NewEvent {
+                        event_type: brokkr_core::envelope::EventType::PhaseEntered,
+                        payload: serde_json::json!({"phase": "stale-after-served-cd"}),
+                        causation_id: None,
+                        attempt_id: None,
+                        ts: "2026-12-10T00:00:02Z",
+                    },
+                )
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            &pred_err,
+            StoreError::Io(io) if io.get_ref().and_then(|s| s.downcast_ref::<LockProofLost>()).is_some()
+        ),
+        "stale split predecessor must refuse after served ApplyCooldowns, got: {pred_err:?}"
+    );
+    assert_eq!(pred_journal.head("run-served-cd").unwrap().0, 1);
     drop(served);
+}
+
+#[test]
+fn served_mixed_handle_topology_is_refused() {
+    use brokkr_store::TopologyRefusal;
+    use brokkr_store_pg::test_support::MockPgServer;
+    use brokkr_store_pg::{PgConfig, PgCoordinationStore, PgEventLog, PgProjectionStore};
+
+    let pg = MockPgServer::start();
+    let cfg_s1 = PgConfig::parse(&format!("{}?search_path=s1", pg.url())).unwrap();
+    let cfg_s2 = PgConfig::parse(&format!("{}?search_path=s2", pg.url())).unwrap();
+    let mixed = MixedPgBackend {
+        log: PgEventLog::connect(&cfg_s2).unwrap(),
+        projections: PgProjectionStore::connect(&cfg_s2).unwrap(),
+        coordination: PgCoordinationStore::connect(&cfg_s1).unwrap(),
+    };
+    let mixed_err = crate::Server::with_ports(mixed, MixedPgBackend::ports, config())
+        .err()
+        .expect("mixed PG handles must be refused by Server::with_ports");
+    assert!(matches!(
+        mixed_err,
+        HttpStoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles)
+    ));
 }

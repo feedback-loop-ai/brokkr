@@ -146,7 +146,19 @@ through JSON and back and compare variant and text.
    requiring no privilege beyond table grants); everywhere else the event
    write runs on the event connection fenced by a `brokkr_fence_epochs` row
    bumped on fence acquisition and locked `FOR SHARE` inside the append
-   transaction.
+   transaction. Operator ruling, 2026-12-15: support only real topologies —
+   supported is one `PgStore` whose own event log, projection and coordination
+   may live on different schemas, roles or servers as its configuration says
+   (including the split topologies of the 2026-12-14 ruling as one store builds
+   them), `PgStore::into_dyn_journal`, and `brokkr serve`'s pairing of a store
+   with its own coordination. Refused with a typed error
+   (`StoreError::UnsupportedTopology` / `TopologyRefusal`): `Journal::new`,
+   `Server::with_ports`, or any fenced append over any other mix of separately
+   opened PostgreSQL handles (a standalone `PgEventLog`, `PgProjectionStore` or
+   `PgCoordinationStore` combined with each other or with another store's
+   components), and nested route fences on one thread. Each PostgreSQL
+   component carries its owning store's instance identity so mixed handles are
+   refused at construction where decidable and at the fenced append otherwise.
 3. **The cool-down sync** runs on the server, over its own event log.
 4. **Locks are held by their connection.** An acquired lock is answered
    with a newline-terminated first line and a connection identifier in

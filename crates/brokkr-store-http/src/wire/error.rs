@@ -52,6 +52,7 @@ pub(crate) enum WireError {
         envelope: WireEnvelope,
         source: Box<WireError>,
     },
+    UnsupportedTopology(WireTopologyRefusal),
     Log(WireLogRefusal),
     Entry(WireEntryRefusal),
     Claim(WireClaimRefusal),
@@ -61,6 +62,31 @@ pub(crate) enum WireError {
     Other {
         message: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum WireTopologyRefusal {
+    MixedStoreHandles,
+    NestedRouteFence,
+}
+
+impl From<brokkr_store::TopologyRefusal> for WireTopologyRefusal {
+    fn from(refusal: brokkr_store::TopologyRefusal) -> Self {
+        match refusal {
+            brokkr_store::TopologyRefusal::MixedStoreHandles => Self::MixedStoreHandles,
+            brokkr_store::TopologyRefusal::NestedRouteFence => Self::NestedRouteFence,
+        }
+    }
+}
+
+impl From<WireTopologyRefusal> for brokkr_store::TopologyRefusal {
+    fn from(refusal: WireTopologyRefusal) -> Self {
+        match refusal {
+            WireTopologyRefusal::MixedStoreHandles => Self::MixedStoreHandles,
+            WireTopologyRefusal::NestedRouteFence => Self::NestedRouteFence,
+        }
+    }
 }
 
 /// Refusals a server can return while composing the storage ports.
@@ -218,6 +244,7 @@ impl From<StoreError> for WireError {
                 envelope: WireEnvelope(envelope),
                 source: Box::new(Self::from(*source)),
             },
+            StoreError::UnsupportedTopology(refusal) => Self::UnsupportedTopology(refusal.into()),
             StoreError::Queue(refusal) => queue::wire_of(refusal),
             other => log_of(other),
         }
@@ -319,6 +346,7 @@ impl WireError {
                 envelope: envelope.0,
                 source: Box::new(source.into_store(op)),
             },
+            Self::UnsupportedTopology(refusal) => StoreError::UnsupportedTopology(refusal.into()),
             Self::Log(refusal) => refusal.into(),
             Self::Entry(refusal) => StoreError::Queue(refusal.into()),
             Self::Claim(refusal) => StoreError::Queue(refusal.into()),

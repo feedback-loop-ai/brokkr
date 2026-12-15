@@ -233,7 +233,7 @@ fn journal_end_to_end_over_sqlite_references() {
     let dir = tempdir().unwrap();
     let store = Store::open(&dir.path().join("primary.db")).unwrap();
     let ports = SqlitePorts::new(&store);
-    let journal = Journal::new(&ports, &ports, &ports);
+    let journal = Journal::new(&ports, &ports, &ports).unwrap();
 
     let manifest = sample_manifest("e2e-sqlite");
     journal.create_run("e2e-1", &manifest).unwrap();
@@ -299,7 +299,7 @@ fn journal_end_to_end_over_sqlite_references() {
 
     let replica = Store::open(&dir.path().join("replica.db")).unwrap();
     let replica_ports = SqlitePorts::new(&replica);
-    let replica_journal = Journal::new(&replica_ports, &replica_ports, &replica_ports);
+    let replica_journal = Journal::new(&replica_ports, &replica_ports, &replica_ports).unwrap();
     assert_eq!(
         replica_journal
             .import_ndjson("e2e-1", &manifest, &ndjson)

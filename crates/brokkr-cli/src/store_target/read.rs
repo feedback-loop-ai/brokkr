@@ -329,7 +329,8 @@ fn is_quarantinable_run_error(err: &StoreError) -> bool {
         | StoreError::FencedAppendLanded { .. }
         | StoreError::SymlinkRefused(_)
         | StoreError::InvalidPath(_)
-        | StoreError::ForeignDatabase { .. } => false,
+        | StoreError::ForeignDatabase { .. }
+        | StoreError::UnsupportedTopology(_) => false,
     }
 }
 

@@ -4,27 +4,26 @@
 //! Every route-lock acquisition (shared fence, split fence, cooldown writer,
 //! and wait append) bumps the route's epoch row in `brokkr_fence_epochs` via
 //! one helper (`bump_one_subject_tx`), taking an exclusive row lock in sorted
-//! subject order. Wait appends also record `cooldown_until` atomically in the
-//! event log's own schema so non-colocated clear checks never miss a committed
-//! wait whose cooldown has not yet been applied.
+//! subject order. Every wait append also records `cooldown_until` atomically in
+//! the event log's own schema — whether colocated or not — and the first
+//! prepare that creates a missing epoch row seeds `cooldown_until` from any
+//! pre-epoch active waits in `brokkr_events`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use brokkr_core::envelope::EventEnvelope;
-use brokkr_store::ports::{extract_cooldowns, CooldownBatch};
-
-use brokkr_store::ports::LockProofLost;
+use brokkr_store::ports::{extract_cooldowns, CooldownBatch, LockProofLost};
 use brokkr_store::{QueueRefusal, StoreError, UnwrittenHold};
 
 use crate::config::PgConfig;
 use crate::error::PgError;
 use crate::fence::{
-    mark_split_event_committed, try_with_active_tx, FenceCall, FenceDispatch, PgHandleIdentity,
-    PoisonPolicy,
+    mark_split_event_committed, try_with_active_tx, ExpectedRouteEpoch, FenceCall, FenceDispatch,
+    PgHandleIdentity, PoisonPolicy,
 };
 use crate::schema::encode_pg_text;
-use crate::wire::PgClient;
+use crate::wire::{PgClient, PgRow};
 
 pub(crate) const BUMP_FENCE_EPOCH_SQL: &str =
     "INSERT INTO brokkr_fence_epochs (subject, epoch, cooldown_until)
@@ -41,12 +40,20 @@ pub(crate) const BUMP_FENCE_EPOCH_COOLDOWN_SQL: &str =
      RETURNING epoch, cooldown_until";
 
 pub(crate) const LOCK_FENCE_EPOCH_SHARE_SQL: &str =
-    "SELECT epoch FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE";
+    "SELECT epoch, cooldown_until FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE";
+
+const SELECT_WAIT_EVENTS_SQL: &str = "SELECT run_id, seq, envelope_json FROM brokkr_events
+     WHERE event_type IN ('effect/failed', 'effect/indeterminate')";
+
+const UPDATE_FENCE_EPOCH_COOLDOWN_SQL: &str = "UPDATE brokkr_fence_epochs
+     SET cooldown_until = GREATEST(cooldown_until, $2::bigint)
+     WHERE subject = $1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FenceEpochState {
     pub(crate) epoch: i64,
-    pub(crate) cooldown_until: i64,
+    /// `None` when the stored column carries the `0` sentinel (no cooldown).
+    pub(crate) cooldown_until: Option<i64>,
 }
 
 /// Injective, NUL-free `brokkr_fence_epochs.subject` key for a route fence.
@@ -66,6 +73,15 @@ pub(crate) fn route_epoch_subjects(routes: &[(&str, &str)]) -> BTreeSet<String> 
         .iter()
         .map(|&(provider, route)| route_epoch_subject(provider, route))
         .collect()
+}
+
+fn decode_epoch_state(row: &PgRow) -> Result<FenceEpochState, StoreError> {
+    let epoch = row.get_i64(0).map_err(PgError::into_store_error)?;
+    let raw_until = row.get_i64(1).map_err(PgError::into_store_error)?;
+    Ok(FenceEpochState {
+        epoch,
+        cooldown_until: (raw_until > 0).then_some(raw_until),
+    })
 }
 
 fn bump_one_subject_tx(
@@ -88,12 +104,7 @@ fn bump_one_subject_tx(
                 .into_store_error(),
         );
     };
-    let epoch = row.get_i64(0).map_err(PgError::into_store_error)?;
-    let cooldown_until = row.get_i64(1).map_err(PgError::into_store_error)?;
-    Ok(FenceEpochState {
-        epoch,
-        cooldown_until,
-    })
+    decode_epoch_state(row)
 }
 
 /// Bump every subject in `subjects` (sorted order) inside an existing
@@ -123,9 +134,50 @@ pub(crate) fn bump_fence_epochs_with_cooldowns_tx(
     Ok(states)
 }
 
+fn seed_pre_epoch_cooldowns_tx(
+    tx: &mut PgClient,
+    newly_created: &BTreeSet<String>,
+    states: &mut BTreeMap<String, FenceEpochState>,
+) -> Result<(), StoreError> {
+    let res = tx
+        .query(SELECT_WAIT_EVENTS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let mut seeded: BTreeMap<String, i64> = BTreeMap::new();
+    for row in &res.rows {
+        let run_id = row.get_str(0).map_err(PgError::into_store_error)?;
+        let seq = row.get_i64(1).map_err(PgError::into_store_error)?;
+        let raw = row.get_str(2).map_err(PgError::into_store_error)?;
+        let env = crate::event_log::decode_envelope(run_id, seq, raw)?;
+        let derived = extract_cooldowns(std::slice::from_ref(&env))?;
+        let prepared = crate::coordination::prepare_derived_rows(&env.run_id, &derived)?;
+        for (subject, until) in crate::coordination::prepared_subject_cooldowns(&prepared) {
+            if until > 0 && newly_created.contains(&subject) {
+                seeded
+                    .entry(subject)
+                    .and_modify(|cur| *cur = (*cur).max(until))
+                    .or_insert(until);
+            }
+        }
+    }
+    for (subject, until) in seeded {
+        let until_str = until.to_string();
+        tx.query(
+            UPDATE_FENCE_EPOCH_COOLDOWN_SQL,
+            &[Some(subject.as_str()), Some(until_str.as_str())],
+        )
+        .map_err(PgError::into_store_error)?;
+        states
+            .get_mut(&subject)
+            .expect("newly_created subject present in states")
+            .cooldown_until = Some(until);
+    }
+    Ok(())
+}
+
 /// Bump every subject in `subjects` (sorted order) inside one transaction on
-/// the connection, returning each subject's new epoch and stored `cooldown_until`.
-pub(crate) fn bump_fence_epochs_with_state(
+/// the event-log connection, seeding `cooldown_until` from any pre-epoch waits
+/// in `brokkr_events` when a subject had no epoch row yet (`epoch == 1`).
+pub(crate) fn bump_and_seed_fence_epochs(
     client: &mut PgClient,
     subjects: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, FenceEpochState>, StoreError> {
@@ -133,7 +185,17 @@ pub(crate) fn bump_fence_epochs_with_state(
         return Ok(BTreeMap::new());
     }
     client.in_transaction(
-        |tx| bump_fence_epochs_tx(tx, subjects),
+        |tx| {
+            let mut states = bump_fence_epochs_tx(tx, subjects)?;
+            let newly_created: BTreeSet<String> = states
+                .iter()
+                .filter_map(|(subject, st)| (st.epoch == 1).then_some(subject.clone()))
+                .collect();
+            if !newly_created.is_empty() {
+                seed_pre_epoch_cooldowns_tx(tx, &newly_created, &mut states)?;
+            }
+            Ok(states)
+        },
         PgError::into_store_error,
     )
 }
@@ -144,10 +206,14 @@ pub(crate) fn bump_fence_epochs(
     client: &mut PgClient,
     subjects: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, i64>, StoreError> {
-    Ok(bump_fence_epochs_with_state(client, subjects)?
-        .into_iter()
-        .map(|(k, v)| (k, v.epoch))
-        .collect())
+    if subjects.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let states = client.in_transaction(
+        |tx| bump_fence_epochs_tx(tx, subjects),
+        PgError::into_store_error,
+    )?;
+    Ok(states.into_iter().map(|(k, v)| (k, v.epoch)).collect())
 }
 
 /// Construct a `StartHeld` refusal for `(run_id, provider, route)`.
@@ -161,7 +227,7 @@ pub(crate) fn start_held(run_id: &str, provider: &str, route: &str) -> StoreErro
 }
 
 /// Refuse with `StartHeld` if any route's event-log `cooldown_until` is still
-/// active at `clear_at`.
+/// active at `clear_at`. A missing or zero sentinel (`None`) is never a hold.
 pub(crate) fn check_epoch_states_clear(
     run_id: &str,
     clear_at: i64,
@@ -172,7 +238,8 @@ pub(crate) fn check_epoch_states_clear(
         let subject = route_epoch_subject(provider, route);
         if states
             .get(&subject)
-            .is_some_and(|st| st.cooldown_until > clear_at)
+            .and_then(|st| st.cooldown_until)
+            .is_some_and(|until| until > clear_at)
         {
             return Err(start_held(run_id, provider, route));
         }
@@ -180,26 +247,51 @@ pub(crate) fn check_epoch_states_clear(
     Ok(())
 }
 
+fn lock_and_read_epoch_tx(
+    tx: &mut PgClient,
+    subject: &str,
+) -> Result<Option<FenceEpochState>, StoreError> {
+    let res = tx
+        .query(LOCK_FENCE_EPOCH_SHARE_SQL, &[Some(subject)])
+        .map_err(PgError::into_store_error)?;
+    res.rows.first().map(decode_epoch_state).transpose()
+}
+
 /// Lock every subject in `expected` (`FOR SHARE`, sorted order) inside an open
-/// event-log transaction and refuse with [`LockProofLost`] if any row is
+/// split event-log transaction and refuse with [`LockProofLost`] if any row is
 /// missing or its epoch no longer matches.
-///
-/// Any later wait that raises `cooldown_until` also increments `epoch` in the
-/// same `UPDATE`, so matching `expected` guarantees the clear-check verified at
-/// fence preparation still holds.
 pub(crate) fn require_fence_epochs_tx(
     tx: &mut PgClient,
     expected: &BTreeMap<String, i64>,
 ) -> Result<(), StoreError> {
     for (subject, &expected_epoch) in expected {
-        let res = tx
-            .query(LOCK_FENCE_EPOCH_SHARE_SQL, &[Some(subject.as_str())])
-            .map_err(PgError::into_store_error)?;
-        let Some(row) = res.rows.first() else {
+        let Some(state) = lock_and_read_epoch_tx(tx, subject)? else {
             return Err(LockProofLost.into());
         };
-        let found = row.get_i64(0).map_err(PgError::into_store_error)?;
-        if found != expected_epoch {
+        if state.epoch != expected_epoch {
+            return Err(LockProofLost.into());
+        }
+    }
+    Ok(())
+}
+
+/// Lock every fenced route subject (`FOR SHARE`, sorted order) inside a shared
+/// fencing transaction and refuse if a peer committed an active wait after
+/// fence preparation (`StartHeld`) or bumped the epoch (`LockProofLost`).
+pub(crate) fn require_shared_fence_epochs_clear_tx(
+    tx: &mut PgClient,
+    run_id: &str,
+    clear_at: i64,
+    expected: &BTreeMap<String, ExpectedRouteEpoch>,
+) -> Result<(), StoreError> {
+    for (subject, exp) in expected {
+        let Some(state) = lock_and_read_epoch_tx(tx, subject)? else {
+            return Err(LockProofLost.into());
+        };
+        if state.cooldown_until.is_some_and(|until| until > clear_at) {
+            return Err(start_held(run_id, &exp.provider, &exp.route));
+        }
+        if state.epoch != exp.epoch {
             return Err(LockProofLost.into());
         }
     }
@@ -211,14 +303,10 @@ fn append_envelopes_with_cooldowns_tx(
     run_id: &str,
     expected_head: (u64, &str),
     envelopes: &[EventEnvelope],
-    derived: Result<&[CooldownBatch<'_>], &StoreError>,
+    derived: &[CooldownBatch<'_>],
     routes: &BTreeSet<(&str, &str)>,
     colocated_coordination: bool,
 ) -> Result<(), StoreError> {
-    let derived = match derived {
-        Ok(b) => b,
-        Err(_) => return Err(extract_cooldowns(envelopes).unwrap_err()),
-    };
     let prepared = crate::coordination::prepare_derived_rows(run_id, derived)?;
     let subject_until = crate::coordination::prepared_subject_cooldowns(&prepared);
     if colocated_coordination && !routes.is_empty() {
@@ -228,12 +316,7 @@ fn append_envelopes_with_cooldowns_tx(
     }
     crate::event_log::append_envelopes_tx(tx, run_id, expected_head, envelopes)?;
     if !subject_until.is_empty() {
-        if colocated_coordination {
-            let subjects: BTreeSet<String> = subject_until.keys().cloned().collect();
-            bump_fence_epochs_tx(tx, &subjects)?;
-        } else {
-            bump_fence_epochs_with_cooldowns_tx(tx, &subject_until)?;
-        }
+        bump_fence_epochs_with_cooldowns_tx(tx, &subject_until)?;
     }
     if colocated_coordination && !prepared.is_empty() {
         let _ = crate::coordination::apply_prepared_rows_tx(tx, &prepared)?;
@@ -256,30 +339,26 @@ pub(crate) struct AppendEnvelopesReq<'a> {
 /// verification), or unfenced (non-inverting when colocated waits lock routes)
 /// transactions, decoding waits once.
 pub(crate) fn append_fenced_envelopes(req: AppendEnvelopesReq<'_>) -> Result<(), StoreError> {
-    let derived = extract_cooldowns(req.envelopes);
+    let derived = extract_cooldowns(req.envelopes)?;
     let mut routes: BTreeSet<(&str, &str)> = BTreeSet::new();
-    if let Ok(batches) = &derived {
-        for (_, _, rows) in batches {
-            for row in rows {
-                routes.insert((row.provider.as_str(), row.route.as_str()));
-            }
+    for (_, _, rows) in &derived {
+        for row in rows {
+            routes.insert((row.provider.as_str(), row.route.as_str()));
         }
     }
     let call = FenceCall {
-        client: req.client,
         identity: req.identity,
         run_id: req.run_id,
         routes: &routes,
         poison: PoisonPolicy::OnAnyErr,
     };
-    let derived_ref = derived.as_deref();
     match try_with_active_tx(&call, |tx| {
         append_envelopes_with_cooldowns_tx(
             tx,
             req.run_id,
             req.expected_head,
             req.envelopes,
-            derived_ref,
+            &derived,
             &routes,
             req.colocated_coordination,
         )
@@ -294,9 +373,9 @@ pub(crate) fn append_fenced_envelopes(req: AppendEnvelopesReq<'_>) -> Result<(),
                         req.run_id,
                         req.expected_head,
                         req.envelopes,
-                        derived_ref,
+                        &derived,
                         &routes,
-                        req.colocated_coordination && !check.same_advisory_ns,
+                        false,
                     )
                 },
                 PgError::into_store_error,
@@ -305,28 +384,25 @@ pub(crate) fn append_fenced_envelopes(req: AppendEnvelopesReq<'_>) -> Result<(),
             Ok(())
         }
         FenceDispatch::NoFence => {
-            if let Ok(batches) = derived_ref {
-                if req.colocated_coordination && !routes.is_empty() {
-                    let prepared = crate::coordination::prepare_derived_rows(req.run_id, batches)?;
-                    let routes_vec: Vec<(&str, &str)> = routes.iter().copied().collect();
-                    let subjects = route_epoch_subjects(&routes_vec);
-                    return crate::locks::run_with_non_inverting_routes(
-                        req.client,
-                        req.config,
-                        &routes,
-                        |tx| {
-                            bump_fence_epochs_tx(tx, &subjects)?;
-                            crate::event_log::append_envelopes_tx(
-                                tx,
-                                req.run_id,
-                                req.expected_head,
-                                req.envelopes,
-                            )?;
-                            let _ = crate::coordination::apply_prepared_rows_tx(tx, &prepared)?;
-                            Ok(())
-                        },
-                    );
-                }
+            if req.colocated_coordination && !routes.is_empty() {
+                let prepared = crate::coordination::prepare_derived_rows(req.run_id, &derived)?;
+                let subject_until = crate::coordination::prepared_subject_cooldowns(&prepared);
+                return crate::locks::run_with_non_inverting_routes(
+                    req.client,
+                    req.config,
+                    &routes,
+                    |tx| {
+                        bump_fence_epochs_with_cooldowns_tx(tx, &subject_until)?;
+                        crate::event_log::append_envelopes_tx(
+                            tx,
+                            req.run_id,
+                            req.expected_head,
+                            req.envelopes,
+                        )?;
+                        let _ = crate::coordination::apply_prepared_rows_tx(tx, &prepared)?;
+                        Ok(())
+                    },
+                );
             }
             crate::lock_client(req.client).in_transaction(
                 |tx| {
@@ -335,7 +411,7 @@ pub(crate) fn append_fenced_envelopes(req: AppendEnvelopesReq<'_>) -> Result<(),
                         req.run_id,
                         req.expected_head,
                         req.envelopes,
-                        derived_ref,
+                        &derived,
                         &routes,
                         req.colocated_coordination,
                     )

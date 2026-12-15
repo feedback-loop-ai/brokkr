@@ -210,7 +210,7 @@ struct LockTable {
 }
 
 #[derive(Default)]
-struct ConnTx {
+pub(super) struct ConnTx {
     active: bool,
     repeatable_read: bool,
     rr_snapshot: Option<MockDb>,
@@ -412,7 +412,7 @@ fn accept_loop(
     }
 }
 
-const MOCK_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(super) const MOCK_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn wait_lock_table_until<'a>(
     cvar: &Condvar,
@@ -677,7 +677,7 @@ fn has_nul_param(params: &[Option<String>]) -> bool {
         .any(|p| p.as_deref().is_some_and(|val| val.as_bytes().contains(&0)))
 }
 
-fn capture_rollback_base(db: &mut MockDb, tx: &mut ConnTx, is_read_only: bool) {
+pub(super) fn capture_rollback_base(db: &mut MockDb, tx: &mut ConnTx, is_read_only: bool) {
     if tx.active && !is_read_only && tx.rollback_base.is_none() {
         let mut snap = db.clone();
         snap.committed_base = None;
@@ -713,7 +713,10 @@ fn run_on_query_hook(db: &mut MockDb, norm: &str) {
     }
 }
 
-fn take_unlocked_hook(db: &mut MockDb, norm: &str) -> Option<Arc<dyn Fn() + Send + Sync>> {
+pub(super) fn take_unlocked_hook(
+    db: &mut MockDb,
+    norm: &str,
+) -> Option<Arc<dyn Fn() + Send + Sync>> {
     if db
         .on_query_unlocked
         .as_ref()
@@ -723,39 +726,6 @@ fn take_unlocked_hook(db: &mut MockDb, norm: &str) -> Option<Arc<dyn Fn() + Send
     } else {
         None
     }
-}
-
-fn exec_fence_epoch_query(
-    db_arc: &Arc<Mutex<MockDb>>,
-    locks: &(Mutex<LockTable>, Condvar),
-    conn_id: u64,
-    tx: &mut ConnTx,
-    schema: &str,
-    norm: &str,
-    params: &[Option<String>],
-) -> SqlRes {
-    let exclusive = fence_sql::is_bump_epoch_sql(norm);
-    let subject = pstr(params, 0).to_string();
-    fence_sql::acquire_epoch_lock(
-        locks,
-        conn_id,
-        (schema.to_string(), subject),
-        exclusive,
-        MOCK_LOCK_TIMEOUT,
-    );
-    let mut db = db_arc.lock().unwrap();
-    capture_rollback_base(&mut db, tx, !exclusive);
-    let res = if exclusive {
-        fence_sql::apply_bump_epoch(&mut db, schema, params)
-    } else {
-        fence_sql::apply_lock_epoch_share(&db, schema, params)
-    };
-    let hook = take_unlocked_hook(&mut db, norm);
-    drop(db);
-    if let Some(hook) = hook {
-        hook();
-    }
-    res
 }
 
 fn exec_sql(
@@ -813,16 +783,26 @@ fn exec_sql(
             "SELECT 1".into(),
         ));
     }
-    if fence_sql::is_bump_epoch_sql(&norm) || fence_sql::is_lock_epoch_share_sql(&norm) {
+    if fence_sql::is_bump_epoch_sql(&norm)
+        || fence_sql::is_update_epoch_cooldown_sql(&norm)
+        || fence_sql::is_lock_epoch_share_sql(&norm)
+    {
         let schema = schema_sql::resolved_schema(&db, tx.schema_override.as_deref())
             .unwrap_or_else(|| "public".into());
         drop(db);
-        return exec_fence_epoch_query(db_arc, locks, conn_id, tx, &schema, &norm, params);
+        return fence_sql::exec_fence_epoch_query(
+            db_arc, locks, conn_id, tx, &schema, &norm, params,
+        );
     }
     let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
     capture_rollback_base(&mut db, tx, is_read_only);
     if let Some(res) = fence_sql::check_role_acl(&db, &tx.user, &norm) {
         return res;
+    }
+    if norm
+        == "SELECT run_id, seq, envelope_json FROM brokkr_events WHERE event_type IN ('effect/failed', 'effect/indeterminate')"
+    {
+        return fence_sql::select_wait_events(&db);
     }
     if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
         return res;

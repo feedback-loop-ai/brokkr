@@ -492,6 +492,7 @@ fn reindex_retains_a_run_projected_by_a_peer_during_the_request() {
     assert_ne!(alias, served.url());
     let rebuilding = thread::spawn(move || {
         Journal::new(&source, &reindexing, &reindexing)
+            .unwrap()
             .reindex()
             .unwrap()
     });

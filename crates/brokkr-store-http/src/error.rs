@@ -88,6 +88,10 @@ pub enum HttpStoreError {
     /// A probe hold, which no HTTP store takes or ends.
     #[error("probe holds are not served over HTTP; no probe hold is taken, ended or renewed")]
     ProbeHoldUnserved,
+    /// The served backend ports form an unsupported mixed PostgreSQL topology
+    /// (decision 0156, 2026-12-15 ruling).
+    #[error(transparent)]
+    UnsupportedTopology(#[from] brokkr_store::TopologyRefusal),
 }
 
 impl From<HttpStoreError> for StoreError {

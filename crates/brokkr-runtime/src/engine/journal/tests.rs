@@ -7,9 +7,7 @@ use crate::engine::EngineError;
 use crate::run_lock::RunLockError;
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::summary::Account;
-use brokkr_store::ports::{
-    DynJournal, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
-};
+use brokkr_store::ports::{DynJournal, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore};
 use brokkr_store::{
     CooldownAggregate, CooldownRound, Cooling, Landed, ProbeHold, QueueRefusal, RoundAppend, Rows,
     SeatRecordError, Store, StoreError,
@@ -23,7 +21,8 @@ fn open_fs_store(dir: &Path, local: bool) -> EngineStore {
     let log = FsEventLog::open(dir.join("runs")).unwrap();
     let proj = SqliteProjectionStore::open(dir.join("index.db")).unwrap();
     let coord = SqliteCoordinationStore::open(dir.join("queue.db")).unwrap();
-    let journal: DynJournal = Journal::new(Box::new(log), Box::new(proj), Box::new(coord));
+    let journal: DynJournal =
+        DynJournal::new(Box::new(log), Box::new(proj), Box::new(coord)).unwrap();
     EngineStore::ports(journal, local.then(|| dir.to_path_buf()))
 }
 
@@ -420,7 +419,7 @@ fn canonical_fs_store_root_contends_across_trailing_slash() {
         let proj = SqliteProjectionStore::open(plain.join("index.db")).unwrap();
         let coord = SqliteCoordinationStore::open(plain.join("queue.db")).unwrap();
         EngineStore::ports(
-            Journal::new(Box::new(log), Box::new(proj), Box::new(coord)),
+            DynJournal::new(Box::new(log), Box::new(proj), Box::new(coord)).unwrap(),
             Some(plain.clone()),
         )
     };
@@ -429,7 +428,7 @@ fn canonical_fs_store_root_contends_across_trailing_slash() {
         let proj = SqliteProjectionStore::open(slashed.join("index.db")).unwrap();
         let coord = SqliteCoordinationStore::open(slashed.join("queue.db")).unwrap();
         EngineStore::ports(
-            Journal::new(Box::new(log), Box::new(proj), Box::new(coord)),
+            DynJournal::new(Box::new(log), Box::new(proj), Box::new(coord)).unwrap(),
             Some(slashed),
         )
     };

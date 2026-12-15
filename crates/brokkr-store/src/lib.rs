@@ -110,7 +110,7 @@ pub use acknowledgement::Acknowledgement;
 pub use chain::{Chain, Landed, Rows};
 pub use damage::Damage;
 pub use demand::{Unended, UsageEvent, UsageRow};
-pub use error::StoreError;
+pub use error::{StoreError, TopologyRefusal};
 pub use event_index::IndexFault;
 pub use import::{verified_events, verify_export, Adoption, Arrival, ImportError, VerifyError};
 pub use opening::Opened;
