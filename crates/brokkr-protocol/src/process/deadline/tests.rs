@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
-use super::{wait_until, Arm, By, Deadline, ForkDeadlineError, ForkedDeadline, MonoInstant};
+use super::{wait_until, Arm, By, Deadline, ForkDeadlineError, MonoInstant};
 use crate::process::tests::command;
 use crate::process::{DriverProcess, SpawnEnv, SpawnError};
 
@@ -51,7 +51,7 @@ fn a_driver_whose_instant_passed_before_the_fork_is_never_spawned() {
 fn an_instant_that_passes_while_the_callers_clock_is_read_arms_nothing() {
     let base = MonoInstant::from_duration(Duration::from_secs(100));
     let kill = base.saturating_add(Duration::from_secs(1));
-    let short = Ok(ForkedDeadline::At {
+    let short = Ok(Deadline {
         kill,
         armed: Duration::from_secs(30),
     });
@@ -151,39 +151,27 @@ fn a_disarmed_watchdog_never_kills() {
     }
 }
 
-/// F2 + round-10 review:
-/// - `Arm::After` checks overflow before fork without freezing the kill; it
-///   arms after spawn and pipe setup with one `CLOCK_MONOTONIC` sample, so the
-///   post-spawn budget is not shortened by fork/setup delay and the watchdog,
-///   `deadline_mono_ms`, and `MonoInstant::from_millis` share that exact
-///   instant to the millisecond regardless of pauses between reads.
-/// - `Arm::By` carries `by.kill` verbatim on `CLOCK_MONOTONIC` without
-///   re-deriving from a second clock, so encoding and decoding `At` need no
-///   extra clock sample and never drift on a pause.
+/// F2 + G1 + F3:
+/// - `Arm::After` samples `CLOCK_MONOTONIC` once at the fork and computes one
+///   checked target (`kill`), carried verbatim to the watchdog and
+///   `deadline_mono_ms` with no second addition or post-fork saturation.
+/// - `Arm::By` carries `by.kill` verbatim on `CLOCK_MONOTONIC` after checking
+///   representability, without re-deriving from a second clock.
 #[test]
 fn armed_deadline_samples_clock_once_and_matches_watchdog_kill_to_the_ms() {
     let fork_mono = MonoInstant::from_duration(Duration::from_millis(50_000));
-    let forked = Arm::After(Duration::from_millis(2_500))
-        .at_fork_on(|| fork_mono)
-        .expect("checking 2.5 s before fork succeeds");
-    assert_eq!(forked, ForkedDeadline::After(Duration::from_millis(2_500)));
-
-    // Simulate 400 ms spent in fork + pipe setup before the watchdog arms.
-    let post_spawn_mono = fork_mono.saturating_add(Duration::from_millis(400));
-    let arm_calls = Cell::new(0u32);
+    let calls = Cell::new(0u32);
     let mono_now = || {
-        let n = arm_calls.get();
-        arm_calls.set(n + 1);
+        let n = calls.get();
+        calls.set(n + 1);
         // Any second sample would jump 500 ms later (simulating deschedule).
-        post_spawn_mono.saturating_add(Duration::from_millis(500 * u64::from(n)))
+        fork_mono.saturating_add(Duration::from_millis(500 * u64::from(n)))
     };
-    let deadline = forked.arm_on(mono_now);
-    assert_eq!(
-        arm_calls.get(),
-        1,
-        "arming After must sample the clock once"
-    );
-    assert_eq!(deadline.mono_ms(), 52_900);
+    let deadline = Arm::After(Duration::from_millis(2_500))
+        .at_fork_on(mono_now)
+        .expect("resolving 2.5 s at fork succeeds");
+    assert_eq!(calls.get(), 1, "resolving After must sample the clock once");
+    assert_eq!(deadline.mono_ms(), 52_500);
     assert_eq!(
         MonoInstant::from_millis(deadline.mono_ms()),
         deadline.kill,
@@ -191,17 +179,26 @@ fn armed_deadline_samples_clock_once_and_matches_watchdog_kill_to_the_ms() {
     );
     assert_eq!(deadline.armed(), Duration::from_millis(2_500));
 
-    // Run the watchdog on a ticking clock from post-spawn arming and verify it
-    // gets the full 2.5 s post-spawn budget and kills at the exact encoded ms.
+    // Whether the watchdog starts immediately at fork or 400 ms later after
+    // pipe setup, it kills at the exact single checked target (`52_500 ms`).
     let (killed, _, elapsed) =
-        watched_through_a_pause(deadline.kill, post_spawn_mono, (0, Duration::ZERO));
+        watched_through_a_pause(deadline.kill, fork_mono, (0, Duration::ZERO));
     assert!(killed);
     assert_eq!(elapsed, Duration::from_millis(2_500));
-    let kill_instant = post_spawn_mono.saturating_add(elapsed);
     assert_eq!(
-        kill_instant,
+        fork_mono.saturating_add(elapsed),
         MonoInstant::from_millis(deadline.mono_ms()),
         "encoded and decoded deadline must equal the watchdog kill instant to the millisecond"
+    );
+    let post_spawn_mono = fork_mono.saturating_add(Duration::from_millis(400));
+    let (killed_after_delay, _, elapsed_after_delay) =
+        watched_through_a_pause(deadline.kill, post_spawn_mono, (0, Duration::ZERO));
+    assert!(killed_after_delay);
+    assert_eq!(elapsed_after_delay, Duration::from_millis(2_100));
+    assert_eq!(
+        post_spawn_mono.saturating_add(elapsed_after_delay),
+        MonoInstant::from_millis(deadline.mono_ms()),
+        "post-fork delay must not shift or desync the checked watchdog target"
     );
 
     // Arm::By carries by.kill verbatim on CLOCK_MONOTONIC (one sample, no conversion).
@@ -211,10 +208,18 @@ fn armed_deadline_samples_clock_once_and_matches_watchdog_kill_to_the_ms() {
         kill: by_kill,
         left: &left,
     };
-    let forked_by = Arm::By(by)
-        .at_fork_on(|| fork_mono.saturating_add(Duration::from_millis(250)))
+    let by_calls = Cell::new(0u32);
+    let armed_by = Arm::By(by)
+        .at_fork_on(|| {
+            by_calls.set(by_calls.get() + 1);
+            fork_mono.saturating_add(Duration::from_millis(250))
+        })
         .expect("arming By with 750 ms left succeeds");
-    let armed_by = forked_by.arm_on(|| panic!("arming By must not sample CLOCK_MONOTONIC"));
+    assert_eq!(
+        by_calls.get(),
+        1,
+        "Arm::By must sample CLOCK_MONOTONIC once"
+    );
     assert_eq!(
         armed_by,
         Deadline {
@@ -261,6 +266,59 @@ fn overflowing_timeout_is_refused_before_any_fork() {
     assert_eq!(
         Arm::After(Duration::from_secs(u64::MAX)).at_fork_on(|| base_mono),
         Err(ForkDeadlineError::Overflow { seconds: u64::MAX })
+    );
+
+    // Exact u64::MAX ms boundary on a controlled clock with a delay after validation:
+    // the single checked target stays exact (`u64::MAX` ms) with no second addition
+    // or silent saturation; advancing the clock by 1 ms before fork refuses before fork.
+    let max_fit_from_base = Duration::from_millis(u64::MAX - 10_000);
+    let clock = Cell::new(base_mono);
+    let reads = Cell::new(0u32);
+    let boundary = Arm::After(max_fit_from_base)
+        .at_fork_on(|| {
+            reads.set(reads.get() + 1);
+            let now = clock.get();
+            // Simulate 500 ms fork/setup delay after this sample.
+            clock.set(now.saturating_add(Duration::from_millis(500)));
+            now
+        })
+        .expect("exact u64::MAX ms boundary must succeed");
+    assert_eq!(reads.get(), 1, "one checked target must sample clock once");
+    assert_eq!(boundary.kill, MonoInstant::from_millis(u64::MAX));
+    assert_eq!(boundary.mono_ms(), u64::MAX);
+    assert_eq!(
+        MonoInstant::from_millis(boundary.mono_ms()),
+        boundary.kill,
+        "wire ms and watchdog target must stay identical at the u64::MAX boundary"
+    );
+    assert_eq!(boundary.armed(), max_fit_from_base);
+
+    // After the clock advances by 1 ms (e.g., delay between an earlier check and
+    // the fork), the same timeout exceeds u64::MAX ms and refuses before fork.
+    let delayed_base = base_mono.saturating_add(Duration::from_millis(1));
+    assert_eq!(
+        Arm::After(max_fit_from_base).at_fork_on(|| delayed_base),
+        Err(ForkDeadlineError::Overflow {
+            seconds: max_fit_from_base.as_secs(),
+        })
+    );
+    let one_ms_over = max_fit_from_base + Duration::from_millis(1);
+    assert_eq!(
+        Arm::After(one_ms_over).at_fork_on(|| base_mono),
+        Err(ForkDeadlineError::Overflow {
+            seconds: one_ms_over.as_secs(),
+        })
+    );
+
+    // Arm::By with an unrepresentable kill (> u64::MAX ms) also refuses before fork.
+    let left_30s = || Some(Duration::from_secs(30));
+    let unrepresentable_by = By {
+        kill: MonoInstant::from_duration(Duration::from_secs(u64::MAX)),
+        left: &left_30s,
+    };
+    assert_eq!(
+        Arm::By(unrepresentable_by).at_fork_on(|| base_mono),
+        Err(ForkDeadlineError::Overflow { seconds: 30 })
     );
 
     // Live spawn refuses with typed SpawnError::DeadlineOverflow and forks no child.
@@ -344,10 +402,9 @@ fn monotonic_deadline_decoding_preserves_instant_and_bounds() {
     // G2: No 7-day clamp on decode; an 8-day authored timeout decodes to the
     // exact watchdog instant, and u64::MAX ms decodes verbatim.
     let eight_days = Duration::from_secs(8 * 24 * 60 * 60);
-    let forked = Arm::After(eight_days)
+    let armed = Arm::After(eight_days)
         .at_fork_on(|| base)
         .expect("8-day timeout must be representable");
-    let armed = forked.arm_on(|| base);
     assert_eq!(
         MonoInstant::from_millis(armed.mono_ms()),
         base.saturating_add(eight_days),

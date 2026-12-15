@@ -17,18 +17,38 @@ use super::{
     TurnError,
 };
 use crate::adapters::spawn::{
-    bounded_deadline, read_bounded_pipe, spawn_draining_clean, wait_bounded_exit_with,
-    BoundedStdout, CleanCommand, Spawned, StderrCapture,
+    read_bounded_pipe, spawn_draining_clean, wait_bounded_exit_with, BoundedStdout, CleanCommand,
+    Spawned, StderrCapture,
 };
-use crate::adapters::stderr::StderrEnd;
+use crate::adapters::stderr::{CapturedStderr, StderrEnd};
 
-/// Maximum wall-clock bound for one `opencode session export` invocation:
-/// 30 s leaves ample margin over the slowest recorded 2.5.1 export
-/// (`export-thinking-turn`, 5.78 s) while still stopping a hung export on long
-/// attempts. When the runtime supplies an attempt budget
-/// (`ATTEMPT_DEADLINE_MONO_MS` in `Start.input`), the export is further clamped inside the
-/// attempt's remaining usable wall clock ahead of the runtime watchdog.
+/// Independent wall-clock bound for one unarmed `opencode session export`
+/// invocation (`attempt_deadline == None`): 30 s leaves ample margin over the
+/// slowest recorded 2.5.1 export (`export-thinking-turn`, 5.78 s) while still
+/// stopping a hung export when no runtime attempt deadline is armed.
+///
+/// When the runtime arms an attempt deadline (`ATTEMPT_DEADLINE_MONO_MS` in
+/// `Start.input`), [`export_deadline`] gives the export the full remaining
+/// monotonic budget ahead of [`crate::drivers::opencode::WATCHDOG_RESERVE`]
+/// without clamping to 30 s.
 const EXPORT_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Effective cutoff for `opencode session export` on `CLOCK_MONOTONIC`:
+/// - Armed (`Some(usable)`): uses the full remaining usable budget ahead of
+///   `WATCHDOG_RESERVE`, even when more than 30 s (or days) remain, so the
+///   driver never cuts short an export the watchdog still allows.
+/// - Unarmed (`None`): uses the independent `unarmed_limit`
+///   (`EXPORT_DEADLINE`) counted from `started`.
+fn export_deadline(
+    started: MonoInstant,
+    unarmed_limit: Duration,
+    attempt_deadline: Option<MonoInstant>,
+) -> MonoInstant {
+    match attempt_deadline {
+        Some(usable) => usable,
+        None => started.saturating_add(unarmed_limit),
+    }
+}
 
 /// Byte bound for one `opencode session export` stdout stream, matching the
 /// workspace's single transcript source cap (`TRANSCRIPT_SOURCE_CAP`).
@@ -342,7 +362,7 @@ fn export_bytes_with(
     limits: ExportLimits,
 ) -> Result<Vec<u8>, TurnError> {
     let started = MonoInstant::now();
-    let deadline = bounded_deadline(started, limits.deadline, attempt_deadline);
+    let deadline = export_deadline(started, limits.deadline, attempt_deadline);
     if started >= deadline {
         return Err(TurnError::ExportTimedOut);
     }
@@ -372,6 +392,26 @@ fn finish_export(
     boxed: bool,
     id: &str,
 ) -> Result<Vec<u8>, TurnError> {
+    finish_export_with(
+        child,
+        stderr,
+        read,
+        deadline,
+        boxed,
+        id,
+        StderrCapture::take_until,
+    )
+}
+
+fn finish_export_with(
+    child: &mut Spawned,
+    stderr: StderrCapture,
+    read: BoundedStdout,
+    deadline: MonoInstant,
+    boxed: bool,
+    id: &str,
+    take_stderr: impl FnOnce(StderrCapture, MonoInstant) -> CapturedStderr,
+) -> Result<Vec<u8>, TurnError> {
     let outcome = match read {
         BoundedStdout::Complete(bytes) => {
             match wait_bounded_exit_with(|| child.try_wait(), deadline) {
@@ -384,7 +424,7 @@ fn finish_export(
         BoundedStdout::ReadError => Err(TurnError::Export),
     };
     let captured = match &outcome {
-        Ok(_) => stderr.take_within(deadline.saturating_duration_since(MonoInstant::now())),
+        Ok(_) => take_stderr(stderr, deadline),
         Err(_) => {
             let _ = stop_harness(child);
             stderr.take(true)

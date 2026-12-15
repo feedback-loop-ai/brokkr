@@ -53,7 +53,7 @@ mod tree;
 pub mod usage;
 
 use attempts::{Attempt, Unspawned};
-use deadline::{Arm, Deadline, ForkDeadlineError, ForkedDeadline};
+use deadline::{Arm, Deadline, ForkDeadlineError};
 pub use deadline::{By, MonoInstant};
 pub use env::SpawnEnv;
 pub use evidence::{DriverStderr, Evidence};
@@ -329,7 +329,7 @@ impl DriverProcess {
             }),
         };
         let spawned = Attempt::spawn_at(&mut builder, host, at_fork);
-        let (mut child, attempt, forked) = spawned.map_err(|unspawned| {
+        let (mut child, attempt, deadline) = spawned.map_err(|unspawned| {
             let command = command.join(" ");
             match unspawned {
                 Unspawned::Table(source) => SpawnError::Unwatched { command, source },
@@ -347,7 +347,6 @@ impl DriverProcess {
             limits.stderr_bytes,
         );
         let timed_out = Arc::new(AtomicBool::new(false));
-        let deadline = forked.map(ForkedDeadline::arm);
         let watched = (&child, attempt.key(), host);
         let watchdog = deadline.map(|deadline| deadline.watch(&timed_out, watched));
         Ok(DriverProcess {

@@ -644,15 +644,20 @@ disables free models. [Controller's record](../evidence/adapters/opencode-cli-2-
 
 The engine builds a fresh HOME and XDG directories, writes a disabled
 service.json before making the config folder read-only, and gives
-each invocation `--standalone` and `--print-logs`. Before launching a
-turn, the driver probes `opencode --standalone --print-logs --version`
-in the same built environment: an unreadable version token still lets
-the launch proceed under decision 0149 when the probe never spawned or
-exited normally with complete stderr free of configuration warnings,
-whereas a spawned probe that was halted (by a signal, deadline, stdout
-cap or read failure), whose stderr was not read whole, or whose stderr
-carries a configuration normalization warning refuses before any turn
-spawns so a dropped configuration never runs on defaults. The PTY sockets live
+each invocation `--standalone` and `--print-logs`. On non-probe launches
+whose adapter seals measured MCP shapes or whose seat qualifies for
+kept-session rejoin (probe starts with `probe` set, and launches with
+neither sealed measured shapes nor rejoin qualification, are exempt in
+`version_check`), the driver probes `opencode --version --standalone
+--print-logs` in the same built environment before launching a turn: an
+unreadable version token still lets the launch proceed under decision
+0149 when the probe never spawned or exited normally with complete
+stderr free of configuration warnings, whereas a spawned probe that was
+halted (by a signal, deadline, stdout cap or read failure), whose stderr
+was not read whole, or whose stderr carries a configuration
+normalization warning refuses before any turn spawns so a dropped
+configuration never runs on defaults (an attempt whose deadline has
+already elapsed also refuses as timed out without spawning). The PTY sockets live
 under the seat's private temporary directory. The driver disables
 project and Claude configuration and passes the working directory's
 AGENTS.md as an absolute instruction path when present. A host with
@@ -674,8 +679,12 @@ web search, questions and Code Mode `execute` are denied.
 A turn must end with `step_finish` and reason `stop`. An error row,
 an auto-rejected permission request, or a configuration normalization
 warning refuses the turn. The driver reads `opencode session export
---standalone <id>` in the same private environment (bounded in wall-clock
-time and at the 32 MiB transcript source cap) and requires the
+--standalone --print-logs <id>` in the same private environment (bounded
+at the 32 MiB transcript source cap and in wall-clock time on
+`CLOCK_MONOTONIC`: when the runtime arms an attempt deadline, the export
+gets the full remaining monotonic budget ahead of the 500 ms watchdog
+reserve kept for retraction and checkpoint flush; without an armed
+attempt deadline, it uses an independent 30 s bound) and requires the
 session and all message model objects to agree with the pin, including
 effort. OpenCode 2.5 can omit `info.model` (and message `variant`) on an
 unpinned session and omits top-level `info.directory` (carrying the

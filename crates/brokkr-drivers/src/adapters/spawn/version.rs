@@ -44,7 +44,7 @@ pub(crate) const VERSION_PROBE_DEADLINE: Duration = Duration::from_secs(5);
 /// Compute the effective deadline for a bounded subcommand from `started`
 /// (taken before spawn), capped at `local_limit` and clamped inside
 /// `attempt_deadline` when the engine supplied an attempt budget.
-pub(crate) fn bounded_deadline(
+pub(super) fn bounded_deadline(
     started: MonoInstant,
     local_limit: Duration,
     attempt_deadline: Option<MonoInstant>,
@@ -282,6 +282,9 @@ pub(crate) fn observed_version_clean_with(
     lost::observing(|| {
         let started = MonoInstant::now();
         let deadline = bounded_deadline(started, limits.deadline, attempt_deadline);
+        if started >= deadline {
+            return CleanVersionProbe::Halted(VersionProbeHalt::TimedOut);
+        }
         let Ok(builder) = harness_command_clean(command, workdir, env, bindings) else {
             return CleanVersionProbe::NotSpawned;
         };
@@ -297,8 +300,7 @@ pub(crate) fn observed_version_clean_with(
         };
         match collect_bounded_version_until(&mut child, deadline, limits.output_cap) {
             Ok(version) => {
-                let captured =
-                    stderr.take_within(deadline.saturating_duration_since(MonoInstant::now()));
+                let captured = stderr.take_until(deadline);
                 CleanVersionProbe::Spawned {
                     version,
                     stderr: captured,
@@ -489,39 +491,24 @@ fn read_stdout_step(
     }
 }
 
-pub(super) fn read_bounded_stdout_with(
+/// Shared bounded stdout read loop for both `--version` probes (which poll
+/// `check_stop` for child signal death) and `session export` (which passes
+/// `|| None::<Infallible>`). Both enforce the exact same `CLOCK_MONOTONIC`
+/// deadline expiry rule (`now() >= deadline` -> `BoundedStdout::TimedOut`).
+fn read_stdout_until_on<S>(
     reader: &mut impl Read,
     mut wait_readable: impl FnMut(Duration) -> bool,
+    mut check_stop: impl FnMut() -> Option<S>,
+    now: impl Fn() -> MonoInstant,
     deadline: MonoInstant,
     output_cap: usize,
-) -> BoundedStdout {
+) -> Result<BoundedStdout, S> {
     let mut buf = Vec::new();
     loop {
-        let remaining = deadline.saturating_duration_since(MonoInstant::now());
-        if remaining.is_zero() {
-            return BoundedStdout::TimedOut;
+        if let Some(stop) = check_stop() {
+            return Err(stop);
         }
-        if let Some(done) =
-            read_stdout_step(reader, &mut buf, output_cap, remaining, &mut wait_readable)
-        {
-            return done;
-        }
-    }
-}
-
-pub(super) fn read_probe_stdout_with(
-    reader: &mut impl Read,
-    mut wait_readable: impl FnMut(Duration) -> bool,
-    mut check_signal: impl FnMut() -> Option<i32>,
-    deadline: MonoInstant,
-    output_cap: usize,
-) -> Result<BoundedStdout, i32> {
-    let mut buf = Vec::new();
-    loop {
-        if let Some(signal) = check_signal() {
-            return Err(signal);
-        }
-        let remaining = deadline.saturating_duration_since(MonoInstant::now());
+        let remaining = deadline.saturating_duration_since(now());
         if remaining.is_zero() {
             return Ok(BoundedStdout::TimedOut);
         }
@@ -531,6 +518,74 @@ pub(super) fn read_probe_stdout_with(
             return Ok(done);
         }
     }
+}
+
+pub(crate) fn read_bounded_stdout_on(
+    reader: &mut impl Read,
+    wait_readable: impl FnMut(Duration) -> bool,
+    now: impl Fn() -> MonoInstant,
+    deadline: MonoInstant,
+    output_cap: usize,
+) -> BoundedStdout {
+    let Ok(outcome) = read_stdout_until_on(
+        reader,
+        wait_readable,
+        || None::<std::convert::Infallible>,
+        now,
+        deadline,
+        output_cap,
+    );
+    outcome
+}
+
+pub(super) fn read_bounded_stdout_with(
+    reader: &mut impl Read,
+    wait_readable: impl FnMut(Duration) -> bool,
+    deadline: MonoInstant,
+    output_cap: usize,
+) -> BoundedStdout {
+    read_bounded_stdout_on(
+        reader,
+        wait_readable,
+        MonoInstant::now,
+        deadline,
+        output_cap,
+    )
+}
+
+pub(super) fn read_probe_stdout_on(
+    reader: &mut impl Read,
+    wait_readable: impl FnMut(Duration) -> bool,
+    check_signal: impl FnMut() -> Option<i32>,
+    now: impl Fn() -> MonoInstant,
+    deadline: MonoInstant,
+    output_cap: usize,
+) -> Result<BoundedStdout, i32> {
+    read_stdout_until_on(
+        reader,
+        wait_readable,
+        check_signal,
+        now,
+        deadline,
+        output_cap,
+    )
+}
+
+pub(super) fn read_probe_stdout_with(
+    reader: &mut impl Read,
+    wait_readable: impl FnMut(Duration) -> bool,
+    check_signal: impl FnMut() -> Option<i32>,
+    deadline: MonoInstant,
+    output_cap: usize,
+) -> Result<BoundedStdout, i32> {
+    read_probe_stdout_on(
+        reader,
+        wait_readable,
+        check_signal,
+        MonoInstant::now,
+        deadline,
+        output_cap,
+    )
 }
 
 pub(crate) fn wait_bounded_exit_with(

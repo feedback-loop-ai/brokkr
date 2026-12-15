@@ -14,8 +14,8 @@
 //! `CLOCK_MONOTONIC` again on every wake, so a thread descheduled anywhere
 //! in its wait kills at most one slice past the target or past its pause's
 //! end (fix rounds 0106b1r13, M1, and 0106b1r15, M2). A length's watchdog
-//! waits to the instant its arming plus that length names, on the same
-//! `CLOCK_MONOTONIC` clock end to end.
+//! checks and resolves its single target instant once at the fork and waits
+//! to that exact instant on the same `CLOCK_MONOTONIC` clock end to end.
 
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,9 +101,9 @@ impl MonoInstant {
     /// Add `length` to this instant, returning `None` if the sum cannot be
     /// represented in millisecond wire form (`u64`) on `CLOCK_MONOTONIC`.
     pub fn checked_add(self, length: Duration) -> Option<Self> {
-        let sum = self.0.checked_add(length)?;
-        u64::try_from(sum.as_millis()).ok()?;
-        Some(Self(sum))
+        let sum = Self(self.0.checked_add(length)?);
+        sum.checked_millis()?;
+        Some(sum)
     }
 
     /// Add `length` to this instant, saturating on overflow.
@@ -114,6 +114,10 @@ impl MonoInstant {
     /// Subtract `length` from this instant, saturating at zero.
     pub fn saturating_sub(self, length: Duration) -> Self {
         Self(self.0.saturating_sub(length))
+    }
+
+    pub(super) fn checked_millis(self) -> Option<u64> {
+        u64::try_from(self.0.as_millis()).ok()
     }
 
     pub(super) fn as_millis(self) -> u64 {
@@ -138,74 +142,55 @@ pub(super) enum ForkDeadlineError {
     Overflow { seconds: u64 },
 }
 
-/// A spawn's deadline once the fork check passed: an attempt's length whose
-/// clock arms after spawn and pipe setup, or a probe's absolute instant
-/// carried verbatim from [`By::kill`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ForkedDeadline {
-    After(Duration),
-    At { kill: MonoInstant, armed: Duration },
-}
-
-impl ForkedDeadline {
-    /// Arm the deadline after spawn and pipe setup finish. For `After`,
-    /// `CLOCK_MONOTONIC` is sampled once so the watchdog and
-    /// [`DriverProcess::deadline_mono_ms`] read that exact instant; for `At`,
-    /// [`By::kill`] is carried verbatim with no further clock sample.
-    pub(super) fn arm(self) -> Deadline {
-        self.arm_on(MonoInstant::now)
-    }
-
-    fn arm_on(self, mono_now: impl Fn() -> MonoInstant) -> Deadline {
-        match self {
-            Self::After(length) => Deadline {
-                kill: mono_now().saturating_add(length),
-                armed: length,
-            },
-            Self::At { kill, armed } => Deadline { kill, armed },
-        }
-    }
-}
-
 impl Arm<'_> {
-    /// Validate the spawn's deadline before the fork: `Err(Late)` for an
-    /// absolute deadline already past (which spawns nothing), and
-    /// `Err(Overflow)` for an attempt timeout length that cannot be
-    /// represented on the host's `CLOCK_MONOTONIC` (checked before any fork,
-    /// without arming the attempt's clock early).
+    /// Validate and resolve the spawn's single deadline target before the
+    /// fork: `Err(Late)` for an absolute deadline already past (which spawns
+    /// nothing), and `Err(Overflow)` for any target that cannot be represented
+    /// in millisecond wire form (`u64`) on the host's `CLOCK_MONOTONIC`.
+    ///
+    /// For `Arm::After`, `CLOCK_MONOTONIC` is sampled once before the fork and
+    /// added with [`MonoInstant::checked_add`]; that exact checked target is
+    /// carried verbatim to the watchdog and [`DriverProcess::deadline_mono_ms`]
+    /// with no second addition or silent saturation after spawn.
     ///
     /// For `Arm::By`, the caller's clock is read first, then `CLOCK_MONOTONIC`,
     /// so a deadline that passes while the caller's clock is read refuses the
-    /// spawn (fix round 0106b1r13, M1) while `by.kill` is carried verbatim and
-    /// never re-derived from a second clock.
-    pub(super) fn at_fork(self) -> Result<ForkedDeadline, ForkDeadlineError> {
+    /// spawn (fix round 0106b1r13, M1) while `by.kill` is verified
+    /// representable and carried verbatim without re-deriving from a second
+    /// clock.
+    pub(super) fn at_fork(self) -> Result<Deadline, ForkDeadlineError> {
         self.at_fork_on(MonoInstant::now)
     }
 
-    /// [`Arm::at_fork`] with an injected monotonic clock so clock ordering and
-    /// overflow are proved on no wall time (fix round 0106b1r14, M2).
-    fn at_fork_on(
-        self,
-        mono_now: impl Fn() -> MonoInstant,
-    ) -> Result<ForkedDeadline, ForkDeadlineError> {
+    /// [`Arm::at_fork`] with an injected monotonic clock so clock ordering,
+    /// single-target resolution, and overflow are proved on no wall time (fix
+    /// round 0106b1r14, M2).
+    fn at_fork_on(self, mono_now: impl Fn() -> MonoInstant) -> Result<Deadline, ForkDeadlineError> {
         match self {
             Arm::After(length) => {
-                mono_now()
+                let kill = mono_now()
                     .checked_add(length)
                     .ok_or(ForkDeadlineError::Overflow {
                         seconds: length.as_secs(),
                     })?;
-                Ok(ForkedDeadline::After(length))
+                Ok(Deadline {
+                    kill,
+                    armed: length,
+                })
             }
             Arm::By(by) => {
                 let left = (by.left)();
                 let ahead = mono_now() < by.kill;
-                left.filter(|_| ahead)
-                    .map(|armed| ForkedDeadline::At {
-                        kill: by.kill,
-                        armed,
-                    })
-                    .ok_or(ForkDeadlineError::Late)
+                let armed = left.filter(|_| ahead).ok_or(ForkDeadlineError::Late)?;
+                by.kill
+                    .checked_millis()
+                    .ok_or(ForkDeadlineError::Overflow {
+                        seconds: armed.as_secs(),
+                    })?;
+                Ok(Deadline {
+                    kill: by.kill,
+                    armed,
+                })
             }
         }
     }

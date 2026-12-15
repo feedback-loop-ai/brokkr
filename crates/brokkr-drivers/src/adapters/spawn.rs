@@ -19,13 +19,14 @@ mod version_tests;
 use cpu::{budget_with_affinity, run_with_cpu_budget};
 pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
 pub(crate) use version::{
-    bounded_deadline, observed_version_clean, observed_version_in, planning_probe_workdir,
-    read_bounded_pipe, resolve_program, wait_bounded_exit_with, BoundedStdout, CleanVersionProbe,
-    CleanVersionProbeFn, VersionCacheGuard, VersionProbeHalt,
+    observed_version_clean, observed_version_in, planning_probe_workdir, read_bounded_pipe,
+    resolve_program, wait_bounded_exit_with, BoundedStdout, CleanVersionProbe, CleanVersionProbeFn,
+    VersionCacheGuard, VersionProbeHalt,
 };
 #[cfg(test)]
 pub(crate) use version::{
-    observed_version_clean_with, observed_version_with, VersionProbeCommand, VersionProbeLimits,
+    observed_version_clean_with, observed_version_with, read_bounded_stdout_on,
+    VersionProbeCommand, VersionProbeLimits,
 };
 
 pub(crate) use super::stderr::StderrCapture;

@@ -10,8 +10,9 @@ use brokkr_protocol::process::MonoInstant;
 use rustix::process::{test_kill_process, Pid};
 
 use super::version::{
-    observed_version_bounded, observed_version_clean, observed_version_clean_with,
-    planning_probe_workdir, read_bounded_stdout_with, read_probe_stdout_with, resolve_program,
+    bounded_deadline, observed_version_bounded, observed_version_clean,
+    observed_version_clean_with, planning_probe_workdir, read_bounded_stdout_on,
+    read_bounded_stdout_with, read_probe_stdout_on, read_probe_stdout_with, resolve_program,
     wait_bounded_exit_with, BoundedStdout, CleanVersionProbe, VersionProbeCommand,
     VersionProbeLimits, VERSION_PROBE_OUTPUT_CAP,
 };
@@ -384,15 +385,6 @@ exit 1
 fn observed_version_clean_bounds_stderr_and_joins_slow_drain_on_normal_exit() {
     use std::collections::BTreeMap;
 
-    struct KillOnDrop(Option<i32>);
-    impl Drop for KillOnDrop {
-        fn drop(&mut self) {
-            if let Some(pid) = self.0.and_then(Pid::from_raw) {
-                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-            }
-        }
-    }
-
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let env = BTreeMap::new();
@@ -404,6 +396,9 @@ fn observed_version_clean_bounds_stderr_and_joins_slow_drain_on_normal_exit() {
         shell_quote(&pid_file.display().to_string())
     );
     let bin = executable(root, "clean-descendant", &script);
+    let guard = DescendantGuard {
+        pid_file: &pid_file,
+    };
     let started = Instant::now();
     let CleanVersionProbe::Spawned { version, stderr } = observed_version_clean_with(
         &[bin],
@@ -420,11 +415,10 @@ fn observed_version_clean_bounds_stderr_and_joins_slow_drain_on_normal_exit() {
         panic!("expected spawned probe");
     };
     let elapsed = started.elapsed();
-    let _guard = KillOnDrop(
-        std::fs::read_to_string(&pid_file)
-            .ok()
-            .and_then(|s| s.trim().parse().ok()),
-    );
+    let pid = guard
+        .kill_and_wait()
+        .expect("descendant PID file must be recorded");
+    assert_eq!(test_kill_process(pid), Err(rustix::io::Errno::SRCH));
     assert_eq!(version.as_deref(), Some("2.5.1"));
     assert!(
         elapsed < Duration::from_secs(2),
@@ -456,12 +450,12 @@ fn bounded_deadline_and_clean_probe_version_cover_all_bounds_and_variants() {
 
     // Without an attempt deadline, uses the full local limit.
     assert_eq!(
-        super::bounded_deadline(started, local, None),
+        bounded_deadline(started, local, None),
         started.saturating_add(local)
     );
     // Long attempt deadline caps at local limit.
     assert_eq!(
-        super::bounded_deadline(
+        bounded_deadline(
             started,
             local,
             Some(started.saturating_add(Duration::from_secs(3600)))
@@ -470,7 +464,7 @@ fn bounded_deadline_and_clean_probe_version_cover_all_bounds_and_variants() {
     );
     // Tight attempt deadline clamps to the remaining wall clock.
     assert_eq!(
-        super::bounded_deadline(
+        bounded_deadline(
             started,
             local,
             Some(started.saturating_add(Duration::from_secs(2)))
@@ -478,12 +472,9 @@ fn bounded_deadline_and_clean_probe_version_cover_all_bounds_and_variants() {
         started.saturating_add(Duration::from_secs(2))
     );
     // Exhausted or already-past attempt deadline yields no usable time past started.
+    assert_eq!(bounded_deadline(started, local, Some(started)), started);
     assert_eq!(
-        super::bounded_deadline(started, local, Some(started)),
-        started
-    );
-    assert_eq!(
-        super::bounded_deadline(
+        bounded_deadline(
             started,
             local,
             Some(started.saturating_sub(Duration::from_secs(5)))
@@ -691,6 +682,33 @@ fn finish_bounded_version_reports_read_error_and_signal_after_stdout_eof() {
     );
 }
 
+struct DescendantGuard<'a> {
+    pid_file: &'a Path,
+}
+
+impl DescendantGuard<'_> {
+    fn kill_and_wait(&self) -> Option<Pid> {
+        let pid_text = std::fs::read_to_string(self.pid_file).ok()?;
+        let raw = pid_text.trim().parse::<i32>().ok()?;
+        let pid = Pid::from_raw(raw)?;
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        let until = MonoInstant::now().saturating_add(Duration::from_secs(2));
+        while MonoInstant::now() < until {
+            match test_kill_process(pid) {
+                Err(rustix::io::Errno::SRCH) => break,
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        Some(pid)
+    }
+}
+
+impl Drop for DescendantGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.kill_and_wait();
+    }
+}
+
 #[test]
 fn observed_version_clean_reports_sigterm_immediately_when_descendant_holds_stdout() {
     let dir = tempfile::tempdir().unwrap();
@@ -720,20 +738,16 @@ fn observed_version_clean_reports_sigterm_immediately_when_descendant_holds_stdo
         root,
         "clean-sigterm-held-stdout",
         &format!(
-            "#!/bin/sh\nsleep 10 </dev/null 2>/dev/null &\nprintf %s\n \"$!\" > {}\nkill -TERM $$\n",
+            "#!/bin/sh\nsleep 10 </dev/null 2>/dev/null &\nprintf '%s\\n' \"$!\" > {}\nkill -TERM $$\n",
             shell_quote(&held_pid.display().to_string()),
         ),
     );
+    let guard = DescendantGuard {
+        pid_file: &held_pid,
+    };
     let t0 = MonoInstant::now();
     let probe = observed_version_clean(&[held_sigterm], root, &env, &[], None);
     let elapsed = MonoInstant::now().saturating_duration_since(t0);
-    if let Ok(pid_text) = std::fs::read_to_string(&held_pid) {
-        if let Ok(raw) = pid_text.trim().parse::<i32>() {
-            if let Some(pid) = Pid::from_raw(raw) {
-                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-            }
-        }
-    }
     assert!(
         matches!(
             probe,
@@ -745,5 +759,176 @@ fn observed_version_clean_reports_sigterm_immediately_when_descendant_holds_stdo
     assert!(
         elapsed < Duration::from_secs(2),
         "held-stdout SIGTERM must refuse well before the 5 s deadline (took {elapsed:?})"
+    );
+    let pid = guard
+        .kill_and_wait()
+        .expect("descendant PID file must contain the formatted background PID");
+    assert_eq!(
+        test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH),
+        "held-stdout descendant {pid:?} must be cleaned up"
+    );
+
+    let panic_pid_file = root.join("panic-child.pid");
+    let panic_child = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"sleep 10 </dev/null >/dev/null 2>&1 & printf '%s\n' "$!""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(panic_child.status.success());
+    let panic_pid = Pid::from_raw(
+        String::from_utf8(panic_child.stdout)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap(),
+    )
+    .expect("spawned sleeper PID must be positive");
+    std::fs::write(&panic_pid_file, format!("{}\n", panic_pid.as_raw_nonzero())).unwrap();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = DescendantGuard {
+            pid_file: &panic_pid_file,
+        };
+        panic!("simulated assertion failure");
+    }));
+    assert!(unwound.is_err(), "simulated assertion failure must unwind");
+    assert_eq!(
+        test_kill_process(panic_pid),
+        Err(rustix::io::Errno::SRCH),
+        "DescendantGuard must clean up the background child even on assertion failure"
+    );
+}
+
+#[test]
+fn probe_and_export_read_paths_share_consistent_deadline_expiry() {
+    use std::cell::Cell;
+
+    let base = MonoInstant::from_millis(80_000);
+    let deadline = base.saturating_add(Duration::from_millis(500));
+
+    let expired_cases = || {
+        [
+            VecDeque::new(),
+            VecDeque::from([Step::Err(ErrorKind::WouldBlock)]),
+            VecDeque::from([Step::Bytes(b"late\n".to_vec())]),
+        ]
+    };
+    for (export_steps, probe_steps) in expired_cases().into_iter().zip(expired_cases()) {
+        let mut export_late = MockReader(export_steps);
+        assert_eq!(
+            read_bounded_stdout_on(
+                &mut export_late,
+                |_| panic!("export must not poll at expired deadline"),
+                || deadline,
+                deadline,
+                64,
+            ),
+            BoundedStdout::TimedOut
+        );
+        let mut probe_late = MockReader(probe_steps);
+        assert_eq!(
+            read_probe_stdout_on(
+                &mut probe_late,
+                |_| panic!("probe must not poll at expired deadline"),
+                || None,
+                || deadline,
+                deadline,
+                64,
+            ),
+            Ok(BoundedStdout::TimedOut)
+        );
+    }
+
+    let mut probe_signalled = MockReader(VecDeque::from([Step::Err(ErrorKind::WouldBlock)]));
+    assert_eq!(
+        read_probe_stdout_on(
+            &mut probe_signalled,
+            |_| panic!("signalled probe must not poll"),
+            || Some(libc::SIGTERM),
+            || deadline,
+            deadline,
+            64,
+        ),
+        Err(libc::SIGTERM)
+    );
+
+    for is_probe in [false, true] {
+        let clock = Cell::new(base);
+        let mut reader = MockReader(VecDeque::from([
+            Step::Err(ErrorKind::WouldBlock),
+            Step::Bytes(b"too late".to_vec()),
+        ]));
+        if is_probe {
+            assert_eq!(
+                read_probe_stdout_on(
+                    &mut reader,
+                    |slice| {
+                        assert_eq!(slice, Duration::from_millis(50));
+                        clock.set(deadline);
+                        true
+                    },
+                    || None,
+                    || clock.get(),
+                    deadline,
+                    64,
+                ),
+                Ok(BoundedStdout::TimedOut)
+            );
+        } else {
+            assert_eq!(
+                read_bounded_stdout_on(
+                    &mut reader,
+                    |slice| {
+                        assert_eq!(slice, Duration::from_millis(50));
+                        clock.set(deadline);
+                        true
+                    },
+                    || clock.get(),
+                    deadline,
+                    64,
+                ),
+                BoundedStdout::TimedOut
+            );
+        }
+    }
+}
+
+#[test]
+fn observed_version_clean_refuses_already_expired_attempt_deadline_before_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let marker = root.join("probe.spawned");
+    let script = executable(
+        root,
+        "never-spawned-probe",
+        &format!(
+            "#!/bin/sh\n: > {}\nprintf 'opencode v2.5.1\\n'\n",
+            shell_quote(&marker.display().to_string()),
+        ),
+    );
+    let env = std::collections::BTreeMap::new();
+    let expired = MonoInstant::now();
+    let probe = observed_version_clean(&[script], root, &env, &[], Some(expired));
+    assert!(
+        matches!(
+            probe,
+            CleanVersionProbe::Halted(super::VersionProbeHalt::TimedOut)
+        ),
+        "expired attempt_deadline must return Halted(TimedOut) before spawn, got {probe:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "expired attempt_deadline must not spawn the version probe"
+    );
+    let missing = root.join("missing-probe").display().to_string();
+    let missing_probe = observed_version_clean(&[missing], root, &env, &[], Some(expired));
+    assert!(
+        matches!(
+            missing_probe,
+            CleanVersionProbe::Halted(super::VersionProbeHalt::TimedOut)
+        ),
+        "expired attempt_deadline must return Halted(TimedOut) even before binary lookup, got {missing_probe:?}"
     );
 }

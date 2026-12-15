@@ -2,6 +2,14 @@ use super::*;
 use crate::adapters::tests::binding;
 use crate::adapters::Step;
 
+fn spawn_quiet(bin: &str) -> Spawned {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::process::spawned::spawn(&mut cmd).unwrap()
+}
+
 #[test]
 fn finish_export_classifies_stdout_bounds_exit_timeout_and_stderr_end() {
     use crate::adapters::spawn::{capture_reader, capture_settled_probe};
@@ -23,13 +31,7 @@ exec sleep 30
 ",
     );
     let far = MonoInstant::now().saturating_add(Duration::from_secs(5));
-    let spawn = |bin: &str| {
-        let mut cmd = std::process::Command::new(bin);
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        crate::process::spawned::spawn(&mut cmd).unwrap()
-    };
+    let spawn = spawn_quiet;
 
     // Normal exit with complete stdout and EOF stderr succeeds.
     let mut child = spawn(&ok_bin);
@@ -760,4 +762,189 @@ fn ten_second_attempt_spawns_export_within_remaining_budget_minus_reserve() {
     );
     assert!(spawned_marker.exists(), "export must have been spawned");
     assert!(!bytes.is_empty());
+}
+
+#[test]
+fn finish_export_stops_stderr_wait_at_common_monotonic_deadline_after_stall() {
+    use std::cell::Cell;
+
+    use crate::adapters::spawn::capture_settled_probe;
+    use crate::drivers::opencode::{usable_deadline, WATCHDOG_RESERVE};
+    use crate::drivers::tests::helpers::executable;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ok_bin = executable(dir.path(), "ok", "#!/bin/sh\nexit 0\n");
+    let mut child = spawn_quiet(&ok_bin);
+
+    let started = MonoInstant::now();
+    let watchdog = started.saturating_add(Duration::from_secs(5));
+    let cutoff = usable_deadline(watchdog);
+    assert_eq!(watchdog.saturating_duration_since(cutoff), WATCHDOG_RESERVE);
+
+    let (stderr, probe) = capture_settled_probe();
+    let clock = Cell::new(started.saturating_add(Duration::from_millis(200)));
+    let mut waits = Vec::new();
+    let mut seen_deadline = None;
+    let err = finish_export_with(
+        &mut child,
+        stderr,
+        BoundedStdout::Complete(b"ok".to_vec()),
+        cutoff,
+        false,
+        "ses_1",
+        |stderr, passed_deadline| {
+            seen_deadline = Some(passed_deadline);
+            stderr.take_until_on_clock(
+                passed_deadline,
+                || clock.get(),
+                |slice| {
+                    waits.push(slice);
+                    clock.set(passed_deadline.saturating_add(Duration::from_millis(15)));
+                },
+            )
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(seen_deadline, Some(cutoff));
+    assert_eq!(
+        waits,
+        vec![Duration::from_millis(10)],
+        "stalled stderr wait must re-check CLOCK_MONOTONIC after one slice instead of waiting out 4.3 s"
+    );
+    assert!(
+        watchdog.saturating_duration_since(clock.get()) > Duration::from_millis(400),
+        "watchdog reserve must remain intact for retraction and checkpoint flush"
+    );
+    probe.assert_settled();
+    assert!(matches!(err, TurnError::Export), "{err:?}");
+}
+
+#[test]
+fn export_deadline_distinguishes_armed_over_30s_and_unarmed_regimes() {
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+    use std::io::{self, ErrorKind, Read};
+
+    use crate::adapters::spawn::read_bounded_stdout_on;
+    use crate::drivers::opencode::{usable_deadline, WATCHDOG_RESERVE};
+
+    struct SteppedReader(VecDeque<Result<Vec<u8>, ErrorKind>>);
+    impl Read for SteppedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some(Ok(bytes)) => {
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    Ok(n)
+                }
+                Some(Err(kind)) => Err(io::Error::new(kind, "step")),
+            }
+        }
+    }
+
+    let started = MonoInstant::from_millis(100_000);
+
+    let watchdog_60s = started.saturating_add(Duration::from_secs(60));
+    let usable_60s = usable_deadline(watchdog_60s);
+    let armed_60s = export_deadline(started, EXPORT_DEADLINE, Some(usable_60s));
+    assert_eq!(armed_60s, usable_60s);
+    assert_eq!(
+        armed_60s.saturating_duration_since(started),
+        Duration::from_secs(60) - WATCHDOG_RESERVE
+    );
+
+    let eight_days = Duration::from_secs(8 * 24 * 60 * 60);
+    let usable_8d = usable_deadline(started.saturating_add(eight_days));
+    assert_eq!(
+        export_deadline(started, EXPORT_DEADLINE, Some(usable_8d)),
+        usable_8d
+    );
+
+    let clock = Cell::new(started);
+    let mut slow_armed = SteppedReader(VecDeque::from([
+        Err(ErrorKind::WouldBlock),
+        Ok(b"{\"ok\":true}".to_vec()),
+    ]));
+    let out = read_bounded_stdout_on(
+        &mut slow_armed,
+        |_| {
+            clock.set(started.saturating_add(Duration::from_secs(45)));
+            true
+        },
+        || clock.get(),
+        armed_60s,
+        EXPORT_OUTPUT_CAP,
+    );
+    assert_eq!(out, BoundedStdout::Complete(b"{\"ok\":true}".to_vec()));
+
+    let mut stalled_armed = SteppedReader(VecDeque::from([Err(ErrorKind::WouldBlock)]));
+    let timed_out = read_bounded_stdout_on(
+        &mut stalled_armed,
+        |_| panic!("must not poll once armed cutoff is reached"),
+        || armed_60s,
+        armed_60s,
+        EXPORT_OUTPUT_CAP,
+    );
+    assert_eq!(timed_out, BoundedStdout::TimedOut);
+    assert_eq!(
+        watchdog_60s.saturating_duration_since(armed_60s),
+        WATCHDOG_RESERVE
+    );
+
+    let usable_short = usable_deadline(started.saturating_add(Duration::from_millis(1_200)));
+    assert_eq!(
+        export_deadline(started, EXPORT_DEADLINE, Some(usable_short)),
+        usable_short
+    );
+}
+
+#[test]
+fn export_deadline_keeps_independent_30s_bound_when_unarmed() {
+    use std::collections::VecDeque;
+    use std::io::{self, Read};
+
+    use crate::adapters::spawn::read_bounded_stdout_on;
+
+    struct OneChunk(VecDeque<Vec<u8>>);
+    impl Read for OneChunk {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some(bytes) => {
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    Ok(n)
+                }
+            }
+        }
+    }
+
+    let started = MonoInstant::from_millis(100_000);
+    let unarmed = export_deadline(started, EXPORT_DEADLINE, None);
+    assert_eq!(unarmed, started.saturating_add(EXPORT_DEADLINE));
+
+    let mut just_in_time = OneChunk(VecDeque::from([b"ok".to_vec()]));
+    assert_eq!(
+        read_bounded_stdout_on(
+            &mut just_in_time,
+            |_| true,
+            || started.saturating_add(Duration::from_millis(29_999)),
+            unarmed,
+            EXPORT_OUTPUT_CAP,
+        ),
+        BoundedStdout::Complete(b"ok".to_vec())
+    );
+    let mut past_unarmed = OneChunk(VecDeque::from([b"late".to_vec()]));
+    assert_eq!(
+        read_bounded_stdout_on(
+            &mut past_unarmed,
+            |_| panic!("must not poll past unarmed 30 s bound"),
+            || started.saturating_add(EXPORT_DEADLINE),
+            unarmed,
+            EXPORT_OUTPUT_CAP,
+        ),
+        BoundedStdout::TimedOut
+    );
 }
