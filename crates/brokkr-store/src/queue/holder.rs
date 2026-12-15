@@ -128,9 +128,10 @@ impl Store {
         // Asked before the write lock is taken, never under it.
         let host = crate::origin::local_host();
         let conn = &mut self.conn;
-        patiently("dispatch_hold", self.patience, &self.path, || {
+        let gen = patiently("dispatch_hold", self.patience, &self.path, || {
             in_step(conn, |tx| hold_in(tx, host.as_deref(), pid))
-        })
+        })?;
+        Ok(gen)
     }
 
     /// The journal's latest dispatcher, as its holder row records it: its

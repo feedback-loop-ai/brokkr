@@ -9,7 +9,7 @@
 //! releases each deferred candidate's row lock before the next offer.
 //! A candidate locked by another writer is skipped.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 
 use brokkr_store::ports::{
@@ -32,15 +32,23 @@ use crate::locks::{advisory_key, lock_advisory_xact};
 use crate::schema::{current_schema, decode_pg_text, encode_pg_text};
 use crate::wire::{PgClient, ROLLBACK_CANDIDATE_SQL};
 
+/// Ports proved to share the live server and session context of coordination.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ColocatedPorts {
+    pub(crate) event_log: bool,
+    pub(crate) projections: bool,
+}
+
 /// The coordination connection, and the thread whose claim holds it. A
 /// claim runs its judge with the connection locked, and the lock is not
 /// reentrant: a call the judge makes back on that thread is refused as
 /// [`QueueRefusal::Reentered`], never left waiting for its own claim
 /// (decision 0130 ruling 1). Every other thread waits for the connection.
 pub(crate) struct CoordinationClient {
-    client: Mutex<PgClient>,
+    client: Arc<Mutex<PgClient>>,
     claimant: Mutex<Option<ThreadId>>,
     config: PgConfig,
+    colocated: ColocatedPorts,
 }
 
 /// Names this thread as the claimant until it is dropped, a judge's panic
@@ -58,16 +66,25 @@ impl Drop for Claiming<'_> {
 }
 
 impl CoordinationClient {
-    pub(crate) fn new(client: Mutex<PgClient>, config: PgConfig) -> Self {
+    pub(crate) fn new(
+        client: Arc<Mutex<PgClient>>,
+        config: PgConfig,
+        colocated: ColocatedPorts,
+    ) -> Self {
         Self {
             client,
             claimant: Mutex::new(None),
             config,
+            colocated,
         }
     }
 
     pub(crate) fn config(&self) -> &PgConfig {
         &self.config
+    }
+
+    pub(crate) fn colocated(&self) -> ColocatedPorts {
+        self.colocated
     }
 
     /// The connection, once no other thread holds it.

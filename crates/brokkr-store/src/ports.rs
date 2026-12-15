@@ -16,7 +16,6 @@
 //! [`Journal`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::num::NonZeroU32;
 
 use brokkr_core::canonical::ZERO_HASH;
@@ -46,6 +45,8 @@ mod fs_paths;
 #[cfg(unix)]
 pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
+mod lock;
+pub use lock::{EntryPin, LivenessProbe, PortLock, PortLockOutcome, SessionPorts};
 mod open_sqlite;
 use open_sqlite::{open_standalone_store, read_only_store};
 mod owned_sqlite;
@@ -499,47 +500,6 @@ pub fn lease_text(worker: &str, generation: Generation) -> String {
     format!("{}:{worker}", generation.0)
 }
 
-/// Owned backend lock guard (such as a PostgreSQL session advisory lock held on
-/// a dedicated connection) released automatically when dropped (decision 0071
-/// ruling 2 closure seam).
-pub struct PortLock {
-    release: Option<Box<dyn FnOnce() + Send>>,
-}
-
-impl PortLock {
-    /// Wrap a release closure invoked once on drop.
-    pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
-        Self {
-            release: Some(Box::new(release)),
-        }
-    }
-}
-
-impl Drop for PortLock {
-    fn drop(&mut self) {
-        self.release.take().expect("PortLock dropped once")();
-    }
-}
-
-impl fmt::Debug for PortLock {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PortLock").finish_non_exhaustive()
-    }
-}
-
-/// Outcome of attempting to acquire a backend-level run or dispatch lock
-/// through [`CoordinationStore`] (decision 0071 ruling 3).
-#[derive(Debug)]
-pub enum PortLockOutcome {
-    /// This caller acquired the lock and holds it until the guard drops.
-    Acquired(PortLock),
-    /// Another active process or session holds the lock.
-    Contended,
-    /// This backend relies on local filesystem locks (`flock`) beside its
-    /// configured local path rather than remote session locks.
-    LocalFilesystem,
-}
-
 /// Queue claim lease fenced atomically with [`EventLog::create_run_with_events_fenced`]
 /// on co-located backends such as PostgreSQL and SQLite (decision 0148).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -574,40 +534,6 @@ pub fn has_wait_event(envelopes: &[EventEnvelope]) -> bool {
             EventType::EffectFailed | EventType::EffectIndeterminate
         ) && envelope.payload.get("waits").is_some()
     })
-}
-
-/// Owning store instance identity carried by storage ports whose route fencing
-/// requires all three journal components to belong to one store instance
-/// (decision 0156, 2026-12-15 ruling).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PortStoreIdentity {
-    /// Port imposes no single-store pairing requirement (filesystem, SQLite,
-    /// HTTP, or test doubles).
-    Any,
-    /// Port is owned by one store instance identified by its runtime UUID
-    /// (such as a `PgStore` or components split via `PgStore::into_dyn_journal`).
-    Owned(uuid::Uuid),
-    /// Standalone PostgreSQL handle opened outside a `PgStore`, refused when
-    /// composed into a [`Journal`] or used in a fenced append.
-    Standalone,
-}
-
-/// Verify that an [`EventLog`], [`ProjectionStore`], and [`CoordinationStore`]
-/// form a supported topology (decision 0156, 2026-12-15 ruling).
-pub fn check_port_topology(
-    event_log: PortStoreIdentity,
-    projections: PortStoreIdentity,
-    coordination: PortStoreIdentity,
-) -> Result<(), StoreError> {
-    match (event_log, projections, coordination) {
-        (PortStoreIdentity::Any, PortStoreIdentity::Any, PortStoreIdentity::Any) => Ok(()),
-        (PortStoreIdentity::Owned(a), PortStoreIdentity::Owned(b), PortStoreIdentity::Owned(c))
-            if a == b && b == c =>
-        {
-            Ok(())
-        }
-        _ => Err(crate::TopologyRefusal::MixedStoreHandles.into()),
-    }
 }
 
 /// Persistence seam for durable per-run manifests and append-only event
@@ -810,7 +736,10 @@ pub trait ProjectionStore {
 }
 
 mod checks;
-pub use checks::{CallbackCheckUnsupported, CooldownLockCheck, LockProofLost, RebuildCheck};
+pub use checks::{
+    check_port_topology, CallbackCheckUnsupported, CooldownLockCheck, LockProofLost,
+    PortStoreIdentity, RebuildCheck,
+};
 
 /// Persistence seam for mutable operational coordination state — the
 /// dispatcher queue and active provider cooldowns (decision 0128 rulings 1
@@ -1111,6 +1040,20 @@ pub trait CoordinationStore {
         generation: Generation,
         expected_lease: &str,
         reason: &str,
+    ) -> Result<(), StoreError> {
+        self.queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, None)
+    }
+
+    /// [`Self::queue_adopt_port`], pinning the pre-resolved queue-entry state
+    /// inside the committing transaction when supplied (decision 0156 ruling 4).
+    fn queue_adopt_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        expected_lease: &str,
+        reason: &str,
+        pin: Option<&EntryPin>,
     ) -> Result<(), StoreError>;
 
     /// Record that a driver has been spawned for linked `entry` under
@@ -1122,6 +1065,19 @@ pub trait CoordinationStore {
         worker: &str,
         generation: Generation,
         reason: &str,
+    ) -> Result<(), StoreError> {
+        self.queue_spawn_port_pinned(entry, worker, generation, reason, None)
+    }
+
+    /// [`Self::queue_spawn_port`], pinning the pre-resolved queue-entry state
+    /// inside the committing transaction when supplied (decision 0156 ruling 4).
+    fn queue_spawn_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        reason: &str,
+        pin: Option<&EntryPin>,
     ) -> Result<(), StoreError>;
 
     /// Return whether `entry`'s latest claim already has a recorded `spawn`
@@ -1172,8 +1128,28 @@ pub trait CoordinationStore {
 
     /// Reconcile pending writers and return the number of cooldowns inserted.
     fn sync_pending_cooldowns(&self, load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
+        self.sync_pending_cooldowns_for(None, load_pending)
+    }
+
+    /// Preflight lock liveness and session routing for a scoped cooldown sync
+    /// without mutating state. Local stores accept by default; remote backends
+    /// forward the check upstream.
+    fn preflight_sync_cooldowns(&self, _runs: &[String]) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Reconcile pending writers for the verified run subjects, or all runs
+    /// when no subject check was needed.
+    fn sync_pending_cooldowns_for(
+        &self,
+        runs: Option<&[String]>,
+        load_pending: PendingEvents<'_>,
+    ) -> Result<u64, StoreError> {
         let mut inserted = 0;
         for (run_id, target_seq) in self.pending_cooldown_runs()? {
+            if runs.is_some_and(|runs| !runs.contains(&run_id)) {
+                continue;
+            }
             let events = load_pending(&run_id, None)?;
             inserted += self.apply_cooldowns(&run_id, &events)?;
             let head_seq = events.last().map_or(0, |e| e.seq);
@@ -1184,17 +1160,18 @@ pub trait CoordinationStore {
         Ok(inserted)
     }
 
-    /// Like [`Self::sync_pending_cooldowns`], invoking `check_lock` right
+    /// Like [`Self::sync_pending_cooldowns_for`], invoking `check_lock` right
     /// before the backend try-locks its cool-down append lock. Backends that
     /// never try-lock a cool-down append lock do not invoke `check_lock`.
     /// The default checks before calling the original port.
     fn sync_pending_cooldowns_checked(
         &self,
+        runs: Option<&[String]>,
         load_pending: PendingEvents<'_>,
         mut check_lock: CooldownLockCheck<'_>,
     ) -> Result<u64, StoreError> {
         check_lock.check()?;
-        self.sync_pending_cooldowns(load_pending)
+        self.sync_pending_cooldowns_for(runs, load_pending)
     }
 
     /// Conditionally clear `run_id`'s pending-cooldown marker only if its

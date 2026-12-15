@@ -33,9 +33,17 @@ pub enum HttpStoreError {
     /// A token that is empty, too long, or not visible ASCII.
     #[error("a store token is 1 to {max} visible ASCII characters", max = crate::token::TOKEN_MAX)]
     TokenShape,
+    /// A token file line without exactly one scope and one digest.
+    #[error(
+        "token file line {0}: expected a read, worker or admin scope and a SHA-256 hex digest"
+    )]
+    TokenLine(usize),
     /// A server configured without any token.
     #[error("the store server holds no token, so it would admit no request")]
     NoTokens,
+    /// A server configured with a zero request-body bound.
+    #[error("the store server's body_max must be at least 1 byte")]
+    ZeroBodyMax,
     /// The request did not reach the store, or its answer did not arrive.
     #[error("the store at {op} could not be reached: {source}")]
     Transport {
@@ -56,6 +64,25 @@ pub enum HttpStoreError {
         op: &'static str,
         status: u16,
         refusal: String,
+    },
+    /// A single request payload exceeded the store's request-body bound
+    /// (`body_max` is `None` when the refusing peer did not advertise its limit).
+    #[error("{}", body_too_large_display(op, *bytes, *body_max))]
+    BodyTooLarge {
+        op: &'static str,
+        bytes: usize,
+        body_max: Option<usize>,
+    },
+    /// A chunked cool-down sync failed after earlier chunks had already committed.
+    #[error(
+        "the chunked sync-pending committed {committed} event(s) across {chunks} chunk(s) before \
+         failing: {source}"
+    )]
+    PartialSync {
+        committed: u64,
+        chunks: usize,
+        #[source]
+        source: Box<StoreError>,
     },
     /// The store's answer is not the JSON the contract promises.
     #[error("the store's answer to {op} is not the JSON the contract promises: {source}")]
@@ -99,5 +126,18 @@ impl From<HttpStoreError> for StoreError {
     /// [`HttpStoreError`] a caller may downcast to.
     fn from(err: HttpStoreError) -> Self {
         StoreError::Io(io::Error::other(err))
+    }
+}
+
+fn body_too_large_display(op: &'static str, bytes: usize, body_max: Option<usize>) -> String {
+    match body_max {
+        Some(limit) => format!(
+            "the store refused {op} because the request body ({bytes} bytes) exceeds its body_max \
+             bound ({limit} bytes)"
+        ),
+        None => format!(
+            "the store refused {op} because the request body ({bytes} bytes) exceeds its \
+             unadvertised body_max bound"
+        ),
     }
 }

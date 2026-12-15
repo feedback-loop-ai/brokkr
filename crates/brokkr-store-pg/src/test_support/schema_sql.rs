@@ -412,6 +412,7 @@ pub(super) fn exec_ddl_or_lock(
             .next()
             .expect("CREATE TABLE names a table");
         db.created_tables.insert(table_name.to_string());
+        db.omit_tables.remove(table_name);
         return Some(Ok((vec![], "CREATE TABLE".into())));
     }
 

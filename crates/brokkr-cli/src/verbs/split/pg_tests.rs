@@ -264,6 +264,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: Some(pg3.url()),
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: None,
@@ -280,6 +281,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: Some(format!("fs:{}", split_dir.display())),
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: None,
@@ -297,6 +299,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: Some(format!("sqlite:{}", db_path.display())),
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: None,
@@ -317,6 +320,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: Some(format!("fs:{}", split_dir.display())),
+            secrets_file: None,
             journal: JournalArgs {
                 realms: Some(bad_realms.clone()),
                 db: None,
@@ -334,6 +338,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: None,
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: Some(db_in_split),

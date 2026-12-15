@@ -14,7 +14,7 @@ use crate::{
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[source] rusqlite::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     /// A journal its own bytes say is damaged, the one refusal every read
@@ -176,6 +176,35 @@ pub enum StoreError {
     /// A symlink was encountered where a regular file or directory was required.
     #[error("refusing symlink at '{}'", .0.display())]
     SymlinkRefused(PathBuf),
+    /// A SQLite journal file has more than one hard link (`st_nlink > 1`),
+    /// which gives each name its own WAL and can corrupt the database
+    /// (decision 0156 ruling 7).
+    #[error(
+        "refusing hard-linked SQLite journal '{}' ({links} links): SQLite gives each name its own WAL and can corrupt the database",
+        path.display()
+    )]
+    HardLinkRefused { path: PathBuf, links: u64 },
+    /// The opened or locked journal no longer matches the observed file.
+    #[error("refusing SQLite journal '{}': file changed identity while opening or locking", .0.display())]
+    JournalIdentityChanged(PathBuf),
+    /// A split server cannot guard a write on the session that holds its lock.
+    #[error("the server configuration cannot route the request through its held lock sessions")]
+    SplitSessionUnsupported,
+    /// Another client holds an active run lock session conflicting with this request.
+    #[error("another client holds an active run lock session that conflicts with this request")]
+    RunLockHeld,
+    /// Multiple held run lock sessions were presented for a single-session operation.
+    #[error("multiple held run lock sessions were presented for a single-session operation")]
+    MultipleRunSessions,
+    /// The backend session holding an acquired advisory lock was lost; nothing
+    /// was written (decision 0156 ruling 4).
+    #[error("the backend lock session was lost; nothing was written")]
+    LockLost,
+    /// The backend connection failed while confirming a transaction commit;
+    /// the write may have committed and the session is now closed (decision
+    /// 0156 ruling 4).
+    #[error("the backend commit outcome is indeterminate (the write may have committed): {0}")]
+    CommitIndeterminate(String),
     /// A storage path was empty or held a NUL byte and could not be bound.
     #[error("invalid storage path '{}'", .0.display())]
     InvalidPath(PathBuf),
@@ -222,6 +251,19 @@ pub enum TopologyRefusal {
          each coordination store serves one event log; nothing was written"
     )]
     EventLogMismatch,
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_COMMITHOOK =>
+            {
+                Self::LockLost
+            }
+            error => Self::Sqlite(error),
+        }
+    }
 }
 
 impl StoreError {

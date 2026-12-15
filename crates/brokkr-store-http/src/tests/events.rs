@@ -10,10 +10,10 @@ use serde_json::json;
 
 use crate::body::ShippedRun;
 use crate::op::{LogOp, Op};
-use crate::server::dispatch::{dispatch, DispatchCtx};
+use crate::server::dispatch::dispatch;
 use crate::server::http::Status as Http;
 use crate::server::shipped::ShippedLog;
-use crate::server::{Leases, Reply};
+use crate::server::Reply;
 use crate::wire::{PortRefusal, WireError};
 use crate::HttpStoreError;
 
@@ -298,21 +298,18 @@ fn a_projection_rebuilds_from_a_local_shipped_log_and_refuses_a_different_remote
 
 /// The server's own refusal of `body` at `op` over `ports`.
 fn refused_at(ports: crate::Ports<'_>, op: LogOp, body: serde_json::Value) -> WireError {
-    let leases = Leases::default();
-    let live_locks = std::collections::BTreeSet::new();
-    let ctx = DispatchCtx {
+    let reply = dispatch(
         ports,
-        leases: &leases,
-        live_locks: &live_locks,
-        log_id: uuid::Uuid::nil(),
-        issued: uuid::Uuid::nil(),
-    };
-    let wrapped = json!({ "body": body });
-    let reply = dispatch(&ctx, Op::Log(op), wrapped.to_string().as_bytes());
-    let Reply::Whole(Http::Conflict, body) = reply else {
+        uuid::Uuid::nil(),
+        crate::server::dispatch::WorkOp::Log(op),
+        body.to_string().as_bytes(),
+        None,
+        &Default::default(),
+    );
+    let crate::server::dispatch::DispatchReply::Store(err) = reply else {
         panic!("not a store refusal");
     };
-    serde_json::from_slice(&body).unwrap()
+    WireError::from(err)
 }
 
 #[test]
@@ -570,14 +567,14 @@ fn hold_snapshot_request(
     received: std::sync::mpsc::Sender<RebuildSignal>,
     peer_done: std::sync::mpsc::Receiver<()>,
 ) {
-    let Ok(request) = crate::server::http::read_request(&mut stream, 1 << 20) else {
+    let Ok(request) = crate::server::http::read_request(&mut stream, 1 << 20, |_| true) else {
         return;
     };
     let Reply::Whole(status, body) = answer_after_pause(server, &request, received, peer_done)
     else {
         panic!("expected a whole response");
     };
-    let _ = crate::server::http::write_answer(&mut stream, status, &body);
+    let _ = crate::server::http::write_answer(&mut stream, status, &body, None);
 }
 
 fn accept_while_running(
@@ -852,7 +849,8 @@ fn serve_pausing_rebuild(
             }
             scope.spawn(move || {
                 let mut stream = stream;
-                let Ok(request) = crate::server::http::read_request(&mut stream, 1 << 20) else {
+                let Ok(request) = crate::server::http::read_request(&mut stream, 1 << 20, |_| true)
+                else {
                     return;
                 };
                 let gate = should_pause_rebuild(&request, own_id)
@@ -865,7 +863,7 @@ fn serve_pausing_rebuild(
                 let Reply::Whole(status, body) = reply else {
                     panic!("expected a whole response");
                 };
-                let _ = crate::server::http::write_answer(&mut stream, status, &body);
+                let _ = crate::server::http::write_answer(&mut stream, status, &body, None);
             });
         }
     });
@@ -996,7 +994,8 @@ fn a_proxy_keeps_the_accepted_log_identity_when_upstream_restarts_on_another_log
                 break;
             }
             let mut stream = stream;
-            let Ok(request) = crate::server::http::read_request(&mut stream, 1 << 20) else {
+            let Ok(request) = crate::server::http::read_request(&mut stream, 1 << 20, |_| true)
+            else {
                 continue;
             };
             seen_b_writer
@@ -1006,7 +1005,7 @@ fn a_proxy_keeps_the_accepted_log_identity_when_upstream_restarts_on_another_log
             let Reply::Whole(status, body) = log_b.answer(&request, uuid::Uuid::new_v4()) else {
                 panic!("expected a whole response");
             };
-            let _ = crate::server::http::write_answer(&mut stream, status, &body);
+            let _ = crate::server::http::write_answer(&mut stream, status, &body, None);
         }
     });
     let _stop_server = StopOnDrop {

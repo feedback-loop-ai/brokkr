@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use brokkr_store::ports::reject_symlink_path;
 use brokkr_store::StoreError;
+use brokkr_store_http::{Endpoint, HttpStoreError};
 use brokkr_store_pg::{PgConfig, PgError, PgStore};
 use thiserror::Error;
 
@@ -19,6 +20,7 @@ use self::read::PortReadError;
 use crate::render::Safe;
 
 mod doctor;
+pub(crate) mod http;
 pub(crate) mod journal;
 pub(crate) mod read;
 
@@ -44,11 +46,13 @@ pub(crate) enum StoreTargetError {
     #[error("store target '{0}' requires a non-empty path")]
     EmptyPath(&'static str),
     #[error(
-        "unsupported store target scheme; expected sqlite:<path>, fs:<dir>, postgres://, or postgresql://"
+        "unsupported store target scheme; expected sqlite:<path>, fs:<dir>, postgres://, postgresql://, or https:// (http:// on loopback)"
     )]
     UnsupportedScheme,
     #[error("{0}")]
     PostgresUrl(#[from] PgError),
+    #[error(transparent)]
+    HttpUrl(#[from] HttpStoreError),
 }
 
 /// Filesystem paths belonging to a local split `fs:<dir>` store.
@@ -120,6 +124,7 @@ pub(crate) enum StoreTarget {
     Sqlite(PathBuf),
     Fs(PathBuf),
     Postgres(PgConfig),
+    Http(Endpoint),
 }
 
 impl StoreTarget {
@@ -141,6 +146,9 @@ impl StoreTarget {
         if raw.starts_with("postgres://") || raw.starts_with("postgresql://") {
             let cfg = parse_pg_with_password(raw, pgpassword)?;
             return Ok(Self::Postgres(cfg));
+        }
+        if raw.starts_with("https://") || raw.starts_with("http://") {
+            return Ok(Self::Http(Endpoint::parse(raw)?));
         }
         Err(StoreTargetError::UnsupportedScheme)
     }

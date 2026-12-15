@@ -312,7 +312,7 @@ jobs:
           # where it stopped instead of failing on the first crate that is
           # already up: a version the index already serves is skipped.
           version="${GITHUB_REF_NAME#v}"
-          for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-protocol \
+          for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-store-http brokkr-protocol \
                        brokkr-hands brokkr-drivers brokkr-view brokkr-runtime \
                        brokkr-bridge brokkr-cli; do
             if curl -fsSL -A "brokkr-release (${GITHUB_REPOSITORY})" \

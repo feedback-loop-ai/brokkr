@@ -10,7 +10,7 @@ use std::time::Duration;
 use brokkr_store::{Attribution, Generation, NewEntry, QueueRefusal, Store, StoreError};
 use rustix::fs::{flock, FlockOperation, CWD};
 
-use super::lock::take_dispatch_with;
+use super::lock::{take_dispatch_with, take_port_dispatch_with};
 use super::*;
 use crate::lock_file;
 
@@ -226,7 +226,10 @@ fn a_dispatcher_whose_lock_file_was_removed_is_fenced_out_by_the_next() {
         waits: &[],
     };
     let entry = store.queue_add(new, by).unwrap();
-    let first = take_dispatch(&mut store).unwrap().unwrap();
+    let mut first = take_dispatch(&mut store).unwrap().unwrap();
+    // Simulate a lost OS lock (both lock files cleared) to prove the journal's
+    // monotonic generation still fences out `first`.
+    first.drop_identity_lock_for_test();
     std::fs::remove_file(beside(&path)).unwrap();
     let mut other = Store::open(&path).unwrap();
     let second = take_dispatch(&mut other).unwrap().unwrap();
@@ -328,4 +331,293 @@ fn a_port_pass_latch_lost_to_a_moved_entry_is_no_error_but_a_store_failure_is() 
     let failed =
         super::port_pass::latched_or_lost(Err(StoreError::Io(std::io::Error::other("disk gone"))));
     assert!(matches!(failed, Err(StoreError::Io(err)) if err.to_string() == "disk gone"));
+}
+
+/// High 4 (removal): removing `<journal>.dispatch.lock` under a live dispatcher
+/// still refuses a second dispatcher (via the journal-identity lock), keeps
+/// `dispatched` reporting true, and causes `serve`'s `PortLock::is_held()` to
+/// report lost immediately.
+#[test]
+fn removing_dispatch_lock_file_still_refuses_second_dispatcher_and_invalidates_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut first_store) = journal(dir.path());
+    let first = take_dispatch(&mut first_store).unwrap().unwrap();
+    let mut guard = first.into_lock();
+    assert!(guard.is_held());
+
+    std::fs::remove_file(beside(&path)).unwrap();
+    assert!(
+        !guard.is_held(),
+        "serve's file guard must report lost once .dispatch.lock is removed"
+    );
+    assert!(
+        super::dispatched(&path),
+        "journal-identity lock still reports the journal dispatched"
+    );
+
+    let mut second_store = Store::open(&path).unwrap();
+    let refused = take_dispatch(&mut second_store).unwrap().unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            DispatcherError::Dispatched(_, Some((Generation(1), _, _)))
+        ),
+        "expected Dispatched refusal after .dispatch.lock removal, got {refused:?}"
+    );
+    drop(guard);
+    assert!(
+        take_dispatch(&mut second_store).unwrap().is_ok(),
+        "dropping the guard releases both locks"
+    );
+}
+
+/// High 4 (rename): renaming a journal within its directory still refuses a
+/// second dispatcher on the new name (keyed by `(dev, ino)`), and renaming
+/// either within or across directories immediately invalidates `serve`'s file
+/// dispatch guard.
+#[test]
+fn renaming_journal_refuses_second_dispatcher_and_invalidates_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("forge.db");
+    // Close the initial creator so the schema is checkpointed into `forge.db`
+    // before another store opens it and holds the dispatch lock across rename.
+    drop(Store::open(&path).unwrap());
+    let mut first_store = Store::open(&path).unwrap();
+    let first = take_dispatch(&mut first_store).unwrap().unwrap();
+    let mut guard = first.into_lock();
+    drop(first_store);
+    assert!(guard.is_held());
+
+    let renamed = dir.path().join("renamed.db");
+    std::fs::rename(&path, &renamed).unwrap();
+    assert!(
+        !guard.is_held(),
+        "serve's file guard must report lost once journal is renamed"
+    );
+    assert!(
+        super::dispatched(&renamed),
+        "journal-identity lock must report renamed journal dispatched"
+    );
+
+    let mut second_store = Store::open(&renamed).unwrap();
+    let refused = take_dispatch(&mut second_store).unwrap().unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            DispatcherError::Dispatched(_, Some((Generation(1), _, _)))
+        ),
+        "expected Dispatched refusal on renamed journal, got {refused:?}"
+    );
+    drop(guard);
+    assert!(take_dispatch(&mut second_store).unwrap().is_ok());
+
+    // Cross-directory rename also immediately invalidates serve's guard.
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let (path_a, mut store_a) = journal(dir_a.path());
+    let mut guard_a = take_dispatch(&mut store_a).unwrap().unwrap().into_lock();
+    assert!(guard_a.is_held());
+    std::fs::rename(&path_a, dir_b.path().join("moved.db")).unwrap();
+    assert!(!guard_a.is_held());
+
+    // Hard-linking the journal while held also invalidates serve's guard.
+    let dir_h = tempfile::tempdir().unwrap();
+    let (path_h, mut store_h) = journal(dir_h.path());
+    let mut guard_h = take_dispatch(&mut store_h).unwrap().unwrap().into_lock();
+    assert!(guard_h.is_held());
+    std::fs::hard_link(&path_h, dir_h.path().join("alias.db")).unwrap();
+    assert!(!guard_h.is_held());
+    drop(guard_h);
+
+    // Directory target (`fs:<dir>`) and absent target paths exercise both
+    // non-file target_still_matches and identity_lock == None paths.
+    let fs_dir = tempfile::tempdir().unwrap();
+    let fs_store = fs_dir.path().join("fs-store");
+    std::fs::create_dir_all(&fs_store).unwrap();
+    let fs_journal: brokkr_store::ports::DynJournal = brokkr_store::ports::DynJournal::new(
+        Box::new(brokkr_store::ports::FsEventLog::open(fs_store.join("events")).unwrap()),
+        Box::new(
+            brokkr_store::ports::SqliteProjectionStore::open(fs_store.join("index.db")).unwrap(),
+        ),
+        Box::new(
+            brokkr_store::ports::SqliteCoordinationStore::open(fs_store.join("queue.db")).unwrap(),
+        ),
+    )
+    .unwrap();
+    let mut fs_guard = take_port_dispatch(&fs_journal, Some(&fs_store))
+        .unwrap()
+        .unwrap()
+        .into_lock();
+    assert!(fs_guard.is_held());
+    drop(fs_guard);
+    let absent_root = fs_dir.path().join("not-yet-created");
+    let mut absent_guard = take_port_dispatch(&fs_journal, Some(&absent_root))
+        .unwrap()
+        .unwrap()
+        .into_lock();
+    assert!(absent_guard.is_held());
+    drop(absent_guard);
+}
+
+/// High 4 (acquire verification): if `.dispatch.lock` is unlinked while
+/// acquiring, `take_dispatch` retries when the race clears and refuses with
+/// `DispatcherError::Lock` if the path keeps changing.
+#[test]
+fn acquire_verifies_locked_inode_still_stands_at_lock_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut store) = journal(dir.path());
+
+    // Unlink once right after opening: retry succeeds on attempt 2.
+    let mut attempts = 0usize;
+    let recovered = take_dispatch_with(&mut store, |at| {
+        attempts += 1;
+        let fd = lock_file::opened(CWD, at)?;
+        if attempts == 1 {
+            std::fs::remove_file(at).unwrap();
+        }
+        Some(fd)
+    })
+    .unwrap();
+    assert!(
+        recovered.is_ok(),
+        "retry after transient unlink must succeed"
+    );
+    assert_eq!(attempts, 2);
+    drop(recovered);
+
+    // Unlink on every attempt: retries exhaust and refuse with DispatcherError::Lock.
+    let refused = take_dispatch_with(&mut store, |at| {
+        let fd = lock_file::opened(CWD, at)?;
+        std::fs::remove_file(at).unwrap();
+        Some(fd)
+    })
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(refused, DispatcherError::Lock(beside(&path)));
+}
+
+#[test]
+fn hard_link_added_during_dispatch_acquisition_refuses_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut store) = journal(dir.path());
+    let refused = take_dispatch_with(&mut store, |sidecar| {
+        std::fs::hard_link(&path, dir.path().join("alias.db")).unwrap();
+        crate::lock_file::opened(rustix::fs::CWD, sidecar)
+    });
+    assert!(matches!(
+        refused,
+        Err(StoreError::HardLinkRefused { links: 2, .. })
+    ));
+    assert_eq!(store.dispatch_holder().unwrap(), None);
+}
+
+#[test]
+fn symlink_alias_retargeted_during_dispatch_acquisition_refuses_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.db");
+    let b = dir.path().join("b.db");
+    let alias = dir.path().join("alias.db");
+    drop(Store::open(&a).unwrap());
+    let mut store_b = Store::open(&b).unwrap();
+    let _held_b = take_dispatch(&mut store_b).unwrap().unwrap();
+    std::os::unix::fs::symlink(&a, &alias).unwrap();
+
+    let mut store_alias = Store::open(&alias).unwrap();
+    let refused = take_dispatch_with(&mut store_alias, |sidecar| {
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&b, &alias).unwrap();
+        crate::lock_file::opened(rustix::fs::CWD, sidecar)
+    });
+    assert!(
+        matches!(refused, Err(StoreError::JournalIdentityChanged(ref p)) if p == &alias),
+        "expected JournalIdentityChanged when dispatch alias retargets to B, got: {refused:?}"
+    );
+    assert_eq!(store_alias.dispatch_holder().unwrap(), None);
+}
+
+#[test]
+fn in_flight_claim_rolls_back_after_move_or_both_sidecars_removed() {
+    for move_journal in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let (path, mut store) = journal(dir.path());
+        let entry = store
+            .queue_add(
+                NewEntry {
+                    payload: "job",
+                    priority: 0,
+                    waits: &[],
+                },
+                Attribution {
+                    operator: "op",
+                    reason: "enqueue",
+                },
+            )
+            .unwrap();
+        let held = take_dispatch(&mut store).unwrap().unwrap();
+        let sidecars: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
+            .collect();
+        assert_eq!(sidecars.len(), 2);
+        let read = store.queue_entry(entry).unwrap();
+        let claiming = brokkr_store::Claiming {
+            entry: &read,
+            high_water: 0,
+            digest: "d",
+            generation: held.generation,
+            now: time::OffsetDateTime::now_utc(),
+        };
+        let result = store.queue_claim_with(&claiming, "claim", |facts| {
+            if move_journal {
+                std::fs::rename(&path, other.path().join("moved.db")).unwrap();
+            } else {
+                for file in &sidecars {
+                    std::fs::remove_file(file).unwrap();
+                }
+            }
+            concede(facts)
+        });
+        assert!(matches!(result, Err(StoreError::LockLost)), "{result:?}");
+        assert_eq!(store.queue_entry(entry).unwrap(), read);
+    }
+}
+
+#[test]
+fn symlink_alias_retargeted_during_port_dispatch_acquisition_refuses_holder() {
+    use brokkr_store::ports::{
+        DynJournal, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore,
+    };
+
+    let open_split = |root: &Path| {
+        std::fs::create_dir_all(root).unwrap();
+        DynJournal::new(
+            Box::new(FsEventLog::open(root.join("events")).unwrap()),
+            Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
+            Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
+        )
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let dir_a = dir.path().join("split-a");
+    let dir_b = dir.path().join("split-b");
+    let alias = dir.path().join("split-alias");
+    let journal_a = open_split(&dir_a);
+    let journal_b = open_split(&dir_b);
+    let _held_b = take_port_dispatch(&journal_b, Some(&dir_b))
+        .unwrap()
+        .unwrap();
+    std::os::unix::fs::symlink(&dir_a, &alias).unwrap();
+
+    let refused = take_port_dispatch_with(&journal_a, Some(&alias), |sidecar| {
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&dir_b, &alias).unwrap();
+        lock_file::opened(CWD, sidecar)
+    });
+    assert!(
+        matches!(refused, Err(StoreError::JournalIdentityChanged(ref p)) if p == &alias),
+        "expected JournalIdentityChanged when port-dispatch alias retargets to B, got: {refused:?}"
+    );
+    assert_eq!(journal_a.coordination().dispatch_holder().unwrap(), None);
 }

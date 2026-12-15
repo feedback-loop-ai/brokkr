@@ -12,8 +12,8 @@ use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::wire::{
-    instant, Text, WireCandidate, WireClaimOutcome, WireHeld, WireJudgement, WireSeen,
-    WireStartRefusal, WireWait,
+    instant, Text, WireCandidate, WireClaimOutcome, WireEntryPin, WireHeld, WireJudgement,
+    WireSeen, WireStartRefusal, WireWait,
 };
 
 /// A held connection issues its lock proof in this response header.
@@ -30,7 +30,7 @@ pub(crate) enum LockSubject {
 }
 
 /// One held lock proof carried in a request body.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LockProof {
     pub(crate) subject: LockSubject,
@@ -47,6 +47,11 @@ pub(crate) struct RequestBody<Q> {
     pub(crate) expected_log_id: Option<Text<uuid::Uuid>>,
     pub(crate) body: Q,
 }
+
+/// The largest request body the server reads, in bytes, advertised on
+/// authenticated answers so clients can chunk or refuse
+/// oversized payloads against the server's exact bound (decision 0156 ruling 5).
+pub(crate) const BODY_MAX_HEADER: &str = "x-brokkr-body-max";
 
 /// No arguments.
 #[derive(Debug, Serialize, Deserialize)]
@@ -257,12 +262,44 @@ pub(crate) struct FailReq {
     pub(crate) bound: NonZeroU32,
 }
 
-/// A claim adopted from the lease it stood under.
+/// A claim adopted from the lease it stood under, with an optional entry pin
+/// forwarded by an outer server.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AdoptReq {
     pub(crate) step: StepReq,
     pub(crate) expected_lease: String,
+    pub(crate) pin: Option<WireEntryPin>,
+}
+
+/// A claimed entry marked spawned under its lease, with an optional entry pin
+/// forwarded by an outer server.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SpawnReq {
+    pub(crate) step: StepReq,
+    pub(crate) pin: Option<WireEntryPin>,
+}
+
+/// Which pending cool-down runs a sync request covers: every pending run or an
+/// explicit checked run set forwarded upstream (decision 0156 ruling 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(crate) enum SyncPendingScope {
+    All,
+    Runs(Vec<String>),
+    /// Preflight lock-proof verification for a chunked `Runs` sync without
+    /// reconciling any marker.
+    #[serde(rename = "lock")]
+    CheckLocks(Vec<String>),
+}
+
+/// Pending cool-down sync request carrying its explicit scope so an older empty
+/// body (`{}`) is refused rather than read as all runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SyncPendingReq {
+    pub(crate) scope: SyncPendingScope,
 }
 
 /// A new queue entry.

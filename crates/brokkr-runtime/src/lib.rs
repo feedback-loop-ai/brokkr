@@ -19,6 +19,7 @@ pub mod engine;
 pub mod keep_refs;
 pub mod launch;
 mod lock_file;
+mod lock_identity;
 mod phase_name;
 pub mod places;
 pub mod realms;

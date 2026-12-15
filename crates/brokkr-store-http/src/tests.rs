@@ -7,7 +7,7 @@ use std::fmt::Debug;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -27,7 +27,11 @@ mod endpoint;
 mod events;
 mod http;
 mod locks;
+mod locks_advisory;
+mod locks_session;
+mod proof;
 mod queue;
+mod sync_pending;
 mod wire;
 
 /// The secret of each scope's token.
@@ -71,6 +75,7 @@ impl Local {
 pub(crate) struct Served {
     pub(crate) addr: SocketAddr,
     path: PathBuf,
+    requests: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     serving: Option<JoinHandle<()>>,
 }
@@ -141,6 +146,10 @@ impl Served {
         Self::split_first(None)
     }
 
+    pub(crate) fn from_server<B: Send + 'static>(server: Server<B>, path: PathBuf) -> Served {
+        Served::serving(server, (), path, None)
+    }
+
     fn split_first(first: Option<FirstRequest<Split>>) -> Served {
         Self::split_after(first.map(|handle| (0, handle)))
     }
@@ -160,6 +169,7 @@ impl Served {
     ) -> Served {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let requests = server.request_counter_for_test();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         let serving = thread::spawn(move || {
@@ -176,6 +186,7 @@ impl Served {
         Served {
             addr,
             path,
+            requests,
             stop,
             serving: Some(serving),
         }
@@ -184,6 +195,10 @@ impl Served {
     /// The served journal's ports on a connection of the test's own.
     pub(crate) fn beside(&self) -> OwnedSqlitePorts {
         OwnedSqlitePorts::new(Store::open(&self.path).unwrap())
+    }
+
+    pub(crate) fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
     }
 
     pub(crate) fn url(&self) -> String {
@@ -208,7 +223,6 @@ impl Served {
 impl Drop for Served {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
         self.serving.take().unwrap().join().unwrap();
     }
 }

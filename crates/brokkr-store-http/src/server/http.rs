@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 
 use uuid::Uuid;
 
-use crate::body::LOCK_HEADER;
+use crate::body::{BODY_MAX_HEADER, LOCK_HEADER};
 
 /// The largest request head read, in bytes.
 const HEAD_MAX: usize = 16 * 1024;
@@ -65,8 +65,9 @@ pub(crate) enum Unread {
     Method,
     /// It names no `Content-Length`.
     NoLength,
-    /// Its body is past the server's bound.
-    TooLarge,
+    /// Its body is past the server's bound; carries whether its bearer token
+    /// authenticated against the server's configured digests.
+    TooLarge { authenticated: bool },
     /// It is chunked, or names a header the contract reads twice.
     Ambiguous,
 }
@@ -79,7 +80,7 @@ impl Unread {
             Unread::HeadTooLarge => (Status::HeadTooLarge, "the request head is too large"),
             Unread::Method => (Status::MethodNotAllowed, "every operation is a POST"),
             Unread::NoLength => (Status::LengthRequired, "a request names its Content-Length"),
-            Unread::TooLarge => (Status::PayloadTooLarge, "the request body is too large"),
+            Unread::TooLarge { .. } => (Status::PayloadTooLarge, "the request body is too large"),
             Unread::Ambiguous => (
                 Status::BadRequest,
                 "a request is not chunked and names Content-Length and Authorization once each",
@@ -119,12 +120,17 @@ fn cut(_: io::Error) -> Unread {
 }
 
 /// Read one request from `stream`, its body bounded by `body_max`.
-pub(crate) fn read_request(stream: &mut impl Read, body_max: usize) -> Result<Request, Unread> {
+pub(crate) fn read_request(
+    stream: &mut impl Read,
+    body_max: usize,
+    authenticated: impl FnOnce(&[u8]) -> bool,
+) -> Result<Request, Unread> {
     let (head, rest) = read_head(stream)?;
     let head = parse_head(&head)?;
     let length = head.length.ok_or(Unread::NoLength)?;
     if length > body_max {
-        return Err(Unread::TooLarge);
+        let authenticated = head.token.as_deref().is_some_and(authenticated);
+        return Err(Unread::TooLarge { authenticated });
     }
     Ok(Request {
         path: head.path,
@@ -214,14 +220,26 @@ fn read_body(stream: &mut impl Read, mut body: Vec<u8>, length: usize) -> Result
     Ok(body)
 }
 
-/// Write a whole answer and close it.
-pub(crate) fn write_answer(stream: &mut impl Write, status: Status, body: &[u8]) -> io::Result<()> {
+/// Write a whole answer and close it, advertising `body_max` when provided.
+pub(crate) fn write_answer(
+    stream: &mut impl Write,
+    status: Status,
+    body: &[u8],
+    body_max: Option<usize>,
+) -> io::Result<()> {
     let (code, reason) = status.line();
-    let head = format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
+    let head = match body_max {
+        Some(limit) => format!(
+            "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             {BODY_MAX_HEADER}: {limit}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ),
+        None => format!(
+            "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        ),
+    };
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()

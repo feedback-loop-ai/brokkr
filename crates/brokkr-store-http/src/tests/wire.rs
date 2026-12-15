@@ -207,6 +207,29 @@ fn a_seat_record_refusal_resolves_each_published_contract_path() {
 }
 
 #[test]
+fn journal_identity_refusal_preserves_path_bytes() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(b"journal-\xff.db".to_vec()));
+    assert!(matches!(
+        round_trip(StoreError::JournalIdentityChanged(path.clone())),
+        StoreError::JournalIdentityChanged(found) if found == path
+    ));
+    assert!(matches!(
+        round_trip(StoreError::RunLockHeld),
+        StoreError::RunLockHeld
+    ));
+    assert!(StoreError::RunLockHeld.to_string().contains("run lock"));
+    assert!(matches!(
+        round_trip(StoreError::MultipleRunSessions),
+        StoreError::MultipleRunSessions
+    ));
+    assert!(StoreError::MultipleRunSessions
+        .to_string()
+        .contains("multiple held run lock sessions"));
+}
+
+#[test]
 fn contention_is_read_back_as_contention_on_the_clients_operation() {
     let err = round_trip(StoreError::Contended {
         operation: "server side",
@@ -317,4 +340,186 @@ fn chained_http_refusals_keep_probe_hold_unserved_and_lock_lost_typed() {
         http_refusal(&lost),
         Some(HttpStoreError::LockLost("op"))
     ));
+}
+
+#[test]
+fn body_too_large_is_read_back_as_typed_http_refusal() {
+    let err: StoreError = HttpStoreError::BodyTooLarge {
+        op: "sync-pending",
+        bytes: 73,
+        body_max: Some(64),
+    }
+    .into();
+    let wire = serde_json::to_string(&WireError::from(err)).unwrap();
+    assert_eq!(wire, r#"{"body_too_large":{"bytes":73,"body_max":64}}"#);
+    let back = serde_json::from_str::<WireError>(&wire)
+        .unwrap()
+        .into_store("op");
+    assert!(
+        matches!(
+            http_refusal(&back),
+            Some(HttpStoreError::BodyTooLarge {
+                op: "op",
+                bytes: 73,
+                body_max: Some(64),
+            })
+        ),
+        "{back:?}"
+    );
+    assert_eq!(
+        http_refusal(&back).unwrap().to_string(),
+        "the store refused op because the request body (73 bytes) exceeds its body_max bound (64 bytes)"
+    );
+
+    let unknown_bound: StoreError = HttpStoreError::BodyTooLarge {
+        op: "sync-pending",
+        bytes: 73,
+        body_max: None,
+    }
+    .into();
+    let wire_unknown = serde_json::to_string(&WireError::from(unknown_bound)).unwrap();
+    assert_eq!(wire_unknown, r#"{"body_too_large":{"bytes":73}}"#);
+    let back_unknown = serde_json::from_str::<WireError>(&wire_unknown)
+        .unwrap()
+        .into_store("op");
+    assert!(
+        matches!(
+            http_refusal(&back_unknown),
+            Some(HttpStoreError::BodyTooLarge {
+                op: "op",
+                bytes: 73,
+                body_max: None,
+            })
+        ),
+        "{back_unknown:?}"
+    );
+    assert_eq!(
+        http_refusal(&back_unknown).unwrap().to_string(),
+        "the store refused op because the request body (73 bytes) exceeds its unadvertised body_max bound"
+    );
+}
+
+fn pinned_wire_errors() -> Vec<(StoreError, &'static str)> {
+    use crate::wire::PortRefusal;
+
+    vec![
+        (StoreError::RunExists("r".into()), r#"{"run_exists":"r"}"#),
+        (
+            StoreError::HeadMoved {
+                expected_seq: 1,
+                found_seq: 2,
+            },
+            r#"{"head_moved":{"expected_seq":1,"found_seq":2}}"#,
+        ),
+        (
+            StoreError::AfterTerminal {
+                run_id: "r".into(),
+                status: Status::Completed,
+                event_type: EventType::PhaseEntered,
+            },
+            r#"{"after_terminal":{"run_id":"r","status":"completed","event_type":"phase/entered"}}"#,
+        ),
+        (
+            StoreError::Contended {
+                operation: "op",
+                waited_ms: 5,
+            },
+            r#"{"contended":{"waited_ms":5}}"#,
+        ),
+        (
+            StoreError::Contended {
+                operation: "op",
+                waited_ms: u128::MAX,
+            },
+            r#"{"contended":{"waited_ms":340282366920938463463374607431768211455}}"#,
+        ),
+        (
+            StoreError::Clock { now: "x".into() },
+            r#"{"clock":{"now":"x"}}"#,
+        ),
+        (
+            StoreError::ProjectionLag {
+                run_id: "r".into(),
+                source: Box::new(StoreError::RunNotFound("r".into())),
+            },
+            r#"{"projection_lag":{"run_id":"r","source":{"run_not_found":"r"}}}"#,
+        ),
+        (
+            StoreError::JournalIdentityChanged("j.db".into()),
+            r#"{"journal_identity_changed":[106,46,100,98]}"#,
+        ),
+        (
+            PortRefusal::DifferentLog.into_store(),
+            r#"{"port":"different_log"}"#,
+        ),
+        (
+            PortRefusal::OfferMoved.into_store(),
+            r#"{"port":"offer_moved"}"#,
+        ),
+        (StoreError::LockLost, r#""lock_lost""#),
+        (
+            StoreError::SplitSessionUnsupported,
+            r#""split_session_unsupported""#,
+        ),
+        (
+            HttpStoreError::PartialSync {
+                committed: 2,
+                chunks: 1,
+                source: Box::new(StoreError::LockLost),
+            }
+            .into(),
+            r#"{"partial_sync":{"committed":2,"chunks":1,"source":"lock_lost"}}"#,
+        ),
+    ]
+}
+
+#[test]
+fn wire_error_tags_stay_flat_and_pin_legacy_journal_port_and_partial_sync_shapes() {
+    for (err, expected_json) in pinned_wire_errors() {
+        let json = serde_json::to_string(&WireError::from(err)).unwrap();
+        assert_eq!(json, expected_json);
+        let decoded: WireError = serde_json::from_str(expected_json).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), expected_json);
+        let _ = decoded.into_store("op");
+    }
+
+    let partial = serde_json::from_str::<WireError>(
+        r#"{"partial_sync":{"committed":2,"chunks":1,"source":"lock_lost"}}"#,
+    )
+    .unwrap()
+    .into_store("sync-pending");
+    let refusal = http_refusal(&partial).unwrap();
+    assert!(
+        matches!(
+            refusal,
+            HttpStoreError::PartialSync {
+                committed: 2,
+                chunks: 1,
+                source,
+            } if matches!(http_refusal(source), Some(HttpStoreError::LockLost("sync-pending")))
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "the chunked sync-pending committed 2 event(s) across 1 chunk(s) before failing: io: the store refused sync-pending because this client lost a held lock connection"
+    );
+
+    // Reject accidental nested wrappers and malformed wire refusals.
+    for invalid in [
+        r#"{"journal":{"run_exists":"r"}}"#,
+        r#"{"http":{"port":"different_log"}}"#,
+        r#"{"http":{"body_too_large":{"bytes":73,"body_max":64}}}"#,
+        r#"{}"#,
+        r#"123"#,
+        r#"{"run_exists":"r","extra":1}"#,
+        r#"{"head_moved":{"expected_seq":1,"found_seq":2,"extra":3}}"#,
+        r#"{"unknown_tag":1}"#,
+        r#""unknown_unit""#,
+    ] {
+        assert!(
+            serde_json::from_str::<WireError>(invalid).is_err(),
+            "expected decode refusal for {invalid}"
+        );
+    }
 }

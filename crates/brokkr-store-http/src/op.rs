@@ -11,8 +11,11 @@ pub(crate) enum Op {
     Log(LogOp),
     Projection(ProjectionOp),
     Claim(ClaimOp),
+    AdoptPort,
+    SpawnPort,
     Entry(EntryOp),
     Cooldown(CooldownOp),
+    SyncPending,
     Lift(LiftOp),
     Lock(LockOp),
 }
@@ -57,8 +60,6 @@ pub(crate) enum ClaimOp {
     FailPort,
     ReconcileLink,
     ReconcileReclaim,
-    AdoptPort,
-    SpawnPort,
 }
 
 /// The queue entry methods of [`brokkr_store::ports::CoordinationStore`].
@@ -88,7 +89,6 @@ pub(crate) enum CooldownOp {
     MarkPending,
     MarkPendingWriter,
     ClearPendingWriter,
-    SyncPending,
     ClearPending,
     PendingRuns,
 }
@@ -125,8 +125,10 @@ impl Op {
         let lock = LockOp::ALL.into_iter().map(Op::Lock);
         log.chain(projection)
             .chain(claim)
+            .chain([Op::AdoptPort, Op::SpawnPort])
             .chain(entry)
             .chain(cooldown)
+            .chain([Op::SyncPending])
             .chain(lift)
             .chain(lock)
     }
@@ -141,8 +143,8 @@ impl Op {
         match self {
             Op::Log(_) => "event-log",
             Op::Projection(_) => "projection",
-            Op::Claim(_) | Op::Entry(_) => "queue",
-            Op::Cooldown(_) => "cooldown",
+            Op::Claim(_) | Op::AdoptPort | Op::SpawnPort | Op::Entry(_) => "queue",
+            Op::Cooldown(_) | Op::SyncPending => "cooldown",
             Op::Lift(_) => "lift",
             Op::Lock(_) => "lock",
         }
@@ -153,8 +155,11 @@ impl Op {
             Op::Log(op) => op.spec(),
             Op::Projection(op) => op.spec(),
             Op::Claim(op) => op.spec(),
+            Op::AdoptPort => ("adopt-port", Scope::Worker),
+            Op::SpawnPort => ("spawn-port", Scope::Worker),
             Op::Entry(op) => op.spec(),
             Op::Cooldown(op) => op.spec(),
+            Op::SyncPending => ("sync-pending", Scope::Worker),
             Op::Lift(op) => op.spec(),
             Op::Lock(op) => op.spec(),
         }
@@ -229,7 +234,7 @@ impl ProjectionOp {
 }
 
 impl ClaimOp {
-    const ALL: [ClaimOp; 12] = [
+    const ALL: [ClaimOp; 10] = [
         ClaimOp::ClaimCandidates,
         ClaimOp::ClaimNext,
         ClaimOp::DispatchHold,
@@ -240,8 +245,6 @@ impl ClaimOp {
         ClaimOp::FailPort,
         ClaimOp::ReconcileLink,
         ClaimOp::ReconcileReclaim,
-        ClaimOp::AdoptPort,
-        ClaimOp::SpawnPort,
     ];
 
     fn spec(self) -> (&'static str, Scope) {
@@ -256,8 +259,6 @@ impl ClaimOp {
             ClaimOp::FailPort => ("fail-port", Scope::Worker),
             ClaimOp::ReconcileLink => ("reconcile-link", Scope::Worker),
             ClaimOp::ReconcileReclaim => ("reconcile-reclaim", Scope::Worker),
-            ClaimOp::AdoptPort => ("adopt-port", Scope::Worker),
-            ClaimOp::SpawnPort => ("spawn-port", Scope::Worker),
         }
     }
 }
@@ -289,7 +290,7 @@ impl EntryOp {
 }
 
 impl CooldownOp {
-    const ALL: [CooldownOp; 14] = [
+    const ALL: [CooldownOp; 13] = [
         CooldownOp::ActiveCooldowns,
         CooldownOp::ApplyCooldowns,
         CooldownOp::ApplyCooldownsCounted,
@@ -301,7 +302,6 @@ impl CooldownOp {
         CooldownOp::MarkPending,
         CooldownOp::MarkPendingWriter,
         CooldownOp::ClearPendingWriter,
-        CooldownOp::SyncPending,
         CooldownOp::ClearPending,
         CooldownOp::PendingRuns,
     ];
@@ -319,7 +319,6 @@ impl CooldownOp {
             CooldownOp::MarkPending => ("mark-pending", Scope::Worker),
             CooldownOp::MarkPendingWriter => ("mark-pending-writer", Scope::Worker),
             CooldownOp::ClearPendingWriter => ("clear-pending-writer", Scope::Worker),
-            CooldownOp::SyncPending => ("sync-pending", Scope::Worker),
             CooldownOp::ClearPending => ("clear-pending", Scope::Worker),
             CooldownOp::PendingRuns => ("pending-runs", Scope::Read),
         }

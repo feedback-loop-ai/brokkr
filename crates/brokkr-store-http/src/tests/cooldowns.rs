@@ -441,3 +441,1277 @@ fn settling_a_probe_through_two_servers_keeps_probe_hold_unserved_typed() {
     let proxy = Served::serving(proxy_server, (), std::path::PathBuf::new(), None);
     assert_settle_leaves_local_hold_standing(&proxy.client(Scope::Worker), &upstream.beside());
 }
+
+#[test]
+fn filtered_sync_over_http_store_delegates_upstream_and_clears_abandoned_writer_marker() {
+    use brokkr_store::ports::{CoordinationStore, EntryPin, EventLog, SqliteCoordinationStore};
+    use brokkr_store::{EntryId, Generation, QueueRefusal, StoreError};
+
+    let upstream = super::Served::split();
+    let upstream_client = upstream.client(Scope::Worker);
+    let manifest = super::manifest("run-a");
+    let ev = super::started("run-a", &manifest);
+    upstream_client
+        .create_run_with_events("run-a", &manifest, &[ev])
+        .unwrap();
+    // Abandoned writer marker at target 2 while run-a head is 1 and no live writer exists.
+    upstream_client
+        .mark_cooldown_pending_writer("run-a", 2, "dead-writer")
+        .unwrap();
+    assert_eq!(
+        upstream_client.pending_cooldown_runs().unwrap(),
+        vec![("run-a".to_string(), 2)]
+    );
+
+    let outer_server =
+        crate::server::Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopping = std::sync::Arc::clone(&stop);
+    let serving = std::thread::spawn(move || {
+        outer_server.serve(&listener, &stopping);
+    });
+    let outer_client = crate::HttpStore::connect(
+        &format!("http://127.0.0.1:{}", addr.port()),
+        crate::Token::new(super::secret(Scope::Worker)).unwrap(),
+    )
+    .unwrap();
+
+    // Hold a lock proof for unrelated run-b so the outer server resolves subjects and calls
+    // `sync_pending_cooldowns_for(&["run-a"])` on its backing `HttpStore`.
+    let unrelated = outer_client.try_lock_run("run-b").unwrap();
+    assert_eq!(journal(&outer_client).sync_pending_cooldowns().unwrap(), 0);
+
+    // Upstream SQLite reconciliation must have cleared the abandoned writer marker on run-a.
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert!(
+        check.pending_cooldown_runs().unwrap().is_empty(),
+        "abandoned-writer marker on run-a must be cleared by upstream SQLite reconciliation"
+    );
+
+    // Empty-slice filtered sync short-circuits cleanly; NotClaimed pins refuse cleanly.
+    assert_eq!(
+        outer_client
+            .sync_pending_cooldowns_for(Some(&[]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        0
+    );
+    assert!(matches!(
+        outer_client.queue_adopt_port_pinned(
+            EntryId(1),
+            "w",
+            Generation(1),
+            "1:w",
+            "r",
+            Some(&EntryPin::NotClaimed)
+        ),
+        Err(StoreError::Queue(QueueRefusal::Superseded(Generation(1))))
+    ));
+    assert!(matches!(
+        outer_client.queue_spawn_port_pinned(
+            EntryId(1),
+            "w",
+            Generation(1),
+            "r",
+            Some(&EntryPin::NotClaimed)
+        ),
+        Err(StoreError::Queue(QueueRefusal::Superseded(Generation(1))))
+    ));
+
+    drop(unrelated);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    serving.join().unwrap();
+}
+
+fn step_req(entry: i64, worker: &str, gen: i64, reason: &str) -> crate::body::StepReq {
+    crate::body::StepReq {
+        lease: crate::body::LeaseReq {
+            entry,
+            worker: worker.into(),
+            generation: gen,
+        },
+        reason: reason.into(),
+    }
+}
+
+fn adopt_body(
+    entry: i64,
+    worker: &str,
+    gen: i64,
+    expected: &str,
+    pin: Option<crate::wire::WireEntryPin>,
+) -> Vec<u8> {
+    serde_json::to_vec(&crate::body::AdoptReq {
+        step: step_req(entry, worker, gen, "adopt"),
+        expected_lease: expected.into(),
+        pin,
+    })
+    .unwrap()
+}
+
+fn spawn_body(
+    entry: i64,
+    worker: &str,
+    gen: i64,
+    pin: Option<crate::wire::WireEntryPin>,
+) -> Vec<u8> {
+    serde_json::to_vec(&crate::body::SpawnReq {
+        step: step_req(entry, worker, gen, "spawn"),
+        pin,
+    })
+    .unwrap()
+}
+
+fn answer_worker<B: Send>(
+    server: &crate::server::Server<B>,
+    path: &str,
+    locks: Vec<&crate::body::LockProof>,
+    body: Vec<u8>,
+) -> (crate::server::http::Status, String) {
+    super::locks::whole(server.answer_proved(&super::proof::Request {
+        path: path.into(),
+        token: Some(super::secret(Scope::Worker).into_bytes()),
+        locks,
+        body,
+    }))
+}
+
+#[test]
+fn chained_sync_pending_carries_checked_run_set_and_refuses_empty_body() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::body::{SyncPendingReq, SyncPendingScope};
+    use crate::lock_subject::{subjects_of, LockSubject};
+    use crate::op::Op;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    for scope in [
+        SyncPendingScope::Runs(vec!["run-a".into()]),
+        SyncPendingScope::CheckLocks(vec!["run-a".into()]),
+    ] {
+        let scoped = subjects_of(
+            Op::SyncPending,
+            &serde_json::to_vec(&SyncPendingReq { scope }).unwrap(),
+        );
+        assert!(
+            scoped.covers(&LockSubject::CooldownAppend)
+                && scoped.covers(&LockSubject::Run("run-a".into()))
+                && !scoped.covers(&LockSubject::Run("run-b".into()))
+        );
+    }
+    for raw in [
+        serde_json::to_vec(&SyncPendingReq {
+            scope: SyncPendingScope::Runs(Vec::new()),
+        })
+        .unwrap(),
+        serde_json::to_vec(&SyncPendingReq {
+            scope: SyncPendingScope::CheckLocks(Vec::new()),
+        })
+        .unwrap(),
+        b"{}".to_vec(),
+    ] {
+        assert_eq!(subjects_of(Op::SyncPending, &raw), Default::default());
+    }
+
+    let upstream = super::Served::split();
+    let upstream_client = upstream.client(Scope::Worker);
+    for run in ["run-a", "run-b"] {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        upstream_client
+            .create_run_with_events(run, &m, &[ev])
+            .unwrap();
+    }
+    upstream_client
+        .mark_cooldown_pending_writer("run-a", 2, "dead-a")
+        .unwrap();
+
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let (lost_b, _) =
+        outer.insert_checked_lock_for_test(LockSubject::Run("run-b".into()), || false);
+    let injected = Arc::new(AtomicBool::new(false));
+    let injected_hook = Arc::clone(&injected);
+    let upstream_writer = upstream.client(Scope::Worker);
+    let (live_a, _) =
+        outer.insert_checked_lock_for_test(LockSubject::Run("run-a".into()), move || {
+            if !injected_hook.swap(true, Ordering::SeqCst) {
+                upstream_writer
+                    .mark_cooldown_pending_writer("run-b", 2, "dead-b")
+                    .unwrap();
+            }
+            true
+        });
+
+    let (empty_status, _) = answer_worker(
+        &outer,
+        "/v1/cooldown/sync-pending",
+        vec![&lost_b, &live_a],
+        b"{}".to_vec(),
+    );
+    assert_eq!(empty_status, Status::BadRequest);
+
+    let (status, body) = answer_worker(
+        &outer,
+        "/v1/cooldown/sync-pending",
+        vec![&lost_b, &live_a],
+        br#"{"scope":"all"}"#.to_vec(),
+    );
+    assert_eq!((status, body.as_str()), (Status::Ok, "0"));
+    assert!(injected.load(Ordering::SeqCst));
+
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(
+        check.pending_cooldown_runs().unwrap(),
+        vec![("run-b".to_string(), 2)],
+        "upstream must sync only run-a and leave run-b untouched"
+    );
+}
+
+#[test]
+fn upstream_sync_pending_checks_explicit_run_set_against_proofs() {
+    use crate::body::{SyncPendingReq, SyncPendingScope};
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::WireError;
+
+    let local = super::Local::new();
+    for run in ["run-a", "run-b"] {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        local.ports.create_run_with_events(run, &m, &[ev]).unwrap();
+        local
+            .ports
+            .mark_cooldown_pending_writer(run, 2, "dead")
+            .unwrap();
+    }
+    let up_srv = Server::new(local.ports, super::config()).unwrap();
+    let (lost_a, _) =
+        up_srv.insert_checked_lock_for_test(LockSubject::Run("run-a".into()), || false);
+    let (lost_b, _) =
+        up_srv.insert_checked_lock_for_test(LockSubject::Run("run-b".into()), || false);
+    let (live_a, _) =
+        up_srv.insert_checked_lock_for_test(LockSubject::Run("run-a".into()), || true);
+    let only_a = serde_json::to_vec(&SyncPendingReq {
+        scope: SyncPendingScope::Runs(vec!["run-a".into()]),
+    })
+    .unwrap();
+
+    let (refused_status, refused_body) = answer_worker(
+        &up_srv,
+        "/v1/cooldown/sync-pending",
+        vec![&lost_a],
+        only_a.clone(),
+    );
+    assert_eq!(refused_status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&refused_body).unwrap(),
+        WireError::lock_lost()
+    );
+
+    let (ok_status, ok_body) = answer_worker(
+        &up_srv,
+        "/v1/cooldown/sync-pending",
+        vec![&lost_b, &live_a],
+        only_a,
+    );
+    assert_eq!((ok_status, ok_body.as_str()), (Status::Ok, "0"));
+
+    let (runs_status, runs_body) = answer_worker(
+        &up_srv,
+        "/v1/cooldown/pending-runs",
+        Vec::new(),
+        b"{}".to_vec(),
+    );
+    assert_eq!(runs_status, Status::Ok);
+    assert_eq!(
+        serde_json::from_str::<Vec<(String, u64)>>(&runs_body).unwrap(),
+        vec![("run-b".to_string(), 2)]
+    );
+}
+
+#[test]
+fn chained_pinned_adopt_and_spawn_refuse_concurrent_link_port_upstream() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::WireError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let upstream = super::Served::split();
+    let client = upstream.client(Scope::Worker);
+    let admin = upstream.client(Scope::Admin);
+    let gen1 = client.dispatch_hold(42).unwrap();
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let expected = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
+    let (lost_b, _) =
+        outer.insert_checked_lock_for_test(LockSubject::Run("run-b".into()), || false);
+
+    let link_on_check = |entry: brokkr_store::EntryId, run_id: &'static str| {
+        let linked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&linked);
+        let up = upstream.client(Scope::Worker);
+        let (proof, _) = outer.insert_checked_lock_for_test(LockSubject::Dispatch, move || {
+            if !flag.swap(true, Ordering::SeqCst) {
+                up.queue_link_port(entry, "w1", gen1, run_id, "link")
+                    .unwrap();
+            }
+            true
+        });
+        (proof, linked)
+    };
+
+    let adopt_entry = super::locks_session::claim_launching_on(
+        &admin,
+        &client,
+        gen1,
+        "adopt",
+        "2026-12-15T00:00:00Z",
+    );
+    let (disp_adopt, linked_adopt) = link_on_check(adopt_entry, "run-b-adopt");
+    let (status, body) = answer_worker(
+        &outer,
+        "/v1/queue/adopt-port",
+        vec![&disp_adopt, &lost_b],
+        adopt_body(adopt_entry.0, "w2", gen1.0, "1:w1", None),
+    );
+    assert_eq!(status, Status::Conflict, "body={body}");
+    assert_eq!(serde_json::from_str::<WireError>(&body).unwrap(), expected);
+    assert!(linked_adopt.load(Ordering::SeqCst));
+
+    let spawn_entry = super::locks_session::claim_launching_on(
+        &admin,
+        &client,
+        gen1,
+        "spawn",
+        "2026-12-15T00:00:01Z",
+    );
+    let (disp_spawn, linked_spawn) = link_on_check(spawn_entry, "run-b-spawn");
+    let (status, body) = answer_worker(
+        &outer,
+        "/v1/queue/spawn-port",
+        vec![&disp_spawn, &lost_b],
+        spawn_body(spawn_entry.0, "w1", gen1.0, None),
+    );
+    assert_eq!(status, Status::Conflict, "body={body}");
+    assert_eq!(serde_json::from_str::<WireError>(&body).unwrap(), expected);
+    assert!(linked_spawn.load(Ordering::SeqCst));
+
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(
+        check.queue_entry_claim_lease(adopt_entry).unwrap(),
+        Some(("1:w1".to_string(), gen1))
+    );
+    assert!(!check.queue_entry_spawned(spawn_entry).unwrap());
+}
+
+#[test]
+fn http_pinned_adopt_and_spawn_forward_claimed_pin_and_refuse_wrong_run() {
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::{WireEntryPin, WireError};
+    use brokkr_store::ports::{EntryPin, SqliteCoordinationStore};
+
+    let upstream = super::Served::split();
+    let client = upstream.client(Scope::Worker);
+    let admin = upstream.client(Scope::Admin);
+    let gen1 = client.dispatch_hold(42).unwrap();
+    let adopt_entry = super::locks_session::claim_launching_on(
+        &admin,
+        &client,
+        gen1,
+        "adopt",
+        "2026-12-15T00:00:00Z",
+    );
+    client
+        .queue_link_port(adopt_entry, "w1", gen1, "run-b-adopt", "link")
+        .unwrap();
+    let spawn_entry = super::locks_session::claim_launching_on(
+        &admin,
+        &client,
+        gen1,
+        "spawn",
+        "2026-12-15T00:00:01Z",
+    );
+    client
+        .queue_link_port(spawn_entry, "w1", gen1, "run-b-spawn", "link")
+        .unwrap();
+
+    let wrong = EntryPin::Claimed("run-a".into());
+    let adopt_err = client
+        .queue_adopt_port_pinned(adopt_entry, "w2", gen1, "1:w1", "adopt", Some(&wrong))
+        .unwrap_err();
+    assert!(matches!(adopt_err, StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1));
+    let spawn_err = client
+        .queue_spawn_port_pinned(spawn_entry, "w1", gen1, "spawn", Some(&wrong))
+        .unwrap_err();
+    assert!(matches!(spawn_err, StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1));
+
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let expected = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
+    let (live_disp, _) = outer.insert_checked_lock_for_test(LockSubject::Dispatch, || true);
+    let (mismatch_status, mismatch_body) = answer_worker(
+        &outer,
+        "/v1/queue/adopt-port",
+        vec![&live_disp],
+        adopt_body(
+            adopt_entry.0,
+            "w2",
+            gen1.0,
+            "1:w1",
+            Some(WireEntryPin::Claimed("run-a".into())),
+        ),
+    );
+    assert_eq!(mismatch_status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&mismatch_body).unwrap(),
+        expected
+    );
+
+    let (adopt_ok, _) = answer_worker(
+        &outer,
+        "/v1/queue/adopt-port",
+        vec![&live_disp],
+        adopt_body(
+            adopt_entry.0,
+            "w2",
+            gen1.0,
+            "1:w1",
+            Some(WireEntryPin::Claimed("run-b-adopt".into())),
+        ),
+    );
+    assert_eq!(adopt_ok, Status::Ok);
+    let (spawn_ok, _) = answer_worker(
+        &outer,
+        "/v1/queue/spawn-port",
+        vec![&live_disp],
+        spawn_body(
+            spawn_entry.0,
+            "w1",
+            gen1.0,
+            Some(WireEntryPin::Claimed("run-b-spawn".into())),
+        ),
+    );
+    assert_eq!(spawn_ok, Status::Ok);
+
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(
+        check.queue_entry_claim_lease(adopt_entry).unwrap(),
+        Some(("1:w2".to_string(), gen1))
+    );
+    assert!(check.queue_entry_spawned(spawn_entry).unwrap());
+}
+
+fn seed_linked_split(
+    run_adopt: &str,
+    run_spawn: &str,
+) -> (
+    super::Split,
+    brokkr_store::Generation,
+    brokkr_store::EntryId,
+    brokkr_store::EntryId,
+) {
+    let split = super::Split::new();
+    let coord = &split.coordination;
+    let gen1 = coord.dispatch_hold(42).unwrap();
+    let link = |label: &str, run: &str, at: &str| {
+        let id = super::locks_session::claim_launching_on(coord, coord, gen1, label, at);
+        coord.queue_link_port(id, "w1", gen1, run, "link").unwrap();
+        id
+    };
+    let adopt_entry = link("adopt", run_adopt, "2026-12-15T00:00:00Z");
+    let spawn_entry = link("spawn", run_spawn, "2026-12-15T00:00:01Z");
+    (split, gen1, adopt_entry, spawn_entry)
+}
+
+fn run_proof<B: Send>(
+    srv: &crate::server::Server<B>,
+    run_id: &str,
+    live: bool,
+) -> crate::body::LockProof {
+    srv.insert_checked_lock_for_test(
+        crate::lock_subject::LockSubject::Run(run_id.into()),
+        move || live,
+    )
+    .0
+}
+
+#[test]
+fn pinned_adopt_and_spawn_return_superseded_before_drifted_runs_lost_proof() {
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::{WireEntryPin, WireError};
+
+    let (split, gen1, adopt_entry, spawn_entry) = seed_linked_split("run-b-adopt", "run-b-spawn");
+    let srv = Server::with_ports(split, super::split_ports, super::config()).unwrap();
+    let superseded = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
+    let (live_disp, _) = srv.insert_checked_lock_for_test(LockSubject::Dispatch, || true);
+    let live_a_adopt = run_proof(&srv, "run-a-adopt", true);
+    let live_a_spawn = run_proof(&srv, "run-a-spawn", true);
+    let lost_a_adopt = run_proof(&srv, "run-a-adopt", false);
+    let lost_a_spawn = run_proof(&srv, "run-a-spawn", false);
+    let lost_b_adopt = run_proof(&srv, "run-b-adopt", false);
+    let lost_b_spawn = run_proof(&srv, "run-b-spawn", false);
+
+    let cases = [
+        (
+            "/v1/queue/adopt-port",
+            vec![&live_disp, &live_a_adopt, &lost_b_adopt],
+            adopt_body(
+                adopt_entry.0,
+                "w2",
+                gen1.0,
+                "1:w1",
+                Some(WireEntryPin::Claimed("run-a-adopt".into())),
+            ),
+            &superseded,
+        ),
+        (
+            "/v1/queue/adopt-port",
+            vec![&live_disp, &lost_b_adopt],
+            adopt_body(
+                adopt_entry.0,
+                "w2",
+                gen1.0,
+                "1:w1",
+                Some(WireEntryPin::NotClaimed),
+            ),
+            &superseded,
+        ),
+        (
+            "/v1/queue/spawn-port",
+            vec![&live_disp, &live_a_spawn, &lost_b_spawn],
+            spawn_body(
+                spawn_entry.0,
+                "w1",
+                gen1.0,
+                Some(WireEntryPin::Claimed("run-a-spawn".into())),
+            ),
+            &superseded,
+        ),
+        (
+            "/v1/queue/spawn-port",
+            vec![&live_disp, &lost_b_spawn],
+            spawn_body(spawn_entry.0, "w1", gen1.0, Some(WireEntryPin::NotClaimed)),
+            &superseded,
+        ),
+        (
+            "/v1/queue/adopt-port",
+            vec![&live_disp, &lost_a_adopt],
+            adopt_body(
+                adopt_entry.0,
+                "w2",
+                gen1.0,
+                "1:w1",
+                Some(WireEntryPin::Claimed("run-a-adopt".into())),
+            ),
+            &WireError::lock_lost(),
+        ),
+        (
+            "/v1/queue/spawn-port",
+            vec![&live_disp, &lost_a_spawn],
+            spawn_body(
+                spawn_entry.0,
+                "w1",
+                gen1.0,
+                Some(WireEntryPin::Claimed("run-a-spawn".into())),
+            ),
+            &WireError::lock_lost(),
+        ),
+    ];
+    for (path, locks, body, want) in cases {
+        let (status, raw) = answer_worker(&srv, path, locks, body);
+        assert_eq!(status, Status::Conflict, "path={path} body={raw}");
+        assert_eq!(
+            &serde_json::from_str::<WireError>(&raw).unwrap(),
+            want,
+            "path={path} refusal precedence mismatch"
+        );
+    }
+}
+
+#[test]
+fn chained_pinned_adopt_and_spawn_forward_outer_claimed_pin_on_upstream_drift() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::WireError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let (split_a, gen1, adopt_entry, spawn_entry) = seed_linked_split("run-a-adopt", "run-a-spawn");
+    let (split_b, gen_b, adopt_b, spawn_b) = seed_linked_split("run-b-adopt", "run-b-spawn");
+    assert_eq!((gen1, adopt_entry, spawn_entry), (gen_b, adopt_b, spawn_b));
+    let b_queue_path = split_b._dir.as_ref().unwrap().path().join("queue.db");
+
+    let switched = Arc::new(AtomicBool::new(false));
+    let upstream_srv = Server::with_ports(
+        (split_a, split_b, Arc::clone(&switched)),
+        |(a, b, flag)| {
+            if flag.load(Ordering::SeqCst) {
+                super::split_ports(b)
+            } else {
+                super::split_ports(a)
+            }
+        },
+        super::config(),
+    )
+    .unwrap();
+    let upstream = super::Served::from_server(upstream_srv, b_queue_path);
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let expected = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
+
+    let flip = Arc::clone(&switched);
+    let (disp_switch, _) = outer.insert_checked_lock_for_test(LockSubject::Dispatch, move || {
+        flip.store(true, Ordering::SeqCst);
+        true
+    });
+    let a_adopt = run_proof(&outer, "run-a-adopt", true);
+    let b_adopt = run_proof(&outer, "run-b-adopt", false);
+    let a_spawn = run_proof(&outer, "run-a-spawn", true);
+    let b_spawn = run_proof(&outer, "run-b-spawn", false);
+    let rounds = [
+        (
+            "/v1/queue/adopt-port",
+            vec![&disp_switch, &a_adopt, &b_adopt],
+            adopt_body(adopt_entry.0, "w2", gen1.0, "1:w1", None),
+        ),
+        (
+            "/v1/queue/spawn-port",
+            vec![&disp_switch, &a_spawn, &b_spawn],
+            spawn_body(spawn_entry.0, "w1", gen1.0, None),
+        ),
+    ];
+    for (path, locks, body) in rounds {
+        switched.store(false, Ordering::SeqCst);
+        let (status, raw) = answer_worker(&outer, path, locks, body);
+        assert_eq!(status, Status::Conflict, "path={path} body={raw}");
+        assert_eq!(serde_json::from_str::<WireError>(&raw).unwrap(), expected);
+        assert!(switched.load(Ordering::SeqCst));
+    }
+
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(
+        (
+            check.queue_entry_claim_lease(adopt_entry).unwrap(),
+            check.queue_entry_spawned(spawn_entry).unwrap(),
+        ),
+        (Some(("1:w1".to_string(), gen1)), false),
+    );
+}
+
+#[test]
+fn sync_pending_runs_chunks_past_small_body_max_and_refuses_oversized_single_run() {
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let run_a = format!("run-{}", "a".repeat(28));
+    let run_b = format!("run-{}", "b".repeat(28));
+    assert_eq!((run_a.len(), run_b.len()), (32, 32));
+    let short_runs: Vec<String> = (0..8).map(|i| format!("run-{i}")).collect();
+
+    let split = super::Split::new();
+    let path = split._dir.as_ref().unwrap().path().join("queue.db");
+    seed_wait_pending_runs(&split, &[&run_a, &run_b], "dead");
+    for run in &short_runs {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        split.log.create_run_with_events(run, &m, &[ev]).unwrap();
+    }
+    let bounded = super::config().with_body_max(64).unwrap();
+    let upstream_srv = Server::with_ports(split, super::split_ports, bounded).unwrap();
+    let upstream = super::Served::from_server(upstream_srv, path);
+
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let (live_a, _) = outer.insert_checked_lock_for_test(LockSubject::Run(run_a.clone()), || true);
+    let (status, body) = answer_worker(
+        &outer,
+        "/v1/cooldown/sync-pending",
+        vec![&live_a],
+        br#"{"scope":"all"}"#.to_vec(),
+    );
+    assert_eq!((status, body.as_str()), (Status::Ok, "2"));
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+
+    // Multi-item chunks: 8 short runs exceed body_max=64 as one batch (93B) and
+    // split into chunks of 4 runs (61B) so every marker reconciles.
+    for run in &short_runs {
+        check
+            .mark_cooldown_pending_writer(run, 2, "dead-short")
+            .unwrap();
+    }
+    let worker = upstream.client(Scope::Worker);
+    assert_eq!(
+        worker
+            .sync_pending_cooldowns_for(Some(&short_runs), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        0
+    );
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+
+    // A single run ID exceeding cached body_max=64 sends one empty refresh
+    // probe and refuses up front with BodyTooLarge without sending any write.
+    let before_single = upstream.requests();
+    let single_too_big = vec!["r".repeat(50)];
+    let too_big_err = worker
+        .sync_pending_cooldowns_for(Some(&single_too_big), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&too_big_err),
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            bytes: 82,
+            body_max: Some(64),
+        })
+    ));
+    assert_eq!(upstream.requests() - before_single, 1);
+
+    // A non-413 error on a multi-run batch propagates in a single request
+    // without retrying or splitting.
+    let before_forbidden = upstream.requests();
+    let forbidden_err = upstream
+        .client(Scope::Read)
+        .sync_pending_cooldowns_for(Some(&short_runs[..2]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&forbidden_err),
+        Some(HttpStoreError::Forbidden(_))
+    ));
+    assert_eq!(upstream.requests() - before_forbidden, 1);
+}
+
+pub(super) fn seed_wait_pending_ports(
+    log: &dyn brokkr_store::ports::EventLog,
+    coordination: &dyn brokkr_store::ports::CoordinationStore,
+    runs: &[&str],
+    writer: &str,
+) {
+    for &run in runs {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        log.create_run_with_events(run, &m, &[ev]).unwrap();
+        let first = log.read_stream(run, 1).unwrap().pop().unwrap();
+        let wait = wait_after(&first);
+        log.append_envelopes(run, (1, &first.event_hash), &[wait])
+            .unwrap();
+        coordination
+            .mark_cooldown_pending_writer(run, 2, writer)
+            .unwrap();
+    }
+}
+
+pub(super) fn seed_wait_pending_runs(split: &super::Split, runs: &[&str], writer: &str) {
+    seed_wait_pending_ports(&split.log, &split.coordination, runs, writer);
+}
+
+#[test]
+fn sync_pending_mixed_batch_refuses_up_front_and_relays_typed_error() {
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let run_a = format!("run-{}", "a".repeat(28));
+    let oversized = "r".repeat(50);
+    let run_b = format!("run-{}", "b".repeat(28));
+    let split = super::Split::new();
+    let path = split._dir.as_ref().unwrap().path().join("queue.db");
+    seed_wait_pending_runs(&split, &[&run_a, &run_b], "dead-mixed");
+    split
+        .coordination
+        .mark_cooldown_pending_writer(&oversized, 2, "dead-mixed")
+        .unwrap();
+
+    let bounded = super::config().with_body_max(64).unwrap();
+    let upstream = super::Served::from_server(
+        Server::with_ports(split, super::split_ports, bounded).unwrap(),
+        path,
+    );
+    let relay = super::Served::from_server(
+        Server::new(upstream.client(Scope::Worker), super::config()).unwrap(),
+        upstream.path.clone(),
+    );
+
+    let mut expected_pending = vec![
+        (run_a.clone(), 2),
+        (run_b.clone(), 2),
+        (oversized.clone(), 2),
+    ];
+    expected_pending.sort();
+
+    let batch = vec![run_a, oversized, run_b];
+    for client in [upstream.client(Scope::Worker), relay.client(Scope::Worker)] {
+        let err = client
+            .sync_pending_cooldowns_for(Some(&batch), &mut |_, _| Ok(Vec::new()))
+            .unwrap_err();
+        let refusal = super::http_refusal(&err).unwrap();
+        assert!(
+            matches!(
+                refusal,
+                HttpStoreError::BodyTooLarge {
+                    op: "sync-pending",
+                    bytes: 82,
+                    body_max: Some(64),
+                }
+            ),
+            "{refusal:?}"
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "the store refused sync-pending because the request body (82 bytes) exceeds its \
+             body_max bound (64 bytes)"
+        );
+        let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+        let mut pending = check.pending_cooldown_runs().unwrap();
+        pending.sort();
+        assert_eq!(pending, expected_pending);
+    }
+
+    // Even when body_max is smaller than the 30-byte empty probe, an advertising
+    // server's 413 surfaces the typed bound on probe as well.
+    let tiny = super::config().with_body_max(16).unwrap();
+    let tiny_split = super::Split::new();
+    let tiny_path = tiny_split._dir.as_ref().unwrap().path().join("queue.db");
+    let tiny_served = super::Served::from_server(
+        Server::with_ports(tiny_split, super::split_ports, tiny).unwrap(),
+        tiny_path,
+    );
+    let huge_batch: Vec<String> = (0..1_000)
+        .map(|i| format!("run-{i:04}-{}", "z".repeat(25)))
+        .collect();
+    let tiny_err = tiny_served
+        .client(Scope::Worker)
+        .sync_pending_cooldowns_for(Some(&huge_batch), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&tiny_err),
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            body_max: Some(16),
+            ..
+        })
+    ));
+
+    // Unauthenticated 401 answers must not advertise x-brokkr-body-max.
+    let unauth = upstream.raw(
+        b"POST /v1/cooldown/sync-pending HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    assert!(unauth.starts_with("HTTP/1.1 401"));
+    assert!(!unauth.to_ascii_lowercase().contains("x-brokkr-body-max"));
+}
+
+fn spawn_bare_413_once(refusal: &'static str) -> (u16, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 512];
+        let _ = stream.read(&mut buf);
+        let body = format!(r#"{{"refusal":"{refusal}"}}"#);
+        let head = format!(
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(body.as_bytes()).unwrap();
+    });
+    (port, handle)
+}
+
+#[test]
+fn sync_pending_runs_probes_before_huge_upload_and_handles_bare_413() {
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    // 1. Fresh client with a >12 MiB checked run set against a 128 KiB body_max
+    //    probes the bound first so it never hits a transport reset during upload.
+    let split = super::Split::new();
+    let path = split._dir.as_ref().unwrap().path().join("queue.db");
+    let huge_runs: Vec<String> = (0..100_000)
+        .map(|i| format!("run-{i:06}-{}", "x".repeat(109)))
+        .collect();
+    let first_run = huge_runs[0].clone();
+    let last_run = huge_runs[huge_runs.len() - 1].clone();
+    seed_wait_pending_runs(&split, &[&first_run, &last_run], "dead-huge");
+
+    let bounded = super::config().with_body_max(128 * 1024).unwrap();
+    let huge_served = super::Served::from_server(
+        Server::with_ports(split, super::split_ports, bounded).unwrap(),
+        path,
+    );
+    let fresh = huge_served.client(Scope::Worker);
+    assert_eq!(
+        fresh
+            .sync_pending_cooldowns_for(Some(&huge_runs), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+    let check = SqliteCoordinationStore::open(&huge_served.path).unwrap();
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+
+    // 2. A server returning 413 without x-brokkr-body-max propagates bare 413.
+    let (raw_port, raw_srv) = spawn_bare_413_once("bare 413");
+    let raw_client = crate::HttpStore::connect(
+        &format!("http://127.0.0.1:{raw_port}"),
+        super::token(Scope::Worker),
+    )
+    .unwrap();
+    let raw_err = raw_client
+        .sync_pending_cooldowns_for(Some(&[first_run]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    raw_srv.join().unwrap();
+    assert!(matches!(
+        super::http_refusal(&raw_err),
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            body_max: None,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn sync_pending_runs_preflights_held_locks_before_chunked_writes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::{PortLock, PortLockOutcome, SqliteCoordinationStore};
+
+    struct LockSplit {
+        split: super::Split,
+        alive_a: Arc<AtomicBool>,
+        alive_b: Arc<AtomicBool>,
+        run_a: String,
+    }
+    fn lock_ports(s: &LockSplit) -> crate::Ports<'_> {
+        super::split_ports(&s.split)
+    }
+    fn lock_run(s: &LockSplit, run_id: &str) -> Result<PortLockOutcome, brokkr_store::StoreError> {
+        let flag = if run_id == s.run_a {
+            Arc::clone(&s.alive_a)
+        } else {
+            Arc::clone(&s.alive_b)
+        };
+        Ok(PortLockOutcome::Acquired(PortLock::checked(
+            || {},
+            move || flag.load(Ordering::SeqCst),
+        )))
+    }
+
+    let run_a = format!("run-{}", "a".repeat(28));
+    let run_b = format!("run-{}", "b".repeat(28));
+    let alive_a = Arc::new(AtomicBool::new(true));
+    let alive_b = Arc::new(AtomicBool::new(true));
+    let split = super::Split::new();
+    let path = split._dir.as_ref().unwrap().path().join("queue.db");
+    seed_wait_pending_runs(&split, &[&run_a, &run_b], "dead-locked");
+
+    // With both labelled proofs a singleton is 278 bytes, the pair 313.
+    let small = super::config().with_body_max(278).unwrap();
+    let srv = Server::with_ports(
+        LockSplit {
+            split,
+            alive_a: Arc::clone(&alive_a),
+            alive_b: Arc::clone(&alive_b),
+            run_a: run_a.clone(),
+        },
+        lock_ports,
+        small,
+    )
+    .unwrap()
+    .with_run_lock_for_test(lock_run);
+    let served = super::Served::from_server(srv, path);
+    let client = served.client(Scope::Worker);
+    let _lock_a = match client.try_lock_run(&run_a).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_a acquired, got {other:?}"),
+    };
+    let lock_b = match client.try_lock_run(&run_b).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_b acquired, got {other:?}"),
+    };
+
+    alive_b.store(false, Ordering::SeqCst);
+    let err = client
+        .sync_pending_cooldowns_for(Some(&[run_a.clone(), run_b.clone()]), &mut |_, _| {
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            super::http_refusal(&err),
+            Some(HttpStoreError::LockLost("sync-pending"))
+        ),
+        "{err:?}"
+    );
+    let check = SqliteCoordinationStore::open(&served.path).unwrap();
+    let mut pending = check.pending_cooldown_runs().unwrap();
+    pending.sort();
+    assert_eq!(pending, vec![(run_a.clone(), 2), (run_b.clone(), 2)]);
+
+    drop(lock_b);
+    assert_eq!(
+        client
+            .sync_pending_cooldowns_for(Some(&[run_a, run_b]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+}
+
+#[test]
+fn sync_pending_runs_refreshes_stale_cached_body_max_after_server_restart() {
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::{FsEventLog, SqliteCoordinationStore, SqliteProjectionStore};
+
+    let dir = tempfile::tempdir().unwrap();
+    let open_ports = || {
+        (
+            FsEventLog::open(dir.path().join("runs")).unwrap(),
+            SqliteProjectionStore::open(dir.path().join("index.db")).unwrap(),
+            SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap(),
+        )
+    };
+    type SharedSplit = (FsEventLog, SqliteProjectionStore, SqliteCoordinationStore);
+    fn ports_of(s: &SharedSplit) -> crate::Ports<'_> {
+        crate::Ports {
+            event_log: &s.0,
+            projections: &s.1,
+            coordination: &s.2,
+        }
+    }
+
+    let run = "r".repeat(50);
+    {
+        let (log, _, coordination) = open_ports();
+        seed_wait_pending_ports(&log, &coordination, &[run.as_str()], "dead-restart");
+    }
+
+    let small = super::config().with_body_max(64).unwrap();
+    let srv_small = Server::with_ports(open_ports(), ports_of, small).unwrap();
+
+    let larger = super::config().with_body_max(128).unwrap();
+    let srv_large = Server::with_ports(open_ports(), ports_of, larger).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let restarted = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let restarted_srv = Arc::clone(&restarted);
+    let stop_srv = Arc::clone(&stop);
+    let handle = thread::spawn(move || {
+        for incoming in listener.incoming() {
+            if stop_srv.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(stream) = incoming else { break };
+            if restarted_srv.load(Ordering::SeqCst) {
+                srv_large.connection(stream);
+            } else {
+                srv_small.connection(stream);
+            }
+        }
+    });
+
+    let worker = crate::HttpStore::connect(
+        &format!("http://127.0.0.1:{}", addr.port()),
+        super::token(Scope::Worker),
+    )
+    .unwrap();
+
+    // Warm the client's cached body_max to 64, then observe up-front refusal.
+    assert_eq!(
+        worker.pending_cooldown_runs().unwrap(),
+        vec![(run.clone(), 2)]
+    );
+    let err = worker
+        .sync_pending_cooldowns_for(Some(std::slice::from_ref(&run)), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&err),
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            bytes: 82,
+            body_max: Some(64),
+        })
+    ));
+
+    // Server restarts with body_max = 128; the same client heals on retry.
+    restarted.store(true, Ordering::SeqCst);
+    assert_eq!(
+        worker
+            .sync_pending_cooldowns_for(Some(&[run]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        1
+    );
+    let check = SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap();
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    handle.join().unwrap();
+}
+
+fn spawn_headerless_bounded(
+    server: crate::server::Server<super::Split>,
+    body_max: usize,
+) -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::body::Refusal;
+    use crate::server::{http, Reply};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            if stop_srv.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(mut stream) = incoming else { break };
+            match http::read_request(&mut stream, body_max, |_| false) {
+                Ok(req) => match server.answer(&req, uuid::Uuid::new_v4()) {
+                    Reply::Whole(status, body) => {
+                        let _ = http::write_answer(&mut stream, status, &body, None);
+                    }
+                    Reply::Held(_) => unreachable!("sync test never holds locks"),
+                },
+                Err(unread) => {
+                    let (status, text) = unread.answer();
+                    let body = serde_json::to_vec(&Refusal {
+                        refusal: text.to_owned(),
+                    })
+                    .unwrap();
+                    let _ = http::write_answer(&mut stream, status, &body, None);
+                }
+            }
+        }
+    });
+    (addr, stop, handle)
+}
+
+#[test]
+fn sync_pending_runs_adapts_against_headerless_server_past_small_body_max() {
+    use std::net::TcpStream;
+    use std::sync::atomic::Ordering;
+
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let run_a = format!("run-{}", "a".repeat(28));
+    let run_b = format!("run-{}", "b".repeat(28));
+    // 960 32-byte run IDs serialize to ~32.8 KiB (> 32 KiB SYNC_PROBE_THRESHOLD),
+    // while each singleton serializes to 64 bytes (<= body_max = 64).
+    let many_runs: Vec<String> = (0..960)
+        .map(|i| format!("run-{i:04}-{}", "m".repeat(23)))
+        .collect();
+    let split = super::Split::new();
+    let path = split._dir.as_ref().unwrap().path().join("queue.db");
+    seed_wait_pending_runs(
+        &split,
+        &[many_runs[0].as_str(), many_runs[769].as_str()],
+        "dead-headerless-many",
+    );
+    seed_wait_pending_runs(&split, &[&run_a, &run_b], "dead-headerless-pair");
+
+    let cfg = super::config().with_body_max(64).unwrap();
+    let server = Server::with_ports(split, super::split_ports, cfg).unwrap();
+    let (addr, stop, handle) = spawn_headerless_bounded(server, 64);
+    let url = format!("http://127.0.0.1:{}", addr.port());
+
+    // 1. Fresh client syncing >32 KiB against headerless body_max=64: the empty
+    //    probe returns 200 without x-brokkr-body-max; adaptive halving reconciles
+    //    every fitting run rather than failing on a 32 KiB chunk.
+    let fresh_many = crate::HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+    assert_eq!(
+        fresh_many
+            .sync_pending_cooldowns_for(Some(&many_runs), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+
+    // 2. Fresh client syncing a small >64B batch against headerless body_max=64:
+    //    the first batch gets bare 413 and halves down to fitting singletons.
+    let fresh_pair = crate::HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+    assert_eq!(
+        fresh_pair
+            .sync_pending_cooldowns_for(Some(&[run_a, run_b]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+    let check = SqliteCoordinationStore::open(&path).unwrap();
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+
+    // 3. Two oversized singletons against headerless body_max=64 bisect to a
+    //    singleton and propagate the bare 413 refusal.
+    let oversized_pair = vec!["x".repeat(50), "y".repeat(50)];
+    let pair_err = fresh_pair
+        .sync_pending_cooldowns_for(Some(&oversized_pair), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&pair_err),
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            bytes: 82,
+            body_max: None,
+        })
+    ));
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    handle.join().unwrap();
+
+    // 4. Huge batch (>32 KiB) whose empty probe receives a bare 413 without
+    //    x-brokkr-body-max propagates that bare 413 refusal.
+    let (raw_port, raw_srv) = spawn_bare_413_once("bare probe 413");
+    let raw_client = crate::HttpStore::connect(
+        &format!("http://127.0.0.1:{raw_port}"),
+        super::token(Scope::Worker),
+    )
+    .unwrap();
+    let probe_err = raw_client
+        .sync_pending_cooldowns_for(Some(&many_runs), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    raw_srv.join().unwrap();
+    assert!(matches!(
+        super::http_refusal(&probe_err),
+        Some(HttpStoreError::Status { status: 413, refusal, .. }) if refusal == "bare probe 413"
+    ));
+}

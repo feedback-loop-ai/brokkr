@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-12-10
 
-Built: partial (#1463) — Slice 1 (the crate, the client and the server); Slice 2 wires `--store https://…` and `brokkr serve`
+Built: built — Slice 2 (`--store https://…` and `brokkr serve`) is built, completing the HTTP store and server.
 
 ## Context
 
@@ -40,10 +40,9 @@ weakening the fence it carries.
 
 `crates/brokkr-store-http` holds the synchronous `HttpStore` client, which
 implements all three ports, and the `Server` that serves any backend of
-them. It depends on `brokkr-core` and `brokkr-store` only, and on `ureq`,
-`url`, `httparse`, `serde`, `sha2`, `thiserror`, `time` and `uuid`, each
-already in the lockfile; the crate count moves by the crate itself. Nothing in the
-binary links it until Slice 2, so it is `publish = false` until then.
+them. Its workspace dependencies are `brokkr-core` and `brokkr-store`.
+The client uses `ureq` and the server uses `httparse` and `rustls`. The CLI
+links the crate and the release workflow publishes it with the other stores.
 
 Enforcement: the workspace manifest, `deny.toml`'s one-way graph (the crate
 is a named wrapper of `brokkr-core`, `brokkr-store`, `ureq`, `time` and `uuid`), and
@@ -166,7 +165,11 @@ through JSON and back and compare variant and text.
    event log differs is refused with a typed error (`TopologyRefusal::EventLogMismatch`),
    at connect. A fleet shares both the event log and the coordination store,
    through `brokkr serve`.
-3. **The cool-down sync** runs on the server, over its own event log.
+3. **The cool-down sync** runs on the server over its own event log. A
+   relay forwards the exact runs it checked. It sizes each request including
+   its lock proofs, checks the planned chunks before writing when locks are
+   held, and reports a partial sync with the number of confirmed writes and
+   chunks. It never retries a write whose commit outcome is unknown.
 4. **Locks are held by their connection.** An acquired lock is answered
    with a newline-terminated first line and a connection identifier in
    `X-Brokkr-Lock`. Operator ruling, 2026-12-13: a lost lock refuses by its
@@ -192,6 +195,17 @@ through JSON and back and compare variant and text.
    lost run subjects for the serving transaction to check. A caller-supplied
    rebuild callback must run in that transaction or the port returns a typed
    unsupported error.
+
+   Operator ruling, 2026-12-13: on PostgreSQL, a
+   remote holder's run-scoped writes go through the session that holds the
+   run's advisory lock, and the dispatch lock's claim steps go through the
+   dispatch session, so if that session is gone the write fails with
+   `LockLost` and commits nothing, and a committed write is never
+   misreported as `LockLost`. A lost commit response instead reports
+   `CommitIndeterminate`. The server proves that each dedicated session
+   shares the owning store’s live coordination database and lends it only
+   the ports with matching live session context. A required write port
+   outside that session yields `SplitSessionUnsupported`.
 5. **Probe holds** are refused as PostgreSQL refuses them
    (`ProbeHoldUnstorable`), so no probe runs on an HTTP store; a hold taken
    elsewhere is not ended through one (`ProbeHoldUnserved`). Settlement
@@ -221,7 +235,10 @@ dropped, and connections past the bound (64) are answered busy. Before any
 backend sees an append or a new stream, the server verifies its hash chain
 from the expected head or from
 the start, and the backend then makes every check it makes for a local
-caller, the `expected_head` fence among them.
+caller, the `expected_head` fence among them. Authenticated replies
+advertise the request limit in `X-Brokkr-Body-Max`, including a `413` for
+an admitted token. The client treats a cached limit as a hint and probes
+again on a stale plan.
 
 Enforcement: the HTTP tests (each refusal by its status, each scope by
 what it reaches), and the test that a chain is refused before a backend
@@ -236,9 +253,8 @@ redirect and reads no proxy from the environment, so the token goes to the
 store's own host and nowhere else. Under decision 0012 the token travels
 only in the `Authorization` header: it has no `Display`, its `Debug` reads
 `Token(<redacted>)`, and no refusal, log line or URL of either side holds
-it. The secret's name is `BROKKR_STORE_TOKEN`; Slice 2 resolves it. The
-server serves the plain HTTP it is given a listener for, so in Slice 1 it
-is reached over loopback or behind a TLS terminator.
+it. The CLI resolves `BROKKR_STORE_TOKEN` through the secrets resolver.
+The server requires a certificate and key for non-loopback listeners.
 
 Enforcement: the endpoint tests (each refused URL, the redacted `Debug` of
 the token and of the store).
@@ -251,7 +267,16 @@ selector, with the token resolved as `BROKKR_STORE_TOKEN` through decision
 store with scoped tokens, TLS and the journal's dispatch lock held while it
 serves, so no local dispatcher runs beside its clients; and adds the crate
 to the release workflow's publish list, dropping `publish = false`.
-Judgment-guidance: no binding until Slice 2 lands.
+Operator ruling, 2026-12-13: a SQLite journal file with more than one hard
+link (`st_nlink > 1`) is refused by name at every open and every lock
+acquisition, checked on the opened descriptor (`fstat`), because SQLite
+gives each name its own WAL and can corrupt the database; with hard links
+refused, the canonical path is the single lock identity with no external
+inode lock directory.
+Keep the journal and its lock files in place throughout a dispatcher's
+tenure. A cross-directory move or the loss of both sidecars can admit a
+second dispatcher. The server checks its tenure at commit or rename, but
+a change after the last check can still race the write.
 
 ## Consequences
 
