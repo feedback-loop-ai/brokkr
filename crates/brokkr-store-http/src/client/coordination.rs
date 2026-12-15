@@ -601,21 +601,27 @@ fn sync_batch_len(runs: &[String], wrapper_len: usize) -> usize {
     wrapper_len + items + runs.len().saturating_sub(1)
 }
 
-/// Partition `runs` into chunks that each serialize within `body_max`, keeping
-/// fitting runs after an oversized singleton reconcilable and reporting the
-/// first oversized singleton's serialized byte length.
-fn plan_sync_chunks(runs: &[String], body_max: usize) -> (Vec<Vec<String>>, Option<usize>) {
+fn body_too_large(bytes: usize, body_max: usize) -> StoreError {
+    HttpStoreError::BodyTooLarge {
+        op: Op::SyncPending.name(),
+        bytes,
+        body_max,
+    }
+    .into()
+}
+
+/// Partition non-empty `runs` into chunks that each serialize within `body_max`,
+/// returning `Err(singleton_len)` up front if any run cannot fit on its own.
+fn plan_sync_chunks(runs: &[String], body_max: usize) -> Result<Vec<Vec<String>>, usize> {
     let wrapper = sync_runs_wrapper_len();
     let mut chunks: Vec<Vec<String>> = Vec::new();
     let mut current: Vec<String> = Vec::new();
     let mut used = wrapper;
-    let mut oversized: Option<usize> = None;
     for run in runs {
         let item_len = sync_item_len(run);
         let singleton_len = wrapper + item_len;
         if singleton_len > body_max {
-            oversized.get_or_insert(singleton_len);
-            continue;
+            return Err(singleton_len);
         }
         let added = item_len + usize::from(!current.is_empty());
         if !current.is_empty() && used + added > body_max {
@@ -625,39 +631,42 @@ fn plan_sync_chunks(runs: &[String], body_max: usize) -> (Vec<Vec<String>>, Opti
         used += item_len + usize::from(!current.is_empty());
         current.push(run.clone());
     }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    (chunks, oversized)
+    chunks.push(current);
+    Ok(chunks)
 }
 
-enum SyncProbe {
-    Synced(u64),
-    Limit(usize),
+/// Number of leading runs from non-empty `runs` that serialize within `cap`
+/// bytes, always at least one so a singleton exceeding `cap` is still tried.
+fn sync_prefix_len(runs: &[String], cap: usize) -> usize {
+    let mut used = sync_runs_wrapper_len() + sync_item_len(&runs[0]);
+    let mut count = 1;
+    for run in &runs[1..] {
+        let added = 1 + sync_item_len(run);
+        if used + added > cap {
+            break;
+        }
+        used += added;
+        count += 1;
+    }
+    count
 }
 
 impl HttpStore {
-    fn probe_sync_runs(&self, runs: &[String]) -> Result<SyncProbe, StoreError> {
-        let full_len = sync_batch_len(runs, sync_runs_wrapper_len());
-        let probing = full_len > SYNC_PROBE_THRESHOLD;
-        let req = SyncPendingReq {
-            scope: SyncPendingScope::Runs(if probing { Vec::new() } else { runs.to_vec() }),
+    fn probe_body_max(&self) -> Result<Option<usize>, StoreError> {
+        let probe = SyncPendingReq {
+            scope: SyncPendingScope::Runs(Vec::new()),
         };
-        match self.call_sized::<_, u64>(Op::SyncPending, &req)? {
-            CallOutcome::Ok(synced) if !probing => Ok(SyncProbe::Synced(synced)),
-            CallOutcome::TooLarge(err) => self.body_max().map(SyncProbe::Limit).ok_or(err),
-            CallOutcome::Ok(_) => Ok(SyncProbe::Limit(
-                self.body_max().unwrap_or(SYNC_PROBE_THRESHOLD),
-            )),
+        match self.call_sized::<_, u64>(Op::SyncPending, &probe)? {
+            CallOutcome::Ok(_, Some(limit)) => Ok(Some(limit)),
+            CallOutcome::Ok(_, None) => {
+                self.clear_body_max();
+                Ok(None)
+            }
+            CallOutcome::TooLarge(err, advertised) => advertised.map(Some).ok_or(err),
         }
     }
 
-    fn sync_pending_runs_bounded(
-        &self,
-        runs: &[String],
-        body_max: usize,
-    ) -> Result<u64, StoreError> {
-        let (chunks, oversized) = plan_sync_chunks(runs, body_max);
+    fn send_sync_chunks(&self, chunks: Vec<Vec<String>>) -> Result<u64, StoreError> {
         if chunks.len() > 1 && self.has_locks() {
             for chunk in &chunks {
                 let check = SyncPendingReq {
@@ -673,25 +682,81 @@ impl HttpStore {
             };
             total += self.call::<_, u64>(Op::SyncPending, &req)?;
         }
-        if let Some(bytes) = oversized {
-            return Err(HttpStoreError::BodyTooLarge {
-                op: Op::SyncPending.name(),
-                bytes,
-                body_max,
+        Ok(total)
+    }
+
+    fn sync_pending_runs_bounded(
+        &self,
+        runs: &[String],
+        body_max: usize,
+    ) -> Result<u64, StoreError> {
+        let chunks =
+            plan_sync_chunks(runs, body_max).map_err(|bytes| body_too_large(bytes, body_max))?;
+        self.send_sync_chunks(chunks)
+    }
+
+    fn sync_pending_runs_adaptive(
+        &self,
+        mut runs: &[String],
+        initial_cap: usize,
+    ) -> Result<u64, StoreError> {
+        let mut cap = initial_cap;
+        let mut total = 0u64;
+        while !runs.is_empty() {
+            let count = sync_prefix_len(runs, cap);
+            let chunk = &runs[..count];
+            let req = SyncPendingReq {
+                scope: SyncPendingScope::Runs(chunk.to_vec()),
+            };
+            match self.call_sized::<_, u64>(Op::SyncPending, &req)? {
+                CallOutcome::Ok(synced, _) => {
+                    total += synced;
+                    runs = &runs[count..];
+                }
+                CallOutcome::TooLarge(err, _) => {
+                    if count == 1 {
+                        return Err(err);
+                    }
+                    cap = sync_batch_len(&chunk[..count / 2], sync_runs_wrapper_len());
+                }
             }
-            .into());
         }
         Ok(total)
     }
 
-    fn sync_pending_runs(&self, runs: &[String]) -> Result<u64, StoreError> {
-        let limit = match self.body_max() {
-            Some(limit) => limit,
-            None => match self.probe_sync_runs(runs)? {
-                SyncProbe::Synced(total) => return Ok(total),
-                SyncProbe::Limit(limit) => limit,
-            },
+    fn sync_pending_runs_probed(&self, runs: &[String]) -> Result<u64, StoreError> {
+        match self.probe_body_max()? {
+            Some(limit) => self.sync_pending_runs_bounded(runs, limit),
+            None => self.sync_pending_runs_adaptive(runs, SYNC_PROBE_THRESHOLD),
+        }
+    }
+
+    fn sync_pending_runs_fresh(&self, runs: &[String]) -> Result<u64, StoreError> {
+        let full_len = sync_batch_len(runs, sync_runs_wrapper_len());
+        if full_len > SYNC_PROBE_THRESHOLD {
+            return self.sync_pending_runs_probed(runs);
+        }
+        let req = SyncPendingReq {
+            scope: SyncPendingScope::Runs(runs.to_vec()),
         };
-        self.sync_pending_runs_bounded(runs, limit)
+        match self.call_sized::<_, u64>(Op::SyncPending, &req)? {
+            CallOutcome::Ok(synced, _) => Ok(synced),
+            CallOutcome::TooLarge(_, Some(limit)) => self.sync_pending_runs_bounded(runs, limit),
+            CallOutcome::TooLarge(err, None) if runs.len() == 1 => Err(err),
+            CallOutcome::TooLarge(_, None) => {
+                let half = sync_batch_len(&runs[..runs.len() / 2], sync_runs_wrapper_len());
+                self.sync_pending_runs_adaptive(runs, half)
+            }
+        }
+    }
+
+    fn sync_pending_runs(&self, runs: &[String]) -> Result<u64, StoreError> {
+        let Some(cached) = self.body_max() else {
+            return self.sync_pending_runs_fresh(runs);
+        };
+        match plan_sync_chunks(runs, cached) {
+            Ok(chunks) => self.send_sync_chunks(chunks),
+            Err(_) => self.sync_pending_runs_probed(runs),
+        }
     }
 }

@@ -100,10 +100,11 @@ impl Drop for StandingFence<'_> {
     }
 }
 
-/// Result of one POST call when the caller can handle a 413 refusal.
+/// Result of one POST call when the caller can handle a 413 refusal or inspect
+/// the `x-brokkr-body-max` header advertised on that response.
 pub(crate) enum CallOutcome<R> {
-    Ok(R),
-    TooLarge(StoreError),
+    Ok(R, Option<usize>),
+    TooLarge(StoreError, Option<usize>),
 }
 
 /// What a lock request came to on the client.
@@ -163,7 +164,11 @@ impl HttpStore {
     }
 
     /// POST serialized JSON `body` to `op`, without reading the answer.
-    fn post_bytes(&self, op: Op, body: &[u8]) -> Result<Response<Body>, HttpStoreError> {
+    fn post_bytes(
+        &self,
+        op: Op,
+        body: &[u8],
+    ) -> Result<(Response<Body>, Option<usize>), HttpStoreError> {
         let mut request = self
             .inner
             .agent
@@ -185,14 +190,14 @@ impl HttpStore {
                 op: op.name(),
                 source,
             })?;
-        self.inner.observe_body_max(&response);
-        Ok(response)
+        let advertised = self.inner.observe_body_max(&response);
+        Ok((response, advertised))
     }
 
     /// POST `req` to `op`, without reading the answer.
     fn post<Q: Serialize>(&self, op: Op, req: &Q) -> Result<Response<Body>, HttpStoreError> {
         let body = serde_json::to_vec(req).expect("a request body is plain JSON");
-        self.post_bytes(op, &body)
+        self.post_bytes(op, &body).map(|(response, _)| response)
     }
 
     /// The upstream server's advertised `body_max`, once observed.
@@ -200,25 +205,34 @@ impl HttpStore {
         self.inner.body_max()
     }
 
+    /// Clear any cached upstream `body_max` when a probe confirms the server
+    /// does not advertise one.
+    pub(crate) fn clear_body_max(&self) {
+        self.inner.body_max.store(0, Ordering::Relaxed);
+    }
+
     /// Whether this client currently holds any lock proof on the upstream server.
     pub(crate) fn has_locks(&self) -> bool {
         !self.inner.locks().is_empty()
     }
 
-    /// Call `op` with `req`, surfacing HTTP 413 so chunkable requests can adapt
-    /// to the upstream `body_max`.
+    /// Call `op` with `req`, surfacing HTTP 413 and any advertised `body_max`
+    /// so chunkable requests can adapt to the upstream bound.
     pub(crate) fn call_sized<Q: Serialize, R: DeserializeOwned>(
         &self,
         op: Op,
         req: &Q,
     ) -> Result<CallOutcome<R>, StoreError> {
         let payload = serde_json::to_vec(req).expect("a request body is plain JSON");
-        let mut response = self.post_bytes(op, &payload)?;
+        let (mut response, advertised) = self.post_bytes(op, &payload)?;
         let status = response.status().as_u16();
         let body = read(op, &mut response)?;
         match status {
-            200 => decode(op, &body).map(CallOutcome::Ok),
-            413 => Ok(CallOutcome::TooLarge(refused(op, status, &body))),
+            200 => decode(op, &body).map(|value| CallOutcome::Ok(value, advertised)),
+            413 => Ok(CallOutcome::TooLarge(
+                refused(op, status, &body),
+                advertised,
+            )),
             _ => Err(refused(op, status, &body)),
         }
     }
@@ -230,8 +244,8 @@ impl HttpStore {
         req: &Q,
     ) -> Result<R, StoreError> {
         match self.call_sized(op, req)? {
-            CallOutcome::Ok(value) => Ok(value),
-            CallOutcome::TooLarge(err) => Err(err),
+            CallOutcome::Ok(value, _) => Ok(value),
+            CallOutcome::TooLarge(err, _) => Err(err),
         }
     }
 
@@ -333,15 +347,17 @@ impl Client {
         NonZeroUsize::new(self.body_max.load(Ordering::Relaxed)).map(NonZeroUsize::get)
     }
 
-    fn observe_body_max(&self, response: &Response<Body>) {
-        if let Some(limit) = response
+    fn observe_body_max(&self, response: &Response<Body>) -> Option<usize> {
+        let limit = response
             .headers()
             .get(BODY_MAX_HEADER)
             .and_then(|value| value.to_str().ok())
             .and_then(|text| text.parse::<NonZeroUsize>().ok())
-        {
-            self.body_max.store(limit.get(), Ordering::Relaxed);
+            .map(NonZeroUsize::get);
+        if let Some(limit) = limit {
+            self.body_max.store(limit, Ordering::Relaxed);
         }
+        limit
     }
 }
 
