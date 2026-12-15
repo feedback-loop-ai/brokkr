@@ -2019,7 +2019,7 @@ fn opencode_attempt_deadline_uses_shared_watchdog_instant_and_fixed_reserve() {
     use std::time::{Duration, Instant};
 
     use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
-    use brokkr_protocol::process::monotonic_deadline_ms;
+    use brokkr_protocol::process::{DriverProcess, SpawnEnv};
     use serde_json::json;
 
     use super::opencode::{attempt_deadline_from_input, usable_deadline, WATCHDOG_RESERVE};
@@ -2052,8 +2052,17 @@ fn opencode_attempt_deadline_uses_shared_watchdog_instant_and_fixed_reserve() {
         attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: -5})),
         None
     );
+    let dir = tempfile::tempdir().unwrap();
     let target = Instant::now() + Duration::from_secs(4);
-    let encoded = monotonic_deadline_ms(target);
+    let proc = DriverProcess::spawn(
+        &["true".into()],
+        dir.path(),
+        Some(Duration::from_secs(4)),
+        &SpawnEnv::Inherit,
+    )
+    .unwrap();
+    let encoded = proc.deadline_mono_ms().expect("armed deadline");
+    drop(proc.run_attempt("test", "e", "a", "work", json!({}), |_| {}));
     let decoded = attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: encoded}))
         .expect("valid attempt_deadline_mono_ms must decode");
     let expected = target - WATCHDOG_RESERVE;

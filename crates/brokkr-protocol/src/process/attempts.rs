@@ -118,6 +118,11 @@ pub(super) enum Unspawned {
     /// The fork's own check, the last step before it, found its deadline
     /// passed (fix round 0106b1r9, E1).
     Late,
+    /// The fork's own check found a timeout length that puts its deadline past
+    /// what the host's monotonic clock can represent.
+    DeadlineOverflow {
+        seconds: u64,
+    },
 }
 
 impl Attempt {
@@ -126,17 +131,17 @@ impl Attempt {
     /// handler never misses a driver that is already running. The first
     /// attempt's `host` serves the tracker and the stop handler.
     pub(super) fn spawn(builder: &mut Command, host: Host) -> Result<(Child, Attempt), Unspawned> {
-        let (child, attempt, ()) = Attempt::spawn_at(builder, host, || Some(()))?;
+        let (child, attempt, ()) = Attempt::spawn_at(builder, host, || Ok(()))?;
         Ok((child, attempt))
     }
 
     /// [`Attempt::spawn`], reading `at_fork` under that lock as the last
-    /// step before the spawn: `None` spawns nothing, and what it gives is
+    /// step before the spawn: `Err` spawns nothing, and what `Ok` gives is
     /// the attempt's to keep (fix round 0106b1r9, E1).
     pub(super) fn spawn_at<T>(
         builder: &mut Command,
         host: Host,
-        at_fork: impl FnOnce() -> Option<T>,
+        at_fork: impl FnOnce() -> Result<T, Unspawned>,
     ) -> Result<(Child, Attempt, T), Unspawned> {
         START.call_once(|| start(host));
         // SAFETY: `detach` runs between fork and exec, and makes system
@@ -218,18 +223,18 @@ impl Registry {
     /// remains is one born between this read and the fork itself.
     #[cfg(test)]
     fn admit(&mut self, host: Host, builder: &mut Command) -> Result<(Child, u64), Unspawned> {
-        let (child, key, ()) = self.admit_at(host, builder, || Some(()))?;
+        let (child, key, ()) = self.admit_at(host, builder, || Ok(()))?;
         Ok((child, key))
     }
 
     /// [`Registry::admit`], where after the read `at_fork` is the last
-    /// step before the fork: a deadline it finds passed spawns nothing
+    /// step before the fork: a refused deadline spawns nothing
     /// (fix round 0106b1r9, E1).
     fn admit_at<T>(
         &mut self,
         host: Host,
         builder: &mut Command,
-        at_fork: impl FnOnce() -> Option<T>,
+        at_fork: impl FnOnce() -> Result<T, Unspawned>,
     ) -> Result<(Child, u64, T), Unspawned> {
         // The first tick after the registry was empty has no previous walk
         // to compare, so it reads the table even when every row is known.
@@ -238,7 +243,7 @@ impl Registry {
             self.walk = None;
         }
         let before = self.read(host.table).map_err(Unspawned::Table)?;
-        let forked = at_fork().ok_or(Unspawned::Late)?;
+        let forked = at_fork()?;
         let child = builder.spawn().map_err(Unspawned::Spawn)?;
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
         let attempt = Live {

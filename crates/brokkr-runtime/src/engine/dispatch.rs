@@ -888,7 +888,7 @@ pub(super) fn spawn_site_by(
     let mut input = checked_input(bundle, spawn, input, door)?;
     let process = spawned(spawn, workdir, deadline, door)?;
     if kill::receives_attempt_deadline(spawn) {
-        kill::attach_attempt_deadline(&mut input, process.deadline());
+        kill::attach_attempt_deadline(&mut input, process.deadline_mono_ms());
     }
     Ok((process, input))
 }

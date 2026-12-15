@@ -18,8 +18,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use brokkr_protocol::adapter_data::{AdapterKind, ATTEMPT_DEADLINE_MONO_MS};
-use brokkr_protocol::native_controls::Origin;
-use brokkr_protocol::process::{monotonic_deadline_ms, By, DriverProcess, SpawnEnv, SpawnError};
+use brokkr_protocol::process::{By, DriverProcess, SpawnEnv, SpawnError};
 use serde_json::Value;
 use time::OffsetDateTime;
 
@@ -111,9 +110,10 @@ impl From<SpawnError> for Unspawned {
     fn from(error: SpawnError) -> Self {
         match error {
             SpawnError::Late { .. } => Unspawned::Late,
-            SpawnError::EmptyCommand | SpawnError::Spawn { .. } | SpawnError::Unwatched { .. } => {
-                Unspawned::Refused(error.to_string())
-            }
+            SpawnError::EmptyCommand
+            | SpawnError::Spawn { .. }
+            | SpawnError::Unwatched { .. }
+            | SpawnError::DeadlineOverflow { .. } => Unspawned::Refused(error.to_string()),
         }
     }
 }
@@ -142,28 +142,20 @@ impl SpawnDeadline<'_> {
 /// monotonic deadline from `Start.input` (directly or behind a leading
 /// `Origin::Hands` prefix).
 pub(super) fn receives_attempt_deadline(spawn: &SiteSpawn) -> bool {
-    let launch: usize = spawn
-        .segments
-        .iter()
-        .take_while(|segment| segment.origin == Origin::Hands)
-        .map(|segment| segment.argv.len())
-        .sum();
     matches!(
-        crate::argv::Dispatch::of(&spawn.argv[launch..]),
+        crate::argv::Dispatch::of(spawn.driver_launch()),
         crate::argv::Dispatch::Driver { kind, .. }
             if AdapterKind::parse(kind).is_some_and(AdapterKind::receives_attempt_deadline)
     )
 }
 
-/// Write the watchdog's absolute monotonic deadline into the opencode driver's
-/// `Start.input` object so the driver and watchdog read one deadline instant
-/// without touching any harness child's inherited environment.
-pub(super) fn attach_attempt_deadline(input: &mut Value, target: Option<Instant>) {
-    if let (Some(object), Some(target)) = (input.as_object_mut(), target) {
-        object.insert(
-            ATTEMPT_DEADLINE_MONO_MS.to_owned(),
-            Value::from(monotonic_deadline_ms(target)),
-        );
+/// Write the watchdog's absolute monotonic deadline (in host `CLOCK_MONOTONIC`
+/// milliseconds, sampled once with the watchdog) into the opencode driver's
+/// `Start.input` object without touching any harness child's inherited
+/// environment.
+pub(super) fn attach_attempt_deadline(input: &mut Value, target_mono_ms: Option<u64>) {
+    if let (Some(object), Some(ms)) = (input.as_object_mut(), target_mono_ms) {
+        object.insert(ATTEMPT_DEADLINE_MONO_MS.to_owned(), Value::from(ms));
     }
 }
 

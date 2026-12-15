@@ -505,7 +505,6 @@ fn resume_attempt_with_argv(
 ) -> AttemptReport {
     use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
     use brokkr_protocol::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
-    use brokkr_protocol::process::monotonic_deadline_ms;
 
     let binary = root.join("fake-opencode").to_string_lossy().into_owned();
     let process = DriverProcess::spawn(
@@ -515,7 +514,7 @@ fn resume_attempt_with_argv(
         &SpawnEnv::InheritWith(BTreeMap::from([("BROKKR_OPENCODE_BIN".into(), binary)])),
     )
     .unwrap();
-    let watchdog_deadline = process.deadline().expect("armed watchdog deadline");
+    let watchdog_deadline_ms = process.deadline_mono_ms().expect("armed watchdog deadline");
     let mut sealed = SealedServing::default();
     sealed.isolation.cold = SealedAssessment::Measured;
     sealed.isolation.replacement = SealedAssessment::Measured;
@@ -550,7 +549,7 @@ fn resume_attempt_with_argv(
         "feature": "session replay", "phase": "work", "workdir": workdir,
         "result_path": result_path, "allowed_results": ["complete"],
         (brokkr_protocol::adapter_data::KEPT_SESSION_HOME): kept_home(root),
-        (ATTEMPT_DEADLINE_MONO_MS): monotonic_deadline_ms(watchdog_deadline),
+        (ATTEMPT_DEADLINE_MONO_MS): watchdog_deadline_ms,
         "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
         "boundary": "not applicable", "hands": "none", "resume_context": context,
         (SERVING_INPUTS): sealed.value(),

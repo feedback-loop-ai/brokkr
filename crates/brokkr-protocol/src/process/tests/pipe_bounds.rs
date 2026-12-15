@@ -121,7 +121,8 @@ fn stdout_is_not_read_past_its_bound_whatever_is_ready() {
     for _ in 0..2 {
         lines.send(Stdout::Line("x\n".into()), 1).unwrap();
     }
-    process.started = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+    process.deadline.as_mut().unwrap().kill =
+        crate::process::deadline::MonoInstant::from_duration(Duration::ZERO);
     process.bounds.drain = Duration::ZERO;
     assert!(
         process.next_stdout().is_none(),

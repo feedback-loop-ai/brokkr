@@ -83,6 +83,33 @@ fn only_opencode_driver_spawns_match_attempt_deadline_delivery() {
         charter: None,
     };
     assert!(receives_attempt_deadline(&prefixed));
+    assert_eq!(
+        prefixed.driver_launch(),
+        &[
+            "brokkr".to_owned(),
+            "driver".to_owned(),
+            "opencode".to_owned()
+        ]
+    );
+
+    // Truncated argv shorter than its leading Hands prefix returns an empty launch slice safely.
+    let truncated = SiteSpawn {
+        argv: vec!["bwrap".into()],
+        env: SpawnEnv::Inherit,
+        rewalk: None,
+        refusal: None,
+        segments: vec![Segment::new(
+            Origin::Hands,
+            &["bwrap".into(), "--".into(), "extra".into()],
+        )],
+        record: None,
+        serving: None,
+        class: None,
+        charter: None,
+    };
+    assert!(truncated.driver_launch().is_empty());
+    assert!(!receives_attempt_deadline(&truncated));
+    assert!(prefixed.extras().is_empty());
 
     for argv in [
         ["brokkr", "driver", "claude"].map(str::to_owned).to_vec(),
@@ -104,56 +131,61 @@ fn only_opencode_driver_spawns_match_attempt_deadline_delivery() {
         );
     }
 
-    let target = Instant::now() + Duration::from_secs(4);
     let mut input = json!({"prompt": "hi"});
-    attach_attempt_deadline(&mut input, Some(target));
-    assert!(input[ATTEMPT_DEADLINE_MONO_MS].as_u64().is_some());
+    attach_attempt_deadline(&mut input, Some(42_500));
+    assert_eq!(input[ATTEMPT_DEADLINE_MONO_MS].as_u64(), Some(42_500));
 
     let mut untouched = json!({"prompt": "hi"});
     attach_attempt_deadline(&mut untouched, None);
     assert!(untouched.get(ATTEMPT_DEADLINE_MONO_MS).is_none());
 
     let mut non_object = json!(null);
-    attach_attempt_deadline(&mut non_object, Some(target));
+    attach_attempt_deadline(&mut non_object, Some(42_500));
     assert_eq!(non_object, json!(null));
+}
+
+fn fake_driver_script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join("fake-brokkr");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn driver_spawn(script: &std::path::Path, driver: &str) -> crate::engine::SiteSpawn {
+    crate::engine::SiteSpawn::inherit(vec![
+        script.display().to_string(),
+        "driver".into(),
+        driver.into(),
+    ])
 }
 
 #[test]
 fn spawn_site_delivers_deadline_only_in_opencode_start_input_and_never_in_child_env() {
-    use std::os::unix::fs::PermissionsExt;
-
     use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
-    use brokkr_protocol::process::instant_from_monotonic_ms;
     use serde_json::json;
 
     use super::SpawnDeadline;
     use crate::engine::{
         dispatch::spawn_site_by,
         tests::{bundle, single_body},
-        SiteSpawn,
     };
 
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("budget-env.txt");
-    let fake_brokkr = dir.path().join("fake-brokkr");
-    std::fs::write(
-        &fake_brokkr,
-        format!(
-            "#!/bin/sh\nprintf '%s' \"${{BROKKR_ATTEMPT_BUDGET_MS:-unset}}\" > '{}'\n",
+    let fake_brokkr = fake_driver_script(
+        dir.path(),
+        &format!(
+            "printf '%s' \"${{BROKKR_ATTEMPT_BUDGET_MS:-unset}}\" > '{}'",
             out.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake_brokkr, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let bundle = bundle(dir.path(), single_body(vec![]));
 
     for (driver, expects_input_deadline) in [("opencode", true), ("claude", false), ("exec", false)]
     {
-        let spawn = SiteSpawn::inherit(vec![
-            fake_brokkr.display().to_string(),
-            "driver".into(),
-            driver.into(),
-        ]);
+        let spawn = driver_spawn(&fake_brokkr, driver);
         let (proc, input) = spawn_site_by(
             &bundle,
             &spawn,
@@ -163,18 +195,14 @@ fn spawn_site_delivers_deadline_only_in_opencode_start_input_and_never_in_child_
             None,
         )
         .unwrap();
-        let watchdog = proc.deadline().expect("armed watchdog deadline");
+        let watchdog_ms = proc.deadline_mono_ms().expect("armed watchdog deadline");
         if expects_input_deadline {
             let encoded = input[ATTEMPT_DEADLINE_MONO_MS]
                 .as_u64()
                 .expect("opencode Start input must carry attempt_deadline_mono_ms");
-            let decoded = instant_from_monotonic_ms(encoded);
-            let drift = watchdog
-                .max(decoded)
-                .saturating_duration_since(watchdog.min(decoded));
-            assert!(
-                drift < Duration::from_millis(50),
-                "opencode Start input deadline must match watchdog instant (drift {drift:?})"
+            assert_eq!(
+                encoded, watchdog_ms,
+                "opencode Start input deadline must equal watchdog instant to the millisecond"
             );
         } else {
             assert!(
@@ -189,4 +217,43 @@ fn spawn_site_delivers_deadline_only_in_opencode_start_input_and_never_in_child_
             "{driver} child environment must never carry BROKKR_ATTEMPT_BUDGET_MS"
         );
     }
+}
+
+/// F3: An authored `limits.timeout_seconds: 18446744073709551615` (`u64::MAX`)
+/// reaching `spawn_site` through `Deadline::bound()` returns a typed refusal
+/// and forks no child.
+#[test]
+fn spawn_site_refuses_overflowing_timeout_before_any_fork() {
+    use serde_json::json;
+
+    use crate::engine::{
+        dispatch::{deadline::Deadline, spawn_site},
+        tests::{bundle, single_body},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("forked");
+    let fake_brokkr = fake_driver_script(dir.path(), &format!("touch '{}'", marker.display()));
+    let bundle = bundle(dir.path(), single_body(vec![]));
+    let spawn = driver_spawn(&fake_brokkr, "opencode");
+    let bound = Deadline::seat(u64::MAX).bound();
+    let err = spawn_site(
+        &bundle,
+        &spawn,
+        &json!({"prompt": "go"}),
+        dir.path(),
+        bound,
+        None,
+    )
+    .err()
+    .expect("overflowing timeout must refuse before fork");
+    assert!(
+        err.contains("18446744073709551615s timeout puts its deadline past what this host's clock can represent"),
+        "unexpected refusal: {err}"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !marker.exists(),
+        "overflowing timeout must not fork a child"
+    );
 }

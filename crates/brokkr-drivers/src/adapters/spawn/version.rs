@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -197,8 +198,8 @@ pub(crate) enum BoundedStdout {
     ReadError,
 }
 
-/// Why a spawned `--version` probe was halted by the driver before it exited
-/// on its own, leaving its configuration diagnostics unknown.
+/// Why a spawned `--version` probe did not exit normally, leaving its
+/// configuration diagnostics unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum VersionProbeHalt {
     #[error("deadline elapsed")]
@@ -207,11 +208,13 @@ pub(crate) enum VersionProbeHalt {
     StdoutCap,
     #[error("stdout read failed")]
     StdoutRead,
+    #[error("terminated by signal {0}")]
+    Signalled(i32),
 }
 
 /// Outcome of probing a clean-environment harness binary (`--version`), keeping
 /// a probe that never spawned (decision 0149 ruling 4) separate from a spawned
-/// probe that was halted before exiting on its own or whose stderr capture
+/// probe that was halted, terminated by a signal, or whose stderr capture
 /// failed to start (configuration diagnostics are then unknown and must refuse
 /// before any turn spawns).
 #[derive(Debug)]
@@ -398,6 +401,9 @@ pub(super) fn finish_bounded_version(
     let Some(status) = wait_bounded_exit_with(|| child.try_wait(), deadline) else {
         return halt_version_probe(child, VersionProbeHalt::TimedOut);
     };
+    if let Some(signal) = status.signal() {
+        return Err(VersionProbeHalt::Signalled(signal));
+    }
     if !status.success() {
         return Ok(None);
     }

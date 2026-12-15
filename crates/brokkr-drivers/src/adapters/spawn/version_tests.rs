@@ -509,6 +509,10 @@ printf 'opencode v2.5.1\n'
         super::VersionProbeHalt::StdoutRead.to_string(),
         "stdout read failed"
     );
+    assert_eq!(
+        super::VersionProbeHalt::Signalled(libc::SIGKILL).to_string(),
+        format!("terminated by signal {}", libc::SIGKILL)
+    );
 
     // finish_bounded_version maps BoundedStdout::ReadError to Halted(StdoutRead) and stops the child.
     let sleeper = executable(root, "clean-read-err", "#!/bin/sh\nexec sleep 10\n");
@@ -600,5 +604,49 @@ fn observed_version_clean_reports_halted_probes() {
             CleanVersionProbe::Halted(super::VersionProbeHalt::StdoutCap)
         ),
         "expected Halted(StdoutCap), got {probe:?}"
+    );
+
+    // A probe killed by a signal (SIGKILL, SIGTERM) returns Halted(Signalled(sig)).
+    for (name, sig_flag, expected_sig) in [
+        ("clean-sigkill", "KILL", libc::SIGKILL),
+        ("clean-sigterm", "TERM", libc::SIGTERM),
+    ] {
+        let signalled = executable(
+            root,
+            name,
+            &format!(
+                "#!/bin/sh
+kill -{sig_flag} $$
+"
+            ),
+        );
+        let probe = observed_version_clean(&[signalled], root, &env, &[], None);
+        assert!(
+            matches!(
+                probe,
+                CleanVersionProbe::Halted(super::VersionProbeHalt::Signalled(sig))
+                    if sig == expected_sig
+            ),
+            "{name}: expected Halted(Signalled({expected_sig})), got {probe:?}"
+        );
+    }
+
+    // A normal non-zero exit still returns Spawned { version: None, stderr: Eof } so
+    // check_logs inspects the complete stderr before clearing config.
+    let nonzero = executable(
+        root,
+        "clean-exit1",
+        "#!/bin/sh
+exit 1
+",
+    );
+    let probe = observed_version_clean(&[nonzero], root, &env, &[], None);
+    assert!(
+        matches!(
+            probe,
+            CleanVersionProbe::Spawned { version: None, ref stderr }
+                if matches!(stderr.end(), crate::adapters::stderr::StderrEnd::Eof)
+        ),
+        "expected Spawned(None, Eof) on normal exit 1, got {probe:?}"
     );
 }

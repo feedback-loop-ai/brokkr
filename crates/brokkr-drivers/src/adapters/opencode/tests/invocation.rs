@@ -757,6 +757,8 @@ case "$1" in
     if [ -f "$ROOT/version-over-cap" ]; then
         while true; do printf 'opencode v2.5.1-padding-padding-padding-padding\n'; done
     fi
+    [ -f "$ROOT/version-sigkill" ] && kill -KILL $$
+    [ -f "$ROOT/version-sigterm" ] && kill -TERM $$
     if [ -f "$ROOT/version-slow-stderr" ]; then
         (sleep 0.25; cat "$ROOT/config-warn.stderr" >&2) </dev/null >/dev/null &
     fi
@@ -1581,4 +1583,32 @@ fn opencode_halted_version_probe_refuses_retryably_without_spawning_run() {
         err,
         DriverError::OpencodeVersionProbeHalted(VersionProbeHalt::StdoutRead)
     ));
+}
+
+#[test]
+fn opencode_signalled_version_probe_refuses_retryably_without_spawning_run() {
+    use crate::adapters::spawn::{observed_version_clean, VersionProbeHalt};
+
+    // Signal death (SIGKILL or SIGTERM) during `--version` must never clear
+    // OPENCODE_CONFIG_CONTENT: refuse retryably naming the signal and spawn no run.
+    for (flag, sig) in [
+        ("version-sigkill", libc::SIGKILL),
+        ("version-sigterm", libc::SIGTERM),
+    ] {
+        let expected_msg =
+            format!("opencode version probe halted before exiting: terminated by signal {sig}");
+        let err = refused_version_probe_with_invalid_config(
+            Some(flag),
+            observed_version_clean,
+            &expected_msg,
+        );
+        assert!(
+            matches!(
+                err,
+                DriverError::OpencodeVersionProbeHalted(VersionProbeHalt::Signalled(seen))
+                    if seen == sig
+            ),
+            "{flag}: unexpected error: {err:?}"
+        );
+    }
 }

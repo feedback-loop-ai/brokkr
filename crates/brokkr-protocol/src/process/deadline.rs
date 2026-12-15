@@ -65,65 +65,132 @@ pub(super) enum Arm<'a> {
     By(By<'a>),
 }
 
-impl Arm<'_> {
-    /// The watchdog's deadline, as the fork takes it: `None` for an
-    /// absolute deadline already past, which spawns nothing. It is past
-    /// once either clock says so: the caller's, or the monotonic one its
-    /// kill is carried on, so a wall clock stepped back or a pause between
-    /// the caller's two readings never launches a driver whose kill
-    /// instant has gone by (the return of fix round 0106b1r12).
-    ///
-    /// The monotonic clock is read after the caller's, so an instant that
-    /// passes while the caller's clock is read refuses the spawn too (fix
-    /// round 0106b1r13, M1).
-    pub(super) fn at_fork(self) -> Option<Deadline> {
-        self.at_fork_on(Instant::now)
+/// A monotonic reading of the host's `CLOCK_MONOTONIC` (elapsed time since
+/// its boot epoch), shared across processes on the same host (Linux and macOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MonoInstant(Duration);
+
+impl MonoInstant {
+    pub(super) fn now() -> Self {
+        let mut ts = std::mem::MaybeUninit::<libc::timespec>::zeroed();
+        // SAFETY: `CLOCK_MONOTONIC` is supported on Linux and macOS, and `ts`
+        // is zeroed writable memory sized for `timespec`, so it is initialized
+        // whatever the call does.
+        let ts = unsafe {
+            libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr());
+            ts.assume_init()
+        };
+        Self(timespec_to_duration(ts.tv_sec, ts.tv_nsec))
     }
 
-    /// [`Arm::at_fork`] on the monotonic clock `now`: the thread's own in
-    /// production, injected by a test so the order of the two reads is
-    /// proved on no wall time (fix round 0106b1r14, M2).
-    fn at_fork_on(self, now: impl Fn() -> Instant) -> Option<Deadline> {
+    #[cfg(test)]
+    pub(super) fn from_duration(duration: Duration) -> Self {
+        Self(duration)
+    }
+
+    pub(super) fn checked_add(self, length: Duration) -> Option<Self> {
+        let sum = self.0.checked_add(length)?;
+        u64::try_from(sum.as_millis()).ok()?;
+        Some(Self(sum))
+    }
+
+    pub(super) fn saturating_add(self, length: Duration) -> Self {
+        Self(self.0.saturating_add(length))
+    }
+
+    pub(super) fn as_millis(self) -> u64 {
+        self.0.as_millis().min(u128::from(u64::MAX)) as u64
+    }
+
+    pub(super) fn saturating_duration_since(self, earlier: Self) -> Duration {
+        self.0.saturating_sub(earlier.0)
+    }
+
+    pub(super) fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
+        self.0.checked_sub(earlier.0)
+    }
+}
+
+/// Why resolving a spawn's deadline before the fork refused to launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ForkDeadlineError {
+    Late,
+    Overflow { seconds: u64 },
+}
+
+fn arm_mono(
+    now: MonoInstant,
+    length: Duration,
+    armed: Duration,
+) -> Result<Deadline, ForkDeadlineError> {
+    let kill = now.checked_add(length).ok_or(ForkDeadlineError::Overflow {
+        seconds: armed.as_secs(),
+    })?;
+    Ok(Deadline { kill, armed })
+}
+
+impl Arm<'_> {
+    /// The watchdog's deadline, resolved before the fork on one `CLOCK_MONOTONIC`
+    /// instant: `Err(Late)` for an absolute deadline already past (which spawns
+    /// nothing), and `Err(Overflow)` for a timeout length that cannot be
+    /// represented on the host's monotonic clock (checked before any fork).
+    ///
+    /// For `Arm::After`, `CLOCK_MONOTONIC` is sampled once; both the watchdog
+    /// and [`DriverProcess::deadline_mono_ms`] read that exact instant.
+    ///
+    /// For `Arm::By`, the caller's clock is read first, then `CLOCK_MONOTONIC`
+    /// before `Instant::now()`, so a deadline that passes while the caller's
+    /// clock is read refuses the spawn (fix round 0106b1r13, M1) and any pause
+    /// between the two clock reads only moves the shared `kill` instant earlier,
+    /// never past `by.kill`, while keeping the watchdog and encoded deadline
+    /// identical to the millisecond.
+    pub(super) fn at_fork(self) -> Result<Deadline, ForkDeadlineError> {
+        self.at_fork_on(Instant::now, MonoInstant::now)
+    }
+
+    /// [`Arm::at_fork`] with injected clocks so clock ordering, single-sample
+    /// arming, and overflow are proved on no wall time (fix round 0106b1r14, M2).
+    fn at_fork_on(
+        self,
+        inst_now: impl Fn() -> Instant,
+        mono_now: impl Fn() -> MonoInstant,
+    ) -> Result<Deadline, ForkDeadlineError> {
         match self {
-            Arm::After(length) => Some(Deadline::After(length)),
+            Arm::After(length) => arm_mono(mono_now(), length, length),
             Arm::By(by) => {
-                let left = (by.left)();
-                let ahead = now() < by.kill;
-                left.filter(|_| ahead).map(|armed| Deadline::At {
-                    kill: by.kill,
-                    armed,
-                })
+                let armed = (by.left)().ok_or(ForkDeadlineError::Late)?;
+                let now_mono = mono_now();
+                let now_inst = inst_now();
+                if now_inst >= by.kill {
+                    return Err(ForkDeadlineError::Late);
+                }
+                let remaining = by.kill.saturating_duration_since(now_inst);
+                arm_mono(now_mono, remaining, armed)
             }
         }
     }
 }
 
-/// A driver's deadline, as its watchdog arms it.
+/// A driver's armed deadline on the host's `CLOCK_MONOTONIC`: one instant shared
+/// by the watchdog and [`DriverProcess::deadline_mono_ms`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Deadline {
-    /// This long after the watchdog arms.
-    After(Duration),
-    /// At `kill` on the monotonic clock, however late the watchdog arms.
-    /// `armed` is what remained to it at the fork, the length the kill's
-    /// words name.
-    At { kill: Instant, armed: Duration },
+pub(super) struct Deadline {
+    /// When the watchdog kills, on `CLOCK_MONOTONIC`.
+    pub(super) kill: MonoInstant,
+    /// The length the kill's words name.
+    pub(super) armed: Duration,
 }
 
 impl Deadline {
-    /// When the watchdog kills, for a driver whose watchdog armed at
-    /// `started`.
-    pub(super) fn kills(self, started: Instant) -> Instant {
-        match self {
-            Deadline::After(length) => started + length,
-            Deadline::At { kill, .. } => kill,
-        }
+    /// The encoded millisecond timestamp on `CLOCK_MONOTONIC` for the exact
+    /// instant the watchdog kills at (no second clock sample).
+    pub(super) fn mono_ms(self) -> u64 {
+        self.kill.as_millis()
     }
 
     /// The length the kill's words name.
     pub(super) fn armed(self) -> Duration {
-        match self {
-            Deadline::After(length) | Deadline::At { armed: length, .. } => length,
-        }
+        self.armed
     }
 
     /// The watchdog of the attempt `key`, whose driver is `child`: at this
@@ -144,7 +211,7 @@ impl Deadline {
         let group = Pid::from_child(child);
         let thread = std::thread::spawn(move || {
             let recv = |wait| rx.recv_timeout(wait);
-            if self.waited_with(|| {}, Instant::now, recv) {
+            if self.waited_with(|| {}, MonoInstant::now, recv) {
                 timed_out.store(true, Ordering::SeqCst);
                 let _ = (host.kill_group)(group);
                 // A refusal here is met again, and carried, by
@@ -158,25 +225,24 @@ impl Deadline {
 
     /// Wait through `recv`, the disarm channel's timed receive, until this
     /// deadline: `true` once it is reached, `false` once the watchdog is
-    /// disarmed. The target is one absolute instant on the monotonic clock
-    /// `now`, taken once as the watchdog arms: a length counts from that
-    /// arming, and an absolute deadline is its kill. Stable std has no
+    /// disarmed. The target is one absolute instant on `CLOCK_MONOTONIC`,
+    /// resolved once at fork before the watchdog arms. Stable std has no
     /// receive bound to an absolute instant, so no single wait is longer
-    /// than one [`SLICE`], for a length and an absolute deadline alike, and
-    /// every wake reads `now` again and kills once the target has passed. A
-    /// thread descheduled after a wait's sample and before that wait (where
-    /// a test injects `pause`) waits out at most the one slice it sampled
-    /// once it resumes, so its kill lands at most one slice past the target
-    /// or past the pause's end (fix round 0106b1r15, M2, the bar the
-    /// operator ruled). The thread's own clock and channel are the
-    /// production seam, with no pause; a test injects all three.
+    /// than one [`SLICE`], and every wake reads `now` again and kills once
+    /// the target has passed. A thread descheduled after a wait's sample
+    /// and before that wait (where a test injects `pause`) waits out at most
+    /// the one slice it sampled once it resumes, so its kill lands at most
+    /// one slice past the target or past the pause's end (fix round
+    /// 0106b1r15, M2, the bar the operator ruled). The thread's own clock
+    /// and channel are the production seam, with no pause; a test injects
+    /// all three.
     fn waited_with(
         self,
         mut pause: impl FnMut(),
-        now: impl Fn() -> Instant,
+        now: impl Fn() -> MonoInstant,
         mut recv: impl FnMut(Duration) -> Result<(), RecvTimeoutError>,
     ) -> bool {
-        let target = self.kills(now());
+        let target = self.kill;
         loop {
             let wait = target.saturating_duration_since(now()).min(SLICE);
             pause();
@@ -199,31 +265,16 @@ const SLICE: Duration = Duration::from_millis(10);
 /// so `Instant + Duration` never overflows on Linux or macOS.
 const MAX_DEADLINE_HORIZON_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
-/// Encode a monotonic `Instant` as milliseconds on the host's
-/// `CLOCK_MONOTONIC`, so a child process on the same host recovers the same
-/// deadline instant regardless of startup delay.
-pub fn monotonic_deadline_ms(deadline: Instant) -> u64 {
-    monotonic_deadline_ms_at(deadline, Instant::now(), monotonic_now_ms())
-}
-
 /// Recover a local monotonic `Instant` from a host `CLOCK_MONOTONIC` deadline
-/// in milliseconds produced by [`monotonic_deadline_ms`]. A deadline already
-/// at or before now maps to `now`, and a deadline further ahead than
-/// [`MAX_DEADLINE_HORIZON_MS`] is clamped.
+/// in milliseconds produced by [`DriverProcess::deadline_mono_ms`]. A deadline
+/// already at or before now maps to `now`, and a deadline further ahead than
+/// `MAX_DEADLINE_HORIZON_MS` is clamped.
+///
+/// `Instant::now()` is sampled before `CLOCK_MONOTONIC`, so any deschedule
+/// between the two samples only moves the decoded instant earlier (never past
+/// the watchdog's kill instant).
 pub fn instant_from_monotonic_ms(deadline_ms: u64) -> Instant {
-    instant_from_monotonic_ms_at(deadline_ms, Instant::now(), monotonic_now_ms())
-}
-
-fn monotonic_deadline_ms_at(deadline: Instant, now: Instant, mono_now_ms: u64) -> u64 {
-    if deadline >= now {
-        let ahead = deadline.saturating_duration_since(now);
-        let ahead_ms = ahead.as_millis().min(u128::from(u64::MAX)) as u64;
-        mono_now_ms.saturating_add(ahead_ms)
-    } else {
-        let behind = now.saturating_duration_since(deadline);
-        let behind_ms = behind.as_millis().min(u128::from(u64::MAX)) as u64;
-        mono_now_ms.saturating_sub(behind_ms)
-    }
+    instant_from_monotonic_ms_at(deadline_ms, Instant::now(), MonoInstant::now().as_millis())
 }
 
 fn instant_from_monotonic_ms_at(deadline_ms: u64, now: Instant, mono_now_ms: u64) -> Instant {
@@ -233,22 +284,10 @@ fn instant_from_monotonic_ms_at(deadline_ms: u64, now: Instant, mono_now_ms: u64
     now + Duration::from_millis(remaining_ms)
 }
 
-fn monotonic_now_ms() -> u64 {
-    let mut ts = std::mem::MaybeUninit::<libc::timespec>::zeroed();
-    // SAFETY: `CLOCK_MONOTONIC` is supported on Linux and macOS, and `ts` is
-    // zeroed writable memory sized for `timespec`, so it is initialized
-    // whatever the call does.
-    let ts = unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr());
-        ts.assume_init()
-    };
-    timespec_to_ms(ts.tv_sec, ts.tv_nsec)
-}
-
-fn timespec_to_ms(tv_sec: i64, tv_nsec: i64) -> u64 {
+fn timespec_to_duration(tv_sec: i64, tv_nsec: i64) -> Duration {
     let secs = tv_sec.max(0) as u64;
-    let nanos = tv_nsec.max(0) as u64;
-    secs.saturating_mul(1_000).saturating_add(nanos / 1_000_000)
+    let nanos = tv_nsec.clamp(0, 999_999_999) as u32;
+    Duration::new(secs, nanos)
 }
 
 #[cfg(test)]
