@@ -18,6 +18,8 @@ use crate::body::Refusal;
 use crate::server::{http, Reply, Server};
 use crate::{HttpStore, HttpStoreError, Scope};
 
+mod recovery;
+
 type SharedSplit = (FsEventLog, SqliteProjectionStore, SqliteCoordinationStore);
 
 fn shared_ports(s: &SharedSplit) -> crate::Ports<'_> {
@@ -394,7 +396,11 @@ fn sync_pending_runs_recovers_stale_cached_body_max_on_headerless_413() {
         .unwrap_err();
     assert!(matches!(
         super::http_refusal(&dead_err),
-        Some(HttpStoreError::Status { status: 413, refusal, .. }) if refusal == "bare probe 413"
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            body_max: None,
+            ..
+        })
     ));
 }
 
@@ -508,7 +514,7 @@ fn sync_pending_runs_adaptive_preflights_locks_and_mixed_batch_before_writing() 
 
 struct FlakyLockSplit {
     split: super::Split,
-    b_checks: Arc<AtomicUsize>,
+    path: std::path::PathBuf,
     run_b: String,
 }
 
@@ -518,10 +524,16 @@ fn flaky_lock_ports(s: &FlakyLockSplit) -> crate::Ports<'_> {
 
 fn flaky_lock_run(s: &FlakyLockSplit, run_id: &str) -> Result<PortLockOutcome, StoreError> {
     if run_id == s.run_b {
-        let checks = Arc::clone(&s.b_checks);
+        // Lose the second lock precisely when the first marker has
+        // cleared. A relay may add any number of read-only checks.
+        let observer = SqliteCoordinationStore::open(&s.path)?;
         Ok(PortLockOutcome::Acquired(PortLock::checked(
             || {},
-            move || checks.fetch_add(1, Ordering::SeqCst) == 0,
+            move || {
+                observer
+                    .pending_cooldown_runs()
+                    .is_ok_and(|runs| runs.len() == 2)
+            },
         )))
     } else {
         Ok(PortLockOutcome::Acquired(PortLock::checked(|| {}, || true)))
@@ -535,7 +547,7 @@ fn start_flaky_partial_server(run_a: &str, run_b: &str, writer: &str) -> super::
     let srv = Server::with_ports(
         FlakyLockSplit {
             split,
-            b_checks: Arc::new(AtomicUsize::new(0)),
+            path: path.clone(),
             run_b: run_b.to_string(),
         },
         flaky_lock_ports,
