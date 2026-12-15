@@ -11,6 +11,15 @@ struct InvalidFinalCase<'a> {
     check_seat: bool,
 }
 
+fn assert_trace(path: &Path, expected: &str, label: &str) {
+    let actual = fs::read_to_string(path)
+        .unwrap_or_else(|err| panic!("{label}: missing fixture transition trace: {err}"));
+    assert_eq!(
+        actual, expected,
+        "{label}: fixture exited prematurely or skipped transitions"
+    );
+}
+
 fn assert_invalid_final_auth_refuses(
     env: &mut EnvGuard,
     fx: &UltraFixture,
@@ -18,8 +27,12 @@ fn assert_invalid_final_auth_refuses(
 ) {
     let (session, declared, settled) = stream_frame();
     let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", case.printed_token);
-    let observed_path = fx.dir.path().join(format!("observed-{}", case.name));
-    let payload_file = fx.dir.path().join(format!("payload-{}", case.name));
+    let observed_name = format!("observed-{}", case.name);
+    let payload_name = format!("payload-{}", case.name);
+    let trace_name = format!("trace-{}", case.name);
+    let observed_path = fx.dir.path().join(&observed_name);
+    let payload_file = fx.dir.path().join(&payload_name);
+    let trace_file = fx.dir.path().join(&trace_name);
     fs::write(&payload_file, case.payload).unwrap();
     let bin = executable(
         fx.dir.path(),
@@ -29,23 +42,30 @@ fn assert_invalid_final_auth_refuses(
 set -e
 if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
 cat >/dev/null
+dir=\"${{0%/*}}\"
 auth=\"$PI_CODING_AGENT_DIR/auth.json\"
-printf '%s' \"$auth\" > '{}'
-cat '{}' > \"$auth\"
+printf '%s' \"$auth\" > \"$dir/{observed_name}\"
+cat \"$dir/{payload_name}\" > \"$auth\"
+printf 'wrote-payload\\n' > \"$dir/{trace_name}\"
 cat <<'EOF_ROWS'
 {session}
 {declared}
 {answer_row}
 {settled}
 EOF_ROWS
+printf 'emitted-rows\\ndone\\n' >> \"$dir/{trace_name}\"
 ",
-            observed_path.display(),
-            payload_file.display(),
         ),
     );
+    let _ = fs::remove_file(&trace_file);
     let Err(err) = fx.invoke_boxed(&bin) else {
         panic!("{}: invalid post-exit auth.json must refuse", case.name);
     };
+    assert_trace(
+        &trace_file,
+        "wrote-payload\nemitted-rows\ndone\n",
+        case.name,
+    );
     let expected_path: PathBuf = fs::read_to_string(&observed_path).unwrap().into();
     let expected = StagedRefreshError::InvalidContent {
         path: expected_path,
@@ -68,7 +88,13 @@ EOF_ROWS
         );
     }
     if case.check_seat {
+        let _ = fs::remove_file(&trace_file);
         assert_seat_refuses_without_token(env, fx, &bin, case.printed_token);
+        assert_trace(
+            &trace_file,
+            "wrote-payload\nemitted-rows\ndone\n",
+            case.name,
+        );
     }
 }
 
@@ -206,6 +232,7 @@ fn stage_mid_turn_half_written_fake(
     write_refreshed_ultra_auth(&valid_first, recovered_first);
     write_refreshed_ultra_auth(&valid_second, recovered_second);
     write_pipe_barrier(&barrier);
+    let result_name = result_file.file_name().unwrap().to_str().unwrap();
     let result_payload = json!({
         "result": "complete",
         "notes": format!("{recovered_first} {recovered_second}"),
@@ -218,39 +245,35 @@ fn stage_mid_turn_half_written_fake(
 set -e
 if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
 cat >/dev/null
+dir=\"${{0%/*}}\"
 auth=\"$PI_CODING_AGENT_DIR/auth.json\"
-cat '{half}' > \"$auth\"
+cat \"$dir/half-auth.json\" > \"$auth\"
 cat <<'EOF_HELD_1'
 {session}
 {declared}
 {held_1_start}
 {held_1_end}
 EOF_HELD_1
-cat '{barrier}'
-cat '{valid_1}' > \"$auth\"
+cat \"$dir/pipe-barrier.ndjson\"
+cat \"$dir/valid-auth-1.json\" > \"$auth\"
 cat <<'EOF_LIVE_2'
 {live_2_start}
 {live_2_end}
 EOF_LIVE_2
-cat '{barrier}'
-cat '{half}' > \"$auth\"
+cat \"$dir/pipe-barrier.ndjson\"
+cat \"$dir/half-auth.json\" > \"$auth\"
 cat <<'EOF_HELD_3'
 {held_3_start}
 {held_3_end}
 EOF_HELD_3
-cat '{barrier}'
-cat '{valid_2}' > \"$auth\"
-printf '%s' '{result_payload}' > '{result}'
+cat \"$dir/pipe-barrier.ndjson\"
+cat \"$dir/valid-auth-2.json\" > \"$auth\"
+printf '%s' '{result_payload}' > \"$dir/{result_name}\"
 cat <<'EOF_END'
 {answer_row}
 {settled}
 EOF_END
 ",
-            half = half_file.display(),
-            barrier = barrier.display(),
-            valid_1 = valid_first.display(),
-            valid_2 = valid_second.display(),
-            result = result_file.display(),
         ),
     )
 }
@@ -342,6 +365,7 @@ fn ultra_truncated_auth_holds_live_checkpoint_and_refuses_without_leaking_token(
     let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", leaked_token);
     let refreshed_file = fx.dir.path().join("refreshed-before-trunc.json");
     let result_file = fx.dir.path().join("trunc-result.json");
+    let trace_file = fx.dir.path().join("trunc-trace");
     write_refreshed_ultra_auth(&refreshed_file, leaked_token);
     let bin = executable(
         fx.dir.path(),
@@ -351,10 +375,12 @@ fn ultra_truncated_auth_holds_live_checkpoint_and_refuses_without_leaking_token(
 set -e
 if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
 cat >/dev/null
+dir=\"${{0%/*}}\"
 auth=\"$PI_CODING_AGENT_DIR/auth.json\"
-cat '{refreshed}' > \"$auth\"
+cat \"$dir/refreshed-before-trunc.json\" > \"$auth\"
 : > \"$auth\"
-printf '{{\"result\":\"complete\",\"notes\":\"{leaked_token}\"}}' > '{result}'
+printf 'truncated\\n' > \"$dir/trunc-trace\"
+printf '{{\"result\":\"complete\",\"notes\":\"{leaked_token}\"}}' > \"$dir/trunc-result.json\"
 cat <<'EOF_ROWS'
 {session}
 {declared}
@@ -363,12 +389,12 @@ cat <<'EOF_ROWS'
 {answer_row}
 {settled}
 EOF_ROWS
+printf 'done\\n' >> \"$dir/trunc-trace\"
 ",
-            refreshed = refreshed_file.display(),
-            result = result_file.display(),
         ),
     );
     assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, &[leaked_token]);
+    assert_trace(&trace_file, "truncated\ndone\n", "truncated-auth");
 }
 
 #[test]
@@ -400,6 +426,7 @@ fn ultra_stale_checkpoint_hold_limit_refuses_even_after_later_valid_refresh() {
     fs::write(&flood_file, flood).unwrap();
     let (after_start, after_end) = tool_pair("call-after-limit", "dir/after.txt");
     let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", unseen_token);
+    let trace_file = fx.dir.path().join("limit-trace");
     let bin = executable(
         fx.dir.path(),
         "fake-pi-hold-limit",
@@ -408,31 +435,30 @@ fn ultra_stale_checkpoint_hold_limit_refuses_even_after_later_valid_refresh() {
 set -e
 if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
 cat >/dev/null
+dir=\"${{0%/*}}\"
 auth=\"$PI_CODING_AGENT_DIR/auth.json\"
-cat '{half}' > \"$auth\"
+cat \"$dir/limit-half.json\" > \"$auth\"
 cat <<'EOF_HEAD'
 {session}
 {declared}
 EOF_HEAD
-cat '{flood}'
-cat '{barrier}'
-cat '{valid}' > \"$auth\"
-printf '{{\"result\":\"complete\",\"notes\":\"{unseen_token}\"}}' > '{result}'
+cat \"$dir/limit-flood.ndjson\"
+cat \"$dir/limit-barrier.ndjson\"
+printf 'flooded\\n' > \"$dir/limit-trace\"
+cat \"$dir/limit-valid.json\" > \"$auth\"
+printf '{{\"result\":\"complete\",\"notes\":\"{unseen_token}\"}}' > \"$dir/limit-result.json\"
 cat <<'EOF_TAIL'
 {after_start}
 {after_end}
 {answer_row}
 {settled}
 EOF_TAIL
+printf 'recovered\\ndone\\n' >> \"$dir/limit-trace\"
 ",
-            half = half_file.display(),
-            flood = flood_file.display(),
-            barrier = barrier.display(),
-            valid = valid_file.display(),
-            result = result_file.display(),
         ),
     );
     assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, &[unseen_token]);
+    assert_trace(&trace_file, "flooded\nrecovered\ndone\n", "hold-limit");
 }
 
 fn plan_boxed_ultra<'a>(
@@ -461,7 +487,7 @@ fn ultra_fifo_planted_after_probe_check_and_before_spawn_refuses_without_spawnin
     let bin = executable(
         fx.dir.path(),
         "fake-pi-pre-spawn-fifo",
-        &format!("#!/bin/sh\ntouch '{}'\nexit 63\n", started.display()),
+        "#!/bin/sh\ndir=\"${0%/*}\"\ntouch \"$dir/turn-started\"\nexit 63\n",
     );
     let input = boxed_ultra_input(fx.dir.path(), None);
     let (ctx, mut plan) = plan_boxed_ultra(&bin, &fx, &input);
@@ -505,9 +531,10 @@ fn ultra_spawn_site_does_not_refresh_after_pre_spawn_check() {
             "#!/bin/sh
 set -e
 cat >/dev/null
+dir=\"${{0%/*}}\"
 auth=\"$PI_CODING_AGENT_DIR/auth.json\"
 rm -f \"$auth\"
-cp '{}' \"$auth\"
+cp \"$dir/restore-auth.json\" \"$auth\"
 cat <<'EOF_ROWS'
 {session}
 {declared}
@@ -515,7 +542,6 @@ cat <<'EOF_ROWS'
 {settled}
 EOF_ROWS
 ",
-            restore_file.display(),
         ),
     );
     let input = boxed_ultra_input(fx.dir.path(), None);
@@ -549,7 +575,8 @@ fn ultra_stage_cleanup_unwatches_file_without_latching_violation_or_dropping_sec
 set -e
 if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
 cat >/dev/null
-printf '%s' \"$PI_CODING_AGENT_DIR/auth.json\" > '{}'
+dir=\"${{0%/*}}\"
+printf '%s' \"$PI_CODING_AGENT_DIR/auth.json\" > \"$dir/staged-path\"
 cat <<'EOF_ROWS'
 {session}
 {declared}
@@ -557,7 +584,6 @@ cat <<'EOF_ROWS'
 {settled}
 EOF_ROWS
 ",
-            staged_path_log.display(),
         ),
     );
     let input = boxed_ultra_input(fx.dir.path(), None);
@@ -707,6 +733,7 @@ fn ultra_restore_original_after_truncation_refuses_without_publishing_held_rows(
     let result_file = fx.dir.path().join("restore-result.json");
     write_refreshed_ultra_auth(&refreshed_file, leaked_token);
     write_pipe_barrier(&barrier);
+    let trace_file = fx.dir.path().join("restore-trace");
     let bin = executable(
         fx.dir.path(),
         "fake-pi-write-trunc-restore-print",
@@ -715,10 +742,11 @@ fn ultra_restore_original_after_truncation_refuses_without_publishing_held_rows(
 set -e
 if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
 cat >/dev/null
+dir=\"${{0%/*}}\"
 auth=\"$PI_CODING_AGENT_DIR/auth.json\"
 orig=\"$PI_CODING_AGENT_DIR/orig.bak\"
 cp \"$auth\" \"$orig\"
-cat '{refreshed}' > \"$auth\"
+cat \"$dir/refreshed-before-restore.json\" > \"$auth\"
 : > \"$auth\"
 cat <<'EOF_HELD'
 {session}
@@ -726,23 +754,27 @@ cat <<'EOF_HELD'
 {tool_start}
 {tool_end}
 EOF_HELD
-cat '{barrier}'
+cat \"$dir/restore-barrier.ndjson\"
+printf 'truncated\\n' > \"$dir/restore-trace\"
 cat \"$orig\" > \"$auth\"
 rm -f \"$orig\"
-printf '{{\"result\":\"complete\",\"notes\":\"{leaked_token}\"}}' > '{result}'
+printf '{{\"result\":\"complete\",\"notes\":\"{leaked_token}\"}}' > \"$dir/restore-result.json\"
 cat <<'EOF_AFTER'
 {after_start}
 {after_end}
 {answer_row}
 {settled}
 EOF_AFTER
+printf 'restored\\ndone\\n' >> \"$dir/restore-trace\"
 ",
-            refreshed = refreshed_file.display(),
-            barrier = barrier.display(),
-            result = result_file.display(),
         ),
     );
     assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, &[leaked_token]);
+    assert_trace(
+        &trace_file,
+        "truncated\nrestored\ndone\n",
+        "restore-original",
+    );
 }
 
 #[test]
@@ -775,24 +807,22 @@ fn ultra_late_429_after_recovered_refresh_publishes_held_rows_masked() {
 set -e
 if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
 cat >/dev/null
+dir=\"${{0%/*}}\"
 auth=\"$PI_CODING_AGENT_DIR/auth.json\"
-cat '{half}' > \"$auth\"
+cat \"$dir/late-429-half.json\" > \"$auth\"
 cat <<'EOF_HELD'
 {session}
 {declared}
 {held_start}
 {held_end}
 EOF_HELD
-cat '{barrier}'
-cat '{valid}' > \"$auth\"
+cat \"$dir/late-429-barrier.ndjson\"
+cat \"$dir/late-429-valid.json\" > \"$auth\"
 cat <<'EOF_ERR'
 {error_row}
 {settled}
 EOF_ERR
 ",
-            half = half_file.display(),
-            barrier = barrier.display(),
-            valid = valid_file.display(),
         ),
     );
     let start = boxed_result_start(&fx, &result_file);
@@ -888,7 +918,7 @@ fn stage_invalid_then_valid_fake(
     nonce_b: &str,
     token_c: &str,
     result_file: &Path,
-) -> String {
+) -> (String, PathBuf) {
     let (session, declared, settled) = stream_frame();
     let (held_start, held_end) = tool_pair(
         &format!("call-held-{token_b}"),
@@ -904,11 +934,13 @@ fn stage_invalid_then_valid_fake(
     let version_b_file = fx.dir.path().join("version-b-invalid.json");
     let version_c_file = fx.dir.path().join("version-c-valid.json");
     let barrier = fx.dir.path().join("c1-barrier.ndjson");
+    let trace_file = fx.dir.path().join("c1-trace");
+    let result_name = result_file.file_name().unwrap().to_str().unwrap();
     fs::write(&version_b_file, version_b_payload).unwrap();
     write_refreshed_ultra_auth(&version_c_file, token_c);
     write_pipe_barrier(&barrier);
     let notes = format!("{token_b} {nonce_b} {token_c}");
-    executable(
+    let bin = executable(
         fx.dir.path(),
         "fake-pi-invalid-b-then-valid-c",
         &format!(
@@ -916,6 +948,7 @@ fn stage_invalid_then_valid_fake(
 set -e
 if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
 cat >/dev/null
+dir=\"${{0%/*}}\"
 auth=\"$PI_CODING_AGENT_DIR/auth.json\"
 : > \"$auth\"
 cat <<'EOF_HELD'
@@ -924,43 +957,52 @@ cat <<'EOF_HELD'
 {held_start}
 {held_end}
 EOF_HELD
-cat '{barrier}'
-cat '{ver_b}' > \"$auth\"
+cat \"$dir/c1-barrier.ndjson\"
+printf 'truncated\\n' > \"$dir/c1-trace\"
+cat \"$dir/version-b-invalid.json\" > \"$auth\"
 cat <<'EOF_MID'
 {mid_start}
 {mid_end}
 EOF_MID
-cat '{barrier}'
-cat '{ver_c}' > \"$auth\"
-printf '{{\"result\":\"complete\",\"notes\":\"{notes}\"}}' > '{result}'
+cat \"$dir/c1-barrier.ndjson\"
+printf 'version-b\\n' >> \"$dir/c1-trace\"
+cat \"$dir/version-c-valid.json\" > \"$auth\"
+printf '{{\"result\":\"complete\",\"notes\":\"{notes}\"}}' > \"$dir/{result_name}\"
 cat <<'EOF_END'
 {after_start}
 {after_end}
 {answer_row}
 {settled}
 EOF_END
+printf 'version-c\\ndone\\n' >> \"$dir/c1-trace\"
 ",
-            barrier = barrier.display(),
-            ver_b = version_b_file.display(),
-            ver_c = version_c_file.display(),
-            result = result_file.display(),
         ),
-    )
+    );
+    (bin, trace_file)
 }
 
 #[test]
 fn ultra_invalid_refresh_still_learns_secrets_and_refuses_even_after_later_valid_version() {
     let mut env = EnvGuard::lock();
-    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let fx = UltraFixture::open_with_prefix(&mut env, ULTRA_ENTRY, "ultra'c1-");
     let token_b = "version-b-secret-token";
     let nonce_b = "version-b-nonce-after-kty";
     let token_c = "version-c-valid-token";
     let version_b_payload = invalid_numeric_kty_payload(token_b, nonce_b);
 
-    // Direct AttemptSecrets proof: walking version B learns BOTH strings before and after
-    // the invalid numeric `dpopKey.kty` AND latches InvalidContent, even after valid version C.
-    let stage_dir = tempfile::tempdir().unwrap();
+    // Direct AttemptSecrets proof: observe state through `bindings()` (no relearn via `current()`).
+    let stage_dir = tempfile::Builder::new()
+        .prefix("stage'c1-")
+        .tempdir()
+        .unwrap();
     let (_held_stage, staged_path, secrets) = watch_staged_auth(stage_dir.path());
+    assert_eq!(
+        crate::secret::mask_projected(
+            &format!("{token_b} {nonce_b} {token_c}"),
+            &secrets.bindings()
+        ),
+        format!("{token_b} {nonce_b} {token_c}")
+    );
     fs::write(&staged_path, &version_b_payload).unwrap();
     assert!(matches!(
         secrets.live_mask(),
@@ -971,8 +1013,13 @@ fn ultra_invalid_refresh_still_learns_secrets_and_refuses_even_after_later_valid
     };
     assert_eq!(secrets.violation(), Some(expected.clone()));
     assert_eq!(
-        crate::secret::mask_projected(&format!("{token_b} {nonce_b}"), &secrets.current()),
-        "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+        crate::secret::mask_projected(
+            &format!("{token_b} {nonce_b} {token_c}"),
+            &secrets.bindings()
+        ),
+        format!(
+            "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] {token_c}"
+        )
     );
     write_refreshed_ultra_auth(&staged_path, token_c);
     assert!(matches!(
@@ -980,18 +1027,19 @@ fn ultra_invalid_refresh_still_learns_secrets_and_refuses_even_after_later_valid
         crate::drivers::secret_mask::LiveMaskState::Violated
     ));
     assert_eq!(secrets.verify_staged(), Err(expected));
+    // Overwrite disk bytes before reading `bindings()` so the assertion cannot relearn anything.
+    fs::write(&staged_path, b"corrupted").unwrap();
     assert_eq!(
         crate::secret::mask_projected(
             &format!("{token_b} {nonce_b} {token_c}"),
-            &secrets.current()
+            &secrets.bindings()
         ),
         "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
     );
 
-    // Full production seat proof: version B's token printed on a held row is never published
-    // even when valid version C follows, and the turn refuses.
+    // Full production seat proof in an apostrophe-bearing tempdir with positive transition witness.
     let result_file = fx.dir.path().join("c1-result.json");
-    let bin = stage_invalid_then_valid_fake(
+    let (bin, trace_file) = stage_invalid_then_valid_fake(
         &fx,
         &version_b_payload,
         token_b,
@@ -1006,12 +1054,21 @@ fn ultra_invalid_refresh_still_learns_secrets_and_refuses_even_after_later_valid
         &result_file,
         &[token_b, nonce_b, token_c],
     );
+    assert_trace(
+        &trace_file,
+        "truncated\nversion-b\nversion-c\ndone\n",
+        "c1-invalid-then-valid",
+    );
+    assert!(
+        result_file.exists(),
+        "fixture must complete every transition"
+    );
 }
 
 #[test]
 fn ultra_final_auth_with_short_string_expires_refuses_and_still_masks_collected_secrets() {
     let mut env = EnvGuard::lock();
-    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let fx = UltraFixture::open_with_prefix(&mut env, ULTRA_ENTRY, "ultra'c2-");
     let printed_token = "short-expires-final-token";
     let bad_final = json!({
         "google-ai-ultra": {
@@ -1030,17 +1087,27 @@ fn ultra_final_auth_with_short_string_expires_refuses_and_still_masks_collected_
     });
     let payload = bad_final.to_string();
 
-    // Direct proof: final read refuses the short string `expires: "123"` AND still collects
-    // both the short string (< 4 bytes) and sibling secrets into the mask (C1 + C2).
-    let stage_dir = tempfile::tempdir().unwrap();
+    // Direct proof: `verify_staged()` refuses the short string `expires: "123"` AND collects both
+    // `"123"` and sibling secrets. Observe via `bindings()` after erasing disk bytes (no relearn).
+    let stage_dir = tempfile::Builder::new()
+        .prefix("stage'c2-")
+        .tempdir()
+        .unwrap();
     let (_held_stage, staged_path, secrets) = watch_staged_auth(stage_dir.path());
+    assert_eq!(
+        crate::secret::mask_projected(&format!("123 {printed_token}"), &secrets.bindings()),
+        format!("123 {printed_token}")
+    );
     fs::write(&staged_path, &payload).unwrap();
     assert_eq!(
         secrets.verify_staged(),
-        Err(StagedRefreshError::InvalidContent { path: staged_path })
+        Err(StagedRefreshError::InvalidContent {
+            path: staged_path.clone(),
+        })
     );
+    fs::write(&staged_path, b"erased-before-assert").unwrap();
     assert_eq!(
-        crate::secret::mask_projected(&format!("123 {printed_token}"), &secrets.current()),
+        crate::secret::mask_projected(&format!("123 {printed_token}"), &secrets.bindings()),
         "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
     );
 
@@ -1055,4 +1122,308 @@ fn ultra_final_auth_with_short_string_expires_refuses_and_still_masks_collected_
             check_seat: true,
         },
     );
+}
+
+fn assert_dup_refresh_learns_all_and_refuses(
+    stage_root: &Path,
+    payload: &str,
+    expected_secrets: &[&str],
+    label: &str,
+) {
+    let sub = stage_root.join(label);
+    fs::create_dir_all(&sub).unwrap();
+    let (_held_stage, staged_path, secrets) = watch_staged_auth(&sub);
+    fs::write(&staged_path, payload).unwrap();
+    assert!(
+        matches!(
+            secrets.live_mask(),
+            crate::drivers::secret_mask::LiveMaskState::Violated
+        ),
+        "{label}: duplicate member must latch Violated on live refresh"
+    );
+    assert_eq!(
+        secrets.violation(),
+        Some(StagedRefreshError::InvalidContent {
+            path: staged_path.clone(),
+        }),
+        "{label}"
+    );
+    fs::write(&staged_path, b"erased-before-assert").unwrap();
+    let bindings = secrets.bindings();
+    for secret in expected_secrets {
+        assert_eq!(
+            crate::secret::mask_projected(secret, &bindings),
+            "[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+            "{label}: failed to learn observed string {secret}"
+        );
+    }
+
+    // Final-read path (`verify_staged` directly without a prior `live_mask`) also refuses and
+    // preserves all observed strings without relearning during the assertion.
+    let final_sub = stage_root.join(format!("{label}-final"));
+    fs::create_dir_all(&final_sub).unwrap();
+    let (_held_final, final_path, final_secrets) = watch_staged_auth(&final_sub);
+    fs::write(&final_path, payload).unwrap();
+    assert_eq!(
+        final_secrets.verify_staged(),
+        Err(StagedRefreshError::InvalidContent {
+            path: final_path.clone(),
+        }),
+        "{label}: final read must refuse duplicate member"
+    );
+    fs::write(&final_path, b"erased-before-final-assert").unwrap();
+    let final_bindings = final_secrets.bindings();
+    for secret in expected_secrets {
+        assert_eq!(
+            crate::secret::mask_projected(secret, &final_bindings),
+            "[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+            "{label}: final read failed to learn {secret}"
+        );
+    }
+}
+
+fn assert_dup_stage_refuses_cleanly(
+    op_agent: &Path,
+    payload: &str,
+    forbidden: &[&str],
+    label: &str,
+) {
+    fs::write(op_agent.join("auth.json"), payload).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let err = auth::stage(&test_ultra_stage_dir(dir.path()))
+        .err()
+        .unwrap_or_else(|| panic!("{label}: stage must refuse duplicate JSON member"));
+    assert!(
+        matches!(err, auth::StageError::DuplicateMember),
+        "{label}: expected DuplicateMember, got {err:?}"
+    );
+    let text = err.to_string();
+    for needle in forbidden {
+        assert!(!text.contains(needle), "{label}: leaked {needle} in {text}");
+    }
+    assert!(!dir.path().join("auth.json").exists(), "{label}");
+}
+
+#[test]
+fn ultra_repeated_json_members_are_rejected_and_preserve_all_observed_strings() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open_with_prefix(&mut env, ULTRA_ENTRY, "ultra'dup-");
+    let stage_root = fx.dir.path().join("dup-stage");
+    fs::create_dir_all(&stage_root).unwrap();
+
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "top-level-ultra-objects",
+            r#"{"google-ai-ultra":{"type":"first-type-smuggle","access":"top-dup-first-access"},"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"top-dup-second-access","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}}"#,
+            &[
+                "first-type-smuggle",
+                "top-dup-first-access",
+                "top-dup-second-access",
+            ],
+        ),
+        (
+            "top-level-ultra-non-object-and-object",
+            r#"{"google-ai-ultra":"top-non-obj-secret","google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"top-obj-second-access","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}}"#,
+            &["top-non-obj-secret", "top-obj-second-access"],
+        ),
+        (
+            "top-level-other-duplicate",
+            r#"{"raw-other-provider":{},"raw-other-provider":{},"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"top-other-dup-access","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}}"#,
+            &["top-other-dup-access"],
+        ),
+        (
+            "entry-level-access",
+            r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"entry-dup-first-access","access":"entry-dup-second-access","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}}"#,
+            &["entry-dup-first-access", "entry-dup-second-access"],
+        ),
+        (
+            "entry-level-metadata-smuggle",
+            r#"{"google-ai-ultra":{"type":"oauth","type":"smuggled-type-secret","expires":"smuggled-expires-secret","expires":1720000000000,"refresh":"fixture-refresh-token","access":"meta-dup-access-token","dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"}}}"#,
+            &[
+                "smuggled-type-secret",
+                "smuggled-expires-secret",
+                "meta-dup-access-token",
+            ],
+        ),
+        (
+            "nested-dpop-key-and-kty",
+            r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"nested-dup-access-tok","expires":1720000000000,"dpopKey":{"kty":"EC","kty":"smuggled-kty-secret","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"nested-first-d-secret","d":"nested-second-d-secret"}}}"#,
+            &[
+                "smuggled-kty-secret",
+                "nested-first-d-secret",
+                "nested-second-d-secret",
+            ],
+        ),
+        (
+            "nested-object-inside-array",
+            r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"arr-obj-dup-access-tok","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":[{"raw-arr-key":"arr-obj-first-secret","raw-arr-key":"arr-obj-second-secret"}]}}}"#,
+            &["arr-obj-first-secret", "arr-obj-second-secret"],
+        ),
+    ];
+
+    for (label, payload, expected_secrets) in cases {
+        let mut forbidden: Vec<&str> = expected_secrets.to_vec();
+        forbidden.extend(["raw-other-provider", "raw-arr-key"]);
+        assert_dup_stage_refuses_cleanly(&fx.op_agent, payload, &forbidden, label);
+        write_ultra_auth(&fx.op_agent, ULTRA_ENTRY);
+        assert_dup_refresh_learns_all_and_refuses(&stage_root, payload, expected_secrets, label);
+    }
+
+    // Production seat proof: duplicate-member version B followed by valid version C refuses and
+    // publishes no checkpoint carrying any duplicated secret.
+    write_ultra_auth(&fx.op_agent, ULTRA_ENTRY);
+    let token_b = "dup-seat-first-access";
+    let nonce_b = "dup-seat-nested-d-key";
+    let token_c = "dup-seat-version-c-tok";
+    let dup_version_b = format!(
+        r#"{{"google-ai-ultra":{{"type":"oauth","refresh":"fixture-refresh-token","access":"{token_b}","access":"dup-seat-second-access","expires":1720000000000,"dpopKey":{{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"{nonce_b}","d":"dup-seat-second-d-key"}}}}}}"#
+    );
+    let result_file = fx.dir.path().join("dup-result.json");
+    let (bin, trace_file) =
+        stage_invalid_then_valid_fake(&fx, &dup_version_b, token_b, nonce_b, token_c, &result_file);
+    assert_refused_without_checkpoints(
+        &mut env,
+        &fx,
+        &bin,
+        &result_file,
+        &[
+            token_b,
+            nonce_b,
+            token_c,
+            "dup-seat-second-access",
+            "dup-seat-second-d-key",
+        ],
+    );
+    assert_trace(
+        &trace_file,
+        "truncated\nversion-b\nversion-c\ndone\n",
+        "dup-member-seat",
+    );
+    assert!(result_file.exists());
+}
+
+#[test]
+fn ultra_initial_validation_errors_hide_raw_sensitive_field_names_and_values() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open_with_prefix(&mut env, ULTRA_ENTRY, "ultra'err-");
+    let bin = executable(fx.dir.path(), "fake-pi-unused", "#!/bin/sh\nexit 99\n");
+
+    let cases = [
+        (
+            "raw-short-field",
+            r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"sensitive-key-alpha":"tiny"}}"#,
+            "sensitive-key-alpha",
+            "tiny",
+        ),
+        (
+            "raw-non-string-nested-field",
+            r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key","sensitive-key-beta":424242}}}"#,
+            "sensitive-key-beta",
+            "424242",
+        ),
+        (
+            "raw-duplicate-field",
+            r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"sensitive-key-gamma":"secret-gamma-one","sensitive-key-gamma":"secret-gamma-two"}}"#,
+            "sensitive-key-gamma",
+            "secret-gamma-one",
+        ),
+        (
+            "non-object-ultra-entry",
+            r#"{"google-ai-ultra":"sensitive-non-object-token"}"#,
+            "sensitive-non-object-token",
+            "sensitive-non-object-token",
+        ),
+        (
+            "non-object-json-root",
+            r#"["sensitive-root-array-token"]"#,
+            "sensitive-root-array-token",
+            "sensitive-root-array-token",
+        ),
+    ];
+
+    for (label, payload, raw_key, raw_val) in cases {
+        fs::write(fx.op_agent.join("auth.json"), payload).unwrap();
+        let Err(err) = fx.invoke_boxed(&bin) else {
+            panic!("{label}: initial validation must refuse before spawn");
+        };
+        let text = err.to_string();
+        assert!(
+            !text.contains(raw_key),
+            "{label}: leaked raw field name in {text}"
+        );
+        assert!(
+            !text.contains(raw_val),
+            "{label}: leaked raw value in {text}"
+        );
+        let start = ultra_seat_start(fx.dir.path(), &fx.workdir, None, None, &[], false);
+        let (complete, bodies) = capture_seat(&mut env, &bin, &fx.args, &start);
+        assert!(
+            complete,
+            "{label}: pre-spawn refusal must send determinate Failed result"
+        );
+        assert!(
+            bodies.iter().any(|body| matches!(
+                body,
+                crate::Body::Result {
+                    status: crate::ResultStatus::Failed,
+                    error: Some(_),
+                    ..
+                }
+            )),
+            "{label}: expected Failed result on wire: {bodies:?}"
+        );
+        let wire = bodies_text(&bodies);
+        assert!(
+            !wire.contains(raw_key),
+            "{label}: wire leaked raw field name: {wire}"
+        );
+        assert!(
+            !wire.contains(raw_val),
+            "{label}: wire leaked raw value: {wire}"
+        );
+    }
+}
+
+#[test]
+fn ultra_raw_json_visitor_covers_scalar_shapes_and_non_object_entries() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open_with_prefix(&mut env, ULTRA_ENTRY, "ultra'raw-");
+    assert!(matches!(
+        auth::read_refreshed_secrets(br#"["root-array"]"#),
+        crate::drivers::secret_mask::StagedRead::Unparseable
+    ));
+    assert!(matches!(
+        auth::read_refreshed_secrets(br#"["truncated"#),
+        crate::drivers::secret_mask::StagedRead::Unparseable
+    ));
+    match auth::read_refreshed_secrets(br#"{"google-ai-ultra":"non-object-refresh-secret"}"#) {
+        crate::drivers::secret_mask::StagedRead::Invalid { secrets } => {
+            assert!(secrets
+                .iter()
+                .any(|(_, v)| v == b"non-object-refresh-secret"));
+        }
+        _ => panic!("non-object google-ai-ultra entry must return Invalid with collected string"),
+    }
+    for (num_case, num_literal) in [("neg-int", "-42"), ("float", "1.5")] {
+        let payload = format!(
+            r#"{{"google-ai-ultra":{{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":{num_literal}}}}}}}"#
+        );
+        fs::write(fx.op_agent.join("auth.json"), &payload).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let err = auth::stage(&test_ultra_stage_dir(dir.path()))
+            .err()
+            .unwrap_or_else(|| panic!("{num_case} must refuse"));
+        assert!(
+            matches!(err, auth::StageError::NonStringSecret { ref field } if field == "dpopKey.d"),
+            "{num_case}: got {err:?}"
+        );
+    }
+
+    struct Expecting;
+    impl std::fmt::Display for Expecting {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            serde::de::Visitor::expecting(&auth::RawJsonVisitor, formatter)
+        }
+    }
+    assert_eq!(Expecting.to_string(), "a JSON value");
 }

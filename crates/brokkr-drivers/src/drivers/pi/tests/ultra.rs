@@ -516,7 +516,11 @@ struct UltraFixture {
 
 impl UltraFixture {
     fn open(env: &mut EnvGuard, entry_json: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::open_with_prefix(env, entry_json, ".tmp")
+    }
+
+    fn open_with_prefix(env: &mut EnvGuard, entry_json: &str, prefix: &str) -> Self {
+        let dir = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
         let workdir = dir.path().join("work");
         let op_agent = dir.path().join("operator-agent");
         fs::create_dir_all(&workdir).unwrap();
