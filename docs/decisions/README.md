@@ -272,9 +272,6 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0156 | Allocated to the open #1463 work (brokkr-server and an HTTPS store target), which has not landed on this branch. This row goes when #1463's decision lands. |
 | 0163 | Allocated to the open #1682 work (Muse), which has not landed on this branch. This row goes when #1682's decision lands. |
 | 0164 | Allocated to the open #1703 work (Pi Gemini), which has not landed on this branch. This row goes when #1703's decision lands. |
-| 0163 | Claimed by the open #1088 branch (`0163-bind-gate-delta-carries-to-the-read.md`), which has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when #1088 lands. |
-| 0164 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
-| 0165 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
 | 0166 | Unused on this branch; this row goes when a decision holds 0166. |
 | 0167 | Unused on this branch; this row goes when a decision holds 0167. |
 | 0168 | Unused on this branch; this row goes when a decision holds 0168. |
