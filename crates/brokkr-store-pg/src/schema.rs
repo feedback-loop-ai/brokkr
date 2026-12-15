@@ -608,10 +608,12 @@ const COORDINATION_TABLES: &[TableSpec] = &[
 pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
     match client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err) {
         Ok(()) => Ok(()),
-        Err(ref err)
-            if err.sqlstate() == Some("42501") && fence::schema_already_current(client, kind)? =>
-        {
-            Ok(())
+        Err(err) if err.sqlstate() == Some("42501") => {
+            if verify_schema_read_only(client, kind).is_ok() {
+                Ok(())
+            } else {
+                Err(err)
+            }
         }
         Err(err) => Err(err),
     }

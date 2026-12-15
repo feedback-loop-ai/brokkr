@@ -623,11 +623,26 @@ impl crate::ports::ProjectionStore for FailingSharedProj {
     }
 }
 
+fn shared_fence_journal(
+    root: &std::path::Path,
+    subdir: &str,
+    in_fence: bool,
+) -> Journal<SharedFenceLog, FailingSharedProj, SqliteCoordinationStore> {
+    let wrapped = SharedFenceLog {
+        inner: FsEventLog::open(root.join(subdir)).unwrap(),
+        in_fence: std::sync::atomic::AtomicBool::new(in_fence),
+        prepared: std::sync::atomic::AtomicBool::new(false),
+        poisoned: std::sync::atomic::AtomicBool::new(false),
+        bumped_routes: std::sync::Mutex::new(Vec::new()),
+    };
+    let coord = SqliteCoordinationStore::open(root.join("coord.db")).unwrap();
+    Journal::new(wrapped, FailingSharedProj, coord)
+}
+
 #[test]
 fn fenced_append_rolled_back_display_and_event_log_fence_defaults_and_forwarders() {
     use crate::ports::NewEvent;
     use brokkr_core::envelope::EventType;
-    use std::sync::atomic::AtomicBool;
 
     let dir = tempfile::tempdir().unwrap();
     let fs_log = FsEventLog::open(dir.path().join("fs")).unwrap();
@@ -647,15 +662,7 @@ fn fenced_append_rolled_back_display_and_event_log_fence_defaults_and_forwarders
     boxed.poison_shared_fence("r");
     boxed.bump_route_epochs(&[("p", "r")]).unwrap();
 
-    let wrapped = SharedFenceLog {
-        inner: FsEventLog::open(dir.path().join("shared")).unwrap(),
-        in_fence: AtomicBool::new(true),
-        prepared: AtomicBool::new(false),
-        poisoned: AtomicBool::new(false),
-        bumped_routes: std::sync::Mutex::new(Vec::new()),
-    };
-    let coord = SqliteCoordinationStore::open(dir.path().join("coord.db")).unwrap();
-    let j = Journal::new(wrapped, FailingSharedProj, coord);
+    let j = shared_fence_journal(dir.path(), "shared", true);
     let mf = serde_json::json!({"engine": "0.18.0", "feature": "f", "bundle_name": "b"});
     let _ = j.start_run(
         "r-rb",
@@ -696,42 +703,35 @@ fn fenced_append_rolled_back_display_and_event_log_fence_defaults_and_forwarders
     );
 }
 
-#[test]
-fn apply_cooldowns_bumps_event_log_route_epochs_and_landed_display() {
-    use crate::ports::NewEvent;
-    use brokkr_core::envelope::EventType;
-    use std::sync::atomic::AtomicBool;
-
-    let dir = tempfile::tempdir().unwrap();
-    let wrapped = SharedFenceLog {
-        inner: FsEventLog::open(dir.path().join("bump")).unwrap(),
-        in_fence: AtomicBool::new(false),
-        prepared: AtomicBool::new(false),
-        poisoned: AtomicBool::new(false),
-        bumped_routes: std::sync::Mutex::new(Vec::new()),
-    };
-    let coord = SqliteCoordinationStore::open(dir.path().join("coord.db")).unwrap();
-    let j = Journal::new(wrapped, FailingSharedProj, coord);
-    let wait_env = NewEvent {
-        event_type: EventType::EffectFailed,
-        payload: serde_json::json!({
-            "effect_id": "fx",
-            "error": "rate limited",
-            "waits": [{
-                "provider": "openai",
-                "route": "responses",
-                "until": "2027-01-16T00:00:00Z",
-                "words": "limited",
-                "retry_after_seconds": 30,
-                "seconds": 30,
-                "rounds": 1
-            }]
-        }),
+fn effect_failed_wait(
+    run_id: &str,
+    seq: u64,
+    prev: &str,
+    provider: &str,
+    route: &str,
+) -> brokkr_core::envelope::EventEnvelope {
+    let w = serde_json::json!({"provider": provider, "route": route, "until": "2027-01-16T00:00:00Z", "words": "slow", "retry_after_seconds": 15, "seconds": 15, "rounds": 1});
+    crate::ports::NewEvent {
+        event_type: brokkr_core::envelope::EventType::EffectFailed,
+        payload: serde_json::json!({"effect_id": "fx-bump", "error": "rate limited", "waits": [w]}),
         causation_id: None,
         attempt_id: None,
         ts: "2026-12-10T00:00:01Z",
     }
-    .seal("r-rb", 2, "ev-w".into(), brokkr_core::canonical::ZERO_HASH);
+    .seal(run_id, seq, format!("ev-w-{seq}"), prev)
+}
+
+#[test]
+fn apply_cooldowns_bumps_event_log_route_epochs_and_landed_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let j = shared_fence_journal(dir.path(), "bump", false);
+    let wait_env = effect_failed_wait(
+        "r-rb",
+        2,
+        brokkr_core::canonical::ZERO_HASH,
+        "openai",
+        "responses",
+    );
     let _ = j
         .apply_cooldowns("r-rb", std::slice::from_ref(&wait_env))
         .unwrap();

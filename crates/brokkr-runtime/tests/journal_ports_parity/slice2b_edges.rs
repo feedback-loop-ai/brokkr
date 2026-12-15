@@ -1745,7 +1745,7 @@ impl ProjectionStore for RolledBackProjection {
 }
 
 struct SharedTxMarkerLog {
-    inner: FsEventLog,
+    log: FsEventLog,
     in_route_fence: Arc<AtomicBool>,
     return_landed: Arc<AtomicBool>,
     landed_hits: Arc<AtomicUsize>,
@@ -1753,7 +1753,7 @@ struct SharedTxMarkerLog {
 
 impl EventLog for SharedTxMarkerLog {
     fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
-        self.inner.create_run(run_id, manifest)
+        self.log.create_run(run_id, manifest)
     }
     fn create_run_with_events(
         &self,
@@ -1761,8 +1761,7 @@ impl EventLog for SharedTxMarkerLog {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.inner
-            .create_run_with_events(run_id, manifest, envelopes)
+        self.log.create_run_with_events(run_id, manifest, envelopes)
     }
     fn create_run_with_events_fenced(
         &self,
@@ -1771,7 +1770,7 @@ impl EventLog for SharedTxMarkerLog {
         envelopes: &[EventEnvelope],
         lease: brokkr_store::ports::ClaimLease<'_>,
     ) -> Result<(), StoreError> {
-        self.inner
+        self.log
             .create_run_with_events_fenced(run_id, manifest, envelopes, lease)
     }
     fn append_envelopes(
@@ -1780,7 +1779,7 @@ impl EventLog for SharedTxMarkerLog {
         expected_head: (u64, &str),
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.inner
+        self.log
             .append_envelopes(run_id, expected_head, envelopes)?;
         if self.in_route_fence.load(Ordering::SeqCst)
             && self.return_landed.swap(false, Ordering::SeqCst)
@@ -1800,28 +1799,28 @@ impl EventLog for SharedTxMarkerLog {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.inner.import_run_stream(run_id, manifest, envelopes)
+        self.log.import_run_stream(run_id, manifest, envelopes)
     }
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        self.inner.head(run_id)
+        self.log.head(run_id)
     }
     fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
-        self.inner.read_stream(run_id, from_seq)
+        self.log.read_stream(run_id, from_seq)
     }
     fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
-        self.inner.manifest(run_id)
+        self.log.manifest(run_id)
     }
     fn run_metadata(
         &self,
         run_id: &str,
     ) -> Result<Option<brokkr_store::ports::RunMetadata>, StoreError> {
-        self.inner.run_metadata(run_id)
+        self.log.run_metadata(run_id)
     }
     fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
-        self.inner.run_claim_lease(run_id)
+        self.log.run_claim_lease(run_id)
     }
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-        self.inner.list_run_ids()
+        self.log.list_run_ids()
     }
     fn prepare_route_fence(
         &self,
@@ -1942,7 +1941,7 @@ fn setup_route_fenced_case(
     let in_fence = Arc::new(AtomicBool::new(false));
     let journal: DynJournal = Journal::new(
         Box::new(SharedTxMarkerLog {
-            inner: FsEventLog::open(root.join("runs")).unwrap(),
+            log: FsEventLog::open(root.join("runs")).unwrap(),
             in_route_fence: Arc::clone(&in_fence),
             return_landed: Arc::new(AtomicBool::new(return_landed)),
             landed_hits: Arc::clone(&landed_hits),

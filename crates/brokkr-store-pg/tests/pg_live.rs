@@ -750,6 +750,36 @@ fn provision_live_role(admin: &mut PgClient, schema: &str, role: &str) {
     }
 }
 
+fn provision_split_role_pair(
+    base_cfg: &PgConfig,
+    schema_tag: &str,
+    role_prefix: &str,
+) -> (
+    OwnedSchemaGuard,
+    PgClient,
+    String,
+    String,
+    PgConfig,
+    PgConfig,
+) {
+    let (guard, cfg_schema) = OwnedSchemaGuard::create(base_cfg, schema_tag);
+    let _init = PgStore::connect(&cfg_schema).expect("init schema");
+    let suffix = LIVE_SCHEMA_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let role_ev = format!("{role_prefix}_ev_{suffix}");
+    let role_co = format!("{role_prefix}_co_{suffix}");
+    let mut admin = PgClient::connect(base_cfg).expect("admin conn");
+    for role in [&role_ev, &role_co] {
+        provision_live_role(&mut admin, &guard.schema, role);
+    }
+    let mut cfg_ev = cfg_schema.clone();
+    cfg_ev.user = role_ev.clone();
+    cfg_ev.password = Some("brokkr_test_pw".into());
+    let mut cfg_co = cfg_schema;
+    cfg_co.user = role_co.clone();
+    cfg_co.password = Some("brokkr_test_pw".into());
+    (guard, admin, role_ev, role_co, cfg_ev, cfg_co)
+}
+
 fn drop_live_role(admin: &mut PgClient, role: &str) {
     for sql in [
         format!("REASSIGN OWNED BY \"{role}\" TO CURRENT_USER"),
@@ -816,23 +846,9 @@ fn live_pg_split_role_and_least_privilege_without_pg_control_system() {
     let Some(base_cfg) = live_pg_config() else {
         return;
     };
-    let (guard, cfg_schema) = OwnedSchemaGuard::create(&base_cfg, "fence_role");
-    let _init = PgStore::connect(&cfg_schema).expect("init schema");
-    let schema = guard.schema.clone();
-    let suffix = LIVE_SCHEMA_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let role_ev = format!("brokkr_ev_{suffix}");
-    let role_co = format!("brokkr_co_{suffix}");
-    let mut admin = PgClient::connect(&base_cfg).expect("admin conn");
-    for role in [&role_ev, &role_co] {
-        provision_live_role(&mut admin, &schema, role);
-    }
-
-    let mut cfg_ev = cfg_schema.clone();
-    cfg_ev.user = role_ev.clone();
-    cfg_ev.password = Some("brokkr_test_pw".into());
-    let mut cfg_co = cfg_schema.clone();
-    cfg_co.user = role_co.clone();
-    cfg_co.password = Some("brokkr_test_pw".into());
+    let (guard, mut admin, role_ev, role_co, cfg_ev, cfg_co) =
+        provision_split_role_pair(&base_cfg, "fence_role", "brokkr");
+    let schema = &guard.schema;
 
     // Read-only open works with only table grants (no pg_control_system).
     let _ro = PgStore::connect_read_only(&cfg_ev).expect("least-priv read-only connect");
@@ -1086,22 +1102,8 @@ fn live_pg_split_role_takeover_holds_after_dead_fence_connection() {
     let Some(base_cfg) = live_pg_config() else {
         return;
     };
-    let (guard, cfg_schema) = OwnedSchemaGuard::create(&base_cfg, "fence_role_tk");
-    let _init = PgStore::connect(&cfg_schema).expect("init schema");
-    let schema = guard.schema.clone();
-    let suffix = LIVE_SCHEMA_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let role_ev = format!("brokkr_tk_ev_{suffix}");
-    let role_co = format!("brokkr_tk_co_{suffix}");
-    let mut admin = PgClient::connect(&base_cfg).expect("admin conn");
-    for role in [&role_ev, &role_co] {
-        provision_live_role(&mut admin, &schema, role);
-    }
-    let mut cfg_ev = cfg_schema.clone();
-    cfg_ev.user = role_ev.clone();
-    cfg_ev.password = Some("brokkr_test_pw".into());
-    let mut cfg_co = cfg_schema.clone();
-    cfg_co.user = role_co.clone();
-    cfg_co.password = Some("brokkr_test_pw".into());
+    let (_guard, mut admin, role_ev, role_co, cfg_ev, cfg_co) =
+        provision_split_role_pair(&base_cfg, "fence_role_tk", "brokkr_tk");
 
     let j1: brokkr_store::ports::DynJournal = Journal::new(
         Box::new(PgEventLog::connect(&cfg_ev).expect("ev log")),

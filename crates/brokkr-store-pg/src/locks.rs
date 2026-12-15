@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::PgConfig;
 use crate::error::PgError;
-use crate::wire::PgClient;
+use crate::wire::{PgClient, PgRow};
 
 const TRY_ADVISORY_LOCK_SQL: &str = "SELECT pg_try_advisory_lock($1::bigint)";
 const ADVISORY_UNLOCK_SQL: &str = "SELECT pg_advisory_unlock($1::bigint)";
@@ -67,11 +67,13 @@ pub(crate) fn try_lock_route_xact(
     let res = tx
         .query(TRY_ADVISORY_XACT_LOCK_SQL, &[Some(key.as_str())])
         .map_err(PgError::into_store_error)?;
-    Ok(res
-        .rows
-        .first()
+    Ok(first_row_bool(&res.rows))
+}
+
+fn first_row_bool(rows: &[PgRow]) -> bool {
+    rows.first()
         .and_then(|row| row.get_str(0).ok())
-        .is_some_and(|v| v == "t" || v == "true"))
+        .is_some_and(|v| v == "t" || v == "true")
 }
 
 pub(crate) enum RouteTryErr {
@@ -140,11 +142,7 @@ pub(crate) fn try_acquire_session_lock(
     let res = client
         .query(TRY_ADVISORY_LOCK_SQL, &[Some(key.as_str())])
         .map_err(PgError::into_store_error)?;
-    let acquired = res
-        .rows
-        .first()
-        .and_then(|row| row.get_str(0).ok())
-        .is_some_and(|v| v == "t" || v == "true");
+    let acquired = first_row_bool(&res.rows);
     if !acquired {
         return Ok(PortLockOutcome::Contended);
     }
