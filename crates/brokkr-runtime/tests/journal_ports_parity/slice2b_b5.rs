@@ -37,6 +37,12 @@ use super::slice2b_edges::{
 };
 use super::{launch_req, new_run, open_fs_journal, write_parity_bundle};
 
+fn journal_with_coord(root: &Path, coord: RemoteLockCoord) -> DynJournal {
+    let log = FsEventLog::open(root.join("runs")).unwrap();
+    let index = SqliteProjectionStore::open(root.join("index.db")).unwrap();
+    DynJournal::new(Box::new(log), Box::new(index), Box::new(coord)).unwrap()
+}
+
 fn write_realms_map(ws: &Path, boundary: &str) -> std::path::PathBuf {
     let map_path = ws.join("realms.json");
     let map = json!({
@@ -232,12 +238,7 @@ fn b5_item2_append_clear_fenced_rechecks_pending_peer_after_external_scan() {
                 inject_pending_peer_wait(&fs_for_hook, &b3.event_id, &b3_hash);
             });
 
-    let journal_a: DynJournal = DynJournal::new(
-        Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
-        Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
-        Box::new(coord),
-    )
-    .unwrap();
+    let journal_a: DynJournal = journal_with_coord(&fs_root, coord);
     assert_eq!(journal_a.sync_pending_cooldowns().unwrap(), 0);
     let now = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
     let err = journal_a
@@ -291,12 +292,7 @@ fn b5_item5_port_pass_persists_realm_drift_observed_during_claim_judge() {
             .with_before_claim(move || {
                 write_realms_map(&ws_for_hook, "open");
             });
-    let journal: DynJournal = DynJournal::new(
-        Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
-        Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
-        Box::new(coord),
-    )
-    .unwrap();
+    let journal: DynJournal = journal_with_coord(&fs_root, coord);
     let dispatcher = take_port_dispatch(&journal, Some(&fs_root))
         .unwrap()
         .unwrap();

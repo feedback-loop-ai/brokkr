@@ -333,6 +333,19 @@ fn a_port_pass_latch_lost_to_a_moved_entry_is_no_error_but_a_store_failure_is() 
     assert!(matches!(failed, Err(StoreError::Io(err)) if err.to_string() == "disk gone"));
 }
 
+fn verify_second_dispatch_refused(path: &Path) -> Store {
+    let mut store = Store::open(path).unwrap();
+    let refused = take_dispatch(&mut store).unwrap().unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            DispatcherError::Dispatched(_, Some((Generation(1), _, _)))
+        ),
+        "expected the original dispatch holder for {path:?}, got {refused:?}"
+    );
+    store
+}
+
 /// High 4 (removal): removing `<journal>.dispatch.lock` under a live dispatcher
 /// still refuses a second dispatcher (via the journal-identity lock), keeps
 /// `dispatched` reporting true, and causes `serve`'s `PortLock::is_held()` to
@@ -355,15 +368,7 @@ fn removing_dispatch_lock_file_still_refuses_second_dispatcher_and_invalidates_g
         "journal-identity lock still reports the journal dispatched"
     );
 
-    let mut second_store = Store::open(&path).unwrap();
-    let refused = take_dispatch(&mut second_store).unwrap().unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            DispatcherError::Dispatched(_, Some((Generation(1), _, _)))
-        ),
-        "expected Dispatched refusal after .dispatch.lock removal, got {refused:?}"
-    );
+    let mut second_store = verify_second_dispatch_refused(&path);
     drop(guard);
     assert!(
         take_dispatch(&mut second_store).unwrap().is_ok(),
@@ -399,15 +404,7 @@ fn renaming_journal_refuses_second_dispatcher_and_invalidates_guard() {
         "journal-identity lock must report renamed journal dispatched"
     );
 
-    let mut second_store = Store::open(&renamed).unwrap();
-    let refused = take_dispatch(&mut second_store).unwrap().unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            DispatcherError::Dispatched(_, Some((Generation(1), _, _)))
-        ),
-        "expected Dispatched refusal on renamed journal, got {refused:?}"
-    );
+    let mut second_store = verify_second_dispatch_refused(&renamed);
     drop(guard);
     assert!(take_dispatch(&mut second_store).unwrap().is_ok());
 
@@ -592,10 +589,13 @@ fn symlink_alias_retargeted_during_port_dispatch_acquisition_refuses_holder() {
 
     let open_split = |root: &Path| {
         std::fs::create_dir_all(root).unwrap();
+        let events = FsEventLog::open(root.join("events")).unwrap();
+        let projections = SqliteProjectionStore::open(root.join("index.db")).unwrap();
+        let coordination = SqliteCoordinationStore::open(root.join("queue.db")).unwrap();
         DynJournal::new(
-            Box::new(FsEventLog::open(root.join("events")).unwrap()),
-            Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
-            Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
+            Box::new(events),
+            Box::new(projections),
+            Box::new(coordination),
         )
         .unwrap()
     };

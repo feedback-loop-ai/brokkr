@@ -824,6 +824,9 @@ impl brokkr_store::ports::EventLog for RouteFencedTerminalLog {
         self.inner
             .create_run_with_events(run_id, manifest, envelopes)
     }
+    fn import_run_stream(&self, _: &str, _: &Value, _: &[EventEnvelope]) -> Result<(), StoreError> {
+        unreachable!("unused in RouteFencedTerminalLog")
+    }
     fn append_envelopes(
         &self,
         run_id: &str,
@@ -832,9 +835,6 @@ impl brokkr_store::ports::EventLog for RouteFencedTerminalLog {
     ) -> Result<(), StoreError> {
         self.inner
             .append_envelopes(run_id, expected_head, envelopes)
-    }
-    fn import_run_stream(&self, _: &str, _: &Value, _: &[EventEnvelope]) -> Result<(), StoreError> {
-        unreachable!("unused in RouteFencedTerminalLog")
     }
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
         self.inner.head(run_id)

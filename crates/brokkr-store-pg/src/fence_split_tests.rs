@@ -24,6 +24,16 @@ use crate::test_support::{
 };
 use crate::{PgConfig, PgCoordinationStore, PgEventLog, PgProjectionStore, PgStore};
 
+fn append_stale(
+    log: &dyn EventLog,
+    run: &str,
+    old_head: &str,
+    event: &brokkr_core::envelope::EventEnvelope,
+) -> Result<brokkr_core::envelope::EventEnvelope, StoreError> {
+    log.append_envelopes(run, (1, old_head), std::slice::from_ref(event))?;
+    Ok(event.clone())
+}
+
 fn short_cfg(url: &str) -> PgConfig {
     let mut cfg = PgConfig::parse(url).unwrap();
     cfg.io_timeout = Duration::from_secs(2);
@@ -128,25 +138,24 @@ fn assert_split_pair_holds<P, S>(
             coord_srv.kill_connection(fence_conn);
             coord_srv.wait_for_advisory_release(route_key);
 
-            let entered = Arc::new(Barrier::new(2));
-            let release = Arc::new(Barrier::new(2));
-            let entered_bg = Arc::clone(&entered);
-            let release_bg = Arc::clone(&release);
+            // Disconnect wakes the peer if either side fails an assertion.
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
             let j2_bg = j2_slot.take().unwrap();
             let peer = thread::spawn(move || {
                 j2_bg
                     .append_clear_fenced(run_peer, &[("openai", "responses")], now, &mut || {
-                        entered_bg.wait();
-                        release_bg.wait();
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
                         j2_bg.append_event(run_peer, phase_event("peer", "2026-12-10T00:00:02Z"))
                     })
                     .unwrap()
             });
-            entered.wait();
+            entered_rx.recv().unwrap();
 
             let stale_res =
                 j1.append_event(run_refuse, phase_event("stale", "2026-12-10T00:00:01Z"));
-            release.wait();
+            release_tx.send(()).unwrap();
             let peer_env = peer.join().unwrap();
             assert_eq!(peer_env.seq, 2);
             let err = stale_res.expect_err("stale append after epoch bump must refuse");
@@ -342,15 +351,7 @@ fn split_topology_multi_address_target_across_two_servers() {
             &[("openai", "responses")],
             now,
             &mut |_, _| Ok(Vec::new()),
-            &mut || {
-                multi_store
-                    .append_envelopes(
-                        "run-ma-head",
-                        (1, &e1.event_hash),
-                        std::slice::from_ref(&stale),
-                    )
-                    .map(|()| stale.clone())
-            },
+            &mut || append_stale(&multi_store, "run-ma-head", &e1.event_hash, &stale),
         )
         .unwrap_err();
     assert!(
@@ -440,14 +441,12 @@ fn split_topology_cloned_identity_different_live_server() {
             &[("openai", "responses")],
             now,
             &mut || {
-                cloned_journal
-                    .event_log()
-                    .append_envelopes(
-                        "run-clone-head",
-                        (1, &e1.event_hash),
-                        std::slice::from_ref(&stale),
-                    )
-                    .map(|()| stale.clone())
+                append_stale(
+                    cloned_journal.event_log(),
+                    "run-clone-head",
+                    &e1.event_hash,
+                    &stale,
+                )
             },
         )
         .unwrap_err();

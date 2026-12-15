@@ -77,7 +77,7 @@ fn proxy_one_connection(client: TcpStream, upstream: SocketAddr) {
     let _ = forward.join();
 }
 
-fn spawn_tcp_loop(
+pub(super) fn spawn_tcp_loop(
     handler: impl Fn(TcpStream) + Send + Sync + 'static,
 ) -> (SocketAddr, Arc<AtomicBool>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -108,8 +108,12 @@ fn spawn_header_stripping_proxy(
     spawn_tcp_loop(move |client| proxy_one_connection(client, upstream))
 }
 
-fn serve_headerless_64(server: &Server<SharedSplit>, mut stream: TcpStream) {
-    match http::read_request(&mut stream, 64, |_| false) {
+pub(super) fn serve_headerless<B: Send>(
+    server: &Server<B>,
+    mut stream: TcpStream,
+    body_max: usize,
+) {
+    match http::read_request(&mut stream, body_max, |_| false) {
         Ok(req) => match server.answer(&req, uuid::Uuid::new_v4()) {
             Reply::Whole(status, body) => {
                 let _ = http::write_answer(&mut stream, status, &body, None);
@@ -183,32 +187,17 @@ impl SwitchingSyncHarness {
         ];
         let mode = Arc::new(AtomicUsize::new(0));
         let drop_next = Arc::new(AtomicBool::new(false));
-        let stop = Arc::new(AtomicBool::new(false));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (mode_srv, drop_srv, stop_srv) =
-            (Arc::clone(&mode), Arc::clone(&drop_next), Arc::clone(&stop));
-        let handle = thread::spawn(move || {
-            let mut conns = Vec::new();
-            for incoming in listener.incoming() {
-                if stop_srv.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Ok(stream) = incoming else { break };
-                if drop_srv.swap(false, Ordering::SeqCst) {
-                    drop(stream);
-                    continue;
-                }
-                let current = mode_srv.load(Ordering::SeqCst);
-                let picked = servers.get(current).map(Arc::clone);
-                conns.push(thread::spawn(move || match (current, picked) {
-                    (4, Some(srv)) => serve_headerless_64(&srv, stream),
-                    (_, Some(srv)) => srv.connection(stream),
-                    (_, None) => serve_bare_probe_413(stream),
-                }));
+        let mode_srv = Arc::clone(&mode);
+        let drop_srv = Arc::clone(&drop_next);
+        let (addr, stop, handle) = spawn_tcp_loop(move |stream| {
+            if drop_srv.swap(false, Ordering::SeqCst) {
+                return;
             }
-            for conn in conns {
-                let _ = conn.join();
+            let current = mode_srv.load(Ordering::SeqCst);
+            match (current, servers.get(current)) {
+                (4, Some(srv)) => serve_headerless(srv, stream, 64),
+                (_, Some(srv)) => srv.connection(stream),
+                (_, None) => serve_bare_probe_413(stream),
             }
         });
         Self {
@@ -497,18 +486,7 @@ fn sync_pending_runs_adaptive_preflights_locks_and_mixed_batch_before_writing() 
         other => panic!("expected lock_b, got {other:?}"),
     };
     alive_b.store(false, Ordering::SeqCst);
-    let lost_err = locked
-        .sync_pending_cooldowns_for(Some(&[run_a.clone(), run_b.clone()]), &mut |_, _| {
-            Ok(Vec::new())
-        })
-        .unwrap_err();
-    assert!(
-        matches!(
-            super::http_refusal(&lost_err),
-            Some(HttpStoreError::LockLost("sync-pending"))
-        ),
-        "{lost_err:?}"
-    );
+    super::cooldowns::assert_lost_pair(&locked, &run_a, &run_b);
     let mut pending = check.pending_cooldown_runs().unwrap();
     pending.sort();
     assert_eq!(pending, expected);

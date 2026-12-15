@@ -211,9 +211,7 @@ fn serve_pausing_fourth(
     seen: std::sync::mpsc::Sender<()>,
     proceed: std::sync::mpsc::Receiver<()>,
 ) {
-    let server =
-        crate::Server::with_ports(super::Split::new(), super::split_ports, super::config())
-            .unwrap();
+    let server = super::split_server(super::Split::new());
     let mut paused = Some((seen, proceed));
     let mut seen_count = 0usize;
     thread::scope(|scope| {
@@ -362,13 +360,44 @@ fn capture_hook<B: Send + 'static>() -> (
     (hook, conn_rx, done_rx)
 }
 
-fn split_capturing_after(
-    skip: usize,
-) -> (
+type Captured = (
     Served,
     std::sync::mpsc::Receiver<std::net::TcpStream>,
     std::sync::mpsc::Receiver<()>,
-) {
+);
+
+struct CapturedSplit<P, C> {
+    log: brokkr_store::ports::FsEventLog,
+    projections: P,
+    coordination: C,
+}
+
+impl<P, C> CapturedSplit<P, C>
+where
+    P: brokkr_store::ports::ProjectionStore + Send + 'static,
+    C: CoordinationStore + Send + 'static,
+{
+    fn serve(self, dir: tempfile::TempDir, path: std::path::PathBuf, skip: usize) -> Captured {
+        let (hook, conn_rx, done_rx) = capture_hook();
+        let server = crate::Server::with_ports(
+            self,
+            |b| crate::Ports {
+                event_log: &b.log,
+                projections: &b.projections,
+                coordination: &b.coordination,
+            },
+            config(),
+        )
+        .unwrap();
+        (
+            Served::serving(server, dir, path, Some((skip, hook))),
+            conn_rx,
+            done_rx,
+        )
+    }
+}
+
+fn split_capturing_after(skip: usize) -> Captured {
     let (hook, conn_rx, done_rx) = capture_hook();
     (Served::split_after(Some((skip, hook))), conn_rx, done_rx)
 }
@@ -392,6 +421,19 @@ fn cut_and_wait(
         .shutdown(std::net::Shutdown::Both)
         .unwrap();
     done_rx.recv().unwrap();
+}
+
+fn hand_off_run_a(
+    served: &Served,
+    owner: &HttpStore,
+    conn_rx: std::sync::mpsc::Receiver<std::net::TcpStream>,
+    done_rx: std::sync::mpsc::Receiver<()>,
+) -> (PortLock, HttpStore, PortLock) {
+    let old = acquired(|| owner.try_lock_run("run-a").unwrap());
+    cut_and_wait(conn_rx, done_rx);
+    let successor = served.client(Scope::Worker);
+    let new = acquired(|| successor.try_lock_run("run-a").unwrap());
+    (old, successor, new)
 }
 
 fn apply_one(
@@ -817,10 +859,7 @@ fn a_lost_run_lock_allows_pending_cooldown_sync_when_only_another_run_is_marked(
     super::start(&super::journal(&clone_a), "run-a");
     seed_pending_wait(&clone_b, "run-b");
 
-    let held_a = acquired(|| clone_a.try_lock_run("run-a").unwrap());
-    cut_and_wait(conn_rx, done_rx);
-    let peer_client = served.client(Scope::Worker);
-    let peer = acquired(|| peer_client.try_lock_run("run-a").unwrap());
+    let (held_a, peer_client, peer) = hand_off_run_a(&served, &clone_a, conn_rx, done_rx);
 
     assert_eq!(
         super::journal(&clone_b).sync_pending_cooldowns().unwrap(),
@@ -883,10 +922,7 @@ fn a_lost_run_lock_allows_rebuild_when_that_run_is_in_neither_log_nor_projection
     let clone = admin.clone();
     super::start(&super::journal(&admin), "run-b");
 
-    let held_a = acquired(|| admin.try_lock_run("run-a").unwrap());
-    cut_and_wait(conn_rx, done_rx);
-    let peer_client = served.client(Scope::Worker);
-    let peer = acquired(|| peer_client.try_lock_run("run-a").unwrap());
+    let (held_a, peer_client, peer) = hand_off_run_a(&served, &admin, conn_rx, done_rx);
 
     assert_eq!(super::journal(&clone).reindex().unwrap(), 1);
     let listed = |client: &HttpStore| -> Vec<String> {
@@ -960,19 +996,6 @@ impl WindowProjection {
 }
 
 impl brokkr_store::ports::ProjectionStore for WindowProjection {
-    fn apply_envelopes(
-        &self,
-        run_id: &str,
-        manifest: Option<&serde_json::Value>,
-        envelopes: &[brokkr_core::envelope::EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner.apply_envelopes(run_id, manifest, envelopes)
-    }
-
-    fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
-        self.inner.list_runs()
-    }
-
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
         self.run_hook();
         self.inner.rebuild_from(log)
@@ -986,6 +1009,19 @@ impl brokkr_store::ports::ProjectionStore for WindowProjection {
         self.run_hook();
         self.inner.rebuild_from_checked(log, check)
     }
+
+    fn apply_envelopes(
+        &self,
+        run_id: &str,
+        manifest: Option<&serde_json::Value>,
+        envelopes: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner.apply_envelopes(run_id, manifest, envelopes)
+    }
+
+    fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+        self.inner.list_runs()
+    }
 }
 
 struct CoordMode {
@@ -998,51 +1034,66 @@ struct TestCoord<M> {
     mode: M,
 }
 
-macro_rules! unimpl_coord {
-    ($($name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty;)*) => {
+// These are the operations neither test double serves. Keep their signatures
+// together so every test exercises the same CoordinationStore contract.
+macro_rules! coord_stubs {
+    ($fail:ident) => {
+        super::locks::coord_stubs! { $fail;
+            enqueue(e: &brokkr_store::NewEntry<'_>, n: &str) -> brokkr_store::EntryId;
+            list_queue() -> Vec<brokkr_store::QueueEntry>;
+            claim_next(a: &brokkr_store::ports::ClaimRequest<'_>, j: brokkr_store::ports::Judge<'_>) -> brokkr_store::ports::ClaimOutcome;
+            dispatch_hold(p: u32) -> brokkr_store::Generation;
+            dispatch_holder() -> Option<(brokkr_store::Generation, u32, String)>;
+            queue_entry(i: brokkr_store::EntryId) -> brokkr_store::QueueEntry;
+            queue_link_port(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, r: &str, y: &str) -> ();
+            queue_reclaim_port(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, y: &str) -> ();
+            claim_lease_stands(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation) -> bool;
+            queue_reconcile_link(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, r: &str, y: &str) -> ();
+            queue_reconcile_reclaim(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, y: &str) -> ();
+            queue_fail_port(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, f: Option<brokkr_store::StartRefusal>, b: std::num::NonZeroU32, y: &str) -> brokkr_store::Disposal;
+            try_lock_dispatch() -> PortLockOutcome;
+            cooldown_rounds(r: &str, s: u64, t: &str) -> Vec<brokkr_store::Cooldown>;
+            cooldown_held_rounds(r: &str, s: u64, t: &str) -> std::collections::BTreeMap<u64, brokkr_core::Held>;
+            effect_lifts(r: &str, e: &str) -> brokkr_store::EffectLifts;
+            lift_high_water() -> Option<i64>;
+            append_round(r: brokkr_store::CooldownRound<'_>, h: Option<brokkr_core::Held>) -> brokkr_store::RoundAppend;
+            hold_probe(h: &brokkr_store::ProbeHold<'_>, g: Option<&brokkr_store::LiftGrant>, n: time::OffsetDateTime) -> brokkr_store::HeldProbe;
+            end_probe(h: Option<brokkr_store::HeldProbe>, a: bool, n: time::OffsetDateTime) -> ();
+            settle_probe_holds(r: &str, s: &[String], n: time::OffsetDateTime) -> ();
+            queue_latch(i: brokkr_store::EntryId, f: &str, s: brokkr_store::Seen, b: brokkr_store::Attribution<'_>) -> ();
+            queue_repin(i: brokkr_store::EntryId, p: &str, s: brokkr_store::Seen, b: brokkr_store::Attribution<'_>) -> ();
+            queue_entry_claim_generation(i: brokkr_store::EntryId) -> Option<brokkr_store::Generation>;
+            queue_entry_claim_lease(i: brokkr_store::EntryId) -> Option<(String, brokkr_store::Generation)>;
+            queue_entry_spawned(i: brokkr_store::EntryId) -> bool;
+            apply_cooldowns_counted(r: &str, e: &[brokkr_core::envelope::EventEnvelope]) -> brokkr_store::ports::CooldownApply;
+            grant_lifts(g: &[brokkr_store::NewLiftGrant<'_>], n: time::OffsetDateTime) -> Vec<brokkr_store::LiftId>;
+            mark_lift_handled(r: &str, c: &str) -> ();
+            is_lift_handled(r: &str, c: &str) -> bool;
+        }
+    };
+    ($fail:ident; $($name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty;)*) => {
         $(fn $name(&self, $($arg: $ty),*) -> Result<$ret, StoreError> {
             let _ = ($($arg,)*);
-            unimplemented!(stringify!($name))
+            Err(self.$fail(stringify!($name)))
         })*
     };
+}
+
+pub(super) use coord_stubs;
+
+impl<M> TestCoord<M> {
+    fn unexpected(&self, method: &str) -> StoreError {
+        unimplemented!("{method}")
+    }
 }
 
 macro_rules! impl_test_coord {
     ($mode:ty, $($checked:item)*) => {
     impl CoordinationStore for TestCoord<$mode> {
-    unimpl_coord! {
-        enqueue(e: &brokkr_store::NewEntry<'_>, n: &str) -> brokkr_store::EntryId;
-        list_queue() -> Vec<brokkr_store::QueueEntry>;
-        claim_next(a: &brokkr_store::ports::ClaimRequest<'_>, j: brokkr_store::ports::Judge<'_>) -> brokkr_store::ports::ClaimOutcome;
-        dispatch_hold(p: u32) -> brokkr_store::Generation;
-        dispatch_holder() -> Option<(brokkr_store::Generation, u32, String)>;
-        queue_entry(i: brokkr_store::EntryId) -> brokkr_store::QueueEntry;
-        queue_link_port(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, r: &str, y: &str) -> ();
-        queue_reclaim_port(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, y: &str) -> ();
-        claim_lease_stands(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation) -> bool;
-        queue_reconcile_link(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, r: &str, y: &str) -> ();
-        queue_reconcile_reclaim(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, y: &str) -> ();
-        queue_fail_port(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, f: Option<brokkr_store::StartRefusal>, b: std::num::NonZeroU32, y: &str) -> brokkr_store::Disposal;
-        try_lock_dispatch() -> PortLockOutcome;
-        cooldown_rounds(r: &str, s: u64, t: &str) -> Vec<brokkr_store::Cooldown>;
-        cooldown_held_rounds(r: &str, s: u64, t: &str) -> std::collections::BTreeMap<u64, brokkr_core::Held>;
-        effect_lifts(r: &str, e: &str) -> brokkr_store::EffectLifts;
-        lift_high_water() -> Option<i64>;
-        append_round(r: brokkr_store::CooldownRound<'_>, h: Option<brokkr_core::Held>) -> brokkr_store::RoundAppend;
-        hold_probe(h: &brokkr_store::ProbeHold<'_>, g: Option<&brokkr_store::LiftGrant>, n: time::OffsetDateTime) -> brokkr_store::HeldProbe;
-        end_probe(h: Option<brokkr_store::HeldProbe>, a: bool, n: time::OffsetDateTime) -> ();
-        settle_probe_holds(r: &str, s: &[String], n: time::OffsetDateTime) -> ();
-        queue_latch(i: brokkr_store::EntryId, f: &str, s: brokkr_store::Seen, b: brokkr_store::Attribution<'_>) -> ();
-        queue_repin(i: brokkr_store::EntryId, p: &str, s: brokkr_store::Seen, b: brokkr_store::Attribution<'_>) -> ();
-        queue_entry_claim_generation(i: brokkr_store::EntryId) -> Option<brokkr_store::Generation>;
-        queue_entry_claim_lease(i: brokkr_store::EntryId) -> Option<(String, brokkr_store::Generation)>;
+    coord_stubs!(unexpected);
+    coord_stubs! { unexpected;
         queue_adopt_port_pinned(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, e: &str, y: &str, pin: Option<&brokkr_store::ports::EntryPin>) -> ();
         queue_spawn_port_pinned(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, y: &str, pin: Option<&brokkr_store::ports::EntryPin>) -> ();
-        queue_entry_spawned(i: brokkr_store::EntryId) -> bool;
-        apply_cooldowns_counted(r: &str, e: &[brokkr_core::envelope::EventEnvelope]) -> brokkr_store::ports::CooldownApply;
-        grant_lifts(g: &[brokkr_store::NewLiftGrant<'_>], n: time::OffsetDateTime) -> Vec<brokkr_store::LiftId>;
-        mark_lift_handled(r: &str, c: &str) -> ();
-        is_lift_handled(r: &str, c: &str) -> bool;
     }
     fn active_cooldowns(&self, now: &str) -> Result<Vec<brokkr_store::Cooldown>, StoreError> {
         self.inner.active_cooldowns(now)
@@ -1122,25 +1173,15 @@ impl_test_coord!(
 fn serve_test_coord<M: Send + 'static>(
     make_mode: impl FnOnce(&std::path::Path) -> M,
     skip: usize,
-) -> (
-    Served,
-    std::sync::mpsc::Receiver<std::net::TcpStream>,
-    std::sync::mpsc::Receiver<()>,
-)
+) -> Captured
 where
     TestCoord<M>: CoordinationStore,
 {
     use brokkr_store::ports::{FsEventLog, SqliteCoordinationStore, SqliteProjectionStore};
 
-    struct CoordSplit<M> {
-        log: FsEventLog,
-        projections: SqliteProjectionStore,
-        coordination: TestCoord<M>,
-    }
-
     let dir = tempfile::tempdir().unwrap();
     let queue_db = dir.path().join("queue.db");
-    let backend = CoordSplit {
+    let backend = CapturedSplit {
         log: FsEventLog::open(dir.path().join("runs")).unwrap(),
         projections: SqliteProjectionStore::open(dir.path().join("index.db")).unwrap(),
         coordination: TestCoord {
@@ -1148,22 +1189,7 @@ where
             mode: make_mode(&queue_db),
         },
     };
-    let (hook, conn_rx, done_rx) = capture_hook();
-    let server = crate::Server::with_ports(
-        backend,
-        |b| crate::Ports {
-            event_log: &b.log,
-            projections: &b.projections,
-            coordination: &b.coordination,
-        },
-        config(),
-    )
-    .unwrap();
-    (
-        Served::serving(server, dir, queue_db, Some((skip, hook))),
-        conn_rx,
-        done_rx,
-    )
+    backend.serve(dir, queue_db, skip)
 }
 
 #[test]
@@ -1172,34 +1198,17 @@ fn a_rebuild_refuses_a_run_projected_or_created_after_outer_check_inside_tx() {
         FsEventLog, ProjectionStore, SqliteCoordinationStore, SqliteProjectionStore,
     };
 
-    struct HookedSplit {
-        log: FsEventLog,
-        projections: WindowProjection,
-        coordination: SqliteCoordinationStore,
-    }
-
     let dir = tempfile::tempdir().unwrap();
     let runs_dir = dir.path().join("runs");
     let index_db = dir.path().join("index.db");
     let queue_db = dir.path().join("queue.db");
     let (proj, on_rebuild) = WindowProjection::new(SqliteProjectionStore::open(&index_db).unwrap());
-    let backend = HookedSplit {
+    let backend = CapturedSplit {
         log: FsEventLog::open(&runs_dir).unwrap(),
         projections: proj,
         coordination: SqliteCoordinationStore::open(&queue_db).unwrap(),
     };
-    let (hook, conn_rx, done_rx) = capture_hook();
-    let server = crate::Server::with_ports(
-        backend,
-        |b| crate::Ports {
-            event_log: &b.log,
-            projections: &b.projections,
-            coordination: &b.coordination,
-        },
-        config(),
-    )
-    .unwrap();
-    let served = Served::serving(server, dir, queue_db, Some((2, hook)));
+    let (served, conn_rx, done_rx) = backend.serve(dir, queue_db, 2);
 
     let admin = served.client(Scope::Admin);
     let clone = admin.clone();
@@ -1292,15 +1301,7 @@ fn legacy_coordination_adapter_refuses_lost_lock_before_fence_and_sync() {
             CooldownLockCheck::Callback(&mut || Err(StoreError::UnknownHead { seq: 47 })),
         )
         .unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            StoreError::Io(io)
-                if io.kind() == std::io::ErrorKind::Unsupported
-                    && io.get_ref().is_some_and(|s| s.is::<brokkr_store::ports::CallbackCheckUnsupported>())
-        ),
-        "{err:?}"
-    );
+    super::assert_callback_unsupported(err);
     assert!(!worker.fenced_append_handles_cooldown_lock());
     assert_eq!(journal.sync_pending_cooldowns().unwrap(), 1);
     assert_eq!(worker.pending_cooldown_runs().unwrap(), Vec::new());
@@ -1445,32 +1446,15 @@ fn a_backend_whose_route_fence_skips_cooldown_append_passes_with_lost_cooldown_g
 fn split_server_with_http_coordination_refuses_fenced_wait_on_lost_cooldown_lock() {
     use brokkr_store::ports::{FsEventLog, SqliteProjectionStore};
 
-    struct HttpCoordSplit {
-        log: FsEventLog,
-        projections: SqliteProjectionStore,
-        coordination: HttpStore,
-    }
-
     let upstream = Served::split();
     let dir = tempfile::tempdir().unwrap();
     let runs_dir = dir.path().join("runs");
-    let backend = HttpCoordSplit {
+    let backend = CapturedSplit {
         log: FsEventLog::open(&runs_dir).unwrap(),
         projections: SqliteProjectionStore::open(dir.path().join("index.db")).unwrap(),
         coordination: upstream.client(Scope::Worker),
     };
-    let (hook, conn_rx, done_rx) = capture_hook();
-    let server = crate::Server::with_ports(
-        backend,
-        |b| crate::Ports {
-            event_log: &b.log,
-            projections: &b.projections,
-            coordination: &b.coordination,
-        },
-        config(),
-    )
-    .unwrap();
-    let served = Served::serving(server, dir, runs_dir.clone(), Some((1, hook)));
+    let (served, conn_rx, done_rx) = backend.serve(dir, runs_dir.clone(), 1);
     let worker = served.client(Scope::Worker);
     let started = super::start(&super::journal(&worker), "run-split");
     let wait = super::cooldowns::wait_after(&started);
@@ -1581,23 +1565,37 @@ impl MixedPgBackend {
     }
 }
 
-#[test]
-fn served_split_pg_store_fences_and_bumps_epochs_while_refusing_mixed_handles() {
-    use brokkr_store::ports::{LockProofLost, NewEvent};
-    use brokkr_store_pg::test_support::{route_advisory_key, route_epoch_subject, MockPgServer};
-    use brokkr_store_pg::{PgConfig, PgStore};
-
+fn split_pg() -> (
+    brokkr_store_pg::test_support::MockPgServer,
+    brokkr_store_pg::PgConfig,
+    brokkr_store_pg::PgConfig,
+) {
+    use brokkr_store_pg::{test_support::MockPgServer, PgConfig};
     let pg = MockPgServer::start();
     let cfg_s1 = PgConfig::parse(&format!("{}?search_path=s1", pg.url())).unwrap();
     let cfg_s2 = PgConfig::parse(&format!("{}?search_path=s2", pg.url())).unwrap();
+    (pg, cfg_s1, cfg_s2)
+}
+
+fn serve_pg(pg_store: brokkr_store_pg::PgStore) -> Served {
+    let server = crate::Server::new(pg_store, config()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let runs_dir = dir.path().join("runs");
+    Served::serving(server, dir, runs_dir, None)
+}
+
+#[test]
+fn served_split_pg_store_fences_and_bumps_epochs_while_refusing_mixed_handles() {
+    use brokkr_store::ports::{LockProofLost, NewEvent};
+    use brokkr_store_pg::test_support::{route_advisory_key, route_epoch_subject};
+    use brokkr_store_pg::PgStore;
+
+    let (pg, cfg_s1, cfg_s2) = split_pg();
 
     // One split PgStore served over HTTP prepares route epochs and applies cooldowns
     // through the store-level operation that bumps the event-log epoch before COMMIT.
     let pg_store = PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1).unwrap();
-    let server = crate::Server::new(pg_store, config()).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let runs_dir = dir.path().join("runs");
-    let served = Served::serving(server, dir, runs_dir, None);
+    let served = serve_pg(pg_store);
     let client = served.client(Scope::Worker);
     let started = super::start(&super::journal(&client), "run-served-split");
     let phase = NewEvent {
@@ -1731,12 +1729,9 @@ where
 #[test]
 fn served_mixed_handle_topology_is_refused() {
     use brokkr_store::TopologyRefusal;
-    use brokkr_store_pg::test_support::MockPgServer;
-    use brokkr_store_pg::{PgConfig, PgCoordinationStore, PgEventLog, PgProjectionStore};
+    use brokkr_store_pg::{PgCoordinationStore, PgEventLog, PgProjectionStore};
 
-    let pg = MockPgServer::start();
-    let cfg_s1 = PgConfig::parse(&format!("{}?search_path=s1", pg.url())).unwrap();
-    let cfg_s2 = PgConfig::parse(&format!("{}?search_path=s2", pg.url())).unwrap();
+    let (_pg, cfg_s1, cfg_s2) = split_pg();
     let mixed = MixedPgBackend {
         log: PgEventLog::connect(&cfg_s2).unwrap(),
         projections: PgProjectionStore::connect(&cfg_s2).unwrap(),
@@ -1760,10 +1755,7 @@ fn http_store_refuses_nested_route_fence_before_inner_write() {
     let pg = MockPgServer::start();
     let cfg = PgConfig::parse(&pg.url()).unwrap();
     let pg_store = PgStore::connect(&cfg).unwrap();
-    let server = crate::Server::new(pg_store, config()).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let runs_dir = dir.path().join("runs");
-    let served = Served::serving(server, dir, runs_dir, None);
+    let served = serve_pg(pg_store);
     let client = served.client(Scope::Worker);
     let client2 = served.client(Scope::Worker);
     let j = super::journal(&client);

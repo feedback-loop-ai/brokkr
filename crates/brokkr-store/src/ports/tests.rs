@@ -1683,39 +1683,46 @@ struct InterceptingLog<'a, E> {
     override_run_ids: Option<Vec<String>>,
 }
 
+macro_rules! delegate_log_writes {
+    () => {
+        fn create_run(&self, run_id: &str, manifest: &serde_json::Value) -> Result<(), StoreError> {
+            self.inner.create_run(run_id, manifest)
+        }
+
+        fn create_run_with_events(
+            &self,
+            run_id: &str,
+            manifest: &serde_json::Value,
+            envelopes: &[brokkr_core::envelope::EventEnvelope],
+        ) -> Result<(), StoreError> {
+            self.inner
+                .create_run_with_events(run_id, manifest, envelopes)
+        }
+
+        fn append_envelopes(
+            &self,
+            run_id: &str,
+            expected_head: (u64, &str),
+            envelopes: &[brokkr_core::envelope::EventEnvelope],
+        ) -> Result<(), StoreError> {
+            self.inner
+                .append_envelopes(run_id, expected_head, envelopes)
+        }
+
+        fn import_run_stream(
+            &self,
+            run_id: &str,
+            manifest: &serde_json::Value,
+            envelopes: &[brokkr_core::envelope::EventEnvelope],
+        ) -> Result<(), StoreError> {
+            self.inner.import_run_stream(run_id, manifest, envelopes)
+        }
+    };
+}
+pub(super) use delegate_log_writes;
+
 impl<E: EventLog> EventLog for InterceptingLog<'_, E> {
-    fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
-        self.inner.create_run(run_id, manifest)
-    }
-
-    fn create_run_with_events(
-        &self,
-        run_id: &str,
-        manifest: &Value,
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner
-            .create_run_with_events(run_id, manifest, envelopes)
-    }
-
-    fn append_envelopes(
-        &self,
-        run_id: &str,
-        expected_head: (u64, &str),
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner
-            .append_envelopes(run_id, expected_head, envelopes)
-    }
-
-    fn import_run_stream(
-        &self,
-        run_id: &str,
-        manifest: &Value,
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner.import_run_stream(run_id, manifest, envelopes)
-    }
+    delegate_log_writes!();
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
         if let Some(hook) = &self.on_head {

@@ -763,6 +763,21 @@ fn exec_lock_sql<'a>(
     Err(db)
 }
 
+fn before_commit(locks: &(Mutex<LockTable>, Condvar), norm: &str) {
+    if norm == "COMMIT" {
+        let pause = locks.0.lock().unwrap().pause_next_commit.take();
+        if let Some(hook) = pause {
+            hook();
+        }
+    }
+}
+
+fn is_epoch_query(norm: &str) -> bool {
+    fence_sql::is_bump_epoch_sql(norm)
+        || fence_sql::is_update_epoch_cooldown_sql(norm)
+        || fence_sql::is_lock_epoch_share_sql(norm)
+}
+
 fn exec_sql(
     db_arc: &Arc<Mutex<MockDb>>,
     locks: &(Mutex<LockTable>, Condvar),
@@ -772,12 +787,7 @@ fn exec_sql(
     params: &[Option<String>],
 ) -> SqlRes {
     let norm: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-    if norm == "COMMIT" {
-        let pause = locks.0.lock().unwrap().pause_next_commit.take();
-        if let Some(hook) = pause {
-            hook();
-        }
-    }
+    before_commit(locks, &norm);
     let mut db = db_arc.lock().unwrap();
     db.queries.push(norm.clone());
     db.conn_queries.push((conn_id, norm.clone()));
@@ -805,10 +815,7 @@ fn exec_sql(
         Ok(res) => return res,
         Err(db) => db,
     };
-    if fence_sql::is_bump_epoch_sql(&norm)
-        || fence_sql::is_update_epoch_cooldown_sql(&norm)
-        || fence_sql::is_lock_epoch_share_sql(&norm)
-    {
+    if is_epoch_query(&norm) {
         let schema = schema_sql::resolved_schema(&db, tx.schema_override.as_deref())
             .unwrap_or_else(|| "public".into());
         drop(db);
