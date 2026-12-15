@@ -255,16 +255,26 @@ pub(crate) fn outcome(
     subject: LockSubject,
     name: String,
 ) -> Result<Reply, StoreError> {
-    Ok(match outcome? {
-        PortLockOutcome::Acquired(lock) => return held(subject, lock),
-        PortLockOutcome::Contended => contended(),
-        PortLockOutcome::LocalFilesystem => leases.take(name).map_or_else(contended, |lease| {
+    finish_lock(subject, outcome?, |subject| {
+        Ok(leases.take(name).map_or_else(contended, |lease| {
             Reply::Held(HeldLock {
                 subject,
                 hold: Hold::Lease { _held: lease },
             })
-        }),
+        }))
     })
+}
+
+fn finish_lock(
+    subject: LockSubject,
+    outcome: PortLockOutcome,
+    local: impl FnOnce(LockSubject) -> Result<Reply, StoreError>,
+) -> Result<Reply, StoreError> {
+    match outcome {
+        PortLockOutcome::Acquired(lock) => held(subject, lock),
+        PortLockOutcome::Contended => Ok(contended()),
+        PortLockOutcome::LocalFilesystem => local(subject),
+    }
 }
 
 /// The backend's answer to a cool-down append lock request: a lock to
@@ -287,14 +297,10 @@ pub(crate) fn lock_from_backend(
     subject: LockSubject,
     outcome: Result<PortLockOutcome, StoreError>,
 ) -> Result<Reply, StoreError> {
-    Ok(match outcome? {
-        PortLockOutcome::Acquired(lock) => return held(subject, lock),
-        PortLockOutcome::Contended => contended(),
-        PortLockOutcome::LocalFilesystem => {
-            return Err(StoreError::Io(std::io::Error::other(
-                "served backend does not hold its own run locks",
-            )));
-        }
+    finish_lock(subject, outcome?, |_| {
+        Err(StoreError::Io(std::io::Error::other(
+            "served backend does not hold its own run locks",
+        )))
     })
 }
 

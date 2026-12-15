@@ -380,45 +380,28 @@ fn linked_port_claim(
 ) -> Result<(i64, i64, String), StoreError> {
     let _ = queue_stored(tx)?;
     latest(tx, generation)?;
-    let found = match pin {
-        None => tx
-            .query_row(
-                "SELECT c.seq, c.generation, cmd.operator
-                     FROM queue_entries e
-                     JOIN queue_claims c ON c.entry_id = e.entry_id
-                     JOIN queue_commands cmd ON cmd.seq = c.seq
-                     WHERE e.entry_id = ?1
-                       AND e.state = 'launching'
-                       AND e.run_id IS NOT NULL
-                     ORDER BY c.seq DESC
-                     LIMIT 1",
-                params![entry.0],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?,
-        Some(pin) => {
-            let expected_run = match pin {
-                crate::ports::EntryPin::Claimed(run) => Some(run.as_str()),
-                crate::ports::EntryPin::NotClaimed => None,
-            };
-            tx.query_row(
-                "SELECT c.seq, c.generation, cmd.operator
-                     FROM queue_entries e
-                     JOIN queue_claims c ON c.entry_id = e.entry_id
-                     JOIN queue_commands cmd ON cmd.seq = c.seq
-                     WHERE e.entry_id = ?1
-                       AND e.state = 'launching'
-                       AND e.run_id IS NOT NULL
-                       AND e.state = ?2
-                       AND e.run_id IS ?3
-                     ORDER BY c.seq DESC
-                     LIMIT 1",
-                params![entry.0, "launching", expected_run],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?
-        }
+    // A linked transition always needs a run. With a pin it must also be
+    // the same run the caller observed. An unclaimed pin cannot match.
+    let expected_run = match pin {
+        Some(crate::ports::EntryPin::Claimed(run)) => Some(run.as_str()),
+        Some(crate::ports::EntryPin::NotClaimed) | None => None,
     };
+    let found = tx
+        .query_row(
+            "SELECT c.seq, c.generation, cmd.operator
+             FROM queue_entries e
+             JOIN queue_claims c ON c.entry_id = e.entry_id
+             JOIN queue_commands cmd ON cmd.seq = c.seq
+             WHERE e.entry_id = ?1
+               AND e.state = 'launching'
+               AND e.run_id IS NOT NULL
+               AND (?2 OR e.run_id IS ?3)
+             ORDER BY c.seq DESC
+             LIMIT 1",
+            params![entry.0, pin.is_none(), expected_run],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
     found.ok_or_else(|| QueueRefusal::Superseded(generation).into())
 }
 

@@ -329,9 +329,10 @@ fn is_quarantinable_run_error(err: &StoreError) -> bool {
         | StoreError::SymlinkRefused(_)
         | StoreError::InvalidPath(_)
         | StoreError::ForeignDatabase { .. }
-        | StoreError::UnsupportedTopology(_)
         | StoreError::HardLinkRefused { .. }
-        | StoreError::JournalIdentityChanged(_)
+        | StoreError::JournalIdentityChanged(_) => false,
+        // A broken session or invalid topology affects the whole reader.
+        StoreError::UnsupportedTopology(_)
         | StoreError::SplitSessionUnsupported
         | StoreError::RunLockHeld
         | StoreError::MultipleRunSessions

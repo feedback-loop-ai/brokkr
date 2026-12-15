@@ -735,20 +735,11 @@ fn append_clear_fenced_tx(
     if let Some(stored) = cool_downs_stored(tx)? {
         for (provider, route) in routes {
             if aggregate_bound(target, provider, route, at, stored)?.is_some() {
-                return Err(start_held(run_id, provider, route));
+                return Err(QueueRefusal::start_held(run_id, provider, route).into());
             }
         }
     }
     append()
-}
-
-fn start_held(run_id: &str, provider: &str, route: &str) -> StoreError {
-    QueueRefusal::StartHeld(Box::new(UnwrittenHold {
-        run_id: run_id.to_string(),
-        provider: provider.to_string(),
-        route: route.to_string(),
-    }))
-    .into()
 }
 
 /// Outcome of re-syncing pending peer cooldown markers inside
@@ -778,7 +769,7 @@ pub(crate) fn append_clear_fenced_conn(
             if synced.wrote {
                 tx.commit()?;
             }
-            return Err(start_held(run_id, provider, route));
+            return Err(QueueRefusal::start_held(run_id, provider, route).into());
         }
     }
     let target = if is_journal {

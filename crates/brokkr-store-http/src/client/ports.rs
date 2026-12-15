@@ -214,7 +214,7 @@ impl ProjectionStore for HttpStore {
     /// ships its verified runs whole; a remote log with a mismatched
     /// per-instance serving identity is refused.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
-        self.rebuild_from_checked(log, RebuildCheck::LostRuns(&BTreeSet::new()))
+        self.rebuild_with_lost_runs(log, &BTreeSet::new())
     }
 
     fn rebuild_from_checked(
@@ -226,30 +226,7 @@ impl ProjectionStore for HttpStore {
             // The caller's closure cannot run inside a remote write transaction.
             return Err(CallbackCheckUnsupported.into());
         };
-        self.with_lost_proofs(runs.iter().cloned().map(LockSubject::Run), || {
-            let op = Op::Projection(ProjectionOp::RebuildFrom);
-            if let Some(id) = super::served_log_id() {
-                return self.call(op, &RebuildReq::Served { id: Text(id) });
-            }
-            let started = Instant::now();
-            let mut previous = None;
-            for _ in 0..REBUILD_ROUNDS {
-                let Some(id) = log.remote_log_id()? else {
-                    return self.ship_rebuild(op, log, RebuildCheck::LostRuns(runs));
-                };
-                if previous == Some(id) {
-                    return Err(PortRefusal::DifferentLog.into_store());
-                }
-                match self.call(op, &RebuildReq::Served { id: Text(id) }) {
-                    Err(err) if PortRefusal::DifferentLog.matches(&err) => previous = Some(id),
-                    result => return result,
-                }
-            }
-            Err(StoreError::Contended {
-                operation: "rebuild_from",
-                waited_ms: started.elapsed().as_millis(),
-            })
-        })
+        self.rebuild_with_lost_runs(log, runs)
     }
 }
 
@@ -288,6 +265,37 @@ fn judge_all(
 }
 
 impl HttpStore {
+    fn rebuild_with_lost_runs(
+        &self,
+        log: &dyn EventLog,
+        runs: &BTreeSet<String>,
+    ) -> Result<u64, StoreError> {
+        self.with_lost_proofs(runs.iter().cloned().map(LockSubject::Run), || {
+            let op = Op::Projection(ProjectionOp::RebuildFrom);
+            if let Some(id) = super::served_log_id() {
+                return self.call(op, &RebuildReq::Served { id: Text(id) });
+            }
+            let started = Instant::now();
+            let mut previous = None;
+            for _ in 0..REBUILD_ROUNDS {
+                let Some(id) = log.remote_log_id()? else {
+                    return self.ship_rebuild(op, log, RebuildCheck::LostRuns(runs));
+                };
+                if previous == Some(id) {
+                    return Err(PortRefusal::DifferentLog.into_store());
+                }
+                match self.call(op, &RebuildReq::Served { id: Text(id) }) {
+                    Err(err) if PortRefusal::DifferentLog.matches(&err) => previous = Some(id),
+                    result => return result,
+                }
+            }
+            Err(StoreError::Contended {
+                operation: "rebuild_from",
+                waited_ms: started.elapsed().as_millis(),
+            })
+        })
+    }
+
     fn ship_rebuild(
         &self,
         op: Op,
