@@ -272,10 +272,10 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0163 | Claimed by the open #1088 branch (`0163-bind-gate-delta-carries-to-the-read.md`), which has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when #1088 lands. |
 | 0164 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
 | 0165 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
-| 0166 | Unused below 0171 on this branch while open branches claiming 0163, 0164, 0165 and 0170 have not landed; this row goes when a decision holds 0166. |
-| 0167 | Unused below 0171 on this branch while open branches claiming 0163, 0164, 0165 and 0170 have not landed; this row goes when a decision holds 0167. |
-| 0168 | Unused below 0171 on this branch while open branches claiming 0163, 0164, 0165 and 0170 have not landed; this row goes when a decision holds 0168. |
-| 0169 | Unused below 0171 on this branch while open branches claiming 0163, 0164, 0165 and 0170 have not landed; this row goes when a decision holds 0169. |
+| 0166 | Unused on this branch; this row goes when a decision holds 0166. |
+| 0167 | Unused on this branch; this row goes when a decision holds 0167. |
+| 0168 | Unused on this branch; this row goes when a decision holds 0168. |
+| 0169 | Unused on this branch; this row goes when a decision holds 0169. |
 | 0170 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
 
 ## How a decision is made
