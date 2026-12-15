@@ -1,0 +1,287 @@
+//! Grok's object-only schema-checked wire boundary. Every decoded envelope is
+//! validated across its whole recorded tree before it can affect the turn.
+
+use std::{collections::BTreeMap, fmt};
+
+use serde::de::{self, MapAccess, Visitor};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+type Fields<'a> = BTreeMap<String, &'a RawValue>;
+
+#[derive(Clone, Copy)]
+pub(super) struct FieldSchema {
+    pub(super) name: &'static str,
+    pub(super) required: bool,
+    pub(super) schema: &'static Schema,
+}
+
+macro_rules! req {
+    ($name:expr, $schema:expr) => {
+        crate::drivers::grok::wire::FieldSchema {
+            name: $name,
+            required: true,
+            schema: $schema,
+        }
+    };
+}
+
+macro_rules! opt {
+    ($name:expr, $schema:expr) => {
+        crate::drivers::grok::wire::FieldSchema {
+            name: $name,
+            required: false,
+            schema: $schema,
+        }
+    };
+}
+
+pub(super) use {opt, req};
+
+pub(super) struct Object<'a>(Fields<'a>);
+
+#[derive(Clone, Copy)]
+pub(super) enum Schema {
+    Str,
+    Bool,
+    Uint,
+    Array(&'static Schema),
+    Object(&'static [FieldSchema]),
+    OneOf(&'static [&'static Schema]),
+    Tagged {
+        tag: &'static str,
+        variants: &'static [(&'static str, &'static Schema)],
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Error {
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("unexpected object key '{key}'")]
+    Key { key: String, value: String },
+    #[error("unexpected object field value")]
+    Value,
+    #[error("missing object key")]
+    Missing,
+}
+
+impl Schema {
+    pub(super) fn check(self, raw: &str) -> Result<(), Error> {
+        match self {
+            Self::Str => check_scalar::<String>(raw),
+            Self::Bool => check_scalar::<bool>(raw),
+            Self::Uint => check_scalar::<u64>(raw),
+            Self::Array(item) => check_array(raw, *item),
+            Self::Object(fields) => Object::read(raw)?.check(fields),
+            Self::OneOf(options) => check_one_of(raw, options),
+            Self::Tagged { tag, variants } => check_tagged(raw, tag, variants),
+        }
+    }
+}
+
+fn check_scalar<'a, T: Deserialize<'a>>(raw: &'a str) -> Result<(), Error> {
+    serde_json::from_str::<T>(raw)?;
+    Ok(())
+}
+
+fn check_array(raw: &str, item: Schema) -> Result<(), Error> {
+    let items: Vec<&RawValue> = serde_json::from_str(raw)?;
+    for elem in items {
+        item.check(elem.get())?;
+    }
+    Ok(())
+}
+
+fn check_one_of(raw: &str, options: &[&Schema]) -> Result<(), Error> {
+    let mut errors = Vec::with_capacity(options.len());
+    for schema in options {
+        match schema.check(raw) {
+            Ok(()) => return Ok(()),
+            Err(error) => errors.push(error),
+        }
+    }
+    Err(one_of_key_error(raw, options, errors).unwrap_or(Error::Value))
+}
+
+fn one_of_key_error(raw: &str, options: &[&Schema], errors: Vec<Error>) -> Option<Error> {
+    let object = Object::read(raw).ok()?;
+    if let Some((key, value)) = object.0.iter().find(|(key, _)| {
+        options.iter().all(
+            |schema| !matches!(schema, Schema::Object(fields) if lookup(fields, key).is_some()),
+        )
+    }) {
+        return Some(unexpected_key(key, value));
+    }
+    let mut matched = options.iter().zip(errors).filter(|(schema, _)| {
+        matches!(schema, Schema::Object(fields) if object.check_only_keys(fields).is_ok())
+    });
+    let (_, Error::Key { key, value }) = matched.next()? else {
+        return None;
+    };
+    let same = matched.all(|(_, err)| matches!(err, Error::Key { key: k, .. } if k == key));
+    same.then_some(Error::Key { key, value })
+}
+
+fn check_tagged(raw: &str, tag: &str, variants: &[(&str, &Schema)]) -> Result<(), Error> {
+    let object = Object::read(raw)?;
+    let key: String = object.field(tag)?;
+    let schema = variants
+        .iter()
+        .find_map(|(name, schema)| (*name == key).then_some(**schema))
+        .ok_or(Error::Value)?;
+    schema.check(raw)
+}
+
+const UNDECODABLE_JSON_VALUE: &str = "<undecodable JSON value>";
+
+pub(super) fn unexpected_key(key: &str, value: &RawValue) -> Error {
+    Error::Key {
+        key: key.to_owned(),
+        value: canonical_json_value(value),
+    }
+}
+
+fn canonical_json_value(raw: &RawValue) -> String {
+    let mut out = String::new();
+    write_canonical_json(raw, &mut out);
+    out
+}
+
+fn write_canonical_json(raw: &RawValue, out: &mut String) {
+    let text = raw.get().trim();
+    if let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(text) {
+        write_canonical_array(&items, out);
+        return;
+    }
+    if let Ok(entries) = serde_json::from_str::<BTreeMap<String, &RawValue>>(text) {
+        write_canonical_object(entries, out);
+        return;
+    }
+    if let Ok(decoded) = serde_json::from_str::<serde_json::Value>(text) {
+        out.push_str(&decoded.to_string());
+        return;
+    }
+    if text.bytes().all(is_json_number_byte) {
+        out.push_str(text);
+    } else {
+        out.push_str(UNDECODABLE_JSON_VALUE);
+    }
+}
+
+fn write_canonical_array(items: &[&RawValue], out: &mut String) {
+    out.push('[');
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        write_canonical_json(item, out);
+    }
+    out.push(']');
+}
+
+fn write_canonical_object(entries: BTreeMap<String, &RawValue>, out: &mut String) {
+    out.push('{');
+    for (idx, (key, value)) in entries.into_iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(&serde_json::Value::String(key).to_string());
+        out.push(':');
+        write_canonical_json(value, out);
+    }
+    out.push('}');
+}
+
+fn is_json_number_byte(byte: u8) -> bool {
+    matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+}
+
+fn lookup(fields: &[FieldSchema], key: &str) -> Option<FieldSchema> {
+    fields.iter().find(|field| field.name == key).copied()
+}
+
+impl<'a> Object<'a> {
+    pub(super) fn read(raw: &'a str) -> Result<Self, Error> {
+        let mut reader = serde_json::Deserializer::from_str(raw);
+        let object = serde::Deserializer::deserialize_map(&mut reader, ObjectVisitor)?;
+        reader.end()?;
+        Ok(object)
+    }
+
+    pub(super) fn check(&self, fields: &[FieldSchema]) -> Result<(), Error> {
+        self.check_except(&[], fields)
+    }
+
+    pub(super) fn check_only_keys(&self, fields: &[FieldSchema]) -> Result<(), Error> {
+        for (key, value) in &self.0 {
+            if lookup(fields, key).is_none() {
+                return Err(unexpected_key(key, value));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_except(&self, skip: &[&str], fields: &[FieldSchema]) -> Result<(), Error> {
+        for (key, value) in &self.0 {
+            if skip.contains(&key.as_str()) {
+                continue;
+            }
+            let Some(field) = lookup(fields, key) else {
+                return Err(unexpected_key(key, value));
+            };
+            field.schema.check(value.get())?;
+        }
+        for field in fields {
+            if field.required && !skip.contains(&field.name) && !self.0.contains_key(field.name) {
+                return Err(Error::Missing);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    pub(super) fn get_raw(&self, key: &str) -> Option<&'a RawValue> {
+        self.0.get(key).copied()
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<&'a str> {
+        self.get_raw(key).map(RawValue::get)
+    }
+
+    pub(super) fn field<T: Deserialize<'a>>(&self, key: &str) -> Result<T, Error> {
+        let raw = self.get(key).ok_or(Error::Missing)?;
+        Ok(serde_json::from_str(raw)?)
+    }
+
+    pub(super) fn read_opt<T: Deserialize<'a>>(&self, key: &str) -> Option<T> {
+        self.get(key).and_then(|raw| serde_json::from_str(raw).ok())
+    }
+
+    pub(super) fn read_object(&self, key: &str) -> Option<Self> {
+        self.get(key).and_then(|raw| Self::read(raw).ok())
+    }
+}
+
+struct ObjectVisitor;
+
+impl<'de> Visitor<'de> for ObjectVisitor {
+    type Value = Object<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object with unique keys")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut fields = BTreeMap::new();
+        while let Some((key, value)) = map.next_entry()? {
+            if fields.insert(key, value).is_some() {
+                return Err(de::Error::custom("duplicate object key"));
+            }
+        }
+        Ok(Object(fields))
+    }
+}

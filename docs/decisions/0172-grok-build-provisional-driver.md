@@ -1,0 +1,55 @@
+# 0172 — Grok Build is a provisional level-one harness
+
+Status: proposed
+Date: 2026-12-12
+Built: built
+
+## Context
+
+The [Grok Build 1.0.106 record](../evidence/adapters/grok-build-1-0.md)
+shows unfinished streams that exit zero, a distinct served model id and
+an engine-owned hook that can refuse a terminal command without ending
+the turn.
+
+## Rulings
+
+1. Under decision 0075, the example adapter and driver qualify at level 1.
+   All four models are provisional. The operator lists eligible offices.
+   An inline launch has no office. The adapter loader requires provisional
+   model declarations and an empty judges list for this driver.
+   The seat is unboxed, has transcript kind none and keeps no rejoin root.
+2. Under decision 0133 and decision 0071 rulings 2, 3 and 10, one driver
+   owns the typed fold and the staged launch. It supplies the account link,
+   prompt file and rules in a private environment, and validates the pin
+   before spawning.
+3. The fail-closed PreToolUse hook invokes the engine binary and answers
+   `deny` with a reason on every unreadable or malformed event. The hook
+   and the stream decoder share one admitted-tool table containing only
+   the tools whose level 1 seat-shape `stream-json` call shape is recorded
+   (`run_terminal_command`, `read_file`, `write` and `search_replace`).
+   The hook validates each tool's `toolInput` against its recorded schema,
+   judges `run_terminal_command` against literal grant prefixes without
+   shell operators, and denies every other tool by name (including `grep`
+   and `list_dir`, which have no recorded seat-shape call) and any unrecorded
+   input key (including `command` on a native tool). A hook denial is a
+   tool error that the provider can continue past.
+4. A whole turn accepts only the level 1 `stream-json` format and the
+   level 1 `error` envelope (requiring `cwd`), refusing other output
+   formats. It requires a final success result, one consistent session id
+   across every row that carries one, no unadmitted tool call (refused at
+   its start or completion row before emitting any checkpoint), and
+   matching model evidence in `system/init` (request echo) and every
+   assistant item of that session's private history (mapped served id).
+   Effort is checked at launch. Tool checkpoints are published as admitted
+   tool calls start and complete, so a turn that fails after tool work
+   stays post-session work with its checkpoints. A refusal keeps the
+   child's real exit code and passes through the shared delivery wall, so
+   a refusal on exit zero behind a delivered result file parks as lost
+   rather than falling back as pre-session. The `stream-json` result row
+   supplies non-negative integer token counts: input tokens inclusive of
+   cache reads, and cache writes on their own axis.
+5. The stream, session history and hook use one object-only schema reader.
+   They validate every recorded envelope (required keys, tool-name-dispatched
+   inputs and results, and serialized function arguments) across its whole
+   tree before interpreting fields. Classification from stderr requires valid UTF-8.
+   Text carried by a refusal is masked after classification.

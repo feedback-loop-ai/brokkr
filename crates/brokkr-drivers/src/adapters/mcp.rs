@@ -92,7 +92,7 @@ pub(super) const UNSEALED: &str =
      unit 15; design D6)";
 
 /// Whether the engine's invocation input marks the seat's hands as boxed.
-pub(super) fn hands_are_boxed(input: &Value) -> bool {
+pub(crate) fn hands_are_boxed(input: &Value) -> bool {
     input.get("hands").and_then(Value::as_str) == Some("boxed")
 }
 

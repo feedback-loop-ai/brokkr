@@ -1,0 +1,706 @@
+//! The real driver and hook over the controller's recorded Grok Build rows.
+
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+
+use brokkr_protocol::{
+    native_controls::{
+        SealedAssessment, SealedDialect, SealedFence, SealedIsolation, SealedServers,
+        SealedServing, SERVING_INPUTS,
+    },
+    process::{in_its_own_engine, DriverProcess, SpawnEnv},
+    AttemptOutcome, AttemptReport, Cleanup,
+};
+use serde_json::{json, Value};
+
+use crate::{
+    driver_dispatch::adapter_recording,
+    qoder_driver::{root, write_mode},
+};
+
+const PIN: &str = "grok-4.7";
+const SESSION: &str = "01a26aa7-1c00-7da2-81b0-b1cd4d62fe06";
+
+fn recording(name: &str) -> String {
+    adapter_recording(&Path::new("../../docs/evidence/adapters/grok-build-1-0").join(name))
+}
+
+fn fake(root: &Path) {
+    fs::create_dir(root.join(".grok")).unwrap();
+    fs::write(root.join(".grok/auth.json"), "{}").unwrap();
+    fs::write(root.join("charter.md"), "Use the normal fixture.").unwrap();
+    fs::write(
+        root.join("stream.ndjson"),
+        recording("seat-hook-gate.ndjson"),
+    )
+    .unwrap();
+    fs::write(root.join("session"), SESSION).unwrap();
+    fs::write(root.join("served"), "grok-4.7-build").unwrap();
+    write_mode(
+        &root.join("fake-grok"),
+        [
+            r#"#!/bin/sh
+set -eu
+if env | grep -Eq '^(GROK_CONFIG|XAI_API_KEY|CURSOR_API_KEY|CLAUDE_CONFIG_DIR|GROK_CODE_XAI_API_KEY)='; then
+    exit 5
+fi
+[ -L "$HOME/.grok/auth.json" ]
+if [ "$1" = --version ]; then
+    touch version-checked
+    cat version
+    exit 0
+fi
+[ "$1" = --prompt-file ]
+grep -q 'grok test turn' "$2"
+[ "$(cat /dev/stdin)" = "" ]
+hook=$(sed -n 's/^.*command = "\([^"]*\)", timeout.*$/\1/p' "$HOME/.grok/config.toml")
+printf '%s\n' '{"toolName":"run_terminal_command","toolInputTruncated":false,"permissionMode":"bypassPermissions","toolInput":{"command":"ls -1","description":"list files"}}' |
+    /bin/sh -c "$hook" > hook-allowed.json
+printf '%s\n' '{"toolName":"run_terminal_command","toolInputTruncated":false,"permissionMode":"bypassPermissions","toolInput":{"command":"ls -1 && true","description":"chained"}}' |
+    /bin/sh -c "$hook" > hook-denied.json
+printf '%s\n' '{"toolName":"monitor","toolInputTruncated":false,"permissionMode":"bypassPermissions","toolInput":{"command":"ls -1"}}' |
+    /bin/sh -c "$hook" > hook-unknown.json
+"#,
+            crate::driver_tree::DETACHED_TOOL,
+            r#"history="$HOME/.grok/sessions/work/$(cat session)"
+mkdir -p "$history"
+printf '{"type":"assistant","content":"ok","model_id":"%s","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{"id":"call-155998a1-519a-45d7-b0b7-db16fe87ec99-0","name":"run_terminal_command","arguments":"{\"command\":\"ls -1\",\"description\":\"List files in the workspace\"}"},{"id":"call-4af450d2-fea6-43b2-b8f9-d74fca966f33-4","name":"write","arguments":"{\"file_path\":\"/var/tmp/probe-grok/work/seat---always-approve/note.txt\",\"content\":\"hi\"}"}]}\n' "$(cat served)" > "$history/chat_history.jsonl"
+if [ ! -f skip-result ]; then printf '{"result":"complete"}' > result.json; fi
+cat stream.ndjson
+if [ -f child-stderr ]; then cat child-stderr >&2; fi
+if [ -f child-signal ]; then kill -KILL $$; fi
+if [ -f child-exit ]; then exit "$(cat child-exit)"; fi
+"#,
+        ].concat().as_bytes(),
+        0o755,
+    );
+}
+
+fn driver(root: &Path, pin: &str, effort: &str, deadline: u64) -> DriverProcess {
+    let argv = crate::built_argv!([
+        "driver",
+        "grok",
+        "--",
+        "-m",
+        pin,
+        "--reasoning-effort",
+        effort,
+        "--allow-bash",
+        "ls"
+    ]);
+    DriverProcess::spawn(
+        &argv,
+        root,
+        Some(Duration::from_secs(deadline)),
+        &SpawnEnv::InheritWith(BTreeMap::from([
+            (
+                "BROKKR_GROK_BIN".into(),
+                root.join("fake-grok").to_string_lossy().into_owned(),
+            ),
+            ("GROK_CONFIG".into(), "fixture-config".into()),
+            ("GROK_CODE_XAI_API_KEY".into(), "fixture-key".into()),
+            ("XAI_API_KEY".into(), "fixture-key".into()),
+            ("CURSOR_API_KEY".into(), "fixture-key".into()),
+            ("CLAUDE_CONFIG_DIR".into(), "fixture-config".into()),
+            ("HOME".into(), root.to_string_lossy().into_owned()),
+        ])),
+    )
+    .unwrap()
+}
+
+fn run(driver: DriverProcess, root: &Path, extra: Option<Value>) -> AttemptReport {
+    let mut input = json!({
+        "feature": "grok test turn", "phase": "work", "workdir": root,
+        "result_path": root.join("result.json"), "allowed_results": ["complete"],
+        "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
+    });
+    if let Some(extra) = extra {
+        input[SERVING_INPUTS] = extra;
+    }
+    driver.run_attempt("test", "effect", "attempt", "work", input, |_| {})
+}
+
+fn hook_reply(root: &Path, file: &str) -> Value {
+    let payload: Value = serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap();
+    payload["hookSpecificOutput"]["permissionDecision"].clone()
+}
+
+#[test]
+fn grok_driver_accepts_the_recorded_turn_after_its_own_hook_runs() {
+    if !in_its_own_engine(
+        "grok_driver::grok_driver_accepts_the_recorded_turn_after_its_own_hook_runs",
+    ) {
+        return;
+    }
+    let (_temp, root) = root();
+    fake(&root);
+    let report = run(driver(&root, PIN, "high", 8), &root, None);
+    assert_eq!(report.cleanup, Cleanup::Settled);
+    let AttemptOutcome::Succeeded { result } = &report.outcome else {
+        panic!("{report:?}");
+    };
+    assert_eq!(result["result"], "complete");
+    assert_eq!(result["model"], "grok-4.7-build");
+    assert_eq!(result["effort"], "not reported");
+    assert_eq!(result["input_tokens"], 91872);
+    assert_eq!(hook_reply(&root, "hook-allowed.json"), "allow");
+    assert_eq!(hook_reply(&root, "hook-denied.json"), "deny");
+    assert_eq!(hook_reply(&root, "hook-unknown.json"), "deny");
+    assert_eq!(
+        report
+            .checkpoints
+            .iter()
+            .filter(|row| row["step"] == "item-completed" && row["is_error"] == true)
+            .count(),
+        3
+    );
+    assert!(result.get("session_id").is_none());
+}
+
+#[test]
+fn grok_driver_refuses_a_substitute_or_unfinished_stream_despite_written_result() {
+    if !in_its_own_engine(
+        "grok_driver::grok_driver_refuses_a_substitute_or_unfinished_stream_despite_written_result",
+    ) {
+        return;
+    }
+    for (stream, served, error) in [
+        (
+            "seat-hook-gate.ndjson",
+            "grok-4.6-build",
+            "served model 'grok-4.6-build', expected 'grok-4.7-build'",
+        ),
+        (
+            "l1-perm-default.ndjson",
+            "grok-4.7-build",
+            "last row: tool_call/completed",
+        ),
+    ] {
+        let (_temp, root) = root();
+        fake(&root);
+        fs::write(root.join("stream.ndjson"), recording(stream)).unwrap();
+        fs::write(root.join("served"), served).unwrap();
+        let report = run(driver(&root, PIN, "high", 8), &root, None);
+        assert!(root.join("result.json").is_file(), "{report:?}");
+        assert!(
+            matches!(&report.outcome, AttemptOutcome::Indeterminate { .. }),
+            "{report:?}"
+        );
+        assert!(report.accepted && report.refusal.is_none(), "{report:?}");
+        assert!(report.stderr.contains(error), "{report:?}");
+    }
+}
+
+#[test]
+fn grok_driver_refuses_an_invalid_effort_and_another_measured_major_before_the_turn() {
+    if !in_its_own_engine("grok_driver::grok_driver_refuses_an_invalid_effort_and_another_measured_major_before_the_turn") {
+        return;
+    }
+    let (_temp, root) = root();
+    fake(&root);
+    fs::write(root.join("version"), "grok 2.0.0").unwrap();
+    let sealed = SealedServing {
+        dialect: SealedDialect::default(),
+        pins: Vec::new(),
+        spec: None,
+        isolation: SealedIsolation {
+            servers: SealedServers::Empty,
+            cold: SealedAssessment::Measured,
+            replacement: SealedAssessment::Measured,
+            resume: BTreeMap::new(),
+            fence: SealedFence::Standing,
+            measured_versions: vec!["1.0.106".into()],
+        },
+    }
+    .value();
+    for (pin, effort, version_runs, expected) in [
+        (
+            "grok-4.5",
+            "xhigh",
+            false,
+            "seat 'work': grok seat refuses effort 'xhigh' for model 'grok-4.5'",
+        ),
+        (
+            PIN,
+            "max",
+            false,
+            "seat 'work': grok seat refuses effort 'max' for model 'grok-4.7'",
+        ),
+        (
+            PIN,
+            "high",
+            true,
+            "version 2.0.0 differs from measured 1.0.106",
+        ),
+    ] {
+        let report = run(driver(&root, pin, effort, 8), &root, Some(sealed.clone()));
+        assert!(
+            matches!(&report.outcome, AttemptOutcome::Failed { error } if error.contains(expected)),
+            "{report:?}"
+        );
+        assert_eq!(root.join("version-checked").exists(), version_runs);
+        assert!(!root.join("hook-allowed.json").exists(), "{report:?}");
+    }
+}
+
+#[test]
+fn grok_driver_gate_answers_deny_for_unreadable_and_unknown_inputs() {
+    use std::io::Write;
+    let argv = crate::built_argv!(["driver", "grok", "--", "--gate", "ls"]);
+    let mut cmd = std::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    for (payload, expected_reason) in [
+        ("", "brokkr gate: unreadable hook event"),
+        ("{not json", "brokkr gate: unreadable hook event"),
+        (
+            r#"{"toolName":"web_search","toolInput":{"query":"x"},"toolInputTruncated":false,"permissionMode":"bypassPermissions"}"#,
+            "brokkr gate: tool 'web_search' is not admitted",
+        ),
+        (
+            r#"{"toolName":"grep","toolInput":{"pattern":"fn"},"toolInputTruncated":false,"permissionMode":"bypassPermissions"}"#,
+            "brokkr gate: tool 'grep' is not admitted",
+        ),
+    ] {
+        let mut proc = cmd.spawn().unwrap();
+        proc.stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        let out = proc.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{payload}: {out:?}");
+        let hook = &serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"];
+        assert_eq!(hook["permissionDecision"], "deny", "{payload}");
+        assert_eq!(
+            hook["permissionDecisionReason"], expected_reason,
+            "{payload}"
+        );
+    }
+}
+
+#[test]
+fn grok_driver_delivers_typed_provider_refusals_for_fallback() {
+    if !in_its_own_engine("grok_driver::grok_driver_delivers_typed_provider_refusals_for_fallback")
+    {
+        return;
+    }
+    let rec_403 = recording("ctx-extraction-prompt-refused-403.ndjson");
+    let rec_403_err = recording("ctx-extraction-prompt-refused-403.stderr");
+    let cases = [
+        (
+            rec_403.clone(),
+            Some(rec_403_err.clone()),
+            Some("1"),
+            brokkr_protocol::RefusalClass::Other,
+            Some(403),
+            "permission-denied",
+        ),
+        (
+            rec_403.replace("403", "429"),
+            Some(rec_403_err.replace("403", "429")),
+            Some("1"),
+            brokkr_protocol::RefusalClass::RateLimit,
+            Some(429),
+            "status 429",
+        ),
+        (
+            rec_403.replace("403", "500"),
+            Some(rec_403_err.replace("403", "500")),
+            Some("1"),
+            brokkr_protocol::RefusalClass::Other,
+            Some(500),
+            "status 500",
+        ),
+        (
+            String::new(),
+            Some(rec_403_err.clone()),
+            Some("1"),
+            brokkr_protocol::RefusalClass::Other,
+            Some(403),
+            "permission-denied",
+        ),
+        (
+            String::new(),
+            Some(rec_403_err.replace("403", "429")),
+            Some("1"),
+            brokkr_protocol::RefusalClass::RateLimit,
+            Some(429),
+            "status 429",
+        ),
+        (
+            String::new(),
+            Some(rec_403_err.replace("403", "500")),
+            Some("1"),
+            brokkr_protocol::RefusalClass::Other,
+            Some(500),
+            "status 500",
+        ),
+        (
+            rec_403,
+            None,
+            None,
+            brokkr_protocol::RefusalClass::Other,
+            Some(403),
+            "permission-denied",
+        ),
+    ];
+    for (stream, stderr, exit, class, status, snippet) in cases {
+        let (_temp, root) = root();
+        fake(&root);
+        fs::write(root.join("skip-result"), "").unwrap();
+        fs::write(root.join("stream.ndjson"), stream).unwrap();
+        if let Some(err) = stderr {
+            fs::write(root.join("child-stderr"), err).unwrap();
+        }
+        if let Some(code) = exit {
+            fs::write(root.join("child-exit"), code).unwrap();
+        }
+        let report = run(driver(&root, PIN, "high", 8), &root, None);
+        assert!(
+            matches!(report.outcome, AttemptOutcome::Failed { .. }),
+            "{report:?}"
+        );
+        assert!(
+            !report.accepted && report.checkpoints.is_empty(),
+            "{report:?}"
+        );
+        let refusal = report.refusal.expect("typed provider refusal");
+        assert_eq!((refusal.class(), refusal.status()), (class, status));
+        assert!(refusal.words().contains(snippet), "{refusal:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+use crate::driver_tree::End;
+
+#[cfg(target_os = "linux")]
+fn kill_after_child_reports(root: &Path, driver: rustix::process::Pid) {
+    use rustix::process::{kill_process, Signal};
+    let limit = std::time::Instant::now() + Duration::from_secs(5);
+    while !fs::metadata(root.join("child.pid")).is_ok_and(|entry| entry.len() > 0) {
+        assert!(
+            std::time::Instant::now() < limit,
+            "fake grok did not start its detached child"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    kill_process(driver, Signal::KILL).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn check_cleanup(end: End) {
+    use rustix::process::Pid;
+
+    let (_temp, root) = root();
+    fake(&root);
+    let deadline = end.stage(&root);
+    let driver = driver(&root, PIN, "high", deadline);
+    let leader = Pid::from_raw(i32::try_from(driver.group()).unwrap()).unwrap();
+    let report = std::thread::scope(|scope| {
+        if end == End::Kill {
+            scope.spawn(|| kill_after_child_reports(&root, leader));
+        }
+        run(driver, &root, None)
+    });
+    end.assert_cleanup(&root, &report);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn grok_driver_reaps_setsid_children_on_end_kill_and_deadline() {
+    if in_its_own_engine("grok_driver::grok_driver_reaps_setsid_children_on_end_kill_and_deadline")
+    {
+        for end in [End::Complete, End::Kill, End::Deadline] {
+            check_cleanup(end);
+        }
+    }
+}
+
+#[test]
+fn grok_driver_marks_worked_turn_post_session_and_launch_errors_pre_session() {
+    if !in_its_own_engine(
+        "grok_driver::grok_driver_marks_worked_turn_post_session_and_launch_errors_pre_session",
+    ) {
+        return;
+    }
+    let seat_cut = recording("seat-hook-gate.ndjson")
+        .lines()
+        .take(12)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    // E1 (l1-max-turns-1 omits stdout) and P4 (seat-shaped completed shell call then exit 1)
+    // both stay post-session after work with checkpoints kept.
+    for (stream, expected_stderr, expected_step) in [
+        (recording("l1-max-turns-1.ndjson"), None, "item-started"),
+        (seat_cut, Some("Error: max turns reached"), "item-completed"),
+    ] {
+        let (_temp, work) = root();
+        fake(&work);
+        fs::write(work.join("skip-result"), "").unwrap();
+        fs::write(work.join("stream.ndjson"), stream).unwrap();
+        fs::write(
+            work.join("child-stderr"),
+            recording("l1-max-turns-1.stderr"),
+        )
+        .unwrap();
+        fs::write(work.join("child-exit"), "1").unwrap();
+        let report = run(driver(&work, PIN, "high", 8), &work, None);
+        assert!(
+            matches!(&report.outcome, AttemptOutcome::Indeterminate { .. }),
+            "{report:?}"
+        );
+        if let Some(snippet) = expected_stderr {
+            assert!(report.stderr.contains(snippet), "{report:?}");
+        }
+        assert!(report.accepted, "{report:?}");
+        assert!(report.refusal.is_none(), "{report:?}");
+        assert!(
+            report
+                .checkpoints
+                .iter()
+                .any(|row| row["step"] == expected_step && row["tool"] == "run_terminal_command"),
+            "{report:?}"
+        );
+    }
+
+    // P4: l1-err-* had no model output: pre-session refusal, not accepted, no checkpoints.
+    for (label, exit_code, snippet) in [
+        ("l1-err-unknown-model", "1", "unknown model id"),
+        ("l1-err-no-credential", "1", "Not signed in"),
+    ] {
+        assert_recorded_pre_session(label, exit_code, snippet);
+    }
+}
+
+fn run_case(
+    stream: &str,
+    stderr: Option<&str>,
+    marker: Option<(&str, &str)>,
+    skip_result: bool,
+) -> AttemptReport {
+    let (_temp, dir) = root();
+    fake(&dir);
+    if skip_result {
+        fs::write(dir.join("skip-result"), "").unwrap();
+    }
+    fs::write(dir.join("stream.ndjson"), stream).unwrap();
+    if let Some(err) = stderr {
+        fs::write(dir.join("child-stderr"), err).unwrap();
+    }
+    if let Some((name, val)) = marker {
+        fs::write(dir.join(name), val).unwrap();
+    }
+    run(driver(&dir, PIN, "high", 8), &dir, None)
+}
+
+fn assert_parked_case(report: &AttemptReport, expected: &str) {
+    assert!(
+        matches!(&report.outcome, AttemptOutcome::Indeterminate { .. }),
+        "{expected}: {report:?}"
+    );
+    assert!(report.refusal.is_none(), "{expected}: {report:?}");
+    assert!(report.stderr.contains(expected), "{expected}: {report:?}");
+}
+
+fn assert_recorded_pre_session(label: &str, exit_code: &str, snippet: &str) {
+    let stream = recording(&format!("{label}.ndjson"));
+    let stderr = recording(&format!("{label}.stderr"));
+    let report = run_case(
+        &stream,
+        Some(&stderr),
+        Some(("child-exit", exit_code)),
+        true,
+    );
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Failed { .. }),
+        "{label}: {report:?}"
+    );
+    assert!(
+        !report.accepted && report.checkpoints.is_empty(),
+        "{label}: {report:?}"
+    );
+    let refusal = report.refusal.expect("pre-session refusal");
+    assert!(refusal.words().contains(snippet), "{label}: {refusal:?}");
+}
+
+#[test]
+fn grok_driver_parks_signalled_launch_and_cut_thinking_turn() {
+    if !in_its_own_engine("grok_driver::grok_driver_parks_signalled_launch_and_cut_thinking_turn") {
+        return;
+    }
+    let raw = recording("l1-prompt-stdin-and-arg.ndjson");
+    let cut: Vec<&str> = raw
+        .lines()
+        .take_while(|line| !line.contains(r#""type":"assistant""#))
+        .collect();
+    let signalled = run_case(
+        &recording("l1-err-unknown-model.ndjson"),
+        Some(&recording("l1-err-unknown-model.stderr")),
+        Some(("child-signal", "")),
+        true,
+    );
+    assert_parked_case(&signalled, "ended by a signal");
+
+    let cut_turn = run_case(
+        &format!("{}\n", cut.join("\n")),
+        None,
+        Some(("child-exit", "1")),
+        true,
+    );
+    assert_parked_case(&cut_turn, "thinking/completed");
+}
+
+#[test]
+fn grok_driver_parks_bare_nonzero_exits_and_preserves_provider_refusal() {
+    if !in_its_own_engine(
+        "grok_driver::grok_driver_parks_bare_nonzero_exits_and_preserves_provider_refusal",
+    ) {
+        return;
+    }
+    let init = recording("t1.ndjson").lines().next().unwrap().to_owned();
+    let ok_result = recording("t1.ndjson").lines().last().unwrap().to_owned();
+    let rec_429 = recording("ctx-extraction-prompt-refused-403.ndjson").replace("403", "429");
+
+    // M1 & N1: bare exit 1 with empty stdout+stderr, only system/init, or a marker outside the
+    // recorded first-line shape parks as lost.
+    for (stream, stderr, expected) in [
+        (String::new(), None, "no stderr"),
+        (format!("{init}\n"), None, "system/init"),
+        (
+            String::new(),
+            Some("warning: startup\nError: Not signed in.\n"),
+            "warning: startup",
+        ),
+        (String::new(), Some("Not signed in.\n"), "Not signed in."),
+        (
+            String::new(),
+            Some("thread 'main' panicked at 'status 500'\n"),
+            "status 500",
+        ),
+        (
+            String::new(),
+            Some("warning: config: retry {\"http_status\": 503}\n"),
+            "http_status",
+        ),
+        (
+            format!("{init}\n"),
+            Some("warning: help mentions API error (status 429)\n"),
+            "status 429",
+        ),
+    ] {
+        let report = run_case(&stream, stderr, Some(("child-exit", "1")), true);
+        assert_parked_case(&report, expected);
+    }
+
+    // M1: all recorded l1-err-* stay pre-session refusals.
+    for (label, exit_code, snippet) in [
+        ("l1-err-bad-flag", "2", "unexpected argument"),
+        ("l1-err-bad-format", "2", "invalid value"),
+        ("l1-err-corrupt-credential", "1", "Not signed in"),
+        ("l1-err-no-credential", "1", "Not signed in"),
+        ("l1-err-unknown-model", "1", "unknown model id"),
+        ("l1-err-unknown-model-json", "1", "unknown model id"),
+    ] {
+        assert_recorded_pre_session(label, exit_code, snippet);
+    }
+
+    // M4: 429 error row followed by plain error row on exit 1 stays typed RateLimit 429.
+    let m4_stream = format!(
+        "{}\n{{\"type\":\"error\",\"message\":\"stream closed\",\"cwd\":\"/tmp\"}}\n",
+        rec_429.trim()
+    );
+    let m4 = run_case(&m4_stream, None, Some(("child-exit", "1")), true);
+    assert!(
+        matches!(m4.outcome, AttemptOutcome::Failed { .. }),
+        "{m4:?}"
+    );
+    let refusal = m4.refusal.expect("typed 429 refusal");
+    assert_eq!(
+        (refusal.class(), refusal.status()),
+        (brokkr_protocol::RefusalClass::RateLimit, Some(429))
+    );
+
+    // M5: 429 error row followed by success result on exit 0 never answers.
+    let m5 = run_case(
+        &format!("{}\n{ok_result}\n", rec_429.trim()),
+        None,
+        None,
+        false,
+    );
+    assert_parked_case(&m5, "status 429");
+
+    // R3: counterless success result row followed by recorded error row on exit 1 parks as lost.
+    let mut counterless: Value = serde_json::from_str(&ok_result).unwrap();
+    counterless["usage"]["outputTokens"] = serde_json::json!(0);
+    let r3 = run_case(
+        &format!("{init}\n{counterless}\n{}\n", rec_429.trim()),
+        None,
+        Some(("child-exit", "1")),
+        true,
+    );
+    assert_parked_case(&r3, "status 429");
+}
+
+#[test]
+fn grok_driver_parks_delivered_refusal_and_refuses_session_switch() {
+    if !in_its_own_engine(
+        "grok_driver::grok_driver_parks_delivered_refusal_and_refuses_session_switch",
+    ) {
+        return;
+    }
+    // B2: recorded 403 error row, exit 0, delivered result file -> parks as lost, not pre-session.
+    let rec_403 = recording("ctx-extraction-prompt-refused-403.ndjson");
+    let delivered = run_case(&rec_403, None, None, false);
+    assert_parked_case(&delivered, "permission-denied");
+
+    // B2: same stream, exit 0, no result file -> stays pre-session refusal.
+    let absent = run_case(&rec_403, None, None, true);
+    assert!(
+        matches!(absent.outcome, AttemptOutcome::Failed { .. }),
+        "{absent:?}"
+    );
+    assert!(
+        !absent.accepted && absent.checkpoints.is_empty(),
+        "{absent:?}"
+    );
+    assert_eq!(absent.refusal.as_ref().and_then(|r| r.status()), Some(403));
+
+    // B3: init/assistant on session A and result on session B -> refused.
+    let t1 = recording("t1.ndjson");
+    let mut lines: Vec<String> = t1.lines().map(str::to_owned).collect();
+    let mut switched: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    switched["session_id"] = json!(SESSION);
+    *lines.last_mut().unwrap() = switched.to_string();
+    let switched_stream = format!("{}\n", lines.join("\n"));
+    let b3 = run_case(&switched_stream, None, None, false);
+    assert_parked_case(&b3, "changed session id");
+
+    // D1: recorded 403 error row without cwd parks as lost even with exit 1 and no result file.
+    let mut rec_403_no_cwd: Value = serde_json::from_str(rec_403.trim()).unwrap();
+    rec_403_no_cwd.as_object_mut().unwrap().remove("cwd");
+    let d1 = run_case(
+        &format!("{rec_403_no_cwd}\n"),
+        None,
+        Some(("child-exit", "1")),
+        true,
+    );
+    assert_parked_case(&d1, "could not be decoded");
+
+    // D2: search_tool start refuses at that row with no checkpoint, even on exit 1.
+    let iso = recording("iso-08-engine-agent-call.ndjson");
+    let search_start = iso
+        .lines()
+        .find(|l| l.contains("\"search_tool\"") && l.contains("\"started\""))
+        .unwrap();
+    let d2 = run_case(
+        &format!("{search_start}\n"),
+        None,
+        Some(("child-exit", "1")),
+        true,
+    );
+    assert_parked_case(&d2, "unadmitted tool 'search_tool'");
+    assert!(d2.checkpoints.is_empty(), "{d2:?}");
+}

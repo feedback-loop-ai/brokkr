@@ -1,0 +1,7 @@
+error: sandbox profile resolve failed: Custom sandbox profile 'bogus' not found. Define it in ~/.grok/sandbox.toml or .grok/sandbox.toml:
+
+[profiles.bogus]
+extends = "workspace"
+read_only = ["/data"]
+
+error: this sandbox could not enforce its deny list on Linux: the required bwrap plan could not be prepared; see the error above for the specific cause. Refusing to start with denied paths unprotected.

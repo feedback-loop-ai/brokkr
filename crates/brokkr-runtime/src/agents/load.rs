@@ -736,7 +736,7 @@ fn adapter_from(
         models,
         provisional,
         judges,
-    } = adapter::served(map, what)?;
+    } = adapter::served(map, what, &driver)?;
     let (tool_permissions, tool_permissions_gap) = adapter::tool_permissions(map, what)?;
     let mcp = adapter::mcp(map, what, &driver)?;
     let adapter::Pinning {

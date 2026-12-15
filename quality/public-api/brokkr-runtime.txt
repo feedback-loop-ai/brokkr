@@ -1337,6 +1337,9 @@ pub brokkr_runtime::bundle::ProvisionalRefusal::Gate::adapter: alloc::string::St
 pub brokkr_runtime::bundle::ProvisionalRefusal::Gate::link: usize
 pub brokkr_runtime::bundle::ProvisionalRefusal::Gate::model: alloc::string::String
 pub brokkr_runtime::bundle::ProvisionalRefusal::Gate::seat: alloc::string::String
+pub brokkr_runtime::bundle::ProvisionalRefusal::InlineHarness
+pub brokkr_runtime::bundle::ProvisionalRefusal::InlineHarness::harness: alloc::string::String
+pub brokkr_runtime::bundle::ProvisionalRefusal::InlineHarness::seat: alloc::string::String
 pub brokkr_runtime::bundle::ProvisionalRefusal::Undeclared
 pub brokkr_runtime::bundle::ProvisionalRefusal::Undeclared::adapter: alloc::string::String
 pub brokkr_runtime::bundle::ProvisionalRefusal::Undeclared::flags: alloc::vec::Vec<alloc::string::String>

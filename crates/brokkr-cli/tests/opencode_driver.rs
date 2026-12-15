@@ -38,7 +38,8 @@ fn fake(root: &Path) {
     std::fs::write(root.join("expected-session"), EXPORT_SESSION).unwrap();
     write_mode(
         &root.join("fake-opencode"),
-        br#"#!/bin/sh
+        [
+            r#"#!/bin/sh
 set -eu
 if [ "$1" = export ]; then
     [ "$2" = "$(cat expected-session)" ]
@@ -57,17 +58,14 @@ cat > prompt
 if [ -f run.stderr ] && [ "$3" = --print-logs ]; then
     cat run.stderr >&2
 fi
-if [ -f fork ]; then
-    setsid sh -c 'echo $$ > child.pid; exec sleep 20' </dev/null >/dev/null 2>&1 &
-    while [ ! -s child.pid ]; do sleep 0.02; done
-fi
-if [ -f wait ]; then
-    head -1 stream.ndjson
-    exec sleep 20
-fi
-printf '{"result":"complete"}' > result.json
+"#,
+            crate::driver_tree::DETACHED_TOOL,
+            r#"printf '{"result":"complete"}' > result.json
 cat stream.ndjson
 "#,
+        ]
+        .concat()
+        .as_bytes(),
         0o755,
     );
 }
@@ -261,25 +259,15 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
-    Complete,
-    Kill,
-    Deadline,
-}
+use crate::driver_tree::End;
 
 #[cfg(target_os = "linux")]
 fn end_with_setsid_child(end: End) {
-    use rustix::process::{kill_process, test_kill_process, Pid, Signal};
+    use rustix::process::{kill_process, Pid, Signal};
 
     let (_temp, root) = crate::qoder_driver::root();
     fake(&root);
-    std::fs::write(root.join("fork"), "").unwrap();
-    if end != End::Complete {
-        std::fs::write(root.join("wait"), "").unwrap();
-    }
-    let duration = if end == End::Deadline { 2 } else { 8 };
-    let driver = driver(&root, "high", Duration::from_secs(duration));
+    let driver = driver(&root, "high", Duration::from_secs(end.stage(&root)));
     let leader = Pid::from_raw(i32::try_from(driver.group()).unwrap()).unwrap();
     let mut killed = false;
     let report = run(driver, &root, |row| {
@@ -288,25 +276,8 @@ fn end_with_setsid_child(end: End) {
             killed = true;
         }
     });
-    let child = std::fs::read_to_string(root.join("child.pid")).unwrap();
-    let child = Pid::from_raw(child.trim().parse().unwrap()).unwrap();
     assert_eq!(killed, end == End::Kill);
-    assert_eq!(report.cleanup, Cleanup::Settled, "{end:?}: {report:?}");
-    assert_eq!(
-        report.deadline_killed,
-        end == End::Deadline,
-        "{end:?}: {report:?}"
-    );
-    assert_eq!(
-        matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
-        end == End::Complete,
-        "{end:?}: {report:?}"
-    );
-    assert_eq!(
-        test_kill_process(child),
-        Err(rustix::io::Errno::SRCH),
-        "{end:?}: child {child:?}"
-    );
+    end.assert_cleanup(&root, &report);
 }
 
 #[cfg(target_os = "linux")]

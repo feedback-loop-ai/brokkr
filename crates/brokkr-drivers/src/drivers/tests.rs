@@ -1735,98 +1735,121 @@ fn legacy_agy_binds_uniform_epipe_disposition() {
     assert!(err.contains("could not write the prompt:"));
 }
 
+type DispatchCase = (
+    AdapterKind,
+    Override,
+    &'static str,
+    &'static str,
+    bool,
+    bool,
+    (&'static str, &'static str),
+);
+
+const DISPATCH_CASES: &[DispatchCase] = &[
+    (
+        AdapterKind::Claude,
+        Override::ClaudeBin,
+        "claude-code",
+        "claude",
+        true,
+        true,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Lanetally,
+        Override::LanetallyBin,
+        "claude-lanetally",
+        "lanetally",
+        true,
+        true,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Exec,
+        Override::ExecName,
+        "exec",
+        "exec",
+        false,
+        false,
+        (MODEL_NOT_APPLICABLE, EFFORT_NOT_APPLICABLE),
+    ),
+    (
+        AdapterKind::Codex,
+        Override::CodexBin,
+        "codex",
+        "codex",
+        true,
+        true,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Dsh,
+        Override::DshBin,
+        "deepseek-harness",
+        "dsh",
+        true,
+        true,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Qoder,
+        Override::QoderBin,
+        "qoder-cli",
+        "qoder",
+        false,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Opencode,
+        Override::OpencodeBin,
+        "opencode-cli",
+        "opencode",
+        true,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Agy,
+        Override::AgyBin,
+        "agy-cli",
+        "agy",
+        true,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Pi,
+        Override::PiBin,
+        "pi",
+        "pi",
+        true,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Grok,
+        Override::GrokBin,
+        "grok-cli",
+        "grok",
+        false,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+];
+
 #[test]
 fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
-    let cases = [
-        (
-            AdapterKind::Claude,
-            Override::ClaudeBin,
-            "claude-code",
-            "claude",
-            true,
-            true,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Lanetally,
-            Override::LanetallyBin,
-            "claude-lanetally",
-            "lanetally",
-            true,
-            true,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Exec,
-            Override::ExecName,
-            "exec",
-            "exec",
-            false,
-            false,
-            (MODEL_NOT_APPLICABLE, EFFORT_NOT_APPLICABLE),
-        ),
-        (
-            AdapterKind::Codex,
-            Override::CodexBin,
-            "codex",
-            "codex",
-            true,
-            true,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Dsh,
-            Override::DshBin,
-            "deepseek-harness",
-            "dsh",
-            true,
-            true,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Qoder,
-            Override::QoderBin,
-            "qoder-cli",
-            "qoder",
-            false,
-            false,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Opencode,
-            Override::OpencodeBin,
-            "opencode-cli",
-            "opencode",
-            true,
-            false,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Agy,
-            Override::AgyBin,
-            "agy-cli",
-            "agy",
-            true,
-            false,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Pi,
-            Override::PiBin,
-            "pi",
-            "pi",
-            true,
-            false,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-    ];
-    assert_eq!(cases.len(), AdapterKind::ALL.len());
+    assert_eq!(DISPATCH_CASES.len(), AdapterKind::ALL.len());
     for kind in AdapterKind::ALL {
-        assert_eq!(cases.iter().filter(|case| case.0 == *kind).count(), 1);
+        assert_eq!(
+            DISPATCH_CASES.iter().filter(|case| case.0 == *kind).count(),
+            1
+        );
     }
     let noop = json!({"type": "noop"});
     let noop_row = Row::new(&noop, &[]);
-    for (kind, ov, name, prov, resumes, probes, sentinels) in cases {
+    for &(kind, ov, name, prov, resumes, probes, sentinels) in DISPATCH_CASES {
         let driver = Driver::of(kind);
         assert_eq!(driver.binary_override(), ov, "{kind:?}");
         assert_eq!(driver.driver_name(), name, "{kind:?}");

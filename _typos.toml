@@ -30,6 +30,10 @@ extend-exclude = [
   "docs/evidence/adapters/*/*.jsonl",
   "docs/evidence/adapters/*/*.starts",
   "docs/evidence/adapters/*/*.strace",
+  # A session store a recording keeps in its own folder: its rows carry
+  # encrypted reasoning and signatures, base64 that cuts letters anywhere
+  # ("Yse", "ba"), never prose (#1679).
+  "docs/evidence/adapters/*/*/*.jsonl",
   # dsh's dump of an overlay whose two arguments are base64url words, and
   # that overlay: an encoding cuts letters anywhere ("ND", "OT"), never
   # prose (#1277).

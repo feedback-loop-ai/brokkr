@@ -1,0 +1,42 @@
+{
+  "text": "pong\nCTX-RULES-FLAG",
+  "stopReason": "end_turn",
+  "sessionId": "01a26a03-0096-7092-9e0f-4cdf9f09f5ab",
+  "requestId": "53a37369-0322-4d94-9256-7cf388d8acf1",
+  "cwd": "/var/tmp/probe-grok/work/hooks/ws",
+  "thought": "The user wants a reply of \"pong\" and compliance with all house rules.",
+  "usage": {
+    "input_tokens": 12127,
+    "cache_read_input_tokens": 2304,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 74,
+    "reasoning_tokens": 66,
+    "total_tokens": 14505,
+    "inputTokens": 12127,
+    "outputTokens": 74,
+    "cacheReadTokens": 2304,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 66
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.02585,
+  "total_cost_usd_ticks": 258500000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 12127,
+      "outputTokens": 74,
+      "cacheReadInputTokens": 2304,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.02585
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 1873,
+  "duration_api_ms": 1873,
+  "result": "pong\nCTX-RULES-FLAG",
+  "session_id": "01a26a03-0096-7092-9e0f-4cdf9f09f5ab",
+  "request_id": "53a37369-0322-4d94-9256-7cf388d8acf1"
+}

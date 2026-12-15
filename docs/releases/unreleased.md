@@ -4,6 +4,11 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Added
 
+- **Provisional Grok Build seats** (#1679). The example adapter and
+  `brokkr driver grok` serve four pinned models in listed unboxed work and
+  review offices. The driver checks the served model and requires a
+  successful final result, and a fail-closed hook enforces terminal grants.
+
 - **OpenCode sessions and transcripts** (#1654). Unboxed OpenCode work
   seats can rejoin their confirmed session on the measured 1.19.6 shape.
   The local transcript reader shows messages, reasoning and tool state

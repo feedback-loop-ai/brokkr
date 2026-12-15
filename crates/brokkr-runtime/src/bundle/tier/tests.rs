@@ -882,15 +882,8 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
 
     provisional_office_refusals(&workspace, "pi-deepseek-flash", "pi");
 
-    let bundle = workspace
-        .compile(seat("researcher", "work"), &["researcher"])
-        .unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
     assert_eq!(
-        candidates[0].argv[1..],
+        example_argv(&workspace)[1..],
         [
             "driver",
             "pi",
@@ -1569,14 +1562,15 @@ fn shipped_compiles(adapters: &Path) -> Vec<(String, Result<(), String>)> {
 
 const OPENCODE_ALIAS: &str = "opencode-qwen4-max";
 
-fn opencode_workspace(hands: bool) -> Workspace {
+fn example_workspace(provider: &str, alias: &str, hands: bool) -> Workspace {
     let workspace = Workspace::new();
-    let example = shipped().join("docs/examples/adapters/opencode.json");
-    std::fs::copy(example, workspace.path("adapters/opencode.json")).unwrap();
-    workspace.agent("researcher", &[OPENCODE_ALIAS]);
+    let file = format!("adapters/{provider}.json");
+    let example = shipped().join("docs/examples").join(&file);
+    std::fs::copy(example, workspace.path(&file)).unwrap();
+    workspace.agent("researcher", &[alias]);
     let path = workspace.path("agents/researcher.json");
     let mut agent: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    agent["efforts"] = json!({(OPENCODE_ALIAS): "high"});
+    agent["efforts"] = json!({(alias): "high"});
     agent["tools"] = json!({"allow": ["cargo", "gh-pr-view"]});
     if hands {
         agent["hands"] = json!("workspace");
@@ -1585,9 +1579,20 @@ fn opencode_workspace(hands: bool) -> Workspace {
     workspace
 }
 
+fn example_argv(workspace: &Workspace) -> Vec<String> {
+    let bundle = workspace
+        .compile(seat("researcher", "work"), &["researcher"])
+        .unwrap();
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("one candidate");
+    };
+    candidates[0].argv.clone()
+}
+
 #[test]
 fn the_opencode_example_serves_only_listed_work_offices() {
-    let workspace = opencode_workspace(false);
+    let workspace = example_workspace("opencode", OPENCODE_ALIAS, false);
     let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
     let opencode = adapters.adapter("opencode").unwrap();
     assert_eq!(opencode.models.len(), 4);
@@ -1598,15 +1603,8 @@ fn the_opencode_example_serves_only_listed_work_offices() {
     assert_eq!(opencode.judges, Vec::<String>::new());
     assert_eq!(opencode.hands, Some(Vec::new()));
 
-    let admitted = workspace
-        .compile(seat("researcher", "work"), &["researcher"])
-        .unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &admitted.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
     assert_eq!(
-        candidates[0].argv[1..],
+        example_argv(&workspace)[1..],
         [
             "driver",
             "opencode",
@@ -1626,7 +1624,7 @@ fn the_opencode_example_serves_only_listed_work_offices() {
 #[cfg(target_os = "linux")]
 #[test]
 fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
-    let workspace = opencode_workspace(true);
+    let workspace = example_workspace("opencode", OPENCODE_ALIAS, true);
     let compiled = si2(&workspace).unwrap();
     let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &compiled.seats["work"].body
     else {
@@ -1648,4 +1646,85 @@ fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
             "high"
         ]
     );
+}
+
+#[test]
+fn the_grok_example_is_provisional_and_never_admits_a_gate() {
+    let workspace = example_workspace("grok", "grok-47", false);
+    let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
+    let grok = adapters.adapter("grok").unwrap();
+    assert_eq!(
+        grok.models
+            .iter()
+            .map(|(alias, id)| (alias.as_str(), id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("grok-45", "grok-4.5"),
+            ("grok-46", "grok-4.6"),
+            ("grok-47", "grok-4.7"),
+            ("grok-47-fast", "grok-4.7-build-fast"),
+        ],
+    );
+    assert_eq!(
+        grok.provisional.iter().collect::<Vec<_>>(),
+        grok.models.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(grok.judges, Vec::<String>::new());
+    assert_eq!(grok.hands, None);
+    assert_eq!(grok.trust_tier, TrustTier::Untrusted);
+    assert_eq!(
+        example_argv(&workspace)[1..],
+        [
+            "driver",
+            "grok",
+            "--",
+            "-m",
+            "grok-4.7",
+            "--reasoning-effort",
+            "high",
+            "--allow-bash",
+            "cargo,gh pr view",
+        ]
+    );
+    provisional_office_refusals(&workspace, "grok-47", "grok");
+}
+
+#[test]
+fn grok_inline_requires_an_office_even_without_a_grok_adapter() {
+    let workspace = Workspace::new();
+    let work = inline_on(
+        "grok",
+        "work",
+        &["-m", "grok-4.7", "--reasoning-effort", "high"],
+    );
+    assert_eq!(
+        workspace.refusal(work, &["researcher"]),
+        ProvisionalRefusal::InlineHarness {
+            seat: "work".into(),
+            harness: "grok".into()
+        }
+    );
+}
+
+#[test]
+fn a_grok_adapter_cannot_promote_its_models_or_advertise_judges() {
+    let workspace = example_workspace("grok", "grok-47", false);
+    let path = workspace.path("adapters/grok.json");
+    let full: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for field in ["models", "judges"] {
+        let mut adapter = full.clone();
+        if field == "models" {
+            adapter["models"]["grok-47"] = json!("grok-4.7");
+        } else {
+            adapter["judges"] = json!(["grok-47"]);
+        }
+        std::fs::write(&path, adapter.to_string()).unwrap();
+        assert!(
+            matches!(Adapters::load(&workspace.path("adapters")),
+            Err(LibraryError::Invalid(reason)) if reason.ends_with(
+                "dispatches 'grok', which requires every model to be provisional and judges to be empty"
+            )),
+            "{field}"
+        );
+    }
 }

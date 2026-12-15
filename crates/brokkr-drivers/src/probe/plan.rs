@@ -233,6 +233,7 @@ fn grammar(kind: AdapterKind, adapter: &str) -> Result<Grammar, ProbeError> {
         | AdapterKind::Qoder
         | AdapterKind::Opencode
         | AdapterKind::Pi
+        | AdapterKind::Grok
         | AdapterKind::Agy
         | AdapterKind::Exec => Err(ProbeError::NotAHarness {
             adapter: adapter.to_string(),

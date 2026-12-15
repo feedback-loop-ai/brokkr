@@ -7,6 +7,7 @@ pub brokkr_protocol::adapter_data::AdapterKind::Claude
 pub brokkr_protocol::adapter_data::AdapterKind::Codex
 pub brokkr_protocol::adapter_data::AdapterKind::Dsh
 pub brokkr_protocol::adapter_data::AdapterKind::Exec
+pub brokkr_protocol::adapter_data::AdapterKind::Grok
 pub brokkr_protocol::adapter_data::AdapterKind::Lanetally
 pub brokkr_protocol::adapter_data::AdapterKind::Opencode
 pub brokkr_protocol::adapter_data::AdapterKind::Pi
@@ -14,12 +15,17 @@ pub brokkr_protocol::adapter_data::AdapterKind::Qoder
 impl brokkr_protocol::adapter_data::AdapterKind
 pub const brokkr_protocol::adapter_data::AdapterKind::ALL: &[Self]
 pub fn brokkr_protocol::adapter_data::AdapterKind::capability_name(self) -> &'static str
+pub const fn brokkr_protocol::adapter_data::AdapterKind::carries_mcp_brokers(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::checkpoint_harness(self) -> &'static str
 pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'static str
+pub const fn brokkr_protocol::adapter_data::AdapterKind::declared_root_rejoin(self) -> brokkr_protocol::adapter_data::DeclaredRootRejoin
+pub const fn brokkr_protocol::adapter_data::AdapterKind::has_model_mcp_surface(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::keeps_sessions_in_engine_tree(self) -> bool
 pub const fn brokkr_protocol::adapter_data::AdapterKind::kept_rejoin_standing(self) -> core::option::Option<((&'static str, &'static str), &'static str)>
 pub fn brokkr_protocol::adapter_data::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapter_data::AdapterKind>
+pub fn brokkr_protocol::adapter_data::AdapterKind::requires_provisional_office(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::session_finished(self) -> &'static str
+pub const fn brokkr_protocol::adapter_data::AdapterKind::v7_rejoin_policy(self) -> brokkr_protocol::adapter_data::V7RejoinPolicy
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
 pub enum brokkr_protocol::adapter_data::ClaudeRejoinStanding
@@ -47,6 +53,11 @@ pub brokkr_protocol::adapter_data::ColdCommand::Dsh
 pub brokkr_protocol::adapter_data::ColdCommand::Lanetally
 impl brokkr_protocol::adapter_data::ColdCommand
 pub fn brokkr_protocol::adapter_data::ColdCommand::of(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<brokkr_protocol::adapter_data::ColdCommand>
+pub enum brokkr_protocol::adapter_data::DeclaredRootRejoin
+pub brokkr_protocol::adapter_data::DeclaredRootRejoin::AnyCoveringShape
+pub brokkr_protocol::adapter_data::DeclaredRootRejoin::Closed
+pub brokkr_protocol::adapter_data::DeclaredRootRejoin::KeptStandingOnly
+pub brokkr_protocol::adapter_data::DeclaredRootRejoin::MeasuredStandings
 pub enum brokkr_protocol::adapter_data::DriverDispatch<'a>
 pub brokkr_protocol::adapter_data::DriverDispatch::Driver
 pub brokkr_protocol::adapter_data::DriverDispatch::Driver::kind: &'a str
@@ -105,6 +116,7 @@ pub brokkr_protocol::adapter_data::ServingShape::Agy
 pub brokkr_protocol::adapter_data::ServingShape::Claude
 pub brokkr_protocol::adapter_data::ServingShape::Codex
 pub brokkr_protocol::adapter_data::ServingShape::Dsh
+pub brokkr_protocol::adapter_data::ServingShape::Grok
 pub brokkr_protocol::adapter_data::ServingShape::Opencode
 pub brokkr_protocol::adapter_data::ServingShape::Pi
 pub brokkr_protocol::adapter_data::ServingShape::Qoder
@@ -140,6 +152,10 @@ pub brokkr_protocol::adapter_data::TranscriptKind::OpencodeSession
 pub brokkr_protocol::adapter_data::TranscriptKind::PiSession
 impl brokkr_protocol::adapter_data::TranscriptKind
 pub const fn brokkr_protocol::adapter_data::TranscriptKind::label(self) -> &'static str
+pub enum brokkr_protocol::adapter_data::V7RejoinPolicy
+pub brokkr_protocol::adapter_data::V7RejoinPolicy::Closed
+pub brokkr_protocol::adapter_data::V7RejoinPolicy::Open
+pub brokkr_protocol::adapter_data::V7RejoinPolicy::StandingBound
 pub enum brokkr_protocol::adapter_data::VersionCompatibility
 pub brokkr_protocol::adapter_data::VersionCompatibility::CannotCompare
 pub brokkr_protocol::adapter_data::VersionCompatibility::Compatible
@@ -812,6 +828,7 @@ pub brokkr_protocol::native_controls::RebuildRefusal::DshMissingOverlayOrPrompt
 pub brokkr_protocol::native_controls::RebuildRefusal::DshOnlyOnStdinHarness
 pub brokkr_protocol::native_controls::RebuildRefusal::DshRejoinWithoutStream
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledAgy
+pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledGrok
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledOpencode
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledPi
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledQoder

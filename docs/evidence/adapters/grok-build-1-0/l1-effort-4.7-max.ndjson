@@ -1,0 +1,1 @@
+{"type":"error","message":"--effort/--reasoning-effort: unknown effort level 'max'; use one of: xhigh, high, medium, low","cwd":"/var/tmp/probe-grok/work/l1-effort"}

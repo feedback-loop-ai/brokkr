@@ -1,0 +1,243 @@
+//! The provisional Grok Build driver and its native terminal tool gate.
+
+use std::io;
+
+use serde_json::Map;
+
+use super::{DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTarget};
+use crate::{
+    adapter_data::AdapterKind,
+    adapters::{
+        escapes::plain_evidence, lost, refusal::bounded_wire_line, spawn::spawn_null_clean,
+        stderr::StderrEnd, step::Emitted, stream_turn::streamed_lines, Invocation, LaunchTerminal,
+    },
+    overrides::Override,
+    secret, PreSessionRefusal, REFUSAL_WORDS_LIMIT,
+};
+
+mod fold;
+mod gate;
+mod launch;
+mod rows;
+mod session;
+mod wire;
+
+const PROVIDER: &str = "grok";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GrokDriver;
+
+impl HarnessDriver for GrokDriver {
+    type Plan = launch::Plan;
+
+    fn binary_override(&self) -> Override {
+        Override::GrokBin
+    }
+
+    fn driver_name(&self) -> String {
+        crate::adapter_data::AdapterKind::Grok
+            .capability_name()
+            .to_owned()
+    }
+
+    fn provider_name(&self) -> &'static str {
+        PROVIDER
+    }
+
+    fn plan_launch(
+        &self,
+        ctx: &LaunchContext<'_>,
+        _probe: bool,
+    ) -> Result<Self::Plan, DriverError> {
+        launch::Plan::build(ctx)
+    }
+
+    fn version_probe_target<'a>(
+        &self,
+        plan: &'a Self::Plan,
+        _ctx: &'a LaunchContext<'_>,
+    ) -> Option<VersionProbeTarget<'a>> {
+        Some(VersionProbeTarget::Clean {
+            bin: &plan.argv[0],
+            workdir: &plan.directory,
+            env: &plan.env,
+            bindings: &[],
+        })
+    }
+
+    fn execute(
+        &self,
+        plan: Self::Plan,
+        ctx: &LaunchContext<'_>,
+        run: &mut DriverRun<'_>,
+    ) -> Result<Invocation, DriverError> {
+        let child = spawn_null_clean(&plan.argv, &plan.directory, &plan.env)?;
+        let mut fold = fold::Fold::new(plan.pin);
+        let emit = &mut *run.emit;
+        let read = |state: &mut fold::Fold, line: &[u8]| state.read(line, emit);
+        let turn = streamed_lines(child, &mut fold, read, fold::Fold::observed_result)?;
+        settle(fold, &plan, &turn, ctx.input, ctx.bindings, run.emit)
+    }
+}
+
+fn settle(
+    fold: fold::Fold,
+    plan: &launch::Plan,
+    turn: &crate::adapters::stream_turn::Turn,
+    input: &serde_json::Value,
+    bindings: &[secret::BoundSecret],
+    emit: &mut dyn FnMut(&Emitted),
+) -> Result<Invocation, DriverError> {
+    let worked = fold.worked();
+    match finish(fold, plan, turn, bindings) {
+        Ok(finished) => {
+            let session_meta = finished.telemetry(plan.pin.served);
+            let answer = finished.emit(bindings, emit);
+            Ok(Invocation {
+                exit_code: 0,
+                session_meta,
+                notes: String::new(),
+                stderr: String::new(),
+                state: None,
+                refusal: None,
+                answer: Some(answer),
+                launch: LaunchTerminal::Cold,
+                result_exists: None,
+            })
+        }
+        Err(_) if turn.exit_code < 0 => Ok(Invocation {
+            exit_code: turn.exit_code,
+            session_meta: Map::new(),
+            notes: String::new(),
+            stderr: String::new(),
+            state: None,
+            refusal: None,
+            answer: None,
+            launch: LaunchTerminal::Cold,
+            result_exists: None,
+        }),
+        Err(error) if error.is_pre_session() => {
+            let words = masked_words(&error, bindings);
+            let mut invocation = refused(error, turn.exit_code, bindings);
+            let mut observed = None;
+            invocation.refusal = lost::refusal_to_start(
+                invocation.refusal,
+                worked,
+                || *observed.insert(lost::ResultFile::observe(input).exists()),
+                invocation.exit_code,
+                invocation.launch,
+            );
+            invocation.result_exists = observed;
+            match invocation.refusal {
+                Some(_) => Ok(invocation),
+                None => Err(DriverError::MaskedGrok(words)),
+            }
+        }
+        Err(error) => Err(DriverError::MaskedGrok(masked_words(&error, bindings))),
+    }
+}
+
+fn finish(
+    mut fold: fold::Fold,
+    plan: &launch::Plan,
+    turn: &crate::adapters::stream_turn::Turn,
+    bindings: &[secret::BoundSecret],
+) -> Result<fold::Finished, fold::Error> {
+    if turn.unread {
+        return Err(fold::Error::Unreadable);
+    }
+    if let Some(error) = fold.take_malformed() {
+        return Err(error);
+    }
+    if !matches!(turn.captured.end(), StderrEnd::Eof) {
+        return Err(fold::Error::Unreadable);
+    }
+    let finished = fold.finish(turn.exit_code, turn.captured.bytes(), bindings)?;
+    finished.verify(&plan.home, plan.pin)?;
+    Ok(finished)
+}
+
+const OBSERVED_VALUE_LIMIT: usize = 80;
+const TRUNCATED_SUFFIX: &str = "...(truncated)";
+
+fn mask_for_refusal(text: &str, bindings: &[secret::BoundSecret]) -> String {
+    let clean = plain_evidence(text.as_bytes(), bindings);
+    secret::mask_projected(&clean, bindings)
+}
+
+fn bounded_observed(text: &str) -> String {
+    let normalized = bounded_wire_line(text, OBSERVED_VALUE_LIMIT + 1);
+    if normalized.chars().count() > OBSERVED_VALUE_LIMIT {
+        let mut prefix: String = normalized.chars().take(OBSERVED_VALUE_LIMIT).collect();
+        prefix.push_str(TRUNCATED_SUFFIX);
+        prefix
+    } else {
+        normalized
+    }
+}
+
+fn masked_words(error: &fold::Error, bindings: &[secret::BoundSecret]) -> String {
+    let text = match error {
+        fold::Error::MalformedRow {
+            line,
+            kind,
+            detail:
+                fold::MalformedDetail::UnexpectedModelKey {
+                    key,
+                    observed,
+                    expected,
+                },
+        } => {
+            let masked = bounded_observed(&mask_for_refusal(observed, bindings));
+            fold::Error::MalformedRow {
+                line: *line,
+                kind: kind.clone(),
+                detail: fold::MalformedDetail::UnexpectedModelKey {
+                    key: key.clone(),
+                    observed: masked,
+                    expected,
+                },
+            }
+            .to_string()
+        }
+        fold::Error::Session(session::Error::Model { observed, expected }) => {
+            let masked = bounded_observed(&mask_for_refusal(observed, bindings));
+            fold::Error::Session(session::Error::Model {
+                observed: masked,
+                expected,
+            })
+            .to_string()
+        }
+        _ => mask_for_refusal(&error.to_string(), bindings),
+    };
+    bounded_wire_line(&text, REFUSAL_WORDS_LIMIT)
+}
+
+fn refused(error: fold::Error, exit_code: i32, bindings: &[secret::BoundSecret]) -> Invocation {
+    Invocation {
+        exit_code,
+        session_meta: Map::new(),
+        notes: String::new(),
+        stderr: String::new(),
+        state: None,
+        refusal: Some(PreSessionRefusal::from_parts(
+            error.class(),
+            masked_words(&error, bindings),
+            error.status(),
+            None,
+        )),
+        answer: None,
+        launch: LaunchTerminal::Cold,
+        result_exists: None,
+    }
+}
+
+/// Serve one PreToolUse hook event when the Grok driver is invoked in gate mode.
+pub fn serve_grok_gate(kind: AdapterKind, extra: &[String]) -> Option<io::Result<()>> {
+    let (mode, grants) = extra.split_first()?;
+    (kind == AdapterKind::Grok && mode == gate::MODE)
+        .then(|| gate::write_decision(grants, io::stdin().lock(), io::stdout().lock()))
+}
+
+#[cfg(test)]
+mod tests;

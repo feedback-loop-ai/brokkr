@@ -1,0 +1,100 @@
+
+  Environment
+  └ Version: 1.0.106 [unknown]
+  └ CWD: /var/tmp/probe-grok/work/ctx/ws
+  └ Git root: /var/tmp/probe-grok/work/ctx/ws/
+  └ Project trusted: yes
+
+  Project Instructions (12)
+  └ /var/tmp/probe-grok/homes/ctx/.grok/AGENTS.md (global, ~15 tokens)
+  └ /var/tmp/probe-grok/homes/ctx/.grok/rules/r.md (global, ~15 tokens)
+  └ /var/tmp/probe-grok/homes/ctx/.claude/CLAUDE.md (global, ~14 tokens) [claude]
+  └ /var/tmp/probe-grok/homes/ctx/.claude/rules/r.md (global, ~16 tokens) [claude]
+  └ /var/tmp/probe-grok/homes/ctx/.cursor/rules/r.mdc (global, ~16 tokens) [cursor]
+  └ /var/tmp/probe-grok/work/ctx/ws/.cursorrules (project, ~16 tokens) [cursor]
+  └ /var/tmp/probe-grok/work/ctx/ws/CLAUDE.md (project, ~14 tokens)
+  └ /var/tmp/probe-grok/work/ctx/ws/AGENTS.md (project, ~14 tokens)
+  └ /var/tmp/probe-grok/work/ctx/ws/.claude/CLAUDE.md (project, ~15 tokens) [claude]
+  └ /var/tmp/probe-grok/work/ctx/ws/.grok/rules/r.md (project, ~15 tokens)
+  └ /var/tmp/probe-grok/work/ctx/ws/.claude/rules/r.md (project, ~16 tokens) [claude]
+  └ /var/tmp/probe-grok/work/ctx/ws/.cursor/rules/r.mdc (project, ~16 tokens) [cursor]
+
+  Permissions
+  └ Source: (none)
+  └ 0 loaded, 0 skipped
+
+  Login Policy
+  └ disable_api_key_auth: (unset)
+  └ force_login_team_uuid: (none)
+  └ api_key_auth_disabled: false
+  └ auth_provider_command: (unset)
+  └ auth_provider_label: (unset)
+  └ auth_token_ttl: (unset)
+
+  Skills (26)
+  └ repogrokskill                  project
+  └ repoclaudeskill                project [claude]
+  └ homegrokskill                  user
+  └ homeclaudeskill                user [claude]
+  └ build-with-ai                  bundled
+  └ code-review                    bundled
+  └ create-skill                   bundled
+  └ create-workflow                bundled
+  └ design                         bundled
+  └ docx                           bundled
+  └ execute-plan                   bundled
+  └ game-assets                    bundled
+  └ imagine                        bundled [collides with /imagine → /bundled:imagine]
+  └ implement                      bundled
+  └ learn                          bundled
+  └ long-running-background-tasks  bundled
+  └ pdf                            bundled
+  └ pptx                           bundled
+  └ pr-babysit                     bundled
+  └ resume-claude                  bundled
+  └ resume-codex                   bundled
+  └ resume-cursor                  bundled
+  └ review                         bundled
+  └ skill-design-principles        bundled
+  └ statusline                     bundled
+  └ threejs-frame-conventions      bundled
+
+  Agents (3)
+  └ general-purpose  builtin
+  └ explore          builtin
+  └ plan             builtin
+
+  Plugins (None)
+
+  Marketplaces (None)
+
+  MCP Servers (None)
+  └ see `grok mcp add --help`
+
+  LSP Servers (None)
+
+  Hooks (None)
+
+  Config Sources
+  └ User: /var/tmp/probe-grok/homes/ctx/.grok/config.toml
+  └ Project: (none)
+
+  Experiments (None)
+
+  Harness Compatibility
+  └ cursor
+    └ skills     on   (default)
+    └ rules      on   (default)
+    └ agents     on   (default)
+    └ mcps       on   (default)
+    └ hooks      on   (default)
+    └ sessions   on   (default)
+  └ claude
+    └ skills     on   (default)
+    └ rules      on   (default)
+    └ agents     on   (default)
+    └ mcps       on   (default)
+    └ hooks      on   (default)
+    └ sessions   on   (default)
+  └ codex
+    └ sessions   on   (default)

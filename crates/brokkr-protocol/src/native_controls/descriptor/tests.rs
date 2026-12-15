@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 
 use crate::adapter_data::transcript_kind::Kind as TranscriptKind;
-use crate::adapter_data::{driver_kind, AdapterKind, ColdCommand, ServingShape};
+use crate::adapter_data::{
+    driver_kind, AdapterKind, ColdCommand, DeclaredRootRejoin, ServingShape, V7RejoinPolicy,
+};
 use crate::native_controls::{delivers_flagless_selection, grammar, known_powers};
 
 use super::{
@@ -26,6 +28,10 @@ struct Expected {
     selection: SelectionDelivery,
     mcp: McpCarrier,
     deliv: DeliveryCheck,
+    v7_rejoin: V7RejoinPolicy,
+    declared_root: DeclaredRootRejoin,
+    mcp_brokers: bool,
+    model_mcp: bool,
     sandbox: Option<&'static str>,
 }
 
@@ -42,13 +48,20 @@ const OPAQUE_EXPECTED: Expected = Expected {
     selection: SelectionDelivery::ListFlags,
     mcp: McpCarrier::OutOfBand,
     deliv: DeliveryCheck::None,
+    v7_rejoin: V7RejoinPolicy::Closed,
+    declared_root: DeclaredRootRejoin::Closed,
+    mcp_brokers: false,
+    model_mcp: true,
     sandbox: None,
 };
 
-const EXPECTED: [Expected; 9] = [
+const EXPECTED: [Expected; 10] = [
     Expected {
         kind: AdapterKind::Claude,
         name: "claude",
+        v7_rejoin: V7RejoinPolicy::Open,
+        declared_root: DeclaredRootRejoin::AnyCoveringShape,
+        mcp_brokers: true,
         shape: Some(ServingShape::Claude),
         cold: Some(ColdCommand::Claude),
         transcript: Some(TranscriptKind::ClaudeSession),
@@ -61,6 +74,9 @@ const EXPECTED: [Expected; 9] = [
     Expected {
         kind: AdapterKind::Lanetally,
         name: "lanetally",
+        v7_rejoin: V7RejoinPolicy::Open,
+        declared_root: DeclaredRootRejoin::AnyCoveringShape,
+        mcp_brokers: true,
         shape: Some(ServingShape::Claude),
         cold: Some(ColdCommand::Lanetally),
         transcript: Some(TranscriptKind::ClaudeSession),
@@ -72,6 +88,8 @@ const EXPECTED: [Expected; 9] = [
     Expected {
         kind: AdapterKind::Codex,
         name: "codex",
+        v7_rejoin: V7RejoinPolicy::StandingBound,
+        declared_root: DeclaredRootRejoin::AnyCoveringShape,
         shape: Some(ServingShape::Codex),
         cold: Some(ColdCommand::Codex),
         transcript: Some(TranscriptKind::CodexThread),
@@ -86,6 +104,8 @@ const EXPECTED: [Expected; 9] = [
     Expected {
         kind: AdapterKind::Dsh,
         name: "dsh",
+        v7_rejoin: V7RejoinPolicy::Open,
+        declared_root: DeclaredRootRejoin::AnyCoveringShape,
         shape: Some(ServingShape::Dsh),
         cold: Some(ColdCommand::Dsh),
         transcript: Some(TranscriptKind::DshSession),
@@ -105,6 +125,7 @@ const EXPECTED: [Expected; 9] = [
     Expected {
         kind: AdapterKind::Opencode,
         name: "opencode",
+        declared_root: DeclaredRootRejoin::KeptStandingOnly,
         shape: Some(ServingShape::Opencode),
         powers: &["web-fetch", "web-search"],
         ..OPAQUE_EXPECTED
@@ -112,6 +133,7 @@ const EXPECTED: [Expected; 9] = [
     Expected {
         kind: AdapterKind::Agy,
         name: "agy",
+        declared_root: DeclaredRootRejoin::MeasuredStandings,
         shape: Some(ServingShape::Agy),
         powers: &["web-search"],
         comp: CompositionKind::ArgvFree,
@@ -121,13 +143,24 @@ const EXPECTED: [Expected; 9] = [
     Expected {
         kind: AdapterKind::Exec,
         name: "exec",
+        v7_rejoin: V7RejoinPolicy::Open,
+        declared_root: DeclaredRootRejoin::AnyCoveringShape,
+        mcp_brokers: true,
+        model_mcp: false,
         comp: CompositionKind::ArgvFree,
         ..OPAQUE_EXPECTED
     },
     Expected {
         kind: AdapterKind::Pi,
         name: "pi",
+        declared_root: DeclaredRootRejoin::KeptStandingOnly,
         shape: Some(ServingShape::Pi),
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Grok,
+        name: "grok",
+        shape: Some(ServingShape::Grok),
         ..OPAQUE_EXPECTED
     },
 ];
@@ -213,6 +246,19 @@ fn every_adapter_kind_carries_its_exact_descriptor_facts() {
             "{:?}",
             e.kind
         );
+        assert_eq!(d.v7_rejoin_policy, e.v7_rejoin, "{:?}", e.kind);
+        assert_eq!(e.kind.v7_rejoin_policy(), e.v7_rejoin, "{:?}", e.kind);
+        assert_eq!(d.declared_root_rejoin, e.declared_root, "{:?}", e.kind);
+        assert_eq!(
+            e.kind.declared_root_rejoin(),
+            e.declared_root,
+            "{:?}",
+            e.kind
+        );
+        assert_eq!(d.carries_mcp_brokers, e.mcp_brokers, "{:?}", e.kind);
+        assert_eq!(e.kind.carries_mcp_brokers(), e.mcp_brokers, "{:?}", e.kind);
+        assert_eq!(d.has_model_mcp_surface, e.model_mcp, "{:?}", e.kind);
+        assert_eq!(e.kind.has_model_mcp_surface(), e.model_mcp, "{:?}", e.kind);
         assert_eq!(d.selection_delivery, e.selection, "{:?}", e.kind);
         assert_eq!(
             delivers_flagless_selection(e.name),
@@ -234,4 +280,14 @@ fn unknown_harness_name_falls_back_to_opaque_defaults() {
     assert_eq!(mcp_carrier("<custom>"), McpCarrier::OutOfBand);
     assert_eq!(delivery("<custom>"), DeliveryCheck::None);
     assert_eq!(final_argv("<custom>"), FinalArgvShape::Flat);
+}
+
+#[test]
+fn grok_requires_an_office_even_before_adapter_data_is_loaded() {
+    for &kind in AdapterKind::ALL {
+        assert_eq!(
+            kind.requires_provisional_office(),
+            kind == AdapterKind::Grok
+        );
+    }
 }

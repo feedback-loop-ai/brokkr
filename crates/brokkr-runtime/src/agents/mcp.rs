@@ -200,6 +200,13 @@ pub enum McpSupport {
 }
 
 impl McpSupport {
+    /// Whether a built-in driver has no model MCP surface.
+    pub(crate) fn no_model_surface(harness: Option<&str>) -> bool {
+        harness
+            .and_then(AdapterKind::parse)
+            .is_some_and(|kind| !kind.has_model_mcp_surface())
+    }
+
     /// Distinct `measured_on.version` values across all declared MCP shapes,
     /// in deterministic `BTreeSet` order (#1240; decision 0071 ruling 5).
     /// Empty for `Legacy`, `Inapplicable`, or declared adapters with no shapes.
@@ -535,21 +542,12 @@ fn legacy(map: &Map<String, Value>) -> Result<McpSupport, McpError> {
 /// harness writing it would excuse itself from every isolation check.
 fn inapplicable(wire: InapplicableWire, driver: &[String]) -> Result<McpSupport, McpError> {
     let harness = crate::capabilities::harness_of(driver);
-    match AdapterKind::parse(harness) {
-        Some(AdapterKind::Exec) => Ok(McpSupport::Inapplicable {
+    if McpSupport::no_model_surface(Some(harness)) {
+        Ok(McpSupport::Inapplicable {
             reason: wire.inapplicable.0,
-        }),
-        Some(
-            AdapterKind::Claude
-            | AdapterKind::Lanetally
-            | AdapterKind::Codex
-            | AdapterKind::Dsh
-            | AdapterKind::Qoder
-            | AdapterKind::Opencode
-            | AdapterKind::Pi
-            | AdapterKind::Agy,
-        )
-        | None => Err(McpError::ModelHarness(harness.to_string())),
+        })
+    } else {
+        Err(McpError::ModelHarness(harness.to_string()))
     }
 }
 

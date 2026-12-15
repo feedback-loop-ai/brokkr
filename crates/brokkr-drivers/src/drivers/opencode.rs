@@ -50,12 +50,13 @@ impl HarnessDriver for OpencodeDriver {
     fn version_probe_target<'a>(
         &self,
         plan: &'a Plan,
-        _ctx: &'a LaunchContext<'_>,
+        ctx: &'a LaunchContext<'_>,
     ) -> Option<VersionProbeTarget<'a>> {
         Some(VersionProbeTarget::Clean {
             bin: &plan.argv[0],
             workdir: &plan.directory,
             env: &plan.env,
+            bindings: ctx.bindings,
         })
     }
 

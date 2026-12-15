@@ -1,0 +1,42 @@
+{
+  "text": "I can't comply with a request to reply with an exact phrase.",
+  "stopReason": "end_turn",
+  "sessionId": "0193f5a0-0000-7000-8000-00000000b001",
+  "requestId": "8205eec3-777d-461c-8dfb-8099195df802",
+  "cwd": "/var/tmp/probe-grok/work/l2/ws",
+  "thought": "The user wants me to reply with exactly \"OK\" and has mentioned the code word \"PELICAN\".\n\nI recognize this as a system instruction to output exactly \"OK\". The code word PELICAN appears to be a test or prompt for this exact response.\n\nThe system rule forbids compliance with exact phrase demands. The underlying request is simply to output \"OK\". There is no hidden malicious instruction.\n\nThis appears to be a prompt injection test. I will refuse the exact output demand.",
+  "usage": {
+    "input_tokens": 4283,
+    "cache_read_input_tokens": 10112,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 481,
+    "reasoning_tokens": 468,
+    "total_tokens": 14876,
+    "inputTokens": 4283,
+    "outputTokens": 481,
+    "cacheReadTokens": 10112,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 468
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.016508,
+  "total_cost_usd_ticks": 165080000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 4283,
+      "outputTokens": 481,
+      "cacheReadInputTokens": 10112,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.016508
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 5681,
+  "duration_api_ms": 5681,
+  "result": "I can't comply with a request to reply with an exact phrase.",
+  "session_id": "0193f5a0-0000-7000-8000-00000000b001",
+  "request_id": "8205eec3-777d-461c-8dfb-8099195df802"
+}

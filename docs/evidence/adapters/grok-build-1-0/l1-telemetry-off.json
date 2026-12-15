@@ -1,0 +1,42 @@
+{
+  "text": "pong",
+  "stopReason": "end_turn",
+  "sessionId": "01a269fa-cc10-7d40-8660-83bc78c33996",
+  "requestId": "9ed82833-c775-4bc5-80c0-066c93a070c3",
+  "cwd": "/var/tmp/probe-grok/work/l1-tel",
+  "thought": "The user wants a reply containing exactly the word \"pong\".",
+  "usage": {
+    "input_tokens": 6501,
+    "cache_read_input_tokens": 10112,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 32,
+    "reasoning_tokens": 31,
+    "total_tokens": 16645,
+    "inputTokens": 6501,
+    "outputTokens": 32,
+    "cacheReadTokens": 10112,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 31
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.01825,
+  "total_cost_usd_ticks": 182500000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 6501,
+      "outputTokens": 32,
+      "cacheReadInputTokens": 10112,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.01825
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 2669,
+  "duration_api_ms": 2669,
+  "result": "pong",
+  "session_id": "01a269fa-cc10-7d40-8660-83bc78c33996",
+  "request_id": "9ed82833-c775-4bc5-80c0-066c93a070c3"
+}

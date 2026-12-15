@@ -420,7 +420,7 @@ carry. A seat composed with both a declared overlay and an authored
 
 ### The alias catalogue
 
-Installed adapter aliases and those in the pi and opencode examples form
+Installed adapter aliases and those in the Grok Build, pi and opencode examples form
 the catalogue (the operator's ruling of
 2026-10-07, #360): an alias lists what a harness can reach, and it may
 stand unhired. Every alias an adapter maps is either hired by an agent
@@ -444,6 +444,7 @@ now hires or the adapter no longer maps.
 | `lanetally` | `fable-tallied`, `opus-tallied`, `sonnet-tallied` |
 | `opencode` | `opencode-deepseek-flash`, `opencode-deepseek-v4-pro`, `opencode-glm54`, `opencode-qwen4-max` |
 | `pi` | `pi-deepseek-flash`, `pi-deepseek-v4-pro`, `pi-glm54`, `pi-qwen4-max` |
+| `grok` | `grok-47`, `grok-47-fast`, `grok-46`, `grok-45` |
 
 Adding an alias is therefore an edit to its adapter file and, until an
 agent hires it, to its row above. An adapter file is bundle data, so
@@ -619,6 +620,70 @@ so a qoder seat compiles there. `--strict-mcp-config` alone still
 started the user-scope server, and `--setting-sources ""` alone still
 started the project-scope server, so the driver always passes both. A
 site that boxes its hands still refuses the seat.
+
+### Grok Build, a provisional harness
+
+Level 1 adds `brokkr driver grok`. Copy [the example adapter](../examples/adapters/grok.json)
+into your world's adapters directory. All four models are provisional. A realm may
+hire them for unboxed work or review offices listed under `provisional_offices`.
+They cannot hold a judge or gate office. These seats have transcript kind `none`
+and start a fresh turn on every attempt.
+
+| Alias | Requested id | Served id | Efforts |
+| --- | --- | --- | --- |
+| `grok-47` | `grok-4.7` | `grok-4.7-build` | `low`, `medium`, `high`, `xhigh` |
+| `grok-47-fast` | `grok-4.7-build-fast` | `grok-4.7-build-fast` | `low`, `medium`, `high`, `xhigh` |
+| `grok-46` | `grok-4.6` | `grok-4.6-build` | `low`, `medium`, `high`, `xhigh` |
+| `grok-45` | `grok-4.5` | `grok-4.5-build` | `low`, `medium`, `high` |
+
+Sign in to Grok Build on the host. The engine links the operator's
+`~/.grok/auth.json` into a fresh private HOME and supplies its own
+`~/.grok/config.toml`. Set `BROKKR_GROK_BIN` to an absolute executable path
+when Grok Build lives outside the driver's system PATH. The child receives
+an engine-built environment and no parent API keys. The driver sets all eighteen
+compatibility switches to zero. The `GROK_CLAUDE_*_ENABLED`,
+`GROK_CURSOR_*_ENABLED` and `GROK_CODEX_*_ENABLED` families each cover skills,
+rules, agents, MCP servers, hooks and sessions. The driver sets `GROK_TELEMETRY_ENABLED=0`,
+`DISABLE_TELEMETRY=1`, `GROK_TELEMETRY_TRACE_UPLOAD=0`,
+`DISABLE_ERROR_REPORTING=1` and `GROK_DISABLE_AUTOUPDATER=1`.
+
+The driver supplies the prompt in a file and starts Grok Build in an
+untrusted workdir. It passes the workdir's AGENTS.md as rules if present,
+with a 64 KiB limit. It disables memory, subagents and native web search.
+The engine HOME and the untrusted folder keep user and project MCP
+servers out of the cold and replacement turns. When the engine supplies `scratch_dir`, the private HOME,
+`config.toml`, prompt file and temporary directory are staged inside it.
+Without `scratch_dir`, they are staged in a private temporary directory
+under `/tmp`, as opencode and pi stage theirs; an unboxed seat can still
+read that directory through `HOME`.
+The fail-closed `PreToolUse` hook invokes the engine's own binary and
+answers `deny` with a reason on every unreadable or malformed event.
+It shares one admitted-tool table with the stream decoder and admits only
+the local workspace tools whose level 1 seat-shape `stream-json` call
+shape is recorded (`read_file`, `search_replace`, `write`, and
+`run_terminal_command` against granted literal prefixes without shell
+operators) after validating each `toolInput` against its recorded schema.
+Tools without a recorded seat-shape call (`grep`, `list_dir`, `todo_write`,
+`get_command_or_subagent_output` and `kill_command_or_subagent`) and every
+other tool are denied by name, as is any unrecorded input key (including
+`command` on a native tool). A denied call becomes a tool error and the
+model can continue the turn.
+
+The driver checks the requested effort before starting Grok Build and
+reports no confirmed effort. It accepts only the level 1 `stream-json`
+format and the level 1 `error` envelope (requiring `cwd`), refusing
+`streaming-messages-json` and `--output-format json` rows. It requires a
+final successful `result` row, one consistent session id across the turn,
+recorded row and serialized-argument schemas at every depth, non-negative
+integer token counts, and matching model mentions in `system/init` and each
+assistant item of that session's history. An unfinished stream, any
+unadmitted tool start or completion (refused at that row before any
+checkpoint), a session switch or a different model refuses the turn. The
+`stream-json` result row supplies token usage (no USD cost field is
+emitted in `stream-json`). Input tokens include cache reads, and cache
+writes are reported separately. The observed `grok-4.6-build` side call during
+title generation is absent from usage and makes the totals an
+undercount. [Grok Build 1.0.106 record](../evidence/adapters/grok-build-1-0.md)
 
 ### opencode, a provisional harness
 
@@ -1568,7 +1633,7 @@ different major version, whatever else matches.
 Before spawning a seat whose adapter declares MCP shapes, the driver reads
 the installed binary's version token once through the bounded `--version`
 probe. The guard covers `claude`, `lanetally`, `codex`, `dsh`, `agy`, `qoder`,
-`opencode`, and `pi`. The driver runs the shared rule
+`opencode`, `pi`, and `grok`. The driver runs the shared rule
 (`brokkr_protocol::adapter_data::assess_harness_versions`) against the record's
 distinct `measured_on.version` values. A different major version against any
 measured shape refuses the launch before any session spawns (naming the
@@ -2103,6 +2168,7 @@ and what such a driver then does is its own.
 | `exec` | `unmeasured` | The engine cannot certify what an arbitrary child program reaches. Its hands, boundary and command authority are decisions 0043 and 0046's, unchanged. |
 | `qoder` (example, not shipped in `adapters/`) | `web-fetch` → `WebFetch`, `web-search` → `WebSearch`; ON is `unsupported`, OFF is the driver's default | The driver always passes `--tools Read Edit Write Glob Grep Bash`, and the record shows that `--tools` with names restricts the built-ins to those names. That the list leaves both web tools out is init's tool list, not a refused live call. Ambient MCP isolation is measured for the cold and replacement shapes without hands ([below](#measured-mcp-isolation)); a boxed shape is not. |
 | `opencode` (example) | `web-fetch` and `web-search` unavailable at levels 1 and 3 | Level 1 sets `webfetch` to false and omits the Exa enable switch. Level 3 offers only the hands tool. [Controller’s record](../evidence/adapters/opencode-cli-1-19.md) |
+| `grok` (example) | Native web search and fetch are disabled. | Level 1 passes `--disable-web-search`. [Grok Build record](../evidence/adapters/grok-build-1-0.md) |
 | `pi` (example) | Native web-fetch and web-search are unavailable. | pi 1.9.0 exposes no such built-in tool. The unboxed launch uses the fixed `read,bash,edit,write` list with `--no-mcp`. Level 3 disables all built-ins and requires the engine workspace tool alone. |
 | `agy` (example, not shipped in `adapters/`) | `web-search` → `search_web` (ON appends `search_web` to the gate's list; OFF is the gate's default); `web-fetch` → `read_url_content` (ON is `unsupported`, OFF is the gate's default) | Native `web-search` is off until a realm grants it through `agy-native-search`; when granted, `search_web` runs with no permission rule on both unboxed (`web-03-on-prior-search`, `web25-03-on-prior-search`, `web25-03n-on-prior-search-neon`) and boxed seats beside `call_mcp_tool` (`web-10-box-search-and-hands`, `web25-10-box-search-and-hands`), while unlisted native tools remain denied by name (`web-01-off-search`, `web25-01-off-search`, `web-11-box-native-still-off`, `web25-11-box-native-still-off`). Native `web-fetch` cannot be switched on because 1.5.14 and 1.5.25 give the model no URL-fetching tool in print mode (`web-02`, `web-04`, `web-06`–`web-09`, `web-12-*`, `web25-04`, `web25-07`–`web25-09`, `web25-12-*`), and any call would be denied by name. A model with search and a shell may fetch with the shell (command authority unboxed; no network boxed). A `search_web` call is stamped with its tool, capability, dialect and call id only once its step reads a terminal state under a held `web-search` capability (an unheld call is refused and yields no checkpoint, and a call left at `ACTIVE` yields no row); `tool_info` is not read, its query is not journaled, by the seat record's rule, and MCP calls through `call_mcp_tool` are not observed by this reader. Restrictions on `search_web` and whether a hook sees a subagent's calls are not measured. |
 
@@ -2150,6 +2216,7 @@ stands and nothing here is claimed. The evidence is
 | `exec` | `inapplicable`: no model MCP surface. | — |
 | `qoder` (example) | Cold and replacement without hands: Qoder CLI 1.1.92, against planted user, local, project and plugin sentinels (Q07, Q10, Q11, Q14, Q15 in [`qoder-cli-1-1.md`](../evidence/adapters/qoder-cli-1-1.md#mcp-isolation-si2)). Every launch carries `--strict-mcp-config --mcp-config <the engine's file> --setting-sources ""`: either flag alone still started a planted server. | Native write, store read and process read: Qoder's permission check refused the attempts, and that check is not an isolation mechanism. No boxed shape, so a site that boxes its hands refuses the seat. A managed or enterprise MCP configuration. |
 | `opencode` (example) | Cold and replacement on Linux without hands (iso-03, iso-04) and with only the configured engine sentinel (iso-08, iso-09). Resume without hands on 1.19.6 (iso-10 and iso-11). Level 3 captures offer only the hands tool, and the driver refuses managed config (iso-07). | HOME isolation needs a private HOME (iso-02). The real box's reach, macOS and a real managed config were unmeasured. [Controller’s record](../evidence/adapters/opencode-cli-1-19.md#mcp-isolation-si2) |
+| `grok` (example) | Unboxed cold and replacement on Linux use a fresh engine HOME and an untrusted workdir. | No MCP carriage. [Grok Build record](../evidence/adapters/grok-build-1-0.md#mcp-isolation-si2) |
 | `pi` (example) | Cold and replacement on Linux. The unboxed flags kept the planted servers from starting on fresh turns (iso-13 and iso-14) and on a kept session and rejoin (iso-16 and iso-17). The boxed flags started the engine sentinel alone (iso-19 to iso-21). The capture proxy recorded only sentinel tools for the boxed shape, and the native Bash and write request used the workspace tool (l3-native-slip-attempt in the [pi record](../evidence/adapters/pi-cli-1-9.md#level-3-boxed-hands)). | Native write for the unboxed shape, store read, process read, the production box's reach and macOS are unmeasured. |
 | `agy` (example) | Cold and replacement without hands: Antigravity CLI 1.5.13, against planted user, plugin, workspace, parent, workspace-plugin and added-directory sentinels (`iso-01` to `iso-06` in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#mcp-isolation-si2)). Every launch runs under an engine HOME of its own, which started none of the user's servers, and a workspace carrying `<dir>/.agents/mcp_config.json`, `<dir>/.agents/plugins` or `<dir>/.agents/hooks.json` in the working directory or any directory above it is refused before spawn, because agy starts those in a workspace nobody trusted (`iso-02`). Cold and replacement, boxed: Antigravity CLI 1.5.14, under a HOME whose one server is the engine's, which started and answered (`iso-07-engine-carriage-cold-v14`, `box-engine-workspace-tool-v14`); under the driver's gate listing `call_mcp_tool` alone, native writes and the native shell were refused by name, and the hands tool's command saw 4 entries in `/proc` (`box-other-natives-v14`, `box-reach-v14`, in the [sixth measurement](../evidence/adapters/agy-cli-1-5.md#sixth-measurement-on-1514-the-short-security-set-and-a-commands-stdin-2026-11-21)). Store read is two facts, kept apart as the [boxed seat's paragraph](#a-boxed-agy-seat) keeps them: the box's seal denied a store at its production path to the hands tool, which read it with no seal (`box-store-drive`, `box-store-drive-control`); and the driver's gate refused the native `read_file` and `run_command` by name before either reached the path (`box-store`), which shows the gate, not the seal. The native denial is the gate's, in agy's own process on the host, not a boundary of the operating system. Resume `stream-work-site` without hands: Antigravity CLI 1.5.20 (`l4-02` in the [eleventh measurement](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01)): through the driver the rejoin ran in a fresh HOME holding the driver's empty MCP set `{"mcpServers":{}}`; servers planted in a user's configuration were measured on rejoins without the driver (`l2b-02` and `l2b-03` on 1.5.14, `l2c-11` on 1.5.18). Resume `stream-work-site-boxed`, boxed: Antigravity CLI 1.5.20 (`l4-04`, `l4-06`, `l4-08` and `l4-14` in the [twelfth measurement](../evidence/adapters/agy-cli-1-5.md#twelfth-measurement-boxed-on-1520-2026-12-01)): fresh HOME naming only `brokkr` (`hands serve`), five native tools denied by name by the pre-tool hook in `l4-14` transcript turns 15-19 (and `read_file`/`search_web` in `l4-04` turns 12-13; `l4-06`/`l4-08` hold the seat's report in `l4-box-facts.log`), and `l4-box-facts.log` `after:` recording 4 `/proc` entries with `bwrap` as pid 1 and reading the lab journal denied to the hands tool (while planted servers, the cold sealed/unsealed pair control, the nine other native tools, and extra reach checks were not repeated on a rejoin). | Without hands: native write, store read and process read, since the record's host has no terminal sandbox, and servers planted in the operator's own configuration during a driver rejoin. Boxed: a box whose reach names a bind or the network; a boxed turn on Argon; any recorded boxed turn through `brokkr driver agy` on Carbon, Hydrogen or Argon (the earlier 1.5.14 boxed turns ran agy by hand under the driver's gate, four cold boxed driver runs across the Gemini 4 models are engine runs on #1224 rather than recorded turns, and the twelfth measurement on 1.5.20 recorded boxed driver turns on Neon at `low` effort alone); and any recorded driver run on `claude-opus-5-5` or `claude-sonnet-5-5` above `low` effort (the eighth measurement on 1.5.17 records two `low`-effort boxed work-seat driver runs through the released 0.16.0 engine, `claude-engine-0160-*`, captured as launch argv, MCP config, the reader's rendered kept transcript and a run-view seat extract, without probing bind or network reach). macOS. |
 
@@ -2244,7 +2311,7 @@ binding.
 
 ### What the adapters declare
 
-Only `qoder` and `exec` declare no `resume` receipt.
+Only `qoder` and `exec` and `grok` declare no `resume` receipt.
 
 | Adapter | Shape | Status | Why |
 |---|---|---|---|
@@ -2258,6 +2325,7 @@ Only `qoder` and `exec` declare no `resume` receipt.
 | `qoder` (example) | `print-work-site` | `unsupported` | The seat runs `--no-session-persistence`, which keeps no session on disk in print mode, so there is nothing to rejoin. The driver declares no `resume` receipt and is never offered a handle. |
 | `exec` | — | No receipt | The driver declares no `resume` receipt. |
 | `opencode` (example) | `work-site` | `supported` | Linux, OpenCode 1.19.6, unboxed work with hands `none`. Every resumed row must name the offered id, and export must prove the current turn appended at the kept directory with the pinned model and effort. |
+| `grok` (example) | `print-work-site` | `unsupported` | Level 1 checks its temporary session history and keeps no root. The driver declares no `resume` receipt. |
 | `pi` (example) | `print-work-site` | `supported` (unboxed, **1.9.0**) | The driver rejoins the exact retained session file and checks the ID, creation timestamp and working directory. Rejoin under the boxed shape is unmeasured and refused. |
 | `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.20** on Linux (eleventh measurement `l4-01`, `l4-02`, `l4-11` and `l4-12`, with seventh and ninth measurements; the tenth, `l3-01` through `l3-06`, was taken on 1.5.19): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. Paired with `("not applicable", "none")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6); exact version match per shape, so another `agy` version declines cold with `unverified-harness`. |
 | `agy` (example) | `stream-work-site-boxed` | `supported` | Measured for boxed work seats (`class: "work"`, `boundary: "namespace"`, `hands: "boxed"`) on Antigravity CLI **1.5.20** on Linux with no network and no binds (twelfth measurement `l4-03` to `l4-10`, `l4-13` and `l4-14`; the standing does not read network or binds — the box's reach is the engine's and is rebuilt on every visit from the site — while a boxed rejoin with network or binds is not measured): `brokkr driver agy` rejoins with `--conversation <id>`, same `--settings` (`mcp(brokkr/workspace)` alone, no `--mode`), fresh HOME naming only `brokkr`, same `agy-conversation` root confirmation, and gate and box enforcement (`l4-14`), beside the `l4-09`/`l4-10` cold control. Paired with `("namespace", "boxed")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6): no third standing is offered or rejoined, another shape name buys nothing, and exact version match holds per shape. |
