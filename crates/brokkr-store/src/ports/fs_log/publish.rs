@@ -18,8 +18,9 @@ use super::{
 use crate::ports::{format_canonical_ndjson, reject_symlink, sync_dir, RunMetadata};
 use crate::StoreError;
 
-/// One-shot hook invoked after `.create.lock` is held and immediately before
-/// the commit-guard check and `fs::rename` publication (used by binding tests).
+/// One-shot hook invoked after `.create.lock` is held and staging is populated,
+/// immediately before the commit-guard check and `fs::rename` publication
+/// (used by binding tests).
 #[cfg(any(test, feature = "test-support"))]
 pub(super) struct PublishHook(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
 
@@ -34,7 +35,8 @@ impl PublishHook {
     }
 
     pub(super) fn run(&self) {
-        if let Some(hook) = self.0.lock().expect("before_publish lock").take() {
+        let hook = self.0.lock().expect("before_publish lock").take();
+        if let Some(hook) = hook {
             hook();
         }
     }

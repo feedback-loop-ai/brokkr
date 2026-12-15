@@ -525,7 +525,7 @@ mod tests {
             Err(StoreError::RunNotFound(_))
         ));
 
-        // Verify mock fence-read parser distinguishes unlocked, FOR KEY SHARE, and unknown clauses.
+        // Verify mock fence-read parser accepts unlocked and non-blocking FOR KEY SHARE reads and rejects unknown clauses.
         let mut raw = crate::wire::PgClient::connect(&srv.config()).unwrap();
         let key_s = peer_key.to_string();
         for (suffix, expect_ok) in [("", true), (" FOR KEY SHARE", true), (" FOR UPDATE", false)] {

@@ -25,8 +25,7 @@ use crate::body::{
     AdoptReq, AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, CommandReq, EffectReq,
     Empty, EndProbeReq, EnqueueReq, EntryReq, EnvelopesReq, FailReq, FencedCreateReq, GrantReq,
     LeaseReq, LinkReq, ManifestReq, MarkReq, NowReq, PendingReadReq, PidReq, ReadReq, RebuildReq,
-    RoundReq, RunReq, SettleReq, SpawnReq, StepReq, StreamReq, SyncPendingReq, SyncPendingScope,
-    WriterMarkReq, WriterReq,
+    RoundReq, RunReq, SettleReq, SpawnReq, StepReq, StreamReq, WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, ProjectionOp};
 use crate::wire::{
@@ -508,12 +507,9 @@ fn cooldown(
         CooldownOp::ClearPendingWriter => answer(body, |r: WriterReq| {
             c.clear_cooldown_pending_writer(&r.run_id, &r.writer_id)
         }),
-        CooldownOp::SyncPending => answer(body, |r: SyncPendingReq| match r.scope {
-            SyncPendingScope::Runs(runs) => journal(ports).sync_pending_cooldowns_for(&runs),
-            SyncPendingScope::All => match subjects {
-                Some(subjects) => journal(ports).sync_pending_cooldowns_for(&subjects.runs),
-                None => journal(ports).sync_pending_cooldowns(),
-            },
+        CooldownOp::SyncPending => store_reply(match subjects {
+            Some(subjects) => journal(ports).sync_pending_cooldowns_for(&subjects.runs),
+            None => journal(ports).sync_pending_cooldowns(),
         }),
         CooldownOp::ClearPending => answer(body, |r: MarkReq| {
             c.clear_cooldown_pending(&r.run_id, r.seq)

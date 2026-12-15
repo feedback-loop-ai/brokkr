@@ -1828,16 +1828,27 @@ fn fs_fenced_create_refuses_rename_when_dispatch_guard_lost_at_create_lock() {
     let held_for_guard = Arc::clone(&held);
     let hook_ran = Arc::new(AtomicBool::new(false));
     let hook_ran_for_hook = Arc::clone(&hook_ran);
-    let lock_path = root.join(".create.lock");
+    let root_for_hook = root.clone();
     log.set_before_publish_hook(move || {
         let lock_fd = std::fs::File::options()
             .write(true)
-            .open(&lock_path)
+            .open(root_for_hook.join(".create.lock"))
             .unwrap();
         assert!(matches!(
             lock_fd.try_lock(),
             Err(std::fs::TryLockError::WouldBlock)
         ));
+        let has_populated_staging = std::fs::read_dir(&root_for_hook)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry.file_name().to_string_lossy().starts_with(".staging-")
+                    && entry.path().join("manifest.json").is_file()
+            });
+        assert!(
+            has_populated_staging,
+            "before_publish hook must run after staging directory is populated"
+        );
         held_for_hook.store(false, Ordering::SeqCst);
         hook_ran_for_hook.store(true, Ordering::SeqCst);
     });

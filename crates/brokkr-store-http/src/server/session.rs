@@ -2,10 +2,11 @@
 //! `/v1` requests (decision 0156 ruling 4, decision 0071 rulings 2, 3 and 8).
 
 use brokkr_store::ports::{CoordinationStore, EntryPin, PortLock, SessionPorts};
-use brokkr_store::{EntryState, QueueRefusal, StoreError};
+use brokkr_store::{EntryId, EntryState, QueueRefusal, StoreError};
 
 use super::dispatch::WorkOp;
 use super::Ports;
+use crate::body::SyncPendingScope;
 use crate::lock_subject::{self, RequestSubjects};
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, Op, ProjectionOp};
 
@@ -109,6 +110,49 @@ pub(crate) fn is_write_op(op: WorkOp) -> bool {
     }
 }
 
+fn resolve_sync_pending(
+    scope: SyncPendingScope,
+    needs_subjects: bool,
+    coordination: &dyn CoordinationStore,
+) -> Result<Option<RequestSubjects>, StoreError> {
+    match scope {
+        SyncPendingScope::Runs(runs) => Ok(Some(lock_subject::sync_pending_runs(runs))),
+        SyncPendingScope::All if !needs_subjects => Ok(None),
+        SyncPendingScope::All => {
+            let pending = coordination.pending_cooldown_runs()?;
+            let runs = pending.into_iter().map(|(run_id, _)| run_id).collect();
+            Ok(Some(lock_subject::sync_pending_runs(runs)))
+        }
+    }
+}
+
+fn resolve_entry_pin(
+    entry: EntryId,
+    request_pin: Option<EntryPin>,
+    coordination: &dyn CoordinationStore,
+    subjects: &mut RequestSubjects,
+) -> Result<(), StoreError> {
+    let resolved_pin = match coordination.queue_entry(entry) {
+        Ok(row) => match row.state {
+            EntryState::Claimed { run, .. } => EntryPin::Claimed(run),
+            _ => EntryPin::NotClaimed,
+        },
+        Err(StoreError::Queue(QueueRefusal::UnknownEntry(_))) => EntryPin::NotClaimed,
+        Err(err) => return Err(err),
+    };
+    // When the request carries an explicit pin, `effective_pin` and the backend
+    // transaction forbid touching any run other than that pin's run. Scope the
+    // run-lock subject to the pinned run so a drifted entry's lost proof cannot
+    // mask the pin-mismatch `Superseded` refusal while a lost proof for the
+    // pinned run still refuses `LockLost`.
+    let subject_pin = request_pin.as_ref().unwrap_or(&resolved_pin);
+    if let EntryPin::Claimed(run) = subject_pin {
+        subjects.runs.push(run.clone());
+    }
+    subjects.entry_pin = Some(resolved_pin);
+    Ok(())
+}
+
 /// Resolve the exact lock subjects `op` touches, looking up the claimed entry's
 /// linked run for `SpawnPort`/`AdoptPort` and pending cooldown markers for
 /// `SyncPending`. Any backend read error (other than `UnknownEntry`) fails
@@ -116,43 +160,26 @@ pub(crate) fn is_write_op(op: WorkOp) -> bool {
 pub(crate) fn resolve_subjects(
     op: Op,
     body: &[u8],
+    sync_scope: Option<SyncPendingScope>,
+    needs_subjects: bool,
     coordination: &dyn CoordinationStore,
-) -> Result<RequestSubjects, StoreError> {
+) -> Result<Option<RequestSubjects>, StoreError> {
+    if let Some(scope) = sync_scope {
+        return resolve_sync_pending(scope, needs_subjects, coordination);
+    }
+    if !needs_subjects {
+        return Ok(None);
+    }
     let mut subjects = lock_subject::subjects_of(op, body);
-    let entry = match op {
+    let target = match op {
         Op::Claim(ClaimOp::SpawnPort) => lock_subject::spawn_entry(body),
         Op::Claim(ClaimOp::AdoptPort) => lock_subject::adopt_entry(body),
         _ => None,
     };
-    if let Some(entry) = entry {
-        match coordination.queue_entry(entry) {
-            Ok(row) => {
-                if let EntryState::Claimed { run, .. } = row.state {
-                    subjects.entry_pin = Some(EntryPin::Claimed(run.clone()));
-                    subjects.runs.push(run);
-                } else {
-                    subjects.entry_pin = Some(EntryPin::NotClaimed);
-                }
-            }
-            Err(StoreError::Queue(QueueRefusal::UnknownEntry(_))) => {
-                subjects.entry_pin = Some(EntryPin::NotClaimed);
-            }
-            Err(err) => return Err(err),
-        }
+    if let Some((entry, request_pin)) = target {
+        resolve_entry_pin(entry, request_pin, coordination, &mut subjects)?;
     }
-    if op == Op::Cooldown(CooldownOp::SyncPending)
-        && matches!(
-            lock_subject::sync_pending_scope(body),
-            Some(crate::body::SyncPendingScope::All)
-        )
-    {
-        let pending = coordination.pending_cooldown_runs()?;
-        if !pending.is_empty() {
-            subjects.cooldown = true;
-            subjects.runs = pending.into_iter().map(|(run_id, _)| run_id).collect();
-        }
-    }
-    Ok(subjects)
+    Ok(Some(subjects))
 }
 
 fn missing_session_port() -> StoreError {

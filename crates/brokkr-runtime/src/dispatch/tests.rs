@@ -10,7 +10,7 @@ use std::time::Duration;
 use brokkr_store::{Attribution, Generation, NewEntry, QueueRefusal, Store, StoreError};
 use rustix::fs::{flock, FlockOperation, CWD};
 
-use super::lock::take_dispatch_with;
+use super::lock::{take_dispatch_with, take_port_dispatch_with};
 use super::*;
 use crate::lock_file;
 
@@ -581,4 +581,41 @@ fn in_flight_claim_rolls_back_after_move_or_both_sidecars_removed() {
         assert!(matches!(result, Err(StoreError::LockLost)), "{result:?}");
         assert_eq!(store.queue_entry(entry).unwrap(), read);
     }
+}
+
+#[test]
+fn symlink_alias_retargeted_during_port_dispatch_acquisition_refuses_holder() {
+    use brokkr_store::ports::{
+        DynJournal, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore,
+    };
+
+    let open_split = |root: &Path| {
+        std::fs::create_dir_all(root).unwrap();
+        DynJournal::new(
+            Box::new(FsEventLog::open(root.join("events")).unwrap()),
+            Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
+            Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let dir_a = dir.path().join("split-a");
+    let dir_b = dir.path().join("split-b");
+    let alias = dir.path().join("split-alias");
+    let journal_a = open_split(&dir_a);
+    let journal_b = open_split(&dir_b);
+    let _held_b = take_port_dispatch(&journal_b, Some(&dir_b))
+        .unwrap()
+        .unwrap();
+    std::os::unix::fs::symlink(&dir_a, &alias).unwrap();
+
+    let refused = take_port_dispatch_with(&journal_a, Some(&alias), |sidecar| {
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&dir_b, &alias).unwrap();
+        lock_file::opened(CWD, sidecar)
+    });
+    assert!(
+        matches!(refused, Err(StoreError::JournalIdentityChanged(ref p)) if p == &alias),
+        "expected JournalIdentityChanged when port-dispatch alias retargets to B, got: {refused:?}"
+    );
+    assert_eq!(journal_a.coordination().dispatch_holder().unwrap(), None);
 }
