@@ -1,7 +1,7 @@
 //! PostgreSQL implementation of [`brokkr_store::ports::ProjectionStore`] (decision 0128 ruling 5).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
@@ -18,7 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::error::PgError;
-use crate::fence::{try_with_active_tx, FenceCall, FenceDispatch, PgHandleIdentity, PoisonPolicy};
+use crate::fence::{try_projection_with_active_tx, DeferredProjection, PgHandleIdentity};
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
 use crate::wire::{PgClient, PgRow};
 
@@ -86,30 +86,39 @@ fn divergent(run_id: &str) -> StoreError {
 }
 
 pub(crate) fn apply_envelopes(
-    client: &Mutex<PgClient>,
+    client: &Arc<Mutex<PgClient>>,
     identity: &PgHandleIdentity,
     run_id: &str,
     manifest: Option<&Value>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
     validate_projection_apply(run_id, manifest, envelopes)?;
-    let empty = BTreeSet::new();
-    let call = FenceCall {
-        client,
-        identity,
-        run_id,
-        routes: &empty,
-        poison: PoisonPolicy::OnProjectionWriteErr,
-    };
-    if let FenceDispatch::Handled(res) =
-        try_with_active_tx(&call, |tx| apply_batch_tx(tx, run_id, manifest, envelopes))
-    {
-        return res;
+    if try_projection_with_active_tx(client, identity, run_id, manifest, envelopes, |tx| {
+        apply_batch_tx(tx, run_id, manifest, envelopes)
+    })? {
+        return Ok(());
     }
     crate::lock_client(client).in_transaction(
         |tx| apply_batch_tx(tx, run_id, manifest, envelopes),
         PgError::into_store_error,
     )
+}
+
+pub(crate) fn apply_deferred_projections(
+    deferred: Vec<DeferredProjection>,
+) -> Result<(), StoreError> {
+    for item in deferred {
+        crate::lock_client(&item.client)
+            .in_transaction(
+                |tx| apply_batch_tx(tx, &item.run_id, item.manifest.as_ref(), &item.envelopes),
+                PgError::into_store_error,
+            )
+            .map_err(|source| StoreError::ProjectionLag {
+                run_id: item.run_id,
+                source: Box::new(source),
+            })?;
+    }
+    Ok(())
 }
 
 /// List projected runs in deterministic `(created_at, run_id)` UTF-8 byte order

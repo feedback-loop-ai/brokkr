@@ -515,6 +515,8 @@ struct SharedFenceLog {
     inner: FsEventLog,
     in_fence: std::sync::atomic::AtomicBool,
     prepared: std::sync::atomic::AtomicBool,
+    poisoned: std::sync::atomic::AtomicBool,
+    bumped_routes: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 impl EventLog for SharedFenceLog {
@@ -591,6 +593,15 @@ impl EventLog for SharedFenceLog {
     fn in_shared_fence_tx(&self, _run_id: &str) -> bool {
         self.in_fence.load(std::sync::atomic::Ordering::SeqCst)
     }
+    fn poison_shared_fence(&self, _run_id: &str) {
+        self.poisoned
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn bump_route_epochs(&self, routes: &[(&str, &str)]) -> Result<(), StoreError> {
+        let mut g = self.bumped_routes.lock().unwrap();
+        g.extend(routes.iter().map(|&(p, r)| (p.to_string(), r.to_string())));
+        Ok(())
+    }
 }
 
 struct FailingSharedProj;
@@ -622,18 +633,26 @@ fn fenced_append_rolled_back_display_and_event_log_fence_defaults_and_forwarders
     let fs_log = FsEventLog::open(dir.path().join("fs")).unwrap();
     fs_log.prepare_route_fence("r", &[]).unwrap();
     assert!(!fs_log.in_shared_fence_tx("r"));
+    fs_log.poison_shared_fence("r");
+    fs_log.bump_route_epochs(&[("p", "r")]).unwrap();
     let ref_log: &FsEventLog = &fs_log;
     EventLog::prepare_route_fence(&ref_log, "r", &[]).unwrap();
     assert!(!EventLog::in_shared_fence_tx(&ref_log, "r"));
+    EventLog::poison_shared_fence(&ref_log, "r");
+    EventLog::bump_route_epochs(&ref_log, &[("p", "r")]).unwrap();
     let boxed: Box<dyn EventLog + Send> =
         Box::new(FsEventLog::open(dir.path().join("fs2")).unwrap());
     boxed.prepare_route_fence("r", &[]).unwrap();
     assert!(!boxed.in_shared_fence_tx("r"));
+    boxed.poison_shared_fence("r");
+    boxed.bump_route_epochs(&[("p", "r")]).unwrap();
 
     let wrapped = SharedFenceLog {
         inner: FsEventLog::open(dir.path().join("shared")).unwrap(),
         in_fence: AtomicBool::new(true),
         prepared: AtomicBool::new(false),
+        poisoned: AtomicBool::new(false),
+        bumped_routes: std::sync::Mutex::new(Vec::new()),
     };
     let coord = SqliteCoordinationStore::open(dir.path().join("coord.db")).unwrap();
     let j = Journal::new(wrapped, FailingSharedProj, coord);
@@ -668,5 +687,64 @@ fn fenced_append_rolled_back_display_and_event_log_fence_defaults_and_forwarders
     assert_eq!(
         err.to_string(),
         "fenced append for run 'r-rb' rolled back after projection update failed (io: proj fail); nothing was recorded"
+    );
+    assert!(
+        j.event_log()
+            .poisoned
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "Journal must poison shared fence when reporting FencedAppendRolledBack"
+    );
+}
+
+#[test]
+fn apply_cooldowns_bumps_event_log_route_epochs_and_landed_display() {
+    use crate::ports::NewEvent;
+    use brokkr_core::envelope::EventType;
+    use std::sync::atomic::AtomicBool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let wrapped = SharedFenceLog {
+        inner: FsEventLog::open(dir.path().join("bump")).unwrap(),
+        in_fence: AtomicBool::new(false),
+        prepared: AtomicBool::new(false),
+        poisoned: AtomicBool::new(false),
+        bumped_routes: std::sync::Mutex::new(Vec::new()),
+    };
+    let coord = SqliteCoordinationStore::open(dir.path().join("coord.db")).unwrap();
+    let j = Journal::new(wrapped, FailingSharedProj, coord);
+    let wait_env = NewEvent {
+        event_type: EventType::EffectFailed,
+        payload: serde_json::json!({
+            "effect_id": "fx",
+            "error": "rate limited",
+            "waits": [{
+                "provider": "openai",
+                "route": "responses",
+                "until": "2027-01-16T00:00:00Z",
+                "words": "limited",
+                "retry_after_seconds": 30,
+                "seconds": 30,
+                "rounds": 1
+            }]
+        }),
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-12-10T00:00:01Z",
+    }
+    .seal("r-rb", 2, "ev-w".into(), brokkr_core::canonical::ZERO_HASH);
+    let _ = j
+        .apply_cooldowns("r-rb", std::slice::from_ref(&wait_env))
+        .unwrap();
+    assert_eq!(
+        *j.event_log().bumped_routes.lock().unwrap(),
+        vec![("openai".to_string(), "responses".to_string())]
+    );
+    let landed_err = StoreError::FencedAppendLanded {
+        envelope: Box::new(wait_env),
+        source: Box::new(StoreError::UnknownHead { seq: 2 }),
+    };
+    assert_eq!(
+        landed_err.to_string(),
+        "fenced append for run 'r-rb' committed at seq 2, but closing the coordination fence failed (unknown head: the run holds no event 2 with the hash given)"
     );
 }

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use brokkr_core::envelope::{ChainError, EventType};
+use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::Status;
 use thiserror::Error;
 
@@ -130,6 +130,19 @@ pub enum StoreError {
     )]
     FencedAppendRolledBack {
         run_id: String,
+        #[source]
+        source: Box<StoreError>,
+    },
+    /// A split-topology fenced append durably committed `envelope` to the event
+    /// log wholly before any successor tenure began, and closing the
+    /// coordination fence then failed at `COMMIT`. The event is durable.
+    #[error(
+        "fenced append for run '{}' committed at seq {}, but closing the coordination fence failed ({source})",
+        envelope.run_id,
+        envelope.seq
+    )]
+    FencedAppendLanded {
+        envelope: Box<EventEnvelope>,
         #[source]
         source: Box<StoreError>,
     },

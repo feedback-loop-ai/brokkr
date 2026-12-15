@@ -21,7 +21,7 @@ pub(crate) use self::cooldowns::apply_derived_tx;
 pub(crate) use self::cooldowns::{
     active_cooldowns, append_clear_fenced, apply_cooldowns, apply_cooldowns_counted,
     apply_prepared_rows_tx, cooldown_held_rounds, cooldown_rounds, cooldowns_at,
-    lock_derived_routes_tx, prepare_derived_rows, sync_verified_cooldowns,
+    prepare_derived_rows, prepared_subject_cooldowns, sync_verified_cooldowns,
     sync_verified_cooldowns_tx,
 };
 pub(crate) use self::latches::{queue_latch, queue_latch_in_tx, queue_repin};

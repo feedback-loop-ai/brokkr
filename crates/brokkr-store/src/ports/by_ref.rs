@@ -122,6 +122,14 @@ macro_rules! forward_event_log {
             fn in_shared_fence_tx(&self, run_id: &str) -> bool {
                 (**self).in_shared_fence_tx(run_id)
             }
+
+            fn poison_shared_fence(&self, run_id: &str) {
+                (**self).poison_shared_fence(run_id)
+            }
+
+            fn bump_route_epochs(&self, routes: &[(&str, &str)]) -> Result<(), StoreError> {
+                (**self).bump_route_epochs(routes)
+            }
         }
     };
 }

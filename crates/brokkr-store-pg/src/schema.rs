@@ -602,10 +602,19 @@ const COORDINATION_TABLES: &[TableSpec] = &[
         table_constraints: &[],
         indexes: &[],
     },
+    fence::FENCE_EPOCHS_TABLE,
 ];
 
 pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
-    client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err)
+    match client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err) {
+        Ok(()) => Ok(()),
+        Err(ref err)
+            if err.sqlstate() == Some("42501") && fence::schema_already_current(client, kind)? =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(crate) fn init_all_schemas_tx(tx: &mut PgClient) -> Result<(), PgError> {
@@ -741,23 +750,6 @@ fn normalize_check_expr(expr: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn index_key_order_holds(name: &str, def: &str) -> bool {
-    let key_part = def.split(" where ").next().unwrap_or(def);
-    let ordered: &[&str] = if name == "brokkr_events_checkpoint_attempt_idx" {
-        &["run_id", "md5(", "seq"]
-    } else {
-        &["run_id", "seq"]
-    };
-    let mut cursor = 0usize;
-    for tok in ordered {
-        let Some(rel) = key_part[cursor..].find(tok) else {
-            return false;
-        };
-        cursor += rel + tok.len();
-    }
-    true
-}
-
 fn ensure_extra_indexes(
     tx: &mut PgClient,
     extra_indexes: &[ExtraIndexSpec],
@@ -771,13 +763,7 @@ fn ensure_extra_indexes(
         let params = [Some(schema.as_str()), Some(EVENT_TABLE), Some(spec.name)];
         if let Some(row) = tx.query(SELECT_INDEX_DEF_SQL, &params)?.rows.first() {
             let def = row.get_str(0)?.to_ascii_lowercase();
-            let valid = spec
-                .required_tokens
-                .iter()
-                .all(|tok| def.contains(tok.as_str()))
-                && !def.contains("envelope_json")
-                && index_key_order_holds(spec.name, &def);
-            if valid {
+            if fence::extra_index_def_valid(spec, &def) {
                 continue;
             }
             let drop_sql = format!(

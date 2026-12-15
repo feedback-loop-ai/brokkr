@@ -323,8 +323,8 @@ fn pg_unprepared_split_fence_fails_closed_and_never_queries_pg_control_system() 
     let _store_ro = PgStore::connect_read_only(&srv.config()).unwrap();
 
     let (started, wait) = seed_fenced_wait_pair(&log_s2, "run-unprep", "openai", "responses");
-    // Bypassing Journal / prepare_route_fence on a split topology fails closed.
-    let err = coord_s1
+    // Direct standalone port with a live split fence needs no manual prepare.
+    let ok = coord_s1
         .append_clear_fenced(
             "run-unprep",
             &[("openai", "responses")],
@@ -340,11 +340,41 @@ fn pg_unprepared_split_fence_fails_closed_and_never_queries_pg_control_system() 
                     .map(|()| wait.clone())
             },
         )
-        .unwrap_err();
-    assert_lock_proof_lost(&err);
+        .unwrap();
+    assert_eq!(ok.seq, 2);
     assert_eq!(
         log_s2.head("run-unprep").unwrap(),
-        (started.seq, started.event_hash)
+        (wait.seq, wait.event_hash)
+    );
+
+    // A dead standalone fence still fails closed without manual preparation.
+    let (started_dead, wait_dead) =
+        seed_fenced_wait_pair(&log_s2, "run-unprep-dead", "anthropic", "messages");
+    let key_dead = route_advisory_key("anthropic", "messages");
+    let err = coord_s1
+        .append_clear_fenced(
+            "run-unprep-dead",
+            &[("anthropic", "messages")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                let conn = srv.advisory_lock_holder(key_dead).unwrap();
+                srv.kill_connection(conn);
+                srv.wait_for_advisory_release(key_dead);
+                log_s2
+                    .append_envelopes(
+                        "run-unprep-dead",
+                        (started_dead.seq, &started_dead.event_hash),
+                        std::slice::from_ref(&wait_dead),
+                    )
+                    .map(|()| wait_dead.clone())
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Io(_)), "{err:?}");
+    assert_eq!(
+        log_s2.head("run-unprep-dead").unwrap(),
+        (started_dead.seq, started_dead.event_hash)
     );
     // Medium 1: pg_control_system() is never queried by any connect or fence path.
     assert!(

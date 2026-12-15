@@ -1701,7 +1701,7 @@ fn port_held_cooldown_persists_and_recovers_on_terminal_lag() {
 
 struct RolledBackProjection {
     inner: SqliteProjectionStore,
-    fail_on_seq: u64,
+    in_route_fence: Arc<AtomicBool>,
     remaining_failures: Arc<AtomicUsize>,
     attempts: Arc<AtomicUsize>,
     fs_root: std::path::PathBuf,
@@ -1714,13 +1714,11 @@ impl ProjectionStore for RolledBackProjection {
         manifest: Option<&Value>,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        if envelopes.iter().any(|e| e.seq == self.fail_on_seq) {
+        if self.in_route_fence.load(Ordering::SeqCst) {
             self.attempts.fetch_add(1, Ordering::SeqCst);
             let rem = self.remaining_failures.load(Ordering::SeqCst);
             if rem > 0 {
                 self.remaining_failures.store(rem - 1, Ordering::SeqCst);
-                // Simulate shared-tx rollback by removing the uncommitted seq
-                // from the FsEventLog so a retry can cleanly append it again.
                 let events_path = self.fs_root.join("runs").join(run_id).join("events.ndjson");
                 let text = fs::read_to_string(&events_path).unwrap();
                 let mut lines: Vec<&str> = text.lines().collect();
@@ -1731,9 +1729,10 @@ impl ProjectionStore for RolledBackProjection {
                 }
                 fs::write(&events_path, rebuilt).unwrap();
                 return Err(StoreError::Io(std::io::Error::other(
-                    "injected fence rollback",
+                    "injected route-fenced rollback",
                 )));
             }
+            self.in_route_fence.store(false, Ordering::SeqCst);
         }
         self.inner.apply_envelopes(run_id, manifest, envelopes)
     }
@@ -1745,11 +1744,16 @@ impl ProjectionStore for RolledBackProjection {
     }
 }
 
-struct SharedTxMarkerLog(FsEventLog);
+struct SharedTxMarkerLog {
+    inner: FsEventLog,
+    in_route_fence: Arc<AtomicBool>,
+    return_landed: Arc<AtomicBool>,
+    landed_hits: Arc<AtomicUsize>,
+}
 
 impl EventLog for SharedTxMarkerLog {
     fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
-        self.0.create_run(run_id, manifest)
+        self.inner.create_run(run_id, manifest)
     }
     fn create_run_with_events(
         &self,
@@ -1757,7 +1761,8 @@ impl EventLog for SharedTxMarkerLog {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.0.create_run_with_events(run_id, manifest, envelopes)
+        self.inner
+            .create_run_with_events(run_id, manifest, envelopes)
     }
     fn create_run_with_events_fenced(
         &self,
@@ -1766,7 +1771,7 @@ impl EventLog for SharedTxMarkerLog {
         envelopes: &[EventEnvelope],
         lease: brokkr_store::ports::ClaimLease<'_>,
     ) -> Result<(), StoreError> {
-        self.0
+        self.inner
             .create_run_with_events_fenced(run_id, manifest, envelopes, lease)
     }
     fn append_envelopes(
@@ -1775,7 +1780,19 @@ impl EventLog for SharedTxMarkerLog {
         expected_head: (u64, &str),
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.0.append_envelopes(run_id, expected_head, envelopes)
+        self.inner
+            .append_envelopes(run_id, expected_head, envelopes)?;
+        if self.in_route_fence.load(Ordering::SeqCst)
+            && self.return_landed.swap(false, Ordering::SeqCst)
+        {
+            self.landed_hits.fetch_add(1, Ordering::SeqCst);
+            self.in_route_fence.store(false, Ordering::SeqCst);
+            return Err(StoreError::FencedAppendLanded {
+                envelope: Box::new(envelopes[0].clone()),
+                source: Box::new(StoreError::Io(std::io::Error::other("coord commit lost"))),
+            });
+        }
+        Ok(())
     }
     fn import_run_stream(
         &self,
@@ -1783,132 +1800,230 @@ impl EventLog for SharedTxMarkerLog {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.0.import_run_stream(run_id, manifest, envelopes)
+        self.inner.import_run_stream(run_id, manifest, envelopes)
     }
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        self.0.head(run_id)
+        self.inner.head(run_id)
     }
     fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
-        self.0.read_stream(run_id, from_seq)
+        self.inner.read_stream(run_id, from_seq)
     }
     fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
-        self.0.manifest(run_id)
+        self.inner.manifest(run_id)
     }
     fn run_metadata(
         &self,
         run_id: &str,
     ) -> Result<Option<brokkr_store::ports::RunMetadata>, StoreError> {
-        self.0.run_metadata(run_id)
+        self.inner.run_metadata(run_id)
     }
     fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
-        self.0.run_claim_lease(run_id)
+        self.inner.run_claim_lease(run_id)
     }
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-        self.0.list_run_ids()
+        self.inner.list_run_ids()
+    }
+    fn prepare_route_fence(
+        &self,
+        _run_id: &str,
+        routes: &[(&str, &str)],
+    ) -> Result<(), StoreError> {
+        self.in_route_fence
+            .store(!routes.is_empty(), Ordering::SeqCst);
+        Ok(())
     }
     fn in_shared_fence_tx(&self, _run_id: &str) -> bool {
-        true
+        self.in_route_fence.load(Ordering::SeqCst)
+    }
+}
+
+fn seed_expired_wait_for_route_fenced_retry(
+    ws: &Path,
+    bundle: &Path,
+    fail_flag: &Path,
+    root: &Path,
+    tag: &str,
+    route_name: &str,
+) -> String {
+    let mut bjson: Value =
+        serde_json::from_str(&fs::read_to_string(bundle.join("bundle.json")).unwrap()).unwrap();
+    bjson["seats"]["intake"]["limits"] = json!({"max_attempts": 2});
+    fs::write(
+        bundle.join("bundle.json"),
+        serde_json::to_string(&bjson).unwrap(),
+    )
+    .unwrap();
+    let driver = bundle.parent().unwrap().join("fake_driver.py");
+    let drv_text = fs::read_to_string(&driver)
+        .unwrap()
+        .replace(r#""supports": []"#, r#""supports": [], "probe": True"#);
+    fs::write(&driver, drv_text).unwrap();
+
+    // Run once with `fail_flag` in a scratch journal to obtain the exact real
+    // `RunStarted`..`EffectStarted` prefix (with matching run_id + input_digest).
+    fs::write(fail_flag, "fail").unwrap();
+    let seed_root = root.parent().unwrap().join(format!("{tag}-seed"));
+    fs::create_dir_all(&seed_root).unwrap();
+    let mut noop = |_: &str| {};
+    let mut seed_eng = launch::start_in_journal(
+        launch_req(ws, bundle, seed_root.clone()),
+        new_run(tag),
+        open_fs_journal(&seed_root),
+        Some(seed_root.clone()),
+        &mut noop,
+    )
+    .unwrap();
+    let run_id = seed_eng.run_id.clone();
+    seed_eng.drive().unwrap();
+    let _ = fs::remove_file(fail_flag);
+
+    let seed_j = open_fs_journal(&seed_root);
+    let mf = seed_j.event_log().manifest(&run_id).unwrap();
+    let evs = seed_j.load_verified(&run_id).unwrap();
+    let prefix = &evs[0..4];
+    let effect_id = prefix[2].payload["effect_id"].as_str().unwrap().to_string();
+    let attempt_id = prefix[3].attempt_id.clone().unwrap();
+
+    let j = open_fs_journal(root);
+    j.event_log()
+        .create_run_with_events(&run_id, &mf, prefix)
+        .unwrap();
+    j.reindex().unwrap();
+    j.append_event(
+        &run_id,
+        NewEvent {
+            event_type: EventType::EffectFailed,
+            payload: json!({
+                "effect_id": effect_id,
+                "error": "rate limited",
+                "waits": [{
+                    "provider": route_name,
+                    "route": route_name,
+                    "until": "2020-01-01T00:01:00Z",
+                    "words": "rate_limit: slow down",
+                    "retry_after_seconds": 30,
+                    "seconds": 30,
+                    "rounds": 1
+                }]
+            }),
+            causation_id: Some(&prefix[3].event_id),
+            attempt_id: Some(&attempt_id),
+            ts: "2020-01-01T00:00:04Z",
+        },
+    )
+    .unwrap();
+    run_id
+}
+struct RouteFencedCase {
+    _dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    run_id: String,
+    engine: brokkr_runtime::Engine,
+    attempts: Arc<AtomicUsize>,
+    landed_hits: Arc<AtomicUsize>,
+}
+
+fn setup_route_fenced_case(
+    tag: &str,
+    agent: &str,
+    remaining_failures: usize,
+    return_landed: bool,
+) -> RouteFencedCase {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let flag = dir.path().join("fail-flag");
+    let bundle = write_parity_bundle(&ws, &dir.path().join("bundle"), agent, Some(&flag));
+    let root = dir.path().join("fs-root");
+    fs::create_dir_all(&root).unwrap();
+    let run_id = seed_expired_wait_for_route_fenced_retry(&ws, &bundle, &flag, &root, tag, agent);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let landed_hits = Arc::new(AtomicUsize::new(0));
+    let in_fence = Arc::new(AtomicBool::new(false));
+    let journal: DynJournal = Journal::new(
+        Box::new(SharedTxMarkerLog {
+            inner: FsEventLog::open(root.join("runs")).unwrap(),
+            in_route_fence: Arc::clone(&in_fence),
+            return_landed: Arc::new(AtomicBool::new(return_landed)),
+            landed_hits: Arc::clone(&landed_hits),
+        }),
+        Box::new(RolledBackProjection {
+            inner: SqliteProjectionStore::open(root.join("index.db")).unwrap(),
+            in_route_fence: Arc::clone(&in_fence),
+            remaining_failures: Arc::new(AtomicUsize::new(remaining_failures)),
+            attempts: Arc::clone(&attempts),
+            fs_root: root.clone(),
+        }),
+        Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
+    );
+    let engine = launch::resume_in_journal(
+        launch_req(&ws, &bundle, root.clone()),
+        &run_id,
+        journal,
+        Some(root.clone()),
+    )
+    .unwrap();
+    RouteFencedCase {
+        _dir: dir,
+        root,
+        run_id,
+        engine,
+        attempts,
+        landed_hits,
     }
 }
 
 #[test]
 fn port_fenced_append_rolled_back_retries_without_treating_as_landed() {
-    // Subcase A: transient FencedAppendRolledBack -> Engine::resolve_append_error
-    // treats the event as NOT landed, retries once, and completes the run cleanly.
-    let dir_ok = tempfile::tempdir().unwrap();
-    let ws_ok = dir_ok.path().join("ws");
-    fs::create_dir_all(&ws_ok).unwrap();
-    let bundle_ok = write_parity_bundle(&ws_ok, &dir_ok.path().join("b-rb-ok"), "s2b-rb-ok", None);
-    let root_ok = dir_ok.path().join("fs-rb-ok");
-    fs::create_dir_all(&root_ok).unwrap();
-    let attempts_ok = Arc::new(AtomicUsize::new(0));
-    let journal_ok: DynJournal = Journal::new(
-        Box::new(SharedTxMarkerLog(
-            FsEventLog::open(root_ok.join("runs")).unwrap(),
-        )),
-        Box::new(RolledBackProjection {
-            inner: SqliteProjectionStore::open(root_ok.join("index.db")).unwrap(),
-            fail_on_seq: 2,
-            remaining_failures: Arc::new(AtomicUsize::new(1)),
-            attempts: Arc::clone(&attempts_ok),
-            fs_root: root_ok.clone(),
-        }),
-        Box::new(SqliteCoordinationStore::open(root_ok.join("queue.db")).unwrap()),
-    );
-    let req_ok = launch_req(&ws_ok, &bundle_ok, root_ok.clone());
-    let mut noop = |_: &str| {};
-    let mut engine_ok = launch::start_in_journal(
-        req_ok,
-        new_run("rb-retry-ok"),
-        journal_ok,
-        Some(root_ok.clone()),
-        &mut noop,
-    )
-    .unwrap();
-    let run_ok = engine_ok.run_id.clone();
-    engine_ok.drive().unwrap();
+    // Subcase A: transient FencedAppendRolledBack on a route-fenced retry append
+    // (non-empty routes -> Journal::append_clear_fenced) retries once and completes.
+    let mut ok_case = setup_route_fenced_case("rb-ok", "s2b-rb-ok", 1, false);
+    ok_case.engine.drive().unwrap();
     assert_eq!(
-        attempts_ok.load(Ordering::SeqCst),
+        ok_case.attempts.load(Ordering::SeqCst),
         2,
-        "must retry once after FencedAppendRolledBack"
+        "must retry once on route-fenced FencedAppendRolledBack"
     );
-    let verify_ok = open_fs_journal(&root_ok);
-    assert!(verify_ok.load_verified(&run_ok).unwrap().len() >= 2);
+    assert!(
+        open_fs_journal(&ok_case.root)
+            .load_verified(&ok_case.run_id)
+            .unwrap()
+            .len()
+            > 5
+    );
 
-    // Subcase B: persistent FencedAppendRolledBack -> Engine retries once and
-    // surfaces FencedAppendRolledBack without treating the rolled-back event as landed.
-    let dir_err = tempfile::tempdir().unwrap();
-    let ws_err = dir_err.path().join("ws");
-    fs::create_dir_all(&ws_err).unwrap();
-    let bundle_err = write_parity_bundle(
-        &ws_err,
-        &dir_err.path().join("b-rb-err"),
-        "s2b-rb-err",
-        None,
-    );
-    let root_err = dir_err.path().join("fs-rb-err");
-    fs::create_dir_all(&root_err).unwrap();
-    let attempts_err = Arc::new(AtomicUsize::new(0));
-    let journal_err: DynJournal = Journal::new(
-        Box::new(SharedTxMarkerLog(
-            FsEventLog::open(root_err.join("runs")).unwrap(),
-        )),
-        Box::new(RolledBackProjection {
-            inner: SqliteProjectionStore::open(root_err.join("index.db")).unwrap(),
-            fail_on_seq: 2,
-            remaining_failures: Arc::new(AtomicUsize::new(5)),
-            attempts: Arc::clone(&attempts_err),
-            fs_root: root_err.clone(),
-        }),
-        Box::new(SqliteCoordinationStore::open(root_err.join("queue.db")).unwrap()),
-    );
-    let req_err = launch_req(&ws_err, &bundle_err, root_err.clone());
-    let mut engine_err = launch::start_in_journal(
-        req_err,
-        new_run("rb-retry-err"),
-        journal_err,
-        Some(root_err.clone()),
-        &mut noop,
-    )
-    .unwrap();
-    let run_err = engine_err.run_id.clone();
-    let err = engine_err.drive().unwrap_err();
+    // Subcase B: persistent FencedAppendRolledBack on the route-fenced retry append
+    // retries once and surfaces FencedAppendRolledBack without recording seq 6.
+    let mut err_case = setup_route_fenced_case("rb-err", "s2b-rb-err", 5, false);
+    let err = err_case.engine.drive().unwrap_err();
     assert!(
         matches!(
             &err,
-            EngineError::Store(StoreError::FencedAppendRolledBack { run_id, .. }) if run_id == &run_err
+            EngineError::Store(StoreError::FencedAppendRolledBack { run_id, .. })
+                if run_id == &err_case.run_id
         ),
-        "expected FencedAppendRolledBack, got: {err:?}"
+        "expected FencedAppendRolledBack on route-fenced append, got: {err:?}"
     );
+    assert_eq!(err_case.attempts.load(Ordering::SeqCst), 2);
     assert_eq!(
-        attempts_err.load(Ordering::SeqCst),
-        2,
-        "must attempt initial + retry"
+        open_fs_journal(&err_case.root)
+            .load_verified(&err_case.run_id)
+            .unwrap()
+            .len(),
+        5,
+        "rolled-back route-fenced event must not be recorded in the event log"
     );
-    let verify_err = open_fs_journal(&root_err);
-    assert_eq!(
-        verify_err.load_verified(&run_err).unwrap().len(),
-        1,
-        "rolled-back event must not be recorded in the event log"
+
+    // Subcase C: FencedAppendLanded on a route-fenced append is accepted as
+    // landed by Engine::append_clear_of without retrying and completes cleanly.
+    let mut landed_case = setup_route_fenced_case("rb-l", "s2b-rb-l", 0, true);
+    landed_case.engine.drive().unwrap();
+    assert_eq!(landed_case.landed_hits.load(Ordering::SeqCst), 1);
+    assert!(
+        open_fs_journal(&landed_case.root)
+            .load_verified(&landed_case.run_id)
+            .unwrap()
+            .len()
+            > 5
     );
 }

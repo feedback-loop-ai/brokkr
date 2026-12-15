@@ -59,6 +59,17 @@ pub(super) fn parse_startup_params(body: &[u8]) -> StartupParams {
 }
 
 pub(super) fn check_role_acl(db: &MockDb, user: &str, norm: &str) -> Option<SqlRes> {
+    if db.denied_ddl_roles.contains(user)
+        && (norm.starts_with("CREATE ")
+            || norm.starts_with("ALTER ")
+            || norm.starts_with("DROP ")
+            || norm.starts_with("LOCK TABLE"))
+    {
+        return Some(Err((
+            "42501".into(),
+            format!("permission denied for schema DDL by role {user}"),
+        )));
+    }
     let table = if norm.starts_with("INSERT INTO brokkr_events") {
         "brokkr_events"
     } else if norm.starts_with("INSERT INTO brokkr_projected_events") {
@@ -76,6 +87,34 @@ pub(super) fn check_role_acl(db: &MockDb, user: &str, norm: &str) -> Option<SqlR
         )));
     }
     None
+}
+
+pub(super) fn exec_try_advisory_xact(
+    db: &mut MockDb,
+    locks: &(Mutex<super::LockTable>, Condvar),
+    conn_id: u64,
+    key: i64,
+) -> SqlRes {
+    let (lock, _) = locks;
+    let mut table = lock.lock().unwrap();
+    let ok = if matches!(table.held.get(&key), Some(&(o, _)) if o != conn_id) {
+        false
+    } else {
+        table
+            .held
+            .entry(key)
+            .and_modify(|(_, count)| *count += 1)
+            .or_insert((conn_id, 1));
+        true
+    };
+    drop(table);
+    if ok {
+        db.advisory_xact_locks.push((conn_id, key));
+    }
+    Ok((
+        vec![vec![Some(if ok { "t" } else { "f" }.into())]],
+        "SELECT 1".into(),
+    ))
 }
 
 enum EpochLockMode {
@@ -204,11 +243,11 @@ pub(super) fn wait_for_epoch_waiter(
 }
 
 pub(super) fn is_bump_epoch_sql(norm: &str) -> bool {
-    norm.starts_with("INSERT INTO brokkr_fence_epochs (subject, epoch)")
+    norm.starts_with("INSERT INTO brokkr_fence_epochs (subject, epoch")
 }
 
 pub(super) fn is_lock_epoch_share_sql(norm: &str) -> bool {
-    norm == "SELECT epoch FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE"
+    norm == "SELECT epoch, cooldown_until FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE"
 }
 
 pub(super) fn apply_bump_epoch(db: &mut MockDb, schema: &str, params: &[Option<String>]) -> SqlRes {
@@ -216,12 +255,25 @@ pub(super) fn apply_bump_epoch(db: &mut MockDb, schema: &str, params: &[Option<S
         return Ok((Vec::new(), "INSERT 0 0".into()));
     }
     let subject = pstr(params, 0).to_string();
-    let entry = db
-        .fence_epochs
-        .entry((schema.to_string(), subject))
-        .or_insert(0);
+    let key = (schema.to_string(), subject);
+    let entry = db.fence_epochs.entry(key.clone()).or_insert(0);
     *entry += 1;
-    Ok((vec![vec![Some(entry.to_string())]], "INSERT 0 1".into()))
+    let new_epoch = *entry;
+    let until_entry = db.fence_cooldown_until.entry(key).or_insert(0);
+    if let Some(Some(raw)) = params.get(1) {
+        let candidate: i64 = raw.parse().expect("cooldown_until i64 param");
+        if candidate > *until_entry {
+            *until_entry = candidate;
+        }
+    }
+    let until_val = *until_entry;
+    Ok((
+        vec![vec![
+            Some(new_epoch.to_string()),
+            Some(until_val.to_string()),
+        ]],
+        "INSERT 0 1".into(),
+    ))
 }
 
 pub(super) fn apply_lock_epoch_share(
@@ -230,10 +282,14 @@ pub(super) fn apply_lock_epoch_share(
     params: &[Option<String>],
 ) -> SqlRes {
     let subject = pstr(params, 0).to_string();
+    let key = (schema.to_string(), subject);
     let rows = db
         .fence_epochs
-        .get(&(schema.to_string(), subject))
-        .map(|epoch| vec![vec![Some(epoch.to_string())]])
+        .get(&key)
+        .map(|epoch| {
+            let until = db.fence_cooldown_until.get(&key).copied().unwrap_or(0);
+            vec![vec![Some(epoch.to_string()), Some(until.to_string())]]
+        })
         .unwrap_or_default();
     Ok((rows, "SELECT".into()))
 }

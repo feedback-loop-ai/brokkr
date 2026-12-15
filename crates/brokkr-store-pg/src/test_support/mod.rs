@@ -194,7 +194,9 @@ pub struct MockDb {
     pub on_query: Option<(String, QueryHook)>,
     pub on_query_unlocked: Option<(String, Arc<dyn Fn() + Send + Sync>)>,
     pub fence_epochs: BTreeMap<(String, String), i64>,
+    pub(super) fence_cooldown_until: BTreeMap<(String, String), i64>,
     pub denied_insert_roles: BTreeSet<(String, String)>,
+    pub(crate) denied_ddl_roles: BTreeSet<String>,
     pub system_identifier: String,
     pub database_oid: u32,
 }
@@ -790,6 +792,9 @@ fn exec_sql(
         acquire_advisory_lock(locks, conn_id, key);
         return Ok((vec![vec![Some(String::new())]], "SELECT 1".into()));
     }
+    if norm == "SELECT pg_try_advisory_xact_lock($1::bigint)" {
+        return fence_sql::exec_try_advisory_xact(&mut db, locks, conn_id, pi64(params, 0));
+    }
     if norm == "SELECT pg_try_advisory_lock($1::bigint)" {
         let key = pi64(params, 0);
         drop(db);
@@ -816,6 +821,9 @@ fn exec_sql(
     }
     let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
     capture_rollback_base(&mut db, tx, is_read_only);
+    if let Some(res) = fence_sql::check_role_acl(&db, &tx.user, &norm) {
+        return res;
+    }
     if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
         return res;
     }
@@ -828,9 +836,6 @@ fn exec_sql(
         drop(db);
         hook();
         db = db_arc.lock().unwrap();
-    }
-    if let Some(res) = fence_sql::check_role_acl(&db, &tx.user, &norm) {
-        return res;
     }
     let read_view: &mut MockDb = if is_read_only {
         tx.rr_snapshot.as_mut().unwrap_or(&mut db)
