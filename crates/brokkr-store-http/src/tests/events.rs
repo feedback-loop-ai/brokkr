@@ -470,7 +470,7 @@ fn reindex_retains_a_run_projected_by_a_peer_during_the_request() {
             let Reply::Whole(status, body) = old_snapshot.unwrap_or_else(answer) else {
                 panic!("expected a whole response");
             };
-            crate::server::http::write_answer(&mut stream, status, &body).unwrap();
+            crate::server::http::write_answer(&mut stream, status, &body, None).unwrap();
         }),
     )));
     let reindexing = served.client(Scope::Admin);

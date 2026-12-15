@@ -151,10 +151,10 @@ fn scope_required(op: Op) -> Scope {
             | ClaimOp::ReclaimPort
             | ClaimOp::FailPort
             | ClaimOp::ReconcileLink
-            | ClaimOp::ReconcileReclaim
-            | ClaimOp::AdoptPort
-            | ClaimOp::SpawnPort,
+            | ClaimOp::ReconcileReclaim,
         )
+        | Op::AdoptPort
+        | Op::SpawnPort
         | Op::Entry(EntryOp::Latch)
         | Op::Cooldown(
             CooldownOp::ApplyCooldowns
@@ -165,9 +165,9 @@ fn scope_required(op: Op) -> Scope {
             | CooldownOp::MarkPending
             | CooldownOp::MarkPendingWriter
             | CooldownOp::ClearPendingWriter
-            | CooldownOp::SyncPending
             | CooldownOp::ClearPending,
         )
+        | Op::SyncPending
         | Op::Lift(LiftOp::GrantLifts | LiftOp::MarkLiftHandled)
         | Op::Lock(_) => Scope::Worker,
     }

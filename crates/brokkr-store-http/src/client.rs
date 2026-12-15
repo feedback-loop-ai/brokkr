@@ -10,6 +10,8 @@
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader};
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
@@ -22,7 +24,7 @@ use ureq::http::Response;
 use ureq::{Agent, Body};
 use uuid::Uuid;
 
-use crate::body::{FenceReq, LockReply, Refusal, LOCK_HEADER};
+use crate::body::{FenceReq, LockReply, Refusal, BODY_MAX_HEADER, LOCK_HEADER};
 use crate::endpoint::Endpoint;
 use crate::op::{LockOp, Op};
 use crate::wire::WireError;
@@ -64,6 +66,7 @@ struct Client {
     agent: Agent,
     fences: Mutex<Vec<Fence>>,
     locks: Mutex<Vec<Uuid>>,
+    body_max: AtomicUsize,
 }
 
 /// A route fence standing on one thread while its fenced append runs.
@@ -97,10 +100,10 @@ impl Drop for StandingFence<'_> {
     }
 }
 
-/// Result of one POST call when the caller can split a 413 payload.
+/// Result of one POST call when the caller can handle a 413 refusal.
 pub(crate) enum CallOutcome<R> {
     Ok(R),
-    TooLarge { body_len: usize, err: StoreError },
+    TooLarge(StoreError),
 }
 
 /// What a lock request came to on the client.
@@ -154,6 +157,7 @@ impl HttpStore {
                 agent: Agent::new_with_config(config.build()),
                 fences: Mutex::new(Vec::new()),
                 locks: Mutex::new(Vec::new()),
+                body_max: AtomicUsize::new(0),
             }),
         }
     }
@@ -175,12 +179,14 @@ impl HttpStore {
         if !proofs.is_empty() {
             request = request.header(LOCK_HEADER, proofs.join(","));
         }
-        request
+        let response = request
             .send(body)
             .map_err(|source| HttpStoreError::Transport {
                 op: op.name(),
                 source,
-            })
+            })?;
+        self.inner.observe_body_max(&response);
+        Ok(response)
     }
 
     /// POST `req` to `op`, without reading the answer.
@@ -189,8 +195,18 @@ impl HttpStore {
         self.post_bytes(op, &body)
     }
 
-    /// Call `op` with `req`, surfacing HTTP 413 with the serialized byte length
-    /// so chunkable requests can split to fit the upstream `body_max`.
+    /// The upstream server's advertised `body_max`, once observed.
+    pub(crate) fn body_max(&self) -> Option<usize> {
+        self.inner.body_max()
+    }
+
+    /// Whether this client currently holds any lock proof on the upstream server.
+    pub(crate) fn has_locks(&self) -> bool {
+        !self.inner.locks().is_empty()
+    }
+
+    /// Call `op` with `req`, surfacing HTTP 413 so chunkable requests can adapt
+    /// to the upstream `body_max`.
     pub(crate) fn call_sized<Q: Serialize, R: DeserializeOwned>(
         &self,
         op: Op,
@@ -202,10 +218,7 @@ impl HttpStore {
         let body = read(op, &mut response)?;
         match status {
             200 => decode(op, &body).map(CallOutcome::Ok),
-            413 => Ok(CallOutcome::TooLarge {
-                body_len: payload.len(),
-                err: refused(op, status, &body),
-            }),
+            413 => Ok(CallOutcome::TooLarge(refused(op, status, &body))),
             _ => Err(refused(op, status, &body)),
         }
     }
@@ -218,7 +231,7 @@ impl HttpStore {
     ) -> Result<R, StoreError> {
         match self.call_sized(op, req)? {
             CallOutcome::Ok(value) => Ok(value),
-            CallOutcome::TooLarge { err, .. } => Err(err),
+            CallOutcome::TooLarge(err) => Err(err),
         }
     }
 
@@ -314,6 +327,21 @@ impl HttpStore {
 impl Client {
     fn locks(&self) -> std::sync::MutexGuard<'_, Vec<Uuid>> {
         self.locks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn body_max(&self) -> Option<usize> {
+        NonZeroUsize::new(self.body_max.load(Ordering::Relaxed)).map(NonZeroUsize::get)
+    }
+
+    fn observe_body_max(&self, response: &Response<Body>) {
+        if let Some(limit) = response
+            .headers()
+            .get(BODY_MAX_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|text| text.parse::<NonZeroUsize>().ok())
+        {
+            self.body_max.store(limit.get(), Ordering::Relaxed);
+        }
     }
 }
 

@@ -1,6 +1,10 @@
 # produced by quality/measure.sh with cargo-public-api 0.52.0 on nightly-2026-09-05, -sss
 pub mod brokkr_store_http
 pub enum brokkr_store_http::HttpStoreError
+pub brokkr_store_http::HttpStoreError::BodyTooLarge
+pub brokkr_store_http::HttpStoreError::BodyTooLarge::body_max: usize
+pub brokkr_store_http::HttpStoreError::BodyTooLarge::bytes: usize
+pub brokkr_store_http::HttpStoreError::BodyTooLarge::op: &'static str
 pub brokkr_store_http::HttpStoreError::Cleartext(alloc::string::String)
 pub brokkr_store_http::HttpStoreError::Decode
 pub brokkr_store_http::HttpStoreError::Decode::op: &'static str

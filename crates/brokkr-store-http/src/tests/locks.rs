@@ -558,7 +558,7 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
         PendingReadReq, ReadReq, RunReq, SpawnReq, StepReq, StreamReq, SyncPendingReq,
         SyncPendingScope,
     };
-    use crate::op::{ClaimOp, CooldownOp, LockOp, LogOp, Op, ProjectionOp};
+    use crate::op::{ClaimOp, LockOp, LogOp, Op, ProjectionOp};
 
     let run = || "r1".to_owned();
     let stream = || StreamReq {
@@ -619,7 +619,7 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
             run_id: run(),
         })
         .unwrap(),
-        Op::Claim(ClaimOp::AdoptPort) => serde_json::to_vec(&AdoptReq {
+        Op::AdoptPort => serde_json::to_vec(&AdoptReq {
             step: StepReq {
                 lease: lease(),
                 reason: "r".to_owned(),
@@ -628,7 +628,7 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
             pin: None,
         })
         .unwrap(),
-        Op::Claim(ClaimOp::SpawnPort) => serde_json::to_vec(&SpawnReq {
+        Op::SpawnPort => serde_json::to_vec(&SpawnReq {
             step: StepReq {
                 lease: lease(),
                 reason: "r".to_owned(),
@@ -636,7 +636,7 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
             pin: None,
         })
         .unwrap(),
-        Op::Cooldown(CooldownOp::SyncPending) => serde_json::to_vec(&SyncPendingReq {
+        Op::SyncPending => serde_json::to_vec(&SyncPendingReq {
             scope: SyncPendingScope::All,
         })
         .unwrap(),
@@ -682,10 +682,10 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
             | ClaimOp::ClaimLeaseStands
             | ClaimOp::ReclaimPort
             | ClaimOp::FailPort
-            | ClaimOp::ReconcileReclaim
-            | ClaimOp::AdoptPort
-            | ClaimOp::SpawnPort,
+            | ClaimOp::ReconcileReclaim,
         )
+        | Op::AdoptPort
+        | Op::SpawnPort
         | Op::Entry(EntryOp::Latch)
         | Op::Lock(LockOp::Dispatch) => (true, false, false, false),
         Op::Cooldown(
@@ -712,11 +712,9 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
             | EntryOp::Spawned,
         )
         | Op::Cooldown(
-            CooldownOp::ActiveCooldowns
-            | CooldownOp::PendingRuns
-            | CooldownOp::SyncPending
-            | CooldownOp::EndProbe,
+            CooldownOp::ActiveCooldowns | CooldownOp::PendingRuns | CooldownOp::EndProbe,
         )
+        | Op::SyncPending
         | Op::Lift(LiftOp::LiftHighWater) => (false, false, false, false),
     }
 }

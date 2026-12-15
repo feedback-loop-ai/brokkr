@@ -27,8 +27,8 @@ use crate::body::{
     LinkReq, ManifestReq, MarkReq, NowReq, PendingReadReq, PidReq, ReadReq, RebuildReq, RoundReq,
     RunReq, SettleReq, StepReq, StreamReq, WriterMarkReq, WriterReq,
 };
-use crate::lock_subject::{DecodedAdopt, DecodedSpawn, RawClaimOp, RawCooldownOp};
-use crate::op::{EntryOp, LiftOp, LogOp, ProjectionOp};
+use crate::lock_subject::{DecodedAdopt, DecodedSpawn};
+use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, ProjectionOp};
 use crate::wire::{
     cooldowns_of, waits_from, PortRefusal, Text, WireCandidate, WireCooldownApply, WireDisposal,
     WireEffectLifts, WireError, WireHeld, WireQueueEntry, WireRoundAppend,
@@ -101,11 +101,11 @@ fn journal(
 pub(crate) enum WorkOp {
     Log(LogOp),
     Projection(ProjectionOp),
-    Claim(RawClaimOp),
+    Claim(ClaimOp),
     AdoptPort(DecodedAdopt),
     SpawnPort(DecodedSpawn),
     Entry(EntryOp),
-    Cooldown(RawCooldownOp),
+    Cooldown(CooldownOp),
     SyncPending,
     Lift(LiftOp),
 }
@@ -356,20 +356,20 @@ fn spawn_port(
     })
 }
 
-fn claim(coordination: &dyn CoordinationStore, op: RawClaimOp, body: &[u8]) -> DispatchReply {
+fn claim(coordination: &dyn CoordinationStore, op: ClaimOp, body: &[u8]) -> DispatchReply {
     let c = coordination;
     match op {
-        RawClaimOp::ClaimCandidates => answer(body, |r: AskReq| candidates(c, &r)),
-        RawClaimOp::ClaimNext => answer(body, |r: ClaimReq| claim_judged(c, r)),
-        RawClaimOp::DispatchHold => answer(body, |r: PidReq| c.dispatch_hold(r.pid).map(|g| g.0)),
-        RawClaimOp::DispatchHolder => answer(body, |_: Empty| {
+        ClaimOp::ClaimCandidates => answer(body, |r: AskReq| candidates(c, &r)),
+        ClaimOp::ClaimNext => answer(body, |r: ClaimReq| claim_judged(c, r)),
+        ClaimOp::DispatchHold => answer(body, |r: PidReq| c.dispatch_hold(r.pid).map(|g| g.0)),
+        ClaimOp::DispatchHolder => answer(body, |_: Empty| {
             c.dispatch_holder()
                 .map(|holder| holder.map(|(generation, pid, at)| (generation.0, pid, at)))
         }),
-        RawClaimOp::ClaimLeaseStands => answer(body, |r: LeaseReq| {
+        ClaimOp::ClaimLeaseStands => answer(body, |r: LeaseReq| {
             c.claim_lease_stands(r.entry(), &r.worker, r.generation())
         }),
-        RawClaimOp::LinkPort => answer(body, |r: LinkReq| {
+        ClaimOp::LinkPort => answer(body, |r: LinkReq| {
             let lease = &r.step.lease;
             c.queue_link_port(
                 lease.entry(),
@@ -379,7 +379,7 @@ fn claim(coordination: &dyn CoordinationStore, op: RawClaimOp, body: &[u8]) -> D
                 &r.step.reason,
             )
         }),
-        RawClaimOp::ReclaimPort => answer(body, |r: StepReq| {
+        ClaimOp::ReclaimPort => answer(body, |r: StepReq| {
             c.queue_reclaim_port(
                 r.lease.entry(),
                 &r.lease.worker,
@@ -387,7 +387,7 @@ fn claim(coordination: &dyn CoordinationStore, op: RawClaimOp, body: &[u8]) -> D
                 &r.reason,
             )
         }),
-        RawClaimOp::FailPort => answer(body, |r: FailReq| {
+        ClaimOp::FailPort => answer(body, |r: FailReq| {
             let lease = &r.step.lease;
             let refused = r.refused.map(Into::into);
             c.queue_fail_port(
@@ -400,7 +400,7 @@ fn claim(coordination: &dyn CoordinationStore, op: RawClaimOp, body: &[u8]) -> D
             )
             .map(WireDisposal::from)
         }),
-        RawClaimOp::ReconcileLink => answer(body, |r: LinkReq| {
+        ClaimOp::ReconcileLink => answer(body, |r: LinkReq| {
             let lease = &r.step.lease;
             c.queue_reconcile_link(
                 lease.entry(),
@@ -410,7 +410,7 @@ fn claim(coordination: &dyn CoordinationStore, op: RawClaimOp, body: &[u8]) -> D
                 &r.step.reason,
             )
         }),
-        RawClaimOp::ReconcileReclaim => answer(body, |r: StepReq| {
+        ClaimOp::ReconcileReclaim => answer(body, |r: StepReq| {
             c.queue_reconcile_reclaim(
                 r.lease.entry(),
                 &r.lease.worker,
@@ -483,24 +483,24 @@ fn round(req: &RoundReq) -> CooldownRound<'_> {
     }
 }
 
-fn cooldown(coordination: &dyn CoordinationStore, op: RawCooldownOp, body: &[u8]) -> DispatchReply {
+fn cooldown(coordination: &dyn CoordinationStore, op: CooldownOp, body: &[u8]) -> DispatchReply {
     let c = coordination;
     match op {
-        RawCooldownOp::ActiveCooldowns => answer(body, |r: NowReq| {
+        CooldownOp::ActiveCooldowns => answer(body, |r: NowReq| {
             c.active_cooldowns(&r.now).map(|rows| cooldowns_of(&rows))
         }),
-        RawCooldownOp::ApplyCooldowns => answer(body, |r: EnvelopesReq| {
+        CooldownOp::ApplyCooldowns => answer(body, |r: EnvelopesReq| {
             c.apply_cooldowns(&r.run_id, &r.envelopes)
         }),
-        RawCooldownOp::ApplyCooldownsCounted => answer(body, |r: EnvelopesReq| {
+        CooldownOp::ApplyCooldownsCounted => answer(body, |r: EnvelopesReq| {
             c.apply_cooldowns_counted(&r.run_id, &r.envelopes)
                 .map(WireCooldownApply::from)
         }),
-        RawCooldownOp::CooldownRounds => answer(body, |r: crate::body::SiteReq| {
+        CooldownOp::CooldownRounds => answer(body, |r: crate::body::SiteReq| {
             c.cooldown_rounds(&r.run_id, r.event_seq, &r.site)
                 .map(|rows| cooldowns_of(&rows))
         }),
-        RawCooldownOp::CooldownHeldRounds => answer(body, |r: crate::body::SiteReq| {
+        CooldownOp::CooldownHeldRounds => answer(body, |r: crate::body::SiteReq| {
             c.cooldown_held_rounds(&r.run_id, r.event_seq, &r.site)
                 .map(|rounds| {
                     rounds
@@ -509,29 +509,27 @@ fn cooldown(coordination: &dyn CoordinationStore, op: RawCooldownOp, body: &[u8]
                         .collect::<BTreeMap<_, _>>()
                 })
         }),
-        RawCooldownOp::AppendRound => answer(body, |r: RoundReq| {
+        CooldownOp::AppendRound => answer(body, |r: RoundReq| {
             c.append_round(round(&r), r.held.map(Into::into))
                 .map(WireRoundAppend::from)
         }),
-        RawCooldownOp::EndProbe => {
-            answer(body, |r: EndProbeReq| c.end_probe(None, r.answered, r.now))
-        }
-        RawCooldownOp::SettleProbeHolds => answer(body, |r: SettleReq| {
+        CooldownOp::EndProbe => answer(body, |r: EndProbeReq| c.end_probe(None, r.answered, r.now)),
+        CooldownOp::SettleProbeHolds => answer(body, |r: SettleReq| {
             c.check_probe_holds(&r.run_id, &r.settled)
         }),
-        RawCooldownOp::MarkPending => {
+        CooldownOp::MarkPending => {
             answer(body, |r: MarkReq| c.mark_cooldown_pending(&r.run_id, r.seq))
         }
-        RawCooldownOp::MarkPendingWriter => answer(body, |r: WriterMarkReq| {
+        CooldownOp::MarkPendingWriter => answer(body, |r: WriterMarkReq| {
             c.mark_cooldown_pending_writer(&r.mark.run_id, r.mark.seq, &r.writer_id)
         }),
-        RawCooldownOp::ClearPendingWriter => answer(body, |r: WriterReq| {
+        CooldownOp::ClearPendingWriter => answer(body, |r: WriterReq| {
             c.clear_cooldown_pending_writer(&r.run_id, &r.writer_id)
         }),
-        RawCooldownOp::ClearPending => answer(body, |r: MarkReq| {
+        CooldownOp::ClearPending => answer(body, |r: MarkReq| {
             c.clear_cooldown_pending(&r.run_id, r.seq)
         }),
-        RawCooldownOp::PendingRuns => answer(body, |_: Empty| c.pending_cooldown_runs()),
+        CooldownOp::PendingRuns => answer(body, |_: Empty| c.pending_cooldown_runs()),
     }
 }
 

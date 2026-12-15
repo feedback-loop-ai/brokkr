@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 
 use uuid::Uuid;
 
-use crate::body::LOCK_HEADER;
+use crate::body::{BODY_MAX_HEADER, LOCK_HEADER};
 
 /// The largest request head read, in bytes.
 const HEAD_MAX: usize = 16 * 1024;
@@ -227,14 +227,26 @@ fn read_body(stream: &mut impl Read, mut body: Vec<u8>, length: usize) -> Result
     Ok(body)
 }
 
-/// Write a whole answer and close it.
-pub(crate) fn write_answer(stream: &mut impl Write, status: Status, body: &[u8]) -> io::Result<()> {
+/// Write a whole answer and close it, advertising `body_max` when provided.
+pub(crate) fn write_answer(
+    stream: &mut impl Write,
+    status: Status,
+    body: &[u8],
+    body_max: Option<usize>,
+) -> io::Result<()> {
     let (code, reason) = status.line();
-    let head = format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
+    let head = match body_max {
+        Some(limit) => format!(
+            "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             {BODY_MAX_HEADER}: {limit}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ),
+        None => format!(
+            "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        ),
+    };
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
