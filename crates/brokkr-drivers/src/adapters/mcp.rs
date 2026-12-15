@@ -55,7 +55,7 @@ use crate::transcript::{DshHome, DshHomeError};
 mod admit;
 mod agy;
 mod hands_command;
-mod host_config;
+pub(crate) mod host_config;
 mod qoder;
 use admit::admit;
 pub(crate) use admit::admits;
@@ -63,6 +63,7 @@ pub(super) use agy::{agy_boxing, agy_resumes, agy_set};
 use hands_command::boxed_command;
 pub(crate) use hands_command::boxed_hands;
 pub use host_config::host_config_root;
+pub(crate) use host_config::{create_ultra_stage_dir, StageRootError, UltraStageDir};
 pub(super) use qoder::qoder_set;
 
 /// The MCP document of the empty server set, exactly as U0 measured it

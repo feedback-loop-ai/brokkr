@@ -305,7 +305,7 @@ impl HarnessDriver for ClaudeDriver {
             ctx.seat,
             ctx.session,
             ctx.input,
-            ctx.bindings,
+            &ctx.secrets.current(),
             None,
         )
     }

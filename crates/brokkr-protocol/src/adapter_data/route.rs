@@ -7,6 +7,13 @@ use super::AdapterKind;
 
 use crate::native_controls::descriptor::DSH_DEFAULT_ROUTE as DSH_PROVIDER;
 
+/// Pi's Google AI Ultra OAuth route.
+pub const PI_ULTRA_ROUTE: &str = "google-ai-ultra";
+
+/// The refusal shared by compilation and pi's launch check (decision 0166).
+pub const PI_ULTRA_BOXING: &str =
+    "pi's google-ai-ultra models require boxed hands (O1): unboxed tools can read the refresh token and DPoP private key";
+
 /// A concrete model id split on its FIRST `/`: the route it names, if
 /// any, and the id that route serves.
 pub fn split_route(model_id: &str) -> (Option<&str>, &str) {

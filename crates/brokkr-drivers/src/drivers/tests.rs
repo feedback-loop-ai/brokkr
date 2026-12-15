@@ -698,7 +698,7 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
     let invocation = run_claude_on_hold(
         "",
         dir.path().to_str().unwrap(),
-        &[],
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         &mut hold,
         &mut probe,
         &mut |data| {
@@ -728,7 +728,7 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
         workdir: dir.path().to_str().unwrap(),
         input: &input,
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     };
     let plan = driver.plan_launch(&ctx, false).unwrap();
@@ -777,7 +777,14 @@ fn run_claude_script_bounded(
     helpers::run_bounded(Duration::from_secs(10), timeout_msg, move || {
         let mut hold = LaunchHold::new("claude", plan);
         let mut probe = ProbeAnswer::new(probing);
-        run_claude_on_hold(&prompt, &workdir, &[], &mut hold, &mut probe, &mut |_| {})
+        run_claude_on_hold(
+            &prompt,
+            &workdir,
+            crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+            &mut hold,
+            &mut probe,
+            &mut |_| {},
+        )
     })
 }
 
@@ -1094,7 +1101,7 @@ fn run_held_on_epipe_rejects_unabsorbed_exit_zero() {
         workdir,
         input: &input,
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     };
     let closed_plan = driver.plan_launch(&closed_ctx, false).unwrap();

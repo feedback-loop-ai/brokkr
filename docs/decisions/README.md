@@ -260,6 +260,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0160](0160-opencode-boxed-hands.md) | Boxed hands for opencode | Level 3 with the sealed workspace MCP server, native tools off, and startup-failure refusal. | accepted | built |
 | [0161](0161-keyed-kept-harness-sessions.md) | One keyed home for kept harness sessions | Declared driver sessions share the engine facility for site-specific homes and run-lifetime retention. | accepted | built |
 | [0162](0162-a-scaffold-finishes-under-the-container-boundary.md) | A scaffold finishes under the container boundary | For [#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570), amends decision 0142 with container-only Codex launch policy, the active ledger exemption, omission of empty store creation and exact checkout Git trust for seats and engine commands. | proposed | built |
+| [0166](0166-pi-google-ai-ultra.md) | Boxed pi seats on Google AI Ultra | Provisional Gemini 4 pins, private OAuth entry staging and plan allowance refusal. | proposed | built |
 | [0171](0171-agy-driver-carries-unified-login-and-refuses-empty.md) | Agy driver carries unified login and refuses empty login files | For [#1720](https://github.com/feedback-loop-ai/brokkr/issues/1720): select the operator's non-empty `antigravity-oauth-token` or fallback `antigravity-oauth-token-unified` by metadata length alone (linked at `antigravity-oauth-token`), refuse empty or missing logins as `LaunchError::SignedOut` before creating an engine HOME, and keep the signed-out refusal within `REFUSAL_TEXT_LIMIT` behind any `NAMED` status. | proposed | built |
 
 ## Numbers without a decision
@@ -272,7 +273,6 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0163 | Claimed by the open #1088 branch (`0163-bind-gate-delta-carries-to-the-read.md`), which has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when #1088 lands. |
 | 0164 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
 | 0165 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
-| 0166 | Unused on this branch; this row goes when a decision holds 0166. |
 | 0167 | Unused on this branch; this row goes when a decision holds 0167. |
 | 0168 | Unused on this branch; this row goes when a decision holds 0168. |
 | 0169 | Unused on this branch; this row goes when a decision holds 0169. |

@@ -34,7 +34,7 @@ pub use notice::{
     TOOL_IDENTIFIER_LIMIT,
 };
 pub(crate) use route::route_form;
-pub use route::{dsh_route, split_route};
+pub use route::{dsh_route, split_route, PI_ULTRA_BOXING, PI_ULTRA_ROUTE};
 pub use route_credential::{
     route_credential_delivery, sealed_servers, NotDeliveredReason, RouteCredentialDelivery,
     ROUTE_CREDENTIAL,

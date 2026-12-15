@@ -266,6 +266,7 @@ pub brokkr_runtime::agents::CapabilityGap::HandsUnsupported
 pub brokkr_runtime::agents::CapabilityGap::HandsUnsupported::gap: core::option::Option<alloc::string::String>
 pub brokkr_runtime::agents::CapabilityGap::LowerAllow(brokkr_runtime::agents::LowerAllowRefusal)
 pub brokkr_runtime::agents::CapabilityGap::ModelFlagUnsupported
+pub brokkr_runtime::agents::CapabilityGap::PiUltraBoxing
 pub brokkr_runtime::agents::CapabilityGap::RouteOverlayMissing
 pub brokkr_runtime::agents::CapabilityGap::RouteOverlayMissing::model: alloc::string::String
 pub brokkr_runtime::agents::CapabilityGap::RouteOverlayMissing::route: alloc::string::String

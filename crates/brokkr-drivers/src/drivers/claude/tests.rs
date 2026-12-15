@@ -626,7 +626,7 @@ fn claude_driver_returns_typed_composition_serving_and_mcp_errors() {
 pub(crate) fn run_claude_on_hold(
     prompt: &str,
     workdir: &str,
-    bindings: &[crate::secret::BoundSecret],
+    secrets: crate::drivers::secret_mask::AttemptSecrets,
     hold: &mut LaunchHold,
     probe: &mut ProbeAnswer,
     emit: &mut impl FnMut(&Emitted),
@@ -642,7 +642,7 @@ pub(crate) fn run_claude_on_hold(
         workdir,
         input: &input,
         session: session.as_deref(),
-        bindings,
+        secrets,
         idempotency_key: None,
     };
     let state = open_claude_stream(driver.transcript_kind(), session.as_deref())

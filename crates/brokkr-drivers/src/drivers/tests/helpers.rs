@@ -262,7 +262,7 @@ pub(crate) fn launch_ctx<'a>(
         workdir,
         input,
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     }
 }

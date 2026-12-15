@@ -201,6 +201,31 @@ pub const HOST_TOOLCHAIN_BINDS: &[&str] = &[
     "/etc/ld.so.conf.d",
 ];
 
+/// System mount sources and sealed roots the workspace box can expose.
+/// A mount may expose only part of a sealed root, as with private Git
+/// directories. Callers account for engine-generated mounts separately.
+/// The complete box mount-plan test checks that these roots cover its sources.
+pub fn workspace_host_mounts(reach: &Sealed) -> Vec<&Path> {
+    let mut mounts: Vec<&Path> = namespace::Profile::Workspace
+        .system()
+        .map(Path::new)
+        .collect();
+    let worktree = reach.worktree().path();
+    if !worktree.as_os_str().is_empty() {
+        mounts.push(worktree);
+    }
+    if let Some(git) = reach.git() {
+        mounts.push(git.dir().path());
+        mounts.push(git.common().path());
+    }
+    if let Some(private) = reach.private_common() {
+        mounts.push(private.store().path());
+        mounts.push(private.trusted().path());
+    }
+    mounts.extend(reach.binds().iter().map(|bind| bind.path()));
+    mounts
+}
+
 /// The engine's own uid and gid: what the box maps to `runner`, and what
 /// the unboxed network prefix maps root back to (decision 0046 ruling 4).
 pub fn ids() -> (u32, u32) {

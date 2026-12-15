@@ -13,6 +13,7 @@ use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
 use serde_json::Value;
 
+use super::secret_mask::AttemptSecrets;
 use super::DriverError;
 use crate::adapter_data::{assess_harness_versions, VersionCompatibility};
 use crate::adapters::{mcp, spawn};
@@ -90,6 +91,51 @@ pub(crate) fn check_launch_version(
     bindings: &[secret::BoundSecret],
     qualifies_rejoin: bool,
 ) -> Result<Option<String>, DriverError> {
+    check_launch_version_with(
+        harness,
+        target,
+        input,
+        probe,
+        qualifies_rejoin,
+        |target| target.observed(bindings),
+        |text| secret::mask_projected(text, bindings),
+    )
+}
+
+/// [`check_launch_version`] using the attempt's live unified masked set so
+/// staged file-backed credentials (such as pi's Ultra entry) join the version
+/// refusal mask from before the probe runs (decision 0166).
+pub(crate) fn check_launch_version_with_secrets(
+    harness: &'static str,
+    target: Option<&VersionProbeTarget<'_>>,
+    input: &Value,
+    probe: bool,
+    secrets: &AttemptSecrets,
+    qualifies_rejoin: bool,
+) -> Result<Option<String>, DriverError> {
+    check_launch_version_with(
+        harness,
+        target,
+        input,
+        probe,
+        qualifies_rejoin,
+        |target| {
+            let bindings = secrets.current();
+            target.observed(&bindings)
+        },
+        |text| secret::mask_projected(text, &secrets.current()),
+    )
+}
+
+fn check_launch_version_with(
+    harness: &'static str,
+    target: Option<&VersionProbeTarget<'_>>,
+    input: &Value,
+    probe: bool,
+    qualifies_rejoin: bool,
+    observe: impl FnOnce(&VersionProbeTarget<'_>) -> Option<String>,
+    mask: impl Fn(&str) -> String,
+) -> Result<Option<String>, DriverError> {
     if probe {
         // Probe starts (`EngineMessage::Start { probe: Some(_), .. }`, as
         // `brokkr probe harness` uses) are never refused by this check so
@@ -108,7 +154,7 @@ pub(crate) fn check_launch_version(
     if measured.is_empty() && !qualifies_rejoin {
         return Ok(None);
     }
-    let Some(observed) = target.observed(bindings) else {
+    let Some(observed) = observe(target) else {
         return Ok(None);
     };
     let (verdict, incompatible) =
@@ -116,8 +162,8 @@ pub(crate) fn check_launch_version(
     if verdict == VersionCompatibility::Incompatible {
         return Err(DriverError::IncompatibleHarnessVersion {
             harness,
-            observed: secret::mask_projected(&observed, bindings),
-            measured: secret::mask_projected(&incompatible.join(", "), bindings),
+            observed: mask(&observed),
+            measured: mask(&incompatible.join(", ")),
         });
     }
     Ok(Some(observed))

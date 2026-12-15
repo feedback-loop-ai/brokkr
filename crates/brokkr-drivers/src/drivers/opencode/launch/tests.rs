@@ -35,7 +35,7 @@ pub(crate) fn plan_in(
             workdir,
             input,
             session,
-            bindings: &[],
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
             idempotency_key: None,
         },
         &root.join("managed"),
@@ -578,7 +578,7 @@ fn opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree() {
             workdir: root.to_str().unwrap(),
             input,
             session: Some(id),
-            bindings: &[],
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
             idempotency_key: None,
         };
         Store::rejoin(&ctx, id, &home)

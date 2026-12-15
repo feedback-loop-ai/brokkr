@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use brokkr_protocol::adapter_data::DriverDispatch;
 use brokkr_protocol::native_controls::{Application, Origin, Segment};
 
 use super::{
@@ -30,6 +31,17 @@ pub(super) fn compose(
     workdir: &Path,
 ) -> Result<Composition, ResolveError> {
     let intent = Intent::of(agent);
+    let mcp = crate::bundle::McpIntent::composed(intent.hands, boundary);
+    if mcp == crate::bundle::McpIntent::Empty
+        && DriverDispatch::parse(&adapter.driver).requires_boxed_hands(concrete)
+    {
+        return Err(capability_gap(
+            agent,
+            adapter,
+            model,
+            CapabilityGap::PiUltraBoxing,
+        ));
+    }
     let mut segments = vec![driver_template(adapter)];
     // The serving inputs are filled as each contribution is chosen
     // (rebuild unit 14a1), never read back from the segments.
@@ -85,7 +97,7 @@ pub(super) fn compose(
     Ok(Composition {
         segments,
         effort,
-        mcp: crate::bundle::McpIntent::composed(intent.hands, boundary),
+        mcp,
         intent,
         application,
         template: declared_template(&adapter.driver),

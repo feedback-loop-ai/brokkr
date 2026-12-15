@@ -14,8 +14,8 @@ use crate::hands::private_common::{
 };
 use crate::hands::sealed::Drifted;
 use crate::hands::{
-    boundary_evidence_required, execute, git_facts, require_bwrap, seal, skip_boundary_proof,
-    HandsSpec, PrivateCommon, Session,
+    boundary_evidence_required, execute, git_facts, require_bwrap, seal, skip_boundary_proof, Bind,
+    BindMode, HandsSpec, PrivateCommon, Session,
 };
 use crate::hands_data::Source;
 
@@ -64,20 +64,28 @@ impl BoxFixture {
     }
 
     fn build_box(&self, reach: &Sealed) -> std::io::Result<Boxed> {
+        self.build_box_with(reach, &HandsSpec::default(), None)
+    }
+
+    fn build_box_with(
+        &self,
+        reach: &Sealed,
+        spec: &HandsSpec,
+        bundle_root: Option<&Path>,
+    ) -> std::io::Result<Boxed> {
         let session_dir = self.root.join("session");
         std::fs::create_dir_all(&session_dir).unwrap();
         let held = session::Anchor::open(&session_dir).unwrap();
         let scratch = held.below(Path::new("call")).unwrap();
-        let spec = HandsSpec::default();
         let workspace = Workspace {
-            spec: &spec,
+            spec,
             workdir: &self.wt_a,
             artifacts: &self.artifacts,
             sealed: reach,
             scratch: &scratch,
             writes: OverlayWrites::Ram,
             identity: &[],
-            bundle_root: None,
+            bundle_root,
             masks: sealed::Masks::Named,
         };
         crate::hands::tests::allow_boxed_without_sysfs();
@@ -101,6 +109,22 @@ fn describe_mounts(boxed: &Boxed) -> Vec<(String, PathBuf, PathBuf)> {
                 .unwrap();
             out.push((flag.to_string(), host, PathBuf::from(&argv[i + 2])));
             i += 3;
+        } else if matches!(
+            flag,
+            "--bind" | "--bind-try" | "--ro-bind" | "--ro-bind-try"
+        ) {
+            out.push((
+                flag.to_owned(),
+                argv[i + 1].clone().into(),
+                argv[i + 2].clone().into(),
+            ));
+            i += 3;
+        } else if flag == "--overlay-src" {
+            let host = Path::new(&argv[i + 1]);
+            if !host.starts_with("/proc/self/fd") {
+                out.push((flag.to_owned(), host.to_path_buf(), PathBuf::new()));
+            }
+            i += 2;
         } else if flag == "--tmpfs" {
             out.push((
                 flag.to_string(),
@@ -113,6 +137,83 @@ fn describe_mounts(boxed: &Boxed) -> Vec<(String, PathBuf, PathBuf)> {
         }
     }
     out
+}
+
+#[test]
+fn workspace_host_mounts_covers_the_complete_box_mount_plan() {
+    use crate::hands::workspace_host_mounts;
+    use std::collections::BTreeSet;
+
+    let fx = BoxFixture::new();
+    let (staged, _) = fx.stage("run-1");
+    let declared = fx.root.join("toolchain");
+    let bundle = fx.root.join("bundle");
+    for path in [&declared, &bundle] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let spec = HandsSpec {
+        binds: vec![Bind {
+            path: declared.display().to_string(),
+            mode: BindMode::Overlay,
+            mask: Vec::new(),
+        }],
+        ..HandsSpec::default()
+    };
+    let engine_mounts = [
+        "home",
+        "tmp",
+        "etc/passwd",
+        "etc/group",
+        "etc/hosts",
+        "etc/nsswitch.conf",
+    ]
+    .map(|name| fx.root.join("session/call").join(name))
+    .into_iter()
+    .chain([bundle.clone()])
+    .collect::<BTreeSet<_>>();
+
+    let check_plan = |reach: &Sealed, allow_parent_cover: bool| {
+        let boxed = fx.build_box_with(reach, &spec, Some(&bundle)).unwrap();
+        let actual = describe_mounts(&boxed)
+            .into_iter()
+            .filter(|(_, host, _)| !host.as_os_str().is_empty())
+            .map(|(_, host, _)| host)
+            .collect::<BTreeSet<_>>();
+        assert!(engine_mounts.is_subset(&actual), "{actual:?}");
+        let guarded = workspace_host_mounts(reach);
+        let sealed: Vec<_> = actual.difference(&engine_mounts).collect();
+        let unguarded: Vec<_> = sealed
+            .iter()
+            .filter(|mount| !guarded.iter().any(|root| mount.starts_with(root)))
+            .collect();
+        assert_eq!(unguarded, Vec::<&&PathBuf>::new());
+        let absent: Vec<_> = guarded
+            .iter()
+            .filter(|root| {
+                !sealed.iter().any(|mount| {
+                    mount.starts_with(root) || (allow_parent_cover && root.starts_with(mount))
+                })
+            })
+            .collect();
+        assert_eq!(absent, Vec::<&&Path>::new());
+        actual
+    };
+
+    let private_reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None)
+        .with_private_common(staged.private_common());
+    check_plan(&private_reach, false);
+
+    // Cover the ordinary git branch (without private_common) so its
+    // `common_outside` mount is compared too.
+    let ordinary_reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None);
+    let common_outside = ordinary_reach
+        .common_outside()
+        .expect("linked worktree without private_common mounts common_outside");
+    let ordinary_actual = check_plan(&ordinary_reach, true);
+    assert!(
+        ordinary_actual.contains(common_outside),
+        "ordinary git branch must mount common_outside: {ordinary_actual:?}"
+    );
 }
 
 #[test]

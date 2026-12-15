@@ -165,7 +165,7 @@ pub(crate) fn invoke(
             OPENCODE_TRANSCRIPT_KIND,
             id,
             REJOIN.version,
-            ctx.bindings,
+            &ctx.secrets.current(),
             TurnError::MaskedAddress,
         )?);
     }
@@ -174,7 +174,7 @@ pub(crate) fn invoke(
             AdapterKind::Opencode,
             OPENCODE_TRANSCRIPT_KIND,
             plan.decline.as_ref(),
-            ctx.bindings,
+            &ctx.secrets.current(),
             &mut *emit,
             TurnError::MaskedAddress,
         )?;
@@ -190,7 +190,7 @@ fn invoke_turn(
 ) -> Result<Invocation, TurnError> {
     let proof = session::TurnProof::prepare(plan, ctx, observed_version)?;
     if let Some(decline) = &plan.decline {
-        eprintln!("{}", decline_diagnostic(decline, ctx.bindings));
+        eprintln!("{}", decline_diagnostic(decline, &ctx.secrets.current()));
     }
     check_managed(&plan.managed)?;
     let mut fold = match run_turn(plan, ctx, emit)? {
@@ -200,7 +200,7 @@ fn invoke_turn(
     let confirmed = proof.complete(plan, ctx, &fold)?;
     emit(&Emitted::new(Step::TurnCompleted, json!({"turn": 1})));
     let id = std::mem::take(&mut fold.session);
-    let mut invocation = answer(fold, &plan.pin, ctx.bindings);
+    let mut invocation = answer(fold, &plan.pin, &ctx.secrets.current());
     confirmed.publish(plan, ctx, id, &mut invocation, emit)?;
     Ok(invocation)
 }
@@ -220,7 +220,7 @@ fn run_turn(
         ctx.prompt,
         &plan.directory,
         &plan.env,
-        ctx.bindings,
+        &ctx.secrets.current(),
     )?;
     let mut fold = Fold {
         offered: plan.offered.clone(),
@@ -242,7 +242,7 @@ fn run_turn(
         return Err(TurnError::HandsUnavailable);
     }
     if let Some(error) = fold.error.take() {
-        return refused_row(error, fold.worked, ctx.bindings).map(TurnOutcome::Refused);
+        return refused_row(error, fold.worked, &ctx.secrets.current()).map(TurnOutcome::Refused);
     }
     complete_stream(&turn)?;
     match (

@@ -110,7 +110,7 @@ fn drive_dsh(
             launch,
             prompt,
             home.to_str().unwrap(),
-            bindings,
+            &bindings.current(),
             &mut emit,
             wait_for_exit,
         )

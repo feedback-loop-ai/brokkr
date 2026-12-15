@@ -28,7 +28,7 @@ fn launch_on_host(
         workdir,
         input,
         session,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     };
     codex::launch_on_host_seat(&ctx, exists)
