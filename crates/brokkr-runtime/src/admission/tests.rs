@@ -674,7 +674,7 @@ fn a_judge_never_latches_a_finding_measured_against_a_pin_since_replaced() {
         );
         let peers = store.queue_entry(entry).unwrap();
         map(ws.path(), stale);
-        let error = latch(&mut store, measured, BY).unwrap_err();
+        let error = latch(&mut store, measured, BY, |_| {}).unwrap_err();
         assert!(matches!(error, AdmissionError::Unmeasured(at) if at == entry));
         assert_eq!(
             error.to_string(),
@@ -697,7 +697,7 @@ fn a_judge_never_latches_a_finding_measured_against_a_pin_since_replaced() {
     judge(&mut store, BY).unwrap();
     release(&mut store, entry, BY).unwrap();
     let peers = store.queue_entry(entry).unwrap();
-    let error = latch(&mut store, measured, BY).unwrap_err();
+    let error = latch(&mut store, measured, BY, |_| {}).unwrap_err();
     assert!(matches!(error, AdmissionError::Unmeasured(at) if at == entry));
     assert_eq!(store.queue_entry(entry).unwrap(), peers);
     assert_eq!(
@@ -710,7 +710,7 @@ fn a_judge_never_latches_a_finding_measured_against_a_pin_since_replaced() {
     map(ws.path(), json!({"boundary": "open"}));
     let measured = read(&store).unwrap();
     store.queue_command(entry, QueueCommand::Drop, BY).unwrap();
-    let error = latch(&mut store, measured, BY).unwrap_err();
+    let error = latch(&mut store, measured, BY, |_| {}).unwrap_err();
     assert!(matches!(
         error,
         AdmissionError::Store(StoreError::Queue(QueueRefusal::Dropped(at))) if at == entry

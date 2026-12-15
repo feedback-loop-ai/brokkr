@@ -1,7 +1,7 @@
 //! Mock PostgreSQL handlers for dispatch holder generations, queue reconciliation,
 //! refusal counting, and cooldown round queries (`#1455` Slice 2B).
 
-use super::store_sql::cooldown_core_cols;
+use super::cooldown_sql::cooldown_core_cols;
 use super::{pi64, pstr, MockDb, SqlRes};
 
 pub(super) fn exec_dispatch_and_reconcile(
@@ -40,16 +40,17 @@ pub(super) fn exec_dispatch_and_reconcile(
             .unwrap_or_default();
         return Ok((rows, "SELECT".into()));
     }
-    if norm == "SELECT COUNT(*) + 1 FROM brokkr_queue_entries WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = '')) AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))" {
+    if norm == "SELECT COUNT(*) + 1 FROM brokkr_queue_entries WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = '')) AND realm IS NOT DISTINCT FROM $3 AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))" {
         let prio = pi64(params, 0);
         let id = pi64(params, 1);
+        let realm = params[2].as_deref();
         let ahead = db
             .queue_entries
             .iter()
             .filter(|(&eid, row)| {
-                let active = matches!(row.2.as_str(), "pending" | "held" | "launching")
-                    || (row.2 == "claimed" && row.5.as_deref().unwrap_or("").is_empty());
-                active && (row.1 > prio || (row.1 == prio && eid < id))
+                super::realm_sql::waiting(row)
+                    && super::realm_sql::in_realm(db, eid, realm)
+                    && (row.1 > prio || (row.1 == prio && eid < id))
             })
             .count() as i64;
         return Ok((vec![vec![Some((ahead + 1).to_string())]], "SELECT 1".into()));
@@ -234,11 +235,68 @@ fn attributed_write(params: &[Option<String>]) -> (i64, String, String, String, 
     )
 }
 
+pub(super) fn merge_col(db: &MockDb, id: i64) -> Option<String> {
+    Some(u8::from(db.queue_merges.contains_key(&id)).to_string())
+}
+
+fn merges_permission_denied() -> (String, String) {
+    (
+        crate::error::SQLSTATE_INSUFFICIENT_PRIVILEGE.into(),
+        "permission denied for table brokkr_queue_merges".into(),
+    )
+}
+
+pub(super) fn require_merges_table(db: &MockDb) -> Result<(), (String, String)> {
+    if db.omit_tables.contains(crate::schema::QUEUE_MERGES_TABLE) {
+        return Err((
+            "42P01".into(),
+            "relation \"brokkr_queue_merges\" does not exist".into(),
+        ));
+    }
+    if db.denied_tables.contains(crate::schema::QUEUE_MERGES_TABLE) {
+        return Err(merges_permission_denied());
+    }
+    Ok(())
+}
+
+fn require_merges_select(db: &MockDb) -> Result<(), (String, String)> {
+    require_merges_table(db)?;
+    if db
+        .column_select_grants
+        .get(crate::schema::QUEUE_MERGES_TABLE)
+        .is_some_and(|cols| !cols.contains("entry_id"))
+    {
+        return Err(merges_permission_denied());
+    }
+    Ok(())
+}
+
+fn exec_insert_queue_merge(db: &mut MockDb, params: &[Option<String>]) -> SqlRes {
+    require_merges_table(db)?;
+    let entry_id = pi64(params, 0);
+    if !db.queue_entries.contains_key(&entry_id) {
+        return Err((
+            "23503".into(),
+            "insert or update on table \"brokkr_queue_merges\" violates foreign key constraint"
+                .into(),
+        ));
+    }
+    db.queue_merges.entry(entry_id).or_default().push((
+        pstr(params, 1).into(),
+        pstr(params, 2).into(),
+        pstr(params, 3).into(),
+    ));
+    Ok((vec![], "INSERT 0 1".into()))
+}
+
 fn exec_provenance_repin_and_spawn(
     db: &mut MockDb,
     norm: &str,
     params: &[Option<String>],
 ) -> SqlRes {
+    if norm == "INSERT INTO brokkr_queue_merges (entry_id, operator, reason, recorded_at) VALUES ($1::bigint, $2, $3, $4)" {
+        return exec_insert_queue_merge(db, params);
+    }
     if norm == "UPDATE brokkr_runs SET claim_lease = $2 WHERE run_id = $1" {
         let run_id = pstr(params, 0);
         let lease = pstr(params, 1);
@@ -362,4 +420,166 @@ fn transition_launching(
         _ => 0,
     };
     Ok((vec![], format!("UPDATE {affected}")))
+}
+
+macro_rules! norm_queue_snapshot_sql {
+    ($merged:literal, $tail:literal) => {
+        concat!(
+            "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id, ",
+            "(SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id), ",
+            "l.seq, l.finding, e.realm, ",
+            $merged,
+            " FROM brokkr_queue_entries e ",
+            "LEFT JOIN LATERAL ( SELECT seq, finding FROM brokkr_queue_latches ",
+            "WHERE entry_id = e.id AND released_at IS NULL ORDER BY seq DESC LIMIT 1 ) l ON TRUE ",
+            $tail
+        )
+    };
+}
+
+const SELECT_QUEUE_ENTRY_WITH_MERGES: &str = norm_queue_snapshot_sql!(
+    "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int",
+    "WHERE e.id = $1::bigint"
+);
+const SELECT_QUEUE_ENTRY_NO_MERGES: &str = norm_queue_snapshot_sql!("0", "WHERE e.id = $1::bigint");
+const LIST_QUEUE_WITH_MERGES: &str = norm_queue_snapshot_sql!(
+    "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int",
+    "WHERE e.status <> 'dropped' ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC"
+);
+const LIST_QUEUE_NO_MERGES: &str = norm_queue_snapshot_sql!(
+    "0",
+    "WHERE e.status <> 'dropped' ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC"
+);
+const SELECT_AWAITED_WITH_MERGES: &str = concat!(
+    "SELECT w.awaits, w.condition, e.status, e.run_id, ",
+    "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int ",
+    "FROM brokkr_queue_waits w JOIN brokkr_queue_entries e ON e.id = w.awaits ",
+    "WHERE w.entry_id = $1::bigint ORDER BY w.awaits ASC"
+);
+
+fn check_merges_table(db: &MockDb, with_merges: bool) -> Result<(), (String, String)> {
+    if with_merges {
+        require_merges_select(db)
+    } else {
+        Ok(())
+    }
+}
+
+fn queue_entry_snapshot_cols(
+    db: &MockDb,
+    id: i64,
+    e: &super::QueueRow,
+    with_merges: bool,
+) -> Vec<Option<String>> {
+    let pin = db
+        .queue_repins
+        .iter()
+        .rev()
+        .find(|(_, r)| r.0 == id)
+        .map(|(seq, _)| seq.to_string());
+    let latch = db
+        .queue_latches
+        .iter()
+        .rev()
+        .find(|(_, l)| l.0 == id && l.7.is_none());
+    let merged = if with_merges {
+        merge_col(db, id)
+    } else {
+        Some("0".into())
+    };
+    vec![
+        Some(id.to_string()),
+        Some(e.2.clone()),
+        Some(e.1.to_string()),
+        Some(e.0.clone()),
+        Some(e.6.clone()),
+        e.5.clone(),
+        pin,
+        latch.map(|(seq, _)| seq.to_string()),
+        latch.map(|(_, l)| l.1.clone()),
+        db.queue_realms.get(&id).cloned(),
+        merged,
+    ]
+}
+
+fn exec_select_queue_entry(db: &MockDb, params: &[Option<String>], with_merges: bool) -> SqlRes {
+    check_merges_table(db, with_merges)?;
+    let id = pi64(params, 0);
+    let rows = db
+        .queue_entries
+        .get(&id)
+        .map(|e| vec![queue_entry_snapshot_cols(db, id, e, with_merges)])
+        .unwrap_or_default();
+    Ok((rows, "SELECT".into()))
+}
+
+fn exec_list_queue(db: &MockDb, with_merges: bool) -> SqlRes {
+    check_merges_table(db, with_merges)?;
+    let mut items: Vec<_> = db
+        .queue_entries
+        .iter()
+        .filter(|(_, e)| e.2 != "dropped")
+        .map(|(&id, e)| {
+            let rank = if matches!(e.2.as_str(), "pending" | "held" | "launching")
+                || e.5.as_deref().is_none_or(str::is_empty)
+            {
+                0
+            } else {
+                1
+            };
+            (rank, std::cmp::Reverse(e.1), id, e.clone())
+        })
+        .collect();
+    items.sort_by_key(|(r, p, id, _)| (*r, *p, *id));
+    let rows = items
+        .into_iter()
+        .map(|(_, _, id, e)| queue_entry_snapshot_cols(db, id, &e, with_merges))
+        .collect();
+    Ok((rows, "SELECT".into()))
+}
+
+pub(super) fn exec_queue_snapshot(
+    db: &MockDb,
+    norm: &str,
+    params: &[Option<String>],
+) -> Option<SqlRes> {
+    let with_merges = norm == SELECT_QUEUE_ENTRY_WITH_MERGES;
+    if with_merges || norm == SELECT_QUEUE_ENTRY_NO_MERGES {
+        return Some(exec_select_queue_entry(db, params, with_merges));
+    }
+    let with_merges = norm == LIST_QUEUE_WITH_MERGES;
+    if with_merges || norm == LIST_QUEUE_NO_MERGES {
+        return Some(exec_list_queue(db, with_merges));
+    }
+    None
+}
+
+pub(super) fn exec_awaited_waits(
+    db: &MockDb,
+    norm: &str,
+    params: &[Option<String>],
+) -> Option<SqlRes> {
+    if norm != SELECT_AWAITED_WITH_MERGES {
+        return None;
+    }
+    if let Err(err) = require_merges_select(db) {
+        return Some(Err(err));
+    }
+    let target = pi64(params, 0);
+    let rows = db
+        .queue_waits
+        .iter()
+        .filter(|((e, _), _)| *e == target)
+        .map(|((_, a), c)| {
+            let awaited = &db.queue_entries[a];
+            vec![
+                Some(a.to_string()),
+                Some(c.clone()),
+                Some(awaited.2.clone()),
+                awaited.5.clone(),
+                merge_col(db, *a),
+            ]
+        })
+        .collect();
+    Some(Ok((rows, "SELECT".into())))
 }

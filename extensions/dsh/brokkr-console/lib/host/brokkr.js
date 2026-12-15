@@ -8,7 +8,7 @@ import { FLEET_WINDOW } from './config.js'
 import { launch, run } from './runner.js'
 import { analyticsOf, fleetOf, graphOf, jsonOf, muninnOf, oneRunOf, pageOf, queueOf, realmsOf, runViewOf, transcriptReadOf } from './readouts.js'
 
-/** The two `brokkr operator` commands the console presses. */
+/** The two `brokkr runs operator` commands the console presses. */
 const OPERATOR = ['retry', 'stop']
 
 const flag = (name, value) => `--${name}=${value}`
@@ -51,9 +51,14 @@ function shellQuote(word) {
   return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
 }
 
-/** `inspect`'s own argv, without `--json`: the read and the pasted command share it. */
-function inspectArgv(target) {
-  return ['inspect', ...runOf(target)]
+/** `runs inspect`'s own argv, without `--json`: the read, the assistant tool and the pasted command share it. */
+export function inspectArgv(target) {
+  return ['runs', 'inspect', ...runOf(target)]
+}
+
+/** `runs transcript`'s own argv, without `--json`: the readout and the assistant tool share it. */
+export function transcriptArgv(target, seat) {
+  return ['runs', 'transcript', ...runOf(target), flag('seat', seat)]
 }
 
 /** The command that reads `target` as the console does, as words the operator can paste. */
@@ -83,29 +88,29 @@ export function brokkrOf(config) {
     fleetPage: (journal = null, after = null) => read(fleetArgv(journal, after), 'brokkr runs', pageOf),
     /** One run's row, the same page wire the paged read gives, holding that run's `RunRow` whole. */
     runRow: (target) => read(['runs', '--json', ...runOf(target)], 'brokkr runs', oneRunOf),
-    inspect: (target) => read([...inspectArgv(target), '--json'], 'brokkr inspect', runViewOf),
+    inspect: (target) => read([...inspectArgv(target), '--json'], 'brokkr runs inspect', runViewOf),
     inspectHint,
     queue: () => read(['queue', 'list', '--json'], 'brokkr queue list', queueOf),
-    muninn: () => read(['muninn', 'list', '--json'], 'brokkr muninn list', muninnOf),
-    realms: () => read(['realms', '--json'], 'brokkr realms', realmsOf),
+    muninn: () => read(['runs', 'muninn', 'list', '--json'], 'brokkr runs muninn list', muninnOf),
+    realms: () => read(['system', 'realms', '--json'], 'brokkr system realms', realmsOf),
     /**
      * One seat's transcript, by the participant key the run view names. A seat
      * that keeps no transcript (a script seat records `none`) is answered by the
      * readout's own document, read whatever the exit code (`transcriptReadOf`).
      */
-    transcript: async (target, seat) => transcriptReadOf(await run(config, ['transcript', ...runOf(target), flag('seat', seat), '--json']), 'brokkr transcript'),
-    analytics: (range, realm) => read(['analytics', flag('range', range), ...realmOf(realm), '--json'], 'brokkr analytics', analyticsOf),
+    transcript: async (target, seat) => transcriptReadOf(await run(config, [...transcriptArgv(target, seat), '--json']), 'brokkr runs transcript'),
+    analytics: (range, realm) => read(['stats', 'analytics', flag('range', range), ...realmOf(realm), '--json'], 'brokkr stats analytics', analyticsOf),
     /** One recipe's state machine and its traffic over the range (the Library's Graph); with `recipe` null, the one Brokkr picks. */
     graph: (realm, recipe, range) => {
       const named = recipe === null ? [] : [flag('recipe', recipe)]
-      return read(['graph', ...named, ...realmOf(realm), flag('range', range), '--json'], 'brokkr graph', graphOf)
+      return read(['stats', 'graph', ...named, ...realmOf(realm), flag('range', range), '--json'], 'brokkr stats graph', graphOf)
     },
     /**
-     * `brokkr operator retry|stop` or `brokkr conclude`, with the reason
+     * `brokkr runs operator retry|stop` or `brokkr runs conclude`, with the reason
      * recorded and, for a stop or a close, how the run ended (`ending`).
      */
     command(target, command, reason, ending = null) {
-      const verb = OPERATOR.includes(command) ? ['operator', command] : ['conclude']
+      const verb = OPERATOR.includes(command) ? ['runs', 'operator', command] : ['runs', 'conclude']
       return run(config, [...verb, ...runOf(target), ...endingArgv(ending), flag('reason', reason)])
     },
     /**

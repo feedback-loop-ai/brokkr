@@ -280,6 +280,11 @@ pub enum LaunchError {
     Places(#[from] crate::places::PlacesError),
     #[error(transparent)]
     Container(#[from] crate::container::ContainerLoadError),
+    #[error(
+        "the container boundary cannot express an exact Git safe.directory for '{}'",
+        .repo.display()
+    )]
+    ContainerGitScope { repo: PathBuf },
     #[error(transparent)]
     Compile(#[from] CompileError),
     #[error(transparent)]
@@ -956,13 +961,21 @@ fn compile_in_realm(
         Some((world, realm)) => world.dialect_for_realm(realm)?,
         None => None,
     };
+    let law = RealmLaw::of(world, realm);
+    if law.boundary == Boundary::Container
+        && brokkr_hands::hands::safe_directory_value(repo).is_none()
+    {
+        return Err(LaunchError::ContainerGitScope {
+            repo: repo.to_path_buf(),
+        });
+    }
     let (places, shelves) = shelved(workspace, shelf)?;
     let anchored = crew.map(|c| c.anchor(workspace));
     let mut bundle = Bundle::compile_as_with_crew(
         &crate::argv::Executable::current(),
         (dir, &shelves),
         (&places.agents, &places.adapters),
-        (Some(name), dialect, RealmLaw::of(world, realm)),
+        (Some(name), dialect, law),
         &capability_context(workspace, world, realm, repo),
         (repo, anchored.as_ref()),
     )?;

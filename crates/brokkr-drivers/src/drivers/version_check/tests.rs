@@ -15,7 +15,7 @@ use crate::adapters::spawn::{observed_version_in, VersionCacheGuard};
 use crate::adapters::tests::binding;
 use crate::drivers::agy::tests::agy_work_env;
 use crate::drivers::claude::seal_claude_unboxed_launch;
-use crate::drivers::pi::{self, tests as pi_fixture};
+use crate::drivers::pi::tests as pi_fixture;
 use crate::drivers::tests::helpers::{
     executable, invoke_kind, launch_ctx, resume_input, run_bounded, shell_quote, strings,
 };
@@ -149,8 +149,8 @@ fn harness_stdout(kind: AdapterKind) -> &'static str {
              {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\
              {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1}\n"
         }
-        AdapterKind::Opencode => opencode_fixture::STREAM,
-        AdapterKind::Pi => pi_fixture::READY,
+        AdapterKind::Opencode => opencode_fixture::stream(),
+        AdapterKind::Pi => pi_fixture::ready(),
         AdapterKind::Exec => "",
     }
 }
@@ -328,7 +328,7 @@ fn run_allowed_case(dir: &Path, workdir: &str, case: &AllowedCase<'_>) {
     );
     let bin = if case.kind == AdapterKind::Opencode {
         let export = dir.join(format!("{label}.export.json"));
-        std::fs::write(&export, opencode_fixture::EXPORT).unwrap();
+        std::fs::write(&export, opencode_fixture::exported()).unwrap();
         executable(
             dir,
             &format!("{label}-with-export"),
@@ -488,6 +488,83 @@ fn sealed_hands(measured_versions: &[&str]) -> Value {
         isolation: sealed_isolation(SealedServers::Hands, measured_versions),
     }
     .value()
+}
+
+fn git_scope_version_stub(dir: &Path, name: &str, record: &Path, version: &str) -> String {
+    let path = shell_quote(record.to_str().unwrap());
+    executable(
+        dir,
+        name,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then\n             printf '%s' \"$GIT_CONFIG_PARAMETERS\" > {path}\n             echo {}\nfi\n",
+            shell_quote(version),
+        ),
+    )
+}
+
+#[test]
+fn opencode_clean_version_probe_keeps_exact_container_git_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().canonicalize().unwrap();
+    let workdir = work.to_str().unwrap();
+    let kind = AdapterKind::Opencode;
+    let (seat, mut input) = harness_seat_and_input(kind, workdir, &["1.19.6"]);
+    let record = work.join("version-git");
+    for (name, expected) in [
+        ("open", String::new()),
+        (
+            "container",
+            format!("'commit.gpgsign'='false' 'safe.directory'='{workdir}'"),
+        ),
+    ] {
+        if name == "container" {
+            input[crate::hands::CONTAINER_SERVE] = json!({});
+        }
+        let bin = git_scope_version_stub(&work, name, &record, "2.0.0");
+        let ctx = launch_ctx(&bin, &seat, workdir, &input);
+        let refusal = invoke_kind(kind, &ctx, false).err().unwrap();
+        assert_incompatible_refusal(&refusal, "opencode", "2.0.0", "1.19.6");
+        assert_eq!(
+            std::fs::read_to_string(&record).unwrap(),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn dsh_version_probe_inherits_exact_container_git_scope() {
+    let (dir, work, _env) = version_test_env();
+    let work = work.canonicalize().unwrap();
+    let workdir = work.to_str().unwrap();
+    let seat = SeatArgv::parse_for(AdapterKind::Dsh, &[]);
+    for container in [false, true] {
+        for boxed in [false, true] {
+            let name = format!("dsh-version-scope-{container}-{boxed}");
+            let record = dir.path().join(format!("{name}.git"));
+            let bin = git_scope_version_stub(dir.path(), &name, &record, "9.2.2");
+            let mut input = if boxed {
+                dsh_hands_input(dir.path(), workdir, &["0.2.2-rc.1"])
+            } else {
+                seal_dsh_unboxed(json!({"workdir": workdir}), &["0.2.2-rc.1"]).1
+            };
+            let expected = if container {
+                input[crate::hands::CONTAINER_SERVE] = json!({});
+                if boxed {
+                    let mut serving = SealedServing::decode(input.get(SERVING_INPUTS)).unwrap();
+                    serving.dialect.stands = Some(SealedBoundary::Container);
+                    input[SERVING_INPUTS] = serving.value();
+                }
+                format!("'commit.gpgsign'='false' 'safe.directory'='{workdir}'")
+            } else {
+                "'commit.gpgsign'='false'".to_string()
+            };
+            let ctx = launch_ctx(&bin, &seat, workdir, &input);
+            let refusal = invoke_kind(AdapterKind::Dsh, &ctx, false).err().unwrap();
+            assert_incompatible_refusal(&refusal, "dsh", "9.2.2", "0.2.2-rc.1");
+            assert_eq!(std::fs::read_to_string(record).unwrap(), expected, "{name}");
+        }
+    }
 }
 
 #[test]
@@ -1034,7 +1111,7 @@ fn environment_probe_cases(op_dsh_home: &Path) -> [EnvProbeCase; 8] {
             "1.9.0",
             "2.0.0",
             concat!(
-                r#"[ "${2:-}" = --agent-dir ] && [ -r "${3:-}/allow-gate.js" ] && "#,
+                r#"[ "$6" = --agent-dir ] && [ "$7" = "$PI_CODING_AGENT_DIR" ] && [ -r "$7/allow-gate.js" ] && "#,
                 r#"[ "${BROKKR_TEST_INHERITED:-}" = inherited ] && "#,
                 r#"[ "${WRAPPER_CHANNEL:-}" = next-major ]"#,
             )
@@ -1123,27 +1200,8 @@ fn opencode_and_pi_pre_spawn_refusals_spawn_no_version_probe_child() {
         Err(DriverError::MaskedOpencode(words))
             if words == "opencode cannot bind the configuration variable OPENCODE_CONFIG_CONTENT"
     ));
-    let resume = LaunchContext {
-        session: Some("previous"),
-        ..ctx
-    };
-    assert!(matches!(
-        invoke_kind(AdapterKind::Opencode, &resume, false),
-        Err(DriverError::MaskedOpencode(words))
-            if words == "opencode level 1 does not resume a session"
-    ));
-
     let (seat, mut input) = harness_seat_and_input(AdapterKind::Pi, workdir, &["1.9.0"]);
-    let ctx = launch_ctx(&bin, &seat, workdir, &input);
-    let resume = LaunchContext {
-        session: Some("previous"),
-        ..ctx
-    };
-    assert!(matches!(
-        invoke_kind(AdapterKind::Pi, &resume, false),
-        Err(DriverError::PiLaunch(pi::LaunchError::Resume))
-    ));
-    input[SERVING_INPUTS] = sealed_hands(&["1.9.0"]);
+    input["hands"] = json!("boxed");
     let ctx = launch_ctx(&bin, &seat, workdir, &input);
     assert!(matches!(
         invoke_kind(AdapterKind::Pi, &ctx, false),

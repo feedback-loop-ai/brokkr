@@ -242,6 +242,8 @@ enum KeepRefsCmd {
     },
 }
 
+mod json_document;
+
 use recipes::verb::RecipesCmd;
 
 fn summarize(state: &RunState, events: &[brokkr_core::EventEnvelope]) -> Value {
@@ -826,22 +828,7 @@ fn select_transcript_turn(read: TranscriptRead, turn: Option<u64>) -> Transcript
 /// bytes `brokkr runs transcript --json` prints and the browser's transcript
 /// route serves (#352).
 fn transcript_document(run: &str, seat: &str, read: &TranscriptRead, turn: Option<u64>) -> String {
-    let document = json!({
-        "schema": brokkr_view::transcript::TRANSCRIPT_SCHEMA,
-        "run_id": run,
-        "seat": seat,
-        "transcript": &read.reference,
-        "legacy": read.legacy,
-        "path": &read.path,
-        "turn": turn,
-        "turns": &read.turns,
-        "truncated": read.truncated,
-        "skipped_lines": read.skipped_lines,
-        "unrecognized_records": read.unrecognized_records,
-        "notices": &read.notices,
-        "unavailable": read.unavailable.map(Unavailable::as_str),
-        "full_session": &read.full_session,
-    });
+    let document = json_document::TranscriptDocument::new(run, seat, read, turn);
     serde_json::to_string_pretty(&document).expect("a JSON value serializes")
 }
 

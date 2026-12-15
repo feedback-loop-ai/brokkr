@@ -1,6 +1,6 @@
 # 0147 — Digest-bound, single-use operator approval records
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-08
 Built: built
 

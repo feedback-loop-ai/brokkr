@@ -28,8 +28,8 @@ No implementing seat can re-run these figures, because none has a signed-in
 | Item | Value |
 | --- | --- |
 | Host | Linux x86-64, Ubuntu, `kernel.apparmor_restrict_unprivileged_userns = 1`. macOS: pending |
-| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, the ninth, which ran on 1.5.18, the tenth, which ran on 1.5.19, the eleventh and twelfth, which ran on 1.5.20, and the thirteenth, which ran on 1.5.23; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
-| Account | a personal Google account on the Google AI Ultra plan, signed in through the browser; the login is one file, `~/.gemini/antigravity-cli/antigravity-oauth-token`, mode 0600 |
+| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, the ninth, which ran on 1.5.18, the tenth, which ran on 1.5.19, the eleventh and twelfth, which ran on 1.5.20, the thirteenth, which ran on 1.5.23, and the 2026-12-14 login-file measurement (#1720, measured by the operator's controller in scratch home directories), which ran on 1.5.30; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
+| Account | a personal Google account on the Google AI Ultra plan, signed in through the browser; on 1.5.13 the login is one file, `~/.gemini/antigravity-cli/antigravity-oauth-token`, mode 0600; on 1.5.30 (2026-12-14, #1720, measured by the operator's controller in scratch home directories), sign-in writes `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` and leaves `~/.gemini/antigravity-cli/antigravity-oauth-token` empty, while agy still reads `~/.gemini/antigravity-cli/antigravity-oauth-token` |
 | Working directory | a scratch directory under `/var/tmp/probe-agy/` for each lab turn (the eighth measurement's two engine seats ran in linked git worktrees) |
 | Model | `--model gemini-3.8-flash-low` for the first through seventh measurements and the ninth, except the named-model and model-refusal turns and the ninth's three `gemini-4-neon` turns; the eighth measurement ran on `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5-5-high` and `claude-sonnet-5-5-low` as its section states |
 | HOME | the operator's own for the turns of the first table; a scratch HOME holding only a link to the login file for every isolation, web and hook turn |
@@ -165,7 +165,11 @@ The prompt is the value of `-p` unless the row says otherwise.
   `brain/<id>/.system_generated/logs/transcript.jsonl` and
   `transcript_full.jsonl`. No flag switches persistence off. A scratch HOME
   that holds a link to the login file runs signed in, and every state file
-  lands in the scratch HOME.
+  lands in the scratch HOME. On Antigravity CLI 1.5.30 (2026-12-14, #1720,
+  measured by the operator's controller in scratch home directories), sign-in
+  writes `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` and leaves
+  `~/.gemini/antigravity-cli/antigravity-oauth-token` empty, while agy still
+  reads `~/.gemini/antigravity-cli/antigravity-oauth-token`.
 - **Environment names in the binary:** `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
   `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI`,
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_APPLICATION_CREDENTIALS`. None was
@@ -1448,19 +1452,25 @@ call reached the hook, and its entry in `web-turns.log` or `web25-turns.log`.
   15 tools with `update_steps` added) name no fetch tool.
 - **Native tool calls enter the journal without their arguments or queries.**
   Every `search_web` hook log carries `toolCall.args.query`, and the stream's
-  `tool_info.parameters` carries the same query. Each native tool step that ran
-  (`DONE`) or failed after the turn's gate admitted it (`ERROR`) enters the
-  journal as a `seat-turn` row, and a held `search_web` call is stamped with
-  its tool, capability (`web-search`), dialect (`agy-native-search`) and an
-  attempt-owned call id derived from the stream's `(conversation_id, step_index)`
-  pair (unique per call within one attempt and shared by `ACTIVE` and terminal
-  rows across the recordings; rejoined streams continue `step_index` without
-  replaying earlier turns' steps, as in `l2c-19` and `l2c-22`). Its search
-  query and tool arguments are not journaled, by the seat record's rule. MCP
-  calls through `call_mcp_tool` are not observed by this reader because agy
-  carries the server and tool names only in `call_mcp_tool`'s arguments, which
-  the reader does not read, and a generic call type is not treated as a tool
-  name.
+  `tool_info.parameters` carries the same query. A native tool call yields a
+  `seat-turn` row only once its step reads a terminal state — `DONE`, or `ERROR`
+  after the turn's gate admitted the tool (a call left at `ACTIVE`, as
+  `l2-14-kill-group` records, yields no row, and an unadmitted `ERROR` yields
+  none). A `search_web` call is stamped with its tool, capability (`web-search`),
+  dialect (`agy-native-search`) and an attempt-owned call id derived from the
+  stream's `(conversation_id, step_index)` pair (unique per call within one
+  attempt and shared by `ACTIVE` and terminal rows across the recordings;
+  rejoined streams continue `step_index` without replaying earlier turns' steps,
+  as in `l2c-19` and `l2c-22`) only under a held `web-search` capability (when
+  unheld, as `web25-01-off-search` records, it is refused and yields no
+  checkpoint). For a tool step the reader reads `step_type`, `state`,
+  `tool_name` (strict string when present), `conversation_id`, `step_index`,
+  and on a confirmed rejoin `usage` (not read on a cold turn), and does not
+  read `tool_info`; its search query and tool arguments are not journaled, by
+  the seat record's rule. MCP calls through `call_mcp_tool` are not observed by
+  this reader because agy carries the server and tool names only in
+  `call_mcp_tool`'s arguments, which the reader does not read, and a generic
+  call type is not treated as a tool name.
 - **A model with search and a shell may try to fetch a search result with the
   shell.** In `web-05-on-allow-search`, after `search_web` ran, the model called
   `run_command` with `curl` on the returned redirect URL; the gate denied it
@@ -1706,6 +1716,25 @@ individually live-injected; macOS; any model or effort other than
 `gemini-4-neon` at `low` (including the Claude slugs); a second rejoin of one
 conversation; a boxed rejoin with network or extra binds; and unboxed
 `stream-work-site` resume on `1.5.25` beyond the refused cold turns.
+
+## Sixteenth measurement, on 1.5.30: the model catalogue (2026-12-13)
+
+Measured on Linux on 2026-12-13 with Antigravity CLI 1.5.30 by running
+`agy models` (stdout recorded verbatim in
+[`models-1-5-30.txt`](agy-cli-1-5/models-1-5-30.txt); stderr held one line,
+`Fetching available models...`).
+
+Against the original 1.5.13 catalogue in [`models.txt`](agy-cli-1-5/models.txt),
+seven slugs left the list: `gemini-4-argon-medium`, `gemini-4-argon-high`,
+`gemini-4-argon-low`, `gemini-3.8-flash-high`, `gemini-3.8-flash-medium`,
+`gemini-3.8-flash-low` and `gpt-oss-120b-medium`. `gemini-pro-orchestrator-argon`
+remains listed.
+
+Because those slugs are no longer served, the recorded 1.5 turns that ran on
+Argon (`named-model-argon-base.ndjson`) or Flash (the `gemini-3.8-flash-low`
+turns of the first measurement) cannot be run again as written. The earlier
+`models.txt`, recordings and `turns.log` stay unchanged as the record of what
+1.5.13 served.
 
 ## Not measured
 

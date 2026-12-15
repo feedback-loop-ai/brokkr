@@ -254,7 +254,7 @@ fn build_pinpoint_sql(
 /// `held`) columns and `probe_holds` table.
 pub(super) fn holds_v7(stored: Stored) -> bool {
     match stored {
-        Stored::V7 | Stored::V8 => true,
+        Stored::V7 | Stored::V8 | Stored::V9 => true,
         Stored::V1 | Stored::V2 | Stored::V3 | Stored::V4 | Stored::V5 | Stored::V6 => false,
     }
 }

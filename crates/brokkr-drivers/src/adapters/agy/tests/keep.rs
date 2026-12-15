@@ -254,7 +254,7 @@ fn run_seat_with_input(input: Value, probe: bool) -> Vec<crate::Body> {
         start["probe"] = json!(true);
     }
     let mut messages = Vec::new();
-    crate::adapters::run_seat(
+    crate::adapters::run_seat_unread(
         AdapterKind::Agy,
         &argv(&["--model", FLASH]),
         &start,
@@ -723,21 +723,16 @@ fn masked_reference_keeps_nothing_and_records_none() {
             json!({"kind": "none", "locator": "", "home": ""}),
             "{label}"
         );
-        assert_eq!(
-            inv.stderr,
-            format!("{}\n", KeepNotice::ReferenceMasked),
-            "{label}"
+        let expected_notice = crate::adapters::escapes::plain_evidence(
+            KeepNotice::ReferenceMasked.to_string().as_bytes(),
+            &bindings,
         );
-        if !KeepNotice::ReferenceMasked
-            .to_string()
-            .contains(secret_value)
-        {
-            assert!(
-                !inv.stderr.contains(secret_value),
-                "{label}: {}",
-                inv.stderr
-            );
-        }
+        assert_eq!(inv.stderr, format!("{expected_notice}\n"), "{label}");
+        assert!(
+            !inv.stderr.contains(secret_value),
+            "{label}: {}",
+            inv.stderr
+        );
         assert!(!kept.exists(), "{label}: direct drive must keep nothing");
     }
 }
@@ -1186,12 +1181,12 @@ fn run_single_observation_case(
         argv(&["--model", FLASH]),
     );
     let mut messages = Vec::new();
-    crate::adapters::run_seat_with(
+    crate::adapters::start::run_seat_with(
         AdapterKind::Agy,
         Ok(()),
         &start,
         &mut |body| messages.push(body),
-        |prompt, input, bindings, emit| {
+        |prompt, start, bindings, emit| {
             let pinned = super::super::super::Pinned {
                 binary: &binary,
                 extra: &extra,
@@ -1201,7 +1196,7 @@ fn run_single_observation_case(
                 pinned,
                 StartMode::default(),
                 prompt,
-                input,
+                &start.input,
                 bindings,
                 &mut |row| emit(row),
             );

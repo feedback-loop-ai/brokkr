@@ -23,12 +23,14 @@ use brokkr_store::{Attribution, Claim, EntryId, Generation, StartRefusal, Store,
 use super::lock::Dispatcher;
 use super::reconcile::{reconcile, Settled};
 use super::start::{self, Spawn, SpawnFailed, Spawned};
+use crate::admission::turns::TurnQueue;
 use crate::admission::{self, AdmissionError, Host, Judged, Reason, Standing};
 use crate::launch::LaunchError;
 use crate::sweep::{self, SweepError, Swept};
 
-/// The queue admission judged, and the reasons no entry waits on.
-type JudgedQueue = (Vec<Judged>, Vec<Reason>);
+/// The queue admission judged, the reasons no entry waits on, and the
+/// live demand judge whose reservations commit only when a start succeeds.
+type JudgedQueue = (Vec<Judged>, Vec<Reason>, crate::admission::demand::Judge);
 
 /// The three seams a pass is handed in place of a process, a binary check
 /// and a stop (decision 0110 rulings 1 and 5): `stands` is ruling 4's
@@ -305,6 +307,14 @@ struct PassContext<'a> {
     workspace: Option<sweep::Workspace<'a>>,
 }
 
+/// The three pass seams behind trait-object references, shared across the
+/// pass's internal steps so they do not repeat the closure bounds.
+type DynSeams<'a> = Seams<
+    &'a mut dyn FnMut() -> Result<(), Ending>,
+    &'a mut dyn FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
+    &'a mut dyn FnMut() -> bool,
+>;
+
 /// The private seams a test hands [`pass_with`]: `observe` records each
 /// step's order, and `launch` starts each run, a fault in its place where
 /// a test stands a refused start at the pass's own step.
@@ -313,6 +323,9 @@ struct Watch<O> {
     launch: start::Launch,
 }
 
+/// [`Watch`] with its stage observer behind a trait-object reference.
+type PassWatch<'a> = Watch<&'a mut dyn FnMut(Stage)>;
+
 /// [`pass_in`], with the private seams of [`Watch`]: the tests that bind
 /// ruling 1's fixed order and ruling 2's disposals, private so no
 /// production consumer carries an observer or a fault.
@@ -320,7 +333,7 @@ fn pass_with<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
     context: PassContext<'_>,
-    seams: PassSeams<'_, S, P>,
+    mut seams: PassSeams<'_, S, P>,
     mut watch: Watch<O>,
 ) -> Result<Passed, Box<Ended>>
 where
@@ -329,7 +342,23 @@ where
     O: FnMut(Stage),
 {
     let mut passed = Passed::default();
-    match run(store, dispatcher, context, seams, &mut passed, &mut watch) {
+    let mut seams: DynSeams<'_> = Seams {
+        stands: &mut seams.stands,
+        spawn: &mut seams.spawn,
+        claims: seams.claims,
+    };
+    let mut watch: PassWatch<'_> = Watch {
+        observe: &mut watch.observe,
+        launch: watch.launch,
+    };
+    match run(
+        store,
+        dispatcher,
+        context,
+        &mut seams,
+        &mut passed,
+        &mut watch,
+    ) {
         Ok(()) => Ok(passed),
         Err(ending) => Err(Box::new(Ended { ending, passed })),
     }
@@ -337,7 +366,7 @@ where
 
 /// The pass's steps, keeping everything they did in `passed` so an ending
 /// can carry it.
-fn run<S, P, O>(
+fn run(
     store: &mut Store,
     dispatcher: &Dispatcher,
     PassContext {
@@ -346,21 +375,16 @@ fn run<S, P, O>(
         host_secrets,
         workspace,
     }: PassContext<'_>,
-    mut seams: PassSeams<'_, S, P>,
+    seams: &mut DynSeams<'_>,
     passed: &mut Passed,
-    watch: &mut Watch<O>,
-) -> Result<(), Ending>
-where
-    S: FnMut() -> Result<(), Ending>,
-    P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
-    O: FnMut(Stage),
-{
-    let observe = &mut watch.observe;
+    watch: &mut PassWatch<'_>,
+) -> Result<(), Ending> {
+    let observe = &mut *watch.observe;
     observe(Stage::Reconcile);
     if !reconcile_once(store, dispatcher, passed)? {
         return Ok(());
     }
-    if !spawned_after_reconcile(store, dispatcher, passed, &mut seams)? {
+    if !spawned_after_reconcile(store, dispatcher, passed, seams)? {
         return Ok(());
     }
     // 0106d spends an entry's retry budget here.
@@ -371,56 +395,132 @@ where
         return Ok(());
     };
     observe(Stage::Judge);
-    let Some((mut judged, unstarted)) = judge_queue(store, dispatcher, host, passed)? else {
+    let Some((mut judged, unstarted, mut demand)) = judge_queue(store, dispatcher, host, passed)?
+    else {
         return Ok(());
     };
     passed.unstarted = unstarted;
-    record_waits(passed, &mut judged);
+    let waits = record_waits(passed, &mut judged);
     let shared = start::Shared {
         bound,
         host_path: &host_path,
         host_secrets,
         launch: watch.launch,
     };
-    for judged in judged {
+    let mut turns = TurnContext {
+        demand: &mut demand,
+        shared: &shared,
+        passed,
+        waits,
+        observe,
+    };
+    start_turns(store, dispatcher, judged, seams, &mut turns)
+}
+
+/// The state a pass's turn-ordered start loop updates across candidates.
+struct TurnContext<'a> {
+    demand: &'a mut crate::admission::demand::Judge,
+    shared: &'a start::Shared<'a>,
+    passed: &'a mut Passed,
+    waits: Vec<Option<Waiting>>,
+    observe: &'a mut dyn FnMut(Stage),
+}
+
+fn start_turns(
+    store: &mut Store,
+    dispatcher: &Dispatcher,
+    judged: Vec<Judged>,
+    seams: &mut DynSeams<'_>,
+    ctx: &mut TurnContext<'_>,
+) -> Result<(), Ending> {
+    let mut turns = TurnQueue::new(judged.into_iter().enumerate().map(|(index, judged)| {
         let Judged {
             entry,
             launch,
             room,
             ..
         } = judged;
-        let Some(room) = room else {
+        let realm = entry.realm.clone();
+        let admitted = room.map(|room| {
+            (
+                index,
+                start::Admitted {
+                    entry,
+                    launch,
+                    room,
+                },
+            )
+        });
+        (realm, admitted)
+    }));
+    let mut stopped = false;
+    let mut ending = None;
+    while let Some((index, admitted)) =
+        turns.next(|(_, admitted)| (admitted.entry.priority, admitted.entry.id))
+    {
+        let reservation = match ctx.demand.check(admitted.entry.id, admitted.room.recipe()) {
+            Ok(reservation) => reservation,
+            Err(unfit) => {
+                ctx.waits[index] = Some(Waiting {
+                    entry: admitted.entry.id,
+                    reasons: vec![Reason::Demand(unfit)],
+                });
+                continue;
+            }
+        };
+        if stopped {
             continue;
-        };
-        observe(Stage::Start);
-        let admitted = start::Admitted {
-            entry,
-            launch,
-            room,
-        };
-        let left = &mut passed.left;
-        let outcome = start::start(store, dispatcher, admitted, &shared, &mut seams, left)?;
-        if !record_start(passed, outcome) {
-            break;
         }
+        (ctx.observe)(Stage::Start);
+        let left = &mut ctx.passed.left;
+        match start::start(store, dispatcher, admitted, ctx.shared, seams, left) {
+            Ok(outcome) => {
+                let started = matches!(outcome, start::Outcome::Started(_));
+                match record_start(ctx.passed, outcome) {
+                    NextTurn::Advance => {
+                        if started {
+                            ctx.demand.commit(reservation);
+                        }
+                        turns.finish_turn();
+                    }
+                    NextTurn::Retain => {}
+                    NextTurn::Stop => stopped = true,
+                }
+            }
+            Err(err) => {
+                ending = Some(err);
+                stopped = true;
+            }
+        }
+    }
+    ctx.passed.waits.extend(ctx.waits.drain(..).flatten());
+    if let Some(ending) = ending {
+        return Err(ending);
     }
     Ok(())
 }
 
-/// Keep the queue's waits and held count from the verdicts it already read.
-fn record_waits(passed: &mut Passed, judged: &mut [Judged]) {
-    for judged in judged {
-        if let Some(verdict) = judged.verdict.take() {
+/// Keep the queue's waits (by listing position) and held count from the
+/// verdicts it already read, leaving slots for demand waits found during
+/// the turn-ordered start loop.
+fn record_waits(passed: &mut Passed, judged: &mut [Judged]) -> Vec<Option<Waiting>> {
+    judged
+        .iter_mut()
+        .map(|judged| {
+            let verdict = judged.verdict.take()?;
             match verdict.standing() {
-                Standing::Waiting => passed.waits.push(Waiting {
+                Standing::Waiting => Some(Waiting {
                     entry: judged.entry.id,
                     reasons: verdict.reasons,
                 }),
-                Standing::Held => passed.held_entries += 1,
-                Standing::Admissible => {}
+                Standing::Held => {
+                    passed.held_entries += 1;
+                    None
+                }
+                Standing::Admissible => None,
             }
-        }
-    }
+        })
+        .collect()
 }
 
 /// Reconcile what a dispatcher left mid-start. A contention is reported and
@@ -443,26 +543,34 @@ fn reconcile_once(
     }
 }
 
-/// Take one entry's start into the report. A contention, a claim that
-/// could not be judged or a stop ends the pass's claims; every other outcome lets
-/// the next entry be judged.
-fn record_start(passed: &mut Passed, outcome: start::Outcome) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+enum NextTurn {
+    Advance,
+    Retain,
+    Stop,
+}
+
+/// Record a start and decide whether the realm still has its turn.
+fn record_start(passed: &mut Passed, outcome: start::Outcome) -> NextTurn {
     match outcome {
         start::Outcome::Started(started) => passed.started.push(started),
-        start::Outcome::ClaimRefused(refused) => passed.claims_refused.push(refused),
         start::Outcome::Reclaimed(reclaimed) => passed.reclaimed.push(reclaimed),
         start::Outcome::Held(held) => passed.held.push(held),
+        start::Outcome::ClaimRefused(refused) => {
+            passed.claims_refused.push(refused);
+            return NextTurn::Retain;
+        }
         start::Outcome::Contended(contended) => {
             passed.contended.push(contended);
-            return false;
+            return NextTurn::Stop;
         }
         start::Outcome::Admission(error) => {
             passed.admission_refused = Some(error);
-            return false;
+            return NextTurn::Stop;
         }
-        start::Outcome::Stopped => return false,
+        start::Outcome::Stopped => return NextTurn::Stop,
     }
-    true
+    NextTurn::Advance
 }
 
 /// The runs reconciliation handed back to spawn: write each `spawn` row and
@@ -609,7 +717,7 @@ fn judge_queue(
         operator: "dispatch",
         reason: &reason,
     };
-    match admission::judge_within(store, host, by) {
+    match admission::judge_for_dispatch(store, host, by) {
         Ok(judged) => Ok(Some(judged)),
         Err(error) => match start::admission_refused(error) {
             start::AdmissionRefused::Store(error) => {

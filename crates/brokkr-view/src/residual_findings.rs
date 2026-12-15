@@ -13,7 +13,7 @@ use brokkr_core::{EventEnvelope, EventType};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::participant;
+use crate::{participant, Severity};
 
 /// One finding a verdict recorded, as it reads: its key, `site` and
 /// `id`, and its record.
@@ -24,7 +24,7 @@ pub struct GateFinding {
     pub file: String,
     pub line: Option<u64>,
     pub summary: String,
-    pub severity: &'static str,
+    pub severity: Severity,
     pub security: bool,
     /// The participant key of the seat that reported it: the panel
     /// member the engine's marker gives its site, else the sequence step
@@ -384,7 +384,7 @@ fn gate_finding(finding: &Finding, producer: Producer) -> GateFinding {
         file: finding.file().to_string(),
         line: finding.line(),
         summary: finding.summary().to_string(),
-        severity: finding.severity().name(),
+        severity: finding.severity(),
         security: finding.security(),
         participant: producer.key,
         producer: producer.label,

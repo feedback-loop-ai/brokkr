@@ -11,6 +11,7 @@ use crate::wire::WireLatch;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub(crate) enum WireEntryRefusal {
+    InvalidRealmName(String),
     UnknownEntry(i64),
     UnknownWait(i64),
     DuplicateWait(i64),
@@ -102,6 +103,7 @@ pub(super) fn wire_of(refusal: QueueRefusal) -> WireError {
 
 fn entry_of(refusal: QueueRefusal) -> Result<WireEntryRefusal, QueueRefusal> {
     Ok(match refusal {
+        QueueRefusal::InvalidRealmName(name) => WireEntryRefusal::InvalidRealmName(name),
         QueueRefusal::UnknownEntry(id) => WireEntryRefusal::UnknownEntry(id.0),
         QueueRefusal::UnknownWait(id) => WireEntryRefusal::UnknownWait(id.0),
         QueueRefusal::DuplicateWait(id) => WireEntryRefusal::DuplicateWait(id.0),
@@ -155,6 +157,7 @@ fn claim_of(refusal: QueueRefusal) -> Result<WireClaimRefusal, QueueRefusal> {
 impl From<WireEntryRefusal> for QueueRefusal {
     fn from(refusal: WireEntryRefusal) -> Self {
         match refusal {
+            WireEntryRefusal::InvalidRealmName(name) => Self::InvalidRealmName(name),
             WireEntryRefusal::UnknownEntry(id) => Self::UnknownEntry(EntryId(id)),
             WireEntryRefusal::UnknownWait(id) => Self::UnknownWait(EntryId(id)),
             WireEntryRefusal::DuplicateWait(id) => Self::DuplicateWait(EntryId(id)),

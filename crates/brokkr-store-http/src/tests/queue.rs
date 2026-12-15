@@ -442,3 +442,63 @@ fn a_repin_refusal_carries_the_replacement_latch() {
         refusal
     });
 }
+
+#[test]
+fn http_queues_keep_the_original_realm_and_take_turns_after_a_repin() {
+    let (listed, pinned, claimed) = parity(|journal: &Dyn<'_>| {
+        let c = journal.coordination();
+        let generation = c.dispatch_hold(7).unwrap();
+        let alpha = r#"{"map":{"ambient":{"realm":"alpha"}}}"#;
+        let beta = r#"{"map":{"named":{"realm":"beta"}}}"#;
+        let first = enqueue(journal, alpha, 10, &[]);
+        enqueue(journal, alpha, 5, &[]);
+        enqueue(journal, beta, 0, &[]);
+        let seen = c.queue_entry(first).unwrap().seen();
+        c.queue_repin(first, beta, seen, by()).unwrap();
+        let listed = c.list_queue().unwrap();
+        let pinned = c.queue_entry(first).unwrap();
+        let claimed = ["one", "two"].map(|worker| {
+            let outcome = c
+                .claim_next(&ask(worker, generation), &mut |_| Judgement::Admit)
+                .unwrap();
+            let ClaimOutcome::Claimed(claim) = outcome else {
+                panic!("{outcome:?}")
+            };
+            c.queue_reclaim_port(claim.id, worker, generation, "retry")
+                .unwrap();
+            claim.id
+        });
+        (listed, pinned, claimed)
+    });
+    assert_eq!(pinned.realm.as_deref(), Some("alpha"));
+    assert_eq!(listed[0], pinned);
+    let places = listed
+        .iter()
+        .map(|e| (e.realm.as_deref(), e.position))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        places,
+        [
+            (Some("alpha"), Some(1)),
+            (Some("beta"), Some(1)),
+            (Some("alpha"), Some(2))
+        ]
+    );
+    assert_eq!(claimed, [EntryId(1), EntryId(3)]);
+}
+
+#[test]
+fn an_invalid_queue_realm_is_a_typed_refusal_over_http() {
+    over_http(|journal: &Dyn<'_>| {
+        let entry = NewEntry {
+            payload: r#"{"map":{"named":{"realm":"bad realm"}}}"#,
+            priority: 1,
+            waits: &[],
+        };
+        let err = journal.coordination().enqueue(&entry, NOW).unwrap_err();
+        assert!(
+            matches!(err, StoreError::Queue(QueueRefusal::InvalidRealmName(ref name)) if name == "bad realm"),
+            "{err:?}"
+        );
+    });
+}
