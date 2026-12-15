@@ -3,8 +3,8 @@ use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 
-fn noop_reader(_: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
-    Some(Vec::new())
+fn noop_reader(_: &[u8]) -> StagedRead {
+    StagedRead::Valid(Vec::new())
 }
 
 #[test]
@@ -118,11 +118,11 @@ fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_writt
     let path = dir.path().join("auth.json");
     std::fs::write(&path, b"initial-valid").unwrap();
 
-    fn parse_valid(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
-        if raw.starts_with(b"VALID:") {
-            Some(vec![("TOKEN", raw[6..].to_vec())])
+    fn parse_valid(raw: &[u8]) -> StagedRead {
+        if let Some(secret) = raw.strip_prefix(b"VALID:") {
+            StagedRead::Valid(vec![("TOKEN", secret.to_vec())])
         } else {
-            None
+            StagedRead::Unparseable
         }
     }
 
@@ -192,14 +192,25 @@ fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_writt
     assert_eq!(fresh.violation(), None);
 }
 
-fn parse_prefixed(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
-    raw.strip_prefix(b"VALID:")
-        .map(|secret| vec![("TOKEN", secret.to_vec())])
+fn parse_prefixed(raw: &[u8]) -> StagedRead {
+    if let Some(secret) = raw.strip_prefix(b"VALID:") {
+        StagedRead::Valid(vec![("TOKEN", secret.to_vec())])
+    } else if let Some(secret) = raw.strip_prefix(b"INVALID:") {
+        StagedRead::Invalid {
+            secrets: vec![("TOKEN", secret.to_vec())],
+        }
+    } else {
+        StagedRead::Unparseable
+    }
 }
 
 fn watch_prefixed(path: &Path, initial: &[u8]) -> AttemptSecrets {
     std::fs::write(path, initial).unwrap();
-    let initial_entries = parse_prefixed(initial).unwrap_or_default();
+    let initial_entries = match parse_prefixed(initial) {
+        StagedRead::Valid(entries) => entries,
+        StagedRead::Invalid { secrets } => secrets,
+        StagedRead::Unparseable => Vec::new(),
+    };
     let secrets = AttemptSecrets::new(Vec::new());
     secrets.watch_staged(
         path.to_path_buf(),
@@ -277,4 +288,62 @@ fn live_mask_refuses_return_to_earlier_parsed_digest_after_stale_window() {
     std::fs::write(&path, refreshed).unwrap();
     assert!(matches!(secrets.live_mask(), LiveMaskState::Violated));
     assert_eq!(secrets.verify_staged(), Err(expected));
+}
+
+#[test]
+fn live_mask_refuses_return_to_middle_parsed_digest_after_newer_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let version_a = b"VALID:version-a-tok";
+    let version_b = b"VALID:version-b-tok";
+    let version_c = b"VALID:version-c-tok";
+    let expected = StagedRefreshError::Reverted { path: path.clone() };
+
+    // Parse A, B, C, enter a stale window, then restore middle version B: must refuse.
+    let secrets = watch_prefixed(&path, version_a);
+    std::fs::write(&path, version_b).unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Ready(_)));
+    std::fs::write(&path, version_c).unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Ready(_)));
+    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Stale));
+    std::fs::write(&path, version_b).unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Violated));
+    assert_eq!(secrets.verify_staged(), Err(expected.clone()));
+
+    // Parse A, B, C, then restore middle version B directly without truncation: must refuse.
+    let direct = watch_prefixed(&path, version_a);
+    std::fs::write(&path, version_b).unwrap();
+    assert!(matches!(direct.live_mask(), LiveMaskState::Ready(_)));
+    std::fs::write(&path, version_c).unwrap();
+    assert!(matches!(direct.live_mask(), LiveMaskState::Ready(_)));
+    std::fs::write(&path, version_b).unwrap();
+    assert!(matches!(direct.live_mask(), LiveMaskState::Violated));
+    assert_eq!(direct.verify_staged(), Err(expected));
+}
+
+#[test]
+fn live_mask_learns_secrets_and_latches_invalid_content_on_invalid_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let secrets = watch_prefixed(&path, b"VALID:version-a-tok");
+    let expected = StagedRefreshError::InvalidContent { path: path.clone() };
+
+    // An invalid parseable version latches InvalidContent AND still teaches the mask its secret.
+    std::fs::write(&path, b"INVALID:version-b-bad-tok").unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Violated));
+    assert_eq!(secrets.violation(), Some(expected.clone()));
+    assert_eq!(
+        crate::secret::mask_projected("version-b-bad-tok", &secrets.current()),
+        "[secret:TOKEN]"
+    );
+
+    // A later valid version also joins the mask, but never clears the latched violation.
+    std::fs::write(&path, b"VALID:version-c-good-tok").unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Violated));
+    assert_eq!(secrets.verify_staged(), Err(expected));
+    assert_eq!(
+        crate::secret::mask_projected("version-b-bad-tok version-c-good-tok", &secrets.current()),
+        "[secret:TOKEN] [secret:TOKEN]"
+    );
 }

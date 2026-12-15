@@ -25,9 +25,24 @@ use crate::secret::{BoundSecret, Secret};
 /// keeping every refresh read bounded (F5).
 pub(crate) const MAX_STAGED_REFRESH_BYTES: usize = 1024 * 1024;
 
-/// Parses `(mask_name, secret_bytes)` entries from raw credential-file bytes,
-/// returning `None` when the file is partially written or unparseable JSON.
-pub(crate) type SecretReader = fn(&[u8]) -> Option<Vec<(&'static str, Vec<u8>)>>;
+/// Outcome of parsing a watched staged credential file.
+pub(crate) enum StagedRead {
+    /// Bytes did not parse as a credential entry (for example half-written JSON
+    /// or a missing entry). Mid-turn this enters a stale window; on the
+    /// authoritative final check it refuses.
+    Unparseable,
+    /// Bytes parsed cleanly and satisfied every staging rule.
+    Valid(Vec<(&'static str, Vec<u8>)>),
+    /// Bytes parsed an entry that violated a staging rule. Every string leaf
+    /// reached is still returned so the mask learns it, while the violation
+    /// latches immediately.
+    Invalid {
+        secrets: Vec<(&'static str, Vec<u8>)>,
+    },
+}
+
+/// Parses `(mask_name, secret_bytes)` entries from raw credential-file bytes.
+pub(crate) type SecretReader = fn(&[u8]) -> StagedRead;
 
 /// Why reading a watched staged credential file refused the turn. Names only
 /// the staged path and violation kind, never any file bytes.
@@ -192,19 +207,29 @@ impl AttemptSecrets {
             });
             return;
         }
-        let Some(entries) = (staged.reader)(&raw) else {
-            *stale = true;
-            if matches!(mode, RefreshMode::Final) {
+        match (staged.reader)(&raw) {
+            StagedRead::Valid(entries) => {
+                append_unseen(bindings, &mut staged.seen, entries);
+                staged.parsed_digests.insert(digest);
+                staged.last_digest = digest;
+                *stale = false;
+            }
+            StagedRead::Invalid { secrets } => {
+                append_unseen(bindings, &mut staged.seen, secrets);
+                *stale = true;
                 violation.get_or_insert(StagedRefreshError::InvalidContent {
                     path: staged.path.clone(),
                 });
             }
-            return;
-        };
-        append_unseen(bindings, &mut staged.seen, entries);
-        staged.parsed_digests.insert(digest);
-        staged.last_digest = digest;
-        *stale = false;
+            StagedRead::Unparseable => {
+                *stale = true;
+                if matches!(mode, RefreshMode::Final) {
+                    violation.get_or_insert(StagedRefreshError::InvalidContent {
+                        path: staged.path.clone(),
+                    });
+                }
+            }
+        }
     }
 
     /// Authoritatively refresh after no child is running (refusing an empty,

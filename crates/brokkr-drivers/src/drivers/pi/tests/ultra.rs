@@ -1106,7 +1106,7 @@ fn ultra_mid_turn_credential_refresh_is_masked_on_rows_answer_stderr_and_refusal
     let mut env = EnvGuard::lock();
     let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
     let (session, declared_row, settled) = stream_frame();
-    let refreshed_json = r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"refreshed-access-tok-2","expires":1720003600000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"refreshed-dpop-nonce-2","shortNonce":"z9q"}}"#;
+    let refreshed_json = r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"refreshed-access-tok-2","expires":1720003600000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"refreshed-dpop-nonce-2"}}"#;
     let (tool_start, tool_end) = tool_pair(
         "call-refreshed-access-tok-2",
         "nonce/refreshed-dpop-nonce-2",
@@ -1114,7 +1114,7 @@ fn ultra_mid_turn_credential_refresh_is_masked_on_rows_answer_stderr_and_refusal
     let answer_row = assistant_answer_row(
         "google-ai-ultra",
         "gemini-4-neon",
-        "oauth refreshed-access-tok-2 refreshed-dpop-nonce-2 z9q fixture-access-token",
+        "oauth refreshed-access-tok-2 refreshed-dpop-nonce-2 fixture-access-token",
     );
     let result_file = fx.dir.path().join("refresh-result.json");
     let script = format!(
@@ -1143,7 +1143,7 @@ fn ultra_mid_turn_credential_refresh_is_masked_on_rows_answer_stderr_and_refusal
     let (inv, _) = invoke_kind(AdapterKind::Pi, &ctx, false).unwrap();
     assert_eq!(
         answer(&inv),
-        "oauth [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+        "oauth [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
     );
     assert!(!inv.stderr.contains("refreshed-access-tok-2"));
     assert!(!inv.stderr.contains("refreshed-dpop-nonce-2"));

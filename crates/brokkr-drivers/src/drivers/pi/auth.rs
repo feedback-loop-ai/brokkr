@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::adapters::mcp::UltraStageDir;
-use crate::drivers::secret_mask::sha256;
+use crate::drivers::secret_mask::{sha256, StagedRead};
 
 use super::{AGENT_DIR_ENV, PI_ULTRA_ROUTE};
 
@@ -47,12 +47,6 @@ pub(crate) enum StageError {
     Write(#[source] io::Error),
 }
 
-#[derive(Clone, Copy)]
-enum WalkMode {
-    Stage,
-    Refresh,
-}
-
 fn non_empty_env(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
@@ -72,7 +66,10 @@ pub(super) fn operator_file() -> Result<PathBuf, StageError> {
 pub(super) fn stage(dir: &UltraStageDir) -> Result<StagedAuth, StageError> {
     let source = File::open(operator_file()?).map_err(|_| StageError::SignIn)?;
     let auth: UltraAuth = serde_json::from_reader(source).map_err(|_| StageError::SignIn)?;
-    let secrets = walk_entry(&auth.entry, WalkMode::Stage)?;
+    let (secrets, violation) = walk_entry(&auth.entry);
+    if let Some(err) = violation {
+        return Err(err);
+    }
     let body = format!(r#"{{"{PI_ULTRA_ROUTE}":{}}}"#, Value::Object(auth.entry));
     let mut target = dir.create_private_file(FILE).map_err(StageError::Write)?;
     target
@@ -86,13 +83,19 @@ pub(super) fn stage(dir: &UltraStageDir) -> Result<StagedAuth, StageError> {
 }
 
 /// Re-read secret strings from a staged `auth.json` after an in-turn refresh.
-/// Uses the same recursive walk and recorded-type rules as [`stage`]: secret
-/// strings of any length under objects and arrays are collected, recorded
-/// metadata fields are skipped only when matching their recorded JSON types,
-/// and non-string scalars refuse.
-pub(super) fn read_refreshed_secrets(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
-    let auth: UltraAuth = serde_json::from_slice(raw).ok()?;
-    walk_entry(&auth.entry, WalkMode::Refresh).ok()
+/// Uses the same recursive walk, recorded-type, length, and non-string rules as
+/// [`stage`], while always collecting every string leaf reached even when a
+/// violation is present so learning and refusing stay separate.
+pub(super) fn read_refreshed_secrets(raw: &[u8]) -> StagedRead {
+    let Ok(auth) = serde_json::from_slice::<UltraAuth>(raw) else {
+        return StagedRead::Unparseable;
+    };
+    let (secrets, violation) = walk_entry(&auth.entry);
+    if violation.is_some() {
+        StagedRead::Invalid { secrets }
+    } else {
+        StagedRead::Valid(secrets)
+    }
 }
 
 /// Entry fields that the pi 1.9 Ultra record shows are non-secret metadata
@@ -109,51 +112,48 @@ fn is_recorded_dpop_metadata(parent: &str, key: &str, value: &Value) -> bool {
     parent == "dpopKey" && matches!((key, value), ("kty" | "crv", Value::String(_)))
 }
 
-fn walk_entry(
-    entry: &Map<String, Value>,
-    mode: WalkMode,
-) -> Result<Vec<(&'static str, Vec<u8>)>, StageError> {
+fn walk_entry(entry: &Map<String, Value>) -> (Vec<(&'static str, Vec<u8>)>, Option<StageError>) {
     let mut secrets = Vec::new();
+    let mut violation = None;
     for (key, value) in entry {
         if !is_recorded_entry_metadata(key, value) {
-            walk_value(key, value, mode, &mut secrets)?;
+            walk_value(key, value, &mut secrets, &mut violation);
         }
     }
-    Ok(secrets)
+    (secrets, violation)
 }
 
 fn walk_value(
     field: &str,
     value: &Value,
-    mode: WalkMode,
     out: &mut Vec<(&'static str, Vec<u8>)>,
-) -> Result<(), StageError> {
+    violation: &mut Option<StageError>,
+) {
     match value {
         Value::String(text) => {
-            if matches!(mode, WalkMode::Stage) && text.len() < MIN_STAGED_SECRET_BYTES {
-                return Err(StageError::ShortSecret {
+            if text.len() < MIN_STAGED_SECRET_BYTES {
+                violation.get_or_insert(StageError::ShortSecret {
                     field: field.to_owned(),
                 });
             }
             out.push((MASK_NAME, text.as_bytes().to_vec()));
-            Ok(())
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                walk_value(&format!("{field}[{index}]"), item, mode, out)?;
+                walk_value(&format!("{field}[{index}]"), item, out, violation);
             }
-            Ok(())
         }
         Value::Object(map) => {
             for (key, inner) in map {
                 if !is_recorded_dpop_metadata(field, key, inner) {
-                    walk_value(&format!("{field}.{key}"), inner, mode, out)?;
+                    walk_value(&format!("{field}.{key}"), inner, out, violation);
                 }
             }
-            Ok(())
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) => Err(StageError::NonStringSecret {
-            field: field.to_owned(),
-        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {
+            violation.get_or_insert(StageError::NonStringSecret {
+                field: field.to_owned(),
+            });
+        }
     }
 }

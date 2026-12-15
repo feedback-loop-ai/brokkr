@@ -1,11 +1,13 @@
 use serde_json::json;
 
 use super::*;
-use crate::drivers::secret_mask::{sha256, StagedRefreshError};
+use crate::drivers::secret_mask::{sha256, StagedRead, StagedRefreshError};
 
-fn parse_valid(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
-    raw.strip_prefix(b"VALID:")
-        .map(|secret| vec![("STAGED_TOKEN", secret.to_vec())])
+fn parse_valid(raw: &[u8]) -> StagedRead {
+    match raw.strip_prefix(b"VALID:") {
+        Some(secret) => StagedRead::Valid(vec![("STAGED_TOKEN", secret.to_vec())]),
+        None => StagedRead::Unparseable,
+    }
 }
 
 fn watched_gate() -> (

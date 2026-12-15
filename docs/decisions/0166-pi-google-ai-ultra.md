@@ -43,7 +43,7 @@ and kept the refresh token.
    window and refuses the turn without publishing held rows. After a child
    exits (after the version probe, before spawning the turn, and after the
    turn), any missing, symlinked, non-regular, oversized, unreadable,
-   unparseable, reverted, entry-less or invalid-typed staged file refuses
+   unparseable, reverted, entry-less, invalid-typed or short-secret staged file refuses
    the turn naming the path, never its bytes.
 4. Admit the recorded thinking levels in the driver's Ultra model table.
    The JSONL fold still requires the pinned provider, model and effort.

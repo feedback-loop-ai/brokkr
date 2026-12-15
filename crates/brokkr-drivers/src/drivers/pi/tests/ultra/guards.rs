@@ -132,7 +132,7 @@ fn assert_refused_without_checkpoints(
     fx: &UltraFixture,
     bin: &str,
     result_file: &Path,
-    token: &str,
+    extra_secrets: &[&str],
 ) {
     let start = boxed_result_start(fx, result_file);
     let (complete, bodies) = capture_seat(env, bin, &fx.args, &start);
@@ -141,7 +141,7 @@ fn assert_refused_without_checkpoints(
         body,
         crate::Body::Checkpoint { .. } | crate::Body::Result { .. }
     )));
-    assert_wire_hides_secrets(&bodies, &[token]);
+    assert_wire_hides_secrets(&bodies, extra_secrets);
 }
 
 fn write_refreshed_ultra_auth(path: &Path, access: &str) {
@@ -368,7 +368,7 @@ EOF_ROWS
             result = result_file.display(),
         ),
     );
-    assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, leaked_token);
+    assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, &[leaked_token]);
 }
 
 #[test]
@@ -432,7 +432,7 @@ EOF_TAIL
             result = result_file.display(),
         ),
     );
-    assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, unseen_token);
+    assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, &[unseen_token]);
 }
 
 fn plan_boxed_ultra<'a>(
@@ -742,7 +742,7 @@ EOF_AFTER
             result = result_file.display(),
         ),
     );
-    assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, leaked_token);
+    assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, &[leaked_token]);
 }
 
 #[test]
@@ -853,6 +853,202 @@ fn ultra_final_auth_with_numeric_dpop_kty_refuses() {
         &fx,
         &InvalidFinalCase {
             name: "numeric-kty",
+            payload: &payload,
+            forbidden: "fixture-private-key",
+            printed_token,
+            check_seat: true,
+        },
+    );
+}
+
+fn invalid_numeric_kty_payload(access: &str, nonce: &str) -> String {
+    json!({
+        "google-ai-ultra": {
+            "type": "oauth",
+            "refresh": "fixture-refresh-token",
+            "access": access,
+            "expires": 1720003600000_u64,
+            "dpopKey": {
+                "kty": 42,
+                "crv": "P-256",
+                "x": "fixture-dpop-x-coord",
+                "y": "fixture-dpop-y-coord",
+                "d": "fixture-private-key"
+            },
+            "dpopNonce": nonce
+        }
+    })
+    .to_string()
+}
+
+fn stage_invalid_then_valid_fake(
+    fx: &UltraFixture,
+    version_b_payload: &str,
+    token_b: &str,
+    nonce_b: &str,
+    token_c: &str,
+    result_file: &Path,
+) -> String {
+    let (session, declared, settled) = stream_frame();
+    let (held_start, held_end) = tool_pair(
+        &format!("call-held-{token_b}"),
+        &format!("dir/{nonce_b}.txt"),
+    );
+    let (mid_start, mid_end) = tool_pair(&format!("call-mid-{token_b}"), "dir/mid.txt");
+    let (after_start, after_end) = tool_pair(&format!("call-after-{token_c}"), "dir/after.txt");
+    let answer_row = assistant_answer_row(
+        "google-ai-ultra",
+        "gemini-4-neon",
+        &format!("{token_b} {nonce_b} {token_c}"),
+    );
+    let version_b_file = fx.dir.path().join("version-b-invalid.json");
+    let version_c_file = fx.dir.path().join("version-c-valid.json");
+    let barrier = fx.dir.path().join("c1-barrier.ndjson");
+    fs::write(&version_b_file, version_b_payload).unwrap();
+    write_refreshed_ultra_auth(&version_c_file, token_c);
+    write_pipe_barrier(&barrier);
+    let notes = format!("{token_b} {nonce_b} {token_c}");
+    executable(
+        fx.dir.path(),
+        "fake-pi-invalid-b-then-valid-c",
+        &format!(
+            "#!/bin/sh
+set -e
+if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
+cat >/dev/null
+auth=\"$PI_CODING_AGENT_DIR/auth.json\"
+: > \"$auth\"
+cat <<'EOF_HELD'
+{session}
+{declared}
+{held_start}
+{held_end}
+EOF_HELD
+cat '{barrier}'
+cat '{ver_b}' > \"$auth\"
+cat <<'EOF_MID'
+{mid_start}
+{mid_end}
+EOF_MID
+cat '{barrier}'
+cat '{ver_c}' > \"$auth\"
+printf '{{\"result\":\"complete\",\"notes\":\"{notes}\"}}' > '{result}'
+cat <<'EOF_END'
+{after_start}
+{after_end}
+{answer_row}
+{settled}
+EOF_END
+",
+            barrier = barrier.display(),
+            ver_b = version_b_file.display(),
+            ver_c = version_c_file.display(),
+            result = result_file.display(),
+        ),
+    )
+}
+
+#[test]
+fn ultra_invalid_refresh_still_learns_secrets_and_refuses_even_after_later_valid_version() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let token_b = "version-b-secret-token";
+    let nonce_b = "version-b-nonce-after-kty";
+    let token_c = "version-c-valid-token";
+    let version_b_payload = invalid_numeric_kty_payload(token_b, nonce_b);
+
+    // Direct AttemptSecrets proof: walking version B learns BOTH strings before and after
+    // the invalid numeric `dpopKey.kty` AND latches InvalidContent, even after valid version C.
+    let stage_dir = tempfile::tempdir().unwrap();
+    let (_held_stage, staged_path, secrets) = watch_staged_auth(stage_dir.path());
+    fs::write(&staged_path, &version_b_payload).unwrap();
+    assert!(matches!(
+        secrets.live_mask(),
+        crate::drivers::secret_mask::LiveMaskState::Violated
+    ));
+    let expected = StagedRefreshError::InvalidContent {
+        path: staged_path.clone(),
+    };
+    assert_eq!(secrets.violation(), Some(expected.clone()));
+    assert_eq!(
+        crate::secret::mask_projected(&format!("{token_b} {nonce_b}"), &secrets.current()),
+        "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+    );
+    write_refreshed_ultra_auth(&staged_path, token_c);
+    assert!(matches!(
+        secrets.live_mask(),
+        crate::drivers::secret_mask::LiveMaskState::Violated
+    ));
+    assert_eq!(secrets.verify_staged(), Err(expected));
+    assert_eq!(
+        crate::secret::mask_projected(
+            &format!("{token_b} {nonce_b} {token_c}"),
+            &secrets.current()
+        ),
+        "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+    );
+
+    // Full production seat proof: version B's token printed on a held row is never published
+    // even when valid version C follows, and the turn refuses.
+    let result_file = fx.dir.path().join("c1-result.json");
+    let bin = stage_invalid_then_valid_fake(
+        &fx,
+        &version_b_payload,
+        token_b,
+        nonce_b,
+        token_c,
+        &result_file,
+    );
+    assert_refused_without_checkpoints(
+        &mut env,
+        &fx,
+        &bin,
+        &result_file,
+        &[token_b, nonce_b, token_c],
+    );
+}
+
+#[test]
+fn ultra_final_auth_with_short_string_expires_refuses_and_still_masks_collected_secrets() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let printed_token = "short-expires-final-token";
+    let bad_final = json!({
+        "google-ai-ultra": {
+            "type": "oauth",
+            "refresh": "fixture-refresh-token",
+            "access": printed_token,
+            "expires": "123",
+            "dpopKey": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "fixture-dpop-x-coord",
+                "y": "fixture-dpop-y-coord",
+                "d": "fixture-private-key"
+            }
+        }
+    });
+    let payload = bad_final.to_string();
+
+    // Direct proof: final read refuses the short string `expires: "123"` AND still collects
+    // both the short string (< 4 bytes) and sibling secrets into the mask (C1 + C2).
+    let stage_dir = tempfile::tempdir().unwrap();
+    let (_held_stage, staged_path, secrets) = watch_staged_auth(stage_dir.path());
+    fs::write(&staged_path, &payload).unwrap();
+    assert_eq!(
+        secrets.verify_staged(),
+        Err(StagedRefreshError::InvalidContent { path: staged_path })
+    );
+    assert_eq!(
+        crate::secret::mask_projected(&format!("123 {printed_token}"), &secrets.current()),
+        "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+    );
+
+    assert_invalid_final_auth_refuses(
+        &mut env,
+        &fx,
+        &InvalidFinalCase {
+            name: "short-string-expires",
             payload: &payload,
             forbidden: "fixture-private-key",
             printed_token,
