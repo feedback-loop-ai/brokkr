@@ -365,14 +365,20 @@ pub fn take_port_dispatch(
     journal: &DynJournal,
     local_path: Option<&Path>,
 ) -> Result<Result<PortDispatcher, DispatcherError>, StoreError> {
+    take_port_dispatch_with(journal, local_path, |p| lock_file::opened(CWD, p))
+}
+
+/// [`take_port_dispatch`], opening its local lock file by `open`.
+pub(super) fn take_port_dispatch_with(
+    journal: &DynJournal,
+    local_path: Option<&Path>,
+    open: impl FnMut(&Path) -> Option<OwnedFd>,
+) -> Result<Result<PortDispatcher, DispatcherError>, StoreError> {
     let lock = if let Some(path) = local_path {
         let identity = LockIdentity::of(path)?;
-        let held = match acquire_local_dispatch(
-            &identity,
-            path,
-            |p| lock_file::opened(CWD, p),
-            || journal.coordination().dispatch_holder(),
-        )? {
+        let held = match acquire_local_dispatch(&identity, path, open, || {
+            journal.coordination().dispatch_holder()
+        })? {
             Ok(lock) => lock,
             Err(refused) => return Ok(Err(refused)),
         };

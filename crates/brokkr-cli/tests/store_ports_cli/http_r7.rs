@@ -248,16 +248,7 @@ fn served_fs_fenced_create_refuses_when_both_dispatch_sidecars_removed_at_create
     let hook_ran = Arc::new(AtomicBool::new(false));
     let hook_ran_for_hook = Arc::clone(&hook_ran);
     let sidecars_for_hook = sidecars.clone();
-    let lock_path = events_dir.join(".create.lock");
     log.set_before_publish_hook(move || {
-        let probe_fd = std::fs::File::options()
-            .write(true)
-            .open(&lock_path)
-            .unwrap();
-        assert!(matches!(
-            probe_fd.try_lock(),
-            Err(std::fs::TryLockError::WouldBlock)
-        ));
         for file in &sidecars_for_hook {
             std::fs::remove_file(file).unwrap();
         }

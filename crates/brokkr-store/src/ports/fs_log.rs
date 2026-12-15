@@ -259,9 +259,10 @@ impl FsEventLog {
             &self.root,
             run_id,
             |staging| {
+                populate_run_dir(staging, manifest, None, claim_lease, envelopes)?;
                 #[cfg(any(test, feature = "test-support"))]
                 self.before_publish.run();
-                populate_run_dir(staging, manifest, None, claim_lease, envelopes)
+                Ok(())
             },
             sync_dir,
         )?;

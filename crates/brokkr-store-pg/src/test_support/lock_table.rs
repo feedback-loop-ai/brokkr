@@ -112,14 +112,16 @@ fn release_fence_shares(table: &mut LockTable, conn_id: u64) {
 }
 
 /// Parse a fence epoch query against `brokkr_lock_fences`, returning
-/// `Some(true)` only when the SQL itself requests a row share lock
-/// (`FOR SHARE` / `FOR KEY SHARE`) and `Some(false)` for an unlocked read.
+/// `Some(true)` only when the SQL itself requests a row lock that blocks
+/// PostgreSQL's non-key `epoch` upsert (`FOR SHARE`), and `Some(false)` for an
+/// unlocked read or `FOR KEY SHARE` (which does not conflict with
+/// `FOR NO KEY UPDATE` on a non-key column).
 pub(super) fn parse_fence_read(norm: &str) -> Option<bool> {
     let rest =
         norm.strip_prefix("SELECT epoch FROM brokkr_lock_fences WHERE lock_key = $1::bigint")?;
     match rest.trim() {
-        "" => Some(false),
-        "FOR SHARE" | "FOR KEY SHARE" => Some(true),
+        "" | "FOR KEY SHARE" => Some(false),
+        "FOR SHARE" => Some(true),
         _ => None,
     }
 }
