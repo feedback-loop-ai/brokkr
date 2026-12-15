@@ -194,7 +194,10 @@ pub struct MockDb {
     pub on_query: Option<(String, QueryHook)>,
     pub on_query_unlocked: Option<(String, Arc<dyn Fn() + Send + Sync>)>,
     pub fence_epochs: BTreeMap<(String, String), i64>,
-    pub(super) fence_cooldown_until: BTreeMap<(String, String), i64>,
+    pub(crate) fence_cooldown_until: BTreeMap<(String, String), Option<i64>>,
+    pub(crate) fence_seeded: BTreeMap<(String, String), bool>,
+    pub(crate) event_log_bindings: BTreeSet<(String, String)>,
+    pub(crate) coord_binding: BTreeMap<String, (String, String, String, i64)>,
     pub denied_insert_roles: BTreeSet<(String, String)>,
     pub(crate) denied_ddl_roles: BTreeSet<String>,
     pub system_identifier: String,
@@ -713,10 +716,19 @@ fn run_on_query_hook(db: &mut MockDb, norm: &str) {
     }
 }
 
-pub(super) fn take_unlocked_hook(
+pub(super) fn exec_binding_or_ddl(
     db: &mut MockDb,
+    schema_override: Option<&str>,
     norm: &str,
-) -> Option<Arc<dyn Fn() + Send + Sync>> {
+    params: &[Option<String>],
+) -> Option<SqlRes> {
+    let active_schema =
+        schema_sql::resolved_schema(db, schema_override).unwrap_or_else(|| "public".into());
+    fence_sql::exec_binding_query(db, &active_schema, norm, params)
+        .or_else(|| exec_ddl_or_lock(db, schema_override, norm))
+}
+
+fn take_unlocked_hook(db: &mut MockDb, norm: &str) -> Option<Arc<dyn Fn() + Send + Sync>> {
     if db
         .on_query_unlocked
         .as_ref()
@@ -804,7 +816,7 @@ fn exec_sql(
     {
         return fence_sql::select_wait_events(&db);
     }
-    if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
+    if let Some(res) = exec_binding_or_ddl(&mut db, tx.schema_override.as_deref(), &norm, params) {
         return res;
     }
     if tx.active {

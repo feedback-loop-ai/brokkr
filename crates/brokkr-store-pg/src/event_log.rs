@@ -319,13 +319,11 @@ pub(crate) fn import_run_stream(
 }
 
 fn with_fenced_read<T>(
-    client: &Mutex<PgClient>,
     identity: &PgHandleIdentity,
     run_id: &str,
     f: impl FnOnce(&mut PgClient) -> Result<T, StoreError>,
 ) -> Option<Result<T, StoreError>> {
     let empty = BTreeSet::new();
-    let _ = client;
     let call = FenceCall {
         identity,
         run_id,
@@ -343,9 +341,7 @@ pub(crate) fn head(
     identity: &PgHandleIdentity,
     run_id: &str,
 ) -> Result<(u64, String), StoreError> {
-    if let Some(res) = with_fenced_read(client, identity, run_id, |tx| {
-        load_verified_head(tx, run_id)
-    }) {
+    if let Some(res) = with_fenced_read(identity, run_id, |tx| load_verified_head(tx, run_id)) {
         return res;
     }
     crate::lock_client(client).in_transaction(
@@ -360,9 +356,8 @@ pub(crate) fn read_stream(
     run_id: &str,
     from_seq: u64,
 ) -> Result<Vec<EventEnvelope>, StoreError> {
-    if let Some(res) = with_fenced_read(client, identity, run_id, |tx| {
-        read_stream_tx(tx, run_id, from_seq)
-    }) {
+    if let Some(res) = with_fenced_read(identity, run_id, |tx| read_stream_tx(tx, run_id, from_seq))
+    {
         return res;
     }
     crate::lock_client(client).in_transaction(
@@ -393,7 +388,7 @@ pub(crate) fn manifest_port(
     identity: &PgHandleIdentity,
     run_id: &str,
 ) -> Result<Value, StoreError> {
-    if let Some(res) = with_fenced_read(client, identity, run_id, |tx| manifest(tx, run_id)) {
+    if let Some(res) = with_fenced_read(identity, run_id, |tx| manifest(tx, run_id)) {
         return res;
     }
     manifest(&mut crate::lock_client(client), run_id)
@@ -404,7 +399,7 @@ pub(crate) fn run_metadata_port(
     identity: &PgHandleIdentity,
     run_id: &str,
 ) -> Result<Option<RunMetadata>, StoreError> {
-    if let Some(res) = with_fenced_read(client, identity, run_id, |tx| run_metadata(tx, run_id)) {
+    if let Some(res) = with_fenced_read(identity, run_id, |tx| run_metadata(tx, run_id)) {
         return res;
     }
     run_metadata(&mut crate::lock_client(client), run_id)

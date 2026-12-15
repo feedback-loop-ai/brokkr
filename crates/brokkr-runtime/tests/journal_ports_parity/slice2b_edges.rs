@@ -2054,8 +2054,10 @@ fn port_fenced_append_rolled_back_retries_without_treating_as_landed() {
             > 5
     );
 
-    // Subcase D: transient and persistent FencedAppendRolledBack on the terminal
-    // EffectSucceeded retry once (not gated to EffectStarted).
+    // Subcase D: transient and persistent FencedAppendRolledBack on a plain
+    // terminal EffectSucceeded append retry once (Engine::drive sends terminals
+    // via append_raw; nonempty-route append_clear_fenced terminal retry is
+    // proved by engine::journal::tests::route_fenced_terminal_append_retries_once_through_append_clear_fenced).
     let mut term_ok =
         setup_route_fenced_case("rb-tok", "s2b-rb-tok", EventType::EffectSucceeded, 1, false);
     term_ok.engine.drive().unwrap();

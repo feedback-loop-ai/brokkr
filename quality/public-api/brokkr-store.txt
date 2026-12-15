@@ -1445,6 +1445,7 @@ pub brokkr_store::TableConstraint::Unmapped::table: &'static str
 impl core::fmt::Display for brokkr_store::TableConstraint
 pub fn brokkr_store::TableConstraint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum brokkr_store::TopologyRefusal
+pub brokkr_store::TopologyRefusal::EventLogMismatch
 pub brokkr_store::TopologyRefusal::MixedStoreHandles
 pub brokkr_store::TopologyRefusal::NestedRouteFence
 pub enum brokkr_store::TreeSweepRecord

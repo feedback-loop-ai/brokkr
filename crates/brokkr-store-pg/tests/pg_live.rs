@@ -889,6 +889,38 @@ fn live_pg_split_role_and_least_privilege_without_pg_control_system() {
         .expect("split-role fenced append succeeds");
     assert_eq!(ok.seq, 2);
 
+    // Same-schema split-role cooldown writer must bump brokkr_fence_epochs once
+    // inside the coordination transaction without waiting on its own row lock.
+    let wait_env = j
+        .append_event(
+            "live-role-1",
+            NewEvent {
+                event_type: EventType::EffectFailed,
+                payload: json!({
+                    "effect_id": "fx-live-role",
+                    "error": "rate limited",
+                    "waits": [{
+                        "provider": "anthropic",
+                        "route": "messages",
+                        "until": "2027-01-16T00:00:00Z",
+                        "words": "limited",
+                        "retry_after_seconds": 30,
+                        "seconds": 30,
+                        "rounds": 1
+                    }]
+                }),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-12-10T00:00:01Z",
+            },
+        )
+        .expect("append split-role wait");
+    assert_eq!(
+        j.apply_cooldowns("live-role-1", std::slice::from_ref(&wait_env))
+            .expect("same-schema split-role cooldown writer must not self-wait"),
+        1
+    );
+
     // Revoke INSERT on brokkr_events from role_ev while role_co keeps it:
     // fenced append must refuse 42501 rather than running as role_co.
     admin
@@ -912,7 +944,7 @@ fn live_pg_split_role_and_least_privilege_without_pg_control_system() {
         })
         .unwrap_err();
     assert!(matches!(acl_err, StoreError::Io(_)), "{acl_err:?}");
-    assert_eq!(j.head("live-role-1").expect("head").0, 2);
+    assert_eq!(j.head("live-role-1").expect("head").0, 3);
 
     drop(j);
     drop(_ro);

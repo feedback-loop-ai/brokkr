@@ -12,6 +12,7 @@ pub brokkr_store_pg::PgError::Server::constraint: core::option::Option<alloc::st
 pub brokkr_store_pg::PgError::Server::message: alloc::string::String
 pub brokkr_store_pg::PgError::Server::sqlstate: alloc::string::String
 pub brokkr_store_pg::PgError::TransactionAborted
+pub brokkr_store_pg::PgError::UnsupportedTopology(brokkr_store::error::TopologyRefusal)
 impl brokkr_store_pg::PgError
 pub fn brokkr_store_pg::PgError::into_store_error(self) -> brokkr_store::error::StoreError
 pub fn brokkr_store_pg::PgError::sqlstate(&self) -> core::option::Option<&str>
