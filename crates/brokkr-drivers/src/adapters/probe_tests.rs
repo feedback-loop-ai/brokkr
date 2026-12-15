@@ -801,35 +801,36 @@ const DSH_PROBE_SESSION_LINE: &str =
 const DSH_PROBE_ANSWER_LINE: &str = r#"{"type":"assistant/message","seq":0,"data":{"message":{"source":{"model":"deepseek-flash"}},"usage":{"inputTokens":5,"outputTokens":2}}}"#;
 
 /// The valid session header and one `assistant/message` answer appended to
-/// `file`, as the headless runner writes them once turn 1 completes.
+/// the shim's sibling transcript file, resolved via `"${0%/*}"` so the path
+/// survives any `TMPDIR`.
 #[cfg(unix)]
-fn dsh_append_answer(file: &std::path::Path) -> String {
+fn dsh_append_answer() -> String {
     format!(
-        "printf '{DSH_PROBE_SESSION_LINE}\\n' > '{file}'\n\
-         printf '{DSH_PROBE_ANSWER_LINE}\\n' >> '{file}'\n",
-        file = file.display(),
+        "transcript=\"${{0%/*}}/seat/--w--/session-1/{DSH_TRANSCRIPT}\"\n\
+         printf '{DSH_PROBE_SESSION_LINE}\\n' > \"$transcript\"\n\
+         printf '{DSH_PROBE_ANSWER_LINE}\\n' >> \"$transcript\"\n",
     )
 }
 
 /// One qualified probe shim: the init event, then `before_answer` (what
 /// stdout does before the transcript moves), then the answer and `after_answer`.
 #[cfg(unix)]
-fn dsh_probe_body_with(file: &std::path::Path, before_answer: &str, after_answer: &str) -> String {
+fn dsh_probe_body_with(before_answer: &str, after_answer: &str) -> String {
     format!(
         "#!/bin/sh\n\
          printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\"}}'\n\
          {before_answer}\
          {answer}\
          {after_answer}",
-        answer = dsh_append_answer(file),
+        answer = dsh_append_answer(),
     )
 }
 
 /// One qualified probe shim: the init event, then `before_answer`, then the
 /// answer and a brief hang.
 #[cfg(unix)]
-fn dsh_probe_body(file: &std::path::Path, before_answer: &str) -> String {
-    dsh_probe_body_with(file, before_answer, "sleep 5\n")
+fn dsh_probe_body(before_answer: &str) -> String {
+    dsh_probe_body_with(before_answer, "sleep 5\n")
 }
 
 /// Stage a cold qualified probe's retained transcript parent, shim executable,
@@ -838,12 +839,12 @@ fn dsh_probe_body(file: &std::path::Path, before_answer: &str) -> String {
 fn prepare_qualified_probe(
     dir: &std::path::Path,
     name: &str,
-    body: impl FnOnce(&std::path::Path) -> String,
+    body: &str,
 ) -> (std::path::PathBuf, DshLaunch, Vec<String>) {
     let root = dir.join("seat");
     let transcript = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    let shim = executable(dir, name, &body(&transcript));
+    let shim = executable(dir, name, body);
     let launch = super::tests::dsh_stream_launch(&shim, &root, None, None);
     let command = [launch.command.clone(), vec!["the prompt".to_string()]].concat();
     (transcript, launch, command)
@@ -874,7 +875,7 @@ fn run_qualified_probe(
     dir: &std::path::Path,
     name: &str,
     requested: bool,
-    body: impl FnOnce(&std::path::Path) -> String,
+    body: &str,
 ) -> (Invocation, std::time::Duration) {
     let (_, launch, command) = prepare_qualified_probe(dir, name, body);
     let began = std::time::Instant::now();
@@ -929,36 +930,44 @@ fn assert_answered_under(
 #[test]
 fn a_qualified_dsh_probe_that_answers_then_hangs_reports_its_answer() {
     use std::ffi::CString;
+    use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    let dir = tempfile::tempdir().unwrap();
-    let hold = dir.path().join("hold.fifo");
+    let root_dir = tempfile::tempdir().unwrap();
+    // An apostrophe in the directory binds both the FIFO and transcript path resolution.
+    let dir = root_dir.path().join("probe's-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let hold = dir.join("hold.fifo");
     let c_hold = CString::new(hold.as_os_str().as_bytes()).unwrap();
     // SAFETY: `c_hold` is a valid NUL-terminated path for `mkfifo`.
     assert_eq!(unsafe { libc::mkfifo(c_hold.as_ptr(), 0o600) }, 0);
+    // Holding the FIFO open read-write avoids any ENXIO race before the shim opens it.
+    let mut fifo_rw = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&hold)
+        .unwrap();
     let wait_forever = "fifo=\"${0%/*}/hold.fifo\"\nread _ <\"$fifo\"\n";
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let timed_out = Arc::new(AtomicBool::new(false));
     let timed_out_flag = Arc::clone(&timed_out);
-    let hold_watchdog = hold.clone();
     let watchdog = std::thread::spawn(move || {
         if matches!(
             done_rx.recv_timeout(std::time::Duration::from_secs(5)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ) {
             timed_out_flag.store(true, Ordering::SeqCst);
-            let _ = std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&hold_watchdog);
+            let _ = fifo_rw.write_all(b"\n");
+            let _ = done_rx.recv();
         }
+        drop(fifo_rw);
     });
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-answer", true, |file| {
-        dsh_probe_body_with(file, "sleep 0.2\n", wait_forever)
-    });
+    let body = dsh_probe_body_with("sleep 0.2\n", wait_forever);
+    let report = run_qualified_probe(&dir, "dsh-qualified-probe-answer", true, &body);
     drop(done_tx);
     watchdog.join().unwrap();
     assert!(
@@ -979,9 +988,8 @@ fn a_qualified_dsh_probe_that_answers_then_hangs_reports_its_answer() {
 #[test]
 fn review_qualified_probe_stdout_eof_does_not_delay_transcript_answer() {
     let dir = tempfile::tempdir().unwrap();
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-eof", true, |file| {
-        dsh_probe_body(file, "exec 1>&-\nsleep 0.2\n")
-    });
+    let body = dsh_probe_body("exec 1>&-\nsleep 0.2\n");
+    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-eof", true, &body);
     assert_answered_under(report, std::time::Duration::from_secs(3), "stdout EOF");
 }
 
@@ -1005,11 +1013,11 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
         .status()
         .unwrap();
     assert!(made.success(), "mkfifo {}", fifo.display());
-    let (transcript, launch, command) =
-        prepare_qualified_probe(dir.path(), "dsh-qualified-probe-noise", |_| {
-            "#!/bin/sh\nfifo=\"${0%/*}/hold.fifo\"\nwhile :; do read _ <\"$fifo\"; done\n"
-                .to_string()
-        });
+    let (transcript, launch, command) = prepare_qualified_probe(
+        dir.path(),
+        "dsh-qualified-probe-noise",
+        "#!/bin/sh\nfifo=\"${0%/*}/hold.fifo\"\nwhile :; do read _ <\"$fifo\"; done\n",
+    );
     let mode = launch.stream_mode.expect("stream-json launch");
     let mut hold = LaunchHold::new("deepseek", launch.plan());
     let mut watch = DshRootWatch::new(&launch, Transcript::dsh_at(launch.persistence_home.clone()));
@@ -1087,9 +1095,8 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
 #[test]
 fn review_qualified_probe_unreadable_stdout_does_not_delay_transcript_answer() {
     let dir = tempfile::tempdir().unwrap();
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-unreadable", true, |file| {
-        dsh_probe_body(file, "printf '\\377\\n'\nsleep 0.2\n")
-    });
+    let body = dsh_probe_body("printf '\\377\\n'\nsleep 0.2\n");
+    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-unreadable", true, &body);
     assert_answered_under(
         report,
         std::time::Duration::from_secs(3),
@@ -1105,18 +1112,16 @@ fn review_qualified_probe_unreadable_stdout_does_not_delay_transcript_answer() {
 #[test]
 fn review_ordinary_qualified_dsh_closes_stdout_after_an_unreadable_line() {
     let dir = tempfile::tempdir().unwrap();
+    let body = dsh_probe_body(
+        "trap 'exit 71' PIPE\nprintf '\\377\\n'\n\
+         i=0\nwhile [ $i -lt 10000 ]; do printf 'progress %s\\n' \"$i\" || exit 71; i=$((i+1)); done\n\
+         exit 0\n",
+    );
     let (invocation, elapsed) = run_qualified_probe(
         dir.path(),
         "dsh-qualified-probe-closes-stdout",
         false,
-        |file| {
-            dsh_probe_body(
-                file,
-                "trap 'exit 71' PIPE\nprintf '\\377\\n'\n\
-                 i=0\nwhile [ $i -lt 10000 ]; do printf 'progress %s\\n' \"$i\" || exit 71; i=$((i+1)); done\n\
-                 exit 0\n",
-            )
-        },
+        &body,
     );
     assert!(
         elapsed < std::time::Duration::from_secs(3),

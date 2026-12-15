@@ -192,25 +192,29 @@ fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_writt
     assert_eq!(fresh.violation(), None);
 }
 
+fn parse_prefixed(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
+    raw.strip_prefix(b"VALID:")
+        .map(|secret| vec![("TOKEN", secret.to_vec())])
+}
+
+fn watch_prefixed(path: &Path, initial: &[u8]) -> AttemptSecrets {
+    std::fs::write(path, initial).unwrap();
+    let initial_entries = parse_prefixed(initial).unwrap_or_default();
+    let secrets = AttemptSecrets::new(Vec::new());
+    secrets.watch_staged(
+        path.to_path_buf(),
+        sha256(initial),
+        initial_entries,
+        parse_prefixed,
+    );
+    secrets
+}
+
 #[test]
 fn live_mask_tracks_stale_recovery_and_hold_limit_violation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let initial = b"VALID:initial-tok";
-    std::fs::write(&path, initial).unwrap();
-
-    fn parse_valid(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
-        raw.strip_prefix(b"VALID:")
-            .map(|secret| vec![("TOKEN", secret.to_vec())])
-    }
-
-    let secrets = AttemptSecrets::new(Vec::new());
-    secrets.watch_staged(
-        path.clone(),
-        sha256(initial),
-        vec![("TOKEN", b"initial-tok".to_vec())],
-        parse_valid,
-    );
+    let secrets = watch_prefixed(&path, b"VALID:initial-tok");
     assert!(matches!(secrets.live_mask(), LiveMaskState::Ready(_)));
 
     // Changed digest with unparseable content enters Stale without latching a violation.
@@ -218,9 +222,17 @@ fn live_mask_tracks_stale_recovery_and_hold_limit_violation() {
     assert!(matches!(secrets.live_mask(), LiveMaskState::Stale));
     assert_eq!(secrets.violation(), None);
 
-    // Restoring the exact prior digest clears Stale and returns Ready.
-    std::fs::write(&path, initial).unwrap();
-    assert!(matches!(secrets.live_mask(), LiveMaskState::Ready(_)));
+    // A NEW parsed version clears Stale, learns the new secret, and returns Ready.
+    std::fs::write(&path, b"VALID:second-tok").unwrap();
+    {
+        let LiveMaskState::Ready(bindings) = secrets.live_mask() else {
+            panic!("new valid version must end stale window");
+        };
+        assert_eq!(
+            crate::secret::mask_projected("second-tok", &bindings),
+            "[secret:TOKEN]"
+        );
+    }
 
     // Entering Stale again and latching a hold limit transitions to Violated.
     std::fs::write(&path, b"HALF-WRITTEN").unwrap();
@@ -235,4 +247,34 @@ fn live_mask_tracks_stale_recovery_and_hold_limit_violation() {
     let text = expected.to_string();
     assert!(text.contains(&path.display().to_string()), "{text}");
     assert!(text.contains("64"), "{text}");
+}
+
+#[test]
+fn live_mask_refuses_return_to_earlier_parsed_digest_after_stale_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let initial = b"VALID:initial-tok";
+    let refreshed = b"VALID:refreshed-tok";
+    let expected = StagedRefreshError::Reverted { path: path.clone() };
+
+    // Returning to the staged original after truncation refuses with Reverted.
+    let secrets = watch_prefixed(&path, initial);
+    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Stale));
+    std::fs::write(&path, initial).unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Violated));
+    assert_eq!(secrets.verify_staged(), Err(expected.clone()));
+    let text = expected.to_string();
+    assert!(text.contains(&path.display().to_string()), "{text}");
+    assert!(!text.contains("initial-tok"), "{text}");
+
+    // Returning to an earlier refreshed version after a second stale window also refuses.
+    let secrets = watch_prefixed(&path, initial);
+    std::fs::write(&path, refreshed).unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Ready(_)));
+    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Stale));
+    std::fs::write(&path, refreshed).unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Violated));
+    assert_eq!(secrets.verify_staged(), Err(expected));
 }

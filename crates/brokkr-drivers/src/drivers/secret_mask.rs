@@ -59,6 +59,11 @@ pub(crate) enum StagedRefreshError {
     )]
     InvalidContent { path: PathBuf },
     #[error(
+        "staged credential file '{}' reverted to a previously seen version",
+        path.display()
+    )]
+    Reverted { path: PathBuf },
+    #[error(
         "held live checkpoints while staged credential file '{}' was unreadable exceeded the {limit}-row limit",
         path.display()
     )]
@@ -82,7 +87,7 @@ enum RefreshMode {
 struct StagedCredential {
     path: PathBuf,
     last_digest: [u8; 32],
-    stale: bool,
+    parsed_digests: HashSet<[u8; 32]>,
     seen: HashSet<[u8; 32]>,
     reader: SecretReader,
 }
@@ -90,6 +95,7 @@ struct StagedCredential {
 struct MaskState {
     bindings: Vec<BoundSecret>,
     staged: Option<StagedCredential>,
+    stale: bool,
     violation: Option<StagedRefreshError>,
 }
 
@@ -120,6 +126,7 @@ impl AttemptSecrets {
                 state: RefCell::new(MaskState {
                     bindings,
                     staged: None,
+                    stale: false,
                     violation: None,
                 }),
             }),
@@ -139,10 +146,11 @@ impl AttemptSecrets {
         state.staged = Some(StagedCredential {
             path,
             last_digest,
-            stale: false,
+            parsed_digests: HashSet::from([last_digest]),
             seen,
             reader,
         });
+        state.stale = false;
         self.inner.has_staged.set(true);
     }
 
@@ -163,6 +171,7 @@ impl AttemptSecrets {
         let MaskState {
             bindings,
             staged,
+            stale,
             violation,
         } = &mut *state;
         let staged = staged.as_mut().expect("has_staged implies staged");
@@ -174,12 +183,17 @@ impl AttemptSecrets {
             }
         };
         let digest = sha256(&raw);
-        if digest == staged.last_digest {
-            staged.stale = false;
+        if digest == staged.last_digest && !*stale {
+            return;
+        }
+        if staged.parsed_digests.contains(&digest) {
+            violation.get_or_insert(StagedRefreshError::Reverted {
+                path: staged.path.clone(),
+            });
             return;
         }
         let Some(entries) = (staged.reader)(&raw) else {
-            staged.stale = true;
+            *stale = true;
             if matches!(mode, RefreshMode::Final) {
                 violation.get_or_insert(StagedRefreshError::InvalidContent {
                     path: staged.path.clone(),
@@ -188,8 +202,9 @@ impl AttemptSecrets {
             return;
         };
         append_unseen(bindings, &mut staged.seen, entries);
+        staged.parsed_digests.insert(digest);
         staged.last_digest = digest;
-        staged.stale = false;
+        *stale = false;
     }
 
     /// Authoritatively refresh after no child is running (refusing an empty,
@@ -229,7 +244,7 @@ impl AttemptSecrets {
         if state.violation.is_some() {
             return LiveMaskState::Violated;
         }
-        if state.staged.as_ref().is_some_and(|staged| staged.stale) {
+        if state.stale {
             return LiveMaskState::Stale;
         }
         LiveMaskState::Ready(Ref::map(state, |state| state.bindings.as_slice()))

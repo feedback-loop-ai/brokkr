@@ -173,14 +173,7 @@ impl<'a> LiveCheckpoints<'a> {
         }
         match secrets.live_mask() {
             LiveMaskState::Ready(bindings) => {
-                let pending = std::mem::take(&mut self.held);
-                for held in pending {
-                    self.publish(
-                        held.step,
-                        seat_checkpoint(self.kind, &bindings, &held),
-                        send,
-                    );
-                }
+                self.publish_held(&bindings, send);
                 self.publish(data.step, seat_checkpoint(self.kind, &bindings, data), send);
             }
             LiveMaskState::Stale => {
@@ -201,9 +194,16 @@ impl<'a> LiveCheckpoints<'a> {
         }
     }
 
-    /// Publish any rows held during a stale-mask window once the attempt has
-    /// succeeded and the authoritative final refresh populated `bindings`.
-    pub(super) fn flush_held(&mut self, bindings: &[BoundSecret], send: &mut impl FnMut(Body)) {
+    /// Refresh any watched staged credential once; if the mask is ready
+    /// (decision 0166), publish held rows masked in order, otherwise drop them.
+    pub(super) fn flush_held(&mut self, secrets: &AttemptSecrets, send: &mut impl FnMut(Body)) {
+        match secrets.live_mask() {
+            LiveMaskState::Ready(bindings) => self.publish_held(&bindings, send),
+            LiveMaskState::Stale | LiveMaskState::Violated => self.held.clear(),
+        }
+    }
+
+    fn publish_held(&mut self, bindings: &[BoundSecret], send: &mut impl FnMut(Body)) {
         let pending = std::mem::take(&mut self.held);
         for held in pending {
             self.publish(held.step, seat_checkpoint(self.kind, bindings, &held), send);

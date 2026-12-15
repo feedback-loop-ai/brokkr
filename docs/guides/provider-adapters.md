@@ -779,7 +779,13 @@ the host root when `scratch_dir` is absent or inside the workdir, and refused
 when the selected root lies inside a mounted box path. The path guard
 resolves symbolic links and cannot detect aliases created by operator bind
 mounts. Pi can refresh the copy in place and retains the refresh token, so the operator's file
-needs no write-back.
+needs no write-back. While the staged credential file has changed and does not parse, live
+checkpoints are held in order up to a 64-row bound rather than published under a stale mask;
+exceeding 64 held rows drops them and refuses the turn with `HoldLimitExceeded`. A stale window
+ends only when a refresh parses a version never seen before in that turn, adding its secrets
+before publishing held rows (including before a lost attempt when a final refresh recovers it);
+returning to any earlier parsed version, including the staged original, refuses the turn
+without publishing held rows.
 
 An unboxed seat needs a later, explicit operator grant. Pi's native read
 tool can reach the refresh token and the DPoP private key in its agent

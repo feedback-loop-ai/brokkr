@@ -271,3 +271,26 @@ fn the_resume_docs_name_the_kinds_that_declare_no_receipt() {
         2
     );
 }
+
+pub(in crate::adapters) fn invoke_with_secrets(
+    kind: AdapterKind,
+    extra: &[String],
+    prompt: &str,
+    input: &Value,
+    (session, probe): (Option<&str>, bool),
+    secrets: crate::drivers::secret_mask::AttemptSecrets,
+    emit: &mut impl FnMut(&Value),
+) -> Result<super::super::Invocation, String> {
+    let binary = crate::overrides::read(crate::overrides::Override::of_driver(kind)).unwrap();
+    let pinned = super::super::Pinned::of(&binary, extra);
+    super::super::invoke_with_stager(
+        kind,
+        pinned,
+        prompt,
+        &SeatStart::for_invocation(input, probe),
+        session,
+        secrets,
+        &mut |row| emit(&row.row),
+        super::super::stage_prompt,
+    )
+}

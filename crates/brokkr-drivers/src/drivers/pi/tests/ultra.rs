@@ -722,6 +722,16 @@ fn assert_seat_masked_turn(
     );
 }
 
+fn checkpoint_rows(bodies: &[crate::Body]) -> Vec<&Value> {
+    bodies
+        .iter()
+        .filter_map(|body| match body {
+            crate::Body::Checkpoint { data, .. } => Some(data),
+            _ => None,
+        })
+        .collect()
+}
+
 fn bodies_text(bodies: &[crate::Body]) -> String {
     serde_json::to_string(bodies).unwrap()
 }
@@ -774,13 +784,7 @@ fn assert_masked_ultra_answer_and_result(
     for needle in ULTRA_SECRETS {
         assert!(!wire.contains(needle), "wire body leaked {needle}: {wire}");
     }
-    let checkpoints: Vec<&Value> = bodies
-        .iter()
-        .filter_map(|body| match body {
-            crate::Body::Checkpoint { data, .. } => Some(data),
-            _ => None,
-        })
-        .collect();
+    let checkpoints = checkpoint_rows(&bodies);
     assert!(
         checkpoints.iter().any(|row| {
             row["tool_use_id"] == "call-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
@@ -1657,8 +1661,8 @@ fn ultra_secret_walk_covers_arrays_and_refuses_non_string_secrets() {
         "first=[secret:GOOGLE_AI_ULTRA_CREDENTIAL] second=[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
     );
 
-    // Refresh walk also collects strings inside arrays and ignores non-string metadata scalars.
-    let refreshed_array = r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"refreshCount":2,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":["refreshed-array-secret"]}}}"#;
+    // Refresh walk also collects strings inside arrays while enforcing recorded metadata types.
+    let refreshed_array = r#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":["refreshed-array-secret"]}}}"#;
     fs::write(&staged.path, refreshed_array).unwrap();
     let masked_refreshed =
         crate::secret::mask_projected("new=refreshed-array-secret", &secrets.current());

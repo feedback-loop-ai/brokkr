@@ -32,11 +32,19 @@ and kept the refresh token.
    descriptor against every workspace mount source and seat path, and writes
    auth.json relative to that descriptor with `O_CREAT | O_EXCL | O_NOFOLLOW`.
    Missing or unreadable credentials refuse with fixed sign-in advice.
-   While a child runs, a half-written regular file retains the previously
-   collected secrets; after a child exits (after the version probe, before
-   spawning the turn, and after the turn), any missing, symlinked,
-   non-regular, oversized, unreadable, unparseable or entry-less staged file
-   refuses the turn naming the path, never its bytes.
+   While a child runs and the staged file has changed and does not parse,
+   live checkpoints are held in order up to a 64-row bound rather than
+   published under a stale mask; exceeding 64 held rows drops them and
+   latches a `HoldLimitExceeded` refusal. A stale window ends only when a
+   refresh parses a version whose digest has not been seen in that turn,
+   adding its secrets before publishing held rows (including before a lost
+   attempt's failure if a final refresh recovers it); returning to any
+   previously parsed digest, including the staged original, never ends the
+   window and refuses the turn without publishing held rows. After a child
+   exits (after the version probe, before spawning the turn, and after the
+   turn), any missing, symlinked, non-regular, oversized, unreadable,
+   unparseable, reverted, entry-less or invalid-typed staged file refuses
+   the turn naming the path, never its bytes.
 4. Admit the recorded thinking levels in the driver's Ultra model table.
    The JSONL fold still requires the pinned provider, model and effort.
    Pi supplies its own selected model identifier for this route.

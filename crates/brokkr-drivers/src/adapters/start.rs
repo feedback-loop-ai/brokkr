@@ -319,31 +319,7 @@ fn session(
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-pub(super) fn invoke_with_secrets(
-    kind: AdapterKind,
-    extra: &[String],
-    prompt: &str,
-    input: &Value,
-    (session, probe): (Option<&str>, bool),
-    secrets: crate::drivers::secret_mask::AttemptSecrets,
-    emit: &mut impl FnMut(&Value),
-) -> Result<super::Invocation, String> {
-    let binary = crate::overrides::read(crate::overrides::Override::of_driver(kind)).unwrap();
-    let pinned = super::Pinned::of(&binary, extra);
-    super::invoke_with_stager(
-        kind,
-        pinned,
-        prompt,
-        &SeatStart::for_invocation(input, probe),
-        session,
-        secrets,
-        &mut |row| emit(&row.row),
-        super::stage_prompt,
-    )
-}
+pub(super) mod tests;
 
 #[cfg(test)]
 impl<'a> super::Pinned<'a> {

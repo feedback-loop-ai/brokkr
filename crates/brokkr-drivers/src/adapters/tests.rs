@@ -166,7 +166,7 @@ pub(super) fn invoke_case(
 ) -> Result<Invocation, String> {
     assert!(bindings.is_empty());
     let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
-    super::start::invoke_with_secrets(
+    super::start::tests::invoke_with_secrets(
         kind,
         extra,
         prompt,
@@ -14210,7 +14210,7 @@ fn every_model_harness_receives_its_bindings_and_masks_its_stderr() {
             "API_TOKEN",
             "tok-3xample-value",
         )]);
-        let outcome = super::start::invoke_with_secrets(
+        let outcome = super::start::tests::invoke_with_secrets(
             kind,
             &[],
             "the prompt",
@@ -18493,7 +18493,7 @@ fn a_codex_refusal_quoting_a_long_bound_value_leaks_no_prefix() {
     secret::store_set(&store, "API_TOKEN", &value).unwrap();
     let bindings = secret::resolve_bindings(&store, &["API_TOKEN".to_string()]).unwrap();
     let secrets = crate::drivers::secret_mask::AttemptSecrets::new(bindings);
-    let outcome = super::start::invoke_with_secrets(
+    let outcome = super::start::tests::invoke_with_secrets(
         AdapterKind::Codex,
         &[],
         "the prompt",

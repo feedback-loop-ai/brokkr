@@ -3786,17 +3786,18 @@ fn run_seat_with(
             // moves the fail-to-start boundary. A probe admits no
             // `accepted`, so its failure carries none.
             if !probe {
+                checkpoints.flush_held(&secrets, send);
                 checkpoints.accept_and_flush(send);
             }
             lost::invocation_failed(send, effect_id, attempt_id, error);
             return;
         }
     };
-    let bindings = secrets.current();
     // A probe reports its one answer, its typed refusal, or neither. Its
     // refusal travels exactly as an ordinary attempt's does (decision 0103
     // rulings 1(a) and 4(a)).
     if probe {
+        let bindings = secrets.current();
         let Invocation {
             answer, refusal, ..
         } = invocation;
@@ -3811,7 +3812,8 @@ fn run_seat_with(
         );
         return;
     }
-    checkpoints.flush_held(&bindings, send);
+    checkpoints.flush_held(&secrets, send);
+    let bindings = secrets.current();
     let Invocation {
         exit_code,
         mut session_meta,

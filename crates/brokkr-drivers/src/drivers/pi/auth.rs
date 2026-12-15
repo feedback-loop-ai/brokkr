@@ -86,8 +86,10 @@ pub(super) fn stage(dir: &UltraStageDir) -> Result<StagedAuth, StageError> {
 }
 
 /// Re-read secret strings from a staged `auth.json` after an in-turn refresh.
-/// Uses the same recursive walk as [`stage`]: secret strings of any length
-/// under objects and arrays are collected; non-secret fields are skipped.
+/// Uses the same recursive walk and recorded-type rules as [`stage`]: secret
+/// strings of any length under objects and arrays are collected, recorded
+/// metadata fields are skipped only when matching their recorded JSON types,
+/// and non-string scalars refuse.
 pub(super) fn read_refreshed_secrets(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
     let auth: UltraAuth = serde_json::from_slice(raw).ok()?;
     walk_entry(&auth.entry, WalkMode::Refresh).ok()
@@ -150,11 +152,8 @@ fn walk_value(
             }
             Ok(())
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) => match mode {
-            WalkMode::Stage => Err(StageError::NonStringSecret {
-                field: field.to_owned(),
-            }),
-            WalkMode::Refresh => Ok(()),
-        },
+        Value::Null | Value::Bool(_) | Value::Number(_) => Err(StageError::NonStringSecret {
+            field: field.to_owned(),
+        }),
     }
 }
