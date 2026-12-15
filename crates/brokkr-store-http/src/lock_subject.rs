@@ -135,7 +135,7 @@ fn cooldown_subjects(op: CooldownOp, body: &[u8]) -> RequestSubjects {
         // `SyncPendingScope::All` derives its exact runs from
         // `pending_cooldown_runs()` in the server's `resolve_subjects`.
         CooldownOp::SyncPending => match sync_pending_scope(body) {
-            Some(SyncPendingScope::Runs(runs)) if !runs.is_empty() => cooldown_run(runs),
+            Some(SyncPendingScope::Runs(runs)) => sync_pending_runs(runs),
             _ => RequestSubjects::default(),
         },
         // `EndProbe` always passes a `None` hold over HTTP (touching no run or
@@ -178,27 +178,35 @@ fn lock_subjects(op: LockOp, body: &[u8]) -> RequestSubjects {
     }
 }
 
-/// Decode the scope of `CooldownOp::SyncPending`.
-pub(crate) fn sync_pending_scope(body: &[u8]) -> Option<SyncPendingScope> {
+/// Build the lock subjects for a `CooldownOp::SyncPending` run list.
+pub(crate) fn sync_pending_runs(runs: Vec<String>) -> RequestSubjects {
+    if runs.is_empty() {
+        RequestSubjects::default()
+    } else {
+        cooldown_run(runs)
+    }
+}
+
+fn sync_pending_scope(body: &[u8]) -> Option<SyncPendingScope> {
     serde_json::from_slice::<SyncPendingReq>(body)
         .ok()
         .map(|req| req.scope)
 }
 
-/// Decode the entry targeted by `ClaimOp::SpawnPort` so the server can scope
-/// its run subject to that entry's linked run rather than every run.
-pub(crate) fn spawn_entry(body: &[u8]) -> Option<EntryId> {
+/// Decode the entry and optional caller pin targeted by `ClaimOp::SpawnPort`
+/// so the server can scope its run subject to the entry's effective run.
+pub(crate) fn spawn_entry(body: &[u8]) -> Option<(EntryId, Option<EntryPin>)> {
     serde_json::from_slice::<SpawnReq>(body)
         .ok()
-        .map(|req| req.step.lease.entry())
+        .map(|req| (req.step.lease.entry(), req.pin.map(EntryPin::from)))
 }
 
-/// Decode the entry targeted by `ClaimOp::AdoptPort` so the server can scope
-/// its run subject to that entry's linked run, matching `SpawnPort`.
-pub(crate) fn adopt_entry(body: &[u8]) -> Option<EntryId> {
+/// Decode the entry and optional caller pin targeted by `ClaimOp::AdoptPort`
+/// so the server can scope its run subject to the entry's effective run.
+pub(crate) fn adopt_entry(body: &[u8]) -> Option<(EntryId, Option<EntryPin>)> {
     serde_json::from_slice::<AdoptReq>(body)
         .ok()
-        .map(|req| req.step.lease.entry())
+        .map(|req| (req.step.lease.entry(), req.pin.map(EntryPin::from)))
 }
 
 /// The lock subjects `op` with JSON payload `body` touches.

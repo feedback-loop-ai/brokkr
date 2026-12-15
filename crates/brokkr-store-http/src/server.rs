@@ -561,29 +561,32 @@ impl<B: Send> Server<B> {
             );
         }
         if op == Op::Cooldown(crate::op::CooldownOp::SyncPending) {
-            return dispatch::answer_with(&request.body, |_: crate::body::SyncPendingReq| {
-                Ok(self.answer_work_request(request, op))
+            return dispatch::answer_with(&request.body, |req: crate::body::SyncPendingReq| {
+                Ok(self.answer_work_request(request, op, Some(req.scope)))
             });
         }
-        self.answer_work_request(request, op)
+        self.answer_work_request(request, op, None)
     }
 
-    fn answer_work_request(&self, request: &http::Request, op: Op) -> Reply {
+    fn answer_work_request(
+        &self,
+        request: &http::Request,
+        op: Op,
+        sync_scope: Option<crate::body::SyncPendingScope>,
+    ) -> Reply {
         let mut backend = self.backend();
         let needs_subjects = !request.locks.is_empty()
             || backend.dispatch_guard.is_present()
             || op == Op::Projection(crate::op::ProjectionOp::RebuildFrom);
-        let subjects = if needs_subjects {
-            match session::resolve_subjects(
-                op,
-                &request.body,
-                (self.ports)(&backend.value).coordination,
-            ) {
-                Ok(subjects) => Some(subjects),
-                Err(err) => return dispatch::refused(err),
-            }
-        } else {
-            None
+        let subjects = match session::resolve_subjects(
+            op,
+            &request.body,
+            sync_scope,
+            needs_subjects,
+            (self.ports)(&backend.value).coordination,
+        ) {
+            Ok(subjects) => subjects,
+            Err(err) => return dispatch::refused(err),
         };
         if subjects
             .as_ref()

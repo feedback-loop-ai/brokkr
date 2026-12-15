@@ -882,3 +882,204 @@ fn http_pinned_adopt_and_spawn_forward_claimed_pin_and_refuse_wrong_run() {
     );
     assert!(check.queue_entry_spawned(spawn_entry).unwrap());
 }
+
+fn seed_linked_split(
+    run_adopt: &str,
+    run_spawn: &str,
+) -> (
+    super::Split,
+    brokkr_store::Generation,
+    brokkr_store::EntryId,
+    brokkr_store::EntryId,
+) {
+    let split = super::Split::new();
+    let coord = &split.coordination;
+    let gen1 = coord.dispatch_hold(42).unwrap();
+    let link = |label: &str, run: &str, at: &str| {
+        let id = super::locks_session::claim_launching_on(coord, coord, gen1, label, at);
+        coord.queue_link_port(id, "w1", gen1, run, "link").unwrap();
+        id
+    };
+    let adopt_entry = link("adopt", run_adopt, "2026-12-15T00:00:00Z");
+    let spawn_entry = link("spawn", run_spawn, "2026-12-15T00:00:01Z");
+    (split, gen1, adopt_entry, spawn_entry)
+}
+
+fn run_proof<B: Send>(srv: &crate::server::Server<B>, run_id: &str, live: bool) -> uuid::Uuid {
+    srv.insert_checked_lock_for_test(
+        crate::lock_subject::LockSubject::Run(run_id.into()),
+        move || live,
+    )
+    .0
+}
+
+#[test]
+fn pinned_adopt_and_spawn_return_superseded_before_drifted_runs_lost_proof() {
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::{WireEntryPin, WireError};
+
+    let (split, gen1, adopt_entry, spawn_entry) = seed_linked_split("run-b-adopt", "run-b-spawn");
+    let srv = Server::with_ports(split, super::split_ports, super::config()).unwrap();
+    let superseded = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
+    let (live_disp, _) = srv.insert_checked_lock_for_test(LockSubject::Dispatch, || true);
+    let live_a_adopt = run_proof(&srv, "run-a-adopt", true);
+    let live_a_spawn = run_proof(&srv, "run-a-spawn", true);
+    let lost_a_adopt = run_proof(&srv, "run-a-adopt", false);
+    let lost_a_spawn = run_proof(&srv, "run-a-spawn", false);
+    let lost_b_adopt = run_proof(&srv, "run-b-adopt", false);
+    let lost_b_spawn = run_proof(&srv, "run-b-spawn", false);
+
+    let cases = [
+        (
+            "/v1/queue/adopt-port",
+            vec![live_disp, live_a_adopt, lost_b_adopt],
+            adopt_body(
+                adopt_entry.0,
+                "w2",
+                gen1.0,
+                "1:w1",
+                Some(WireEntryPin::Claimed("run-a-adopt".into())),
+            ),
+            &superseded,
+        ),
+        (
+            "/v1/queue/adopt-port",
+            vec![live_disp, lost_b_adopt],
+            adopt_body(
+                adopt_entry.0,
+                "w2",
+                gen1.0,
+                "1:w1",
+                Some(WireEntryPin::NotClaimed),
+            ),
+            &superseded,
+        ),
+        (
+            "/v1/queue/spawn-port",
+            vec![live_disp, live_a_spawn, lost_b_spawn],
+            spawn_body(
+                spawn_entry.0,
+                "w1",
+                gen1.0,
+                Some(WireEntryPin::Claimed("run-a-spawn".into())),
+            ),
+            &superseded,
+        ),
+        (
+            "/v1/queue/spawn-port",
+            vec![live_disp, lost_b_spawn],
+            spawn_body(spawn_entry.0, "w1", gen1.0, Some(WireEntryPin::NotClaimed)),
+            &superseded,
+        ),
+        (
+            "/v1/queue/adopt-port",
+            vec![live_disp, lost_a_adopt],
+            adopt_body(
+                adopt_entry.0,
+                "w2",
+                gen1.0,
+                "1:w1",
+                Some(WireEntryPin::Claimed("run-a-adopt".into())),
+            ),
+            &WireError::LockLost,
+        ),
+        (
+            "/v1/queue/spawn-port",
+            vec![live_disp, lost_a_spawn],
+            spawn_body(
+                spawn_entry.0,
+                "w1",
+                gen1.0,
+                Some(WireEntryPin::Claimed("run-a-spawn".into())),
+            ),
+            &WireError::LockLost,
+        ),
+    ];
+    for (path, locks, body, want) in cases {
+        let (status, raw) = answer_worker(&srv, path, locks, body);
+        assert_eq!(status, Status::Conflict, "path={path} body={raw}");
+        assert_eq!(
+            &serde_json::from_str::<WireError>(&raw).unwrap(),
+            want,
+            "path={path} refusal precedence mismatch"
+        );
+    }
+}
+
+#[test]
+fn chained_pinned_adopt_and_spawn_forward_outer_claimed_pin_on_upstream_drift() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::WireError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let (split_a, gen1, adopt_entry, spawn_entry) = seed_linked_split("run-a-adopt", "run-a-spawn");
+    let (split_b, gen_b, adopt_b, spawn_b) = seed_linked_split("run-b-adopt", "run-b-spawn");
+    assert_eq!((gen1, adopt_entry, spawn_entry), (gen_b, adopt_b, spawn_b));
+    let b_queue_path = split_b._dir.path().join("queue.db");
+
+    let switched = Arc::new(AtomicBool::new(false));
+    let upstream_srv = Server::with_ports(
+        (split_a, split_b, Arc::clone(&switched)),
+        |(a, b, flag)| {
+            if flag.load(Ordering::SeqCst) {
+                super::split_ports(b)
+            } else {
+                super::split_ports(a)
+            }
+        },
+        super::config(),
+    )
+    .unwrap();
+    let upstream = super::Served::from_server(upstream_srv, b_queue_path);
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let expected = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
+
+    let flip = Arc::clone(&switched);
+    let (disp_switch, _) = outer.insert_checked_lock_for_test(LockSubject::Dispatch, move || {
+        flip.store(true, Ordering::SeqCst);
+        true
+    });
+    let rounds = [
+        (
+            "/v1/queue/adopt-port",
+            vec![
+                disp_switch,
+                run_proof(&outer, "run-a-adopt", true),
+                run_proof(&outer, "run-b-adopt", false),
+            ],
+            adopt_body(adopt_entry.0, "w2", gen1.0, "1:w1", None),
+        ),
+        (
+            "/v1/queue/spawn-port",
+            vec![
+                disp_switch,
+                run_proof(&outer, "run-a-spawn", true),
+                run_proof(&outer, "run-b-spawn", false),
+            ],
+            spawn_body(spawn_entry.0, "w1", gen1.0, None),
+        ),
+    ];
+    for (path, locks, body) in rounds {
+        switched.store(false, Ordering::SeqCst);
+        let (status, raw) = answer_worker(&outer, path, locks, body);
+        assert_eq!(status, Status::Conflict, "path={path} body={raw}");
+        assert_eq!(serde_json::from_str::<WireError>(&raw).unwrap(), expected);
+        assert!(switched.load(Ordering::SeqCst));
+    }
+
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(
+        (
+            check.queue_entry_claim_lease(adopt_entry).unwrap(),
+            check.queue_entry_spawned(spawn_entry).unwrap(),
+        ),
+        (Some(("1:w1".to_string(), gen1)), false),
+    );
+}

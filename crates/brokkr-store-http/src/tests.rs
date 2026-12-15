@@ -101,7 +101,7 @@ impl Split {
     }
 }
 
-fn split_ports(split: &Split) -> Ports<'_> {
+pub(super) fn split_ports(split: &Split) -> Ports<'_> {
     Ports {
         event_log: &split.log,
         projections: &split.projections,
@@ -134,6 +134,10 @@ impl Served {
     /// A server over split stores.
     pub(crate) fn split() -> Served {
         Self::split_first(None)
+    }
+
+    pub(crate) fn from_server<B: Send + 'static>(server: Server<B>, path: PathBuf) -> Served {
+        Served::serving(server, (), path, None)
     }
 
     fn split_first(first: Option<FirstRequest<Split>>) -> Served {
