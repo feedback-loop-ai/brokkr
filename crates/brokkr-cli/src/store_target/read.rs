@@ -325,6 +325,7 @@ fn is_quarantinable_run_error(err: &StoreError) -> bool {
         | StoreError::Clock { .. }
         | StoreError::Contended { .. }
         | StoreError::ProjectionLag { .. }
+        | StoreError::FencedAppendRolledBack { .. }
         | StoreError::SymlinkRefused(_)
         | StoreError::InvalidPath(_)
         | StoreError::ForeignDatabase { .. } => false,

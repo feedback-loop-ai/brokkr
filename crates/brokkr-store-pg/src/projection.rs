@@ -18,7 +18,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::error::PgError;
-use crate::fence::{try_with_active_tx, PgDbIdentity};
+use crate::fence::{try_with_active_tx, FenceCall, FenceDispatch, PgHandleIdentity, PoisonPolicy};
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
 use crate::wire::{PgClient, PgRow};
 
@@ -87,15 +87,23 @@ fn divergent(run_id: &str) -> StoreError {
 
 pub(crate) fn apply_envelopes(
     client: &Mutex<PgClient>,
-    identity: &PgDbIdentity,
+    identity: &PgHandleIdentity,
     run_id: &str,
     manifest: Option<&Value>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
     validate_projection_apply(run_id, manifest, envelopes)?;
-    if let Some(res) = try_with_active_tx(identity, |tx| {
-        apply_batch_tx(tx, run_id, manifest, envelopes)
-    }) {
+    let empty = BTreeSet::new();
+    let call = FenceCall {
+        client,
+        identity,
+        run_id,
+        routes: &empty,
+        poison: PoisonPolicy::OnProjectionWriteErr,
+    };
+    if let FenceDispatch::Handled(res) =
+        try_with_active_tx(&call, |tx| apply_batch_tx(tx, run_id, manifest, envelopes))
+    {
         return res;
     }
     crate::lock_client(client).in_transaction(
@@ -674,4 +682,40 @@ fn upsert_projected_run(
     )
     .map_err(PgError::into_store_error)?;
     Ok(())
+}
+
+pub(crate) fn inspect_doctor_snapshot(
+    event_log: &Mutex<PgClient>,
+) -> Result<(Vec<VerifiedRun>, Result<ProjectionParity, StoreError>), StoreError> {
+    enum SnapshotAbort {
+        ProjectionFailed,
+        Store(StoreError),
+    }
+
+    let mut client = crate::lock_client(event_log);
+    let mut verified_out = None;
+    let mut proj_err_out = None;
+    match client.in_transaction_with_begin(
+        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        |tx| {
+            let verified =
+                crate::event_log::read_verified_log_tx(tx).map_err(SnapshotAbort::Store)?;
+            match inspect_projection_parity_tx(tx, &verified) {
+                Ok(parity) => Ok((verified, parity)),
+                Err(err) => {
+                    verified_out = Some(verified);
+                    proj_err_out = Some(err);
+                    Err(SnapshotAbort::ProjectionFailed)
+                }
+            }
+        },
+        |pg| SnapshotAbort::Store(pg.into_store_error()),
+    ) {
+        Ok((verified, parity)) => Ok((verified, Ok(parity))),
+        Err(SnapshotAbort::ProjectionFailed) => Ok((
+            verified_out.expect("verified set before ProjectionFailed"),
+            Err(proj_err_out.expect("proj_err set before ProjectionFailed")),
+        )),
+        Err(SnapshotAbort::Store(err)) => Err(err),
+    }
 }

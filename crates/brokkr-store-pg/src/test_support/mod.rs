@@ -14,21 +14,27 @@ use brokkr_store::{Generation, StoreError};
 use serde_json::{json, Value};
 
 pub(crate) mod dispatch_sql;
+mod fence_sql;
+pub use fence_sql::MultiTargetProxy;
 pub(crate) mod schema_sql;
 mod store_sql;
 pub(crate) mod wire_frame;
 pub(crate) mod worktree_sql;
 
 use crate::PgConfig;
-use schema_sql::{drop_mock_index, exec_schema};
+use schema_sql::{exec_ddl_or_lock, exec_emptiness_probe, exec_schema};
 use store_sql::exec_event_log;
 use wire_frame::{
     data_row_payload, error_payload, read_client_frame, read_startup, row_description_payload,
-    send_frame,
+    send_frame, try_send_frame,
 };
 
 pub fn route_advisory_key(provider: &str, route: &str) -> i64 {
     crate::locks::route_key(provider, route)
+}
+
+pub fn route_epoch_subject(provider: &str, route: &str) -> String {
+    crate::fence_epochs::route_epoch_subject(provider, route)
 }
 
 pub fn sample_manifest(feature: &str) -> Value {
@@ -186,6 +192,9 @@ pub struct MockDb {
     pub created_tables: BTreeSet<String>,
     pub startup_options: Vec<String>,
     pub on_query: Option<(String, QueryHook)>,
+    pub on_query_unlocked: Option<(String, Arc<dyn Fn() + Send + Sync>)>,
+    pub fence_epochs: BTreeMap<(String, String), i64>,
+    pub denied_insert_roles: BTreeSet<(String, String)>,
     pub system_identifier: String,
     pub database_oid: u32,
 }
@@ -195,6 +204,7 @@ struct LockTable {
     held: BTreeMap<i64, (u64, usize)>,
     session_held: BTreeMap<i64, (u64, usize)>,
     waiters: BTreeMap<i64, usize>,
+    epochs: fence_sql::EpochLockTable,
 }
 
 #[derive(Default)]
@@ -204,6 +214,8 @@ struct ConnTx {
     rr_snapshot: Option<MockDb>,
     rollback_base: Option<MockDb>,
     schema_override: Option<String>,
+    user: String,
+    database: String,
 }
 
 static NEXT_MOCK_SYSTEM_ID: AtomicU64 = AtomicU64::new(1);
@@ -313,6 +325,22 @@ impl MockPgServer {
         (coord, event, db.advisory_xact_locks.clone())
     }
 
+    pub fn last_query_connection(&self, prefix: &str) -> u64 {
+        self.db
+            .lock()
+            .unwrap()
+            .conn_queries
+            .iter()
+            .rev()
+            .find(|(_, sql)| sql.starts_with(prefix))
+            .map(|(conn, _)| *conn)
+            .unwrap_or_else(|| panic!("no mock query starting with {prefix}"))
+    }
+
+    pub fn wait_for_epoch_waiter(&self, schema: &str, subject: &str) {
+        fence_sql::wait_for_epoch_waiter(&self.locks, schema, subject, MOCK_LOCK_TIMEOUT);
+    }
+
     pub fn wait_for_advisory_waiter(&self, key: i64) {
         assert!(
             self.wait_for_advisory_waiter_within(key, MOCK_LOCK_TIMEOUT),
@@ -380,22 +408,6 @@ fn accept_loop(
     for c in conns {
         let _ = c.join();
     }
-}
-
-fn parse_startup_options(body: &[u8]) -> Option<String> {
-    let mut rest = body.get(4..)?;
-    while !rest.is_empty() && rest[0] != 0 {
-        let key_end = rest.iter().position(|&b| b == 0)?;
-        let key = std::str::from_utf8(&rest[..key_end]).ok()?;
-        rest = &rest[key_end + 1..];
-        let val_end = rest.iter().position(|&b| b == 0)?;
-        let val = std::str::from_utf8(&rest[..val_end]).ok()?;
-        rest = &rest[val_end + 1..];
-        if key == "options" {
-            return Some(val.to_string());
-        }
-    }
-    None
 }
 
 const MOCK_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -476,6 +488,7 @@ fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
     let (lock, cvar) = locks;
     let mut table = lock.lock().unwrap();
     table.held.retain(|_, (owner, _)| *owner != conn_id);
+    table.epochs.release_conn(conn_id);
     cvar.notify_all();
 }
 
@@ -484,6 +497,7 @@ fn release_all_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
     let mut table = lock.lock().unwrap();
     table.held.retain(|_, (owner, _)| *owner != conn_id);
     table.session_held.retain(|_, (owner, _)| *owner != conn_id);
+    table.epochs.release_conn(conn_id);
     cvar.notify_all();
 }
 
@@ -496,7 +510,10 @@ fn serve_conn(
 ) {
     let mut tx = ConnTx::default();
     let startup_body = read_startup(&mut stream);
-    if let Some(opt) = parse_startup_options(&startup_body) {
+    let startup = fence_sql::parse_startup_params(&startup_body);
+    tx.user = startup.user;
+    tx.database = startup.database;
+    if let Some(opt) = startup.options {
         let mut locked = db.lock().unwrap();
         locked.startup_options.push(opt.clone());
         let schema = opt
@@ -522,34 +539,45 @@ fn serve_conn(
             b'B' => pending_params = decode_bind_params(&body),
             b'S' => {
                 let res = exec_sql(&db, &locks, conn_id, &mut tx, &pending_sql, &pending_params);
-                send_frame(&mut stream, b'1', b"");
-                send_frame(&mut stream, b'2', b"");
-                match res {
+                if !try_send_frame(&mut stream, b'1', b"")
+                    || !try_send_frame(&mut stream, b'2', b"")
+                {
+                    break;
+                }
+                let ok = match res {
                     Ok((rows, cmd)) => {
-                        if let Some(first) = rows.first() {
-                            send_frame(&mut stream, b'T', &row_description_payload(first.len()));
+                        let head_ok = if let Some(first) = rows.first() {
+                            try_send_frame(&mut stream, b'T', &row_description_payload(first.len()))
                         } else {
-                            send_frame(&mut stream, b'n', b"");
-                        }
-                        for row in &rows {
-                            let refs: Vec<Option<&str>> =
-                                row.iter().map(|c| c.as_deref()).collect();
-                            send_frame(&mut stream, b'D', &data_row_payload(&refs));
-                        }
+                            try_send_frame(&mut stream, b'n', b"")
+                        };
+                        let rows_ok = head_ok
+                            && rows.iter().all(|row| {
+                                let refs: Vec<Option<&str>> =
+                                    row.iter().map(|c| c.as_deref()).collect();
+                                try_send_frame(&mut stream, b'D', &data_row_payload(&refs))
+                            });
                         let mut ctag = cmd.into_bytes();
                         ctag.push(0);
-                        send_frame(&mut stream, b'C', &ctag);
-                        send_frame(&mut stream, b'Z', if tx.active { b"T" } else { b"I" });
+                        rows_ok
+                            && try_send_frame(&mut stream, b'C', &ctag)
+                            && try_send_frame(
+                                &mut stream,
+                                b'Z',
+                                if tx.active { b"T" } else { b"I" },
+                            )
                     }
                     Err((code, msg)) => {
                         let constraint = db.lock().unwrap().error_constraint.take();
-                        send_frame(
+                        try_send_frame(
                             &mut stream,
                             b'E',
                             &error_payload(&code, &msg, constraint.as_deref()),
-                        );
-                        send_frame(&mut stream, b'Z', if tx.active { b"E" } else { b"I" });
+                        ) && try_send_frame(&mut stream, b'Z', if tx.active { b"E" } else { b"I" })
                     }
+                };
+                if !ok {
+                    break;
                 }
             }
             _ => {}
@@ -652,6 +680,7 @@ fn capture_rollback_base(db: &mut MockDb, tx: &mut ConnTx, is_read_only: bool) {
         let mut snap = db.clone();
         snap.committed_base = None;
         snap.on_query = None;
+        snap.on_query_unlocked = None;
         tx.rollback_base = Some(snap.clone());
         db.committed_base = Some(Box::new(snap));
     }
@@ -666,6 +695,7 @@ fn capture_rr_snapshot(db: &MockDb, tx: &mut ConnTx, clear_hook: bool) {
             .unwrap_or_else(|| db.clone());
         if clear_hook {
             committed.on_query = None;
+            committed.on_query_unlocked = None;
         }
         tx.rr_snapshot = Some(committed);
     }
@@ -679,6 +709,51 @@ fn run_on_query_hook(db: &mut MockDb, norm: &str) {
             db.on_query = Some((trigger, hook));
         }
     }
+}
+
+fn take_unlocked_hook(db: &mut MockDb, norm: &str) -> Option<Arc<dyn Fn() + Send + Sync>> {
+    if db
+        .on_query_unlocked
+        .as_ref()
+        .is_some_and(|(t, _)| t == norm)
+    {
+        db.on_query_unlocked.take().map(|(_, h)| h)
+    } else {
+        None
+    }
+}
+
+fn exec_fence_epoch_query(
+    db_arc: &Arc<Mutex<MockDb>>,
+    locks: &(Mutex<LockTable>, Condvar),
+    conn_id: u64,
+    tx: &mut ConnTx,
+    schema: &str,
+    norm: &str,
+    params: &[Option<String>],
+) -> SqlRes {
+    let exclusive = fence_sql::is_bump_epoch_sql(norm);
+    let subject = pstr(params, 0).to_string();
+    fence_sql::acquire_epoch_lock(
+        locks,
+        conn_id,
+        (schema.to_string(), subject),
+        exclusive,
+        MOCK_LOCK_TIMEOUT,
+    );
+    let mut db = db_arc.lock().unwrap();
+    capture_rollback_base(&mut db, tx, !exclusive);
+    let res = if exclusive {
+        fence_sql::apply_bump_epoch(&mut db, schema, params)
+    } else {
+        fence_sql::apply_lock_epoch_share(&db, schema, params)
+    };
+    let hook = take_unlocked_hook(&mut db, norm);
+    drop(db);
+    if let Some(hook) = hook {
+        hook();
+    }
+    res
 }
 
 fn exec_sql(
@@ -733,6 +808,12 @@ fn exec_sql(
             "SELECT 1".into(),
         ));
     }
+    if fence_sql::is_bump_epoch_sql(&norm) || fence_sql::is_lock_epoch_share_sql(&norm) {
+        let schema = schema_sql::resolved_schema(&db, tx.schema_override.as_deref())
+            .unwrap_or_else(|| "public".into());
+        drop(db);
+        return exec_fence_epoch_query(db_arc, locks, conn_id, tx, &schema, &norm, params);
+    }
     let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
     capture_rollback_base(&mut db, tx, is_read_only);
     if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
@@ -742,6 +823,15 @@ fn exec_sql(
         capture_rr_snapshot(&db, tx, true);
     }
     run_on_query_hook(&mut db, &norm);
+    let unlocked_hook = take_unlocked_hook(&mut db, &norm);
+    if let Some(hook) = unlocked_hook {
+        drop(db);
+        hook();
+        db = db_arc.lock().unwrap();
+    }
+    if let Some(res) = fence_sql::check_role_acl(&db, &tx.user, &norm) {
+        return res;
+    }
     let read_view: &mut MockDb = if is_read_only {
         tx.rr_snapshot.as_mut().unwrap_or(&mut db)
     } else {
@@ -750,84 +840,15 @@ fn exec_sql(
     if let Some(res) = exec_emptiness_probe(read_view, &norm) {
         return res;
     }
-    if let Some(res) = exec_schema(read_view, tx.schema_override.as_deref(), &norm, params) {
+    if let Some(res) = exec_schema(
+        read_view,
+        tx.schema_override.as_deref(),
+        &tx.database,
+        &tx.user,
+        &norm,
+        params,
+    ) {
         return res;
     }
     exec_event_log(read_view, &norm, params)
-}
-
-fn exec_emptiness_probe(db: &MockDb, norm: &str) -> Option<SqlRes> {
-    let non_empty = match norm {
-        "SELECT 1 FROM brokkr_runs LIMIT 1" => !db.runs.is_empty(),
-        "SELECT 1 FROM brokkr_events LIMIT 1" => !db.events.is_empty(),
-        "SELECT 1 FROM brokkr_projected_runs LIMIT 1" => !db.proj_runs.is_empty(),
-        "SELECT 1 FROM brokkr_projected_events LIMIT 1" => !db.proj_events.is_empty(),
-        "SELECT 1 FROM brokkr_queue_entries LIMIT 1" => !db.queue_entries.is_empty(),
-        "SELECT 1 FROM brokkr_queue_waits LIMIT 1" => !db.queue_waits.is_empty(),
-        "SELECT 1 FROM brokkr_provider_cooldowns LIMIT 1" => !db.cooldowns.is_empty(),
-        "SELECT 1 FROM brokkr_worktrees LIMIT 1" => !db.worktrees.is_empty(),
-        "SELECT 1 FROM brokkr_queue_latches LIMIT 1" => !db.queue_latches.is_empty(),
-        _ => return None,
-    };
-    let rows = if non_empty {
-        vec![vec![Some("1".into())]]
-    } else {
-        vec![]
-    };
-    Some(Ok((rows, "SELECT".into())))
-}
-
-fn exec_ddl_or_lock(db: &mut MockDb, norm: &str) -> Option<SqlRes> {
-    if norm.starts_with("CREATE INDEX") {
-        let missing_priority = norm.contains("brokkr_queue_entries")
-            && db
-                .omit_columns
-                .contains(&("brokkr_queue_entries".into(), "priority".into()));
-        if missing_priority {
-            return Some(Err((
-                "42703".into(),
-                "column \"priority\" does not exist".into(),
-            )));
-        }
-        let rest = norm
-            .strip_prefix("CREATE INDEX IF NOT EXISTS ")
-            .expect("mock CREATE INDEX uses IF NOT EXISTS");
-        let name = rest
-            .split_whitespace()
-            .next()
-            .expect("CREATE INDEX names an index");
-        let schema = db
-            .search_path
-            .current_schema()
-            .expect("mock search_path has a current schema");
-        db.index_defs
-            .insert((schema, name.to_string()), norm.to_string());
-        return Some(Ok((vec![], "CREATE INDEX".into())));
-    }
-    if norm.starts_with("DROP INDEX") {
-        drop_mock_index(db, norm);
-        return Some(Ok((vec![], "DROP INDEX".into())));
-    }
-    if norm.starts_with("CREATE OR REPLACE FUNCTION ") {
-        return Some(Ok((vec![], "CREATE FUNCTION".into())));
-    }
-    if norm.starts_with("DROP TRIGGER IF EXISTS ") {
-        return Some(Ok((vec![], "DROP TRIGGER".into())));
-    }
-    if norm.starts_with("CREATE TRIGGER ") {
-        return Some(Ok((vec![], "CREATE TRIGGER".into())));
-    }
-    if let Some(rest) = norm.strip_prefix("CREATE TABLE IF NOT EXISTS ") {
-        let table_name = rest
-            .split_whitespace()
-            .next()
-            .expect("CREATE TABLE names a table");
-        db.created_tables.insert(table_name.to_string());
-        return Some(Ok((vec![], "CREATE TABLE".into())));
-    }
-
-    if norm.starts_with("LOCK TABLE ") {
-        return Some(Ok((vec![], "LOCK TABLE".into())));
-    }
-    None
 }

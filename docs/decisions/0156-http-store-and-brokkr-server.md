@@ -135,7 +135,18 @@ through JSON and back and compare variant and text.
    reading peers' pending cool-downs from its own event log. A closure that
    returns success without appending through the store is refused
    (`FenceUnused`). The fence is removed when the closure returns or
-   unwinds and never applies on another thread.
+   unwinds and never applies on another thread. Operator ruling, 2026-12-14:
+   split PostgreSQL topologies are supported, not refused — the fenced append
+   keeps its guarantee wherever the event log and the coordination tables
+   live (another schema, another role, a multi-address target, or a cloned or
+   restored cluster): once the fence's lock is lost, the event write either
+   commits wholly before the next holder's tenure, or it refuses. Sharing the
+   fencing transaction is permitted only on a live session-context proof
+   between the two connections (same live server, database, schema and role,
+   requiring no privilege beyond table grants); everywhere else the event
+   write runs on the event connection fenced by a `brokkr_fence_epochs` row
+   bumped on fence acquisition and locked `FOR SHARE` inside the append
+   transaction.
 3. **The cool-down sync** runs on the server, over its own event log.
 4. **Locks are held by their connection.** An acquired lock is answered
    with a newline-terminated first line and a connection identifier in
