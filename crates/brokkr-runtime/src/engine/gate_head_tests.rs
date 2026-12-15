@@ -617,6 +617,17 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
     )
     .unwrap();
     std::fs::write(pkg.join("info/attributes"), "* filter=x\n").unwrap();
+    // Copy the real index into the planted bare dir and stat-dirty the tracked file
+    // so that if safe.bareRepository=explicit and filter refusal were removed, git status
+    // would hash packages/app/note.txt through filter.x.clean and create `marker`.
+    std::fs::copy(repo.join(".git/index"), pkg.join("index")).unwrap();
+    let note_file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(app.join("note.txt"))
+        .unwrap();
+    note_file
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10))
+        .unwrap();
 
     let defect = engine.check_gate_span(heads::Span::Effect, "planted-bare-repo");
     assert!(
@@ -629,12 +640,63 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
         worktree::git_dirs_for_ro_guard(&app).is_err(),
         "re-arming ro guard on planted bare repository must refuse"
     );
+    let reading = worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container);
+    assert!(
+        !marker.exists(),
+        "planted bare-repository clean filter must never execute"
+    );
+    assert_eq!(reading, worktree::TreeReading::Refused);
+}
+
+#[test]
+fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_attack() {
+    let (dir, mut engine) = engine(single_body(vec!["true".into()]));
+    engine.boundary = Boundary::Container;
+    let repo = engine.repo.clone();
+    let app = repo.join("packages/app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("note.txt"), "clean\n").unwrap();
+    git_commit(&repo, "base");
+    git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    engine.repo = app.clone();
+
+    engine.begin_effect_span(false, false, true);
+
+    // Adversarial layout: write filter in primary .git/config.worktree + .git/info/attributes
+    // and stat-dirty packages/app/note.txt with the same bytes.
+    let marker = dir.path().join("worktree-config-filter-ran");
+    std::fs::write(
+        repo.join(".git/config.worktree"),
+        format!(
+            "[filter \"x\"]\n\tclean = sh -c 'touch \"{}\" && cat'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(repo.join(".git/info/attributes"), "* filter=x\n").unwrap();
+    std::fs::write(app.join("note.txt"), "clean\n").unwrap();
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(app.join("note.txt"))
+        .unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10))
+        .unwrap();
+
+    let defect = engine.check_gate_span(heads::Span::Effect, "worktree-config-filter");
+    assert!(
+        defect
+            .as_deref()
+            .is_some_and(|d| d.starts_with("GATE-CHANGED-TREE ")
+                && d.contains("config.worktree")
+                && d.contains("info/attributes")),
+        "ro guard must refuse .git/config.worktree and .git/info/attributes edits, got: {defect:?}"
+    );
     assert_eq!(
         worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container),
         worktree::TreeReading::Refused
     );
     assert!(
         !marker.exists(),
-        "planted bare-repository clean filter must never execute"
+        "worktree config clean filter must never execute"
     );
 }

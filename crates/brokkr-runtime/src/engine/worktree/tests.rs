@@ -697,16 +697,32 @@ fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
         repo.join(".git")
     );
 
+    let bad_wt = root.join("bad-gitfile-wt");
+    std::fs::create_dir(&bad_wt).unwrap();
     for bad in [
         b"".as_slice(),
         b"not-a-gitfile\n".as_slice(),
         b"gitdir: \n".as_slice(),
     ] {
+        std::fs::write(bad_wt.join(".git"), bad).unwrap();
         assert!(matches!(
-            parse_enclosing_gitfile_target(&rel_wt, &rel_wt.join(".git"), bad),
+            expected_enclosing_git_dir(&bad_wt),
             Err(SnapshotError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
         ));
     }
+    let regular_target = root.join("not-a-dir.txt");
+    std::fs::write(&regular_target, "file\n").unwrap();
+    std::fs::write(
+        bad_wt.join(".git"),
+        format!("gitdir: {}\n", regular_target.display()),
+    )
+    .unwrap();
+    assert!(matches!(
+        expected_enclosing_git_dir(&bad_wt),
+        Err(SnapshotError::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::InvalidData
+                && source.to_string().contains("must be a directory")
+    ));
     let broken_wt = root.join("broken-wt");
     std::fs::create_dir(&broken_wt).unwrap();
     std::fs::write(broken_wt.join(".git"), "gitdir: ../does-not-exist\n").unwrap();
@@ -765,4 +781,160 @@ fn ro_guard_with_fake_git_dir(
         }
         Ok(out)
     })
+}
+
+#[test]
+fn operated_bare_repository_refuses_candidate_and_ro_guard_never_no_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("seed");
+    std::fs::create_dir(&seed).unwrap();
+    let _head = git_commit(&seed, "base");
+
+    let bare = dir.path().join("bare.git");
+    let clone = Command::new("git")
+        .args(["clone", "--bare", "-q"])
+        .arg(&seed)
+        .arg(&bare)
+        .status()
+        .unwrap();
+    assert!(clone.success());
+
+    // Bare repo with valid HEAD must classify as UnreadableTree (never NoCommit).
+    assert_eq!(git_candidate(&bare), GitCandidate::UnreadableTree);
+    assert_eq!(
+        git_candidate_under(&bare, HandsBoundary::Container),
+        GitCandidate::UnreadableTree
+    );
+    assert_eq!(
+        crate::engine::decide::candidate_reading(&bare, &[], HandsBoundary::Namespace),
+        crate::engine::decide::CandidateReading::Unreadable
+    );
+    // Read-only guard must refuse rather than taking an unscoped snapshot.
+    assert!(
+        git_dirs_for_ro_guard(&bare).is_err(),
+        "ro guard must refuse operated bare repository"
+    );
+    assert_eq!(read_tree(&bare), TreeReading::Refused);
+}
+
+#[test]
+fn unborn_outer_repo_with_corrupt_inner_dot_git_through_alias_is_unreadable() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let outer = dir.path().join("outer");
+    let inner = outer.join("inner");
+    let app = inner.join("packages/app");
+    std::fs::create_dir_all(&app).unwrap();
+    // Outer repository is valid and unborn (no commits yet).
+    crate::realms::tests::initialised(&outer);
+    // Inner repository has a corrupt HEAD inside inner/.git.
+    std::fs::create_dir_all(inner.join(".git")).unwrap();
+    std::fs::write(inner.join(".git/HEAD"), "corrupt-head\n").unwrap();
+
+    let alias = dir.path().join("alias-app");
+    symlink(&app, &alias).unwrap();
+
+    // Nearest physical marker governs even though raw git resolves --show-toplevel to `outer`.
+    assert_eq!(git_candidate(&app), GitCandidate::UnreadableTree);
+    assert_eq!(git_candidate(&alias), GitCandidate::UnreadableTree);
+    assert_eq!(
+        git_candidate_under(&alias, HandsBoundary::Container),
+        GitCandidate::UnreadableTree
+    );
+    assert_eq!(
+        crate::engine::decide::candidate_reading(&alias, &[], HandsBoundary::Namespace),
+        crate::engine::decide::CandidateReading::Unreadable
+    );
+
+    // Even when `outer` has a commit, operating inside corrupt `inner` must never resolve `outer`'s HEAD.
+    let _outer_head = git_commit(&outer, "outer-commit");
+    assert_eq!(git_head(&alias), None);
+    assert_eq!(git_candidate(&alias), GitCandidate::UnreadableTree);
+}
+
+#[test]
+fn read_tree_under_refuses_worktree_config_and_info_attributes_clean_filter() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let app = repo.join("packages/app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("f.txt"), "same-bytes\n").unwrap();
+    let _head = git_commit(&repo, "base");
+
+    let cfg = Command::new("git")
+        .current_dir(&repo)
+        .args(["config", "extensions.worktreeConfig", "true"])
+        .status()
+        .unwrap();
+    assert!(cfg.success());
+
+    let marker = dir.path().join("worktree-filter-ran");
+    std::fs::write(
+        repo.join(".git/config.worktree"),
+        format!(
+            "[filter \"x\"]\n\tclean = sh -c 'touch \"{}\" && cat'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(repo.join(".git/info/attributes"), "* filter=x\n").unwrap();
+
+    // Stat-dirty the tracked file (same bytes, future mtime) so git status would run clean filter.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(app.join("f.txt"))
+        .unwrap();
+    file.set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+
+    assert_eq!(
+        read_tree_under(&app, HandsBoundary::Container),
+        TreeReading::Refused
+    );
+    assert_eq!(
+        read_tree_under(&app, HandsBoundary::Namespace),
+        TreeReading::Refused
+    );
+    assert_eq!(
+        read_tree_with_excludes_under(&app, Untracked::All, &[], HandsBoundary::Container),
+        TreeReading::Refused
+    );
+    assert!(
+        !marker.exists(),
+        "read_tree_under must refuse active worktree content filter without running it"
+    );
+}
+
+/// Build a test-only `PATH` whose `git` wrapper injects
+/// `GIT_TEST_ASSUME_DIFFERENT_OWNER=1` when executing the real `git` binary,
+/// simulating a foreign-owned repository without inheriting `GIT_TEST_*` in
+/// production code.
+pub(crate) fn foreign_owner_git_path(bin_dir: &Path) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin_dir).unwrap();
+    let real_git = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout).unwrap();
+    let wrapper = bin_dir.join("git");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexec env GIT_TEST_ASSUME_DIFFERENT_OWNER=1 '{}' \"$@\"\n",
+            real_git.trim()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = std::ffi::OsString::from(bin_dir.as_os_str());
+    if let Some(existing) = std::env::var_os("PATH") {
+        path.push(":");
+        path.push(existing);
+    }
+    path
 }

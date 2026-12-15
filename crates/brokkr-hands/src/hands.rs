@@ -74,9 +74,9 @@ pub use git::{
     safe_directory_value, GitFacts,
 };
 pub use snapshot::{
-    snapshot_workspace, snapshot_workspace_excluding, snapshot_workspace_with_git_dirs,
-    snapshot_workspace_with_ledger, SnapshotError, SnapshotGitScope, TreeMutation,
-    WorkspaceSnapshot,
+    parse_gitfile_target, snapshot_workspace, snapshot_workspace_excluding,
+    snapshot_workspace_with_git_dirs, snapshot_workspace_with_ledger, SnapshotError,
+    SnapshotGitScope, TreeMutation, WorkspaceSnapshot,
 };
 #[rustfmt::skip] pub use namespace::{entry::ServerEntry, namespace_join, server_environment, ServerBox, ServerProfile, ServerProgram};
 pub use crate::base64::{decode_base64url, encode_base64url, Base64UrlError};

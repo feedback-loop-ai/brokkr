@@ -12,7 +12,7 @@
 //! rebuild it; it raises the cost of forgery and makes honest corruption
 //! visible (the signing service stays deferred, decision 0008).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brokkr_core::decision::ReviewedHeads;
 use brokkr_core::envelope::{EventEnvelope, EventType};
@@ -67,17 +67,46 @@ fn git_under(
 /// id here and the id the gate computes from a pipe disagree.
 /// Spawn `git` in `repo` under `boundary` with piped stdin, stdout, and stderr
 /// for plumbing helpers shared across `anchor` and `keep_refs`.
+const FALLBACK_ANCHOR_AUTHOR_NAME: &str = "Brokkr Anchor";
+const FALLBACK_ANCHOR_AUTHOR_EMAIL: &str = "brokkr-anchor@local";
+
 pub(crate) fn spawn_piped_git(
     repo: &Path,
     boundary: HandsBoundary,
     args: &[&str],
 ) -> std::io::Result<std::process::Child> {
+    spawn_piped_git_with_env(repo, boundary, args, &[])
+}
+
+fn spawn_piped_git_with_env(
+    repo: &Path,
+    boundary: HandsBoundary,
+    args: &[&str],
+    env: &[(String, String)],
+) -> std::io::Result<std::process::Child> {
     git_command_for(repo, boundary)
         .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
+}
+
+fn write_and_wait_piped(
+    mut child: std::process::Child,
+    args: &[&str],
+    input: &str,
+) -> Result<String, AnchorError> {
+    use std::io::Write;
+    let write = child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(input.as_bytes());
+    git_io(write, "write")?;
+    let out = git_io(child.wait_with_output(), "wait")?;
+    finish_git_output(args, out)
 }
 
 fn git_raw(
@@ -86,20 +115,35 @@ fn git_raw(
     args: &[&str],
     stdin: Option<&str>,
 ) -> Result<String, AnchorError> {
-    use std::io::Write;
-    let out = if let Some(input) = stdin {
-        let mut child = git_io(spawn_piped_git(repo, boundary, args), "spawn")?;
-        let write = child
-            .stdin
-            .take()
-            .expect("piped")
-            .write_all(input.as_bytes());
-        git_io(write, "write")?;
-        git_io(child.wait_with_output(), "wait")?
+    if let Some(input) = stdin {
+        let child = git_io(spawn_piped_git(repo, boundary, args), "spawn")?;
+        write_and_wait_piped(child, args, input)
     } else {
-        git_io(git_command_for(repo, boundary).args(args).output(), "run")?
-    };
-    finish_git_output(args, out)
+        let out = git_io(git_command_for(repo, boundary).args(args).output(), "run")?;
+        finish_git_output(args, out)
+    }
+}
+
+fn anchor_commit_identity(repo: &Path, boundary: HandsBoundary) -> Vec<(String, String)> {
+    let mut env = brokkr_hands::hands::git_facts_for(repo, boundary).identity;
+    if !env.iter().any(|(k, _)| k == "GIT_AUTHOR_NAME") {
+        env.push(("GIT_AUTHOR_NAME".into(), FALLBACK_ANCHOR_AUTHOR_NAME.into()));
+        env.push((
+            "GIT_COMMITTER_NAME".into(),
+            FALLBACK_ANCHOR_AUTHOR_NAME.into(),
+        ));
+    }
+    if !env.iter().any(|(k, _)| k == "GIT_AUTHOR_EMAIL") {
+        env.push((
+            "GIT_AUTHOR_EMAIL".into(),
+            FALLBACK_ANCHOR_AUTHOR_EMAIL.into(),
+        ));
+        env.push((
+            "GIT_COMMITTER_EMAIL".into(),
+            FALLBACK_ANCHOR_AUTHOR_EMAIL.into(),
+        ));
+    }
+    env
 }
 
 fn finish_git_output(args: &[&str], out: std::process::Output) -> Result<String, AnchorError> {
@@ -112,35 +156,56 @@ fn finish_git_output(args: &[&str], out: std::process::Output) -> Result<String,
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// True only when `repo` itself (never an ancestor) is an explicit bare Git
-/// repository (`core.bare = true`, no local `.git` entry). Allows `verify` to
-/// inspect restored bare repositories (decision 0141) under
-/// `safe.bareRepository=explicit` without permitting implicit bare discovery or
-/// planted `core.bare=false` directories (decision 0164).
-fn is_explicit_bare_repo(repo: &Path, boundary: HandsBoundary) -> bool {
+/// Canonical path when `repo` itself (never an ancestor) is an explicit bare
+/// Git repository (`core.bare = true`, no local `.git` entry) that passes Git's
+/// `safe.directory` ownership check for `boundary`. Allows `verify` to inspect
+/// restored bare repositories (decision 0141) — including relative `--repo`
+/// paths — under `safe.bareRepository=explicit` while preserving namespace
+/// ownership refusals (decision 0162 ruling 4) and refusing implicit ancestor
+/// discovery or planted `core.bare=false` directories (decision 0164).
+fn is_explicit_bare_repo(repo: &Path, boundary: HandsBoundary) -> Option<PathBuf> {
     if brokkr_hands::hands::has_local_git(repo) {
-        return false;
+        return None;
     }
-    let Ok(out) = git_command_for(repo, boundary)
-        .arg("--git-dir")
-        .arg(repo)
-        .args(["rev-parse", "--is-bare-repository"])
+    let canonical_repo = std::fs::canonicalize(repo).ok()?;
+    let git_dir_out = git_command_for(repo, boundary)
+        .args([
+            "-c",
+            "safe.bareRepository=all",
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+        ])
         .output()
-    else {
-        return false;
-    };
-    out.status.success() && out.stdout.trim_ascii() == b"true"
+        .ok()?;
+    if !git_dir_out.status.success() {
+        return None;
+    }
+    let reported = brokkr_hands::hands::parse_git_directory(&git_dir_out.stdout)?;
+    if std::fs::canonicalize(&reported).ok()? != canonical_repo {
+        return None;
+    }
+    let bare_out = git_command_for(repo, boundary)
+        .args([
+            "-c",
+            "safe.bareRepository=all",
+            "rev-parse",
+            "--is-bare-repository",
+        ])
+        .output()
+        .ok()?;
+    (bare_out.status.success() && bare_out.stdout.trim_ascii() == b"true").then_some(canonical_repo)
 }
 
 fn verify_git(
     repo: &Path,
     boundary: HandsBoundary,
-    explicit_bare: bool,
+    explicit_bare: Option<&Path>,
     args: &[&str],
 ) -> Result<String, AnchorError> {
     let mut cmd = git_command_for(repo, boundary);
-    if explicit_bare {
-        cmd.arg("--git-dir").arg(repo);
+    if let Some(git_dir) = explicit_bare {
+        cmd.arg("--git-dir").arg(git_dir);
     }
     let out = git_io(cmd.args(args).output(), "run")?;
     finish_git_output(args, out).map(|stdout| stdout.trim().to_string())
@@ -326,7 +391,14 @@ fn anchor_verified(
     if let Some(parent_sha) = parent.as_deref() {
         args.extend(["-p", parent_sha]);
     }
-    let sha = git_under(repo, boundary, &args, Some(&message))?;
+    let identity = anchor_commit_identity(repo, boundary);
+    let child = git_io(
+        spawn_piped_git_with_env(repo, boundary, &args, &identity),
+        "spawn",
+    )?;
+    let sha = write_and_wait_piped(child, &args, &message)?
+        .trim()
+        .to_string();
     git_under(repo, boundary, &["update-ref", &reference, &sha], None)?;
     Ok(sha)
 }
@@ -395,6 +467,7 @@ pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorE
         crate::container::manifest_boundary,
     );
     let explicit_bare = is_explicit_bare_repo(repo, boundary);
+    let explicit_bare = explicit_bare.as_deref();
     let reference = ref_name(run_id);
     let tip = verify_git(
         repo,

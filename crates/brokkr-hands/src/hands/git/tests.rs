@@ -117,6 +117,11 @@ fn has_local_git_treats_unreadable_dir_as_bounding_and_empty_dir_as_non_bounding
 fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
     let inherited = [
         (OsString::from("PATH"), OsString::from("/usr/bin")),
+        (OsString::from("HOME"), OsString::from("/tmp/host-home")),
+        (
+            OsString::from("XDG_CONFIG_HOME"),
+            OsString::from("/tmp/host-xdg"),
+        ),
         (OsString::from("GIT_CONFIG"), OsString::from("/dev/null")),
         (
             OsString::from("GIT_CONFIG_PARAMETERS"),
@@ -152,18 +157,24 @@ fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
         ),
     ];
 
-    let isolated = scrubbed_git_command_with_env("git", inherited.clone(), ConfigScope::Isolated);
+    let isolated = scrubbed_git_command_with_env("git", inherited, ConfigScope::Isolated);
     let iso_envs: Vec<_> = isolated.get_envs().collect();
+    let expected_home = empty_git_home().as_os_str();
+    assert!(expected_home != OsStr::new("/tmp/host-home"));
+    assert!(empty_git_home().is_dir());
+    assert!(std::fs::read_dir(empty_git_home())
+        .unwrap()
+        .next()
+        .is_none());
     assert!(iso_envs.contains(&(OsStr::new("PATH"), Some(OsStr::new("/usr/bin")))));
+    assert!(iso_envs.contains(&(OsStr::new("HOME"), Some(expected_home))));
+    assert!(iso_envs.contains(&(OsStr::new("XDG_CONFIG_HOME"), Some(expected_home))));
     assert!(iso_envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))));
     assert!(iso_envs.contains(&(
         OsStr::new("GIT_CONFIG_GLOBAL"),
         Some(OsStr::new("/dev/null"))
     )));
-    assert!(iso_envs.contains(&(
-        OsStr::new("GIT_TEST_ASSUME_DIFFERENT_OWNER"),
-        Some(OsStr::new("1"))
-    )));
+    assert!(iso_envs.contains(&(OsStr::new("GIT_ATTR_NOSYSTEM"), Some(OsStr::new("1")))));
     for dropped in [
         "GIT_CONFIG",
         "GIT_CONFIG_PARAMETERS",
@@ -174,6 +185,7 @@ fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
         "GIT_EXTERNAL_DIFF",
         "GIT_DIR",
         "GIT_CONFIG_SYSTEM",
+        "GIT_TEST_ASSUME_DIFFERENT_OWNER",
     ] {
         assert!(
             !iso_envs.iter().any(|(k, _)| *k == OsStr::new(dropped)),
@@ -187,9 +199,39 @@ fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
             "missing pinned option {pair:?} in {args:?}"
         );
     }
+}
 
+#[test]
+fn host_global_scope_keeps_host_config_drops_test_owner_and_disables_system_attrs() {
+    let inherited = [
+        (OsString::from("HOME"), OsString::from("/tmp/host-home")),
+        (
+            OsString::from("XDG_CONFIG_HOME"),
+            OsString::from("/tmp/host-xdg"),
+        ),
+        (OsString::from("GIT_CONFIG"), OsString::from("/dev/null")),
+        (OsString::from("GIT_DIR"), OsString::from("/nonexistent")),
+        (
+            OsString::from("GIT_CONFIG_GLOBAL"),
+            OsString::from("/tmp/host.gitconfig"),
+        ),
+        (
+            OsString::from("GIT_CONFIG_SYSTEM"),
+            OsString::from("/tmp/sys.gitconfig"),
+        ),
+        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("0")),
+        (
+            OsString::from("GIT_TEST_ASSUME_DIFFERENT_OWNER"),
+            OsString::from("1"),
+        ),
+    ];
     let host = scrubbed_git_command_with_env("git", inherited, ConfigScope::HostGlobal);
     let host_envs: Vec<_> = host.get_envs().collect();
+    assert!(host_envs.contains(&(OsStr::new("HOME"), Some(OsStr::new("/tmp/host-home")))));
+    assert!(host_envs.contains(&(
+        OsStr::new("XDG_CONFIG_HOME"),
+        Some(OsStr::new("/tmp/host-xdg"))
+    )));
     assert!(host_envs.contains(&(
         OsStr::new("GIT_CONFIG_GLOBAL"),
         Some(OsStr::new("/tmp/host.gitconfig"))
@@ -199,8 +241,26 @@ fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
         Some(OsStr::new("/tmp/sys.gitconfig"))
     )));
     assert!(host_envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("0")))));
-    assert!(!host_envs
-        .iter()
-        .any(|(k, _)| *k == OsStr::new("GIT_CONFIG")));
-    assert!(!host_envs.iter().any(|(k, _)| *k == OsStr::new("GIT_DIR")));
+    assert!(host_envs.contains(&(OsStr::new("GIT_ATTR_NOSYSTEM"), Some(OsStr::new("1")))));
+    for dropped in ["GIT_CONFIG", "GIT_DIR", "GIT_TEST_ASSUME_DIFFERENT_OWNER"] {
+        assert!(
+            !host_envs.iter().any(|(k, _)| *k == OsStr::new(dropped)),
+            "host scope must drop {dropped}: {host_envs:?}"
+        );
+    }
+
+    // Fallback when temporary home directory creation fails.
+    let fallback = empty_git_home_with(|| Err(std::io::Error::from(ErrorKind::PermissionDenied)));
+    assert_eq!(fallback, PathBuf::from("/dev/null"));
+
+    // System attributes file is disabled by GIT_ATTR_NOSYSTEM=1 in real Git.
+    let dir = tempfile::tempdir().unwrap();
+    let sys_attr = git_command_for(dir.path(), crate::hands::HandsBoundary::Namespace)
+        .args(["var", "GIT_ATTR_SYSTEM"])
+        .output()
+        .unwrap();
+    assert!(
+        !sys_attr.status.success(),
+        "GIT_ATTR_NOSYSTEM=1 must disable system gitattributes resolution"
+    );
 }

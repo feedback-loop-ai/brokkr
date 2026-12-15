@@ -23,25 +23,57 @@ use super::{
 /// cycle or excessive indirection depth (#1570).
 const MAX_SYMREF_DEPTH: usize = 16;
 
-/// Integrity-critical files inside a primary `.git` directory watched for
-/// read-only seat mutations (`git reset --soft`, `git config`,
-/// `.git/info/exclude`, etc.).
-const GIT_INTEGRITY_FILES: [&str; 4] = ["HEAD", "packed-refs", "config", "info/exclude"];
+/// Top-level entries inside any Git directory excluded from integrity
+/// snapshotting because Git itself rewrites them during engine reads or
+/// routine object/reflog maintenance:
+/// - `objects`: Git object store (large and rewritten by packing/gc/commits).
+/// - `index`: stat cache refreshed by read-only `git status`.
+/// - `logs`: reflogs rewritten on ref updates and gc.
+/// - `FETCH_HEAD`: rewritten by fetches.
+/// - `ORIG_HEAD`: rewritten by reset/merge/worktree operations.
+///
+/// Transient `*.lock` files at any depth are also skipped because read-side
+/// index refreshes create and remove lock files such as `index.lock`. Every
+/// other file and directory (`config.worktree`, `info/attributes`,
+/// `info/sparse-checkout`, `worktrees/*/config.worktree`, hooks, refs, etc.)
+/// is hashed so any future file Git reads is covered by default.
+const GIT_READ_VOLATILE_ENTRIES: [&str; 5] =
+    ["objects", "index", "logs", "FETCH_HEAD", "ORIG_HEAD"];
 
-/// Integrity-critical directories inside a primary `.git` directory watched
-/// recursively for read-only seat mutations (ref moves, planted hooks, etc.).
-const GIT_INTEGRITY_DIRS: [&str; 2] = ["refs", "hooks"];
+/// Additional top-level entries skipped when walking a linked worktree's own
+/// gitdir: `HEAD` and `commondir` are hashed explicitly to preserve symref
+/// resolution and common-dir agreement checks, and `refs` is scoped to the
+/// worktree's resolved `HEAD` branch ref (decision 0142 ruling 4).
+const LINKED_WORKTREE_SKIP_ENTRIES: [&str; 3] = ["HEAD", "commondir", "refs"];
 
-/// Per-worktree files watched in a linked worktree's gitdir beside `HEAD` and
-/// `commondir`.
-const WORKTREE_INTEGRITY_FILES: [&str; 1] = ["config.worktree"];
-
-/// Shared common-dir files watched for a linked worktree (never common `HEAD`
-/// or unrelated sibling `refs/`).
-const COMMON_INTEGRITY_FILES: [&str; 2] = ["config", "info/exclude"];
-
-/// Shared common-dir directories watched recursively for a linked worktree.
-const COMMON_INTEGRITY_DIRS: [&str; 1] = ["hooks"];
+/// Additional top-level entries skipped when walking the shared `commondir`
+/// for a linked worktree so concurrent commits or `git pack-refs --all` in
+/// the main checkout or sibling worktrees never trigger false mutations
+/// (decision 0142 ruling 4, decision 0164 ruling 1):
+/// - `HEAD`, `refs`, `packed-refs`: main/sibling refs; this worktree's own
+///   resolved branch ref is hashed under `SnapshotKey::GitBranchRef`.
+/// - `worktrees`: sibling per-worktree gitdirs; this worktree's own gitdir
+///   is walked under `SnapshotKey::GitWorktree`.
+/// - `COMMIT_EDITMSG`, `MERGE_*`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`,
+///   `REBASE_HEAD`, `rebase-merge`, `rebase-apply`, `SQUASH_MSG`,
+///   `AUTO_MERGE`: main checkout's commit/merge/rebase state.
+const LINKED_COMMON_SKIP_ENTRIES: [&str; 15] = [
+    "HEAD",
+    "refs",
+    "packed-refs",
+    "worktrees",
+    "COMMIT_EDITMSG",
+    "MERGE_HEAD",
+    "MERGE_MSG",
+    "MERGE_MODE",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "REBASE_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "SQUASH_MSG",
+    "AUTO_MERGE",
+];
 
 /// Canonical paths fixed when the read-only guard arms (decision 0164).
 #[derive(Debug, PartialEq, Eq)]
@@ -293,18 +325,25 @@ fn strip_line_ending(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
-pub(super) fn parse_gitdir_bytes(workdir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+/// Parse a `.git` gitfile's `gitdir: <path>` target bytes relative to `base`,
+/// stripping trailing CR/LF bytes without touching the filesystem (decision
+/// 0071 ruling 5). Callers apply their own filesystem checks (existence,
+/// `is_dir`, or canonicalization).
+pub fn parse_gitfile_target(base: &Path, bytes: &[u8]) -> Option<PathBuf> {
     let target = strip_line_ending(bytes).strip_prefix(b"gitdir: ")?;
     if target.is_empty() {
         return None;
     }
     let path = PathBuf::from(OsStr::from_bytes(target));
-    let resolved = if path.is_absolute() {
+    Some(if path.is_absolute() {
         path
     } else {
-        workdir.join(path)
-    };
-    resolved.is_dir().then_some(resolved)
+        base.join(path)
+    })
+}
+
+pub(super) fn parse_gitdir_bytes(workdir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    parse_gitfile_target(workdir, bytes).filter(|resolved| resolved.is_dir())
 }
 
 fn resolve_commondir(
@@ -441,16 +480,31 @@ fn resolve_linked_branch_ref(
     Err(symref_loop_err(initial_ref))
 }
 
-fn record_git_entries(
+fn is_git_lock_name(name: &OsStr) -> bool {
+    name.as_bytes().ends_with(b".lock")
+}
+
+fn is_skipped_top_level(name: &OsStr, extra_skips: &[&str]) -> bool {
+    let bytes = name.as_bytes();
+    is_git_lock_name(name)
+        || GIT_READ_VOLATILE_ENTRIES
+            .iter()
+            .chain(extra_skips.iter())
+            .any(|entry| bytes == entry.as_bytes())
+}
+
+fn walk_git_dir(
     base: &Path,
-    rels: &[&str],
+    extra_top_skips: &[&str],
     make_key: fn(PathBuf) -> SnapshotKey,
-    recurse: bool,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    for rel in rels {
-        let abs = base.join(rel);
-        record_git_entry(&abs, make_key, Path::new(rel), recurse, entries)?;
+    for name in sorted_dir_names(base)? {
+        if is_skipped_top_level(&name, extra_top_skips) {
+            continue;
+        }
+        let rel = PathBuf::from(&name);
+        record_git_entry(&base.join(&name), make_key, &rel, entries)?;
     }
     Ok(())
 }
@@ -459,9 +513,7 @@ fn snapshot_primary_git_dir(
     git_dir: &Path,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    let k = SnapshotKey::GitWorktree;
-    record_git_entries(git_dir, &GIT_INTEGRITY_FILES, k, false, entries)?;
-    record_git_entries(git_dir, &GIT_INTEGRITY_DIRS, k, true, entries)
+    walk_git_dir(git_dir, &[], SnapshotKey::GitWorktree, entries)
 }
 
 fn record_worktree_head(
@@ -483,8 +535,12 @@ fn record_worktree_head(
         );
         return Ok(parse_symref_target(&bytes));
     }
-    let key = SnapshotKey::GitWorktree;
-    record_git_entry(&head_path, key, Path::new("HEAD"), false, entries)?;
+    record_git_entry(
+        &head_path,
+        SnapshotKey::GitWorktree,
+        Path::new("HEAD"),
+        entries,
+    )?;
     Ok(None)
 }
 
@@ -494,8 +550,12 @@ fn snapshot_linked_worktree_git(
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
     let symref = record_worktree_head(git_dir, entries)?;
-    let wt_key = SnapshotKey::GitWorktree;
-    record_git_entries(git_dir, &WORKTREE_INTEGRITY_FILES, wt_key, false, entries)?;
+    walk_git_dir(
+        git_dir,
+        &LINKED_WORKTREE_SKIP_ENTRIES,
+        SnapshotKey::GitWorktree,
+        entries,
+    )?;
     if let Some(refname) = symref {
         if let Some(target) = resolve_linked_branch_ref(git_dir, common_dir, &refname)? {
             entries.insert(
@@ -507,16 +567,18 @@ fn snapshot_linked_worktree_git(
             );
         }
     }
-    let k = SnapshotKey::GitCommon;
-    record_git_entries(common_dir, &COMMON_INTEGRITY_FILES, k, false, entries)?;
-    record_git_entries(common_dir, &COMMON_INTEGRITY_DIRS, k, true, entries)
+    walk_git_dir(
+        common_dir,
+        &LINKED_COMMON_SKIP_ENTRIES,
+        SnapshotKey::GitCommon,
+        entries,
+    )
 }
 
 fn record_git_entry(
     abs: &Path,
     make_key: fn(PathBuf) -> SnapshotKey,
     rel: &Path,
-    recurse: bool,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
     let Some(meta) = optional_symlink_metadata(abs)? else {
@@ -529,10 +591,11 @@ fn record_git_entry(
                 mode: meta.permissions().mode() & PERM_MODE_MASK,
             },
         );
-        if recurse {
-            for name in sorted_dir_names(abs)? {
-                record_git_entry(&abs.join(&name), make_key, &rel.join(&name), true, entries)?;
+        for name in sorted_dir_names(abs)? {
+            if is_git_lock_name(&name) {
+                continue;
             }
+            record_git_entry(&abs.join(&name), make_key, &rel.join(&name), entries)?;
         }
     } else {
         entries.insert(make_key(rel.to_path_buf()), hash_entry(abs, &meta)?);

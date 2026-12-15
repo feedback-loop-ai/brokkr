@@ -766,6 +766,7 @@ pub fn brokkr_hands::hands::overlay_supported(&brokkr_protocol::hands_data::spec
 pub fn brokkr_hands::hands::overlay_supported_by(&str, &std::path::Path) -> core::result::Result<(), alloc::string::String>
 pub fn brokkr_hands::hands::overlay_supported_with(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, impl core::ops::function::FnOnce() -> alloc::string::String) -> core::result::Result<(), alloc::string::String>
 pub fn brokkr_hands::hands::parse_git_directory(&[u8]) -> core::option::Option<std::path::PathBuf>
+pub fn brokkr_hands::hands::parse_gitfile_target(&std::path::Path, &[u8]) -> core::option::Option<std::path::PathBuf>
 pub fn brokkr_hands::hands::parse_version(&str) -> core::option::Option<(u32, u32, u32)>
 pub fn brokkr_hands::hands::private_dir(&brokkr_hands::hands::Anchor, &std::path::Path, brokkr_hands::hands::Existing) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
 pub fn brokkr_hands::hands::probe_network_prefix(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, u32, u32) -> bool

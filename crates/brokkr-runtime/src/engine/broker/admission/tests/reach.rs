@@ -134,12 +134,14 @@ fn admission_seals_and_rechecks_foreign_git_only_under_container() {
         module_path!(),
         "::admission_seals_and_rechecks_foreign_git_only_under_container"
     );
+    let bin_dir = tempfile::tempdir().unwrap();
+    let foreign_path = crate::engine::worktree::tests::foreign_owner_git_path(bin_dir.path());
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"])
         .env(REPO, repo)
+        .env("PATH", foreign_path)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
         .env_remove("GIT_CONFIG_PARAMETERS")
         .env_remove("GIT_CONFIG_COUNT")
         .output()
