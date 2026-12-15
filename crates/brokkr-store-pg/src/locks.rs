@@ -534,12 +534,16 @@ mod tests {
         let run_lock_3 = acquire_stale_run();
         assert_eq!(srv.fence_epoch("run", "run-stale"), Some(3));
         raw.query("ROLLBACK", &[]).unwrap();
-        assert!(raw
+        let err = raw
             .query(
                 "SELECT epoch FROM brokkr_lock_fences WHERE lock_key = $1::bigint FOR UPDATE",
                 &[Some(key_s.as_str())],
             )
-            .is_err());
+            .unwrap_err();
+        assert!(
+            matches!(&err, crate::PgError::Server { sqlstate, .. } if sqlstate == "42601"),
+            "{err:?}"
+        );
 
         // Missing fence row while `run_lock_3`'s advisory lock stays LIVE in `pg_locks`:
         // only the fence row check can refuse this write.

@@ -7,8 +7,8 @@ use brokkr_store::{EntryId, EntryState, QueueRefusal, StoreError};
 use super::dispatch::WorkOp;
 use super::Ports;
 use crate::body::SyncPendingScope;
-use crate::lock_subject::{self, DecodedOp, RawClaimOp, RawCooldownOp, RequestSubjects};
-use crate::op::{EntryOp, LiftOp, LogOp, ProjectionOp};
+use crate::lock_subject::{self, DecodedOp, RequestSubjects};
+use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, ProjectionOp};
 
 /// RAII guard that clears a temporary peer-lock check from a [`PortLock`]'s
 /// session as soon as a multi-lock operation finishes (even on unwind).
@@ -53,27 +53,27 @@ pub(crate) fn is_write_op(op: &WorkOp) -> bool {
         )
         | WorkOp::Projection(ProjectionOp::ApplyEnvelopes | ProjectionOp::RebuildFrom)
         | WorkOp::Claim(
-            RawClaimOp::ClaimNext
-            | RawClaimOp::DispatchHold
-            | RawClaimOp::LinkPort
-            | RawClaimOp::ReclaimPort
-            | RawClaimOp::FailPort
-            | RawClaimOp::ReconcileLink
-            | RawClaimOp::ReconcileReclaim,
+            ClaimOp::ClaimNext
+            | ClaimOp::DispatchHold
+            | ClaimOp::LinkPort
+            | ClaimOp::ReclaimPort
+            | ClaimOp::FailPort
+            | ClaimOp::ReconcileLink
+            | ClaimOp::ReconcileReclaim,
         )
         | WorkOp::AdoptPort(_)
         | WorkOp::SpawnPort(_)
         | WorkOp::Entry(EntryOp::Enqueue | EntryOp::Latch | EntryOp::Repin)
         | WorkOp::Cooldown(
-            RawCooldownOp::ApplyCooldowns
-            | RawCooldownOp::ApplyCooldownsCounted
-            | RawCooldownOp::AppendRound
-            | RawCooldownOp::EndProbe
-            | RawCooldownOp::SettleProbeHolds
-            | RawCooldownOp::MarkPending
-            | RawCooldownOp::MarkPendingWriter
-            | RawCooldownOp::ClearPendingWriter
-            | RawCooldownOp::ClearPending,
+            CooldownOp::ApplyCooldowns
+            | CooldownOp::ApplyCooldownsCounted
+            | CooldownOp::AppendRound
+            | CooldownOp::EndProbe
+            | CooldownOp::SettleProbeHolds
+            | CooldownOp::MarkPending
+            | CooldownOp::MarkPendingWriter
+            | CooldownOp::ClearPendingWriter
+            | CooldownOp::ClearPending,
         )
         | WorkOp::SyncPending
         | WorkOp::Lift(LiftOp::GrantLifts | LiftOp::MarkLiftHandled) => true,
@@ -89,7 +89,7 @@ pub(crate) fn is_write_op(op: &WorkOp) -> bool {
         )
         | WorkOp::Projection(ProjectionOp::ListRuns)
         | WorkOp::Claim(
-            RawClaimOp::ClaimCandidates | RawClaimOp::DispatchHolder | RawClaimOp::ClaimLeaseStands,
+            ClaimOp::ClaimCandidates | ClaimOp::DispatchHolder | ClaimOp::ClaimLeaseStands,
         )
         | WorkOp::Entry(
             EntryOp::ListQueue
@@ -99,10 +99,10 @@ pub(crate) fn is_write_op(op: &WorkOp) -> bool {
             | EntryOp::Spawned,
         )
         | WorkOp::Cooldown(
-            RawCooldownOp::ActiveCooldowns
-            | RawCooldownOp::CooldownRounds
-            | RawCooldownOp::CooldownHeldRounds
-            | RawCooldownOp::PendingRuns,
+            CooldownOp::ActiveCooldowns
+            | CooldownOp::CooldownRounds
+            | CooldownOp::CooldownHeldRounds
+            | CooldownOp::PendingRuns,
         )
         | WorkOp::Lift(LiftOp::EffectLifts | LiftOp::LiftHighWater | LiftOp::IsLiftHandled) => {
             false
@@ -144,7 +144,7 @@ pub(crate) fn resolve_subjects(
     coordination: &dyn CoordinationStore,
 ) -> Result<Option<RequestSubjects>, StoreError> {
     match decoded {
-        DecodedOp::SyncPending(SyncPendingScope::Runs(_)) => {
+        DecodedOp::SyncPending(SyncPendingScope::Runs(_) | SyncPendingScope::CheckLocks(_)) => {
             return Ok(Some(lock_subject::subjects_of_decoded(decoded, body)));
         }
         DecodedOp::SyncPending(SyncPendingScope::All) if !needs_subjects => return Ok(None),

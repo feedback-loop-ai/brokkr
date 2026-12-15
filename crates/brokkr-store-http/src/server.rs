@@ -132,6 +132,8 @@ pub struct Server<B> {
     log_id: Uuid,
     open: AtomicUsize,
     requesting: AtomicUsize,
+    #[cfg(test)]
+    requests: Arc<AtomicUsize>,
 }
 
 /// Bounded history of invalidated/released proof subjects so stale proofs on
@@ -446,6 +448,8 @@ impl<B: Send> Server<B> {
             log_id: Uuid::new_v4(),
             open: AtomicUsize::new(0),
             requesting: AtomicUsize::new(0),
+            #[cfg(test)]
+            requests: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -511,6 +515,8 @@ impl<B: Send> Server<B> {
         stop: &AtomicBool,
         active: Active<'_>,
     ) {
+        #[cfg(test)]
+        self.requests.fetch_add(1, Ordering::SeqCst);
         let started = Instant::now();
         let Ok(mut stream) = Transport::new(stream, tls, started + self.config.read_wait) else {
             return;
@@ -529,7 +535,9 @@ impl<B: Send> Server<B> {
             }
             Err(unread) => {
                 let (status, text) = unread.answer();
-                refuse(stream, status, text);
+                let advertised =
+                    matches!(unread, http::Unread::TooLarge).then_some(self.config.body_max);
+                refuse(stream, status, text, advertised);
             }
         }
     }
@@ -611,6 +619,9 @@ impl<B: Send> Server<B> {
             DecodedOp::SpawnPort(req) => WorkOp::SpawnPort(req),
             DecodedOp::Entry(op) => WorkOp::Entry(op),
             DecodedOp::Cooldown(op) => WorkOp::Cooldown(op),
+            DecodedOp::SyncPending(crate::body::SyncPendingScope::CheckLocks(_)) => {
+                return Reply::json(Status::Ok, &0u64);
+            }
             DecodedOp::SyncPending(_) => WorkOp::SyncPending,
             DecodedOp::Lift(op) => WorkOp::Lift(op),
         };
@@ -689,6 +700,17 @@ impl<B: Send> Server<B> {
 
     fn backend(&self) -> std::sync::MutexGuard<'_, Backend<B>> {
         self.backend.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_counter_for_test(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.requests)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_run_lock_for_test(mut self, run_lock: RunLockHook<B>) -> Self {
+        self.run_lock = Some(run_lock);
+        self
     }
 
     #[cfg(test)]
@@ -822,6 +844,7 @@ fn turn_away(stream: TcpStream, tls: Option<&std::sync::Arc<rustls::ServerConfig
             stream,
             Status::Busy,
             "the store is serving all the connections it may",
+            None,
         );
     }
 }
@@ -829,13 +852,13 @@ fn turn_away(stream: TcpStream, tls: Option<&std::sync::Arc<rustls::ServerConfig
 /// Answer a request that was not read whole: the answer first, then what
 /// is left of the request drained, bounded, so the client reads the
 /// answer rather than a reset.
-fn refuse(mut stream: Transport, status: Status, text: &str) {
+fn refuse(mut stream: Transport, status: Status, text: &str, body_max: Option<usize>) {
     let body = serde_json::to_vec(&Refusal {
         refusal: text.to_owned(),
     })
     .expect("a refusal is plain JSON");
     stream.deadline(Instant::now() + DRAIN_WAIT);
-    let _ = http::write_answer(&mut stream, status, &body);
+    let _ = http::write_answer(&mut stream, status, &body, body_max);
     stream.finish();
     stream.deadline(Instant::now() + DRAIN_WAIT);
     let _ = io::copy(&mut stream.take(DRAIN_MAX), &mut io::sink());
@@ -850,7 +873,10 @@ fn send<B: Send>(
     active: Active<'_>,
 ) -> io::Result<()> {
     match reply {
-        Reply::Whole(status, body) => http::write_answer(stream, status, &body)?,
+        Reply::Whole(status, body) => {
+            let advertised = (status != Status::Unauthorized).then_some(server.config.body_max);
+            http::write_answer(stream, status, &body, advertised)?;
+        }
         Reply::Held(held) => {
             let proof = Uuid::new_v4();
             let closed = Arc::new(AtomicBool::new(false));

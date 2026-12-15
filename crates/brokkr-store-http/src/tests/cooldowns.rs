@@ -563,31 +563,37 @@ fn chained_sync_pending_carries_checked_run_set_and_refuses_empty_body() {
 
     use crate::body::{SyncPendingReq, SyncPendingScope};
     use crate::lock_subject::{subjects_of, LockSubject};
-    use crate::op::{CooldownOp, Op};
+    use crate::op::Op;
     use crate::server::http::Status;
     use crate::server::Server;
     use brokkr_store::ports::SqliteCoordinationStore;
 
-    let scoped = subjects_of(
-        Op::Cooldown(CooldownOp::SyncPending),
-        &serde_json::to_vec(&SyncPendingReq {
-            scope: SyncPendingScope::Runs(vec!["run-a".into()]),
-        })
-        .unwrap(),
-    );
-    assert!(
-        scoped.covers(&LockSubject::CooldownAppend)
-            && scoped.covers(&LockSubject::Run("run-a".into()))
-            && !scoped.covers(&LockSubject::Run("run-b".into()))
-    );
+    for scope in [
+        SyncPendingScope::Runs(vec!["run-a".into()]),
+        SyncPendingScope::CheckLocks(vec!["run-a".into()]),
+    ] {
+        let scoped = subjects_of(
+            Op::SyncPending,
+            &serde_json::to_vec(&SyncPendingReq { scope }).unwrap(),
+        );
+        assert!(
+            scoped.covers(&LockSubject::CooldownAppend)
+                && scoped.covers(&LockSubject::Run("run-a".into()))
+                && !scoped.covers(&LockSubject::Run("run-b".into()))
+        );
+    }
     for raw in [
         serde_json::to_vec(&SyncPendingReq {
             scope: SyncPendingScope::Runs(Vec::new()),
         })
         .unwrap(),
+        serde_json::to_vec(&SyncPendingReq {
+            scope: SyncPendingScope::CheckLocks(Vec::new()),
+        })
+        .unwrap(),
         b"{}".to_vec(),
     ] {
-        assert!(subjects_of(Op::Cooldown(CooldownOp::SyncPending), &raw).is_empty());
+        assert!(subjects_of(Op::SyncPending, &raw).is_empty());
     }
 
     let upstream = super::Served::split();
@@ -1152,17 +1158,26 @@ fn sync_pending_runs_chunks_past_small_body_max_and_refuses_oversized_single_run
     );
     assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
 
-    // A single run ID whose serialized body alone exceeds body_max=64 refuses 413.
+    // A single run ID exceeding body_max=64 refuses up front with BodyTooLarge
+    // without sending any write request once body_max has been observed.
+    let before_single = upstream.requests();
     let single_too_big = vec!["r".repeat(50)];
     let too_big_err = worker
         .sync_pending_cooldowns_for(Some(&single_too_big), &mut |_, _| Ok(Vec::new()))
         .unwrap_err();
     assert!(matches!(
         super::http_refusal(&too_big_err),
-        Some(HttpStoreError::Status { status: 413, .. })
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            bytes: 73,
+            body_max: 64,
+        })
     ));
+    assert_eq!(upstream.requests() - before_single, 0);
 
-    // A non-413 error on a multi-run batch propagates without splitting.
+    // A non-413 error on a multi-run batch propagates in a single request
+    // without retrying or splitting.
+    let before_forbidden = upstream.requests();
     let forbidden_err = upstream
         .client(Scope::Read)
         .sync_pending_cooldowns_for(Some(&short_runs[..2]), &mut |_, _| Ok(Vec::new()))
@@ -1171,4 +1186,238 @@ fn sync_pending_runs_chunks_past_small_body_max_and_refuses_oversized_single_run
         super::http_refusal(&forbidden_err),
         Some(HttpStoreError::Forbidden(_))
     ));
+    assert_eq!(upstream.requests() - before_forbidden, 1);
+}
+
+fn seed_wait_pending_runs(split: &super::Split, runs: &[&str], writer: &str) {
+    for &run in runs {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        split.log.create_run_with_events(run, &m, &[ev]).unwrap();
+        let first = split.log.read_stream(run, 1).unwrap().pop().unwrap();
+        let wait = wait_after(&first);
+        split
+            .log
+            .append_envelopes(run, (1, &first.event_hash), &[wait])
+            .unwrap();
+        split
+            .coordination
+            .mark_cooldown_pending_writer(run, 2, writer)
+            .unwrap();
+    }
+}
+
+#[test]
+fn sync_pending_mixed_batch_reconciles_tail_and_reports_body_too_large() {
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let run_a = format!("run-{}", "a".repeat(28));
+    let oversized = "r".repeat(50);
+    let run_b = format!("run-{}", "b".repeat(28));
+    let split = super::Split::new();
+    let path = split._dir.path().join("queue.db");
+    seed_wait_pending_runs(&split, &[&run_a, &run_b], "dead-mixed");
+    split
+        .coordination
+        .mark_cooldown_pending_writer(&oversized, 2, "dead-mixed")
+        .unwrap();
+
+    let mut bounded = super::config();
+    bounded.body_max = 64;
+    let upstream = super::Served::from_server(
+        Server::with_ports(split, super::split_ports, bounded).unwrap(),
+        path,
+    );
+    let worker = upstream.client(Scope::Worker);
+    let batch = vec![run_a, oversized.clone(), run_b];
+    let err = worker
+        .sync_pending_cooldowns_for(Some(&batch), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    let refusal = super::http_refusal(&err).unwrap();
+    assert!(
+        matches!(
+            refusal,
+            HttpStoreError::BodyTooLarge {
+                op: "sync-pending",
+                bytes: 73,
+                body_max: 64,
+            }
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "the store refused sync-pending because the request body (73 bytes) exceeds its body_max \
+         bound (64 bytes)"
+    );
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(check.pending_cooldown_runs().unwrap(), vec![(oversized, 2)]);
+
+    // Unauthenticated 401 answers must not advertise x-brokkr-body-max.
+    let unauth = upstream.raw(
+        b"POST /v1/cooldown/sync-pending HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    assert!(unauth.starts_with("HTTP/1.1 401"));
+    assert!(!unauth.to_ascii_lowercase().contains("x-brokkr-body-max"));
+}
+
+#[test]
+fn sync_pending_runs_probes_before_huge_upload_and_handles_bare_413() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    // 1. Fresh client with a >12 MiB checked run set against a 128 KiB body_max
+    //    probes the bound first so it never hits a transport reset during upload.
+    let split = super::Split::new();
+    let path = split._dir.path().join("queue.db");
+    let huge_runs: Vec<String> = (0..100_000)
+        .map(|i| format!("run-{i:06}-{}", "x".repeat(109)))
+        .collect();
+    let first_run = huge_runs[0].clone();
+    let last_run = huge_runs[huge_runs.len() - 1].clone();
+    seed_wait_pending_runs(&split, &[&first_run, &last_run], "dead-huge");
+
+    let mut bounded = super::config();
+    bounded.body_max = 128 * 1024;
+    let huge_served = super::Served::from_server(
+        Server::with_ports(split, super::split_ports, bounded).unwrap(),
+        path,
+    );
+    let fresh = huge_served.client(Scope::Worker);
+    assert_eq!(
+        fresh
+            .sync_pending_cooldowns_for(Some(&huge_runs), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+    let check = SqliteCoordinationStore::open(&huge_served.path).unwrap();
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+
+    // 2. A server returning 413 without x-brokkr-body-max propagates bare 413.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let raw_srv = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 512];
+        let _ = stream.read(&mut buf);
+        let body = br#"{"refusal":"bare 413"}"#;
+        let head = format!(
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(body).unwrap();
+    });
+    let raw_client = crate::HttpStore::connect(
+        &format!("http://127.0.0.1:{}", addr.port()),
+        super::token(Scope::Worker),
+    )
+    .unwrap();
+    let raw_err = raw_client
+        .sync_pending_cooldowns_for(Some(&[first_run]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    raw_srv.join().unwrap();
+    assert!(matches!(
+        super::http_refusal(&raw_err),
+        Some(HttpStoreError::Status { status: 413, refusal, .. }) if refusal == "bare 413"
+    ));
+}
+
+#[test]
+fn sync_pending_runs_preflights_held_locks_before_chunked_writes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::{PortLock, PortLockOutcome, SqliteCoordinationStore};
+
+    struct LockSplit {
+        split: super::Split,
+        alive_a: Arc<AtomicBool>,
+        alive_b: Arc<AtomicBool>,
+        run_a: String,
+    }
+    fn lock_ports(s: &LockSplit) -> crate::Ports<'_> {
+        super::split_ports(&s.split)
+    }
+    fn lock_run(s: &LockSplit, run_id: &str) -> Result<PortLockOutcome, brokkr_store::StoreError> {
+        let flag = if run_id == s.run_a {
+            Arc::clone(&s.alive_a)
+        } else {
+            Arc::clone(&s.alive_b)
+        };
+        Ok(PortLockOutcome::Acquired(PortLock::checked(
+            || {},
+            move || flag.load(Ordering::SeqCst),
+        )))
+    }
+
+    let run_a = format!("run-{}", "a".repeat(28));
+    let run_b = format!("run-{}", "b".repeat(28));
+    let alive_a = Arc::new(AtomicBool::new(true));
+    let alive_b = Arc::new(AtomicBool::new(true));
+    let split = super::Split::new();
+    let path = split._dir.path().join("queue.db");
+    seed_wait_pending_runs(&split, &[&run_a, &run_b], "dead-locked");
+
+    let mut small = super::config();
+    small.body_max = 64;
+    let srv = Server::with_ports(
+        LockSplit {
+            split,
+            alive_a: Arc::clone(&alive_a),
+            alive_b: Arc::clone(&alive_b),
+            run_a: run_a.clone(),
+        },
+        lock_ports,
+        small,
+    )
+    .unwrap()
+    .with_run_lock_for_test(lock_run);
+    let served = super::Served::from_server(srv, path);
+    let client = served.client(Scope::Worker);
+    let _lock_a = match client.try_lock_run(&run_a).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_a acquired, got {other:?}"),
+    };
+    let lock_b = match client.try_lock_run(&run_b).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_b acquired, got {other:?}"),
+    };
+
+    alive_b.store(false, Ordering::SeqCst);
+    let err = client
+        .sync_pending_cooldowns_for(Some(&[run_a.clone(), run_b.clone()]), &mut |_, _| {
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            super::http_refusal(&err),
+            Some(HttpStoreError::LockLost("sync-pending"))
+        ),
+        "{err:?}"
+    );
+    let check = SqliteCoordinationStore::open(&served.path).unwrap();
+    let mut pending = check.pending_cooldown_runs().unwrap();
+    pending.sort();
+    assert_eq!(pending, vec![(run_a.clone(), 2), (run_b.clone(), 2)]);
+
+    drop(lock_b);
+    assert_eq!(
+        client
+            .sync_pending_cooldowns_for(Some(&[run_a, run_b]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
 }
