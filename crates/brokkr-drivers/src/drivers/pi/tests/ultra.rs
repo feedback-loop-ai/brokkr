@@ -1511,10 +1511,16 @@ fn non_ultra_seat_with_external_scratch_dir_stages_under_host_root_as_on_main() 
             "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\n[ ! -e \"$PI_CODING_AGENT_DIR/auth.json\" ] || exit 63\ncat <<'EOF'\n{session}\n{answer_row}\n{settled}\nEOF\n"
         ),
     );
-    for non_ultra_input in [
-        input,
-        json!({"scratch_dir": "/usr/local/var", (SEALED_REACH): reach}),
-    ] {
+    let toolchain = mcp::host_config::tests::present_toolchain_bind_case();
+    let mut non_ultra_inputs = vec![input];
+    if let Some(ref case) = toolchain {
+        non_ultra_inputs.push(json!({"scratch_dir": case.scratch, (SEALED_REACH): reach}));
+    } else {
+        eprintln!(
+            "skipping toolchain-bind scratch case in non-Ultra test: no workspace_host_mounts entry exists as a directory on this host"
+        );
+    }
+    for non_ultra_input in non_ultra_inputs {
         let launch = launch_ctx(&bin, &seat, workdir.to_str().unwrap(), &non_ultra_input);
         let plan = PiDriver
             .plan_launch(&launch, false)
@@ -1534,14 +1540,11 @@ fn non_ultra_seat_with_external_scratch_dir_stages_under_host_root_as_on_main() 
     let seat = SeatArgv::parse_for(AdapterKind::Pi, &args);
     let mut boxed = boxed_ultra_input(dir.path(), None);
     boxed[SEALED_REACH] = json!(reach);
-    for (scratch, root, bind) in [
-        (None, host_root.clone(), host_root),
-        (
-            Some("/usr/local/var"),
-            PathBuf::from("/usr/local/var"),
-            PathBuf::from("/usr/local"),
-        ),
-    ] {
+    let mut ultra_cases = vec![(None, host_root.clone(), host_root)];
+    if let Some(case) = toolchain {
+        ultra_cases.push((Some(case.scratch), case.expected_root, case.expected_bind));
+    }
+    for (scratch, root, bind) in ultra_cases {
         if let Some(scratch) = scratch {
             boxed["scratch_dir"] = json!(scratch);
         }
@@ -1566,31 +1569,39 @@ fn ultra_stage_root_under_box_toolchain_bind_refuses_launch() {
     fs::create_dir_all(&in_work).unwrap();
     let cwd = fx.workdir_str();
 
-    // External scratch_dir under /usr/local/var (mounted RoBindTry via /usr/local) must refuse.
-    let bad_input = boxed_ultra_input(fx.dir.path(), Some(Path::new("/usr/local/var")));
-    let bad_ctx = launch_ctx("pi", &fx.seat, cwd, &bad_input);
-    let err = match PiDriver.plan_launch(&bad_ctx, false) {
-        Err(err) => err,
-        Ok(_) => panic!("scratch_dir under /usr/local/var must refuse"),
-    };
-    let text = err.to_string();
-    assert!(
-        matches!(
-            err,
-            DriverError::PiLaunch(LaunchError::StageRoot(
-                crate::adapters::mcp::StageRootError::InsideMount { .. }
-            ))
-        ),
-        "expected StageRoot::InsideMount refusal, got: {err:?}"
-    );
-    assert!(
-        text.contains("/usr/local/var"),
-        "must name stage root: {text}"
-    );
-    assert!(
-        text.contains("/usr/local"),
-        "must name mounted bind: {text}"
-    );
+    // External scratch_dir under a present toolchain bind must refuse naming resolved root and bind.
+    if let Some(case) = mcp::host_config::tests::present_toolchain_bind_case() {
+        let bad_input = boxed_ultra_input(fx.dir.path(), Some(&case.scratch));
+        let bad_ctx = launch_ctx("pi", &fx.seat, cwd, &bad_input);
+        let err = match PiDriver.plan_launch(&bad_ctx, false) {
+            Err(err) => err,
+            Ok(_) => panic!("scratch_dir under {} must refuse", case.raw_bind.display()),
+        };
+        let text = err.to_string();
+        assert!(
+            matches!(
+                err,
+                DriverError::PiLaunch(LaunchError::StageRoot(
+                    crate::adapters::mcp::StageRootError::InsideMount { ref root, ref bind }
+                )) if root == &case.expected_root && bind == &case.expected_bind
+            ),
+            "expected StageRoot::InsideMount({}, {}), got: {err:?}",
+            case.expected_root.display(),
+            case.expected_bind.display()
+        );
+        assert!(
+            text.contains(&case.expected_root.display().to_string()),
+            "must name stage root: {text}"
+        );
+        assert!(
+            text.contains(&case.expected_bind.display().to_string()),
+            "must name mounted bind: {text}"
+        );
+    } else {
+        eprintln!(
+            "skipping toolchain-bind refusal case: no workspace_host_mounts entry exists as a directory on this host"
+        );
+    }
 
     // External scratch_dir outside box mounts stages there.
     let ok_input = boxed_ultra_input(fx.dir.path(), Some(&external));

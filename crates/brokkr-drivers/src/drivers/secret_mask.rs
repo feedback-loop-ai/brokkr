@@ -1,4 +1,4 @@
-//! One masked secret set per seat attempt (decision 0012; decision 0162).
+//! One masked secret set per seat attempt (decision 0012; decision 0166).
 //!
 //! Holds the declared seat bindings together with any file-backed credentials
 //! staged for the launch in one contiguous slice so every masker runs in a

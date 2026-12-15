@@ -259,8 +259,8 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0159](0159-opencode-kept-sessions.md) | OpenCode keeps a transcript and rejoins its confirmed root | Run-local store, provider-confirmed rejoin and a retained export for local reading. | accepted | built |
 | [0160](0160-opencode-boxed-hands.md) | Boxed hands for opencode | Level 3 with the sealed workspace MCP server, native tools off, and startup-failure refusal. | accepted | built |
 | [0161](0161-keyed-kept-harness-sessions.md) | One keyed home for kept harness sessions | Declared driver sessions share the engine facility for site-specific homes and run-lifetime retention. | accepted | built |
-| [0162](0162-pi-google-ai-ultra.md) | Boxed pi seats on Google AI Ultra | Provisional Gemini 4 pins, private OAuth entry staging and plan allowance refusal. | proposed | built |
 | [0162](0162-a-scaffold-finishes-under-the-container-boundary.md) | A scaffold finishes under the container boundary | For [#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570), amends decision 0142 with container-only Codex launch policy, the active ledger exemption, omission of empty store creation and exact checkout Git trust for seats and engine commands. | proposed | built |
+| [0166](0166-pi-google-ai-ultra.md) | Boxed pi seats on Google AI Ultra | Provisional Gemini 4 pins, private OAuth entry staging and plan allowance refusal. | proposed | built |
 
 ## Numbers without a decision
 
@@ -269,6 +269,9 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0024 | Reserved on 2026-09-01 for an OSS-core scope decision that was never written. Decision 0029 was renumbered off it, as its erratum records, and 0025 ruling 7 cites that unwritten ruling. |
 | 0097 | Claimed by the open PR #899 for "What ships is what verification passed and review judged", which has not landed on this branch. This story's decision was renumbered to 0098; this row goes when #899 lands. |
 | 0156 | Allocated to the open #1463 work (brokkr-server and an HTTPS store target), which has not landed on this branch. This row goes when #1463's decision lands. |
+| 0163 | Reserved for concurrent work not yet landed on this branch; this story's decision is numbered 0166. This row goes when 0163 lands. |
+| 0164 | Reserved for concurrent work not yet landed on this branch; this story's decision is numbered 0166. This row goes when 0164 lands. |
+| 0165 | Reserved for concurrent work not yet landed on this branch; this story's decision is numbered 0166. This row goes when 0165 lands. |
 
 ## How a decision is made
 

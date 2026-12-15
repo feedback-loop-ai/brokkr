@@ -1,4 +1,4 @@
-# 0162 — Boxed pi seats on Google AI Ultra
+# 0166 — Boxed pi seats on Google AI Ultra
 
 Status: proposed
 Date: 2026-12-12

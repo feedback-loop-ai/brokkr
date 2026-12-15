@@ -55,7 +55,7 @@ use crate::transcript::{DshHome, DshHomeError};
 mod admit;
 mod agy;
 mod hands_command;
-mod host_config;
+pub(crate) mod host_config;
 mod qoder;
 use admit::admit;
 pub(crate) use admit::admits;

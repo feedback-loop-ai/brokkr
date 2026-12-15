@@ -51,7 +51,7 @@ impl<'a> DriverDispatch<'a> {
         }
     }
 
-    /// Whether this launch requires the engine's workspace box (decision 0162).
+    /// Whether this launch requires the engine's workspace box (decision 0166).
     pub fn requires_boxed_hands(self, model_id: &str) -> bool {
         matches!(self, Self::Driver { kind, .. } if kind == AdapterKind::Pi.command_name())
             && split_route(model_id).0 == Some(PI_ULTRA_ROUTE)

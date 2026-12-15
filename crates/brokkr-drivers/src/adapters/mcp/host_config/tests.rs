@@ -133,53 +133,125 @@ fn ultra_stage_dir_uses_external_scratch_creates_absent_leaf_and_falls_back_for_
         .contains(&canonical_file.display().to_string()));
 }
 
+pub(crate) struct ToolchainBindCase {
+    pub(crate) raw_bind: PathBuf,
+    pub(crate) resolved_bind: PathBuf,
+    pub(crate) scratch: PathBuf,
+    pub(crate) expected_root: PathBuf,
+    pub(crate) expected_bind: PathBuf,
+}
+
+/// Select a workspace host mount that exists as a directory on this host
+/// (preferring `/usr/local` when present) and build its expected refusal paths
+/// through `resolve_candidate`, matching `check_stage_root`.
+pub(crate) fn present_toolchain_bind_case() -> Option<ToolchainBindCase> {
+    let empty = Sealed::default();
+    let mounts = workspace_host_mounts(&empty);
+    let mut preferred = mounts
+        .iter()
+        .copied()
+        .find(|path| *path == Path::new("/usr/local"))
+        .into_iter()
+        .chain(mounts.iter().copied());
+    let (raw_bind, resolved_bind) = preferred.find_map(|path| {
+        let resolved = path.canonicalize().ok()?;
+        resolved.is_dir().then_some((path.to_path_buf(), resolved))
+    })?;
+    let scratch = raw_bind.join("brokkr-stage-probe");
+    let expected_root = resolve_candidate(&scratch);
+    let expected_bind = mounts
+        .into_iter()
+        .filter(|entry| !entry.as_os_str().is_empty())
+        .map(resolve_candidate)
+        .find(|mounted| expected_root.starts_with(mounted))
+        .expect("chosen present mount must match its own resolved child");
+    Some(ToolchainBindCase {
+        raw_bind,
+        resolved_bind,
+        scratch,
+        expected_root,
+        expected_bind,
+    })
+}
+
 #[test]
 fn ultra_stage_dir_refuses_box_system_and_declared_binds_without_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().join("work");
     let bind = dir.path().join("bind");
     let under_bind = bind.join("sub");
+    let bind_link = dir.path().join("bind-link");
     for path in [&workdir, &under_bind] {
         std::fs::create_dir_all(path).unwrap();
     }
+    symlink(&bind, &bind_link).unwrap();
     let cwd = workdir.to_str().unwrap();
 
-    // System/toolchain read-only bind (/usr/local) must refuse naming root and bind.
-    let err = create_ultra_stage_dir(cwd, &json!({"scratch_dir": "/usr/local/var"}), "brokkr-pi-")
-        .err()
-        .expect("/usr/local/var must refuse");
-    let text = err.to_string();
-    assert!(
-        matches!(err, StageRootError::InsideMount { .. }),
-        "expected InsideMount refusal, got: {err:?}"
-    );
-    assert!(text.contains("/usr/local/var"), "must name root: {text}");
-    assert!(text.contains("/usr/local"), "must name bind: {text}");
+    // System/toolchain read-only bind must refuse naming resolved root and bind.
+    if let Some(case) = present_toolchain_bind_case() {
+        let err = create_ultra_stage_dir(cwd, &json!({"scratch_dir": case.scratch}), "brokkr-pi-")
+            .err()
+            .expect("toolchain bind child must refuse");
+        let text = err.to_string();
+        assert!(
+            matches!(
+                err,
+                StageRootError::InsideMount { ref root, ref bind }
+                    if root == &case.expected_root && bind == &case.expected_bind
+            ),
+            "expected InsideMount({}, {}), got: {err:?}",
+            case.expected_root.display(),
+            case.expected_bind.display()
+        );
+        assert!(
+            text.contains(&case.expected_root.display().to_string()),
+            "must name root: {text}"
+        );
+        assert!(
+            text.contains(&case.expected_bind.display().to_string()),
+            "must name bind: {text}"
+        );
 
-    assert_eq!(
-        outside_seat_paths(Path::new("/usr/local"), cwd, &json!({})).unwrap(),
-        Path::new("/usr/local").canonicalize().unwrap()
-    );
+        assert_eq!(
+            outside_seat_paths(&case.raw_bind, cwd, &json!({})).unwrap(),
+            case.resolved_bind
+        );
+    } else {
+        eprintln!(
+            "skipping host toolchain bind stage refusal: no workspace_host_mounts entry exists as a directory on this host"
+        );
+    }
 
-    // Declared sealed bind must refuse without falling back to host_config_root.
-    let mut bound_input = sealed_with_bind(dir.path(), &workdir, &bind);
-    bound_input["scratch_dir"] = json!(under_bind);
-    let err = create_ultra_stage_dir(cwd, &bound_input, "brokkr-pi-")
-        .err()
-        .expect("declared bind must refuse");
-    let text = err.to_string();
-    assert!(
-        matches!(err, StageRootError::InsideMount { .. }),
-        "expected InsideMount refusal for sealed bind, got: {err:?}"
-    );
-    assert!(
-        text.contains(&under_bind.canonicalize().unwrap().display().to_string()),
-        "must name root: {text}"
-    );
-    assert!(
-        text.contains(&bind.canonicalize().unwrap().display().to_string()),
-        "must name bind: {text}"
-    );
+    // Declared sealed bind (direct and via symlinked bind with absent child) must refuse.
+    let expected_bind = resolve_candidate(&bind);
+    for (sealed_bind, scratch) in [
+        (bind.as_path(), under_bind.clone()),
+        (bind_link.as_path(), bind_link.join("absent-child")),
+    ] {
+        let expected_root = resolve_candidate(&scratch);
+        let mut bound_input = sealed_with_bind(dir.path(), &workdir, sealed_bind);
+        bound_input["scratch_dir"] = json!(scratch);
+        let err = create_ultra_stage_dir(cwd, &bound_input, "brokkr-pi-")
+            .err()
+            .expect("declared bind must refuse");
+        let text = err.to_string();
+        assert!(
+            matches!(
+                err,
+                StageRootError::InsideMount { ref root, ref bind }
+                    if root == &expected_root && bind == &expected_bind
+            ),
+            "expected InsideMount for sealed bind, got: {err:?}"
+        );
+        assert!(
+            text.contains(&expected_root.display().to_string()),
+            "must name root: {text}"
+        );
+        assert!(
+            text.contains(&expected_bind.display().to_string()),
+            "must name bind: {text}"
+        );
+    }
 
     let temp = Path::new(HOST_TEMP).canonicalize().unwrap();
     let err = create_ultra_stage_dir(HOST_TEMP, &json!({}), "brokkr-pi-")
@@ -366,19 +438,29 @@ fn ultra_stage_dir_refuses_intermediate_symlink_swap_for_absent_and_existing_scr
         "root path with no parent must refuse"
     );
 
-    // Direct open_dir_nofollow accepts root and rejects relative or non-normal components.
+    // Direct open_dir_nofollow accepts root and rejects relative or non-normal components
+    // before traversing any symlinked prefix (such as `/tmp` -> `/private/tmp` on macOS).
+    let link_prefix = dir.path().canonicalize().unwrap().join("link-prefix");
+    symlink(&workdir, &link_prefix).unwrap();
+    let resolved_temp = Path::new(HOST_TEMP).canonicalize().unwrap();
     assert!(open_dir_nofollow(Path::new("/")).is_ok());
-    assert_eq!(
-        open_dir_nofollow(Path::new("relative/path"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidInput
-    );
-    assert_eq!(
-        open_dir_nofollow(Path::new("/tmp/../tmp"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidInput
+    for bad in [
+        PathBuf::from("relative/path"),
+        resolved_temp.join("..").join("tmp"),
+        PathBuf::from("/tmp/../tmp"),
+        link_prefix.join("..").join("work"),
+    ] {
+        assert_eq!(
+            open_dir_nofollow(&bad).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "path with non-normal component must fail InvalidInput: {}",
+            bad.display()
+        );
+    }
+    assert_ne!(
+        open_dir_nofollow(&link_prefix).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput,
+        "bare symlink without non-normal components must fail on openat nofollow"
     );
 }
 

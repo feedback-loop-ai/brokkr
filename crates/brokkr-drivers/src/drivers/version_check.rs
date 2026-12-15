@@ -104,7 +104,7 @@ pub(crate) fn check_launch_version(
 
 /// [`check_launch_version`] using the attempt's live unified masked set so
 /// staged file-backed credentials (such as pi's Ultra entry) join the version
-/// refusal mask from before the probe runs (decision 0162).
+/// refusal mask from before the probe runs (decision 0166).
 pub(crate) fn check_launch_version_with_secrets(
     harness: &'static str,
     target: Option<&VersionProbeTarget<'_>>,

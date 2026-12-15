@@ -193,7 +193,7 @@ impl Refusal {
     }
 }
 
-/// Pi 1.9 appends a hint for final Ultra 429s (decision 0162).
+/// Pi 1.9 appends a hint for final Ultra 429s (decision 0166).
 const ULTRA_ALLOWANCE_HINT_END: &str = " Learn more: https://ai.dev/connect";
 const ULTRA_NOT_ON_PLAN_HINT_END: &str =
     " is not available on the Google AI Ultra plan. Choose another model.";

@@ -17,7 +17,7 @@ use super::{sealed_reach, ARTIFACT_ROOT};
 
 const HOST_TEMP: &str = "/tmp";
 
-/// Why selecting or creating an Ultra host stage directory failed closed (decision 0162).
+/// Why selecting or creating an Ultra host stage directory failed closed (decision 0166).
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StageRootError {
     #[error(
@@ -45,7 +45,7 @@ pub(crate) enum StageRootError {
 
 /// Private Ultra launch directory created by the driver (mode 0700), opened
 /// with `O_DIRECTORY | O_NOFOLLOW`, verified through its open descriptor's
-/// resolved path, and removed on drop (decision 0162).
+/// resolved path, and removed on drop (decision 0166).
 pub(crate) struct UltraStageDir {
     fd: OwnedFd,
     path: PathBuf,
@@ -106,7 +106,7 @@ struct StageHooks<'a> {
 /// Create a fresh private Ultra launch directory inside an external scratch
 /// directory or the host root, verify its open descriptor's identity and
 /// resolved path against every mounted box path and seat data path, and hold
-/// the descriptor for descriptor-relative credential writes (decision 0162).
+/// the descriptor for descriptor-relative credential writes (decision 0166).
 pub(crate) fn create_ultra_stage_dir(
     workdir: &str,
     input: &Value,
@@ -273,7 +273,7 @@ fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
             "stage path must be absolute",
         ));
     }
-    let mut fd = openat(CWD, "/", dir_open_flags(), Mode::empty()).map_err(io::Error::from)?;
+    let mut parts = Vec::new();
     for component in path.components().skip(1) {
         let Component::Normal(part) = component else {
             return Err(io::Error::new(
@@ -281,6 +281,10 @@ fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
                 "stage path contains a non-normal component",
             ));
         };
+        parts.push(part);
+    }
+    let mut fd = openat(CWD, "/", dir_open_flags(), Mode::empty()).map_err(io::Error::from)?;
+    for part in parts {
         fd = openat(&fd, part, dir_open_flags(), Mode::empty()).map_err(io::Error::from)?;
     }
     Ok(fd)
@@ -394,10 +398,14 @@ fn resolve_candidate(path: &Path) -> PathBuf {
         .find_map(|ancestor| {
             let resolved = ancestor.canonicalize().ok()?;
             let tail = abs.strip_prefix(ancestor).unwrap_or(Path::new(""));
-            Some(resolved.join(tail))
+            Some(if tail.as_os_str().is_empty() {
+                resolved
+            } else {
+                resolved.join(tail)
+            })
         })
         .unwrap_or(abs)
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

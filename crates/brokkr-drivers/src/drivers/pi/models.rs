@@ -1,4 +1,4 @@
-//! Supported Ultra thinking levels from the pi 1.9 model catalog (decision 0162).
+//! Supported Ultra thinking levels from the pi 1.9 model catalog (decision 0166).
 
 use brokkr_protocol::adapter_data::split_route;
 
