@@ -141,37 +141,119 @@ pub(crate) struct ToolchainBindCase {
     pub(crate) expected_bind: PathBuf,
 }
 
-/// Select a workspace host mount that exists as a directory on this host
-/// (preferring `/usr/local` when present) and build its expected refusal paths
-/// through `resolve_candidate`, matching `check_stage_root`.
-pub(crate) fn present_toolchain_bind_case() -> Option<ToolchainBindCase> {
-    let empty = Sealed::default();
-    let mounts = workspace_host_mounts(&empty);
+fn absent_probe_leaf(dir: &Path) -> Option<PathBuf> {
+    std::iter::once("brokkr-stage-probe".to_string())
+        .chain((1..=64).map(|index| format!("brokkr-stage-probe-{index}")))
+        .map(|leaf| dir.join(leaf))
+        .find(|candidate| {
+            matches!(
+                candidate.symlink_metadata(),
+                Err(err) if err.kind() == io::ErrorKind::NotFound
+            )
+        })
+}
+
+fn select_toolchain_bind_case(mounts: &[&Path]) -> Option<ToolchainBindCase> {
+    let resolved_mounts: Vec<PathBuf> = mounts
+        .iter()
+        .copied()
+        .filter(|entry| !entry.as_os_str().is_empty())
+        .map(resolve_candidate)
+        .collect();
     let mut preferred = mounts
         .iter()
         .copied()
         .find(|path| *path == Path::new("/usr/local"))
         .into_iter()
         .chain(mounts.iter().copied());
-    let (raw_bind, resolved_bind) = preferred.find_map(|path| {
-        let resolved = path.canonicalize().ok()?;
-        resolved.is_dir().then_some((path.to_path_buf(), resolved))
-    })?;
-    let scratch = raw_bind.join("brokkr-stage-probe");
-    let expected_root = resolve_candidate(&scratch);
-    let expected_bind = mounts
-        .into_iter()
-        .filter(|entry| !entry.as_os_str().is_empty())
-        .map(resolve_candidate)
-        .find(|mounted| expected_root.starts_with(mounted))
-        .expect("chosen present mount must match its own resolved child");
-    Some(ToolchainBindCase {
-        raw_bind,
-        resolved_bind,
-        scratch,
-        expected_root,
-        expected_bind,
+    preferred.find_map(|path| {
+        let resolved_bind = path.canonicalize().ok()?;
+        if !resolved_bind.is_dir() {
+            return None;
+        }
+        let scratch = absent_probe_leaf(path)?;
+        let expected_root = resolve_candidate(&scratch);
+        let expected_bind = resolved_mounts
+            .iter()
+            .find(|mounted| expected_root.starts_with(mounted))?
+            .clone();
+        Some(ToolchainBindCase {
+            raw_bind: path.to_path_buf(),
+            resolved_bind,
+            scratch,
+            expected_root,
+            expected_bind,
+        })
     })
+}
+
+/// Select a workspace host mount that exists as a directory on this host
+/// (preferring `/usr/local` when present) and build its expected refusal paths
+/// through `resolve_candidate`, matching `check_stage_root`.
+pub(crate) fn present_toolchain_bind_case() -> Option<ToolchainBindCase> {
+    let empty = Sealed::default();
+    let mounts = workspace_host_mounts(&empty);
+    select_toolchain_bind_case(&mounts)
+}
+
+#[test]
+fn select_toolchain_bind_case_avoids_symlinked_probe_leaf_and_reselects() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let mount_a = dir.path().join("mount-a");
+    let mount_b = dir.path().join("mount-b");
+    let unmounted = dir.path().join("unmounted");
+    let absent = dir.path().join("absent");
+    for path in [&workdir, &mount_a, &mount_b, &unmounted] {
+        std::fs::create_dir(path).unwrap();
+    }
+    symlink(&unmounted, mount_a.join("brokkr-stage-probe")).unwrap();
+
+    // A symlinked default probe leaf pointing outside mounts must not panic;
+    // the fixture selects an absent probe leaf under the mount instead.
+    let case = select_toolchain_bind_case(&[mount_a.as_path()])
+        .expect("mount with symlinked default probe leaf must still yield a case");
+    let mount_a_canon = mount_a.canonicalize().unwrap();
+    assert_eq!(case.raw_bind, mount_a);
+    assert_eq!(case.resolved_bind, mount_a_canon);
+    assert_eq!(case.scratch, mount_a.join("brokkr-stage-probe-1"));
+    assert_eq!(
+        case.expected_root,
+        mount_a_canon.join("brokkr-stage-probe-1")
+    );
+    assert_eq!(case.expected_bind, mount_a_canon);
+    let mut input = sealed_with_bind(dir.path(), &workdir, &case.raw_bind);
+    input["scratch_dir"] = json!(case.scratch);
+    let err = create_ultra_stage_dir(workdir.to_str().unwrap(), &input, "brokkr-pi-")
+        .err()
+        .expect("selected absent probe leaf under mount must refuse");
+    assert!(matches!(
+        err,
+        StageRootError::InsideMount { ref root, ref bind }
+            if root == &case.expected_root && bind == &case.expected_bind
+    ));
+
+    // When every probe leaf under the first mount is occupied, selection moves
+    // on to the next present mount without panicking.
+    for index in 1..=64 {
+        symlink(
+            &unmounted,
+            mount_a.join(format!("brokkr-stage-probe-{index}")),
+        )
+        .unwrap();
+    }
+    let fallback = select_toolchain_bind_case(&[mount_a.as_path(), mount_b.as_path()])
+        .expect("exhausted mount must reselect the next present mount");
+    let mount_b_canon = mount_b.canonicalize().unwrap();
+    assert_eq!(fallback.raw_bind, mount_b);
+    assert_eq!(fallback.scratch, mount_b.join("brokkr-stage-probe"));
+    assert_eq!(
+        fallback.expected_root,
+        mount_b_canon.join("brokkr-stage-probe")
+    );
+    assert_eq!(fallback.expected_bind, mount_b_canon);
+
+    assert!(select_toolchain_bind_case(&[absent.as_path()]).is_none());
 }
 
 #[test]

@@ -912,15 +912,14 @@ fn a_qualified_dsh_probe_that_answers_then_hangs_reports_its_answer() {
     // SAFETY: `c_hold` is a valid NUL-terminated path for `mkfifo`.
     assert_eq!(unsafe { libc::mkfifo(c_hold.as_ptr(), 0o600) }, 0);
     let wait_forever = format!("read _ < '{}'\n", hold.display());
-    let (invocation, _) =
-        run_qualified_probe(dir.path(), "dsh-qualified-probe-answer", true, |file| {
-            dsh_probe_body_with(file, "sleep 0.2\n", &wait_forever)
-        });
+    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-answer", true, |file| {
+        dsh_probe_body_with(file, "sleep 0.2\n", &wait_forever)
+    });
     assert!(
-        super::lost::by_signal(invocation.exit_code),
+        super::lost::by_signal(report.0.exit_code),
         "the probe must stop the silent child after its answer"
     );
-    assert_turn_one_answer(invocation);
+    assert_answered_under(report, std::time::Duration::from_secs(3), "stdout silence");
 }
 
 /// #430 M2 (review finding, decision 0103 ruling 4(a)): stdout closing
@@ -1062,7 +1061,7 @@ fn review_qualified_probe_unreadable_stdout_does_not_delay_transcript_answer() {
 #[test]
 fn review_ordinary_qualified_dsh_closes_stdout_after_an_unreadable_line() {
     let dir = tempfile::tempdir().unwrap();
-    let (invocation, _) = run_qualified_probe(
+    let (invocation, elapsed) = run_qualified_probe(
         dir.path(),
         "dsh-qualified-probe-closes-stdout",
         false,
@@ -1074,6 +1073,10 @@ fn review_ordinary_qualified_dsh_closes_stdout_after_an_unreadable_line() {
                  exit 0\n",
             )
         },
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "the reader did not close stdout at the unreadable line: {elapsed:?}"
     );
     assert_eq!(
         invocation.exit_code, 71,
