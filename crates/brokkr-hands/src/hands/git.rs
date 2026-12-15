@@ -6,6 +6,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -248,22 +249,48 @@ fn base_git_command(worktree: &Path) -> Command {
     cmd
 }
 
-fn empty_git_home_with(make: impl FnOnce() -> std::io::Result<tempfile::TempDir>) -> PathBuf {
-    match make() {
-        Ok(dir) => dir.keep(),
-        Err(_) => PathBuf::from("/dev/null"),
+fn is_empty_dir(read: std::io::Result<std::fs::ReadDir>) -> bool {
+    match read {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(_) => false,
+    }
+}
+
+fn is_usable_empty_git_home(path: &Path, uid: u32) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let mode = meta.mode() & 0o7777;
+    if !meta.is_dir() || meta.uid() != uid || mode != 0o500 {
+        return false;
+    }
+    is_empty_dir(std::fs::read_dir(path))
+}
+
+/// Create or reuse a non-writable, owner-only empty directory directly under
+/// `root` (never `$TMPDIR`, which callers may point inside a worktree: #1091)
+/// so isolated engine Git invocations never read host `HOME` or
+/// `XDG_CONFIG_HOME` files and never leak per-process directories.
+fn empty_git_home_in(root: &Path, uid: u32) -> PathBuf {
+    let fixed = root.join(format!("brokkr-git-home-{uid}"));
+    if std::fs::DirBuilder::new()
+        .mode(0o500)
+        .create(&fixed)
+        .is_ok()
+    {
+        let _ = std::fs::set_permissions(&fixed, std::fs::Permissions::from_mode(0o500));
+    }
+    if is_usable_empty_git_home(&fixed, uid) {
+        fixed
+    } else {
+        PathBuf::from("/dev/null")
     }
 }
 
 fn empty_git_home() -> &'static Path {
     static EMPTY_HOME: OnceLock<PathBuf> = OnceLock::new();
-    EMPTY_HOME.get_or_init(|| {
-        empty_git_home_with(|| {
-            tempfile::Builder::new()
-                .prefix("brokkr-git-home-")
-                .tempdir()
-        })
-    })
+    EMPTY_HOME
+        .get_or_init(|| empty_git_home_in(Path::new("/tmp"), rustix::process::geteuid().as_raw()))
 }
 
 fn keep_inherited_env(key: &OsStr, scope: ConfigScope) -> bool {
