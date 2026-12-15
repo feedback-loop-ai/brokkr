@@ -1512,7 +1512,16 @@ fn worktree(engine: &Engine) -> PathBuf {
 fn stood_in() -> (Host, Coordinated, tempfile::TempDir, Engine) {
     let host = Host::new();
     let home = Coordinated::at(&host.home);
-    let (dir, engine) = engine(single_body(Vec::new()));
+    let (dir, mut engine) = engine(single_body(Vec::new()));
+    // Give the driver time to finish its handshake on a loaded host; none of
+    // these admission tests assert the shared fixture's two-second deadline.
+    engine
+        .bundle
+        .seats
+        .get_mut("work")
+        .unwrap()
+        .limits
+        .timeout_seconds = 30;
     (host, home, dir, engine)
 }
 
@@ -1932,10 +1941,7 @@ fn a_panel_member_with_unresolved_cleanup_keeps_its_reservation() {
     }
     let (host, _home, dir, mut engine) = stood_in();
     let (before, holder) = held_open(dir.path(), ":");
-    let work = engine.bundle.seats.get_mut("work").unwrap();
-    // Give the keeper time to reach the output handshake on a loaded host.
-    work.limits.timeout_seconds = 30;
-    work.body = panel(&before, ":");
+    engine.bundle.seats.get_mut("work").unwrap().body = panel(&before, ":");
     let payload = unsettled(&host, &mut engine, holder);
     let member = payload["unresolved_members"].get("keeper");
     assert!(member.is_some(), "{payload}");
