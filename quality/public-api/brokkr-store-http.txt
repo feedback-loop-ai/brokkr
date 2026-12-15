@@ -16,6 +16,10 @@ pub brokkr_store_http::HttpStoreError::LockLost(&'static str)
 pub brokkr_store_http::HttpStoreError::LockProof
 pub brokkr_store_http::HttpStoreError::NoTokens
 pub brokkr_store_http::HttpStoreError::NotAUrl
+pub brokkr_store_http::HttpStoreError::PartialSync
+pub brokkr_store_http::HttpStoreError::PartialSync::chunks: usize
+pub brokkr_store_http::HttpStoreError::PartialSync::committed: u64
+pub brokkr_store_http::HttpStoreError::PartialSync::source: alloc::boxed::Box<brokkr_store::error::StoreError>
 pub brokkr_store_http::HttpStoreError::ProbeHoldUnserved
 pub brokkr_store_http::HttpStoreError::Remote
 pub brokkr_store_http::HttpStoreError::Remote::message: alloc::string::String
@@ -33,6 +37,7 @@ pub brokkr_store_http::HttpStoreError::Transport::op: &'static str
 pub brokkr_store_http::HttpStoreError::Transport::source: ureq::error::Error
 pub brokkr_store_http::HttpStoreError::Unauthorized(&'static str)
 pub brokkr_store_http::HttpStoreError::UrlExtras
+pub brokkr_store_http::HttpStoreError::ZeroBodyMax
 impl core::convert::From<brokkr_store_http::HttpStoreError> for brokkr_store::error::StoreError
 pub fn brokkr_store::error::StoreError::from(brokkr_store_http::HttpStoreError) -> Self
 pub enum brokkr_store_http::Scope
@@ -133,12 +138,13 @@ pub fn brokkr_store_http::Server<B>::serve(&self, &std::net::tcp::TcpListener, &
 pub fn brokkr_store_http::Server<B>::serve_until(&self, &std::net::tcp::TcpListener, core::option::Option<&alloc::sync::Arc<rustls::server::server_conn::ServerConfig>>, &core::sync::atomic::AtomicBool) -> core::io::error::Result<()>
 pub fn brokkr_store_http::Server<B>::with_ports(B, fn(&B) -> brokkr_store_http::Ports<'_>, brokkr_store_http::ServerConfig) -> core::result::Result<brokkr_store_http::Server<B>, brokkr_store_http::HttpStoreError>
 pub struct brokkr_store_http::ServerConfig
-pub brokkr_store_http::ServerConfig::body_max: usize
 pub brokkr_store_http::ServerConfig::connections_max: usize
 pub brokkr_store_http::ServerConfig::read_wait: core::time::Duration
 pub brokkr_store_http::ServerConfig::tokens: alloc::vec::Vec<(brokkr_store_http::Scope, brokkr_store_http::Token)>
 impl brokkr_store_http::ServerConfig
+pub fn brokkr_store_http::ServerConfig::body_max(&self) -> usize
 pub fn brokkr_store_http::ServerConfig::new(alloc::vec::Vec<(brokkr_store_http::Scope, brokkr_store_http::Token)>) -> brokkr_store_http::ServerConfig
+pub fn brokkr_store_http::ServerConfig::with_body_max(self, usize) -> core::result::Result<Self, brokkr_store_http::HttpStoreError>
 pub struct brokkr_store_http::Token(_)
 impl brokkr_store_http::Token
 pub fn brokkr_store_http::Token::digest_line(&self, brokkr_store_http::Scope) -> alloc::string::String

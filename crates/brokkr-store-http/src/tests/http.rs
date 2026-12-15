@@ -271,8 +271,7 @@ fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
 
 #[test]
 fn a_body_past_the_bound_is_refused_too_large() {
-    let mut bounded = config();
-    bounded.body_max = 64;
+    let bounded = config().with_body_max(64).unwrap();
     let served = Served::with(bounded);
     let err = served
         .client(Scope::Worker)
@@ -283,6 +282,30 @@ fn a_body_past_the_bound_is_refused_too_large() {
         Some(HttpStoreError::Status { status: 413, refusal, .. })
             if refusal == "the request body is too large"
     ));
+
+    // Pre-auth 413 refusals (missing or invalid bearer token) must not
+    // advertise x-brokkr-body-max, while an authenticated 413 still does.
+    let big = "x".repeat(200);
+    for auth in [None, Some("Bearer wrong-token"), Some("Basic abc")] {
+        let answer = served.raw(&post("/v1/event-log/head", auth, &big));
+        assert_eq!(status(&answer), "413", "{answer}");
+        assert!(
+            !answer.to_ascii_lowercase().contains("x-brokkr-body-max"),
+            "unauthenticated 413 leaked body_max: {answer}"
+        );
+    }
+    let authed = served.raw(&post(
+        "/v1/event-log/head",
+        Some(&bearer(Scope::Worker)),
+        &big,
+    ));
+    assert_eq!(status(&authed), "413", "{authed}");
+    assert!(
+        authed
+            .to_ascii_lowercase()
+            .contains("x-brokkr-body-max: 64\r\n"),
+        "authenticated 413 should advertise body_max: {authed}"
+    );
 }
 
 #[test]
@@ -313,7 +336,7 @@ fn fake(answer: &'static str) -> (HttpStore, JoinHandle<()>) {
     );
     let serving = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        read_request(&mut stream, 1 << 20).unwrap();
+        read_request(&mut stream, 1 << 20, |_| true).unwrap();
         stream.write_all(answer.as_bytes()).unwrap();
     });
     (
@@ -431,7 +454,7 @@ fn a_parsed_requests_debug_redacts_its_bearer() {
     let auth = bearer(Scope::Admin);
     for (auth, token) in [(Some(auth.as_str()), "Some(<redacted>)"), (None, "None")] {
         let bytes = post(path, auth, "{}");
-        let request = read_request(&mut bytes.as_slice(), 1024).unwrap();
+        let request = read_request(&mut bytes.as_slice(), 1024, |_| false).unwrap();
         assert_eq!(
             format!("{request:?}"),
             format!("Request {{ path: {path:?}, token: {token}, body_len: 2 }}")
@@ -450,7 +473,9 @@ fn the_terminator_counts_towards_the_head_limit_even_on_the_final_read() {
     };
     let allowed = request(limit);
     assert_eq!(
-        read_request(&mut allowed.as_bytes(), 2).unwrap().body,
+        read_request(&mut allowed.as_bytes(), 2, |_| false)
+            .unwrap()
+            .body,
         b"{}"
     );
     let served = Served::start();
@@ -459,7 +484,7 @@ fn the_terminator_counts_towards_the_head_limit_even_on_the_final_read() {
         assert_eq!(status(&served.raw(oversized.as_bytes())), "431");
         assert!(
             matches!(
-                read_request(&mut oversized.as_bytes(), 2),
+                read_request(&mut oversized.as_bytes(), 2, |_| false),
                 Err(crate::server::http::Unread::HeadTooLarge)
             ),
             "accepted a {size}-byte head"
@@ -494,7 +519,7 @@ fn a_request_must_finish_within_one_wait_across_its_head_and_body() {
         },
     );
     assert!(matches!(
-        read_request(&mut reader, 1024),
+        read_request(&mut reader, 1024, |_| false),
         Err(crate::server::http::Unread::Cut)
     ));
     assert_eq!(elapsed.get(), Duration::from_secs(40));
@@ -505,7 +530,7 @@ fn a_request_must_finish_within_one_wait_across_its_head_and_body() {
         |_, _| panic!("a request at its deadline must not read again"),
     );
     assert!(matches!(
-        read_request(&mut expired, 1024),
+        read_request(&mut expired, 1024, |_| false),
         Err(crate::server::http::Unread::Cut)
     ));
 }

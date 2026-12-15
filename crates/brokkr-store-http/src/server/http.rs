@@ -65,8 +65,9 @@ pub(crate) enum Unread {
     Method,
     /// It names no `Content-Length`.
     NoLength,
-    /// Its body is past the server's bound.
-    TooLarge,
+    /// Its body is past the server's bound; carries whether its bearer token
+    /// authenticated against the server's configured digests.
+    TooLarge { authenticated: bool },
     /// It is chunked, or names a header the contract reads twice.
     Ambiguous,
 }
@@ -79,7 +80,7 @@ impl Unread {
             Unread::HeadTooLarge => (Status::HeadTooLarge, "the request head is too large"),
             Unread::Method => (Status::MethodNotAllowed, "every operation is a POST"),
             Unread::NoLength => (Status::LengthRequired, "a request names its Content-Length"),
-            Unread::TooLarge => (Status::PayloadTooLarge, "the request body is too large"),
+            Unread::TooLarge { .. } => (Status::PayloadTooLarge, "the request body is too large"),
             Unread::Ambiguous => (
                 Status::BadRequest,
                 "a request is not chunked and names Content-Length and Authorization once each",
@@ -121,12 +122,17 @@ fn cut(_: io::Error) -> Unread {
 }
 
 /// Read one request from `stream`, its body bounded by `body_max`.
-pub(crate) fn read_request(stream: &mut impl Read, body_max: usize) -> Result<Request, Unread> {
+pub(crate) fn read_request(
+    stream: &mut impl Read,
+    body_max: usize,
+    authenticated: impl FnOnce(&[u8]) -> bool,
+) -> Result<Request, Unread> {
     let (head, rest) = read_head(stream)?;
     let head = parse_head(&head)?;
     let length = head.length.ok_or(Unread::NoLength)?;
     if length > body_max {
-        return Err(Unread::TooLarge);
+        let authenticated = head.token.as_deref().is_some_and(authenticated);
+        return Err(Unread::TooLarge { authenticated });
     }
     Ok(Request {
         path: head.path,

@@ -29,6 +29,7 @@ mod http;
 mod locks;
 mod locks_session;
 mod queue;
+mod sync_pending;
 mod wire;
 
 /// The secret of each scope's token.

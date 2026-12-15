@@ -1,0 +1,614 @@
+//! Chunked cool-down sync recovery, adaptive preflight, and partial-commit
+//! tests (decision 0156 rulings 4 and 5).
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+use brokkr_store::ports::{
+    CoordinationStore, FsEventLog, PortLock, PortLockOutcome, SqliteCoordinationStore,
+    SqliteProjectionStore,
+};
+use brokkr_store::StoreError;
+
+use super::cooldowns::{seed_wait_pending_ports, seed_wait_pending_runs};
+use crate::body::Refusal;
+use crate::server::{http, Reply, Server};
+use crate::{HttpStore, HttpStoreError, Scope};
+
+type SharedSplit = (FsEventLog, SqliteProjectionStore, SqliteCoordinationStore);
+
+fn shared_ports(s: &SharedSplit) -> crate::Ports<'_> {
+    crate::Ports {
+        event_log: &s.0,
+        projections: &s.1,
+        coordination: &s.2,
+    }
+}
+
+fn always_lock(_: &SharedSplit, _: &str) -> Result<PortLockOutcome, StoreError> {
+    Ok(PortLockOutcome::Acquired(PortLock::checked(|| {}, || true)))
+}
+
+fn read_response_head(reader: &mut impl Read) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut head = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = reader.read(&mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        head.extend_from_slice(&buf[..n]);
+        if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            let rest = head.split_off(pos + 4);
+            return Some((head, rest));
+        }
+    }
+}
+
+fn strip_body_max_header(head: &[u8]) -> String {
+    let mut filtered = String::new();
+    for line in String::from_utf8_lossy(head).split_inclusive("\r\n") {
+        if !line.to_ascii_lowercase().starts_with("x-brokkr-body-max:") {
+            filtered.push_str(line);
+        }
+    }
+    filtered
+}
+
+fn proxy_one_connection(client: TcpStream, upstream: SocketAddr) {
+    let Ok(up) = TcpStream::connect(upstream) else {
+        return;
+    };
+    let (mut c_r, mut c_w) = (client.try_clone().unwrap(), client);
+    let (mut u_r, mut u_w) = (up.try_clone().unwrap(), up);
+    let forward = thread::spawn(move || {
+        let _ = std::io::copy(&mut c_r, &mut u_w);
+        let _ = u_w.shutdown(Shutdown::Write);
+    });
+    if let Some((head, rest)) = read_response_head(&mut u_r) {
+        let _ = c_w.write_all(strip_body_max_header(&head).as_bytes());
+        let _ = c_w.write_all(&rest);
+        let _ = std::io::copy(&mut u_r, &mut c_w);
+    }
+    let _ = c_w.shutdown(Shutdown::Both);
+    let _ = forward.join();
+}
+
+fn spawn_header_stripping_proxy(
+    upstream: SocketAddr,
+) -> (SocketAddr, Arc<AtomicBool>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let handle = thread::spawn(move || {
+        let mut conns = Vec::new();
+        for incoming in listener.incoming() {
+            if stop_srv.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(client) = incoming else { break };
+            conns.push(thread::spawn(move || {
+                proxy_one_connection(client, upstream)
+            }));
+        }
+        for conn in conns {
+            let _ = conn.join();
+        }
+    });
+    (addr, stop, handle)
+}
+
+fn serve_headerless_64(server: &Server<SharedSplit>, mut stream: TcpStream) {
+    match http::read_request(&mut stream, 64, |_| false) {
+        Ok(req) => match server.answer(&req) {
+            Reply::Whole(status, body) => {
+                let _ = http::write_answer(&mut stream, status, &body, None);
+            }
+            Reply::Held(_) => unreachable!(),
+        },
+        Err(unread) => {
+            let (status, text) = unread.answer();
+            let body = serde_json::to_vec(&Refusal {
+                refusal: text.to_owned(),
+            })
+            .unwrap();
+            let _ = http::write_answer(&mut stream, status, &body, None);
+        }
+    }
+}
+
+fn serve_bare_probe_413(mut stream: TcpStream) {
+    let mut sink = [0u8; 512];
+    let _ = stream.read(&mut sink);
+    let body = br#"{"refusal":"bare probe 413"}"#;
+    let head = format!(
+        "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+}
+
+struct SwitchingSyncHarness {
+    dir: tempfile::TempDir,
+    addr: SocketAddr,
+    mode: Arc<AtomicUsize>,
+    drop_next: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl SwitchingSyncHarness {
+    fn open_ports(dir: &std::path::Path) -> SharedSplit {
+        (
+            FsEventLog::open(dir.join("runs")).unwrap(),
+            SqliteProjectionStore::open(dir.join("index.db")).unwrap(),
+            SqliteCoordinationStore::open(dir.join("queue.db")).unwrap(),
+        )
+    }
+
+    fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |body_max: Option<usize>, lock: bool| {
+            let cfg = match body_max {
+                Some(b) => super::config().with_body_max(b).unwrap(),
+                None => super::config(),
+            };
+            let srv = Server::with_ports(Self::open_ports(dir.path()), shared_ports, cfg).unwrap();
+            Arc::new(if lock {
+                srv.with_run_lock_for_test(always_lock)
+            } else {
+                srv
+            })
+        };
+        let servers = [
+            make(None, true),
+            make(Some(128 * 1024), false),
+            make(Some(128), true),
+            make(Some(64), true),
+            make(Some(64), false),
+        ];
+        let mode = Arc::new(AtomicUsize::new(0));
+        let drop_next = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (mode_srv, drop_srv, stop_srv) =
+            (Arc::clone(&mode), Arc::clone(&drop_next), Arc::clone(&stop));
+        let handle = thread::spawn(move || {
+            let mut conns = Vec::new();
+            for incoming in listener.incoming() {
+                if stop_srv.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = incoming else { break };
+                if drop_srv.swap(false, Ordering::SeqCst) {
+                    drop(stream);
+                    continue;
+                }
+                let current = mode_srv.load(Ordering::SeqCst);
+                let picked = servers.get(current).map(Arc::clone);
+                conns.push(thread::spawn(move || match (current, picked) {
+                    (4, Some(srv)) => serve_headerless_64(&srv, stream),
+                    (_, Some(srv)) => srv.connection(stream),
+                    (_, None) => serve_bare_probe_413(stream),
+                }));
+            }
+            for conn in conns {
+                let _ = conn.join();
+            }
+        });
+        Self {
+            dir,
+            addr,
+            mode,
+            drop_next,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn connect(&self) -> HttpStore {
+        HttpStore::connect(
+            &format!("http://127.0.0.1:{}", self.addr.port()),
+            super::token(Scope::Worker),
+        )
+        .unwrap()
+    }
+
+    fn ports(&self) -> SharedSplit {
+        Self::open_ports(self.dir.path())
+    }
+}
+
+impl Drop for SwitchingSyncHarness {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn sync_pending_runs_recovers_stale_cached_body_max_on_shrink() {
+    let harness = SwitchingSyncHarness::start();
+    let (log, _, coord) = harness.ports();
+
+    let huge_runs: Vec<String> = (0..100_000)
+        .map(|i| format!("run-{i:06}-{}", "s".repeat(109)))
+        .collect();
+    assert_eq!(
+        harness
+            .connect()
+            .sync_pending_cooldowns_for(Some(&[huge_runs[1].clone()]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        0
+    );
+
+    // Stale 64 MiB cache vs restarted 128 KiB server on a >12 MiB batch
+    // (exceeds 64 KiB DRAIN_MAX so stale upload hits a transport reset).
+    seed_wait_pending_ports(
+        &log,
+        &coord,
+        &[huge_runs[0].as_str(), huge_runs[99_999].as_str()],
+        "dead-shrink-huge",
+    );
+    let client_huge = harness.connect();
+    let _ = client_huge.pending_cooldown_runs().unwrap();
+    harness.mode.store(1, Ordering::SeqCst);
+    assert_eq!(
+        client_huge
+            .sync_pending_cooldowns_for(Some(&huge_runs), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+    assert_eq!(coord.pending_cooldown_runs().unwrap(), Vec::new());
+
+    // Stale 128B cache vs restarted 64B server: small batch heals via 413
+    // replan; oversized singleton returns typed BodyTooLarge; multi-chunk
+    // locked preflight reprobes cleanly on 413.
+    let run_a = format!("run-{}", "a".repeat(28));
+    let run_b = format!("run-{}", "b".repeat(28));
+    let run_c = format!("run-{}", "c".repeat(28));
+    let run_d = format!("run-{}", "d".repeat(28));
+    let oversized = "r".repeat(50);
+
+    harness.mode.store(2, Ordering::SeqCst);
+    seed_wait_pending_ports(&log, &coord, &[&run_a, &run_b], "dead-shrink-pair");
+    let client_pair = harness.connect();
+    let _ = client_pair.pending_cooldown_runs().unwrap();
+    let client_single = harness.connect();
+    let _ = client_single.pending_cooldown_runs().unwrap();
+    let client_preflight = harness.connect();
+    let _ = client_preflight.pending_cooldown_runs().unwrap();
+    let lock_a = match client_preflight.try_lock_run(&run_a).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_a, got {other:?}"),
+    };
+
+    harness.mode.store(3, Ordering::SeqCst);
+    assert_eq!(
+        client_pair
+            .sync_pending_cooldowns_for(Some(&[run_a.clone(), run_b.clone()]), &mut |_, _| {
+                Ok(Vec::new())
+            })
+            .unwrap(),
+        2
+    );
+    assert_eq!(coord.pending_cooldown_runs().unwrap(), Vec::new());
+
+    let single_err = client_single
+        .sync_pending_cooldowns_for(Some(&[oversized]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(
+            super::http_refusal(&single_err),
+            Some(HttpStoreError::BodyTooLarge {
+                op: "sync-pending",
+                bytes: 73,
+                body_max: 64,
+            })
+        ),
+        "{single_err:?}"
+    );
+
+    seed_wait_pending_ports(&log, &coord, &[&run_c], "dead-shrink-preflight");
+    let pf_err = client_preflight
+        .sync_pending_cooldowns_for(Some(&[run_a, run_b, run_c.clone(), run_d]), &mut |_, _| {
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            super::http_refusal(&pf_err),
+            Some(HttpStoreError::LockLost("sync-pending"))
+        ),
+        "{pf_err:?}"
+    );
+    assert_eq!(coord.pending_cooldown_runs().unwrap(), vec![(run_c, 2)]);
+    drop(lock_a);
+}
+
+#[test]
+fn sync_pending_runs_recovers_stale_cached_body_max_on_headerless_413() {
+    let harness = SwitchingSyncHarness::start();
+    let (log, _, coord) = harness.ports();
+    let oversized = "r".repeat(50);
+
+    let client_hl_pair = harness.connect();
+    let _ = client_hl_pair.pending_cooldown_runs().unwrap();
+    let client_hl_single = harness.connect();
+    let _ = client_hl_single.pending_cooldown_runs().unwrap();
+    let client_hl_reset = harness.connect();
+    let _ = client_hl_reset.pending_cooldown_runs().unwrap();
+    let client_dead_probe = harness.connect();
+    let _ = client_dead_probe.pending_cooldown_runs().unwrap();
+
+    harness.mode.store(4, Ordering::SeqCst);
+    let run_h1 = format!("run-{}", "h".repeat(28));
+    let run_h2 = format!("run-{}", "i".repeat(28));
+    seed_wait_pending_ports(&log, &coord, &[&run_h1, &run_h2], "dead-hl-stale");
+    assert_eq!(
+        client_hl_pair
+            .sync_pending_cooldowns_for(Some(&[run_h1.clone(), run_h2.clone()]), &mut |_, _| {
+                Ok(Vec::new())
+            })
+            .unwrap(),
+        2
+    );
+
+    let hl_single_err = client_hl_single
+        .sync_pending_cooldowns_for(Some(&[oversized]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&hl_single_err),
+        Some(HttpStoreError::Status { status: 413, .. })
+    ));
+
+    let run_r1 = format!("run-{}", "p".repeat(28));
+    let run_r2 = format!("run-{}", "q".repeat(28));
+    seed_wait_pending_ports(&log, &coord, &[&run_r1, &run_r2], "dead-hl-reset");
+    harness.drop_next.store(true, Ordering::SeqCst);
+    assert_eq!(
+        client_hl_reset
+            .sync_pending_cooldowns_for(Some(&[run_r1, run_r2]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+
+    harness.mode.store(5, Ordering::SeqCst);
+    harness.drop_next.store(true, Ordering::SeqCst);
+    let dead_err = client_dead_probe
+        .sync_pending_cooldowns_for(Some(&[run_h1, run_h2]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&dead_err),
+        Some(HttpStoreError::Status { status: 413, refusal, .. }) if refusal == "bare probe 413"
+    ));
+}
+
+struct AdaptiveLockSplit {
+    split: super::Split,
+    alive_b: Arc<AtomicBool>,
+    run_b: String,
+}
+
+fn adaptive_lock_ports(s: &AdaptiveLockSplit) -> crate::Ports<'_> {
+    super::split_ports(&s.split)
+}
+
+fn adaptive_lock_run(s: &AdaptiveLockSplit, run_id: &str) -> Result<PortLockOutcome, StoreError> {
+    let alive = if run_id == s.run_b {
+        Arc::clone(&s.alive_b)
+    } else {
+        Arc::new(AtomicBool::new(true))
+    };
+    Ok(PortLockOutcome::Acquired(PortLock::checked(
+        || {},
+        move || alive.load(Ordering::SeqCst),
+    )))
+}
+
+#[test]
+fn sync_pending_runs_adaptive_preflights_locks_and_mixed_batch_before_writing() {
+    let run_a = format!("run-{}", "a".repeat(28));
+    let run_b = format!("run-{}", "b".repeat(28));
+    let oversized = "r".repeat(50);
+    let alive_b = Arc::new(AtomicBool::new(true));
+    let split = super::Split::new();
+    let path = split._dir.path().join("queue.db");
+    seed_wait_pending_runs(&split, &[&run_a, &run_b], "dead-adaptive-preflight");
+    split
+        .coordination
+        .mark_cooldown_pending_writer(&oversized, 2, "dead-adaptive-preflight")
+        .unwrap();
+
+    let srv = Server::with_ports(
+        AdaptiveLockSplit {
+            split,
+            alive_b: Arc::clone(&alive_b),
+            run_b: run_b.clone(),
+        },
+        adaptive_lock_ports,
+        super::config().with_body_max(64).unwrap(),
+    )
+    .unwrap()
+    .with_run_lock_for_test(adaptive_lock_run);
+    let served = super::Served::from_server(srv, path.clone());
+    let (proxy_addr, proxy_stop, proxy_handle) = spawn_header_stripping_proxy(served.addr);
+    let proxy_url = format!("http://127.0.0.1:{}", proxy_addr.port());
+
+    let mut expected = vec![
+        (run_a.clone(), 2),
+        (run_b.clone(), 2),
+        (oversized.clone(), 2),
+    ];
+    expected.sort();
+    let check = SqliteCoordinationStore::open(&path).unwrap();
+
+    let fresh = HttpStore::connect(&proxy_url, super::token(Scope::Worker)).unwrap();
+    let mixed_err = fresh
+        .sync_pending_cooldowns_for(
+            Some(&[run_a.clone(), oversized.clone(), run_b.clone()]),
+            &mut |_, _| Ok(Vec::new()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&mixed_err),
+        Some(HttpStoreError::Status { status: 413, .. })
+    ));
+    let mut pending = check.pending_cooldown_runs().unwrap();
+    pending.sort();
+    assert_eq!(pending, expected);
+
+    let locked = HttpStore::connect(&proxy_url, super::token(Scope::Worker)).unwrap();
+    let _la = match locked.try_lock_run(&run_a).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_a, got {other:?}"),
+    };
+    let lb = match locked.try_lock_run(&run_b).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_b, got {other:?}"),
+    };
+    alive_b.store(false, Ordering::SeqCst);
+    let lost_err = locked
+        .sync_pending_cooldowns_for(Some(&[run_a.clone(), run_b.clone()]), &mut |_, _| {
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            super::http_refusal(&lost_err),
+            Some(HttpStoreError::LockLost("sync-pending"))
+        ),
+        "{lost_err:?}"
+    );
+    let mut pending = check.pending_cooldown_runs().unwrap();
+    pending.sort();
+    assert_eq!(pending, expected);
+
+    drop(lb);
+    assert_eq!(
+        locked
+            .sync_pending_cooldowns_for(Some(&[run_a, run_b]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+    assert_eq!(check.pending_cooldown_runs().unwrap(), vec![(oversized, 2)]);
+
+    drop(_la);
+    proxy_stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(proxy_addr);
+    proxy_handle.join().unwrap();
+}
+
+struct FlakyLockSplit {
+    split: super::Split,
+    b_checks: Arc<AtomicUsize>,
+    run_b: String,
+}
+
+fn flaky_lock_ports(s: &FlakyLockSplit) -> crate::Ports<'_> {
+    super::split_ports(&s.split)
+}
+
+fn flaky_lock_run(s: &FlakyLockSplit, run_id: &str) -> Result<PortLockOutcome, StoreError> {
+    if run_id == s.run_b {
+        let checks = Arc::clone(&s.b_checks);
+        Ok(PortLockOutcome::Acquired(PortLock::checked(
+            || {},
+            move || checks.fetch_add(1, Ordering::SeqCst) == 0,
+        )))
+    } else {
+        Ok(PortLockOutcome::Acquired(PortLock::checked(|| {}, || true)))
+    }
+}
+
+fn start_flaky_partial_server(run_a: &str, run_b: &str, writer: &str) -> super::Served {
+    let split = super::Split::new();
+    let path = split._dir.path().join("queue.db");
+    seed_wait_pending_runs(&split, &[run_a, run_b], writer);
+    let srv = Server::with_ports(
+        FlakyLockSplit {
+            split,
+            b_checks: Arc::new(AtomicUsize::new(0)),
+            run_b: run_b.to_string(),
+        },
+        flaky_lock_ports,
+        super::config().with_body_max(64).unwrap(),
+    )
+    .unwrap()
+    .with_run_lock_for_test(flaky_lock_run);
+    super::Served::from_server(srv, path)
+}
+
+fn assert_partial_lock_lost(err: &StoreError) {
+    assert!(
+        matches!(
+            super::http_refusal(err),
+            Some(HttpStoreError::PartialSync {
+                committed: 1,
+                chunks: 1,
+                source,
+            }) if matches!(
+                super::http_refusal(source),
+                Some(HttpStoreError::LockLost("sync-pending"))
+            )
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn sync_pending_runs_reports_partial_commit_when_later_chunk_fails_and_relays_it() {
+    let run_a = format!("run-{}", "a".repeat(28));
+    let run_b = format!("run-{}", "b".repeat(28));
+    let upstream = start_flaky_partial_server(&run_a, &run_b, "dead-partial");
+
+    let direct = upstream.client(Scope::Worker);
+    let _ = direct.pending_cooldown_runs().unwrap();
+    let _la = match direct.try_lock_run(&run_a).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_a, got {other:?}"),
+    };
+    let lb = match direct.try_lock_run(&run_b).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_b, got {other:?}"),
+    };
+    let err = direct
+        .sync_pending_cooldowns_for(Some(&[run_a, run_b.clone()]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert_partial_lock_lost(&err);
+    drop(lb);
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(check.pending_cooldown_runs().unwrap(), vec![(run_b, 2)]);
+
+    let run_c = format!("run-{}", "c".repeat(28));
+    let run_d = format!("run-{}", "d".repeat(28));
+    let up2 = start_flaky_partial_server(&run_c, &run_d, "dead-partial-relay");
+    let up_client = up2.client(Scope::Worker);
+    let _lc = match up_client.try_lock_run(&run_c).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_c, got {other:?}"),
+    };
+    let _ld = match up_client.try_lock_run(&run_d).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_d, got {other:?}"),
+    };
+    let relay = super::Served::from_server(
+        Server::new(up_client, super::config()).unwrap(),
+        up2.path.clone(),
+    );
+    let relayed_err = relay
+        .client(Scope::Worker)
+        .sync_pending_cooldowns_for(Some(&[run_c, run_d]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert_partial_lock_lost(&relayed_err);
+}
