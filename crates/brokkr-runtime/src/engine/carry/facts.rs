@@ -261,7 +261,11 @@ fn terminal_record(payload: &Value, id: &str) -> Result<Option<PanelRecord>, Car
         None => BTreeMap::new(),
     };
     Ok(Some(PanelRecord {
-        span: super::record::PanelSpan { tree, head },
+        span: super::record::PanelSpan {
+            tree,
+            head,
+            pinned: None,
+        },
         settled_members,
     }))
 }

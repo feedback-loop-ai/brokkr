@@ -12,7 +12,10 @@ use brokkr_store::{SeatRecordError, StoreError};
 use super::super::panel::Stamped;
 use brokkr_hands::hands::HandsBoundary;
 
-use super::super::worktree::{git_head_under, read_tree_under, TreeReading};
+use super::super::worktree::{
+    arm_pinned_checkout, git_head_pinned, git_head_under, read_tree_pinned, PinnedCheckout,
+    TreeReading,
+};
 use super::super::{is_commit_id, Engine, EngineError};
 use crate::bundle::MemberFindings;
 
@@ -58,6 +61,14 @@ impl Head {
     pub(crate) fn observe_under(repo: &Path, boundary: HandsBoundary) -> Option<Self> {
         git_head_under(repo, boundary).and_then(|head| head.try_into().ok())
     }
+
+    fn observe_pinned(
+        repo: &Path,
+        boundary: HandsBoundary,
+        pinned: Option<&PinnedCheckout>,
+    ) -> Option<Self> {
+        git_head_pinned(repo, boundary, pinned).and_then(|head| head.try_into().ok())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +88,8 @@ pub(crate) struct PanelSpan {
         deserialize_with = "read_heads"
     )]
     pub(crate) head: Ends<Option<Head>>,
+    #[serde(skip)]
+    pub(crate) pinned: Option<PinnedCheckout>,
 }
 
 #[derive(Deserialize)]
@@ -129,8 +142,9 @@ impl PanelSpan {
     }
 
     pub(crate) fn open_under(repo: &Path, boundary: HandsBoundary) -> Self {
-        let tree = read_tree_under(repo, boundary);
-        let head = Head::observe_under(repo, boundary);
+        let pinned = arm_pinned_checkout(repo, boundary);
+        let tree = read_tree_pinned(repo, boundary, pinned.as_ref());
+        let head = Head::observe_pinned(repo, boundary, pinned.as_ref());
         Self {
             tree: Ends {
                 at_start: tree,
@@ -140,12 +154,13 @@ impl PanelSpan {
                 at_start: head.clone(),
                 at_end: head,
             },
+            pinned,
         }
     }
 
     pub(crate) fn close_under(&mut self, repo: &Path, boundary: HandsBoundary) {
-        self.tree.at_end = read_tree_under(repo, boundary);
-        self.head.at_end = Head::observe_under(repo, boundary);
+        self.tree.at_end = read_tree_pinned(repo, boundary, self.pinned.as_ref());
+        self.head.at_end = Head::observe_pinned(repo, boundary, self.pinned.as_ref());
     }
 
     pub(crate) fn holds(&self, admitted: &Head) -> bool {

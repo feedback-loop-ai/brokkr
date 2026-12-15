@@ -38,6 +38,26 @@ relative diff configuration can hide a change outside the operated directory.
    newline-delimited Git directory answer separately, preserving raw path
    bytes. Recognize an ownership refusal from Git's fatal diagnostic line.
    The hands trust and runtime worktree tests exercise all three boundaries.
+4. Operator ruling, 2026-12-15 — lock down `.git`:
+   - Apply host hardening (`core.fsmonitor=false`,
+     `core.useBuiltinFSMonitor=false`, `core.hooksPath=/dev/null`,
+     `core.useReplaceRefs=false`) and `diff.default.binary=false`
+     unconditionally in the single shared host Git invocation for every trust
+     mode.
+   - Pin the arm-time checkout, Git directory and common directory on engine
+     Git reads (`--git-dir`, `--work-tree`, `GIT_COMMON_DIR`) so a seat-written
+     `commondir` cannot redirect config, refs or objects; refuse reads and arm
+     time when `extensions.worktreeConfig` is enabled or a primary `.git`
+     already carries `commondir`, with typed reasons.
+   - In the namespace workspace box, keep `config` read-only and `hooks` on a
+     tmpfs, and bind every other existing direction-bearing path read-only from
+     its sealed handle (`commondir`, `config.worktree`, `info/`, `gitdir`,
+     `worktrees/*/{commondir,config.worktree,gitdir}` and `modules/*/config`).
+   - Preflight every populated submodule for active content filters before
+     worktree status descends into it, retain literal `filter` driver names
+     that alias Git sentinels (`set`, `unset`, `unspecified`) when classifying
+     host filters, and skip volatile nested `worktrees/<name>/index` files like
+     the root index.
 
 ## Consequences
 

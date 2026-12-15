@@ -486,6 +486,10 @@ pub brokkr_hands::hands::SnapshotError::NotADirectory
 pub brokkr_hands::hands::SnapshotError::NotADirectory::path: std::path::PathBuf
 pub brokkr_hands::hands::SnapshotError::NotRegularFile
 pub brokkr_hands::hands::SnapshotError::NotRegularFile::path: std::path::PathBuf
+pub brokkr_hands::hands::SnapshotError::PrimaryCommonDir
+pub brokkr_hands::hands::SnapshotError::PrimaryCommonDir::path: std::path::PathBuf
+pub brokkr_hands::hands::SnapshotError::WorktreeConfigEnabled
+pub brokkr_hands::hands::SnapshotError::WorktreeConfigEnabled::path: std::path::PathBuf
 pub enum brokkr_hands::hands::StagedRefusal
 pub brokkr_hands::hands::StagedRefusal::Empty
 pub brokkr_hands::hands::StagedRefusal::Empty::path: std::path::PathBuf
@@ -768,6 +772,7 @@ pub fn brokkr_hands::hands::overlay_supported_with(&brokkr_protocol::hands_data:
 pub fn brokkr_hands::hands::parse_git_directory(&[u8]) -> core::option::Option<std::path::PathBuf>
 pub fn brokkr_hands::hands::parse_gitfile_target(&std::path::Path, &[u8]) -> core::option::Option<std::path::PathBuf>
 pub fn brokkr_hands::hands::parse_version(&str) -> core::option::Option<(u32, u32, u32)>
+pub fn brokkr_hands::hands::pin_git_dirs(&mut std::process::Command, &std::path::Path, &std::path::Path, &std::path::Path)
 pub fn brokkr_hands::hands::private_dir(&brokkr_hands::hands::Anchor, &std::path::Path, brokkr_hands::hands::Existing) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
 pub fn brokkr_hands::hands::probe_network_prefix(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, u32, u32) -> bool
 pub fn brokkr_hands::hands::promote_seat_commits(brokkr_hands::hands::SeatGitStore, &brokkr_hands::hands::GitScope) -> core::result::Result<core::option::Option<brokkr_hands::hands::Promotion>, alloc::boxed::Box<brokkr_hands::hands::KeptStore<brokkr_hands::hands::StoreError>>>
@@ -804,6 +809,7 @@ pub fn brokkr_hands::hands::validate_container_hands(&brokkr_protocol::hands_dat
 pub fn brokkr_hands::hands::validate_container_store(&std::path::Path, bool) -> core::result::Result<(), brokkr_hands::hands::ContainerHandsError>
 pub fn brokkr_hands::hands::validate_linked_scope(&brokkr_hands::hands::GitScope) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_hands::hands::ScopeRefusal>
 pub fn brokkr_hands::hands::within(&std::path::Path, &std::path::Path) -> bool
+pub fn brokkr_hands::hands::worktree_config_enabled(&[u8], bool) -> bool
 pub type brokkr_hands::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub mod brokkr_hands::protected
 pub enum brokkr_hands::protected::Unprotected

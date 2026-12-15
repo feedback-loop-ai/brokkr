@@ -250,7 +250,7 @@ fn container_bundle_and_tree_git_scope_to_the_nested_bundles_checkout() {
         &git_wrapper,
         format!(
             "#!/bin/sh\nif [ -n \"$BROKKR_TEST_GIT_TRACE\" ]; then\n  printf '%s\\t' \"$@\" >> \"$BROKKR_TEST_GIT_TRACE\"\n  printf '\\n' >> \"$BROKKR_TEST_GIT_TRACE\"\nfi\nexec env GIT_TEST_ASSUME_DIFFERENT_OWNER=1 '{}' \"$@\"\n",
-            real_git.display()
+            real_git.to_string_lossy().replace('\'', "'\\''")
         ),
     )
     .unwrap();

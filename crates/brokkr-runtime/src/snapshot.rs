@@ -72,6 +72,8 @@ pub(crate) enum SnapshotError {
     NotRepositoryRoot { path: PathBuf, toplevel: PathBuf },
     #[error("snapshot refused because git content filter '{key}' is configured")]
     ContentFilterConfigured { key: String },
+    #[error("snapshot refused because extensions.worktreeConfig is enabled")]
+    WorktreeConfigEnabled,
     #[error("snapshot refused because host git config could not be read: {detail}")]
     HostConfigUnreadable { detail: String },
     #[error(
@@ -137,24 +139,7 @@ pub(crate) fn git_in_worktree(repo: &Path) -> Command {
             cmd.arg("-c").arg(safe_directory_arg(&canonical));
         }
     }
-    apply_git_hardening(&mut cmd);
     cmd
-}
-
-/// Apply host-side Git hardening flags so repository-configured hooks,
-/// fsmonitor scripts, and replace refs never execute in the engine process
-/// (shared by snapshot and gate-read Git observations; decision 0071 ruling 5).
-pub(crate) fn apply_git_hardening(cmd: &mut Command) {
-    cmd.args([
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.useBuiltinFSMonitor=false",
-        "-c",
-        "core.useReplaceRefs=false",
-    ]);
 }
 
 fn git_with_index(repo: &Path, index: &Path) -> Command {
@@ -489,6 +474,9 @@ pub(crate) fn refuse_active_content_filters(
     let mut cmd = git();
     cmd.args(["config", "--show-scope", "--null", "--list"]);
     let stdout = git_stdout(cmd, "config")?;
+    if brokkr_hands::hands::worktree_config_enabled(&stdout, true) {
+        return Err(SnapshotError::WorktreeConfigEnabled);
+    }
     match classify_content_filters(&stdout) {
         ContentFilterCheck::Clear => Ok(()),
         ContentFilterCheck::Refuse(key) => Err(SnapshotError::ContentFilterConfigured { key }),
@@ -560,7 +548,10 @@ fn check_attr_filter_output(git: &impl Fn() -> Command) -> Result<Option<Vec<u8>
         return Ok(None);
     }
     let mut check = git();
-    check.args(["check-attr", "--stdin", "-z", "filter"]);
+    // `-a` emits only attributes explicitly present on a path (including literal
+    // `filter=unset`, `filter=unspecified`, `filter=set`, `filter`, and `-filter`)
+    // while omitting paths with no `filter` attribute at all.
+    check.args(["check-attr", "-a", "--stdin", "-z"]);
     git_stdout_with_stdin(check, &paths, "check-attr").map(Some)
 }
 
@@ -570,7 +561,7 @@ fn collect_bound_filter_drivers(check_attr_stdout: &[u8]) -> BTreeSet<Vec<u8>> {
         .as_chunks::<3>()
         .0
         .iter()
-        .filter(|&&[_, _, value]| !matches!(value, b"unspecified" | b"unset"))
+        .filter(|&&[_, attr, _]| attr == b"filter")
         .map(|&[_, _, value]| value.to_vec())
         .collect()
 }
@@ -590,11 +581,16 @@ fn first_bound_ambient_filter(
     ambient_drivers: &BTreeMap<Vec<u8>, Vec<u8>>,
 ) -> Option<String> {
     let fields: Vec<&[u8]> = check_attr_stdout.split(|&b| b == 0).collect();
-    fields.as_chunks::<3>().0.iter().find_map(|&[_, _, value]| {
-        ambient_drivers
-            .get(value)
-            .map(|key| String::from_utf8_lossy(key).into_owned())
-    })
+    fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .find_map(|&[_, attr, value]| {
+            (attr == b"filter")
+                .then(|| ambient_drivers.get(value))
+                .flatten()
+                .map(|key| String::from_utf8_lossy(key).into_owned())
+        })
 }
 
 /// Refuse ambient host-scope content filters (such as runner-wide `git-lfs`,

@@ -60,7 +60,7 @@ pub(super) use hidden::{placed, Held, Mounted, Unhidden, TABLE};
 pub use hidden::{store_place, UNHIDDEN_STORE};
 /// Each source opened at the box's last observation, to mount (U8k).
 pub(super) mod opened;
-use opened::Expected;
+pub(super) use opened::Expected;
 /// The run state's seat scratch roots, masked from every workspace box.
 mod masked;
 pub(in crate::hands) use masked::{Masked, Masks};

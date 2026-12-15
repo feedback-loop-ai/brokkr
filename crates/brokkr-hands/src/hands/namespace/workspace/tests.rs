@@ -197,3 +197,204 @@ fn a_private_directory_widened_in_place_after_the_walk_refuses_the_box() {
         assert_eq!(inner, Some(&widened), "{leaf}");
     }
 }
+
+fn build_lockdown_box(
+    root: &Path,
+    repo_path: &Path,
+    gd: &Path,
+    cd: &Path,
+) -> std::io::Result<Boxed> {
+    let artifacts = root.join("artifacts");
+    let home = root.join("home");
+    let session_dir = root.join("session");
+    for d in [&artifacts, &home, &session_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let held = session::Anchor::open(&session_dir).unwrap();
+    let call_name = format!("call-{}", uuid::Uuid::new_v4());
+    let scratch = held.below(Path::new(&call_name)).unwrap();
+    let spec = HandsSpec::default();
+    let facts = GitFacts {
+        git_dir: Some(gd.to_path_buf()),
+        common_dir: Some(cd.to_path_buf()),
+        identity: Vec::new(),
+    };
+    let sealed = seal(&spec, &home, repo_path, &facts, None);
+    let workspace = Workspace {
+        masks: sealed::Masks::Named,
+        spec: &spec,
+        workdir: repo_path,
+        artifacts: &artifacts,
+        sealed: &sealed,
+        scratch: &scratch,
+        writes: OverlayWrites::Ram,
+        identity: &[],
+        bundle_root: None,
+    };
+    crate::hands::tests::allow_boxed_without_sysfs();
+    workspace.boxed(&["true".to_string()])
+}
+
+#[test]
+fn git_lockdown_binds_direction_bearing_paths_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    let git_dir = repo.join(".git");
+    for sub in [
+        "hooks",
+        "info",
+        "worktrees/wt1",
+        "modules/sub",
+        "modules/vendor/lib",
+        "modules/sub/modules/nested",
+    ] {
+        std::fs::create_dir_all(git_dir.join(sub)).unwrap();
+    }
+    for (rel, body) in [
+        ("config.worktree", ""),
+        ("gitdir", "/tmp/other\n"),
+        ("info/attributes", "* -diff\n"),
+        ("worktrees/wt1/commondir", "../..\n"),
+        ("worktrees/wt1/config.worktree", ""),
+        ("worktrees/wt1/gitdir", "/tmp/wt1/.git\n"),
+        ("worktrees/README", "ignore\n"),
+        ("modules/sub/config", "[core]\n\tbare = false\n"),
+        ("modules/vendor/lib/config", "[core]\n\tbare = false\n"),
+        (
+            "modules/sub/modules/nested/config",
+            "[core]\n\tbare = false\n",
+        ),
+    ] {
+        std::fs::write(git_dir.join(rel), body).unwrap();
+    }
+    assert!(path_exists(&git_dir.join("config")).unwrap());
+    assert!(!path_exists(&git_dir.join("no-such-file")).unwrap());
+    assert!(path_exists(&git_dir.join("config/impossible")).is_err());
+
+    let boxed = build_lockdown_box(&root, &repo, &git_dir, &git_dir).unwrap();
+    let held_paths: Vec<PathBuf> = boxed.held().iter().map(|(p, _)| p.clone()).collect();
+    let argv = boxed.argv().join(" ");
+    for rel in [
+        "config",
+        "config.worktree",
+        "info",
+        "gitdir",
+        "worktrees/wt1/commondir",
+        "worktrees/wt1/config.worktree",
+        "worktrees/wt1/gitdir",
+        "modules/sub/config",
+        "modules/vendor/lib/config",
+        "modules/sub/modules/nested/config",
+    ] {
+        let host = git_dir.join(rel);
+        assert!(held_paths.contains(&host), "missing held handle for {rel}");
+        assert!(
+            argv.contains(&format!(" {}", host.display())),
+            "{rel}: {argv}"
+        );
+    }
+
+    // Non-primary common directory with `commondir` binds it read-only too.
+    let sep = root.join("separate-git");
+    let sep_work = root.join("sep-work");
+    std::fs::create_dir_all(&sep_work).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&sep_work)
+        .args(["init", "-q", "--separate-git-dir", sep.to_str().unwrap()])
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(sep.join("commondir"), ".\n").unwrap();
+    let sep_box = build_lockdown_box(&root, &sep_work, &sep, &sep).unwrap();
+    assert!(sep_box
+        .held()
+        .iter()
+        .any(|(p, _)| p == &sep.join("commondir")));
+}
+
+#[test]
+fn git_lockdown_refuses_primary_commondir_and_worktree_config_at_arm() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    let git_dir = repo.join(".git");
+
+    // 1. Primary `.git` carrying `commondir` (adversarial layout) refuses at arm.
+    let evil = git_dir.join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    std::os::unix::fs::symlink("../objects", evil.join("objects")).unwrap();
+    std::os::unix::fs::symlink("../refs", evil.join("refs")).unwrap();
+    std::fs::write(evil.join("config"), "[core]\n\tbare = false\n").unwrap();
+    let commondir_path = git_dir.join("commondir");
+    std::fs::write(&commondir_path, "evil\n").unwrap();
+    let evil_facts = crate::hands::git_facts(&repo);
+    let err = build_lockdown_box(
+        &root,
+        &repo,
+        evil_facts.git_dir.as_deref().unwrap(),
+        evil_facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap_err();
+    let refusal = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<GitArmRefusal>())
+        .cloned()
+        .unwrap_or_else(|| panic!("expected GitArmRefusal::PrimaryCommonDir, got {err}"));
+    assert_eq!(
+        refusal,
+        GitArmRefusal::PrimaryCommonDir {
+            path: commondir_path.clone()
+        }
+    );
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "workspace box refused because primary Git directory carries a commondir file at '{}'",
+            commondir_path.display()
+        )
+    );
+    std::fs::remove_file(&commondir_path).unwrap();
+    std::fs::remove_dir_all(&evil).unwrap();
+
+    // 2. `extensions.worktreeConfig = true` refuses at arm.
+    let cfg_path = git_dir.join("config");
+    std::fs::write(
+        &cfg_path,
+        "[core]\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n",
+    )
+    .unwrap();
+    let err = build_lockdown_box(&root, &repo, &git_dir, &git_dir).unwrap_err();
+    let refusal = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<GitArmRefusal>())
+        .cloned()
+        .unwrap_or_else(|| panic!("expected GitArmRefusal::WorktreeConfigEnabled, got {err}"));
+    assert_eq!(
+        refusal,
+        GitArmRefusal::WorktreeConfigEnabled {
+            path: cfg_path.clone()
+        }
+    );
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "workspace box refused because extensions.worktreeConfig is enabled in '{}'",
+            cfg_path.display()
+        )
+    );
+}
