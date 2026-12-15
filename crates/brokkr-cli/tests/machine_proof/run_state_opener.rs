@@ -166,7 +166,9 @@ const DEFINED: &str = "its own definition: no call";
 const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-hands/src/broker/ledger.rs", "open", "openat(", "the broker's ledger file, in the attempt's protected directory below the coordination root: no run state's folder"),
     ("brokkr-hands/src/broker/ledger/retention.rs", "staged", "openat(", "a retained response's stage, beside its ledger below the coordination root: no run state's folder"),
+    ("brokkr-hands/src/hands/git.rs", "empty_git_home_in", "DirBuilder", "owner-only 0500 empty `/tmp/brokkr-git-home-<uid>` dir for isolated engine Git `HOME`/`XDG_CONFIG_HOME`: no run state's folder"),
     ("brokkr-hands/src/hands/git.rs", "has_local_git", "read_dir(", "operated repository's `<repo>/.git` dir, peeked for non-emptiness to bound Git upward discovery (#1570): no run state's folder"),
+    ("brokkr-hands/src/hands/git.rs", "is_usable_empty_git_home", "read_dir(", "owner-only 0500 `/tmp/brokkr-git-home-<uid>` dir, verified empty before use as isolated engine Git `HOME`/`XDG_CONFIG_HOME`: no run state's folder"),
     ("brokkr-hands/src/hands/namespace/identity.rs", "generate", "openat(", "a server box's identity file, made in the identity tree's held descriptor: a file, not a folder"),
     ("brokkr-hands/src/hands/namespace/sources.rs", "handle", "openat(", "a sealed mount source re-observed in its held parent: what a box mounts, which the masks keep from every run state's roots"),
     ("brokkr-hands/src/hands/namespace/sources/host.rs", "mount_table", "File::open(", "/proc/self/mountinfo: no run state's folder"),
