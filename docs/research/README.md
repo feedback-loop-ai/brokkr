@@ -137,3 +137,11 @@ class.
 | [0030](0030-markdown-is-not-a-firewall.md) | Markdown Is Not a Firewall: four coding agents, one rules file, four boundaries | [arXiv 2611.27112](https://arxiv.org/abs/2611.27112) | 6 | ruled |
 | [0031](0031-does-the-agents-map-match-the-territory.md) | Does the Agent's Map Match the Territory? Architectural Claims in AI Agent Context Files and Their Fit with the Code | [arXiv 2611.29916](https://arxiv.org/abs/2611.29916) | 6 | ruled |
 | [0032](0032-fixed-or-deleted.md) | Fixed or Deleted? External Feedback Lets Cheaper AI Coding Agents Repair Rule Violations | [arXiv 2611.29162](https://arxiv.org/abs/2611.29162) | 6 | ruled |
+| [0033](0033-when-the-gain-is-in-the-ruler.md) | When the Gain Is in the Ruler: Criteria, Sampling, and Models: Quantifying Measurement Sensitivity in Post-Training and Agent Evaluation | [arXiv 2612.16742](https://arxiv.org/abs/2612.16742) | 7 | proposed |
+| [0034](0034-process-requirements-adherence.md) | Coding Agents (Don't) Adhere to Process Requirements | [arXiv 2612.12229](https://arxiv.org/abs/2612.12229) | 7 | proposed |
+| [0035](0035-remembering-is-not-being-right.md) | Remembering Is Not Being Right: Long-Horizon Agents Hold State but Do Not Check It | [arXiv 2612.11030](https://arxiv.org/abs/2612.11030) | 5 | proposed |
+| [0036](0036-latent-context-co-design.md) | Harness/Model Co-Design at the Architectural Level via Programmable Latent Context | [arXiv 2612.15697](https://arxiv.org/abs/2612.15697) | 5 | proposed |
+| [0037](0037-do-ai-agent-teams-earn-their-keep.md) | Do AI Agent Teams Earn Their Keep? What Recursive Collective Intelligence Can Take Over from Human Oversight | [arXiv 2612.09314](https://arxiv.org/abs/2612.09314) | 5 | proposed |
+| [0038](0038-escrow-clean-model-state.md) | Authorizing Agent Tool Calls on Clean Model State | [arXiv 2612.15274](https://arxiv.org/abs/2612.15274) | 6 | proposed |
+| [0039](0039-preserving-developer-intent.md) | Preserving Developer Intent in AI-Assisted Software Engineering: A Vision and a Research Roadmap | [arXiv 2612.14807](https://arxiv.org/abs/2612.14807) | 6 | proposed |
+| [0040](0040-relay-router.md) | Relay-Router: A Model Routing System for Real-World Agents | [arXiv 2612.10269](https://arxiv.org/abs/2612.10269) | 6 | proposed |
