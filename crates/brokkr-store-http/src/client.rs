@@ -97,6 +97,12 @@ impl Drop for StandingFence<'_> {
     }
 }
 
+/// Result of one POST call when the caller can split a 413 payload.
+pub(crate) enum CallOutcome<R> {
+    Ok(R),
+    TooLarge { body_len: usize, err: StoreError },
+}
+
 /// What a lock request came to on the client.
 enum Locked {
     Acquired(PortLock),
@@ -152,9 +158,8 @@ impl HttpStore {
         }
     }
 
-    /// POST `req` to `op`, without reading the answer.
-    fn post<Q: Serialize>(&self, op: Op, req: &Q) -> Result<Response<Body>, HttpStoreError> {
-        let body = serde_json::to_vec(req).expect("a request body is plain JSON");
+    /// POST serialized JSON `body` to `op`, without reading the answer.
+    fn post_bytes(&self, op: Op, body: &[u8]) -> Result<Response<Body>, HttpStoreError> {
         let mut request = self
             .inner
             .agent
@@ -171,11 +176,38 @@ impl HttpStore {
             request = request.header(LOCK_HEADER, proofs.join(","));
         }
         request
-            .send(&body[..])
+            .send(body)
             .map_err(|source| HttpStoreError::Transport {
                 op: op.name(),
                 source,
             })
+    }
+
+    /// POST `req` to `op`, without reading the answer.
+    fn post<Q: Serialize>(&self, op: Op, req: &Q) -> Result<Response<Body>, HttpStoreError> {
+        let body = serde_json::to_vec(req).expect("a request body is plain JSON");
+        self.post_bytes(op, &body)
+    }
+
+    /// Call `op` with `req`, surfacing HTTP 413 with the serialized byte length
+    /// so chunkable requests can split to fit the upstream `body_max`.
+    pub(crate) fn call_sized<Q: Serialize, R: DeserializeOwned>(
+        &self,
+        op: Op,
+        req: &Q,
+    ) -> Result<CallOutcome<R>, StoreError> {
+        let payload = serde_json::to_vec(req).expect("a request body is plain JSON");
+        let mut response = self.post_bytes(op, &payload)?;
+        let status = response.status().as_u16();
+        let body = read(op, &mut response)?;
+        match status {
+            200 => decode(op, &body).map(CallOutcome::Ok),
+            413 => Ok(CallOutcome::TooLarge {
+                body_len: payload.len(),
+                err: refused(op, status, &body),
+            }),
+            _ => Err(refused(op, status, &body)),
+        }
     }
 
     /// Call `op` with `req` and read its answer.
@@ -184,12 +216,9 @@ impl HttpStore {
         op: Op,
         req: &Q,
     ) -> Result<R, StoreError> {
-        let mut response = self.post(op, req)?;
-        let status = response.status().as_u16();
-        let body = read(op, &mut response)?;
-        match status {
-            200 => decode(op, &body),
-            _ => Err(refused(op, status, &body)),
+        match self.call_sized(op, req)? {
+            CallOutcome::Ok(value) => Ok(value),
+            CallOutcome::TooLarge { err, .. } => Err(err),
         }
     }
 

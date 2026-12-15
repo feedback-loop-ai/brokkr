@@ -1,18 +1,18 @@
-//! Subject scoping for HTTP lock proofs (decision 0156 ruling 4, decision 0071
-//! rulings 2, 3 and 5): one table classifies every `/v1` operation by which
-//! lock subjects it touches, decoding the closed request types from
-//! [`crate::body`] directly so classification can never drift from the server
-//! handlers.
+//! Subject scoping and single-pass edge decoding for HTTP lock proofs
+//! (decision 0156 ruling 4, decision 0071 rulings 2, 3 and 5): one table
+//! classifies every `/v1` operation by which lock subjects it touches, and
+//! operations whose parsed payload drives both subject resolution and dispatch
+//! (`SyncPending`, `AdoptPort`, `SpawnPort`) are decoded once into
+//! [`DecodedOp`].
 
 use serde::de::DeserializeOwned;
 
 use brokkr_store::ports::EntryPin;
-use brokkr_store::EntryId;
 
 use crate::body::{
     AdoptReq, AppendReq, ApplyReq, CommandReq, EffectReq, EnvelopesReq, FencedCreateReq, GrantReq,
     LinkReq, ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq, SiteReq,
-    SpawnReq, StreamReq, SyncPendingReq, SyncPendingScope, WriterMarkReq, WriterReq,
+    SpawnReq, StepReq, StreamReq, SyncPendingReq, SyncPendingScope, WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, ProjectionOp};
 
@@ -48,6 +48,143 @@ impl RequestSubjects {
             LockSubject::Run(run_id) => self.any_run || self.runs.iter().any(|run| run == run_id),
         }
     }
+}
+
+/// Claim operations whose JSON body is decoded directly during dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RawClaimOp {
+    ClaimCandidates,
+    ClaimNext,
+    DispatchHold,
+    DispatchHolder,
+    ClaimLeaseStands,
+    LinkPort,
+    ReclaimPort,
+    FailPort,
+    ReconcileLink,
+    ReconcileReclaim,
+}
+
+/// Cool-down operations whose JSON body is decoded directly during dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RawCooldownOp {
+    ActiveCooldowns,
+    ApplyCooldowns,
+    ApplyCooldownsCounted,
+    CooldownRounds,
+    CooldownHeldRounds,
+    AppendRound,
+    EndProbe,
+    SettleProbeHolds,
+    MarkPending,
+    MarkPendingWriter,
+    ClearPendingWriter,
+    ClearPending,
+    PendingRuns,
+}
+
+/// `AdoptPort` payload decoded once at the edge with its optional caller pin
+/// already converted to [`EntryPin`].
+#[derive(Debug)]
+pub(crate) struct DecodedAdopt {
+    pub(crate) step: StepReq,
+    pub(crate) expected_lease: String,
+    pub(crate) pin: Option<EntryPin>,
+}
+
+/// `SpawnPort` payload decoded once at the edge with its optional caller pin
+/// already converted to [`EntryPin`].
+#[derive(Debug)]
+pub(crate) struct DecodedSpawn {
+    pub(crate) step: StepReq,
+    pub(crate) pin: Option<EntryPin>,
+}
+
+/// One `/v1` operation decoded once at the edge. Operations whose parsed body
+/// drives both lock-subject resolution and backend dispatch carry their decoded
+/// payload here so neither resolution nor dispatch parses them twice.
+#[derive(Debug)]
+pub(crate) enum DecodedOp {
+    Lock(LockOp),
+    Log(LogOp),
+    Projection(ProjectionOp),
+    Claim(RawClaimOp),
+    AdoptPort(DecodedAdopt),
+    SpawnPort(DecodedSpawn),
+    Entry(EntryOp),
+    Cooldown(RawCooldownOp),
+    SyncPending(SyncPendingScope),
+    Lift(LiftOp),
+}
+
+impl DecodedOp {
+    /// Decode `op`'s edge payload once when subject resolution and dispatch
+    /// share it, or pass raw operations straight through.
+    pub(crate) fn decode(op: Op, body: &[u8]) -> Result<Self, serde_json::Error> {
+        match op {
+            Op::Lock(op) => Ok(Self::Lock(op)),
+            Op::Log(op) => Ok(Self::Log(op)),
+            Op::Projection(op) => Ok(Self::Projection(op)),
+            Op::Claim(op) => decode_claim(op, body),
+            Op::Entry(op) => Ok(Self::Entry(op)),
+            Op::Cooldown(op) => decode_cooldown(op, body),
+            Op::Lift(op) => Ok(Self::Lift(op)),
+        }
+    }
+}
+
+fn decode_claim(op: ClaimOp, body: &[u8]) -> Result<DecodedOp, serde_json::Error> {
+    let raw = match op {
+        ClaimOp::ClaimCandidates => RawClaimOp::ClaimCandidates,
+        ClaimOp::ClaimNext => RawClaimOp::ClaimNext,
+        ClaimOp::DispatchHold => RawClaimOp::DispatchHold,
+        ClaimOp::DispatchHolder => RawClaimOp::DispatchHolder,
+        ClaimOp::ClaimLeaseStands => RawClaimOp::ClaimLeaseStands,
+        ClaimOp::LinkPort => RawClaimOp::LinkPort,
+        ClaimOp::ReclaimPort => RawClaimOp::ReclaimPort,
+        ClaimOp::FailPort => RawClaimOp::FailPort,
+        ClaimOp::ReconcileLink => RawClaimOp::ReconcileLink,
+        ClaimOp::ReconcileReclaim => RawClaimOp::ReconcileReclaim,
+        ClaimOp::AdoptPort => {
+            let req: AdoptReq = serde_json::from_slice(body)?;
+            return Ok(DecodedOp::AdoptPort(DecodedAdopt {
+                step: req.step,
+                expected_lease: req.expected_lease,
+                pin: req.pin.map(EntryPin::from),
+            }));
+        }
+        ClaimOp::SpawnPort => {
+            let req: SpawnReq = serde_json::from_slice(body)?;
+            return Ok(DecodedOp::SpawnPort(DecodedSpawn {
+                step: req.step,
+                pin: req.pin.map(EntryPin::from),
+            }));
+        }
+    };
+    Ok(DecodedOp::Claim(raw))
+}
+
+fn decode_cooldown(op: CooldownOp, body: &[u8]) -> Result<DecodedOp, serde_json::Error> {
+    let raw = match op {
+        CooldownOp::ActiveCooldowns => RawCooldownOp::ActiveCooldowns,
+        CooldownOp::ApplyCooldowns => RawCooldownOp::ApplyCooldowns,
+        CooldownOp::ApplyCooldownsCounted => RawCooldownOp::ApplyCooldownsCounted,
+        CooldownOp::CooldownRounds => RawCooldownOp::CooldownRounds,
+        CooldownOp::CooldownHeldRounds => RawCooldownOp::CooldownHeldRounds,
+        CooldownOp::AppendRound => RawCooldownOp::AppendRound,
+        CooldownOp::EndProbe => RawCooldownOp::EndProbe,
+        CooldownOp::SettleProbeHolds => RawCooldownOp::SettleProbeHolds,
+        CooldownOp::MarkPending => RawCooldownOp::MarkPending,
+        CooldownOp::MarkPendingWriter => RawCooldownOp::MarkPendingWriter,
+        CooldownOp::ClearPendingWriter => RawCooldownOp::ClearPendingWriter,
+        CooldownOp::ClearPending => RawCooldownOp::ClearPending,
+        CooldownOp::PendingRuns => RawCooldownOp::PendingRuns,
+        CooldownOp::SyncPending => {
+            let req: SyncPendingReq = serde_json::from_slice(body)?;
+            return Ok(DecodedOp::SyncPending(req.scope));
+        }
+    };
+    Ok(DecodedOp::Cooldown(raw))
 }
 
 fn one_run<Q: DeserializeOwned>(body: &[u8], run_id: fn(Q) -> String) -> Vec<String> {
@@ -92,60 +229,48 @@ fn log_subjects(op: LogOp, body: &[u8]) -> RequestSubjects {
     }
 }
 
-fn claim_subjects(op: ClaimOp, body: &[u8]) -> RequestSubjects {
+fn claim_subjects(op: RawClaimOp, body: &[u8]) -> RequestSubjects {
     match op {
-        ClaimOp::ClaimCandidates
-        | ClaimOp::ClaimNext
-        | ClaimOp::DispatchHold
-        | ClaimOp::ClaimLeaseStands
-        | ClaimOp::ReclaimPort
-        | ClaimOp::FailPort
-        | ClaimOp::ReconcileReclaim
-        | ClaimOp::AdoptPort => RequestSubjects {
+        RawClaimOp::ClaimCandidates
+        | RawClaimOp::ClaimNext
+        | RawClaimOp::DispatchHold
+        | RawClaimOp::ClaimLeaseStands
+        | RawClaimOp::ReclaimPort
+        | RawClaimOp::FailPort
+        | RawClaimOp::ReconcileReclaim => RequestSubjects {
             dispatch: true,
             ..RequestSubjects::default()
         },
-        ClaimOp::LinkPort | ClaimOp::ReconcileLink => RequestSubjects {
+        RawClaimOp::LinkPort | RawClaimOp::ReconcileLink => RequestSubjects {
             dispatch: true,
             runs: one_run::<LinkReq>(body, |r| r.run_id),
             ..RequestSubjects::default()
         },
-        ClaimOp::SpawnPort => RequestSubjects {
-            dispatch: true,
-            ..RequestSubjects::default()
-        },
-        ClaimOp::DispatchHolder => RequestSubjects::default(),
+        RawClaimOp::DispatchHolder => RequestSubjects::default(),
     }
 }
 
-fn cooldown_subjects(op: CooldownOp, body: &[u8]) -> RequestSubjects {
+fn cooldown_subjects(op: RawCooldownOp, body: &[u8]) -> RequestSubjects {
     match op {
-        CooldownOp::ApplyCooldowns | CooldownOp::ApplyCooldownsCounted => {
+        RawCooldownOp::ApplyCooldowns | RawCooldownOp::ApplyCooldownsCounted => {
             cooldown_run(one_run::<EnvelopesReq>(body, |r| r.run_id))
         }
-        CooldownOp::MarkPending | CooldownOp::ClearPending => {
+        RawCooldownOp::MarkPending | RawCooldownOp::ClearPending => {
             cooldown_run(one_run::<MarkReq>(body, |r| r.run_id))
         }
-        CooldownOp::MarkPendingWriter => {
+        RawCooldownOp::MarkPendingWriter => {
             cooldown_run(one_run::<WriterMarkReq>(body, |r| r.mark.run_id))
         }
-        CooldownOp::ClearPendingWriter => cooldown_run(one_run::<WriterReq>(body, |r| r.run_id)),
-        CooldownOp::AppendRound => cooldown_run(one_run::<RoundReq>(body, |r| r.site.run_id)),
-        // `SyncPending` with an explicit run set scopes directly to those runs;
-        // `SyncPendingScope::All` derives its exact runs from
-        // `pending_cooldown_runs()` in the server's `resolve_subjects`.
-        CooldownOp::SyncPending => match sync_pending_scope(body) {
-            Some(SyncPendingScope::Runs(runs)) => sync_pending_runs(runs),
-            _ => RequestSubjects::default(),
-        },
+        RawCooldownOp::ClearPendingWriter => cooldown_run(one_run::<WriterReq>(body, |r| r.run_id)),
+        RawCooldownOp::AppendRound => cooldown_run(one_run::<RoundReq>(body, |r| r.site.run_id)),
         // `EndProbe` always passes a `None` hold over HTTP (touching no run or
         // cooldown).
-        CooldownOp::EndProbe => RequestSubjects::default(),
-        CooldownOp::CooldownRounds | CooldownOp::CooldownHeldRounds => {
+        RawCooldownOp::EndProbe => RequestSubjects::default(),
+        RawCooldownOp::CooldownRounds | RawCooldownOp::CooldownHeldRounds => {
             run_only(one_run::<SiteReq>(body, |r| r.run_id))
         }
-        CooldownOp::SettleProbeHolds => run_only(one_run::<SettleReq>(body, |r| r.run_id)),
-        CooldownOp::ActiveCooldowns | CooldownOp::PendingRuns => RequestSubjects::default(),
+        RawCooldownOp::SettleProbeHolds => run_only(one_run::<SettleReq>(body, |r| r.run_id)),
+        RawCooldownOp::ActiveCooldowns | RawCooldownOp::PendingRuns => RequestSubjects::default(),
     }
 }
 
@@ -187,46 +312,29 @@ pub(crate) fn sync_pending_runs(runs: Vec<String>) -> RequestSubjects {
     }
 }
 
-fn sync_pending_scope(body: &[u8]) -> Option<SyncPendingScope> {
-    serde_json::from_slice::<SyncPendingReq>(body)
-        .ok()
-        .map(|req| req.scope)
-}
-
-/// Decode the entry and optional caller pin targeted by `ClaimOp::SpawnPort`
-/// so the server can scope its run subject to the entry's effective run.
-pub(crate) fn spawn_entry(body: &[u8]) -> Option<(EntryId, Option<EntryPin>)> {
-    serde_json::from_slice::<SpawnReq>(body)
-        .ok()
-        .map(|req| (req.step.lease.entry(), req.pin.map(EntryPin::from)))
-}
-
-/// Decode the entry and optional caller pin targeted by `ClaimOp::AdoptPort`
-/// so the server can scope its run subject to the entry's effective run.
-pub(crate) fn adopt_entry(body: &[u8]) -> Option<(EntryId, Option<EntryPin>)> {
-    serde_json::from_slice::<AdoptReq>(body)
-        .ok()
-        .map(|req| (req.step.lease.entry(), req.pin.map(EntryPin::from)))
-}
-
-/// The lock subjects `op` with JSON payload `body` touches.
-pub(crate) fn subjects_of(op: Op, body: &[u8]) -> RequestSubjects {
-    match op {
-        Op::Log(op) => log_subjects(op, body),
-        Op::Projection(ProjectionOp::ApplyEnvelopes) => {
+/// The static lock subjects of an already-decoded request, shared directly by
+/// server admission and classifier tests.
+pub(crate) fn subjects_of_decoded(decoded: &DecodedOp, body: &[u8]) -> RequestSubjects {
+    match decoded {
+        DecodedOp::Log(op) => log_subjects(*op, body),
+        DecodedOp::Projection(ProjectionOp::ApplyEnvelopes) => {
             run_only(one_run::<ApplyReq>(body, |r| r.run_id))
         }
-        Op::Projection(ProjectionOp::RebuildFrom) => RequestSubjects {
+        DecodedOp::Projection(ProjectionOp::RebuildFrom) => RequestSubjects {
             any_run: true,
             ..RequestSubjects::default()
         },
-        Op::Projection(ProjectionOp::ListRuns) => RequestSubjects::default(),
-        Op::Claim(op) => claim_subjects(op, body),
-        Op::Entry(EntryOp::Latch) => RequestSubjects {
+        DecodedOp::Projection(ProjectionOp::ListRuns) => RequestSubjects::default(),
+        DecodedOp::Claim(op) => claim_subjects(*op, body),
+        DecodedOp::AdoptPort(_) | DecodedOp::SpawnPort(_) => RequestSubjects {
             dispatch: true,
             ..RequestSubjects::default()
         },
-        Op::Entry(
+        DecodedOp::Entry(EntryOp::Latch) => RequestSubjects {
+            dispatch: true,
+            ..RequestSubjects::default()
+        },
+        DecodedOp::Entry(
             EntryOp::Enqueue
             | EntryOp::ListQueue
             | EntryOp::QueueEntry
@@ -235,8 +343,19 @@ pub(crate) fn subjects_of(op: Op, body: &[u8]) -> RequestSubjects {
             | EntryOp::ClaimLease
             | EntryOp::Spawned,
         ) => RequestSubjects::default(),
-        Op::Cooldown(op) => cooldown_subjects(op, body),
-        Op::Lift(op) => lift_subjects(op, body),
-        Op::Lock(op) => lock_subjects(op, body),
+        DecodedOp::Cooldown(op) => cooldown_subjects(*op, body),
+        DecodedOp::SyncPending(SyncPendingScope::Runs(runs)) => sync_pending_runs(runs.clone()),
+        DecodedOp::SyncPending(SyncPendingScope::All) => RequestSubjects::default(),
+        DecodedOp::Lift(op) => lift_subjects(*op, body),
+        DecodedOp::Lock(op) => lock_subjects(*op, body),
+    }
+}
+
+/// The lock subjects `op` with JSON payload `body` touches.
+#[cfg(test)]
+pub(crate) fn subjects_of(op: Op, body: &[u8]) -> RequestSubjects {
+    match DecodedOp::decode(op, body) {
+        Ok(decoded) => subjects_of_decoded(&decoded, body),
+        Err(_) => RequestSubjects::default(),
     }
 }

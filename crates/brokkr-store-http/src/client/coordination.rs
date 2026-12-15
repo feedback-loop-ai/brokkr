@@ -17,7 +17,7 @@ use brokkr_store::{
 };
 
 use super::ports::{beside, entry, lease, port_lock, run, step, unstorable};
-use super::{HttpStore, Locked};
+use super::{CallOutcome, HttpStore, Locked};
 use crate::body::{
     AdoptReq, CommandReq, EffectReq, Empty, EndProbeReq, EnqueueReq, EnvelopesReq, FailReq,
     FenceReq, GrantReq, MarkReq, NewGrantReq, NowReq, PidReq, RoundReq, SettleReq, SiteReq,
@@ -497,21 +497,23 @@ impl CoordinationStore for HttpStore {
 
     /// Delegate cool-down sync upstream, carrying the exact checked run set on
     /// the wire so the upstream server syncs only those runs and checks them
-    /// against the proofs it receives (decision 0156 ruling 4).
+    /// against the proofs it receives (decision 0156 ruling 4). Multi-run sets
+    /// that exceed the upstream `body_max` are chunked to fit.
     fn sync_pending_cooldowns_for(
         &self,
         runs: Option<&[String]>,
         _load_pending: PendingEvents<'_>,
     ) -> Result<u64, StoreError> {
-        let scope = match runs {
-            Some([]) => return Ok(0),
-            Some(runs) => SyncPendingScope::Runs(runs.to_vec()),
-            None => SyncPendingScope::All,
-        };
-        self.call(
-            Op::Cooldown(CooldownOp::SyncPending),
-            &SyncPendingReq { scope },
-        )
+        match runs {
+            Some([]) => Ok(0),
+            Some(runs) => self.sync_pending_runs(runs),
+            None => self.call(
+                Op::Cooldown(CooldownOp::SyncPending),
+                &SyncPendingReq {
+                    scope: SyncPendingScope::All,
+                },
+            ),
+        }
     }
 
     fn clear_cooldown_pending(&self, run_id: &str, through_seq: u64) -> Result<(), StoreError> {
@@ -565,5 +567,52 @@ impl CoordinationStore for HttpStore {
             command_id: command_id.to_string(),
         };
         self.call(Op::Lift(LiftOp::IsLiftHandled), &req)
+    }
+}
+
+const SYNC_RUNS_WRAPPER_LEN: usize = r#"{"scope":{"runs":[]}}"#.len();
+
+fn sync_run_chunk_len(runs: &[String], max_bytes: usize) -> usize {
+    let mut used = SYNC_RUNS_WRAPPER_LEN;
+    let mut count = 0;
+    for run in runs {
+        let item_len = serde_json::to_string(run)
+            .expect("a run id is plain JSON")
+            .len();
+        let added = item_len + usize::from(count > 0);
+        if count > 0 && used + added > max_bytes {
+            break;
+        }
+        used += added;
+        count += 1;
+    }
+    count
+}
+
+impl HttpStore {
+    fn sync_pending_runs(&self, runs: &[String]) -> Result<u64, StoreError> {
+        let mut total = 0u64;
+        let mut remaining = runs;
+        let mut limit: Option<usize> = None;
+        while !remaining.is_empty() {
+            let count = match limit {
+                Some(max_bytes) => sync_run_chunk_len(remaining, max_bytes),
+                None => remaining.len(),
+            };
+            let req = SyncPendingReq {
+                scope: SyncPendingScope::Runs(remaining[..count].to_vec()),
+            };
+            match self.call_sized::<_, u64>(Op::Cooldown(CooldownOp::SyncPending), &req)? {
+                CallOutcome::Ok(synced) => {
+                    total += synced;
+                    remaining = &remaining[count..];
+                }
+                CallOutcome::TooLarge { body_len, .. } if count > 1 => {
+                    limit = Some(body_len / 2);
+                }
+                CallOutcome::TooLarge { err, .. } => return Err(err),
+            }
+        }
+        Ok(total)
     }
 }

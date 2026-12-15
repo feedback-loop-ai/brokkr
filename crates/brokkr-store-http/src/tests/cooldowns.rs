@@ -1083,3 +1083,92 @@ fn chained_pinned_adopt_and_spawn_forward_outer_claimed_pin_on_upstream_drift() 
         (Some(("1:w1".to_string(), gen1)), false),
     );
 }
+
+#[test]
+fn sync_pending_runs_chunks_past_small_body_max_and_refuses_oversized_single_run() {
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::HttpStoreError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let run_a = format!("run-{}", "a".repeat(28));
+    let run_b = format!("run-{}", "b".repeat(28));
+    assert_eq!((run_a.len(), run_b.len()), (32, 32));
+    let short_runs: Vec<String> = (0..8).map(|i| format!("run-{i}")).collect();
+
+    let split = super::Split::new();
+    let path = split._dir.path().join("queue.db");
+    for run in [run_a.as_str(), run_b.as_str()]
+        .into_iter()
+        .chain(short_runs.iter().map(String::as_str))
+    {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        split.log.create_run_with_events(run, &m, &[ev]).unwrap();
+    }
+    for run in [&run_a, &run_b] {
+        let first = split.log.read_stream(run, 1).unwrap().pop().unwrap();
+        let wait = wait_after(&first);
+        split
+            .log
+            .append_envelopes(run, (1, &first.event_hash), &[wait])
+            .unwrap();
+        split
+            .coordination
+            .mark_cooldown_pending_writer(run, 2, "dead")
+            .unwrap();
+    }
+    let mut bounded = super::config();
+    bounded.body_max = 64;
+    let upstream_srv = Server::with_ports(split, super::split_ports, bounded).unwrap();
+    let upstream = super::Served::from_server(upstream_srv, path);
+
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let (live_a, _) = outer.insert_checked_lock_for_test(LockSubject::Run(run_a.clone()), || true);
+    let (status, body) = answer_worker(
+        &outer,
+        "/v1/cooldown/sync-pending",
+        vec![live_a],
+        br#"{"scope":"all"}"#.to_vec(),
+    );
+    assert_eq!((status, body.as_str()), (Status::Ok, "2"));
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+
+    // Multi-item chunks: 8 short runs exceed body_max=64 as one batch (84B) and
+    // split into chunks of 2 runs (36B <= 42B) so every marker reconciles.
+    for run in &short_runs {
+        check
+            .mark_cooldown_pending_writer(run, 2, "dead-short")
+            .unwrap();
+    }
+    let worker = upstream.client(Scope::Worker);
+    assert_eq!(
+        worker
+            .sync_pending_cooldowns_for(Some(&short_runs), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        0
+    );
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+
+    // A single run ID whose serialized body alone exceeds body_max=64 refuses 413.
+    let single_too_big = vec!["r".repeat(50)];
+    let too_big_err = worker
+        .sync_pending_cooldowns_for(Some(&single_too_big), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&too_big_err),
+        Some(HttpStoreError::Status { status: 413, .. })
+    ));
+
+    // A non-413 error on a multi-run batch propagates without splitting.
+    let forbidden_err = upstream
+        .client(Scope::Read)
+        .sync_pending_cooldowns_for(Some(&short_runs[..2]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(matches!(
+        super::http_refusal(&forbidden_err),
+        Some(HttpStoreError::Forbidden(_))
+    ));
+}

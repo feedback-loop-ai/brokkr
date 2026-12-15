@@ -7,8 +7,8 @@ use brokkr_store::{EntryId, EntryState, QueueRefusal, StoreError};
 use super::dispatch::WorkOp;
 use super::Ports;
 use crate::body::SyncPendingScope;
-use crate::lock_subject::{self, RequestSubjects};
-use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, Op, ProjectionOp};
+use crate::lock_subject::{self, DecodedOp, RawClaimOp, RawCooldownOp, RequestSubjects};
+use crate::op::{EntryOp, LiftOp, LogOp, ProjectionOp};
 
 /// RAII guard that clears a temporary peer-lock check from a [`PortLock`]'s
 /// session as soon as a multi-lock operation finishes (even on unwind).
@@ -42,7 +42,7 @@ pub(crate) fn is_session_fault(err: &StoreError) -> bool {
 
 /// Whether `op` mutates backend state and therefore must never fall back to an
 /// unguarded base port when a held lock carries `SessionPorts`.
-pub(crate) fn is_write_op(op: WorkOp) -> bool {
+pub(crate) fn is_write_op(op: &WorkOp) -> bool {
     match op {
         WorkOp::Log(
             LogOp::CreateRun
@@ -53,29 +53,29 @@ pub(crate) fn is_write_op(op: WorkOp) -> bool {
         )
         | WorkOp::Projection(ProjectionOp::ApplyEnvelopes | ProjectionOp::RebuildFrom)
         | WorkOp::Claim(
-            ClaimOp::ClaimNext
-            | ClaimOp::DispatchHold
-            | ClaimOp::LinkPort
-            | ClaimOp::ReclaimPort
-            | ClaimOp::FailPort
-            | ClaimOp::ReconcileLink
-            | ClaimOp::ReconcileReclaim
-            | ClaimOp::AdoptPort
-            | ClaimOp::SpawnPort,
+            RawClaimOp::ClaimNext
+            | RawClaimOp::DispatchHold
+            | RawClaimOp::LinkPort
+            | RawClaimOp::ReclaimPort
+            | RawClaimOp::FailPort
+            | RawClaimOp::ReconcileLink
+            | RawClaimOp::ReconcileReclaim,
         )
+        | WorkOp::AdoptPort(_)
+        | WorkOp::SpawnPort(_)
         | WorkOp::Entry(EntryOp::Enqueue | EntryOp::Latch | EntryOp::Repin)
         | WorkOp::Cooldown(
-            CooldownOp::ApplyCooldowns
-            | CooldownOp::ApplyCooldownsCounted
-            | CooldownOp::AppendRound
-            | CooldownOp::EndProbe
-            | CooldownOp::SettleProbeHolds
-            | CooldownOp::MarkPending
-            | CooldownOp::MarkPendingWriter
-            | CooldownOp::ClearPendingWriter
-            | CooldownOp::SyncPending
-            | CooldownOp::ClearPending,
+            RawCooldownOp::ApplyCooldowns
+            | RawCooldownOp::ApplyCooldownsCounted
+            | RawCooldownOp::AppendRound
+            | RawCooldownOp::EndProbe
+            | RawCooldownOp::SettleProbeHolds
+            | RawCooldownOp::MarkPending
+            | RawCooldownOp::MarkPendingWriter
+            | RawCooldownOp::ClearPendingWriter
+            | RawCooldownOp::ClearPending,
         )
+        | WorkOp::SyncPending
         | WorkOp::Lift(LiftOp::GrantLifts | LiftOp::MarkLiftHandled) => true,
         WorkOp::Log(
             LogOp::Head
@@ -89,7 +89,7 @@ pub(crate) fn is_write_op(op: WorkOp) -> bool {
         )
         | WorkOp::Projection(ProjectionOp::ListRuns)
         | WorkOp::Claim(
-            ClaimOp::ClaimCandidates | ClaimOp::DispatchHolder | ClaimOp::ClaimLeaseStands,
+            RawClaimOp::ClaimCandidates | RawClaimOp::DispatchHolder | RawClaimOp::ClaimLeaseStands,
         )
         | WorkOp::Entry(
             EntryOp::ListQueue
@@ -99,10 +99,10 @@ pub(crate) fn is_write_op(op: WorkOp) -> bool {
             | EntryOp::Spawned,
         )
         | WorkOp::Cooldown(
-            CooldownOp::ActiveCooldowns
-            | CooldownOp::CooldownRounds
-            | CooldownOp::CooldownHeldRounds
-            | CooldownOp::PendingRuns,
+            RawCooldownOp::ActiveCooldowns
+            | RawCooldownOp::CooldownRounds
+            | RawCooldownOp::CooldownHeldRounds
+            | RawCooldownOp::PendingRuns,
         )
         | WorkOp::Lift(LiftOp::EffectLifts | LiftOp::LiftHighWater | LiftOp::IsLiftHandled) => {
             false
@@ -110,25 +110,9 @@ pub(crate) fn is_write_op(op: WorkOp) -> bool {
     }
 }
 
-fn resolve_sync_pending(
-    scope: SyncPendingScope,
-    needs_subjects: bool,
-    coordination: &dyn CoordinationStore,
-) -> Result<Option<RequestSubjects>, StoreError> {
-    match scope {
-        SyncPendingScope::Runs(runs) => Ok(Some(lock_subject::sync_pending_runs(runs))),
-        SyncPendingScope::All if !needs_subjects => Ok(None),
-        SyncPendingScope::All => {
-            let pending = coordination.pending_cooldown_runs()?;
-            let runs = pending.into_iter().map(|(run_id, _)| run_id).collect();
-            Ok(Some(lock_subject::sync_pending_runs(runs)))
-        }
-    }
-}
-
 fn resolve_entry_pin(
     entry: EntryId,
-    request_pin: Option<EntryPin>,
+    request_pin: Option<&EntryPin>,
     coordination: &dyn CoordinationStore,
     subjects: &mut RequestSubjects,
 ) -> Result<(), StoreError> {
@@ -140,12 +124,7 @@ fn resolve_entry_pin(
         Err(StoreError::Queue(QueueRefusal::UnknownEntry(_))) => EntryPin::NotClaimed,
         Err(err) => return Err(err),
     };
-    // When the request carries an explicit pin, `effective_pin` and the backend
-    // transaction forbid touching any run other than that pin's run. Scope the
-    // run-lock subject to the pinned run so a drifted entry's lost proof cannot
-    // mask the pin-mismatch `Superseded` refusal while a lost proof for the
-    // pinned run still refuses `LockLost`.
-    let subject_pin = request_pin.as_ref().unwrap_or(&resolved_pin);
+    let subject_pin = request_pin.unwrap_or(&resolved_pin);
     if let EntryPin::Claimed(run) = subject_pin {
         subjects.runs.push(run.clone());
     }
@@ -153,27 +132,36 @@ fn resolve_entry_pin(
     Ok(())
 }
 
-/// Resolve the exact lock subjects `op` touches, looking up the claimed entry's
-/// linked run for `SpawnPort`/`AdoptPort` and pending cooldown markers for
-/// `SyncPending`. Any backend read error (other than `UnknownEntry`) fails
-/// closed instead of narrowing subjects.
+/// Resolve the exact lock subjects `decoded` touches, sharing
+/// [`lock_subject::subjects_of_decoded`] directly with the classifier and
+/// looking up the claimed entry's linked run for `SpawnPort`/`AdoptPort` and
+/// pending cooldown markers for `SyncPendingScope::All`. Any backend read error
+/// (other than `UnknownEntry`) fails closed instead of narrowing subjects.
 pub(crate) fn resolve_subjects(
-    op: Op,
+    decoded: &DecodedOp,
     body: &[u8],
-    sync_scope: Option<SyncPendingScope>,
     needs_subjects: bool,
     coordination: &dyn CoordinationStore,
 ) -> Result<Option<RequestSubjects>, StoreError> {
-    if let Some(scope) = sync_scope {
-        return resolve_sync_pending(scope, needs_subjects, coordination);
+    match decoded {
+        DecodedOp::SyncPending(SyncPendingScope::Runs(_)) => {
+            return Ok(Some(lock_subject::subjects_of_decoded(decoded, body)));
+        }
+        DecodedOp::SyncPending(SyncPendingScope::All) if !needs_subjects => return Ok(None),
+        DecodedOp::SyncPending(SyncPendingScope::All) => {
+            let pending = coordination.pending_cooldown_runs()?;
+            let runs = pending.into_iter().map(|(run_id, _)| run_id).collect();
+            return Ok(Some(lock_subject::sync_pending_runs(runs)));
+        }
+        _ => {}
     }
     if !needs_subjects {
         return Ok(None);
     }
-    let mut subjects = lock_subject::subjects_of(op, body);
-    let target = match op {
-        Op::Claim(ClaimOp::SpawnPort) => lock_subject::spawn_entry(body),
-        Op::Claim(ClaimOp::AdoptPort) => lock_subject::adopt_entry(body),
+    let mut subjects = lock_subject::subjects_of_decoded(decoded, body);
+    let target = match decoded {
+        DecodedOp::SpawnPort(req) => Some((req.step.lease.entry(), req.pin.as_ref())),
+        DecodedOp::AdoptPort(req) => Some((req.step.lease.entry(), req.pin.as_ref())),
         _ => None,
     };
     if let Some((entry, request_pin)) = target {
@@ -194,7 +182,7 @@ fn route_fenced_create<'a>(locks: &ActiveLocks<'a>) -> Option<&'a PortLock> {
 /// held lock to the committing session for every write that touches both.
 pub(crate) fn route_ports<'a>(
     mut ports: Ports<'a>,
-    op: WorkOp,
+    op: &WorkOp,
     subjects: &RequestSubjects,
     locks: &ActiveLocks<'a>,
 ) -> Result<(Ports<'a>, Option<PeerGuardReset<'a>>), StoreError> {
@@ -202,7 +190,13 @@ pub(crate) fn route_ports<'a>(
     let primary = match op {
         WorkOp::Log(LogOp::CreateRunWithEventsFenced) => route_fenced_create(locks),
         WorkOp::Log(_) | WorkOp::Projection(_) => locks.run_session,
-        WorkOp::Claim(_) | WorkOp::Entry(_) | WorkOp::Cooldown(_) | WorkOp::Lift(_) => {
+        WorkOp::Claim(_)
+        | WorkOp::AdoptPort(_)
+        | WorkOp::SpawnPort(_)
+        | WorkOp::Entry(_)
+        | WorkOp::Cooldown(_)
+        | WorkOp::SyncPending
+        | WorkOp::Lift(_) => {
             if subjects.dispatch {
                 if writing && locks.run_session.is_some() && locks.dispatch_session.is_none() {
                     return Err(missing_session_port());
@@ -237,7 +231,7 @@ pub(crate) fn route_ports<'a>(
 
 fn bind_port<'a>(
     ports: &mut Ports<'a>,
-    op: WorkOp,
+    op: &WorkOp,
     session: &'a SessionPorts,
     writing: bool,
 ) -> Result<(), StoreError> {
@@ -255,7 +249,13 @@ fn bind_port<'a>(
                 .as_deref()
                 .ok_or_else(missing_session_port)?;
         }
-        WorkOp::Claim(_) | WorkOp::Entry(_) | WorkOp::Cooldown(_) | WorkOp::Lift(_) => {
+        WorkOp::Claim(_)
+        | WorkOp::AdoptPort(_)
+        | WorkOp::SpawnPort(_)
+        | WorkOp::Entry(_)
+        | WorkOp::Cooldown(_)
+        | WorkOp::SyncPending
+        | WorkOp::Lift(_) => {
             if let Some(coord) = session.coordination.as_deref() {
                 ports.coordination = coord;
             } else if writing {
