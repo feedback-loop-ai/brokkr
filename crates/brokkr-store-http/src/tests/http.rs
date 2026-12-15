@@ -545,7 +545,6 @@ fn a_lock_line_cut_before_its_terminator_is_refused() {
 #[test]
 fn response_write_budget_starts_after_backend_reply_is_ready() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
 
     use brokkr_store::ports::{CoordinationStore, OwnedSqlitePorts};
     use brokkr_store::NewEntry;
@@ -567,13 +566,10 @@ fn response_write_budget_starts_after_backend_reply_is_ready() {
     let server = Server::with_ports(local.ports, slow_ports, cfg).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = AtomicBool::new(false);
 
     thread::scope(|scope| {
-        let stop_ref = &stop;
-        let server_ref = &server;
-        let listener_ref = &listener;
-        scope.spawn(move || server_ref.serve(listener_ref, stop_ref));
+        scope.spawn(|| server.serve(&listener, &stop));
 
         let client = HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
         let entry = NewEntry {

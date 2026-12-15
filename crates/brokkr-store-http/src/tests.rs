@@ -328,3 +328,19 @@ pub(crate) fn start(j: &Dyn<'_>, run_id: &str) -> EventEnvelope {
         .unwrap();
     first
 }
+
+fn assert_callback_unsupported(err: StoreError) {
+    assert!(
+        matches!(
+            &err,
+            StoreError::Io(io)
+                if io.kind() == std::io::ErrorKind::Unsupported
+                    && io.get_ref().is_some_and(|s| s.is::<brokkr_store::ports::CallbackCheckUnsupported>())
+        ),
+        "{err:?}"
+    );
+}
+
+fn split_server(split: Split) -> Server<Split> {
+    Server::with_ports(split, split_ports, config()).unwrap()
+}

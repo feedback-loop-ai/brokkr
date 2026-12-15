@@ -1,24 +1,24 @@
 //! Locks over HTTP, each held for as long as its connection stands.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use brokkr_store::ports::{CoordinationStore, EventLog, PortLock, PortLockOutcome};
+use brokkr_store::ports::{
+    CoordinationStore, EventLog, OwnedSqlitePorts, PortLock, PortLockOutcome, SessionPorts,
+};
 use brokkr_store::StoreError;
 
+use super::locks::{acquired, contended, whole};
+use super::proof::Request;
 use super::{config, http_refusal};
 use crate::lock_subject::LockSubject;
-use crate::server::http::Status;
+use crate::server::{http::Status, Server};
+use crate::wire::WireError;
 use crate::{HttpStore, HttpStoreError, Scope};
 
-use super::locks::{acquired, contended, whole};
 #[test]
 fn for_journal_uses_real_run_lock_hook_and_refuses_lost_dispatch_lock() {
-    use std::net::TcpListener;
-    use std::sync::Mutex;
-
-    use crate::{Ports, Server, TokenDigests};
+    use crate::{Ports, TokenDigests};
 
     struct HookBackend {
         local: super::Local,
@@ -58,24 +58,9 @@ fn for_journal_uses_real_run_lock_hook_and_refuses_lost_dispatch_lock() {
     };
     let server =
         Server::for_journal(backend, hook_ports, digests, dispatch_guard, hook_run_lock).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let stop = Arc::new(AtomicBool::new(false));
-
-    struct StopOnDrop<'a>(&'a AtomicBool);
-    impl Drop for StopOnDrop<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-    thread::scope(|scope| {
-        let stop_ref = &stop;
-        let server_ref = &server;
-        let listener_ref = &listener;
-        scope.spawn(move || server_ref.serve(listener_ref, stop_ref));
-        let _stop_guard = StopOnDrop(&stop);
-
-        let client = HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+    {
+        let served = super::Served::serving(server, (), std::path::PathBuf::new(), None);
+        let client = served.client(Scope::Worker);
         // A run already held outside the HTTP server must contend via the hook.
         assert!(contended(client.try_lock_run("pre-held").unwrap()));
         let run_lock = acquired(|| client.try_lock_run("r1").unwrap());
@@ -103,9 +88,7 @@ fn for_journal_uses_real_run_lock_hook_and_refuses_lost_dispatch_lock() {
                 "{err:?}"
             );
         }
-
-        stop.store(true, Ordering::SeqCst);
-    });
+    }
 
     // `lock_from_backend` fails closed if a served backend returns LocalFilesystem.
     let err = crate::server::lock::lock_from_backend(
@@ -151,23 +134,14 @@ fn liveness_run_lock(b: &LivenessBackend, run_id: &str) -> Result<PortLockOutcom
     )))
 }
 
-struct StopOnDrop<'a>(&'a AtomicBool);
-impl Drop for StopOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
 #[test]
 fn live_dispatch_lease_and_run_lock_check_backend_liveness_by_subject() {
     use std::collections::BTreeMap;
-    use std::net::TcpListener;
-    use std::sync::Mutex;
 
     use brokkr_store::ports::{ClaimCandidate, ClaimRequest, Judgement};
     use brokkr_store::Generation;
 
-    use crate::{Server, TokenDigests};
+    use crate::TokenDigests;
 
     let dispatch_alive = Arc::new(AtomicBool::new(true));
     let dispatch_check = Arc::clone(&dispatch_alive);
@@ -193,15 +167,9 @@ fn live_dispatch_lease_and_run_lock_check_backend_liveness_by_subject() {
         liveness_run_lock,
     )
     .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let stop = Arc::new(AtomicBool::new(false));
-
-    thread::scope(|scope| {
-        scope.spawn(|| server.serve(&listener, &stop));
-        let _stop_guard = StopOnDrop(&stop);
-
-        let client = HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+    {
+        let served = super::Served::serving(server, (), std::path::PathBuf::new(), None);
+        let client = served.client(Scope::Worker);
         let dispatch_lease = acquired(|| client.try_lock_dispatch().unwrap());
         let run_a_lock = acquired(|| client.try_lock_run("run-a").unwrap());
         let run_b_lock = acquired(|| client.try_lock_run("run-b").unwrap());
@@ -258,8 +226,7 @@ fn live_dispatch_lease_and_run_lock_check_backend_liveness_by_subject() {
         ));
 
         drop((run_a_lock, run_b_lock));
-        stop.store(true, Ordering::SeqCst);
-    });
+    }
 }
 
 fn assert_lost_run_a_subject_refusals(client: &HttpStore) {
@@ -587,16 +554,15 @@ fn assert_subjectless_ok(
     }
 }
 
+fn worker_server(ports: OwnedSqlitePorts) -> (Server<OwnedSqlitePorts>, Option<Vec<u8>>) {
+    let server = Server::new(ports, config()).unwrap();
+    (server, Some(super::secret(Scope::Worker).into_bytes()))
+}
+
 #[test]
 fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch_locks() {
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-
     let local = super::Local::new();
-    let server = Server::new(local.ports, config()).unwrap();
-    let tok = Some(super::secret(Scope::Worker).into_bytes());
+    let (server, tok) = worker_server(local.ports);
 
     let alive = Arc::new(AtomicBool::new(true));
     let (disp_proof, disp_closed) = server.insert_checked_dispatch_for_test(Arc::clone(&alive));
@@ -680,11 +646,11 @@ impl brokkr_store::ports::EventLog for DeadSessionLog {
     }
     fn create_run_with_events(
         &self,
-        _: &str,
-        _: &serde_json::Value,
-        _: &[brokkr_core::envelope::EventEnvelope],
-    ) -> Result<(), brokkr_store::StoreError> {
-        Err(brokkr_store::StoreError::LockLost)
+        id: &str,
+        manifest: &serde_json::Value,
+        events: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.import_run_stream(id, manifest, events)
     }
     fn append_envelopes(
         &self,
@@ -728,18 +694,8 @@ impl brokkr_store::ports::EventLog for DeadSessionLog {
 
 #[test]
 fn committed_write_is_not_misreported_and_session_lock_loss_commits_nothing() {
-    use std::sync::atomic::AtomicUsize;
-
-    use brokkr_store::ports::{PortLock, SessionPorts};
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-
     let local = super::Local::new();
-    let server = Server::new(local.ports, config()).unwrap();
-    let tok = Some(super::secret(Scope::Worker).into_bytes());
+    let (server, tok) = worker_server(local.ports);
 
     let calls = Arc::new(AtomicUsize::new(0));
     let check_calls = Arc::clone(&calls);
@@ -878,15 +834,9 @@ fn seed_linked_entries(
 
 #[test]
 fn spawn_port_and_lift_high_water_scope_subjects_accurately_on_server() {
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-
     let local = super::Local::new();
     let (gen, entry_a, entry_b) = seed_linked_entries(&local.ports);
-    let server = Server::new(local.ports, config()).unwrap();
-    let tok = Some(super::secret(Scope::Worker).into_bytes());
+    let (server, tok) = worker_server(local.ports);
     let (disp_proof, _) = server.insert_checked_dispatch_for_test(Arc::new(AtomicBool::new(true)));
     let (run_a_proof, _) =
         server.insert_checked_lock_for_test(LockSubject::Run("run-a".into()), || false);
@@ -964,8 +914,6 @@ pub(super) fn sqlite_session_ports(
     prefix: &str,
     seed_run: Option<&str>,
 ) -> brokkr_store::ports::SessionPorts {
-    use brokkr_store::ports::{EventLog, OwnedSqlitePorts, SessionPorts};
-
     let open = |name: &str| {
         OwnedSqlitePorts::new(brokkr_store::Store::open(&dir.path().join(name)).unwrap())
     };
@@ -982,12 +930,6 @@ pub(super) fn sqlite_session_ports(
 
 #[test]
 fn server_routes_fenced_create_projection_and_cooldown_through_session_ports() {
-    use brokkr_store::ports::{EventLog, OwnedSqlitePorts, PortLock};
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-
     let base_dir = tempfile::tempdir().unwrap();
     let base_path = base_dir.path().join("forge.db");
     let base_ports = OwnedSqlitePorts::new(brokkr_store::Store::open(&base_path).unwrap());
@@ -1057,25 +999,8 @@ fn assert_dead_coord_session_refuses_writes(
     tok: &Option<Vec<u8>>,
     base_ro: &brokkr_store::ports::OwnedSqlitePorts,
 ) {
-    use super::proof::Request;
-    use crate::server::http::Status;
-
-    let dead_coord_alive = Arc::new(AtomicBool::new(true));
-    let dead_coord_check = Arc::clone(&dead_coord_alive);
-    let (dead_run_proof, dead_run_closed) = server.insert_lock_for_test(
-        LockSubject::Run("run-dead-c".into()),
-        PortLock::with_session(
-            || {},
-            move || dead_coord_check.load(Ordering::SeqCst),
-            brokkr_store::ports::SessionPorts {
-                event_log: None,
-                projections: None,
-                coordination: Some(Box::new(super::locks_session::FaultCoord::lock_lost(
-                    Arc::clone(&dead_coord_alive),
-                ))),
-            },
-        ),
-    );
+    let (dead_run_proof, dead_run_closed) =
+        server.insert_lock_for_test(LockSubject::Run("run-dead-c".into()), dead_coord_lock());
     let (status, body) = whole(
         server.answer_proved(&Request {
             path: "/v1/cooldown/mark-pending".into(),
@@ -1088,43 +1013,21 @@ fn assert_dead_coord_session_refuses_writes(
             .unwrap(),
         }),
     );
-    assert_eq!(status, Status::Conflict);
-    assert_eq!(
-        serde_json::from_str::<crate::wire::WireError>(&body).unwrap(),
-        crate::wire::WireError::lock_lost()
-    );
+    assert_lost_reply(status, &body);
     assert!(dead_run_closed.load(Ordering::SeqCst));
     assert!(CoordinationStore::pending_cooldown_runs(&base_ro)
         .unwrap()
         .is_empty());
 
-    let dead_disp_alive = Arc::new(AtomicBool::new(true));
-    let dead_disp_check = Arc::clone(&dead_disp_alive);
-    let (dead_disp_proof, dead_disp_closed) = server.insert_lock_for_test(
-        LockSubject::Dispatch,
-        PortLock::with_session(
-            || {},
-            move || dead_disp_check.load(Ordering::SeqCst),
-            brokkr_store::ports::SessionPorts {
-                event_log: None,
-                projections: None,
-                coordination: Some(Box::new(super::locks_session::FaultCoord::lock_lost(
-                    Arc::clone(&dead_disp_alive),
-                ))),
-            },
-        ),
-    );
+    let (dead_disp_proof, dead_disp_closed) =
+        server.insert_lock_for_test(LockSubject::Dispatch, dead_coord_lock());
     let (status, body) = whole(server.answer_proved(&Request {
         path: "/v1/queue/dispatch-hold".into(),
         token: tok.clone(),
         locks: vec![&dead_disp_proof],
         body: br#"{"pid":9}"#.to_vec(),
     }));
-    assert_eq!(status, Status::Conflict);
-    assert_eq!(
-        serde_json::from_str::<crate::wire::WireError>(&body).unwrap(),
-        crate::wire::WireError::lock_lost()
-    );
+    assert_lost_reply(status, &body);
     assert!(dead_disp_closed.load(Ordering::SeqCst));
     assert_eq!(CoordinationStore::dispatch_holder(&base_ro).unwrap(), None);
 }
@@ -1138,9 +1041,7 @@ fn assert_session_proj_and_coord_writes(
     run_dir: &tempfile::TempDir,
     base_ro: &brokkr_store::ports::OwnedSqlitePorts,
 ) {
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use brokkr_store::ports::{OwnedSqlitePorts, ProjectionStore};
+    use brokkr_store::ports::ProjectionStore;
 
     let (proj_status, _) = whole(
         server.answer_proved(&Request {
@@ -1203,4 +1104,28 @@ fn assert_session_proj_and_coord_writes(
         Some(7)
     );
     assert_eq!(CoordinationStore::dispatch_holder(base_ro).unwrap(), None);
+}
+
+fn dead_coord_lock() -> PortLock {
+    let dead_coord_alive = Arc::new(AtomicBool::new(true));
+    let dead_coord_check = Arc::clone(&dead_coord_alive);
+    PortLock::with_session(
+        || {},
+        move || dead_coord_check.load(Ordering::SeqCst),
+        brokkr_store::ports::SessionPorts {
+            event_log: None,
+            projections: None,
+            coordination: Some(Box::new(super::locks_session::FaultCoord::lock_lost(
+                dead_coord_alive,
+            ))),
+        },
+    )
+}
+
+fn assert_lost_reply(status: Status, body: &str) {
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(body).unwrap(),
+        WireError::lock_lost()
+    );
 }

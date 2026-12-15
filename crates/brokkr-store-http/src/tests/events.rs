@@ -617,24 +617,14 @@ fn reindex_after_a_server_restart_rebuilds_inside_the_projection_transaction() {
     let path = dir.path().to_path_buf();
 
     let serving = thread::spawn(move || {
-        let first = crate::Server::with_ports(
-            super::Split::open(&path),
-            super::split_ports,
-            super::config(),
-        )
-        .unwrap();
+        let first = super::split_server(super::Split::open(&path));
         let Some(stream) = accept_while_running(&listener, &stopping) else {
             return;
         };
         first.connection(stream);
         drop(first);
 
-        let restarted = crate::Server::with_ports(
-            super::Split::open(&path),
-            super::split_ports,
-            super::config(),
-        )
-        .unwrap();
+        let restarted = super::split_server(super::Split::open(&path));
         let Some(stream) = accept_while_running(&listener, &stopping) else {
             return;
         };
@@ -649,11 +639,7 @@ fn reindex_after_a_server_restart_rebuilds_inside_the_projection_transaction() {
             restarted.serve(&listener, &stopping);
         });
     });
-    let _stop_server = StopOnDrop {
-        stop,
-        addr,
-        serving: Some(serving),
-    };
+    let _stop_server = StopOnDrop::new(stop, addr, serving);
 
     let client = crate::HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
     let rebuilding = thread::spawn(move || {
@@ -814,6 +800,20 @@ struct StopOnDrop {
     serving: Option<std::thread::JoinHandle<()>>,
 }
 
+impl StopOnDrop {
+    fn new(
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        addr: std::net::SocketAddr,
+        serving: std::thread::JoinHandle<()>,
+    ) -> Self {
+        Self {
+            stop,
+            addr,
+            serving: Some(serving),
+        }
+    }
+}
+
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -835,9 +835,7 @@ fn serve_pausing_rebuild(
     received: std::sync::mpsc::Sender<RebuildSignal>,
     peer_done: std::sync::mpsc::Receiver<()>,
 ) {
-    let server =
-        crate::Server::with_ports(super::Split::new(), super::split_ports, super::config())
-            .unwrap();
+    let server = super::split_server(super::Split::new());
     let own_id = server_identity(&server);
     let pause = std::sync::Mutex::new(Some((received, peer_done)));
     std::thread::scope(|scope| {
@@ -869,6 +867,15 @@ fn serve_pausing_rebuild(
     });
 }
 
+fn proxy_for(upstream: crate::HttpStore) -> Served {
+    Served::serving(
+        crate::Server::new(upstream, super::config()).unwrap(),
+        (),
+        std::path::PathBuf::new(),
+        None,
+    )
+}
+
 fn assert_proxied_reindex(target_is_proxy: bool) {
     let (listener, addr, url, stop) = bind_loopback_stop();
     let stopping = std::sync::Arc::clone(&stop);
@@ -878,19 +885,10 @@ fn assert_proxied_reindex(target_is_proxy: bool) {
     let serving = std::thread::spawn(move || {
         serve_pausing_rebuild(listener, stopping, pause_tx, peer_done);
     });
-    let _stop_server = StopOnDrop {
-        stop,
-        addr,
-        serving: Some(serving),
-    };
+    let _stop_server = StopOnDrop::new(stop, addr, serving);
 
     let upstream = crate::HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
-    let proxy = Served::serving(
-        crate::Server::new(upstream.clone(), super::config()).unwrap(),
-        (),
-        std::path::PathBuf::new(),
-        None,
-    );
+    let proxy = proxy_for(upstream.clone());
     let (target, source) = if target_is_proxy {
         (
             proxy.client(Scope::Admin),
@@ -945,12 +943,7 @@ fn a_proxy_refuses_identity_and_rebuild_when_its_upstream_is_unreachable() {
     let dead_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     drop(listener);
     let dead = crate::HttpStore::connect(&dead_url, super::token(Scope::Admin)).unwrap();
-    let proxy = Served::serving(
-        crate::Server::new(dead, super::config()).unwrap(),
-        (),
-        std::path::PathBuf::new(),
-        None,
-    );
+    let proxy = proxy_for(dead);
     let admin = proxy.client(Scope::Admin);
     assert_remote_op(&admin.remote_log_id().unwrap_err(), "identity");
 
@@ -986,9 +979,7 @@ fn a_proxy_keeps_the_accepted_log_identity_when_upstream_restarts_on_another_log
         }
         drop(first);
 
-        let log_b =
-            crate::Server::with_ports(super::Split::new(), super::split_ports, super::config())
-                .unwrap();
+        let log_b = super::split_server(super::Split::new());
         for stream in listener.incoming().flatten() {
             if stopping.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
@@ -1008,19 +999,10 @@ fn a_proxy_keeps_the_accepted_log_identity_when_upstream_restarts_on_another_log
             let _ = crate::server::http::write_answer(&mut stream, status, &body, None);
         }
     });
-    let _stop_server = StopOnDrop {
-        stop,
-        addr,
-        serving: Some(serving),
-    };
+    let _stop_server = StopOnDrop::new(stop, addr, serving);
 
     let upstream = crate::HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
-    let proxy = Served::serving(
-        crate::Server::new(upstream, super::config()).unwrap(),
-        (),
-        std::path::PathBuf::new(),
-        None,
-    );
+    let proxy = proxy_for(upstream);
     let err = proxy
         .client(Scope::Admin)
         .rebuild_from(&source_a.client(Scope::Read))
@@ -1120,16 +1102,10 @@ fn a_split_http_log_target_refuses_rebuild_if_its_log_endpoint_switches_before_r
         }
         drop(first);
 
-        let log_b =
-            crate::Server::with_ports(super::Split::new(), super::split_ports, super::config())
-                .unwrap();
+        let log_b = super::split_server(super::Split::new());
         log_b.serve(&listener, &stopping);
     });
-    let _stop_server = StopOnDrop {
-        stop,
-        addr,
-        serving: Some(serving),
-    };
+    let _stop_server = StopOnDrop::new(stop, addr, serving);
 
     let target =
         serve_http_log_target(crate::HttpStore::connect(&url, super::token(Scope::Admin)).unwrap());
@@ -1317,28 +1293,18 @@ fn http_checked_rebuild_refuses_callbacks_for_served_and_shipped_runs() {
     assert_eq!(destination[0].0, "run-a");
     start(&journal(&local.ports), "run-b");
 
+    let mut reject_run_a = |run_id: &str| {
+        if run_id == "run-a" {
+            Err(StoreError::UnknownHead { seq: 47 })
+        } else {
+            Ok(())
+        }
+    };
     for log in [&admin as &dyn EventLog, &local.ports] {
         let err = admin
-            .rebuild_from_checked(
-                log,
-                RebuildCheck::Callback(&mut |run_id| {
-                    if run_id == "run-a" {
-                        Err(StoreError::UnknownHead { seq: 47 })
-                    } else {
-                        Ok(())
-                    }
-                }),
-            )
+            .rebuild_from_checked(log, RebuildCheck::Callback(&mut reject_run_a))
             .unwrap_err();
-        assert!(
-            matches!(
-                &err,
-                StoreError::Io(io)
-                    if io.kind() == std::io::ErrorKind::Unsupported
-                        && io.get_ref().is_some_and(|s| s.is::<brokkr_store::ports::CallbackCheckUnsupported>())
-            ),
-            "{err:?}"
-        );
+        super::assert_callback_unsupported(err);
         assert_eq!(admin.list_runs().unwrap(), destination);
     }
 }

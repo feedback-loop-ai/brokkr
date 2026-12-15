@@ -4,13 +4,18 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use brokkr_store::ports::{CoordinationStore, EventLog, PortLock, PortLockOutcome};
+use brokkr_store::ports::{
+    CoordinationStore, EventLog, OwnedSqlitePorts, PortLock, PortLockOutcome, SessionPorts,
+};
 use brokkr_store::StoreError;
 
 use super::config;
 use super::locks::whole;
 use super::locks_advisory::{sqlite_session_ports, DeadSessionLog};
+use super::proof::Request;
 use crate::lock_subject::LockSubject;
+use crate::server::{http::Status, Server};
+use crate::wire::WireError;
 use crate::Scope;
 
 pub(super) enum CoordFault {
@@ -25,7 +30,18 @@ impl FaultCoord {
         Self(CoordFault::LockLost(alive))
     }
 
-    fn err(&self) -> brokkr_store::StoreError {
+    fn write_after_read(&self) -> Result<(), StoreError> {
+        match self.0 {
+            CoordFault::ReadErr => Ok(()),
+            _ => Err(self.err()),
+        }
+    }
+
+    fn fault(&self, _method: &str) -> StoreError {
+        self.err()
+    }
+
+    fn err(&self) -> StoreError {
         match &self.0 {
             CoordFault::LockLost(alive) => {
                 alive.store(false, Ordering::SeqCst);
@@ -39,24 +55,9 @@ impl FaultCoord {
 }
 
 impl CoordinationStore for FaultCoord {
-    fn enqueue(
-        &self,
-        _: &brokkr_store::NewEntry<'_>,
-        _: &str,
-    ) -> Result<brokkr_store::EntryId, StoreError> {
-        Err(self.err())
-    }
-    fn list_queue(&self) -> Result<Vec<brokkr_store::QueueEntry>, StoreError> {
-        Err(self.err())
-    }
+    super::locks::coord_stubs!(fault);
+
     fn active_cooldowns(&self, _: &str) -> Result<Vec<brokkr_store::Cooldown>, StoreError> {
-        Err(self.err())
-    }
-    fn claim_next(
-        &self,
-        _: &brokkr_store::ports::ClaimRequest<'_>,
-        _: brokkr_store::ports::Judge<'_>,
-    ) -> Result<brokkr_store::ports::ClaimOutcome, StoreError> {
         Err(self.err())
     }
     fn claim_next_checked(
@@ -74,134 +75,7 @@ impl CoordinationStore for FaultCoord {
     ) -> Result<u64, StoreError> {
         Err(self.err())
     }
-    fn dispatch_hold(&self, _: u32) -> Result<brokkr_store::Generation, StoreError> {
-        Err(self.err())
-    }
-    fn dispatch_holder(
-        &self,
-    ) -> Result<Option<(brokkr_store::Generation, u32, String)>, StoreError> {
-        Err(self.err())
-    }
-    fn queue_entry(
-        &self,
-        _: brokkr_store::EntryId,
-    ) -> Result<brokkr_store::QueueEntry, StoreError> {
-        Err(self.err())
-    }
-    fn queue_link_port(
-        &self,
-        _: brokkr_store::EntryId,
-        _: &str,
-        _: brokkr_store::Generation,
-        _: &str,
-        _: &str,
-    ) -> Result<(), StoreError> {
-        Err(self.err())
-    }
-    fn queue_reclaim_port(
-        &self,
-        _: brokkr_store::EntryId,
-        _: &str,
-        _: brokkr_store::Generation,
-        _: &str,
-    ) -> Result<(), StoreError> {
-        Err(self.err())
-    }
-    fn claim_lease_stands(
-        &self,
-        _: brokkr_store::EntryId,
-        _: &str,
-        _: brokkr_store::Generation,
-    ) -> Result<bool, StoreError> {
-        Err(self.err())
-    }
-    fn queue_reconcile_link(
-        &self,
-        _: brokkr_store::EntryId,
-        _: &str,
-        _: brokkr_store::Generation,
-        _: &str,
-        _: &str,
-    ) -> Result<(), StoreError> {
-        Err(self.err())
-    }
-    fn queue_reconcile_reclaim(
-        &self,
-        _: brokkr_store::EntryId,
-        _: &str,
-        _: brokkr_store::Generation,
-        _: &str,
-    ) -> Result<(), StoreError> {
-        Err(self.err())
-    }
-    fn queue_fail_port(
-        &self,
-        _: brokkr_store::EntryId,
-        _: &str,
-        _: brokkr_store::Generation,
-        _: Option<brokkr_store::StartRefusal>,
-        _: std::num::NonZeroU32,
-        _: &str,
-    ) -> Result<brokkr_store::Disposal, StoreError> {
-        Err(self.err())
-    }
     fn try_lock_run(&self, _: &str) -> Result<PortLockOutcome, StoreError> {
-        Err(self.err())
-    }
-    fn try_lock_dispatch(&self) -> Result<PortLockOutcome, StoreError> {
-        Err(self.err())
-    }
-    fn cooldown_rounds(
-        &self,
-        _: &str,
-        _: u64,
-        _: &str,
-    ) -> Result<Vec<brokkr_store::Cooldown>, StoreError> {
-        Err(self.err())
-    }
-    fn cooldown_held_rounds(
-        &self,
-        _: &str,
-        _: u64,
-        _: &str,
-    ) -> Result<std::collections::BTreeMap<u64, brokkr_core::Held>, StoreError> {
-        Err(self.err())
-    }
-    fn effect_lifts(&self, _: &str, _: &str) -> Result<brokkr_store::EffectLifts, StoreError> {
-        Err(self.err())
-    }
-    fn lift_high_water(&self) -> Result<Option<i64>, StoreError> {
-        Err(self.err())
-    }
-    fn append_round(
-        &self,
-        _: brokkr_store::CooldownRound<'_>,
-        _: Option<brokkr_core::Held>,
-    ) -> Result<brokkr_store::RoundAppend, StoreError> {
-        Err(self.err())
-    }
-    fn hold_probe(
-        &self,
-        _: &brokkr_store::ProbeHold<'_>,
-        _: Option<&brokkr_store::LiftGrant>,
-        _: time::OffsetDateTime,
-    ) -> Result<brokkr_store::HeldProbe, StoreError> {
-        Err(self.err())
-    }
-    fn end_probe(
-        &self,
-        _: Option<brokkr_store::HeldProbe>,
-        _: bool,
-        _: time::OffsetDateTime,
-    ) -> Result<(), StoreError> {
-        Err(self.err())
-    }
-    fn settle_probe_holds(
-        &self,
-        _: &str,
-        _: &[String],
-        _: time::OffsetDateTime,
-    ) -> Result<(), StoreError> {
         Err(self.err())
     }
     fn append_clear_fenced(
@@ -214,36 +88,6 @@ impl CoordinationStore for FaultCoord {
     ) -> Result<brokkr_core::envelope::EventEnvelope, StoreError> {
         Err(self.err())
     }
-    fn queue_latch(
-        &self,
-        _: brokkr_store::EntryId,
-        _: &str,
-        _: brokkr_store::Seen,
-        _: brokkr_store::Attribution<'_>,
-    ) -> Result<(), StoreError> {
-        Err(self.err())
-    }
-    fn queue_repin(
-        &self,
-        _: brokkr_store::EntryId,
-        _: &str,
-        _: brokkr_store::Seen,
-        _: brokkr_store::Attribution<'_>,
-    ) -> Result<(), StoreError> {
-        Err(self.err())
-    }
-    fn queue_entry_claim_generation(
-        &self,
-        _: brokkr_store::EntryId,
-    ) -> Result<Option<brokkr_store::Generation>, StoreError> {
-        Err(self.err())
-    }
-    fn queue_entry_claim_lease(
-        &self,
-        _: brokkr_store::EntryId,
-    ) -> Result<Option<(String, brokkr_store::Generation)>, StoreError> {
-        Err(self.err())
-    }
     fn queue_adopt_port_pinned(
         &self,
         _: brokkr_store::EntryId,
@@ -253,10 +97,7 @@ impl CoordinationStore for FaultCoord {
         _: &str,
         _: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
-        match self.0 {
-            CoordFault::ReadErr => Ok(()),
-            _ => Err(self.err()),
-        }
+        self.write_after_read()
     }
     fn queue_spawn_port_pinned(
         &self,
@@ -266,20 +107,7 @@ impl CoordinationStore for FaultCoord {
         _: &str,
         _: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
-        match self.0 {
-            CoordFault::ReadErr => Ok(()),
-            _ => Err(self.err()),
-        }
-    }
-    fn queue_entry_spawned(&self, _: brokkr_store::EntryId) -> Result<bool, StoreError> {
-        Err(self.err())
-    }
-    fn apply_cooldowns_counted(
-        &self,
-        _: &str,
-        _: &[brokkr_core::envelope::EventEnvelope],
-    ) -> Result<brokkr_store::ports::CooldownApply, StoreError> {
-        Err(self.err())
+        self.write_after_read()
     }
     fn mark_cooldown_pending(&self, _: &str, _: u64) -> Result<(), StoreError> {
         Err(self.err())
@@ -306,19 +134,6 @@ impl CoordinationStore for FaultCoord {
         Err(self.err())
     }
     fn pending_cooldown_runs(&self) -> Result<Vec<(String, u64)>, StoreError> {
-        Err(self.err())
-    }
-    fn grant_lifts(
-        &self,
-        _: &[brokkr_store::NewLiftGrant<'_>],
-        _: time::OffsetDateTime,
-    ) -> Result<Vec<brokkr_store::LiftId>, StoreError> {
-        Err(self.err())
-    }
-    fn mark_lift_handled(&self, _: &str, _: &str) -> Result<(), StoreError> {
-        Err(self.err())
-    }
-    fn is_lift_handled(&self, _: &str, _: &str) -> Result<bool, StoreError> {
         Err(self.err())
     }
 }
@@ -397,21 +212,35 @@ impl EventLog for CommitIndetLog {
     }
 }
 
+fn fenced_create_body(run: &str, feature: &str) -> Vec<u8> {
+    serde_json::to_vec(&crate::body::FencedCreateReq {
+        stream: crate::body::StreamReq {
+            run_id: run.into(),
+            manifest: super::manifest(feature),
+            envelopes: vec![],
+        },
+        lease: crate::body::LeaseReq {
+            entry: 1,
+            worker: "w1".into(),
+            generation: 1,
+        },
+    })
+    .unwrap()
+}
+
+fn local_server(dir: &tempfile::TempDir) -> Server<OwnedSqlitePorts> {
+    let store = brokkr_store::Store::open(&dir.path().join("forge.db")).unwrap();
+    Server::new(OwnedSqlitePorts::new(store), config()).unwrap()
+}
+
 /// High 5 (split SessionPorts refusal), High 6 (CreateRunWithEventsFenced
 /// co-guard refusal when session lacks hook), and Medium 4 (typed error
 /// dispatch catches nested `ProjectionLag(LockLost)` and `CommitIndeterminate`).
 #[test]
 fn split_session_ports_refuse_unguarded_writes_and_typed_faults_invalidate_proofs() {
-    use brokkr_store::ports::{OwnedSqlitePorts, SessionPorts};
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-
     let base_dir = tempfile::tempdir().unwrap();
     let base_path = base_dir.path().join("forge.db");
-    let base_ports = OwnedSqlitePorts::new(brokkr_store::Store::open(&base_path).unwrap());
-    let server = Server::new(base_ports, config()).unwrap();
+    let server = local_server(&base_dir);
     let tok = Some(super::secret(Scope::Worker).into_bytes());
 
     // Split SessionPorts with coordination only (like colocated=false PG):
@@ -455,26 +284,12 @@ fn split_session_ports_refuse_unguarded_writes_and_typed_faults_invalidate_proof
     );
     assert_eq!(status, Status::Conflict);
     // CreateRunWithEventsFenced on a split session lacking event_log refuses too.
-    let (status, _) = whole(
-        server.answer_proved(&Request {
-            path: "/v1/event-log/create-run-with-events-fenced".into(),
-            token: tok.clone(),
-            locks: vec![&split_proof],
-            body: serde_json::to_vec(&crate::body::FencedCreateReq {
-                stream: crate::body::StreamReq {
-                    run_id: "run-split".into(),
-                    manifest: super::manifest("split"),
-                    envelopes: vec![],
-                },
-                lease: crate::body::LeaseReq {
-                    entry: 1,
-                    worker: "w1".into(),
-                    generation: 1,
-                },
-            })
-            .unwrap(),
-        }),
-    );
+    let (status, _) = whole(server.answer_proved(&Request {
+        path: "/v1/event-log/create-run-with-events-fenced".into(),
+        token: tok.clone(),
+        locks: vec![&split_proof],
+        body: fenced_create_body("run-split", "split"),
+    }));
     assert_eq!(status, Status::Conflict);
     assert_projection_rebuild_refuses_split_session(&server, &split_proof);
     // Read ops targeting `run-split` on the split session still reach base (not refused as writes).
@@ -505,10 +320,6 @@ fn assert_projection_rebuild_refuses_split_session(
     server: &crate::server::Server<brokkr_store::ports::OwnedSqlitePorts>,
     proof: &crate::body::LockProof,
 ) {
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::wire::WireError;
-
     for (locks, expected) in [
         (
             vec![proof],
@@ -534,12 +345,6 @@ fn assert_projection_rebuild_refuses_split_session(
 /// while still permitting coordination read ops.
 #[test]
 fn split_session_without_coordination_refuses_writes_and_allows_reads() {
-    use brokkr_store::ports::{OwnedSqlitePorts, SessionPorts};
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-
     let base_dir = tempfile::tempdir().unwrap();
     let server = Server::new(
         OwnedSqlitePorts::new(
@@ -605,19 +410,8 @@ fn split_session_without_coordination_refuses_writes_and_allows_reads() {
 /// co-guard hook.
 #[test]
 fn fenced_create_co_guard_refuses_session_without_hook() {
-    use brokkr_store::ports::OwnedSqlitePorts;
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-
     let base_dir = tempfile::tempdir().unwrap();
-    let base_path = base_dir.path().join("forge.db");
-    let server = Server::new(
-        OwnedSqlitePorts::new(brokkr_store::Store::open(&base_path).unwrap()),
-        config(),
-    )
-    .unwrap();
+    let server = local_server(&base_dir);
     let tok = Some(super::secret(Scope::Worker).into_bytes());
 
     let run_dir = tempfile::tempdir().unwrap();
@@ -626,26 +420,12 @@ fn fenced_create_co_guard_refuses_session_without_hook() {
         PortLock::with_session(|| {}, || true, sqlite_session_ports(&run_dir, "nh", None)),
     );
     // Run-session-only fenced create (peer_probe == None) routes cleanly through run_session.
-    let (status, _) = whole(
-        server.answer_proved(&Request {
-            path: "/v1/event-log/create-run-with-events-fenced".into(),
-            token: tok.clone(),
-            locks: vec![&run_no_hook],
-            body: serde_json::to_vec(&crate::body::FencedCreateReq {
-                stream: crate::body::StreamReq {
-                    run_id: "run-no-hook".into(),
-                    manifest: super::manifest("nh"),
-                    envelopes: vec![],
-                },
-                lease: crate::body::LeaseReq {
-                    entry: 1,
-                    worker: "w1".into(),
-                    generation: 1,
-                },
-            })
-            .unwrap(),
-        }),
-    );
+    let (status, _) = whole(server.answer_proved(&Request {
+        path: "/v1/event-log/create-run-with-events-fenced".into(),
+        token: tok.clone(),
+        locks: vec![&run_no_hook],
+        body: fenced_create_body("run-no-hook", "nh"),
+    }));
     assert_eq!(status, Status::Ok);
 
     // Dispatch-session + checked non-session run lock also requires co-guard hook.
@@ -656,50 +436,22 @@ fn fenced_create_co_guard_refuses_session_without_hook() {
     );
     let (run_checked_only, _) =
         server.insert_checked_lock_for_test(LockSubject::Run("run-disp-co".into()), || true);
-    let (status, _) = whole(
-        server.answer_proved(&Request {
-            path: "/v1/event-log/create-run-with-events-fenced".into(),
-            token: tok.clone(),
-            locks: vec![&disp_no_hook, &run_checked_only],
-            body: serde_json::to_vec(&crate::body::FencedCreateReq {
-                stream: crate::body::StreamReq {
-                    run_id: "run-disp-co".into(),
-                    manifest: super::manifest("dco"),
-                    envelopes: vec![],
-                },
-                lease: crate::body::LeaseReq {
-                    entry: 1,
-                    worker: "w1".into(),
-                    generation: 1,
-                },
-            })
-            .unwrap(),
-        }),
-    );
+    let (status, _) = whole(server.answer_proved(&Request {
+        path: "/v1/event-log/create-run-with-events-fenced".into(),
+        token: tok.clone(),
+        locks: vec![&disp_no_hook, &run_checked_only],
+        body: fenced_create_body("run-disp-co", "dco"),
+    }));
     assert_eq!(status, Status::Conflict);
 
     let (disp_checked, _) =
         server.insert_checked_dispatch_for_test(Arc::new(AtomicBool::new(true)));
-    let (status, _) = whole(
-        server.answer_proved(&Request {
-            path: "/v1/event-log/create-run-with-events-fenced".into(),
-            token: tok.clone(),
-            locks: vec![&disp_checked, &run_no_hook],
-            body: serde_json::to_vec(&crate::body::FencedCreateReq {
-                stream: crate::body::StreamReq {
-                    run_id: "run-no-hook".into(),
-                    manifest: super::manifest("nh"),
-                    envelopes: vec![],
-                },
-                lease: crate::body::LeaseReq {
-                    entry: 1,
-                    worker: "w1".into(),
-                    generation: 1,
-                },
-            })
-            .unwrap(),
-        }),
-    );
+    let (status, _) = whole(server.answer_proved(&Request {
+        path: "/v1/event-log/create-run-with-events-fenced".into(),
+        token: tok.clone(),
+        locks: vec![&disp_checked, &run_no_hook],
+        body: fenced_create_body("run-no-hook", "nh"),
+    }));
     assert_eq!(status, Status::Conflict);
 }
 
@@ -707,20 +459,8 @@ fn fenced_create_co_guard_refuses_session_without_hook() {
 /// `CommitIndeterminate` eagerly invalidate the proof via typed matching.
 #[test]
 fn typed_nested_lock_lost_and_commit_indeterminate_invalidate_proofs() {
-    use brokkr_store::ports::{OwnedSqlitePorts, SessionPorts};
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-
     let base_dir = tempfile::tempdir().unwrap();
-    let base_path = base_dir.path().join("forge.db");
-    let server = Server::new(
-        OwnedSqlitePorts::new(brokkr_store::Store::open(&base_path).unwrap()),
-        config(),
-    )
-    .unwrap();
+    let server = local_server(&base_dir);
     let tok = Some(super::secret(Scope::Worker).into_bytes());
     let nested_alive = Arc::new(AtomicBool::new(true));
     let nested_check = Arc::clone(&nested_alive);
@@ -800,13 +540,6 @@ fn typed_nested_lock_lost_and_commit_indeterminate_invalidate_proofs() {
 /// the base coordination port.
 #[test]
 fn proofless_dispatch_hold_is_refused_once_dispatch_guard_is_lost() {
-    use brokkr_store::ports::OwnedSqlitePorts;
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-
     let base_dir = tempfile::tempdir().unwrap();
     let base_path = base_dir.path().join("forge.db");
     let base_ports = OwnedSqlitePorts::new(brokkr_store::Store::open(&base_path).unwrap());
@@ -898,11 +631,6 @@ fn adopt_req_body(entry: i64, generation: i64, expected_lease: &str) -> Vec<u8> 
 fn adopt_port_sync_pending_and_resolve_subjects_read_errors_enforce_touch_only_scoping() {
     use brokkr_store::ports::{ClaimRequest, Judgement};
     use brokkr_store::NewEntry;
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
 
     let local = super::Local::new();
     let gen = local.ports.dispatch_hold(1).unwrap();
@@ -999,10 +727,6 @@ fn assert_spawn_refuses_missing_dispatch_session(
     entry: brokkr_store::EntryId,
     generation: brokkr_store::Generation,
 ) {
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::wire::WireError;
-
     let session_dir = tempfile::tempdir().unwrap();
     let (live_run, _) = server.insert_lock_for_test(
         LockSubject::Run("run-a".into()),
@@ -1045,9 +769,6 @@ fn assert_sync_pending_touch_only(
     lost_b: crate::body::LockProof,
     lost_cd: crate::body::LockProof,
 ) {
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::wire::WireError;
     let sync_all = br#"{"scope":"all"}"#.to_vec();
     for (proof, name) in [(lost_b, "run-b"), (lost_cd, "cooldown")] {
         let (status, body) = whole(server.answer_proved(&Request {
@@ -1075,11 +796,6 @@ fn assert_sync_pending_touch_only(
 /// rather than narrowing subjects.
 #[test]
 fn resolve_subjects_read_errors_fail_closed_with_typed_error() {
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-
     let tok = Some(super::secret(Scope::Worker).into_bytes());
     let adopt_body = |id: i64| adopt_req_body(id, 1, "w1#1");
     let local_err = super::Local::new();
@@ -1167,11 +883,6 @@ fn resolve_subjects_read_errors_fail_closed_with_typed_error() {
 
 #[test]
 fn sync_pending_leaves_runs_added_after_subject_resolution() {
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use brokkr_store::ports::OwnedSqlitePorts;
-
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("forge.db");
     let local = OwnedSqlitePorts::new(brokkr_store::Store::open(&path).unwrap());
@@ -1252,16 +963,7 @@ fn claim_launching_sqlite(
 
 #[test]
 fn adopt_and_spawn_port_refuse_when_link_port_commits_between_resolution_and_write_sqlite() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    use brokkr_store::ports::{CoordinationStore, EventLog, OwnedSqlitePorts};
     use brokkr_store::{QueueRefusal, StoreError};
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
 
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("forge.db");
@@ -1350,13 +1052,6 @@ fn adopt_and_spawn_port_refuse_when_link_port_commits_between_resolution_and_wri
 
 #[test]
 fn rebuild_and_sync_distinguish_held_run_lock_and_multiple_run_sessions() {
-    use brokkr_store::ports::{CoordinationStore, EventLog, OwnedSqlitePorts, PortLock};
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-
     let base_dir = tempfile::tempdir().unwrap();
     let local = OwnedSqlitePorts::new(
         brokkr_store::Store::open(&base_dir.path().join("forge.db")).unwrap(),
@@ -1433,8 +1128,6 @@ fn sync_session_run_lock(
     b: &SyncSessionBackend,
     _run_id: &str,
 ) -> Result<PortLockOutcome, StoreError> {
-    use brokkr_store::ports::{OwnedSqlitePorts, SessionPorts};
-
     let open = || OwnedSqlitePorts::new(brokkr_store::Store::open(&b.db_path).unwrap());
     Ok(PortLockOutcome::Acquired(PortLock::with_session(
         || {},
@@ -1456,10 +1149,6 @@ fn seed_sync_session_served(
     super::Served,
     [String; 3],
 ) {
-    use brokkr_store::ports::OwnedSqlitePorts;
-
-    use crate::server::Server;
-
     // With both proofs, [run_a] is 228 bytes and [run_a, run_b] 236.
     // The 228-byte limit therefore splits into [[run_a], [run_b, run_c]].
     let runs = [
@@ -1495,8 +1184,6 @@ fn assert_session_preflight_blocks_until_second_lock_drops(
     db_path: &std::path::Path,
     runs: &[String; 3],
 ) {
-    use brokkr_store::ports::OwnedSqlitePorts;
-
     let _lock_b = match client.try_lock_run(&runs[1]).unwrap() {
         PortLockOutcome::Acquired(lock) => lock,
         other => panic!("expected lock_b acquired, got {other:?}"),
@@ -1540,13 +1227,6 @@ fn assert_session_preflight_blocks_until_second_lock_drops(
 
 #[test]
 fn sync_pending_check_locks_preflights_session_routing_before_first_chunk_commits() {
-    use brokkr_store::ports::{OwnedSqlitePorts, SessionPorts};
-
-    use super::proof::Request;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-
     let (_dir, db_path, served, runs) = seed_sync_session_served(228, "dead-sess");
     assert_session_preflight_blocks_until_second_lock_drops(
         &served.client(Scope::Worker),
@@ -1587,10 +1267,6 @@ fn sync_pending_check_locks_preflights_session_routing_before_first_chunk_commit
 
 #[test]
 fn sync_pending_relay_preflights_upstream_session_routing_before_first_chunk_commits() {
-    use brokkr_store::ports::OwnedSqlitePorts;
-
-    use crate::server::Server;
-
     // Upstream allows [run_b, run_c] in one request (300B). The relay splits at 228B
     // into [[run_a], [run_b, run_c]].
     let (_dir, db_path, upstream, runs) = seed_sync_session_served(300, "dead-relay-sess");

@@ -1,15 +1,21 @@
 //! Cool-downs, the route fence, probe holds and lifts over HTTP.
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::Held;
-use brokkr_store::ports::{CooldownApply, CoordinationStore, EventLog, NewEvent, OffsetDateTime};
+use brokkr_store::ports::{
+    CooldownApply, CoordinationStore, EventLog, NewEvent, OffsetDateTime, SqliteCoordinationStore,
+};
 use brokkr_store::{CooldownRound, NewLiftGrant, ProbeHold, QueueRefusal, RoundAppend, StoreError};
 use serde_json::json;
 
 use super::{http_refusal, journal, next, over_http, parity, split_parity, start, Dyn, Served};
+use crate::lock_subject::LockSubject;
+use crate::server::{http::Status, Server};
+use crate::wire::WireError;
 use crate::{HttpStore, HttpStoreError, Scope};
 
 fn at(seconds: i64) -> OffsetDateTime {
@@ -444,7 +450,7 @@ fn settling_a_probe_through_two_servers_keeps_probe_hold_unserved_typed() {
 
 #[test]
 fn filtered_sync_over_http_store_delegates_upstream_and_clears_abandoned_writer_marker() {
-    use brokkr_store::ports::{CoordinationStore, EntryPin, EventLog, SqliteCoordinationStore};
+    use brokkr_store::ports::EntryPin;
     use brokkr_store::{EntryId, Generation, QueueRefusal, StoreError};
 
     let upstream = super::Served::split();
@@ -580,15 +586,9 @@ fn answer_worker<B: Send>(
 
 #[test]
 fn chained_sync_pending_carries_checked_run_set_and_refuses_empty_body() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
     use crate::body::{SyncPendingReq, SyncPendingScope};
-    use crate::lock_subject::{subjects_of, LockSubject};
+    use crate::lock_subject::subjects_of;
     use crate::op::Op;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use brokkr_store::ports::SqliteCoordinationStore;
 
     for scope in [
         SyncPendingScope::Runs(vec!["run-a".into()]),
@@ -675,10 +675,6 @@ fn chained_sync_pending_carries_checked_run_set_and_refuses_empty_body() {
 #[test]
 fn upstream_sync_pending_checks_explicit_run_set_against_proofs() {
     use crate::body::{SyncPendingReq, SyncPendingScope};
-    use crate::lock_subject::LockSubject;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
 
     let local = super::Local::new();
     for run in ["run-a", "run-b"] {
@@ -735,21 +731,17 @@ fn upstream_sync_pending_checks_explicit_run_set_against_proofs() {
     );
 }
 
-#[test]
-fn chained_pinned_adopt_and_spawn_refuse_concurrent_link_port_upstream() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    use crate::lock_subject::LockSubject;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-    use brokkr_store::ports::SqliteCoordinationStore;
-
+fn dispatch_clients() -> (Served, HttpStore, HttpStore, brokkr_store::Generation) {
     let upstream = super::Served::split();
     let client = upstream.client(Scope::Worker);
     let admin = upstream.client(Scope::Admin);
     let gen1 = client.dispatch_hold(42).unwrap();
+    (upstream, client, admin, gen1)
+}
+
+#[test]
+fn chained_pinned_adopt_and_spawn_refuse_concurrent_link_port_upstream() {
+    let (upstream, client, admin, gen1) = dispatch_clients();
     let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
     let expected = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
     let (lost_b, _) =
@@ -815,16 +807,10 @@ fn chained_pinned_adopt_and_spawn_refuse_concurrent_link_port_upstream() {
 
 #[test]
 fn http_pinned_adopt_and_spawn_forward_claimed_pin_and_refuse_wrong_run() {
-    use crate::lock_subject::LockSubject;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::{WireEntryPin, WireError};
-    use brokkr_store::ports::{EntryPin, SqliteCoordinationStore};
+    use crate::wire::WireEntryPin;
+    use brokkr_store::ports::EntryPin;
 
-    let upstream = super::Served::split();
-    let client = upstream.client(Scope::Worker);
-    let admin = upstream.client(Scope::Admin);
-    let gen1 = client.dispatch_hold(42).unwrap();
+    let (upstream, client, admin, gen1) = dispatch_clients();
     let adopt_entry = super::locks_session::claim_launching_on(
         &admin,
         &client,
@@ -947,10 +933,7 @@ fn run_proof<B: Send>(
 
 #[test]
 fn pinned_adopt_and_spawn_return_superseded_before_drifted_runs_lost_proof() {
-    use crate::lock_subject::LockSubject;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::{WireEntryPin, WireError};
+    use crate::wire::WireEntryPin;
 
     let (split, gen1, adopt_entry, spawn_entry) = seed_linked_split("run-b-adopt", "run-b-spawn");
     let srv = Server::with_ports(split, super::split_ports, super::config()).unwrap();
@@ -1042,15 +1025,6 @@ fn pinned_adopt_and_spawn_return_superseded_before_drifted_runs_lost_proof() {
 
 #[test]
 fn chained_pinned_adopt_and_spawn_forward_outer_claimed_pin_on_upstream_drift() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    use crate::lock_subject::LockSubject;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::wire::WireError;
-    use brokkr_store::ports::SqliteCoordinationStore;
-
     let (split_a, gen1, adopt_entry, spawn_entry) = seed_linked_split("run-a-adopt", "run-a-spawn");
     let (split_b, gen_b, adopt_b, spawn_b) = seed_linked_split("run-b-adopt", "run-b-spawn");
     assert_eq!((gen1, adopt_entry, spawn_entry), (gen_b, adopt_b, spawn_b));
@@ -1114,12 +1088,6 @@ fn chained_pinned_adopt_and_spawn_forward_outer_claimed_pin_on_upstream_drift() 
 
 #[test]
 fn sync_pending_runs_chunks_past_small_body_max_and_refuses_oversized_single_run() {
-    use crate::lock_subject::LockSubject;
-    use crate::server::http::Status;
-    use crate::server::Server;
-    use crate::HttpStoreError;
-    use brokkr_store::ports::SqliteCoordinationStore;
-
     let run_a = format!("run-{}", "a".repeat(28));
     let run_b = format!("run-{}", "b".repeat(28));
     assert_eq!((run_a.len(), run_b.len()), (32, 32));
@@ -1222,10 +1190,6 @@ pub(super) fn seed_wait_pending_runs(split: &super::Split, runs: &[&str], writer
 
 #[test]
 fn sync_pending_mixed_batch_refuses_up_front_and_relays_typed_error() {
-    use crate::server::Server;
-    use crate::HttpStoreError;
-    use brokkr_store::ports::SqliteCoordinationStore;
-
     let run_a = format!("run-{}", "a".repeat(28));
     let oversized = "r".repeat(50);
     let run_b = format!("run-{}", "b".repeat(28));
@@ -1339,10 +1303,6 @@ fn spawn_bare_413_once(refusal: &'static str) -> (u16, std::thread::JoinHandle<(
 
 #[test]
 fn sync_pending_runs_probes_before_huge_upload_and_handles_bare_413() {
-    use crate::server::Server;
-    use crate::HttpStoreError;
-    use brokkr_store::ports::SqliteCoordinationStore;
-
     // 1. Fresh client with a >12 MiB checked run set against a 128 KiB body_max
     //    probes the bound first so it never hits a transport reset during upload.
     let split = super::Split::new();
@@ -1390,14 +1350,24 @@ fn sync_pending_runs_probes_before_huge_upload_and_handles_bare_413() {
     ));
 }
 
+pub(super) fn assert_lost_pair(client: &HttpStore, run_a: &str, run_b: &str) {
+    let err = client
+        .sync_pending_cooldowns_for(Some(&[run_a.to_owned(), run_b.to_owned()]), &mut |_, _| {
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            super::http_refusal(&err),
+            Some(HttpStoreError::LockLost("sync-pending"))
+        ),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn sync_pending_runs_preflights_held_locks_before_chunked_writes() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    use crate::server::Server;
-    use crate::HttpStoreError;
-    use brokkr_store::ports::{PortLock, PortLockOutcome, SqliteCoordinationStore};
+    use brokkr_store::ports::{PortLock, PortLockOutcome};
 
     struct LockSplit {
         split: super::Split,
@@ -1454,18 +1424,7 @@ fn sync_pending_runs_preflights_held_locks_before_chunked_writes() {
     };
 
     alive_b.store(false, Ordering::SeqCst);
-    let err = client
-        .sync_pending_cooldowns_for(Some(&[run_a.clone(), run_b.clone()]), &mut |_, _| {
-            Ok(Vec::new())
-        })
-        .unwrap_err();
-    assert!(
-        matches!(
-            super::http_refusal(&err),
-            Some(HttpStoreError::LockLost("sync-pending"))
-        ),
-        "{err:?}"
-    );
+    assert_lost_pair(&client, &run_a, &run_b);
     let check = SqliteCoordinationStore::open(&served.path).unwrap();
     let mut pending = check.pending_cooldown_runs().unwrap();
     pending.sort();
@@ -1484,13 +1443,9 @@ fn sync_pending_runs_preflights_held_locks_before_chunked_writes() {
 #[test]
 fn sync_pending_runs_refreshes_stale_cached_body_max_after_server_restart() {
     use std::net::{TcpListener, TcpStream};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
     use std::thread;
 
-    use crate::server::Server;
-    use crate::HttpStoreError;
-    use brokkr_store::ports::{FsEventLog, SqliteCoordinationStore, SqliteProjectionStore};
+    use brokkr_store::ports::{FsEventLog, SqliteProjectionStore};
 
     let dir = tempfile::tempdir().unwrap();
     let open_ports = || {
@@ -1588,52 +1543,14 @@ fn spawn_headerless_bounded(
     std::sync::Arc<std::sync::atomic::AtomicBool>,
     std::thread::JoinHandle<()>,
 ) {
-    use std::net::TcpListener;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    use crate::body::Refusal;
-    use crate::server::{http, Reply};
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_srv = Arc::clone(&stop);
-    let handle = std::thread::spawn(move || {
-        for incoming in listener.incoming() {
-            if stop_srv.load(Ordering::SeqCst) {
-                break;
-            }
-            let Ok(mut stream) = incoming else { break };
-            match http::read_request(&mut stream, body_max, |_| false) {
-                Ok(req) => match server.answer(&req, uuid::Uuid::new_v4()) {
-                    Reply::Whole(status, body) => {
-                        let _ = http::write_answer(&mut stream, status, &body, None);
-                    }
-                    Reply::Held(_) => unreachable!("sync test never holds locks"),
-                },
-                Err(unread) => {
-                    let (status, text) = unread.answer();
-                    let body = serde_json::to_vec(&Refusal {
-                        refusal: text.to_owned(),
-                    })
-                    .unwrap();
-                    let _ = http::write_answer(&mut stream, status, &body, None);
-                }
-            }
-        }
-    });
-    (addr, stop, handle)
+    super::sync_pending::spawn_tcp_loop(move |stream| {
+        super::sync_pending::serve_headerless(&server, stream, body_max);
+    })
 }
 
 #[test]
 fn sync_pending_runs_adapts_against_headerless_server_past_small_body_max() {
     use std::net::TcpStream;
-    use std::sync::atomic::Ordering;
-
-    use crate::server::Server;
-    use crate::HttpStoreError;
-    use brokkr_store::ports::SqliteCoordinationStore;
 
     let run_a = format!("run-{}", "a".repeat(28));
     let run_b = format!("run-{}", "b".repeat(28));

@@ -243,17 +243,21 @@ fn a_checked_claim_reaches_the_backend_through_two_servers() {
     let entry = enqueue(&j, "work", 0, &[]);
     let ask = ask("worker", generation);
 
-    let refusal = client.claim_next_checked(
-        &ask,
-        &mut |_| Judgement::Latch("drift".into()),
-        &mut |count| {
-            assert_eq!(count, 1);
-            Err(QueueRefusal::UnknownEntry(EntryId(99)).into())
-        },
-    );
+    let mut checks = Vec::new();
+    let refusal = client
+        .claim_next_checked(
+            &ask,
+            &mut |_| Judgement::Latch("drift".into()),
+            &mut |count| {
+                checks.push(count);
+                Err(QueueRefusal::UnknownEntry(EntryId(99)).into())
+            },
+        )
+        .unwrap_err();
+    assert_eq!(checks, [1]);
     assert!(matches!(
         refusal,
-        Err(StoreError::Queue(QueueRefusal::UnknownEntry(EntryId(99))))
+        StoreError::Queue(QueueRefusal::UnknownEntry(EntryId(99)))
     ));
     assert_eq!(client.queue_entry(entry).unwrap().latch, None);
 

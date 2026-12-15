@@ -1690,7 +1690,6 @@ fn pg_fenced_append_checked_never_checks_cooldown_append_lock() {
     let srv = MockPgServer::start();
     let cfg = srv.config();
     let store = PgStore::connect(&cfg).unwrap();
-    let coord = PgCoordinationStore::connect(&cfg).unwrap();
     let now = brokkr_store::ports::OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
     let env = NewEvent {
         event_type: EventType::EffectStarted,
@@ -1702,8 +1701,11 @@ fn pg_fenced_append_checked_never_checks_cooldown_append_lock() {
     .seal("run-pg-fence", 1, "ev-1".into(), ZERO_HASH);
 
     let dyn_journal = PgStore::connect(&srv.config()).unwrap().into_dyn_journal();
-    let _ = &coord;
     let mut lock_checks = 0usize;
+    let mut missing_lock = || {
+        lock_checks += 1;
+        Err(StoreError::Io(std::io::Error::other("cooldown lock lost")))
+    };
     for backend in [
         &store as &dyn CoordinationStore,
         dyn_journal.coordination().as_ref(),
@@ -1715,10 +1717,7 @@ fn pg_fenced_append_checked_never_checks_cooldown_append_lock() {
                 &[("anthropic", "messages")],
                 now,
                 &mut |_, _| Ok(Vec::new()),
-                CooldownLockCheck::Callback(&mut || {
-                    lock_checks += 1;
-                    Err(StoreError::Io(std::io::Error::other("cooldown lock lost")))
-                }),
+                CooldownLockCheck::Callback(&mut missing_lock),
                 &mut || Ok(env.clone()),
             )
             .unwrap();
@@ -1728,10 +1727,7 @@ fn pg_fenced_append_checked_never_checks_cooldown_append_lock() {
                 .sync_pending_cooldowns_checked(
                     None,
                     &mut |_, _| Ok(Vec::new()),
-                    CooldownLockCheck::Callback(&mut || {
-                        lock_checks += 1;
-                        Err(StoreError::Io(std::io::Error::other("cooldown lock lost")))
-                    })
+                    CooldownLockCheck::Callback(&mut missing_lock)
                 )
                 .unwrap(),
             0
@@ -1832,20 +1828,30 @@ fn pg_rebuild_checks_a_run_present_only_in_projected_events() {
         .unwrap();
     srv.db.lock().unwrap().proj_runs.remove("run-a").unwrap();
 
+    let mut checked = Vec::new();
     let err = store
         .rebuild_from_checked(
             &store,
-            RebuildCheck::Callback(&mut |run_id| {
-                assert_eq!(run_id, "run-a");
+            RebuildCheck::Callback(&mut |id| {
+                checked.push(id.to_owned());
                 Err(StoreError::UnknownHead { seq: 47 })
             }),
         )
         .unwrap_err();
+    assert_eq!(checked, ["run-a"]);
     assert!(matches!(err, StoreError::UnknownHead { seq: 47 }));
     assert_eq!(
         srv.db.lock().unwrap().proj_events.keys().next(),
         Some(&("run-a".to_string(), 1))
     );
+}
+
+pub(crate) fn assert_responses_cooling(store: &PgStore) {
+    assert!(store
+        .active_cooldowns("2026-12-10T00:00:02Z")
+        .unwrap()
+        .iter()
+        .any(|c| c.provider == "openai" && c.route == "responses"));
 }
 
 pub(crate) fn seed_fenced_wait_pair(
@@ -1927,11 +1933,7 @@ fn pg_fenced_append_on_wait_route_avoids_self_deadlock_and_distinguishes_locks()
         store.head("run-same").unwrap(),
         (wait_same.seq, wait_same.event_hash)
     );
-    assert!(store
-        .active_cooldowns("2026-12-10T00:00:02Z")
-        .unwrap()
-        .iter()
-        .any(|c| c.provider == "openai" && c.route == "responses"));
+    assert_responses_cooling(&store);
     let (coord_conn, event_conn, same_locks) = srv.fence_lock_connections();
     assert_eq!(coord_conn, event_conn);
     assert_eq!(
