@@ -1821,38 +1821,41 @@ fn fs_fenced_create_refuses_rename_when_dispatch_guard_lost_at_create_lock() {
         "2026-12-14T00:00:00Z",
     );
 
-    // Hold `.create.lock` while fenced create blocks on it, drop the dispatch
-    // guard liveness flag, then release `.create.lock`.
+    // Drop the dispatch guard liveness flag deterministically AFTER `.create.lock`
+    // is acquired and BEFORE the commit-guard check and `fs::rename` publish.
     let held = Arc::new(AtomicBool::new(true));
-    let held_for_thread = Arc::clone(&held);
-    let create_lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(root.join(".create.lock"))
-        .unwrap();
-    create_lock.lock().unwrap();
-
-    let root_for_thread = root.clone();
-    let handle = std::thread::spawn(move || {
-        let log = FsEventLog::open(&root_for_thread).unwrap();
-        let lease = crate::ports::ClaimLease {
-            entry: EntryId(1),
-            worker: "w1",
-            generation: Generation(1),
-        };
-        crate::with_sqlite_commit_guard(
-            move || held_for_thread.load(Ordering::SeqCst),
-            || log.create_run_with_events_fenced("r-fs-guard", &manifest, &[ev], lease),
-        )
+    let held_for_hook = Arc::clone(&held);
+    let held_for_guard = Arc::clone(&held);
+    let hook_ran = Arc::new(AtomicBool::new(false));
+    let hook_ran_for_hook = Arc::clone(&hook_ran);
+    let lock_path = root.join(".create.lock");
+    log.set_before_publish_hook(move || {
+        let lock_fd = std::fs::File::options()
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        assert!(matches!(
+            lock_fd.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        held_for_hook.store(false, Ordering::SeqCst);
+        hook_ran_for_hook.store(true, Ordering::SeqCst);
     });
 
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    held.store(false, Ordering::SeqCst);
-    drop(create_lock);
-
-    let err = handle.join().unwrap().unwrap_err();
+    let lease = crate::ports::ClaimLease {
+        entry: EntryId(1),
+        worker: "w1",
+        generation: Generation(1),
+    };
+    let err = crate::with_sqlite_commit_guard(
+        move || held_for_guard.load(Ordering::SeqCst),
+        || log.create_run_with_events_fenced("r-fs-guard", &manifest, &[ev], lease),
+    )
+    .unwrap_err();
+    assert!(
+        hook_ran.load(Ordering::SeqCst),
+        "before_publish hook must execute after `.create.lock`"
+    );
     assert!(matches!(err, StoreError::LockLost), "got {err:?}");
     assert!(!root.join("r-fs-guard").exists());
     assert!(matches!(

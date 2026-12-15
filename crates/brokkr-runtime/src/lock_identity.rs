@@ -48,11 +48,12 @@ impl LockIdentity {
         Ok(Self { canonical, inode })
     }
 
-    /// Re-probe the journal at `self.canonical` after taking a lock `flock`,
-    /// refusing hard links (`HardLinkRefused`), probe errors, or any inode
-    /// replacement (`JournalIdentityChanged`) (decision 0156 ruling 7).
+    /// Re-resolve the caller's original `display_path` and re-probe its target
+    /// after taking a lock `flock`, refusing hard links (`HardLinkRefused`),
+    /// probe errors, symlink-alias retargeting, or any inode replacement
+    /// (`JournalIdentityChanged`) (decision 0156 ruling 7).
     pub(crate) fn verify_unchanged(&self, display_path: &Path) -> Result<(), StoreError> {
-        if probe_sqlite_path(&self.canonical, display_path)? != self.inode {
+        if Self::of(display_path)? != *self {
             return Err(StoreError::JournalIdentityChanged(
                 display_path.to_path_buf(),
             ));
@@ -393,5 +394,37 @@ mod tests {
             err_swap.to_string().contains("changed identity"),
             "{err_swap}"
         );
+    }
+
+    #[test]
+    fn run_lock_refuses_symlink_alias_retargeted_before_flock() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.db");
+        let b = dir.path().join("b.db");
+        let alias = dir.path().join("alias.db");
+        drop(Store::open(&a).unwrap());
+        drop(Store::open(&b).unwrap());
+        std::os::unix::fs::symlink(&a, &alias).unwrap();
+
+        // Hold the run lock on B, then start acquiring through alias -> A and
+        // retarget alias -> B before the flock while leaving A intact.
+        let held_b = try_lock_run_file(&b, "r-alias").unwrap();
+        assert!(matches!(
+            held_b,
+            brokkr_store::ports::PortLockOutcome::Acquired(_)
+        ));
+        let err = run_lock::locked_at_with(&alias, "r-alias", || {
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(&b, &alias).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                run_lock::RunLockError::JournalIdentityChanged(ref p) if p == &alias
+            ),
+            "expected JournalIdentityChanged when alias retargets to B, got: {err:?}"
+        );
+        drop(held_b);
     }
 }
