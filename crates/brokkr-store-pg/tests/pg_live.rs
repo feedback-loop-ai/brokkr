@@ -1,11 +1,17 @@
 //! Live PostgreSQL integration suite gated on `BROKKR_TEST_PG_URL`.
 //!
-//! When `BROKKR_TEST_PG_URL` is unset, the non-ignored tests (and the ignored
-//! `live_pg_workers_enqueue_and_claim_disjoint_entries_in_one_database`)
-//! return cleanly so offline `cargo test --workspace` runs without an external
-//! PostgreSQL daemon; `live_pg_queue_merge_releases_merged_wait_and_survives_reread`
-//! stays `#[ignore]` and fails naming `BROKKR_TEST_PG_URL` if selected
-//! without it.
+//! Without `BROKKR_TEST_PG_URL`, the non-ignored tests and the following
+//! ignored tests return cleanly when selected:
+//! `live_pg_workers_enqueue_and_claim_disjoint_entries_in_one_database`,
+//! `live_pg_split_schema_fence_holds_after_dead_fence_connection`,
+//! `live_pg_split_role_and_least_privilege_without_pg_control_system`,
+//! `live_pg_shared_tx_rolls_back_and_projection_failure_reports_rolled_back`,
+//! `live_pg_split_role_takeover_holds_after_dead_fence_connection`,
+//! `live_pg_multi_address_takeover_holds_after_dead_fence_connection` and
+//! `live_pg_cloned_cluster_takeover_holds_after_dead_fence_connection`.
+//! The last two also require `BROKKR_TEST_PG_URL_2` and return early without it;
+//! `live_pg_queue_merge_releases_merged_wait_and_survives_reread` stays
+//! `#[ignore]` and fails naming `BROKKR_TEST_PG_URL` if selected without it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
@@ -1339,7 +1345,10 @@ impl Drop for LiveMultiTargetProxy {
 #[test]
 #[ignore = "needs two live PostgreSQL targets named by BROKKR_TEST_PG_URL and BROKKR_TEST_PG_URL_2"]
 fn live_pg_multi_address_takeover_holds_after_dead_fence_connection() {
-    let (Some(cfg_a), Some(cfg_b)) = (live_pg_config(), live_pg_secondary_config()) else {
+    let Some(cfg_a) = live_pg_config() else {
+        return;
+    };
+    let Some(cfg_b) = live_pg_secondary_config() else {
         return;
     };
     // Create the exact same schema name on both independent servers and assert
@@ -1382,7 +1391,10 @@ fn live_pg_multi_address_takeover_holds_after_dead_fence_connection() {
 #[test]
 #[ignore = "needs primary and cloned PostgreSQL targets named by BROKKR_TEST_PG_URL and BROKKR_TEST_PG_URL_2"]
 fn live_pg_cloned_cluster_takeover_holds_after_dead_fence_connection() {
-    let (Some(cfg_orig), Some(cfg_clone)) = (live_pg_config(), live_pg_secondary_config()) else {
+    let Some(cfg_orig) = live_pg_config() else {
+        return;
+    };
+    let Some(cfg_clone) = live_pg_secondary_config() else {
         return;
     };
     // Create the exact same schema name on both primary and cloned servers and
