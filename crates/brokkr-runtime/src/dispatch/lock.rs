@@ -369,7 +369,7 @@ pub fn take_port_dispatch(
         let identity = LockIdentity::of(path)?;
         let held = match acquire_local_dispatch(
             &identity,
-            &identity.canonical,
+            path,
             |p| lock_file::opened(CWD, p),
             || journal.coordination().dispatch_holder(),
         )? {

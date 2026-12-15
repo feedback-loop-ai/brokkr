@@ -140,7 +140,12 @@ pub(crate) fn resolve_subjects(
             Err(err) => return Err(err),
         }
     }
-    if op == Op::Cooldown(CooldownOp::SyncPending) {
+    if op == Op::Cooldown(CooldownOp::SyncPending)
+        && matches!(
+            lock_subject::sync_pending_scope(body),
+            Some(crate::body::SyncPendingScope::All)
+        )
+    {
         let pending = coordination.pending_cooldown_runs()?;
         if !pending.is_empty() {
             subjects.cooldown = true;
