@@ -34,7 +34,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::PgError;
-use crate::fence_epochs::require_shared_fence_epochs_clear_tx;
+use crate::fence_epochs::{require_shared_fence_epochs_clear_tx, FenceEpochState};
 use crate::wire::{PgClient, PgRow};
 
 pub(crate) const SELECT_SESSION_CONTEXT_SQL: &str =
@@ -42,6 +42,16 @@ pub(crate) const SELECT_SESSION_CONTEXT_SQL: &str =
 const TRY_ADVISORY_LOCK_SQL: &str = "SELECT pg_try_advisory_lock($1::bigint)";
 const ADVISORY_UNLOCK_SQL: &str = "SELECT pg_advisory_unlock($1::bigint)";
 pub(crate) const PING_FENCE_SQL: &str = "SELECT 1 AS brokkr_fence_alive";
+/// Fixed 64-bit PostgreSQL transaction advisory lock key (`"brokbind"`)
+/// serializing first-time binding of a coordination store to its event log.
+const COORD_BINDING_LOCK_KEY: i64 = 0x6272_6f6b_6269_6e64;
+const ACQUIRE_BINDING_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)";
+const SELECT_COORD_BINDING_SQL: &str = "SELECT token, event_database, event_schema, same_live_server FROM brokkr_coordination_binding WHERE singleton = 1";
+const INSERT_COORD_BINDING_SQL: &str = "INSERT INTO brokkr_coordination_binding (singleton, token, event_database, event_schema, same_live_server) VALUES (1, $1, $2, $3, $4::integer)";
+const INSERT_EVENT_LOG_BINDING_SQL: &str =
+    "INSERT INTO brokkr_event_log_bindings (token) VALUES ($1) ON CONFLICT (token) DO NOTHING";
+const SELECT_EVENT_LOG_BINDING_SQL: &str =
+    "SELECT 1 FROM brokkr_event_log_bindings WHERE token = $1";
 
 static NEXT_LIVE_GROUP: AtomicU64 = AtomicU64::new(1);
 
@@ -111,7 +121,9 @@ impl PgHandleIdentity {
 pub(crate) struct OwnedEventLogLink {
     pub(crate) store_id: Uuid,
     pub(crate) client: Arc<Mutex<PgClient>>,
-    pub(crate) colocated: bool,
+    /// True when coordination and event-log `brokkr_fence_epochs` are the same
+    /// physical table (same live server, database, and schema, even across roles).
+    pub(crate) same_epoch_table: bool,
 }
 
 /// Expected epoch token recorded at fence acquisition for one fenced route.
@@ -212,6 +224,70 @@ pub(crate) fn prove_same_live_server_with_nonce(
         query_bool(client_b, ADVISORY_UNLOCK_SQL, &param)?;
     }
     Ok(confirmed)
+}
+
+fn verify_existing_event_log_binding(
+    row: &PgRow,
+    event_log: &mut PgClient,
+    event_session: &PgSessionContext,
+    same_server_flag: i64,
+) -> Result<(), PgError> {
+    let bound_token = row.get_str(0)?;
+    let bound_db = row.get_str(1)?;
+    let bound_schema = row.get_str(2)?;
+    let bound_same = row.get_i64(3)?;
+    if bound_db != event_session.database
+        || bound_schema != event_session.schema
+        || bound_same != same_server_flag
+    {
+        return Err(TopologyRefusal::EventLogMismatch.into());
+    }
+    let present = event_log.query(SELECT_EVENT_LOG_BINDING_SQL, &[Some(bound_token)])?;
+    if present.rows.is_empty() {
+        return Err(TopologyRefusal::EventLogMismatch.into());
+    }
+    Ok(())
+}
+
+/// Bind `coordination` to the single event log `event_log` on first link, or
+/// verify that `event_log` is the exact event log `coordination` already serves
+/// (decision 0156, 2026-12-15 second ruling).
+pub(crate) fn bind_or_verify_event_log(
+    event_log: &mut PgClient,
+    event_session: &PgSessionContext,
+    coordination: &mut PgClient,
+    same_live_server: bool,
+) -> Result<(), PgError> {
+    let lock_key = COORD_BINDING_LOCK_KEY.to_string();
+    let same_server_flag = i64::from(same_live_server);
+    let same_server_str = same_server_flag.to_string();
+    coordination.in_transaction(
+        |tx| {
+            tx.query(ACQUIRE_BINDING_LOCK_SQL, &[Some(lock_key.as_str())])?;
+            let existing = tx.query(SELECT_COORD_BINDING_SQL, &[])?;
+            if let Some(row) = existing.rows.first() {
+                return verify_existing_event_log_binding(
+                    row,
+                    event_log,
+                    event_session,
+                    same_server_flag,
+                );
+            }
+            let token = Uuid::new_v4().to_string();
+            event_log.query(INSERT_EVENT_LOG_BINDING_SQL, &[Some(token.as_str())])?;
+            tx.query(
+                INSERT_COORD_BINDING_SQL,
+                &[
+                    Some(token.as_str()),
+                    Some(event_session.database.as_str()),
+                    Some(event_session.schema.as_str()),
+                    Some(same_server_str.as_str()),
+                ],
+            )?;
+            Ok(())
+        },
+        |err| err,
+    )
 }
 
 /// Projection apply deferred until the shared event transaction commits, so a
@@ -393,6 +469,29 @@ pub(crate) fn poison_shared_fence_for_handle(identity: &PgHandleIdentity, run_id
     });
 }
 
+/// Advance the active fence's expected route epochs after the fence's own wait
+/// append bumped them, so a subsequent append in the same callback accepts the
+/// fence's own bump rather than mistaking it for peer proof loss.
+pub(crate) fn advance_active_expected_epochs(
+    run_id: &str,
+    bumped: &BTreeMap<String, FenceEpochState>,
+) {
+    ACTIVE_FENCE_TX.with(|active| {
+        let mut guard = active.borrow_mut();
+        let fence = guard
+            .as_mut()
+            .expect("active fence present after fenced append");
+        debug_assert_eq!(fence.run_id, run_id);
+        for (subject, state) in bumped {
+            fence
+                .expected_epochs
+                .get_mut(subject)
+                .expect("covered fenced route present in expected_epochs")
+                .epoch = state.epoch;
+        }
+    });
+}
+
 /// Record that a split-topology event append durably committed for `run_id`
 /// during the active fence.
 pub(crate) fn mark_split_event_committed(run_id: &str) {
@@ -523,12 +622,12 @@ pub(crate) fn try_projection_with_active_tx(
         let Some(fence) = guard.as_mut().filter(|f| f.run_id == run_id) else {
             return Ok(false);
         };
-        if !fence.shared_event_written {
-            return Ok(false);
-        }
         if identity.store_id != Some(fence.store_id) {
             fence.poisoned = true;
             return Err(TopologyRefusal::MixedStoreHandles.into());
+        }
+        if !fence.shared_event_written {
+            return Ok(false);
         }
         if !identity.is_shared_with(&fence.coord_identity) {
             fence.deferred_projections.push(DeferredProjection {

@@ -69,6 +69,7 @@ pub(crate) enum WireError {
 pub(crate) enum WireTopologyRefusal {
     MixedStoreHandles,
     NestedRouteFence,
+    EventLogMismatch,
 }
 
 impl From<brokkr_store::TopologyRefusal> for WireTopologyRefusal {
@@ -76,6 +77,7 @@ impl From<brokkr_store::TopologyRefusal> for WireTopologyRefusal {
         match refusal {
             brokkr_store::TopologyRefusal::MixedStoreHandles => Self::MixedStoreHandles,
             brokkr_store::TopologyRefusal::NestedRouteFence => Self::NestedRouteFence,
+            brokkr_store::TopologyRefusal::EventLogMismatch => Self::EventLogMismatch,
         }
     }
 }
@@ -85,6 +87,7 @@ impl From<WireTopologyRefusal> for brokkr_store::TopologyRefusal {
         match refusal {
             WireTopologyRefusal::MixedStoreHandles => Self::MixedStoreHandles,
             WireTopologyRefusal::NestedRouteFence => Self::NestedRouteFence,
+            WireTopologyRefusal::EventLogMismatch => Self::EventLogMismatch,
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use std::io;
 
-use brokkr_store::StoreError;
+use brokkr_store::{StoreError, TopologyRefusal};
 use thiserror::Error;
 
 /// SQLSTATE for PostgreSQL unique-constraint violations (`unique_violation`).
@@ -31,6 +31,8 @@ pub enum PgError {
         message: String,
         constraint: Option<String>,
     },
+    #[error(transparent)]
+    UnsupportedTopology(#[from] TopologyRefusal),
 }
 
 impl PgError {
@@ -44,7 +46,8 @@ impl PgError {
             | PgError::Protocol(_)
             | PgError::Auth(_)
             | PgError::TransactionAborted
-            | PgError::IncompatibleSchema(_) => None,
+            | PgError::IncompatibleSchema(_)
+            | PgError::UnsupportedTopology(_) => None,
         }
     }
 
@@ -52,6 +55,7 @@ impl PgError {
     pub fn into_store_error(self) -> StoreError {
         match self {
             PgError::Io(err) => StoreError::Io(err),
+            PgError::UnsupportedTopology(refusal) => StoreError::UnsupportedTopology(refusal),
             other => StoreError::Io(io::Error::other(other)),
         }
     }

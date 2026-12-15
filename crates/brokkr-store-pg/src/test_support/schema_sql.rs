@@ -167,15 +167,47 @@ pub(super) fn exec_schema(
         };
         return Some(Ok((vec![], format!("UPDATE {affected}"))));
     }
-    if let Some(rest) = norm.strip_prefix("ALTER TABLE ") {
-        let parts: Vec<&str> = rest.split_whitespace().collect();
-        if let [table, "ADD", "COLUMN", "IF", "NOT", "EXISTS", column, ..] = parts.as_slice() {
+    exec_schema_alter(db, schema_override, norm)
+}
+
+fn exec_schema_alter(db: &mut MockDb, schema_override: Option<&str>, norm: &str) -> Option<SqlRes> {
+    if norm == "UPDATE brokkr_fence_epochs SET cooldown_until = NULL WHERE cooldown_until = 0" {
+        let schema = resolved_schema(db, schema_override).unwrap_or_else(|| "public".into());
+        let mut count = 0usize;
+        for ((s, _), val) in &mut db.fence_cooldown_until {
+            if s == &schema && *val == Some(0) {
+                *val = None;
+                count += 1;
+            }
+        }
+        return Some(Ok((vec![], format!("UPDATE {count}"))));
+    }
+    let rest = norm.strip_prefix("ALTER TABLE ")?;
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    match parts.as_slice() {
+        [table, "ADD", "COLUMN", "IF", "NOT", "EXISTS", column, ..] => {
             db.omit_columns
                 .remove(&((*table).to_string(), (*column).to_string()));
-            return Some(Ok((vec![], "ALTER TABLE".into())));
+            Some(Ok((vec![], "ALTER TABLE".into())))
         }
+        [table, "DROP", "CONSTRAINT", "IF", "EXISTS", cname] => {
+            db.override_check_defs
+                .remove(&((*table).to_string(), (*cname).to_string()));
+            Some(Ok((vec![], "ALTER TABLE".into())))
+        }
+        [table, "ADD", "CONSTRAINT", cname, "CHECK", ..] => {
+            db.omit_checks
+                .remove(&((*table).to_string(), (*cname).to_string()));
+            Some(Ok((vec![], "ALTER TABLE".into())))
+        }
+        [table, "ALTER", "COLUMN", column, "DROP", "NOT", "NULL"] => {
+            db.override_column_meta
+                .remove(&((*table).to_string(), (*column).to_string()));
+            Some(Ok((vec![], "ALTER TABLE".into())))
+        }
+        [_, "ALTER", "COLUMN", _, "DROP", "DEFAULT"] => Some(Ok((vec![], "ALTER TABLE".into()))),
+        _ => None,
     }
-    None
 }
 
 fn exec_schema_columns(db: &MockDb, table: &str) -> SqlRes {
@@ -227,7 +259,11 @@ pub(super) fn exec_emptiness_probe(db: &MockDb, norm: &str) -> Option<SqlRes> {
     Some(Ok((rows, "SELECT".into())))
 }
 
-pub(super) fn exec_ddl_or_lock(db: &mut MockDb, norm: &str) -> Option<SqlRes> {
+pub(super) fn exec_ddl_or_lock(
+    db: &mut MockDb,
+    schema_override: Option<&str>,
+    norm: &str,
+) -> Option<SqlRes> {
     if norm.starts_with("CREATE INDEX") {
         let missing_priority = norm.contains("brokkr_queue_entries")
             && db
@@ -246,10 +282,8 @@ pub(super) fn exec_ddl_or_lock(db: &mut MockDb, norm: &str) -> Option<SqlRes> {
             .split_whitespace()
             .next()
             .expect("CREATE INDEX names an index");
-        let schema = db
-            .search_path
-            .current_schema()
-            .expect("mock search_path has a current schema");
+        let schema =
+            resolved_schema(db, schema_override).expect("mock search_path has a current schema");
         db.index_defs
             .insert((schema, name.to_string()), norm.to_string());
         return Some(Ok((vec![], "CREATE INDEX".into())));

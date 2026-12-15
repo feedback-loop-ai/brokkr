@@ -64,6 +64,8 @@ mod coord_tests;
 #[cfg(test)]
 mod doctor_tests;
 #[cfg(test)]
+mod fence_r17_tests;
+#[cfg(test)]
 mod fence_split_tests;
 #[cfg(test)]
 mod fence_tests;
@@ -157,6 +159,7 @@ impl PgStore {
         clients: [PgClient; 3],
         identities: [Arc<PgHandleIdentity>; 3],
         colocated_coordination: bool,
+        same_epoch_table: bool,
     ) -> Self {
         let [event_log, projections, coordination] = clients;
         let [event_identity, proj_identity, coord_identity] = identities;
@@ -164,7 +167,7 @@ impl PgStore {
         let event_link = OwnedEventLogLink {
             store_id,
             client: Arc::clone(&event_log),
-            colocated: colocated_coordination,
+            same_epoch_table,
         };
         Self {
             event_config: Box::new(event_cfg.clone()),
@@ -200,15 +203,24 @@ impl PgStore {
                 coordination_cfg,
                 ConnectMode::Initialize,
             )?;
-        let store_id = uuid::Uuid::new_v4();
-        let coord_identity = PgHandleIdentity::for_store(store_id, coord_session);
-        let (event_identity, colocated_coordination) = fence::link_live_identity(
-            store_id,
+        let same_live_server = fence::prove_same_live_server(&mut event_log, &mut coordination)?;
+        fence::bind_or_verify_event_log(
             &mut event_log,
-            event_session,
+            &event_session,
             &mut coordination,
-            &coord_identity,
+            same_live_server,
         )?;
+        let store_id = uuid::Uuid::new_v4();
+        let same_epoch_table = same_live_server
+            && event_session.database == coord_session.database
+            && event_session.schema == coord_session.schema;
+        let colocated_coordination = same_epoch_table && event_session.user == coord_session.user;
+        let coord_identity = PgHandleIdentity::for_store(store_id, coord_session);
+        let event_identity = if colocated_coordination {
+            PgHandleIdentity::in_group_for_store(store_id, coord_identity.live_group, event_session)
+        } else {
+            PgHandleIdentity::for_store(store_id, event_session)
+        };
         let (proj_identity, _) = fence::link_live_identity(
             store_id,
             &mut projections,
@@ -223,6 +235,7 @@ impl PgStore {
             [event_log, projections, coordination],
             [event_identity, proj_identity, coord_identity],
             colocated_coordination,
+            same_epoch_table,
         ))
     }
 
@@ -242,6 +255,7 @@ impl PgStore {
                 PgHandleIdentity::for_store(store_id, proj_session),
                 PgHandleIdentity::for_store(store_id, coord_session),
             ],
+            false,
             false,
         ))
     }

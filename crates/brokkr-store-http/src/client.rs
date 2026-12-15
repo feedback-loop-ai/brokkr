@@ -96,6 +96,7 @@ thread_local! {
     static LOST_PROOFS: RefCell<Vec<(u64, Vec<LockSubject>)>> = const { RefCell::new(Vec::new()) };
     static LOCK_SCOPE: RefCell<Option<LockScope>> = const { RefCell::new(None) };
     static SERVED_LOG_ID: Cell<Option<Uuid>> = const { Cell::new(None) };
+    static ACTIVE_HTTP_FENCE: Cell<bool> = const { Cell::new(false) };
 }
 
 struct ScopeGuard(Option<LockScope>);
@@ -189,6 +190,7 @@ impl StandingFence<'_> {
 
 impl Drop for StandingFence<'_> {
     fn drop(&mut self) {
+        ACTIVE_HTTP_FENCE.set(false);
         let mut fences = self.store.fences();
         let at = self.position(&fences);
         fences.remove(at);
@@ -337,6 +339,10 @@ impl HttpStore {
         routes: FenceReq,
         append: impl FnOnce() -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
+        if ACTIVE_HTTP_FENCE.get() {
+            return Err(brokkr_store::TopologyRefusal::NestedRouteFence.into());
+        }
+        ACTIVE_HTTP_FENCE.set(true);
         let thread = thread::current().id();
         self.fences().push(Fence {
             thread,

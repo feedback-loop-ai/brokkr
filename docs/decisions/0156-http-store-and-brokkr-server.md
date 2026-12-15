@@ -159,6 +159,13 @@ through JSON and back and compare variant and text.
    components), and nested route fences on one thread. Each PostgreSQL
    component carries its owning store's instance identity so mixed handles are
    refused at construction where decidable and at the fenced append otherwise.
+   Operator ruling, 2026-12-15 (second): one event log per coordination store —
+   a coordination store records the identity of the single event log it serves
+   (a server-and-database identity proven as this branch already does, plus the
+   schema). The first store that links establishes the binding; a store whose
+   event log differs is refused with a typed error (`TopologyRefusal::EventLogMismatch`),
+   at connect. A fleet shares both the event log and the coordination store,
+   through `brokkr serve`.
 3. **The cool-down sync** runs on the server, over its own event log.
 4. **Locks are held by their connection.** An acquired lock is answered
    with a newline-terminated first line and a connection identifier in
