@@ -411,15 +411,42 @@ fn the_work_queue_refuses_a_settled_run_and_offers_an_unjudged_one_as_its_action
 /// so `age` is a real elapsed span rather than a negative one.
 const NOW: &str = "2099-01-01T00:00:00Z";
 
+fn dossier_at_now(db: &Path) -> Dossier {
+    let store = Store::open_read_only(db).unwrap();
+    dossier(&store, NOW).unwrap()
+}
+
 fn parked_dossier() -> Dossier {
     let fleet = Fleet::new();
     fleet.parked("parked-run");
     fleet.completed("done-run");
-    let store = Store::open_read_only(&fleet.db()).unwrap();
-    dossier(&store, NOW).unwrap()
+    dossier_at_now(&fleet.db())
 }
 
 // ------------------------------------------------------------- the dossier
+
+#[test]
+fn the_dossier_counts_a_provider_wait_as_running() {
+    let (_dir, db) = crate::tests::cooling::mixed_cooling_journal();
+    {
+        let mut store = Store::open(&db).unwrap();
+        store.create_run("r2", "live", "self", &json!({})).unwrap();
+        store
+            .append_next(
+                "r2",
+                EventType::RunStarted,
+                json!({"feature": "live"}),
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let derived = dossier_at_now(&db);
+    let fleet = &derived.value["fleet"];
+    assert_eq!(fleet["runs"], 2);
+    assert_eq!(fleet["running"], 2);
+    assert_eq!(fleet["awaiting_operator"], 0);
+}
 
 #[test]
 fn the_dossier_is_derived_from_the_view_models_and_carries_its_citations() {
@@ -517,8 +544,7 @@ fn an_operator_stop_mid_flight_leaves_the_dossier_no_quarantine_to_report() {
     let fleet = Fleet::new();
     fleet.parked("parked-run");
     fleet.stopped_mid_flight("stopped-mid-flight");
-    let store = Store::open_read_only(&fleet.db()).unwrap();
-    let derived = dossier(&store, NOW).unwrap();
+    let derived = dossier_at_now(&fleet.db());
 
     assert_eq!(derived.value["fleet"]["runs"], 2);
     assert_eq!(

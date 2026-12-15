@@ -398,6 +398,41 @@ fn opencode_refuses_a_service_state_file_before_invocation() {
     });
 }
 
+pub(super) fn kept_rejoin_input(root: &Path) -> Value {
+    use crate::adapter_data::KEPT_SESSION_HOME;
+    use crate::drivers::opencode::launch::REJOIN;
+    use crate::drivers::opencode::launch::tests::durable_attempt;
+    use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
+
+    let ((boundary, hands), shape) = REJOIN.standing;
+    let mut sealed = SealedServing::default();
+    sealed.isolation.cold = SealedAssessment::Measured;
+    sealed.isolation.replacement = SealedAssessment::Measured;
+    sealed
+        .isolation
+        .resume
+        .insert(shape.into(), SealedAssessment::Measured);
+    let mut input = json!({
+        KEPT_SESSION_HOME: durable_attempt(root),
+        "boundary": boundary, "hands": hands,
+        "resume_context": {
+            "originating_harness_version": REJOIN.version,
+            "assessment": {
+                (shape): {
+                    "status": "supported", "identity": {"applies_to": REJOIN.version},
+                    "classes": ["work"], "boundaries": [boundary], "hands": hands,
+                    "evidence": {"accounting": "resume-warm"}
+                }
+            }
+        },
+        (SERVING_INPUTS): sealed.value(),
+    });
+    let context = input["resume_context"].as_object_mut().unwrap();
+    REJOIN.kind.write_into(context);
+    REJOIN.kind.write_root_session_into(context);
+    input
+}
+
 #[test]
 fn opencode_refuses_to_answer_on_a_recorded_config_warning() {
     for stderr in [

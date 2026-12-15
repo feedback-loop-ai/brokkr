@@ -64,6 +64,8 @@ mod mock_sql_tests;
 #[cfg(test)]
 mod ports_tests;
 #[cfg(test)]
+mod realm_tests;
+#[cfg(test)]
 mod slice2b_tests;
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
@@ -719,6 +721,11 @@ impl PgStore {
             projections,
             coordination: CoordinationClient::new(coordination, config.clone()),
         })
+    }
+
+    /// Record that the work of a queue entry that started a run has merged.
+    pub fn queue_merge(&self, entry: EntryId, by: Attribution<'_>) -> Result<(), StoreError> {
+        coordination::queue_merge(&mut *self.coordination.lock()?, entry, by)
     }
 
     #[cfg(test)]

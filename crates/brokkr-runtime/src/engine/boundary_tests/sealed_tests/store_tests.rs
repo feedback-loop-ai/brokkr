@@ -296,7 +296,7 @@ fn unlaunched_engine_with_unresolvable_default_store_refuses_spawns() {
     let ok_artifacts = dir.path().join("ok-artifacts");
     let unresolved = Unprepared::Unresolved(spelling.clone(), NotADirectory);
     assert_eq!(
-        raw.prepared(&ok_artifacts, Some(&spec)),
+        raw.prepared(&ok_artifacts, Some(&spec), &[]),
         Some(unresolved.clone())
     );
     assert_eq!(
@@ -507,4 +507,38 @@ fn a_store_the_engine_made_is_hidden_in_the_box_it_composes() {
     assert!(either.contains(&seen), "{seen:?}");
     let host = std::fs::read_to_string(&store).unwrap();
     assert_eq!(host, "DOCS_TOKEN=fake-u8h-value\n");
+}
+
+#[test]
+fn container_unboxed_codex_refuses_a_store_with_secret_bytes_without_opt_in() {
+    use brokkr_core::realms::Boundary;
+    use brokkr_hands::hands::{ContainerHandsError, ContainerProfile};
+
+    let (dir, mut engine) =
+        crate::engine::tests::engine(crate::engine::tests::single_body(vec!["driver".into()]));
+    let store = dir.path().join("secrets.env");
+    std::fs::write(&store, "TEST_ONLY=fixture\n").unwrap();
+    let store = store.canonicalize().unwrap();
+    engine.pin_kept_store(store.clone(), store.clone(), false);
+    let command = ["brokkr", "driver", "codex"].map(String::from);
+    let artifacts = dir.path().join("artifacts");
+    engine.boundary = Boundary::Container;
+    assert_eq!(
+        engine.prepared(&artifacts, None, &command),
+        Some(Unprepared::Container(
+            ContainerHandsError::ExposedSecretsStore { path: store }
+        )),
+    );
+    assert_eq!(
+        engine.prepared(&artifacts, None, &["/bin/true".into()]),
+        None
+    );
+    engine.set_container_profile(ContainerProfile {
+        allow_shared_store_reach: Some(true),
+        ..Default::default()
+    });
+    assert_eq!(engine.prepared(&artifacts, None, &command), None);
+    engine.boundary = Boundary::Namespace;
+    engine.set_container_profile(ContainerProfile::default());
+    assert_eq!(engine.prepared(&artifacts, None, &command), None);
 }

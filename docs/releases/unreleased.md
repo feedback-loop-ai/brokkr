@@ -31,6 +31,10 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Changed
 
+- **Example `agy` adapter no longer offers `agy-argon`** (#1563).
+  Antigravity CLI 1.5.30 no longer lists Argon, so
+  `docs/examples/adapters/agy.json` drops the `agy-argon` alias.
+
 - **Codex `astra` now maps to `gpt-6.3-astra`** (#1675).
   With a ChatGPT login, hosts need `codex-cli 0.177.1` or later to use it.
 
@@ -50,3 +54,24 @@ Changes merged since v0.19.0 that the next release's notes carry.
   cannot read leaves nothing.
 
 ## Fixed
+
+- **Agy driver notices pass the secret mask** (#1577).
+  Keep, restore and effort notices that `brokkr driver agy` joins onto an
+  invocation's stderr or writes to its own stderr are masked like every other
+  word the driver forwards.
+
+- **The bundled DSH operator console calls the nested command spellings** ([#1169](https://github.com/feedback-loop-ai/brokkr/issues/1169)).
+  `extensions/dsh/brokkr-console/` now invokes `system realms`, `runs inspect`,
+  `runs transcript`, `runs muninn list`, `runs operator retry`,
+  `runs operator stop`, `runs conclude`, `stats analytics` and `stats graph`
+  (beside `runs`, `queue list` and `resume`), reads view version 34 including
+  the `waiting` standing, and works against this release. Pointing
+  `BROKKR_CONSOLE_BROKKR` at a 0.18.0 or older `brokkr` no longer works.
+
+- **Scaffolded runs finish under `boundary: container`** ([#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570)).
+  Seat harnesses and engine Git reads trust the exact checkout. Container
+  startup leaves an absent secrets store untouched, and the read-only
+  tree check permits the active run's ledger and its directory entry.
+  Codex runs with its sandbox off and approvals never under the outer
+  container, with read-only seats still covered by the tree check
+  ([decision 0162](../decisions/0162-a-scaffold-finishes-under-the-container-boundary.md)).

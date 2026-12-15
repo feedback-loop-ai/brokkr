@@ -44,6 +44,11 @@ mod standing;
 /// other three bounds hold by construction.
 const ENTRIES_MAX: u64 = 1_000_000;
 
+#[cfg(test)]
+thread_local! {
+    static EXPIRE_NEXT_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What admission has left while it holds the lock: entries under D5's
 /// bound, and time before the startup deadline it shares with
 /// provisioning (M8).
@@ -65,7 +70,15 @@ impl Budget {
     /// Whether the deadline is still ahead.
     pub(super) fn check(&self) -> Result<(), Unknown> {
         let ahead = Instant::now() < self.deadline;
+        #[cfg(test)]
+        let ahead = ahead & !EXPIRE_NEXT_CHECK.replace(false);
         ahead.then_some(()).ok_or(Unknown::Expired)
+    }
+
+    /// Make the next deadline check on this test thread observe expiry.
+    #[cfg(test)]
+    pub(super) fn expire_next_check() {
+        EXPIRE_NEXT_CHECK.set(true);
     }
 
     /// One more entry read, or why none may be.

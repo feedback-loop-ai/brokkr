@@ -32,6 +32,8 @@ pub(crate) mod dsh_pin;
 mod hands_prompt;
 pub(crate) use dsh_pin::{parse_dsh_model, DshModel};
 pub(crate) mod dsh_launch;
+pub(crate) use dsh_launch::dsh_child_env;
+use dsh_launch::spawn_dsh;
 mod dsh_native;
 use dsh_native::DshStoreError;
 mod dsh_watch;
@@ -1640,7 +1642,10 @@ fn fold_dsh_event(
             }
             let mut checkpoint = Map::new();
             checkpoint.insert("turn".into(), Value::from(*turns));
-            checkpoint.insert("harness".into(), Value::String("deepseek".into()));
+            checkpoint.insert(
+                "harness".into(),
+                Value::String(AdapterKind::Dsh.checkpoint_harness().into()),
+            );
             checkpoint.insert(
                 "model".into(),
                 Value::String(model.unwrap_or_else(|| MODEL_NOT_REPORTED.to_string())),
@@ -1678,7 +1683,7 @@ fn fold_dsh_event(
                 observation,
                 json!({
                     "turn": *turns,
-                    "harness":"deepseek",
+                    "harness":AdapterKind::Dsh.checkpoint_harness(),
                     "model": model,
                     "effort": effort.shown(session_meta),
                 }),
@@ -2607,6 +2612,7 @@ use dsh_native::resolve_dsh_root;
 /// the version and composite OBSERVED on the enabled path, and the staged
 /// seat overlay that must outlive the child.
 pub(crate) struct DshLaunch {
+    git_config: Option<String>,
     pub(crate) command: Vec<String>,
     pub(crate) rejoining: Option<String>,
     refusal: Option<&'static str>,
@@ -2850,14 +2856,10 @@ fn dsh_launch_with_gate<'a>(
     let route = route_overlay::claim(input, workdir, argv.model.as_deref(), argv.route.as_deref())?;
     let served = argv.isolation.home(workdir)?;
     let home = served.path().to_path_buf();
-    let facts = if workdir.is_empty() {
-        GitFacts::default()
-    } else {
-        crate::hands::git_facts(Path::new(workdir))
-    };
+    let (facts, git_config) = dsh_launch::git_context(workdir, input);
     let hands_server = dsh_hands::resolve_hands_server(workdir, input)?;
     let (standing, gate) = resume_gate(input, argv.isolation, hands_server.is_some());
-    let env = dsh_launch::dsh_child_env_for(&served, &facts);
+    let env = dsh_launch::dsh_child_env_for(&served, &facts, git_config.as_deref());
     served.serve(
         &env,
         ctx.bindings.iter().map(secret::BoundSecret::name),
@@ -2914,6 +2916,7 @@ fn dsh_launch_with_gate<'a>(
     let command = dsh_command(bin, &overlay_path, stream_mode, rejoining.as_deref());
     let (staged, hands) = selection.into_launch_parts();
     Ok(DshLaunch {
+        git_config,
         command,
         rejoining,
         refusal,
@@ -3032,23 +3035,6 @@ fn invoke_dsh_launch(
         wait,
         &mut |_| {},
     )
-}
-
-/// Spawn one dsh child with the given stdout disposition, and drain its
-/// stderr on a thread so a chatty session cannot deadlock the fold.
-fn spawn_dsh(
-    command: &[String],
-    workdir: &str,
-    stdout: Stdio,
-    launch: &DshLaunch,
-    bindings: &[secret::BoundSecret],
-) -> Result<(Spawned, StderrCapture), String> {
-    let env = dsh_child_env(launch);
-    spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
-}
-
-pub(crate) fn dsh_child_env(launch: &DshLaunch) -> Vec<(&str, &str)> {
-    dsh_launch::dsh_child_env_for(&launch.home, &launch.facts)
 }
 
 /// The shipped cold route: stdout is `/dev/null` (the headless runner
@@ -3172,7 +3158,10 @@ fn finish_dsh(
     answer: Option<Value>,
     bindings: &[secret::BoundSecret],
 ) -> Result<DshRun, String> {
-    session_meta.insert("harness".into(), Value::String("deepseek".into()));
+    session_meta.insert(
+        "harness".into(),
+        Value::String(AdapterKind::Dsh.checkpoint_harness().into()),
+    );
     session_meta.insert("profile".into(), Value::String("headless".into()));
     // Decision 0053: dsh's headless profile puts no refusal on stdout,
     // but its session record's `turn/end` carries the error's machine
@@ -3967,7 +3956,7 @@ fn run_seat_with(
     let mut checkpoint = Map::new();
     checkpoint.insert(
         "step".into(),
-        Value::String(format!("{}-session-finished", driver_name(kind))),
+        Value::String(Step::SessionFinished(kind).as_str().into()),
     );
     checkpoint.insert("exit_code".into(), Value::from(exit_code));
     let result_record = session_meta.clone();
