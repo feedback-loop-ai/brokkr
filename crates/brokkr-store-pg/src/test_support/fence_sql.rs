@@ -247,7 +247,7 @@ pub(super) fn is_bump_epoch_sql(norm: &str) -> bool {
 }
 
 pub(super) fn is_lock_epoch_share_sql(norm: &str) -> bool {
-    norm == "SELECT epoch, cooldown_until FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE"
+    norm == "SELECT epoch FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE"
 }
 
 pub(super) fn apply_bump_epoch(db: &mut MockDb, schema: &str, params: &[Option<String>]) -> SqlRes {
@@ -282,14 +282,10 @@ pub(super) fn apply_lock_epoch_share(
     params: &[Option<String>],
 ) -> SqlRes {
     let subject = pstr(params, 0).to_string();
-    let key = (schema.to_string(), subject);
     let rows = db
         .fence_epochs
-        .get(&key)
-        .map(|epoch| {
-            let until = db.fence_cooldown_until.get(&key).copied().unwrap_or(0);
-            vec![vec![Some(epoch.to_string()), Some(until.to_string())]]
-        })
+        .get(&(schema.to_string(), subject))
+        .map(|epoch| vec![vec![Some(epoch.to_string())]])
         .unwrap_or_default();
     Ok((rows, "SELECT".into()))
 }

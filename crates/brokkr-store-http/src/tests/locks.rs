@@ -1533,74 +1533,59 @@ struct PreparingPgLog {
 }
 
 impl EventLog for PreparingPgLog {
-    fn create_run(&self, run_id: &str, manifest: &serde_json::Value) -> Result<(), StoreError> {
-        self.inner.create_run(run_id, manifest)
+    fn create_run(&self, _: &str, _: &serde_json::Value) -> Result<(), StoreError> {
+        unimplemented!("unused by served split-fence test")
     }
     fn create_run_with_events(
         &self,
-        run_id: &str,
-        manifest: &serde_json::Value,
-        envelopes: &[brokkr_core::envelope::EventEnvelope],
+        id: &str,
+        mf: &serde_json::Value,
+        evs: &[brokkr_core::envelope::EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.inner
-            .create_run_with_events(run_id, manifest, envelopes)
-    }
-    fn create_run_with_events_fenced(
-        &self,
-        run_id: &str,
-        manifest: &serde_json::Value,
-        envelopes: &[brokkr_core::envelope::EventEnvelope],
-        lease: brokkr_store::ports::ClaimLease<'_>,
-    ) -> Result<(), StoreError> {
-        self.inner
-            .create_run_with_events_fenced(run_id, manifest, envelopes, lease)
+        self.inner.create_run_with_events(id, mf, evs)
     }
     fn append_envelopes(
         &self,
-        run_id: &str,
-        expected_head: (u64, &str),
-        envelopes: &[brokkr_core::envelope::EventEnvelope],
+        id: &str,
+        head: (u64, &str),
+        evs: &[brokkr_core::envelope::EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.inner
-            .append_envelopes(run_id, expected_head, envelopes)
+        self.inner.append_envelopes(id, head, evs)
     }
     fn import_run_stream(
         &self,
-        run_id: &str,
-        manifest: &serde_json::Value,
-        envelopes: &[brokkr_core::envelope::EventEnvelope],
+        _: &str,
+        _: &serde_json::Value,
+        _: &[brokkr_core::envelope::EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.inner.import_run_stream(run_id, manifest, envelopes)
+        unimplemented!("unused by served split-fence test")
     }
-    fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        self.inner.head(run_id)
+    fn head(&self, id: &str) -> Result<(u64, String), StoreError> {
+        self.inner.head(id)
     }
     fn read_stream(
         &self,
-        run_id: &str,
-        from_seq: u64,
+        _: &str,
+        _: u64,
     ) -> Result<Vec<brokkr_core::envelope::EventEnvelope>, StoreError> {
-        self.inner.read_stream(run_id, from_seq)
+        unimplemented!("unused by served split-fence test")
     }
-    fn manifest(&self, run_id: &str) -> Result<serde_json::Value, StoreError> {
-        self.inner.manifest(run_id)
+    fn manifest(&self, _: &str) -> Result<serde_json::Value, StoreError> {
+        unimplemented!("unused by served split-fence test")
     }
     fn run_metadata(
         &self,
-        run_id: &str,
+        _: &str,
     ) -> Result<Option<brokkr_store::ports::RunMetadata>, StoreError> {
-        self.inner.run_metadata(run_id)
-    }
-    fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
-        self.inner.run_claim_lease(run_id)
+        unimplemented!("unused by served split-fence test")
     }
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-        self.inner.list_run_ids()
+        unimplemented!("unused by served split-fence test")
     }
-    fn prepare_route_fence(&self, run_id: &str, routes: &[(&str, &str)]) -> Result<(), StoreError> {
+    fn prepare_route_fence(&self, id: &str, routes: &[(&str, &str)]) -> Result<(), StoreError> {
         self.prepares
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner.prepare_route_fence(run_id, routes)
+        self.inner.prepare_route_fence(id, routes)
     }
 }
 
@@ -1608,6 +1593,16 @@ struct SplitPgBackend {
     log: PreparingPgLog,
     projections: brokkr_store_pg::PgProjectionStore,
     coordination: brokkr_store_pg::PgCoordinationStore,
+}
+
+impl SplitPgBackend {
+    fn ports(&self) -> crate::Ports<'_> {
+        crate::Ports {
+            event_log: &self.log,
+            projections: &self.projections,
+            coordination: &self.coordination,
+        }
+    }
 }
 
 #[test]
@@ -1629,16 +1624,7 @@ fn served_fenced_append_prepares_route_epochs_on_standalone_split_pg_event_log()
         projections: PgProjectionStore::connect(&cfg_s2).unwrap(),
         coordination: PgCoordinationStore::connect(&cfg_s1).unwrap(),
     };
-    let server = crate::Server::with_ports(
-        backend,
-        |b| crate::Ports {
-            event_log: &b.log,
-            projections: &b.projections,
-            coordination: &b.coordination,
-        },
-        config(),
-    )
-    .unwrap();
+    let server = crate::Server::with_ports(backend, SplitPgBackend::ports, config()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let runs_dir = dir.path().join("runs");
     let served = Served::serving(server, dir, runs_dir, None);

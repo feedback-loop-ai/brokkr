@@ -41,7 +41,7 @@ pub(crate) const BUMP_FENCE_EPOCH_COOLDOWN_SQL: &str =
      RETURNING epoch, cooldown_until";
 
 pub(crate) const LOCK_FENCE_EPOCH_SHARE_SQL: &str =
-    "SELECT epoch, cooldown_until FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE";
+    "SELECT epoch FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FenceEpochState {
@@ -150,6 +150,16 @@ pub(crate) fn bump_fence_epochs(
         .collect())
 }
 
+/// Construct a `StartHeld` refusal for `(run_id, provider, route)`.
+pub(crate) fn start_held(run_id: &str, provider: &str, route: &str) -> StoreError {
+    QueueRefusal::StartHeld(Box::new(UnwrittenHold {
+        run_id: run_id.to_string(),
+        provider: provider.to_string(),
+        route: route.to_string(),
+    }))
+    .into()
+}
+
 /// Refuse with `StartHeld` if any route's event-log `cooldown_until` is still
 /// active at `clear_at`.
 pub(crate) fn check_epoch_states_clear(
@@ -164,12 +174,7 @@ pub(crate) fn check_epoch_states_clear(
             .get(&subject)
             .is_some_and(|st| st.cooldown_until > clear_at)
         {
-            return Err(QueueRefusal::StartHeld(Box::new(UnwrittenHold {
-                run_id: run_id.to_string(),
-                provider: provider.to_string(),
-                route: route.to_string(),
-            }))
-            .into());
+            return Err(start_held(run_id, provider, route));
         }
     }
     Ok(())
@@ -178,28 +183,13 @@ pub(crate) fn check_epoch_states_clear(
 /// Lock every subject in `expected` (`FOR SHARE`, sorted order) inside an open
 /// event-log transaction and refuse with [`LockProofLost`] if any row is
 /// missing or its epoch no longer matches.
-#[cfg(test)]
+///
+/// Any later wait that raises `cooldown_until` also increments `epoch` in the
+/// same `UPDATE`, so matching `expected` guarantees the clear-check verified at
+/// fence preparation still holds.
 pub(crate) fn require_fence_epochs_tx(
     tx: &mut PgClient,
     expected: &BTreeMap<String, i64>,
-) -> Result<(), StoreError> {
-    require_fence_epochs_clear_tx(tx, expected, None)
-}
-
-/// Parameters for checking pending event-log route cooldowns during a split
-/// epoch-verification pass.
-pub(crate) struct EpochClearCheck<'a> {
-    pub(crate) run_id: &'a str,
-    pub(crate) clear_at: i64,
-    pub(crate) subject_routes: &'a BTreeMap<String, (String, String)>,
-}
-
-/// Same as [`require_fence_epochs_tx`], plus optionally verifies that no
-/// route's event-log `cooldown_until` exceeds `clear_at`.
-pub(crate) fn require_fence_epochs_clear_tx(
-    tx: &mut PgClient,
-    expected: &BTreeMap<String, i64>,
-    clear_check: Option<EpochClearCheck<'_>>,
 ) -> Result<(), StoreError> {
     for (subject, &expected_epoch) in expected {
         let res = tx
@@ -211,24 +201,6 @@ pub(crate) fn require_fence_epochs_clear_tx(
         let found = row.get_i64(0).map_err(PgError::into_store_error)?;
         if found != expected_epoch {
             return Err(LockProofLost.into());
-        }
-        let cooldown_until = row.get_i64(1).map_err(PgError::into_store_error)?;
-        if let Some(EpochClearCheck {
-            run_id,
-            clear_at,
-            subject_routes,
-        }) = clear_check
-        {
-            if cooldown_until > clear_at {
-                if let Some((provider, route)) = subject_routes.get(subject) {
-                    return Err(QueueRefusal::StartHeld(Box::new(UnwrittenHold {
-                        run_id: run_id.to_string(),
-                        provider: provider.clone(),
-                        route: route.clone(),
-                    }))
-                    .into());
-                }
-            }
         }
     }
     Ok(())
@@ -269,19 +241,22 @@ fn append_envelopes_with_cooldowns_tx(
     Ok(())
 }
 
+/// Parameters for [`append_fenced_envelopes`].
+pub(crate) struct AppendEnvelopesReq<'a> {
+    pub(crate) client: &'a Mutex<PgClient>,
+    pub(crate) config: &'a PgConfig,
+    pub(crate) identity: &'a PgHandleIdentity,
+    pub(crate) run_id: &'a str,
+    pub(crate) expected_head: (u64, &'a str),
+    pub(crate) envelopes: &'a [EventEnvelope],
+    pub(crate) colocated_coordination: bool,
+}
+
 /// Dispatch an event-log append across shared fence, split fence (with epoch
-/// and pending-cooldown verification), or unfenced (non-inverting when
-/// colocated waits lock routes) transactions, decoding waits once.
-pub(crate) fn append_fenced_envelopes(
-    client: &Mutex<PgClient>,
-    config: &PgConfig,
-    identity: &PgHandleIdentity,
-    run_id: &str,
-    expected_head: (u64, &str),
-    envelopes: &[EventEnvelope],
-    colocated_coordination: bool,
-) -> Result<(), StoreError> {
-    let derived = extract_cooldowns(envelopes);
+/// verification), or unfenced (non-inverting when colocated waits lock routes)
+/// transactions, decoding waits once.
+pub(crate) fn append_fenced_envelopes(req: AppendEnvelopesReq<'_>) -> Result<(), StoreError> {
+    let derived = extract_cooldowns(req.envelopes);
     let mut routes: BTreeSet<(&str, &str)> = BTreeSet::new();
     if let Ok(batches) = &derived {
         for (_, _, rows) in batches {
@@ -291,9 +266,9 @@ pub(crate) fn append_fenced_envelopes(
         }
     }
     let call = FenceCall {
-        client,
-        identity,
-        run_id,
+        client: req.client,
+        identity: req.identity,
+        run_id: req.run_id,
         routes: &routes,
         poison: PoisonPolicy::OnAnyErr,
     };
@@ -301,59 +276,51 @@ pub(crate) fn append_fenced_envelopes(
     match try_with_active_tx(&call, |tx| {
         append_envelopes_with_cooldowns_tx(
             tx,
-            run_id,
-            expected_head,
-            envelopes,
+            req.run_id,
+            req.expected_head,
+            req.envelopes,
             derived_ref,
             &routes,
-            colocated_coordination,
+            req.colocated_coordination,
         )
     }) {
         FenceDispatch::Handled(res) => res,
         FenceDispatch::Split(check) => {
-            crate::lock_client(client).in_transaction(
+            crate::lock_client(req.client).in_transaction(
                 |tx| {
-                    require_fence_epochs_clear_tx(
-                        tx,
-                        &check.expected_epochs,
-                        Some(EpochClearCheck {
-                            run_id,
-                            clear_at: check.clear_at,
-                            subject_routes: &check.subject_routes,
-                        }),
-                    )?;
+                    require_fence_epochs_tx(tx, &check.expected_epochs)?;
                     append_envelopes_with_cooldowns_tx(
                         tx,
-                        run_id,
-                        expected_head,
-                        envelopes,
+                        req.run_id,
+                        req.expected_head,
+                        req.envelopes,
                         derived_ref,
                         &routes,
-                        colocated_coordination && !check.same_advisory_ns,
+                        req.colocated_coordination && !check.same_advisory_ns,
                     )
                 },
                 PgError::into_store_error,
             )?;
-            mark_split_event_committed(run_id);
+            mark_split_event_committed(req.run_id);
             Ok(())
         }
         FenceDispatch::NoFence => {
-            if colocated_coordination && !routes.is_empty() {
-                if let Ok(batches) = derived_ref {
-                    let prepared = crate::coordination::prepare_derived_rows(run_id, batches)?;
+            if let Ok(batches) = derived_ref {
+                if req.colocated_coordination && !routes.is_empty() {
+                    let prepared = crate::coordination::prepare_derived_rows(req.run_id, batches)?;
                     let routes_vec: Vec<(&str, &str)> = routes.iter().copied().collect();
                     let subjects = route_epoch_subjects(&routes_vec);
                     return crate::locks::run_with_non_inverting_routes(
-                        client,
-                        config,
+                        req.client,
+                        req.config,
                         &routes,
                         |tx| {
                             bump_fence_epochs_tx(tx, &subjects)?;
                             crate::event_log::append_envelopes_tx(
                                 tx,
-                                run_id,
-                                expected_head,
-                                envelopes,
+                                req.run_id,
+                                req.expected_head,
+                                req.envelopes,
                             )?;
                             let _ = crate::coordination::apply_prepared_rows_tx(tx, &prepared)?;
                             Ok(())
@@ -361,16 +328,16 @@ pub(crate) fn append_fenced_envelopes(
                     );
                 }
             }
-            crate::lock_client(client).in_transaction(
+            crate::lock_client(req.client).in_transaction(
                 |tx| {
                     append_envelopes_with_cooldowns_tx(
                         tx,
-                        run_id,
-                        expected_head,
-                        envelopes,
+                        req.run_id,
+                        req.expected_head,
+                        req.envelopes,
                         derived_ref,
                         &routes,
-                        colocated_coordination,
+                        req.colocated_coordination,
                     )
                 },
                 PgError::into_store_error,

@@ -26,8 +26,7 @@ use serde_json::Value;
 
 use crate::error::PgError;
 use crate::fence_epochs::{
-    bump_fence_epochs_with_state, check_epoch_states_clear, route_epoch_subject,
-    route_epoch_subjects,
+    bump_fence_epochs_with_state, check_epoch_states_clear, route_epoch_subjects,
 };
 use crate::wire::{PgClient, PgRow};
 
@@ -363,11 +362,41 @@ fn resolve_fence_sharing(
     Ok(shared)
 }
 
+fn resolve_or_poison(
+    client: &Mutex<PgClient>,
+    identity: &PgHandleIdentity,
+    fence: &mut ActiveFenceTx,
+) -> Result<bool, StoreError> {
+    resolve_fence_sharing(client, identity, fence).inspect_err(|_| {
+        fence.poisoned = true;
+    })
+}
+
+fn run_in_shared_tx<T>(
+    fence: &mut ActiveFenceTx,
+    poison: PoisonPolicy,
+    f: impl FnOnce(&mut PgClient) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    if fence.poisoned {
+        return Err(PgError::TransactionAborted.into_store_error());
+    }
+    let res = f(&mut fence.tx);
+    match &res {
+        Ok(_) if matches!(poison, PoisonPolicy::OnAnyErr) => fence.shared_event_written = true,
+        Err(err) if poison.should_poison(err) => fence.poisoned = true,
+        _ => {}
+    }
+    res
+}
+
 fn prepare_fence_entry(
     client: &Mutex<PgClient>,
     identity: &PgHandleIdentity,
     fence: &mut ActiveFenceTx,
 ) -> Result<(), StoreError> {
+    if fence.poisoned {
+        return Err(PgError::TransactionAborted.into_store_error());
+    }
     if fence.prepared_epochs.contains_key(&identity.handle_id) {
         return Ok(());
     }
@@ -465,6 +494,7 @@ pub(crate) fn mark_split_event_committed(run_id: &str) {
     });
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum PoisonPolicy {
     Never,
     OnAnyErr,
@@ -495,8 +525,6 @@ pub(crate) struct FenceCall<'a> {
 
 pub(crate) struct SplitFenceCheck {
     pub(crate) expected_epochs: BTreeMap<String, i64>,
-    pub(crate) clear_at: i64,
-    pub(crate) subject_routes: BTreeMap<String, (String, String)>,
     pub(crate) same_advisory_ns: bool,
 }
 
@@ -513,8 +541,6 @@ fn collect_split_check(
     identity: &PgHandleIdentity,
 ) -> Result<SplitFenceCheck, StoreError> {
     let mut expected_epochs = BTreeMap::new();
-    let mut subject_routes = BTreeMap::new();
-    let mut clear_at = i64::MIN;
     let mut same_advisory_ns = false;
     for &idx in indices {
         prepare_fence_entry(client, identity, &mut guard[idx])?;
@@ -526,17 +552,9 @@ fn collect_split_check(
                 expected_epochs.insert(subj.clone(), ep);
             }
         }
-        for (p, r) in &guard[idx].routes {
-            subject_routes.insert(route_epoch_subject(p, r), (p.clone(), r.clone()));
-        }
-        if guard[idx].clear_at > clear_at {
-            clear_at = guard[idx].clear_at;
-        }
     }
     Ok(SplitFenceCheck {
         expected_epochs,
-        clear_at,
-        subject_routes,
         same_advisory_ns,
     })
 }
@@ -544,41 +562,38 @@ fn collect_split_check(
 fn dispatch_single_fence<T>(
     fence: &mut ActiveFenceTx,
     call: &FenceCall<'_>,
+    allow_split: bool,
     f: impl FnOnce(&mut PgClient) -> Result<T, StoreError>,
 ) -> FenceDispatch<T> {
     let is_write = matches!(call.poison, PoisonPolicy::OnAnyErr);
-    let shared = match resolve_fence_sharing(call.client, call.identity, fence) {
+    let shared = match resolve_or_poison(call.client, call.identity, fence) {
         Ok(shared) => shared,
-        Err(err) => {
-            fence.poisoned = true;
-            return FenceDispatch::Handled(Err(err));
-        }
+        Err(err) => return FenceDispatch::Handled(Err(err)),
     };
     if !shared {
         if !is_write {
             return FenceDispatch::NoFence;
         }
-        let check = match collect_split_check(
+        if !allow_split {
+            return FenceDispatch::Handled(Err(LockProofLost.into()));
+        }
+        return match collect_split_check(
             std::slice::from_mut(fence),
             &[0],
             call.client,
             call.identity,
         ) {
-            Ok(check) => check,
-            Err(err) => return FenceDispatch::Handled(Err(err)),
+            Ok(check) => FenceDispatch::Split(check),
+            Err(err) => FenceDispatch::Handled(Err(err)),
         };
-        return FenceDispatch::Split(check);
     }
-    if fence.poisoned {
-        return FenceDispatch::Handled(Err(PgError::TransactionAborted.into_store_error()));
+    if is_write {
+        if let Err(err) = prepare_fence_entry(call.client, call.identity, fence) {
+            fence.poisoned = true;
+            return FenceDispatch::Handled(Err(err));
+        }
     }
-    let res = f(&mut fence.tx);
-    match &res {
-        Ok(_) if is_write => fence.shared_event_written = true,
-        Err(err) if call.poison.should_poison(err) => fence.poisoned = true,
-        _ => {}
-    }
-    FenceDispatch::Handled(res)
+    FenceDispatch::Handled(run_in_shared_tx(fence, call.poison, f))
 }
 
 fn dispatch_multi_fences<T>(
@@ -586,9 +601,6 @@ fn dispatch_multi_fences<T>(
     indices: &[usize],
     call: &FenceCall<'_>,
 ) -> FenceDispatch<T> {
-    if indices.iter().any(|&i| guard[i].poisoned) {
-        return FenceDispatch::Handled(Err(PgError::TransactionAborted.into_store_error()));
-    }
     match collect_split_check(guard, indices, call.client, call.identity) {
         Ok(check) => FenceDispatch::Split(check),
         Err(err) => FenceDispatch::Handled(Err(err)),
@@ -608,19 +620,12 @@ pub(crate) fn try_with_active_tx<T>(
             FenceSelection::NoFence => FenceDispatch::NoFence,
             FenceSelection::Uncovered {
                 single_shared_candidate: Some(idx),
-            } => match resolve_fence_sharing(call.client, call.identity, &mut guard[idx]) {
-                Ok(true) => dispatch_single_fence(&mut guard[idx], call, f),
-                Ok(false) => FenceDispatch::Handled(Err(LockProofLost.into())),
-                Err(err) => {
-                    guard[idx].poisoned = true;
-                    FenceDispatch::Handled(Err(err))
-                }
-            },
+            } => dispatch_single_fence(&mut guard[idx], call, false, f),
             FenceSelection::Uncovered {
                 single_shared_candidate: None,
             } => FenceDispatch::Handled(Err(LockProofLost.into())),
             FenceSelection::Covered(indices) if indices.len() == 1 => {
-                dispatch_single_fence(&mut guard[indices[0]], call, f)
+                dispatch_single_fence(&mut guard[indices[0]], call, true, f)
             }
             FenceSelection::Covered(indices) => dispatch_multi_fences(&mut guard, &indices, call),
         }
@@ -653,14 +658,7 @@ pub(crate) fn try_projection_with_active_tx(
         if !fence.shared_event_written {
             return Ok(false);
         }
-        let shared = match resolve_fence_sharing(client, identity, fence) {
-            Ok(shared) => shared,
-            Err(err) => {
-                fence.poisoned = true;
-                return Err(err);
-            }
-        };
-        if !shared {
+        if !resolve_or_poison(client, identity, fence)? {
             fence.deferred_projections.push(DeferredProjection {
                 client: Arc::clone(client),
                 run_id: run_id.to_string(),
@@ -669,16 +667,7 @@ pub(crate) fn try_projection_with_active_tx(
             });
             return Ok(true);
         }
-        if fence.poisoned {
-            return Err(PgError::TransactionAborted.into_store_error());
-        }
-        let res = f(&mut fence.tx);
-        if let Err(ref err) = res {
-            if PoisonPolicy::OnProjectionWriteErr.should_poison(err) {
-                fence.poisoned = true;
-            }
-        }
-        res.map(|()| true)
+        run_in_shared_tx(fence, PoisonPolicy::OnProjectionWriteErr, f).map(|()| true)
     })
 }
 
