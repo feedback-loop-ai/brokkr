@@ -710,6 +710,16 @@ pub trait EventLog {
     fn in_shared_fence_tx(&self, _run_id: &str) -> bool {
         false
     }
+
+    /// Poison the active shared fencing transaction for `run_id` on this thread
+    /// so `COMMIT` refuses even if the callback catches a rolled-back error.
+    fn poison_shared_fence(&self, _run_id: &str) {}
+
+    /// Bump event-log route fence epochs for `routes` after a peer cooldown
+    /// writer acquired those routes on a split coordination store.
+    fn bump_route_epochs(&self, _routes: &[(&str, &str)]) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 /// Persistence seam for rebuildable read-model projections derived from an

@@ -76,14 +76,32 @@ fn assert_split_topology_holds<F>(
 ) where
     F: Fn() -> DynJournal + Send + Sync,
 {
+    assert_split_pair_holds(
+        &make_journal,
+        &make_journal,
+        coord_srv,
+        event_srv,
+        event_schema,
+    );
+}
+
+fn assert_split_pair_holds<P, S>(
+    make_pred: &P,
+    make_succ: &S,
+    coord_srv: &MockPgServer,
+    event_srv: &MockPgServer,
+    event_schema: &str,
+) where
+    P: Fn() -> DynJournal + Send + Sync,
+    S: Fn() -> DynJournal + Send + Sync,
+{
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
     let route_key = route_advisory_key("openai", "responses");
-    let subject = route_epoch_subject("openai", "responses");
 
     // Interleaving A: fence dies mid-callback, new holder acquires & bumps
     // epoch first -> stale append refuses with `LockProofLost`.
-    let j1 = make_journal();
-    let j2 = make_journal();
+    let j1 = make_pred();
+    let j2 = make_succ();
     let run_refuse = "run-split-refuse";
     let run_peer = "run-split-peer";
     start_run(&j1, run_refuse, "split-refuse");
@@ -130,15 +148,31 @@ fn assert_split_topology_holds<F>(
         })
         .unwrap_err();
     assert!(is_lock_proof_lost(&fence_err), "{fence_err:?}");
-    let verify_a = make_journal();
+    let verify_a = make_pred();
     assert_eq!(verify_a.head(run_refuse).unwrap().0, 1);
     assert_eq!(verify_a.head(run_peer).unwrap().0, 2);
 
+    assert_split_interleaving_b(make_pred, make_succ, coord_srv, event_srv, event_schema);
+}
+
+fn assert_split_interleaving_b<P, S>(
+    make_pred: &P,
+    make_succ: &S,
+    coord_srv: &MockPgServer,
+    event_srv: &MockPgServer,
+    event_schema: &str,
+) where
+    P: Fn() -> DynJournal + Send + Sync,
+    S: Fn() -> DynJournal + Send + Sync,
+{
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let route_key = route_advisory_key("openai", "responses");
+    let subject = route_epoch_subject("openai", "responses");
     // Interleaving B: stale append acquires `FOR SHARE` on `brokkr_fence_epochs`
     // BEFORE new holder bumps epoch -> new holder blocks on `FOR SHARE` until
     // stale append commits wholly before new holder's tenure begins.
-    let j_old = make_journal();
-    let j_new = make_journal();
+    let j_old = make_pred();
+    let j_new = make_succ();
     let run_order = "run-split-order";
     start_run(&j_old, run_order, "split-order");
 
@@ -184,13 +218,22 @@ fn assert_split_topology_holds<F>(
     event_srv.wait_for_epoch_waiter(event_schema, &subject);
     release_share.wait();
 
-    // Old holder's event committed wholly before new holder's tenure, while its
-    // dead coordination connection still reports an I/O error on fence commit.
+    // Old holder's event committed wholly before new holder's tenure; the dead
+    // coordination COMMIT surfaces a typed FencedAppendLanded carrying seq 2.
     let old_res = old_handle.join().unwrap();
-    assert!(matches!(old_res, Err(StoreError::Io(_))), "{old_res:?}");
+    assert!(
+        matches!(
+            &old_res,
+            Err(StoreError::FencedAppendLanded { envelope, source })
+                if envelope.run_id == run_order
+                    && envelope.seq == 2
+                    && matches!(source.as_ref(), StoreError::Io(_))
+        ),
+        "expected FencedAppendLanded carrying committed seq 2, got: {old_res:?}"
+    );
     let new_env = new_handle.join().unwrap();
     assert_eq!(new_env.seq, 3);
-    let verify_b = make_journal();
+    let verify_b = make_pred();
     assert_eq!(verify_b.head(run_order).unwrap().0, 3);
 }
 
@@ -431,4 +474,793 @@ fn split_topology_cloned_identity_different_live_server() {
         &srv_clone,
         "public",
     );
+}
+
+fn wait_event_for_route(
+    provider: &str,
+    route: &str,
+    until: &str,
+    rounds: u64,
+    ts: &'static str,
+) -> NewEvent<'static> {
+    NewEvent {
+        event_type: EventType::EffectFailed,
+        payload: json!({
+            "effect_id": "fx-wait",
+            "error": "rate limited",
+            "waits": [{
+                "provider": provider,
+                "route": route,
+                "until": until,
+                "words": "limited",
+                "retry_after_seconds": 30,
+                "seconds": 30,
+                "rounds": rounds
+            }]
+        }),
+        causation_id: None,
+        attempt_id: None,
+        ts,
+    }
+}
+
+#[test]
+fn high1_case_a_mixed_roles_shared_successor_invalidates_split_predecessor() {
+    let srv = MockPgServer::start();
+    let cfg_coord = short_cfg(&format!(
+        "postgres://coord_role:pw@127.0.0.1:{}/brokkr",
+        srv.port
+    ));
+    let cfg_event = short_cfg(&format!(
+        "postgres://event_role:pw@127.0.0.1:{}/brokkr",
+        srv.port
+    ));
+    // Predecessor J1 is split (event_role + coord_role); successor J2 is a
+    // shared single-role PgStore (event_role) on the same database and schema.
+    assert_split_pair_holds(
+        &|| {
+            Journal::new(
+                Box::new(PgEventLog::connect(&cfg_event).unwrap()),
+                Box::new(PgProjectionStore::connect(&cfg_event).unwrap()),
+                Box::new(PgCoordinationStore::connect(&cfg_coord).unwrap()),
+            )
+        },
+        &|| PgStore::connect(&cfg_event).unwrap().into_dyn_journal(),
+        &srv,
+        &srv,
+        "public",
+    );
+}
+
+#[test]
+fn high1_case_b_cooldown_writer_as_successor_invalidates_split_predecessor() {
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let route_key = route_advisory_key("openai", "responses");
+
+    // Subcase 1: uniform schema split (s2 event log, s1 coordination) where J2
+    // appends a wait and applies cooldowns after J1's fence connection dies.
+    let srv_schema = MockPgServer::start();
+    let cfg_s1 = short_cfg(&format!("{}?search_path=s1", srv_schema.url()));
+    let cfg_s2 = short_cfg(&format!("{}?search_path=s2", srv_schema.url()));
+    let make_split_schema = || -> DynJournal {
+        Journal::new(
+            Box::new(PgEventLog::connect(&cfg_s2).unwrap()),
+            Box::new(PgProjectionStore::connect(&cfg_s2).unwrap()),
+            Box::new(PgCoordinationStore::connect(&cfg_s1).unwrap()),
+        )
+    };
+    let j1 = make_split_schema();
+    let j2 = make_split_schema();
+    start_run(&j1, "run-cb-a", "cb-a");
+    start_run(&j2, "run-cb-w", "cb-w");
+    let err_schema = j1
+        .append_clear_fenced("run-cb-a", &[("openai", "responses")], now, &mut || {
+            let conn = srv_schema.advisory_lock_holder(route_key).unwrap();
+            srv_schema.kill_connection(conn);
+            srv_schema.wait_for_advisory_release(route_key);
+            let wait_env = j2
+                .append_event(
+                    "run-cb-w",
+                    wait_event_for_route(
+                        "openai",
+                        "responses",
+                        "2027-01-16T00:00:00Z",
+                        1,
+                        "2026-12-10T00:00:01Z",
+                    ),
+                )
+                .unwrap();
+            assert_eq!(j2.apply_cooldowns("run-cb-w", &[wait_env]).unwrap(), 1);
+            j1.append_event("run-cb-a", phase_event("after-cd", "2026-12-10T00:00:02Z"))
+        })
+        .unwrap_err();
+    assert!(is_lock_proof_lost(&err_schema), "{err_schema:?}");
+    assert_eq!(make_split_schema().head("run-cb-a").unwrap().0, 1);
+
+    assert_role_split_direct_cooldown_writer_invalidates(now, route_key);
+}
+
+fn assert_role_split_direct_cooldown_writer_invalidates(now: OffsetDateTime, route_key: i64) {
+    // Subcase 2: split-role on same schema where a standalone cooldown writer
+    // calls apply_cooldowns directly on an existing wait envelope (no append_event).
+    let srv_role = MockPgServer::start();
+    let cfg_ev = short_cfg(&format!(
+        "postgres://event_role:pw@127.0.0.1:{}/brokkr",
+        srv_role.port
+    ));
+    let cfg_co = short_cfg(&format!(
+        "postgres://coord_role:pw@127.0.0.1:{}/brokkr",
+        srv_role.port
+    ));
+    let j_role: DynJournal = Journal::new(
+        Box::new(PgEventLog::connect(&cfg_ev).unwrap()),
+        Box::new(PgProjectionStore::connect(&cfg_ev).unwrap()),
+        Box::new(PgCoordinationStore::connect(&cfg_co).unwrap()),
+    );
+    let coord_writer = PgCoordinationStore::connect(&cfg_ev).unwrap();
+    start_run(&j_role, "run-cb-role", "cb-role");
+    let pre_wait = sealed_env(
+        "run-cb-pre",
+        2,
+        brokkr_core::canonical::ZERO_HASH,
+        EventType::EffectFailed,
+        json!({
+            "effect_id": "fx-pre",
+            "error": "rate limited",
+            "waits": [{
+                "provider": "openai",
+                "route": "responses",
+                "until": "2027-01-16T00:00:00Z",
+                "words": "limited",
+                "retry_after_seconds": 30,
+                "seconds": 30,
+                "rounds": 1
+            }]
+        }),
+        "2026-12-10T00:00:01Z",
+    );
+    let err_role = j_role
+        .append_clear_fenced("run-cb-role", &[("openai", "responses")], now, &mut || {
+            let conn = srv_role.advisory_lock_holder(route_key).unwrap();
+            srv_role.kill_connection(conn);
+            srv_role.wait_for_advisory_release(route_key);
+            assert_eq!(
+                coord_writer
+                    .apply_cooldowns("run-cb-pre", std::slice::from_ref(&pre_wait))
+                    .unwrap(),
+                1
+            );
+            j_role.append_event(
+                "run-cb-role",
+                phase_event("after-direct-cd", "2026-12-10T00:00:02Z"),
+            )
+        })
+        .unwrap_err();
+    assert!(is_lock_proof_lost(&err_role), "{err_role:?}");
+    assert_eq!(
+        PgEventLog::connect(&cfg_ev)
+            .unwrap()
+            .head("run-cb-role")
+            .unwrap()
+            .0,
+        1
+    );
+}
+
+fn assert_journal_over_pg_store_bumps_once(
+    store: &PgStore,
+    event_srv: &MockPgServer,
+    run_id: &str,
+) {
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let subject = route_epoch_subject("openai", "responses");
+    let j = Journal::new(store, store, store);
+    let mf = sample_manifest(run_id);
+    j.start_run(
+        run_id,
+        &mf,
+        NewEvent {
+            event_type: EventType::RunStarted,
+            payload: json!({"feature": run_id, "manifest": mf}),
+            causation_id: None,
+            attempt_id: None,
+            ts: "2026-12-10T00:00:00Z",
+        },
+    )
+    .unwrap();
+    j.append_clear_fenced(run_id, &[("openai", "responses")], now, &mut || {
+        j.append_event(run_id, phase_event("p1", "2026-12-10T00:00:01Z"))
+    })
+    .unwrap();
+    assert_eq!(
+        event_srv
+            .db
+            .lock()
+            .unwrap()
+            .fence_epochs
+            .get(&("public".to_string(), subject)),
+        Some(&1),
+        "one acquisition through Journal(&PgStore) must advance epoch from 0 to 1, not 2"
+    );
+}
+
+#[test]
+fn low1_single_fence_acquisition_bumps_epoch_once_even_via_journal_over_pg_store() {
+    let srv_ev = MockPgServer::start();
+    let srv_co = MockPgServer::start();
+    let proxy = MultiTargetProxy::start(vec![srv_ev.port, srv_ev.port, srv_co.port]);
+    let store_split = PgStore::connect(&short_cfg(&proxy.url())).unwrap();
+    assert_journal_over_pg_store_bumps_once(&store_split, &srv_ev, "run-once-split");
+
+    let srv_shared = MockPgServer::start();
+    let store_shared = PgStore::connect(&short_cfg(&srv_shared.url())).unwrap();
+    assert_journal_over_pg_store_bumps_once(&store_shared, &srv_shared, "run-once-shared");
+}
+
+#[test]
+fn high1b_non_colocated_committed_wait_without_applied_cooldown_blocks_peer_clear_check() {
+    use brokkr_store::QueueRefusal;
+
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let after_expiry = OffsetDateTime::from_unix_timestamp(1_800_100_000).unwrap();
+
+    // Multi-address PgStore: event_log on srv_ev, coordination on srv_co.
+    let srv_ev = MockPgServer::start();
+    let srv_co = MockPgServer::start();
+    let proxy = MultiTargetProxy::start(vec![
+        srv_ev.port,
+        srv_ev.port,
+        srv_co.port,
+        srv_ev.port,
+        srv_ev.port,
+        srv_co.port,
+    ]);
+    let proxy_cfg = short_cfg(&proxy.url());
+    let j1 = PgStore::connect(&proxy_cfg).unwrap().into_dyn_journal();
+    let j2 = PgStore::connect(&proxy_cfg).unwrap().into_dyn_journal();
+    start_run(&j1, "run-pending-w", "pending-w");
+    start_run(&j2, "run-pending-p", "pending-p");
+
+    // Commit wait event on srv_ev WITHOUT calling apply_cooldowns on srv_co.
+    j1.append_event(
+        "run-pending-w",
+        wait_event_for_route(
+            "openai",
+            "responses",
+            "2027-01-16T00:00:00Z",
+            1,
+            "2026-12-10T00:00:01Z",
+        ),
+    )
+    .unwrap();
+    assert!(
+        j2.coordination()
+            .active_cooldowns("2026-12-10T00:00:00Z")
+            .unwrap()
+            .is_empty(),
+        "cooldown is intentionally not yet applied to coordination"
+    );
+
+    // Peer's clear-checked append on the same route MUST refuse StartHeld.
+    let held_err = j2
+        .append_clear_fenced(
+            "run-pending-p",
+            &[("openai", "responses")],
+            now,
+            &mut || {
+                j2.append_event(
+                    "run-pending-p",
+                    phase_event("must-not-land", "2026-12-10T00:00:02Z"),
+                )
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            &held_err,
+            StoreError::Queue(QueueRefusal::StartHeld(hold))
+                if hold.run_id == "run-pending-p"
+                    && hold.provider == "openai"
+                    && hold.route == "responses"
+        ),
+        "expected StartHeld for unapplied non-colocated wait, got: {held_err:?}"
+    );
+    assert_eq!(j2.head("run-pending-p").unwrap().0, 1);
+
+    // Once past the wait's until timestamp, the route is clear again.
+    let ok = j2
+        .append_clear_fenced(
+            "run-pending-p",
+            &[("openai", "responses")],
+            after_expiry,
+            &mut || {
+                j2.append_event(
+                    "run-pending-p",
+                    phase_event("after-expiry", "2027-01-17T00:00:00Z"),
+                )
+            },
+        )
+        .unwrap();
+    assert_eq!(ok.seq, 2);
+}
+
+fn two_route_wait_fixture(run_id: &str, prev_hash: &str) -> brokkr_core::envelope::EventEnvelope {
+    sealed_env(
+        run_id,
+        2,
+        prev_hash,
+        EventType::EffectFailed,
+        json!({
+            "effect_id": "fx-xy",
+            "error": "rate limited",
+            "waits": [
+                {
+                    "site": "site-x",
+                    "provider": "openai",
+                    "route": "responses",
+                    "until": "2027-01-16T00:00:00Z",
+                    "words": "limited",
+                    "retry_after_seconds": 30,
+                    "seconds": 30,
+                    "rounds": 1
+                },
+                {
+                    "site": "site-y",
+                    "provider": "anthropic",
+                    "route": "messages",
+                    "until": "2027-01-16T00:00:00Z",
+                    "words": "limited",
+                    "retry_after_seconds": 30,
+                    "seconds": 30,
+                    "rounds": 1
+                }
+            ]
+        }),
+        "2026-12-10T00:00:01Z",
+    )
+}
+
+fn in_nested_xy_fences(
+    cfg_s1: &PgConfig,
+    log: &PgEventLog,
+    now: OffsetDateTime,
+    body: &mut dyn FnMut() -> Result<brokkr_core::envelope::EventEnvelope, StoreError>,
+) -> Result<brokkr_core::envelope::EventEnvelope, StoreError> {
+    let coord_x = PgCoordinationStore::connect(cfg_s1).unwrap();
+    let coord_y = PgCoordinationStore::connect(cfg_s1).unwrap();
+    coord_x.append_clear_fenced(
+        "run-xy",
+        &[("openai", "responses")],
+        now,
+        &mut |_, _| Ok(Vec::new()),
+        &mut || {
+            log.prepare_route_fence("run-xy", &[("openai", "responses")])?;
+            coord_y.append_clear_fenced(
+                "run-xy",
+                &[("anthropic", "messages")],
+                now,
+                &mut |_, _| Ok(Vec::new()),
+                &mut || {
+                    log.prepare_route_fence("run-xy", &[("anthropic", "messages")])?;
+                    body()
+                },
+            )
+        },
+    )
+}
+
+#[test]
+fn high2_nested_split_fences_check_every_covered_route_and_refuse_uncovered() {
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let srv = MockPgServer::start();
+    let cfg_s1 = short_cfg(&format!("{}?search_path=s1", srv.url()));
+    let cfg_s2 = short_cfg(&format!("{}?search_path=s2", srv.url()));
+    let log = PgEventLog::connect(&cfg_s2).unwrap();
+    let j_succ: DynJournal = Journal::new(
+        Box::new(PgEventLog::connect(&cfg_s2).unwrap()),
+        Box::new(PgProjectionStore::connect(&cfg_s2).unwrap()),
+        Box::new(PgCoordinationStore::connect(&cfg_s1).unwrap()),
+    );
+    let mf = sample_manifest("nested-xy");
+    let e1 = sealed_env(
+        "run-xy",
+        1,
+        brokkr_core::canonical::ZERO_HASH,
+        EventType::RunStarted,
+        json!({"feature": "nested-xy", "manifest": mf}),
+        "2026-12-10T00:00:00Z",
+    );
+    log.create_run_with_events("run-xy", &mf, std::slice::from_ref(&e1))
+        .unwrap();
+    let wait_xy = two_route_wait_fixture("run-xy", &e1.event_hash);
+    let key_x = route_advisory_key("openai", "responses");
+    let outer_err = in_nested_xy_fences(&cfg_s1, &log, now, &mut || {
+        let conn_x = srv.advisory_lock_holder(key_x).unwrap();
+        srv.kill_connection(conn_x);
+        srv.wait_for_advisory_release(key_x);
+        let _ =
+            j_succ.append_clear_fenced("run-succ-x", &[("openai", "responses")], now, &mut || {
+                Err(StoreError::RunNotFound("bump-only".into()))
+            });
+        log.append_envelopes(
+            "run-xy",
+            (e1.seq, &e1.event_hash),
+            std::slice::from_ref(&wait_xy),
+        )
+        .map(|()| wait_xy.clone())
+    })
+    .unwrap_err();
+    assert!(is_lock_proof_lost(&outer_err), "{outer_err:?}");
+    assert_eq!(log.head("run-xy").unwrap().0, 1);
+
+    // An uncovered route inside a split fence on X refuses with LockProofLost.
+    let coord_x2 = PgCoordinationStore::connect(&cfg_s1).unwrap();
+    let uncov_err = coord_x2
+        .append_clear_fenced(
+            "run-xy",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                log.prepare_route_fence("run-xy", &[("openai", "responses")])?;
+                log.append_envelopes(
+                    "run-xy",
+                    (e1.seq, &e1.event_hash),
+                    std::slice::from_ref(&wait_xy),
+                )
+                .map(|()| wait_xy.clone())
+            },
+        )
+        .unwrap_err();
+    assert!(is_lock_proof_lost(&uncov_err), "{uncov_err:?}");
+    assert_eq!(log.head("run-xy").unwrap().0, 1);
+
+    // When both X and Y fences remain live, the batch touching both succeeds.
+    let ok = in_nested_xy_fences(&cfg_s1, &log, now, &mut || {
+        log.append_envelopes(
+            "run-xy",
+            (e1.seq, &e1.event_hash),
+            std::slice::from_ref(&wait_xy),
+        )
+        .map(|()| wait_xy.clone())
+    })
+    .unwrap();
+    assert_eq!(ok.seq, 2);
+    assert_eq!(log.head("run-xy").unwrap().0, 2);
+}
+
+#[test]
+fn high3_split_append_validates_derived_cooldown_rows_before_commit() {
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let srv = MockPgServer::start();
+    let cfg_ev = short_cfg(&format!(
+        "postgres://event_role:pw@127.0.0.1:{}/brokkr",
+        srv.port
+    ));
+    let cfg_co = short_cfg(&format!(
+        "postgres://coord_role:pw@127.0.0.1:{}/brokkr",
+        srv.port
+    ));
+    let j: DynJournal = Journal::new(
+        Box::new(PgEventLog::connect(&cfg_ev).unwrap()),
+        Box::new(PgProjectionStore::connect(&cfg_ev).unwrap()),
+        Box::new(PgCoordinationStore::connect(&cfg_co).unwrap()),
+    );
+    start_run(&j, "run-h3-split", "h3-split");
+    let overflow_rounds = (i64::MAX as u64) + 1;
+    assert_eq!(overflow_rounds, 9_223_372_036_854_775_808);
+    let err = j
+        .append_clear_fenced("run-h3-split", &[("openai", "responses")], now, &mut || {
+            j.append_event(
+                "run-h3-split",
+                wait_event_for_route(
+                    "openai",
+                    "responses",
+                    "2027-01-16T00:00:00Z",
+                    overflow_rounds,
+                    "2026-12-10T00:00:01Z",
+                ),
+            )
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            StoreError::CooldownFieldOutOfRange {
+                field: "rounds",
+                value
+            } if value == overflow_rounds
+        ),
+        "split append must reject rounds overflow before commit, got: {err:?}"
+    );
+    assert_eq!(j.head("run-h3-split").unwrap().0, 1);
+}
+
+#[test]
+fn high4_caught_fenced_append_rolled_back_for_divergent_projection_still_refuses_commit() {
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let srv = MockPgServer::start();
+    let cfg = short_cfg(&srv.url());
+    let j = PgStore::connect(&cfg).unwrap().into_dyn_journal();
+    start_run(&j, "run-h4-catch", "h4-catch");
+    srv.db
+        .lock()
+        .unwrap()
+        .proj_runs
+        .get_mut("run-h4-catch")
+        .unwrap()
+        .4 = "corrupt-hash".into();
+    let seed = j.load_verified("run-h4-catch").unwrap()[0].clone();
+    let mut caught: Option<StoreError> = None;
+    let commit_err = j
+        .append_clear_fenced("run-h4-catch", &[("openai", "responses")], now, &mut || {
+            caught = j
+                .append_event(
+                    "run-h4-catch",
+                    phase_event("swallowed", "2026-12-10T00:00:01Z"),
+                )
+                .err();
+            Ok(seed.clone())
+        })
+        .unwrap_err();
+    assert!(
+        matches!(
+            &caught,
+            Some(StoreError::FencedAppendRolledBack { run_id, source })
+                if run_id == "run-h4-catch"
+                    && matches!(source.as_ref(), StoreError::DivergentEventLog { .. })
+        ),
+        "expected FencedAppendRolledBack(DivergentEventLog), got: {caught:?}"
+    );
+    assert!(
+        matches!(
+            &commit_err,
+            StoreError::Io(io)
+                if io.get_ref()
+                    .and_then(|s| s.downcast_ref::<crate::PgError>())
+                    .is_some_and(|e| matches!(e, crate::PgError::TransactionAborted))
+        ),
+        "poisoned fence COMMIT must refuse with TransactionAborted, got: {commit_err:?}"
+    );
+    assert_eq!(
+        PgStore::connect(&cfg)
+            .unwrap()
+            .head("run-h4-catch")
+            .unwrap()
+            .0,
+        1
+    );
+}
+
+#[test]
+fn medium2_first_standalone_peer_proof_never_inverts_event_mutex_and_route_lock() {
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let srv = MockPgServer::start();
+    let cfg = short_cfg(&srv.url());
+    let store = Arc::new(PgStore::connect(&cfg).unwrap());
+    let standalone_coord = PgCoordinationStore::connect(&cfg).unwrap();
+    let mf = sample_manifest("standalone-order");
+    let e1_f = sealed_env(
+        "run-m2-f",
+        1,
+        brokkr_core::canonical::ZERO_HASH,
+        EventType::RunStarted,
+        json!({"feature": "m2-f", "manifest": mf}),
+        "2026-12-10T00:00:00Z",
+    );
+    let e1_u = sealed_env(
+        "run-m2-u",
+        1,
+        brokkr_core::canonical::ZERO_HASH,
+        EventType::RunStarted,
+        json!({"feature": "m2-u", "manifest": mf}),
+        "2026-12-10T00:00:00Z",
+    );
+    store
+        .create_run_with_events("run-m2-f", &mf, std::slice::from_ref(&e1_f))
+        .unwrap();
+    store
+        .create_run_with_events("run-m2-u", &mf, std::slice::from_ref(&e1_u))
+        .unwrap();
+    let wait_u = sealed_env(
+        "run-m2-u",
+        2,
+        &e1_u.event_hash,
+        EventType::EffectFailed,
+        json!({
+            "effect_id": "fx-m2",
+            "error": "rate limited",
+            "waits": [{
+                "provider": "openai",
+                "route": "responses",
+                "until": "2027-01-16T00:00:00Z",
+                "words": "limited",
+                "retry_after_seconds": 30,
+                "seconds": 30,
+                "rounds": 1
+            }]
+        }),
+        "2026-12-10T00:00:01Z",
+    );
+    let phase_f = sealed_env(
+        "run-m2-f",
+        2,
+        &e1_f.event_hash,
+        EventType::PhaseEntered,
+        json!({"phase": "after-first-proof"}),
+        "2026-12-10T00:00:01Z",
+    );
+    let key = route_advisory_key("openai", "responses");
+    let fence_took_route = Arc::new(Barrier::new(2));
+    let start_wait_bg = Arc::clone(&fence_took_route);
+    let store_bg = Arc::clone(&store);
+    let wait_u_bg = wait_u.clone();
+    let e1_u_hash = e1_u.event_hash.clone();
+    let unfenced = thread::spawn(move || {
+        start_wait_bg.wait();
+        store_bg
+            .append_envelopes(
+                "run-m2-u",
+                (1, &e1_u_hash),
+                std::slice::from_ref(&wait_u_bg),
+            )
+            .unwrap();
+    });
+
+    let ok = standalone_coord
+        .append_clear_fenced(
+            "run-m2-f",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                fence_took_route.wait();
+                srv.wait_for_advisory_waiter(key);
+                store.prepare_route_fence("run-m2-f", &[("openai", "responses")])?;
+                store
+                    .append_envelopes(
+                        "run-m2-f",
+                        (1, &e1_f.event_hash),
+                        std::slice::from_ref(&phase_f),
+                    )
+                    .map(|()| phase_f.clone())
+            },
+        )
+        .unwrap();
+    unfenced.join().unwrap();
+    assert_eq!(ok.seq, 2);
+    assert_eq!(store.head("run-m2-f").unwrap().0, 2);
+    assert_eq!(store.head("run-m2-u").unwrap().0, 2);
+}
+
+fn assert_separate_projection_deferred_until_commit(
+    make_journal: impl Fn() -> DynJournal,
+    coord_srv: &MockPgServer,
+    proj_srv: &MockPgServer,
+    verify_cfg: &PgConfig,
+    run_id: &str,
+) {
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let key = route_advisory_key("openai", "responses");
+    let j = make_journal();
+    start_run(&j, run_id, run_id);
+    let err = j
+        .append_clear_fenced(run_id, &[("openai", "responses")], now, &mut || {
+            let env = j.append_event(run_id, phase_event("phantom", "2026-12-10T00:00:01Z"))?;
+            let conn = coord_srv.advisory_lock_holder(key).unwrap();
+            coord_srv.kill_connection(conn);
+            coord_srv.wait_for_advisory_release(key);
+            Ok(env)
+        })
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Io(_)), "{err:?}");
+    assert_eq!(
+        PgEventLog::connect(verify_cfg)
+            .unwrap()
+            .head(run_id)
+            .unwrap()
+            .0,
+        1
+    );
+    assert_eq!(
+        proj_srv.db.lock().unwrap().proj_runs.get(run_id).unwrap().3,
+        1,
+        "separate projection must stay at seq 1 when shared fence rolls back"
+    );
+    let j_ok = make_journal();
+    let ok = j_ok
+        .append_clear_fenced(run_id, &[("openai", "responses")], now, &mut || {
+            j_ok.append_event(run_id, phase_event("committed", "2026-12-10T00:00:02Z"))
+        })
+        .unwrap();
+    assert_eq!(ok.seq, 2);
+    assert_eq!(
+        proj_srv.db.lock().unwrap().proj_runs.get(run_id).unwrap().3,
+        2
+    );
+}
+
+#[test]
+fn medium4_separate_projection_on_other_server_or_role_never_publishes_uncommitted_event() {
+    use brokkr_store::ports::ProjectionStore;
+
+    // Case 1: Different server — event + coord on srv_a (shared), projection on srv_b.
+    let srv_a = MockPgServer::start();
+    let srv_b = MockPgServer::start();
+    let cfg_a = short_cfg(&srv_a.url());
+    let cfg_b = short_cfg(&srv_b.url());
+    assert_separate_projection_deferred_until_commit(
+        || {
+            Journal::new(
+                Box::new(PgEventLog::connect(&cfg_a).unwrap()),
+                Box::new(PgProjectionStore::connect(&cfg_b).unwrap()),
+                Box::new(PgCoordinationStore::connect(&cfg_a).unwrap()),
+            )
+        },
+        &srv_a,
+        &srv_b,
+        &cfg_a,
+        "run-m4-srv",
+    );
+
+    // Case 2: Different role — event + coord on role1 (shared), projection on role2.
+    let srv_r = MockPgServer::start();
+    let cfg_r1 = short_cfg(&format!(
+        "postgres://role1:pw@127.0.0.1:{}/brokkr",
+        srv_r.port
+    ));
+    let cfg_r2 = short_cfg(&format!(
+        "postgres://role2:pw@127.0.0.1:{}/brokkr",
+        srv_r.port
+    ));
+    assert_separate_projection_deferred_until_commit(
+        || {
+            Journal::new(
+                Box::new(PgEventLog::connect(&cfg_r1).unwrap()),
+                Box::new(PgProjectionStore::connect(&cfg_r2).unwrap()),
+                Box::new(PgCoordinationStore::connect(&cfg_r1).unwrap()),
+            )
+        },
+        &srv_r,
+        &srv_r,
+        &cfg_r1,
+        "run-m4-role",
+    );
+    assert_eq!(
+        PgProjectionStore::connect(&cfg_r2)
+            .unwrap()
+            .list_runs()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn medium5_least_privilege_role_connects_without_ddl_and_runs_live_shared_fence() {
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let srv = MockPgServer::start();
+    let _admin = PgStore::connect(&short_cfg(&srv.url())).unwrap();
+    srv.db
+        .lock()
+        .unwrap()
+        .denied_ddl_roles
+        .insert("app_role".into());
+    let cfg_app = short_cfg(&format!(
+        "postgres://app_role:pw@127.0.0.1:{}/brokkr",
+        srv.port
+    ));
+    let j = PgStore::connect(&cfg_app).unwrap().into_dyn_journal();
+    start_run(&j, "run-lp", "lp");
+    let ok = j
+        .append_clear_fenced("run-lp", &[("openai", "responses")], now, &mut || {
+            assert!(
+                j.event_log().in_shared_fence_tx("run-lp"),
+                "least-privilege single-role PgStore must prove and use shared fence tx"
+            );
+            j.append_event("run-lp", phase_event("lp-shared", "2026-12-10T00:00:01Z"))
+        })
+        .unwrap();
+    assert_eq!(ok.seq, 2);
+    assert_eq!(j.head("run-lp").unwrap().0, 2);
 }

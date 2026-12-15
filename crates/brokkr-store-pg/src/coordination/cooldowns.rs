@@ -165,10 +165,36 @@ pub(crate) fn lock_derived_routes_tx(
             routes.insert((row.provider.as_str(), row.route.as_str()));
         }
     }
-    for (provider, route) in routes {
+    for &(provider, route) in &routes {
         crate::locks::lock_route_xact(tx, provider, route)?;
     }
+    let routes_vec: Vec<(&str, &str)> = routes.into_iter().collect();
+    let subjects = crate::fence_epochs::route_epoch_subjects(&routes_vec);
+    crate::fence_epochs::bump_fence_epochs_tx(tx, &subjects)?;
     Ok(())
+}
+
+/// Collect the maximum active `cooldown_until` (or 0 for expired windows) per
+/// route epoch subject across `prepared`.
+pub(crate) fn prepared_subject_cooldowns(prepared: &[CooldownRow<'_>]) -> BTreeMap<String, i64> {
+    let mut map = BTreeMap::new();
+    for checked in prepared {
+        let subject =
+            crate::fence_epochs::route_epoch_subject(&checked.row.provider, &checked.row.route);
+        let until = if checked.until > checked.recorded {
+            checked.until
+        } else {
+            0
+        };
+        map.entry(subject)
+            .and_modify(|cur: &mut i64| {
+                if until > *cur {
+                    *cur = until;
+                }
+            })
+            .or_insert(until);
+    }
+    map
 }
 
 pub(crate) fn apply_derived_tx(
@@ -417,7 +443,9 @@ pub(crate) fn append_clear_fenced(
 ) -> Result<EventEnvelope, StoreError> {
     let sorted: BTreeSet<(&str, &str)> = routes.iter().copied().collect();
     let at = now.unix_timestamp();
-    client.in_transaction(
+    let mut deferred = Vec::new();
+    let mut split_committed = None;
+    let res = client.in_transaction(
         |tx| {
             for &(provider, route) in &sorted {
                 crate::locks::lock_route_xact(tx, provider, route)?;
@@ -435,9 +463,24 @@ pub(crate) fn append_clear_fenced(
                 }))
                 .into());
             }
-            let guard = ActiveFenceTxGuard::enter(run_id, &sorted, Arc::clone(identity), tx);
-            guard.finish(append())
+            let guard = ActiveFenceTxGuard::enter(run_id, &sorted, at, Arc::clone(identity), tx);
+            guard.finish_outcome(append(), &mut deferred, &mut split_committed)
         },
         PgError::into_store_error,
-    )
+    );
+    match res {
+        Ok(envelope) => {
+            crate::projection::apply_deferred_projections(deferred)?;
+            Ok(envelope)
+        }
+        Err(err) => {
+            if let Some(envelope) = split_committed {
+                return Err(StoreError::FencedAppendLanded {
+                    envelope: Box::new(envelope),
+                    source: Box::new(err),
+                });
+            }
+            Err(err)
+        }
+    }
 }

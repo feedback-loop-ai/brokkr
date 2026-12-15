@@ -251,7 +251,9 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         run_id: &str,
         envelopes: &[EventEnvelope],
     ) -> Result<u64, StoreError> {
-        self.coordination.apply_cooldowns(run_id, envelopes)
+        let inserted = self.coordination.apply_cooldowns(run_id, envelopes)?;
+        self.bump_cooldown_route_epochs(envelopes)?;
+        Ok(inserted)
     }
 
     /// Derive and idempotently persist provider cooldowns from committed
@@ -261,7 +263,24 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         run_id: &str,
         envelopes: &[EventEnvelope],
     ) -> Result<CooldownApply, StoreError> {
-        self.coordination.apply_cooldowns_counted(run_id, envelopes)
+        let applied = self
+            .coordination
+            .apply_cooldowns_counted(run_id, envelopes)?;
+        self.bump_cooldown_route_epochs(envelopes)?;
+        Ok(applied)
+    }
+
+    fn bump_cooldown_route_epochs(&self, envelopes: &[EventEnvelope]) -> Result<(), StoreError> {
+        let derived = super::extract_cooldowns(envelopes)?;
+        let routes_set: std::collections::BTreeSet<(&str, &str)> = derived
+            .iter()
+            .flat_map(|(_, _, rows)| rows.iter().map(|r| (r.provider.as_str(), r.route.as_str())))
+            .collect();
+        if routes_set.is_empty() {
+            return Ok(());
+        }
+        let routes: Vec<(&str, &str)> = routes_set.into_iter().collect();
+        self.event_log.bump_route_epochs(&routes)
     }
 
     /// Catch up provider cooldowns and resolve pending writer markers.
@@ -458,7 +477,9 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         };
         let final_res = match after_suffix {
             Ok(()) => return Ok(()),
-            Err(StoreError::DivergentEventLog { .. }) => {
+            Err(StoreError::DivergentEventLog { .. })
+                if !self.event_log.in_shared_fence_tx(run_id) =>
+            {
                 self.load_verified(run_id).and_then(|full| {
                     self.projections
                         .apply_envelopes(run_id, Some(manifest), &full)
@@ -468,6 +489,7 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         };
         final_res.map_err(|source| {
             if self.event_log.in_shared_fence_tx(run_id) {
+                self.event_log.poison_shared_fence(run_id);
                 StoreError::FencedAppendRolledBack {
                     run_id: run_id.to_string(),
                     source: Box::new(source),

@@ -48,6 +48,24 @@ fn typed_refusals() -> Vec<StoreError> {
             run_id: "r".into(),
             source: Box::new(StoreError::UnknownHead { seq: 3 }),
         },
+        StoreError::FencedAppendLanded {
+            envelope: Box::new(
+                brokkr_store::ports::NewEvent {
+                    event_type: brokkr_core::envelope::EventType::PhaseEntered,
+                    payload: serde_json::json!({"phase": "landed"}),
+                    causation_id: None,
+                    attempt_id: None,
+                    ts: "2026-12-10T00:00:01Z",
+                }
+                .seal(
+                    "r",
+                    2,
+                    "ev-landed".into(),
+                    brokkr_core::canonical::ZERO_HASH,
+                ),
+            ),
+            source: Box::new(StoreError::UnknownHead { seq: 3 }),
+        },
         StoreError::UnknownHead { seq: 3 },
         StoreError::RowBeforeChain {
             run_id: "r".into(),

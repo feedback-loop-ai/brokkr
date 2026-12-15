@@ -7,18 +7,17 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{ChainError, EventEnvelope};
 use brokkr_core::fold::{terminal_event, Status};
 use brokkr_store::ports::{
-    checked_seq, extract_cooldowns, first_started_of, lease_text, manifest_meta,
-    record_marked_checkpoint, started_feature_of, validate_append_batch,
-    validate_append_batch_bounded, validate_import_stream, validate_manifest, validate_run_id,
-    verify_chain_checked, verify_decoded_head, BoundedAppendChecks, ClaimLease, FirstStarted,
-    LockProofLost, RunMetadata, VerifiedRun,
+    checked_seq, first_started_of, lease_text, manifest_meta, record_marked_checkpoint,
+    started_feature_of, validate_append_batch, validate_append_batch_bounded,
+    validate_import_stream, validate_manifest, validate_run_id, verify_chain_checked,
+    verify_decoded_head, BoundedAppendChecks, ClaimLease, FirstStarted, RunMetadata, VerifiedRun,
 };
 use brokkr_store::{QueueRefusal, StoreError};
 use serde_json::Value;
 
+use crate::config::PgConfig;
 use crate::error::{PgError, SQLSTATE_UNIQUE_VIOLATION};
 use crate::fence::{try_with_active_tx, FenceCall, FenceDispatch, PgHandleIdentity, PoisonPolicy};
-use crate::fence_epochs::require_fence_epochs_tx;
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
 use crate::wire::{PgClient, PgRow};
 
@@ -241,93 +240,24 @@ pub(crate) fn read_verified_log_tx(tx: &mut PgClient) -> Result<Vec<VerifiedRun>
     Ok(verified)
 }
 
-fn append_envelopes_with_cooldowns_tx(
-    tx: &mut PgClient,
-    run_id: &str,
-    expected_head: (u64, &str),
-    envelopes: &[EventEnvelope],
-    colocated_coordination: bool,
-) -> Result<(), StoreError> {
-    if !colocated_coordination {
-        return append_envelopes_tx(tx, run_id, expected_head, envelopes);
-    }
-    let derived = extract_cooldowns(envelopes)?;
-    let prepared = crate::coordination::prepare_derived_rows(run_id, &derived)?;
-    if !derived.is_empty() {
-        crate::coordination::lock_derived_routes_tx(tx, &derived)?;
-    }
-    append_envelopes_tx(tx, run_id, expected_head, envelopes)?;
-    if !prepared.is_empty() {
-        let _ = crate::coordination::apply_prepared_rows_tx(tx, &prepared)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn append_envelopes(
     client: &Mutex<PgClient>,
+    config: &PgConfig,
     identity: &PgHandleIdentity,
     run_id: &str,
     expected_head: (u64, &str),
     envelopes: &[EventEnvelope],
     colocated_coordination: bool,
 ) -> Result<(), StoreError> {
-    let derived_opt = extract_cooldowns(envelopes).ok();
-    let mut routes: BTreeSet<(&str, &str)> = BTreeSet::new();
-    if let Some(batches) = &derived_opt {
-        for (_, _, rows) in batches {
-            for row in rows {
-                routes.insert((row.provider.as_str(), row.route.as_str()));
-            }
-        }
-    }
-    let call = FenceCall {
+    crate::fence_epochs::append_fenced_envelopes(
         client,
+        config,
         identity,
         run_id,
-        routes: &routes,
-        poison: PoisonPolicy::OnAnyErr,
-    };
-    match try_with_active_tx(&call, |tx| {
-        append_envelopes_with_cooldowns_tx(
-            tx,
-            run_id,
-            expected_head,
-            envelopes,
-            colocated_coordination,
-        )
-    }) {
-        FenceDispatch::Handled(res) => res,
-        FenceDispatch::Split { expected_epochs } => {
-            let Some(expected) = expected_epochs else {
-                return Err(LockProofLost.into());
-            };
-            crate::lock_client(client).in_transaction(
-                |tx| {
-                    require_fence_epochs_tx(tx, &expected)?;
-                    append_envelopes_with_cooldowns_tx(
-                        tx,
-                        run_id,
-                        expected_head,
-                        envelopes,
-                        colocated_coordination,
-                    )
-                },
-                PgError::into_store_error,
-            )
-        }
-        FenceDispatch::NoFence => crate::lock_client(client).in_transaction(
-            |tx| {
-                append_envelopes_with_cooldowns_tx(
-                    tx,
-                    run_id,
-                    expected_head,
-                    envelopes,
-                    colocated_coordination,
-                )
-            },
-            PgError::into_store_error,
-        ),
-    }
+        expected_head,
+        envelopes,
+        colocated_coordination,
+    )
 }
 
 pub(crate) fn append_envelopes_tx(

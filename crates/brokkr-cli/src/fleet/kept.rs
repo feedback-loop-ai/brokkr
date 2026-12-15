@@ -484,6 +484,7 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::DivergentEventLog { .. }
         | StoreError::ProjectionLag { .. }
         | StoreError::FencedAppendRolledBack { .. }
+        | StoreError::FencedAppendLanded { .. }
         | StoreError::TokenCountOutOfRange(..)
         | StoreError::AlreadyAcknowledged { .. }
         | StoreError::SeatTree(_)
