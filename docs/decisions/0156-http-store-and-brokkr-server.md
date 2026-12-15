@@ -167,9 +167,14 @@ through JSON and back and compare variant and text.
    through `brokkr serve`.
 3. **The cool-down sync** runs on the server over its own event log. A
    relay forwards the exact runs it checked. It sizes each request including
-   its lock proofs, checks the planned chunks before writing when locks are
-   held, and reports a partial sync with the number of confirmed writes and
-   chunks. It never retries a write whose commit outcome is unknown.
+   its lock proofs. Every scoped sync checks all planned chunks before
+   writing, even when the caller holds no locks of its own. The relay may
+   hold upstream locks. A read-only check can retry after a transport loss.
+   A 413 can shrink the plan for the unwritten suffix. An advertised limit
+   that would have admitted the refused request cannot justify a retry at
+   that size. If a write loses its reply, the sync stops. A later check
+   cannot tell whether that write committed. A partial sync reports only
+   the number of confirmed events and chunks.
 4. **Locks are held by their connection.** An acquired lock is answered
    with a newline-terminated first line and a connection identifier in
    `X-Brokkr-Lock`. Operator ruling, 2026-12-13: a lost lock refuses by its
