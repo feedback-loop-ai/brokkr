@@ -20,6 +20,11 @@ use crate::wire::{
 /// from its holder send the comma-separated proofs of its live guards.
 pub(crate) const LOCK_HEADER: &str = "x-brokkr-lock";
 
+/// The largest request body the server reads, in bytes, advertised on
+/// authenticated answers and 413 refusals so clients can chunk or refuse
+/// oversized payloads against the server's exact bound (decision 0156 ruling 5).
+pub(crate) const BODY_MAX_HEADER: &str = "x-brokkr-body-max";
+
 /// No arguments.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -255,6 +260,10 @@ pub(crate) struct SpawnReq {
 pub(crate) enum SyncPendingScope {
     All,
     Runs(Vec<String>),
+    /// Preflight lock-proof verification for a chunked `Runs` sync without
+    /// reconciling any marker.
+    #[serde(rename = "lock")]
+    CheckLocks(Vec<String>),
 }
 
 /// Pending cool-down sync request carrying its explicit scope so an older empty

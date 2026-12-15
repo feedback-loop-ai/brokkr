@@ -394,7 +394,7 @@ impl CoordinationStore for HttpStore {
             expected_lease: expected_lease.to_string(),
             pin: pin.map(WireEntryPin::from),
         };
-        self.call(Op::Claim(ClaimOp::AdoptPort), &req)
+        self.call(Op::AdoptPort, &req)
     }
 
     fn queue_spawn_port(
@@ -419,7 +419,7 @@ impl CoordinationStore for HttpStore {
             step: step(entry, worker, generation, reason),
             pin: pin.map(WireEntryPin::from),
         };
-        self.call(Op::Claim(ClaimOp::SpawnPort), &req)
+        self.call(Op::SpawnPort, &req)
     }
 
     fn queue_entry_spawned(&self, id: EntryId) -> Result<bool, StoreError> {
@@ -508,7 +508,7 @@ impl CoordinationStore for HttpStore {
             Some([]) => Ok(0),
             Some(runs) => self.sync_pending_runs(runs),
             None => self.call(
-                Op::Cooldown(CooldownOp::SyncPending),
+                Op::SyncPending,
                 &SyncPendingReq {
                     scope: SyncPendingScope::All,
                 },
@@ -570,49 +570,128 @@ impl CoordinationStore for HttpStore {
     }
 }
 
-const SYNC_RUNS_WRAPPER_LEN: usize = r#"{"scope":{"runs":[]}}"#.len();
+/// Payloads above this threshold probe the upstream `body_max` before
+/// uploading so a huge checked run set never hits a transport reset while the
+/// server drains at most 64 KiB on a pre-body 413 refusal (decision 0156
+/// ruling 5).
+const SYNC_PROBE_THRESHOLD: usize = 32 * 1024;
 
-fn sync_run_chunk_len(runs: &[String], max_bytes: usize) -> usize {
-    let mut used = SYNC_RUNS_WRAPPER_LEN;
-    let mut count = 0;
+fn sync_runs_wrapper_len() -> usize {
+    let runs = serde_json::to_vec(&SyncPendingReq {
+        scope: SyncPendingScope::Runs(Vec::new()),
+    })
+    .expect("an empty sync scope is plain JSON")
+    .len();
+    let check = serde_json::to_vec(&SyncPendingReq {
+        scope: SyncPendingScope::CheckLocks(Vec::new()),
+    })
+    .expect("an empty sync scope is plain JSON")
+    .len();
+    runs.max(check)
+}
+
+fn sync_item_len(run: &str) -> usize {
+    serde_json::to_string(run)
+        .expect("a run id is plain JSON")
+        .len()
+}
+
+fn sync_batch_len(runs: &[String], wrapper_len: usize) -> usize {
+    let items: usize = runs.iter().map(|run| sync_item_len(run)).sum();
+    wrapper_len + items + runs.len().saturating_sub(1)
+}
+
+/// Partition `runs` into chunks that each serialize within `body_max`, keeping
+/// fitting runs after an oversized singleton reconcilable and reporting the
+/// first oversized singleton's serialized byte length.
+fn plan_sync_chunks(runs: &[String], body_max: usize) -> (Vec<Vec<String>>, Option<usize>) {
+    let wrapper = sync_runs_wrapper_len();
+    let mut chunks: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    let mut used = wrapper;
+    let mut oversized: Option<usize> = None;
     for run in runs {
-        let item_len = serde_json::to_string(run)
-            .expect("a run id is plain JSON")
-            .len();
-        let added = item_len + usize::from(count > 0);
-        if count > 0 && used + added > max_bytes {
-            break;
+        let item_len = sync_item_len(run);
+        let singleton_len = wrapper + item_len;
+        if singleton_len > body_max {
+            oversized.get_or_insert(singleton_len);
+            continue;
         }
-        used += added;
-        count += 1;
+        let added = item_len + usize::from(!current.is_empty());
+        if !current.is_empty() && used + added > body_max {
+            chunks.push(std::mem::take(&mut current));
+            used = wrapper;
+        }
+        used += item_len + usize::from(!current.is_empty());
+        current.push(run.clone());
     }
-    count
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    (chunks, oversized)
+}
+
+enum SyncProbe {
+    Synced(u64),
+    Limit(usize),
 }
 
 impl HttpStore {
-    fn sync_pending_runs(&self, runs: &[String]) -> Result<u64, StoreError> {
-        let mut total = 0u64;
-        let mut remaining = runs;
-        let mut limit: Option<usize> = None;
-        while !remaining.is_empty() {
-            let count = match limit {
-                Some(max_bytes) => sync_run_chunk_len(remaining, max_bytes),
-                None => remaining.len(),
-            };
-            let req = SyncPendingReq {
-                scope: SyncPendingScope::Runs(remaining[..count].to_vec()),
-            };
-            match self.call_sized::<_, u64>(Op::Cooldown(CooldownOp::SyncPending), &req)? {
-                CallOutcome::Ok(synced) => {
-                    total += synced;
-                    remaining = &remaining[count..];
-                }
-                CallOutcome::TooLarge { body_len, .. } if count > 1 => {
-                    limit = Some(body_len / 2);
-                }
-                CallOutcome::TooLarge { err, .. } => return Err(err),
+    fn probe_sync_runs(&self, runs: &[String]) -> Result<SyncProbe, StoreError> {
+        let full_len = sync_batch_len(runs, sync_runs_wrapper_len());
+        let probing = full_len > SYNC_PROBE_THRESHOLD;
+        let req = SyncPendingReq {
+            scope: SyncPendingScope::Runs(if probing { Vec::new() } else { runs.to_vec() }),
+        };
+        match self.call_sized::<_, u64>(Op::SyncPending, &req)? {
+            CallOutcome::Ok(synced) if !probing => Ok(SyncProbe::Synced(synced)),
+            CallOutcome::TooLarge(err) => self.body_max().map(SyncProbe::Limit).ok_or(err),
+            CallOutcome::Ok(_) => Ok(SyncProbe::Limit(
+                self.body_max().unwrap_or(SYNC_PROBE_THRESHOLD),
+            )),
+        }
+    }
+
+    fn sync_pending_runs_bounded(
+        &self,
+        runs: &[String],
+        body_max: usize,
+    ) -> Result<u64, StoreError> {
+        let (chunks, oversized) = plan_sync_chunks(runs, body_max);
+        if chunks.len() > 1 && self.has_locks() {
+            for chunk in &chunks {
+                let check = SyncPendingReq {
+                    scope: SyncPendingScope::CheckLocks(chunk.clone()),
+                };
+                let _: u64 = self.call(Op::SyncPending, &check)?;
             }
         }
+        let mut total = 0u64;
+        for chunk in chunks {
+            let req = SyncPendingReq {
+                scope: SyncPendingScope::Runs(chunk),
+            };
+            total += self.call::<_, u64>(Op::SyncPending, &req)?;
+        }
+        if let Some(bytes) = oversized {
+            return Err(HttpStoreError::BodyTooLarge {
+                op: Op::SyncPending.name(),
+                bytes,
+                body_max,
+            }
+            .into());
+        }
         Ok(total)
+    }
+
+    fn sync_pending_runs(&self, runs: &[String]) -> Result<u64, StoreError> {
+        let limit = match self.body_max() {
+            Some(limit) => limit,
+            None => match self.probe_sync_runs(runs)? {
+                SyncProbe::Synced(total) => return Ok(total),
+                SyncProbe::Limit(limit) => limit,
+            },
+        };
+        self.sync_pending_runs_bounded(runs, limit)
     }
 }

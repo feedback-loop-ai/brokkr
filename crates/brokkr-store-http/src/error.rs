@@ -62,6 +62,16 @@ pub enum HttpStoreError {
         status: u16,
         refusal: String,
     },
+    /// A single request payload exceeded the store's advertised `body_max` bound.
+    #[error(
+        "the store refused {op} because the request body ({bytes} bytes) exceeds its body_max \
+         bound ({body_max} bytes)"
+    )]
+    BodyTooLarge {
+        op: &'static str,
+        bytes: usize,
+        body_max: usize,
+    },
     /// The store's answer is not the JSON the contract promises.
     #[error("the store's answer to {op} is not the JSON the contract promises: {source}")]
     Decode {
