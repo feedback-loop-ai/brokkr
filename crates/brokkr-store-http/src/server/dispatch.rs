@@ -242,6 +242,7 @@ pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Resu
         .collect();
     let mut load = |peer: &str, abandoned| load_pending(ports.event_log, lost, peer, abandoned);
     let mut write = || {
+        ports.event_log.prepare_route_fence(&req.run_id, &routes)?;
         ports
             .event_log
             .append_envelopes(&req.run_id, head, &req.envelopes)

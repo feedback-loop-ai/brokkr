@@ -1526,3 +1526,170 @@ fn synthetic_lost_cooldown_proof_does_not_leak_to_another_http_store() {
         (started_a.seq, started_a.event_hash)
     );
 }
+
+struct PreparingPgLog {
+    inner: brokkr_store_pg::PgEventLog,
+    prepares: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl EventLog for PreparingPgLog {
+    fn create_run(&self, run_id: &str, manifest: &serde_json::Value) -> Result<(), StoreError> {
+        self.inner.create_run(run_id, manifest)
+    }
+    fn create_run_with_events(
+        &self,
+        run_id: &str,
+        manifest: &serde_json::Value,
+        envelopes: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner
+            .create_run_with_events(run_id, manifest, envelopes)
+    }
+    fn create_run_with_events_fenced(
+        &self,
+        run_id: &str,
+        manifest: &serde_json::Value,
+        envelopes: &[brokkr_core::envelope::EventEnvelope],
+        lease: brokkr_store::ports::ClaimLease<'_>,
+    ) -> Result<(), StoreError> {
+        self.inner
+            .create_run_with_events_fenced(run_id, manifest, envelopes, lease)
+    }
+    fn append_envelopes(
+        &self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        envelopes: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner
+            .append_envelopes(run_id, expected_head, envelopes)
+    }
+    fn import_run_stream(
+        &self,
+        run_id: &str,
+        manifest: &serde_json::Value,
+        envelopes: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner.import_run_stream(run_id, manifest, envelopes)
+    }
+    fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
+        self.inner.head(run_id)
+    }
+    fn read_stream(
+        &self,
+        run_id: &str,
+        from_seq: u64,
+    ) -> Result<Vec<brokkr_core::envelope::EventEnvelope>, StoreError> {
+        self.inner.read_stream(run_id, from_seq)
+    }
+    fn manifest(&self, run_id: &str) -> Result<serde_json::Value, StoreError> {
+        self.inner.manifest(run_id)
+    }
+    fn run_metadata(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<brokkr_store::ports::RunMetadata>, StoreError> {
+        self.inner.run_metadata(run_id)
+    }
+    fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        self.inner.run_claim_lease(run_id)
+    }
+    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
+        self.inner.list_run_ids()
+    }
+    fn prepare_route_fence(&self, run_id: &str, routes: &[(&str, &str)]) -> Result<(), StoreError> {
+        self.prepares
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.prepare_route_fence(run_id, routes)
+    }
+}
+
+struct SplitPgBackend {
+    log: PreparingPgLog,
+    projections: brokkr_store_pg::PgProjectionStore,
+    coordination: brokkr_store_pg::PgCoordinationStore,
+}
+
+#[test]
+fn served_fenced_append_prepares_route_epochs_on_standalone_split_pg_event_log() {
+    use brokkr_store::ports::NewEvent;
+    use brokkr_store_pg::test_support::{route_epoch_subject, MockPgServer};
+    use brokkr_store_pg::{PgConfig, PgCoordinationStore, PgEventLog, PgProjectionStore};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pg = MockPgServer::start();
+    let cfg_s1 = PgConfig::parse(&format!("{}?search_path=s1", pg.url())).unwrap();
+    let cfg_s2 = PgConfig::parse(&format!("{}?search_path=s2", pg.url())).unwrap();
+    let prepares = Arc::new(AtomicUsize::new(0));
+    let backend = SplitPgBackend {
+        log: PreparingPgLog {
+            inner: PgEventLog::connect(&cfg_s2).unwrap(),
+            prepares: Arc::clone(&prepares),
+        },
+        projections: PgProjectionStore::connect(&cfg_s2).unwrap(),
+        coordination: PgCoordinationStore::connect(&cfg_s1).unwrap(),
+    };
+    let server = crate::Server::with_ports(
+        backend,
+        |b| crate::Ports {
+            event_log: &b.log,
+            projections: &b.projections,
+            coordination: &b.coordination,
+        },
+        config(),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let runs_dir = dir.path().join("runs");
+    let served = Served::serving(server, dir, runs_dir, None);
+    let client = served.client(Scope::Worker);
+    let started = super::start(&super::journal(&client), "run-served-split");
+    let phase = NewEvent {
+        event_type: brokkr_core::envelope::EventType::PhaseEntered,
+        payload: serde_json::json!({"phase": "served-split"}),
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-12-10T00:00:01Z",
+    }
+    .seal(
+        "run-served-split",
+        2,
+        "ev-served-split-2".into(),
+        &started.event_hash,
+    );
+    let client_for_cb = client.clone();
+    let out = client
+        .append_clear_fenced(
+            "run-served-split",
+            &[("openai", "responses")],
+            super::cooldowns::now(),
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                client_for_cb
+                    .append_envelopes(
+                        "run-served-split",
+                        (started.seq, &started.event_hash),
+                        std::slice::from_ref(&phase),
+                    )
+                    .map(|()| phase.clone())
+            },
+        )
+        .unwrap();
+    assert_eq!(out.seq, 2);
+    assert_eq!(
+        prepares.load(Ordering::SeqCst),
+        1,
+        "served fenced append must invoke prepare_route_fence before append_envelopes"
+    );
+    let subj = route_epoch_subject("openai", "responses");
+    assert_eq!(
+        pg.db
+            .lock()
+            .unwrap()
+            .fence_epochs
+            .get(&("s2".to_string(), subj)),
+        Some(&1)
+    );
+    assert_eq!(client.head("run-served-split").unwrap().0, 2);
+    drop(served);
+}

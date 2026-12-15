@@ -8,7 +8,7 @@
 //! as its own text in [`WireError::Other`] and is rebuilt as
 //! [`HttpStoreError::Remote`]: still an error, never a success.
 
-use brokkr_core::envelope::{ChainError, EventType};
+use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::Status;
 use brokkr_store::ports::LockProofLost;
 use brokkr_store::{ManifestRefusal, SeatRecordError, SeatRecordVersion, StoreError};
@@ -46,6 +46,10 @@ pub(crate) enum WireError {
     },
     FencedAppendRolledBack {
         run_id: String,
+        source: Box<WireError>,
+    },
+    FencedAppendLanded {
+        envelope: WireEnvelope,
         source: Box<WireError>,
     },
     Log(WireLogRefusal),
@@ -210,6 +214,10 @@ impl From<StoreError> for WireError {
                 run_id,
                 source: Box::new(Self::from(*source)),
             },
+            StoreError::FencedAppendLanded { envelope, source } => Self::FencedAppendLanded {
+                envelope: WireEnvelope(envelope),
+                source: Box::new(Self::from(*source)),
+            },
             StoreError::Queue(refusal) => queue::wire_of(refusal),
             other => log_of(other),
         }
@@ -305,6 +313,10 @@ impl WireError {
             },
             Self::FencedAppendRolledBack { run_id, source } => StoreError::FencedAppendRolledBack {
                 run_id,
+                source: Box::new(source.into_store(op)),
+            },
+            Self::FencedAppendLanded { envelope, source } => StoreError::FencedAppendLanded {
+                envelope: envelope.0,
                 source: Box::new(source.into_store(op)),
             },
             Self::Log(refusal) => refusal.into(),
@@ -422,3 +434,27 @@ impl From<WireManifestRefusal> for ManifestRefusal {
         }
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct WireEnvelope(pub(crate) Box<EventEnvelope>);
+
+impl PartialEq for WireEnvelope {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (&*self.0, &*other.0);
+        a.run_id == b.run_id
+            && a.seq == b.seq
+            && a.event_id == b.event_id
+            && a.event_schema_version == b.event_schema_version
+            && a.event_type == b.event_type
+            && a.payload == b.payload
+            && a.causation_id == b.causation_id
+            && a.correlation_id == b.correlation_id
+            && a.attempt_id == b.attempt_id
+            && a.recorded_at == b.recorded_at
+            && a.previous_hash == b.previous_hash
+            && a.event_hash == b.event_hash
+    }
+}
+
+impl Eq for WireEnvelope {}

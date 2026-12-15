@@ -163,6 +163,7 @@ macro_rules! impl_pg_event_log {
             ) -> Result<(), StoreError> {
                 event_log::append_envelopes(
                     &self.$field,
+                    self.pg_config(),
                     &self.$id,
                     run_id,
                     expected_head,
@@ -223,6 +224,14 @@ macro_rules! impl_pg_event_log {
 
             fn in_shared_fence_tx(&self, run_id: &str) -> bool {
                 fence::in_shared_fence_tx_for_handle(&self.$id, run_id)
+            }
+
+            fn poison_shared_fence(&self, run_id: &str) {
+                fence::poison_shared_fence_for_handle(&self.$id, run_id);
+            }
+
+            fn bump_route_epochs(&self, routes: &[(&str, &str)]) -> Result<(), StoreError> {
+                fence::bump_split_route_epochs(&self.$field, $colocated(self), routes)
             }
         }
     };
@@ -714,6 +723,7 @@ macro_rules! impl_pg_coordination_store {
 /// PostgreSQL [`EventLog`] backend over `brokkr_runs` and `brokkr_events`.
 pub struct PgEventLog {
     client: Mutex<PgClient>,
+    config: PgConfig,
     identity: Arc<PgHandleIdentity>,
     colocated_coordination: bool,
 }
@@ -724,9 +734,16 @@ impl PgEventLog {
         let (client, identity) = connect_initialized(config, schema::SchemaKind::EventLog)?;
         Ok(Self {
             client,
+            config: config.clone(),
             identity,
             colocated_coordination: false,
         })
+    }
+}
+
+impl PgEventLog {
+    fn pg_config(&self) -> &PgConfig {
+        &self.config
     }
 }
 
@@ -736,7 +753,7 @@ impl_pg_event_log!(PgEventLog, client, identity, |this: &PgEventLog| this
 /// PostgreSQL [`ProjectionStore`] backend over `brokkr_projected_runs` and
 /// `brokkr_projected_events`.
 pub struct PgProjectionStore {
-    client: Mutex<PgClient>,
+    client: Arc<Mutex<PgClient>>,
     identity: Arc<PgHandleIdentity>,
 }
 
@@ -744,7 +761,10 @@ impl PgProjectionStore {
     /// Connect to PostgreSQL and initialize the projection tables idempotently.
     pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
         let (client, identity) = connect_initialized(config, schema::SchemaKind::Projection)?;
-        Ok(Self { client, identity })
+        Ok(Self {
+            client: Arc::new(client),
+            identity,
+        })
     }
 }
 
@@ -780,7 +800,7 @@ impl_pg_coordination_store!(
 /// and [`CoordinationStore`] over a single PostgreSQL database.
 pub struct PgStore {
     event_log: Mutex<PgClient>,
-    projections: Mutex<PgClient>,
+    projections: Arc<Mutex<PgClient>>,
     coordination: CoordinationClient,
     event_identity: Arc<PgHandleIdentity>,
     proj_identity: Arc<PgHandleIdentity>,
@@ -810,7 +830,7 @@ impl PgStore {
         let [event_identity, proj_identity, coord_identity] = identities;
         Self {
             event_log: Mutex::new(event_log),
-            projections: Mutex::new(projections),
+            projections: Arc::new(Mutex::new(projections)),
             coordination: CoordinationClient::new(Mutex::new(coordination), config.clone()),
             event_identity,
             proj_identity,
@@ -904,6 +924,7 @@ impl PgStore {
     pub fn into_dyn_journal(self) -> DynJournal {
         let log = PgEventLog {
             client: self.event_log,
+            config: self.coordination.config().clone(),
             identity: self.event_identity,
             colocated_coordination: self.colocated_coordination,
         };
@@ -916,6 +937,12 @@ impl PgStore {
             identity: self.coord_identity,
         };
         Journal::new(Box::new(log), Box::new(proj), Box::new(coord))
+    }
+}
+
+impl PgStore {
+    fn pg_config(&self) -> &PgConfig {
+        self.coordination.config()
     }
 }
 
