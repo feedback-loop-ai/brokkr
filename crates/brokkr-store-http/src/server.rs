@@ -39,6 +39,9 @@ mod session;
 pub(crate) mod shipped;
 mod transport;
 
+#[cfg(test)]
+mod tests;
+
 pub use config::ServerConfig;
 use dispatch::{DispatchReply, WorkOp};
 use http::Status;

@@ -26,9 +26,9 @@ impl Endpoint {
             .split(['/', '\\', '?', '#'])
             .next()
             .unwrap_or_default();
-        if authority.contains('@')
-            || !url.username().is_empty()
+        if !url.username().is_empty()
             || url.password().is_some()
+            || authority.contains('@')
             || url.query().is_some()
             || url.fragment().is_some()
         {

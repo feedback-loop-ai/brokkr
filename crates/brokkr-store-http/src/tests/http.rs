@@ -422,6 +422,10 @@ fn a_lock_answer_is_read_for_what_each_lock_can_mean() {
     assert!(client.lock_cooldown_append().unwrap().is_none());
     serving.join().unwrap();
     let (client, serving) = fake(leak(answered(200, "bogus")));
+    assert!(client.lock_cooldown_append().is_err());
+    serving.join().unwrap();
+
+    let (client, serving) = fake(leak(answered(200, "bogus")));
     let err = client.try_lock_dispatch().unwrap_err();
     assert!(matches!(
         http_refusal(&err),
