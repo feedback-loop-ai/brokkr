@@ -1155,7 +1155,7 @@ fn sync_pending_runs_chunks_past_small_body_max_and_refuses_oversized_single_run
         Some(HttpStoreError::BodyTooLarge {
             op: "sync-pending",
             bytes: 73,
-            body_max: 64,
+            body_max: Some(64),
         })
     ));
     assert_eq!(upstream.requests() - before_single, 1);
@@ -1244,7 +1244,7 @@ fn sync_pending_mixed_batch_refuses_up_front_and_relays_typed_error() {
                 HttpStoreError::BodyTooLarge {
                     op: "sync-pending",
                     bytes: 73,
-                    body_max: 64,
+                    body_max: Some(64),
                 }
             ),
             "{refusal:?}"
@@ -1280,7 +1280,7 @@ fn sync_pending_mixed_batch_refuses_up_front_and_relays_typed_error() {
         super::http_refusal(&tiny_err),
         Some(HttpStoreError::BodyTooLarge {
             op: "sync-pending",
-            body_max: 16,
+            body_max: Some(16),
             ..
         })
     ));
@@ -1360,7 +1360,11 @@ fn sync_pending_runs_probes_before_huge_upload_and_handles_bare_413() {
     raw_srv.join().unwrap();
     assert!(matches!(
         super::http_refusal(&raw_err),
-        Some(HttpStoreError::Status { status: 413, refusal, .. }) if refusal == "bare 413"
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            body_max: None,
+            ..
+        })
     ));
 }
 
@@ -1533,7 +1537,7 @@ fn sync_pending_runs_refreshes_stale_cached_body_max_after_server_restart() {
         Some(HttpStoreError::BodyTooLarge {
             op: "sync-pending",
             bytes: 73,
-            body_max: 64,
+            body_max: Some(64),
         })
     ));
 
@@ -1660,7 +1664,11 @@ fn sync_pending_runs_adapts_against_headerless_server_past_small_body_max() {
         .unwrap_err();
     assert!(matches!(
         super::http_refusal(&pair_err),
-        Some(HttpStoreError::Status { status: 413, .. })
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            bytes: 73,
+            body_max: None,
+        })
     ));
 
     stop.store(true, Ordering::SeqCst);

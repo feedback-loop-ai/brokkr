@@ -1126,6 +1126,13 @@ pub trait CoordinationStore {
         self.sync_pending_cooldowns_for(None, load_pending)
     }
 
+    /// Preflight lock liveness and session routing for a scoped cooldown sync
+    /// without mutating state. Local stores accept by default; remote backends
+    /// forward the check upstream.
+    fn preflight_sync_cooldowns(&self, _runs: &[String]) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     /// Reconcile pending writers for the verified run subjects, or all runs
     /// when no subject check was needed.
     fn sync_pending_cooldowns_for(

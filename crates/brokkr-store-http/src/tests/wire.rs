@@ -305,7 +305,7 @@ fn body_too_large_is_read_back_as_typed_http_refusal() {
     let err: StoreError = HttpStoreError::BodyTooLarge {
         op: "sync-pending",
         bytes: 73,
-        body_max: 64,
+        body_max: Some(64),
     }
     .into();
     let wire = serde_json::to_string(&WireError::from(err)).unwrap();
@@ -319,10 +319,41 @@ fn body_too_large_is_read_back_as_typed_http_refusal() {
             Some(HttpStoreError::BodyTooLarge {
                 op: "op",
                 bytes: 73,
-                body_max: 64,
+                body_max: Some(64),
             })
         ),
         "{back:?}"
+    );
+    assert_eq!(
+        http_refusal(&back).unwrap().to_string(),
+        "the store refused op because the request body (73 bytes) exceeds its body_max bound (64 bytes)"
+    );
+
+    let unknown_bound: StoreError = HttpStoreError::BodyTooLarge {
+        op: "sync-pending",
+        bytes: 73,
+        body_max: None,
+    }
+    .into();
+    let wire_unknown = serde_json::to_string(&WireError::from(unknown_bound)).unwrap();
+    assert_eq!(wire_unknown, r#"{"body_too_large":{"bytes":73}}"#);
+    let back_unknown = serde_json::from_str::<WireError>(&wire_unknown)
+        .unwrap()
+        .into_store("op");
+    assert!(
+        matches!(
+            http_refusal(&back_unknown),
+            Some(HttpStoreError::BodyTooLarge {
+                op: "op",
+                bytes: 73,
+                body_max: None,
+            })
+        ),
+        "{back_unknown:?}"
+    );
+    assert_eq!(
+        http_refusal(&back_unknown).unwrap().to_string(),
+        "the store refused op because the request body (73 bytes) exceeds its unadvertised body_max bound"
     );
 }
 
@@ -352,6 +383,13 @@ fn pinned_wire_errors() -> Vec<(StoreError, &'static str)> {
                 waited_ms: 5,
             },
             r#"{"contended":{"waited_ms":5}}"#,
+        ),
+        (
+            StoreError::Contended {
+                operation: "op",
+                waited_ms: u128::MAX,
+            },
+            r#"{"contended":{"waited_ms":340282366920938463463374607431768211455}}"#,
         ),
         (
             StoreError::Clock { now: "x".into() },
