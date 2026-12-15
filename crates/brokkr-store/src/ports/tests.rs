@@ -672,23 +672,25 @@ impl CoordinationStore for MemCoordinationStore {
         Ok(None)
     }
 
-    fn queue_adopt_port(
+    fn queue_adopt_port_pinned(
         &self,
         _entry: EntryId,
         _worker: &str,
         _generation: crate::Generation,
         _expected_lease: &str,
         _reason: &str,
+        _pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
         Ok(())
     }
 
-    fn queue_spawn_port(
+    fn queue_spawn_port_pinned(
         &self,
         _entry: EntryId,
         _worker: &str,
         _generation: crate::Generation,
         _reason: &str,
+        _pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
         Ok(())
     }
@@ -1973,6 +1975,12 @@ fn default_pending_reconciliation_clears_only_committed_targets() {
         coord.pending_cooldown_runs().unwrap(),
         [("unfinished".into(), 2)]
     );
+    let runs = ["committed".to_string()];
+    coord.preflight_sync_cooldowns(&runs).unwrap();
+    let coord_ref: &MemCoordinationStore = &coord;
+    CoordinationStore::preflight_sync_cooldowns(&coord_ref, &runs).unwrap();
+    let boxed: Box<dyn CoordinationStore> = Box::new(coord);
+    boxed.preflight_sync_cooldowns(&runs).unwrap();
 }
 
 #[test]

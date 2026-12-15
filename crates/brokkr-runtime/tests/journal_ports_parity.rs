@@ -1760,3 +1760,43 @@ fn a_port_dispatch_handoff_failure_leaves_the_started_run_linked() {
     );
     assert!(!journal.coordination().queue_entry_spawned(entry).unwrap());
 }
+
+#[test]
+fn port_dispatcher_into_lock_and_try_lock_run_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs_root = dir.path().join("fs-store");
+    let journal = open_fs_journal(&fs_root);
+    let held = take_port_dispatch(&journal, Some(&fs_root))
+        .unwrap()
+        .unwrap();
+    let mut file_lock = held.into_lock();
+    assert!(file_lock.is_held());
+    assert!(matches!(
+        take_port_dispatch(&journal, Some(&fs_root)).unwrap(),
+        Err(DispatcherError::Dispatched(_, _))
+    ));
+    drop(file_lock);
+    drop(
+        take_port_dispatch(&journal, Some(&fs_root))
+            .unwrap()
+            .unwrap(),
+    );
+
+    let run_lock =
+        match brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap() {
+            brokkr_store::ports::PortLockOutcome::Acquired(guard) => guard,
+            other => panic!("expected Acquired, got {other:?}"),
+        };
+    assert!(matches!(
+        brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap(),
+        brokkr_store::ports::PortLockOutcome::Contended
+    ));
+    drop(run_lock);
+    assert!(matches!(
+        brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap(),
+        brokkr_store::ports::PortLockOutcome::Acquired(_)
+    ));
+    let unsafe_err =
+        brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "../escape").unwrap_err();
+    assert!(unsafe_err.to_string().contains("safe file name"));
+}

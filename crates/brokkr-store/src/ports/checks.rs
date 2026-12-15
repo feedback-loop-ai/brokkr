@@ -65,3 +65,37 @@ impl CooldownLockCheck<'_> {
         }
     }
 }
+
+/// Owning store instance identity carried by storage ports whose route fencing
+/// requires all three journal components to belong to one store instance
+/// (decision 0156, 2026-12-15 ruling).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortStoreIdentity {
+    /// Port imposes no single-store pairing requirement (filesystem, SQLite,
+    /// HTTP, or test doubles).
+    Any,
+    /// Port is owned by one store instance identified by its runtime UUID
+    /// (such as a `PgStore` or components split via `PgStore::into_dyn_journal`).
+    Owned(uuid::Uuid),
+    /// Standalone PostgreSQL handle opened outside a `PgStore`, refused when
+    /// composed into a [`super::Journal`] or used in a fenced append.
+    Standalone,
+}
+
+/// Verify that an [`super::EventLog`], [`super::ProjectionStore`], and [`super::CoordinationStore`]
+/// form a supported topology (decision 0156, 2026-12-15 ruling).
+pub fn check_port_topology(
+    event_log: PortStoreIdentity,
+    projections: PortStoreIdentity,
+    coordination: PortStoreIdentity,
+) -> Result<(), StoreError> {
+    match (event_log, projections, coordination) {
+        (PortStoreIdentity::Any, PortStoreIdentity::Any, PortStoreIdentity::Any) => Ok(()),
+        (PortStoreIdentity::Owned(a), PortStoreIdentity::Owned(b), PortStoreIdentity::Owned(c))
+            if a == b && b == c =>
+        {
+            Ok(())
+        }
+        _ => Err(crate::TopologyRefusal::MixedStoreHandles.into()),
+    }
+}

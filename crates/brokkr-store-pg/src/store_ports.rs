@@ -402,11 +402,23 @@ macro_rules! impl_pg_coordination_store {
             }
 
             fn try_lock_run(&self, run_id: &str) -> Result<PortLockOutcome, StoreError> {
-                locks::try_acquire_session_lock(self.$field.config(), "run", run_id)
+                locks::try_acquire_session_lock(
+                    &self.$field,
+                    &self.$id,
+                    self.event_link(),
+                    "run",
+                    run_id,
+                )
             }
 
             fn try_lock_dispatch(&self) -> Result<PortLockOutcome, StoreError> {
-                locks::try_acquire_session_lock(self.$field.config(), "dispatch", "store")
+                locks::try_acquire_session_lock(
+                    &self.$field,
+                    &self.$id,
+                    self.event_link(),
+                    "dispatch",
+                    "store",
+                )
             }
 
             fn cooldown_rounds(
@@ -562,13 +574,14 @@ macro_rules! impl_pg_coordination_store {
                 coordination::queue_entry_claim_lease(&mut *self.$field.lock()?, entry)
             }
 
-            fn queue_adopt_port(
+            fn queue_adopt_port_pinned(
                 &self,
                 entry: EntryId,
                 worker: &str,
                 generation: Generation,
                 expected_lease: &str,
                 _reason: &str,
+                pin: Option<&brokkr_store::ports::EntryPin>,
             ) -> Result<(), StoreError> {
                 coordination::queue_adopt_port(
                     &mut *self.$field.lock()?,
@@ -576,17 +589,25 @@ macro_rules! impl_pg_coordination_store {
                     worker,
                     generation,
                     expected_lease,
+                    pin,
                 )
             }
 
-            fn queue_spawn_port(
+            fn queue_spawn_port_pinned(
                 &self,
                 entry: EntryId,
                 worker: &str,
                 generation: Generation,
                 _reason: &str,
+                pin: Option<&brokkr_store::ports::EntryPin>,
             ) -> Result<(), StoreError> {
-                coordination::queue_spawn_port(&mut *self.$field.lock()?, entry, worker, generation)
+                coordination::queue_spawn_port(
+                    &mut *self.$field.lock()?,
+                    entry,
+                    worker,
+                    generation,
+                    pin,
+                )
             }
 
             fn queue_entry_spawned(&self, entry: EntryId) -> Result<bool, StoreError> {
@@ -608,10 +629,11 @@ macro_rules! impl_pg_coordination_store {
 
             fn sync_pending_cooldowns_checked(
                 &self,
+                runs: Option<&[String]>,
                 load_pending: PendingEvents<'_>,
                 _check_lock: CooldownLockCheck<'_>,
             ) -> Result<u64, StoreError> {
-                self.sync_pending_cooldowns(load_pending)
+                self.sync_pending_cooldowns_for(runs, load_pending)
             }
 
             fn clear_cooldown_pending(
@@ -737,7 +759,7 @@ impl PgCoordinationStore {
     pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
         let (client, identity) = connect_initialized(config, schema::SchemaKind::Coordination)?;
         Ok(Self {
-            client: CoordinationClient::new(client, config.clone()),
+            client: CoordinationClient::new(Arc::new(client), config.clone(), Default::default()),
             identity,
             event_link: None,
         })
@@ -748,12 +770,12 @@ impl PgCoordinationStore {
     pub(crate) fn from_store(
         client: CoordinationClient,
         identity: Arc<PgHandleIdentity>,
-        event_link: OwnedEventLogLink,
+        event_link: Option<OwnedEventLogLink>,
     ) -> Self {
         Self {
             client,
             identity,
-            event_link: Some(event_link),
+            event_link,
         }
     }
 

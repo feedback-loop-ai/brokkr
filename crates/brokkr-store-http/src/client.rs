@@ -12,7 +12,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, BufRead, BufReader};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
@@ -25,7 +26,9 @@ use ureq::http::Response;
 use ureq::{Agent, Body};
 use uuid::Uuid;
 
-use crate::body::{FenceReq, LockProof, LockReply, LockSubject, Refusal, RequestBody, LOCK_HEADER};
+use crate::body::{
+    FenceReq, LockProof, LockReply, LockSubject, Refusal, RequestBody, BODY_MAX_HEADER, LOCK_HEADER,
+};
 use crate::endpoint::Endpoint;
 use crate::op::{LockOp, LogOp, Op};
 use crate::wire::{Text, WireError};
@@ -33,6 +36,7 @@ use crate::{HttpStoreError, Token};
 
 mod coordination;
 mod ports;
+mod sync;
 
 /// The largest answer a client reads, in bytes.
 const ANSWER_MAX: u64 = 1 << 30;
@@ -70,6 +74,7 @@ struct Client {
     agent: Agent,
     fences: Mutex<Vec<Fence>>,
     locks: Mutex<Vec<HeldLock>>,
+    body_max: AtomicUsize,
 }
 
 /// Who owns a held lock proof: this client directly, or a downstream server
@@ -197,6 +202,13 @@ impl Drop for StandingFence<'_> {
     }
 }
 
+/// Result of one POST call when the caller can handle a 413 refusal or inspect
+/// the `x-brokkr-body-max` header advertised on that response.
+pub(crate) enum CallOutcome<R> {
+    Ok(R, Option<usize>),
+    TooLarge(StoreError, Option<usize>),
+}
+
 /// What a lock request came to on the client.
 enum Locked {
     Acquired(PortLock),
@@ -219,28 +231,43 @@ impl HttpStore {
     /// query or a fragment.
     pub fn connect(url: &str, token: Token) -> Result<HttpStore, HttpStoreError> {
         let endpoint = Endpoint::parse(url)?;
-        let config = Agent::config_builder()
+        Ok(Self::at(endpoint, token, None))
+    }
+
+    /// Connect to a validated endpoint, trusting the given DER roots when
+    /// provided and the built-in WebPKI roots otherwise.
+    pub fn at(endpoint: Endpoint, token: Token, roots: Option<&[Vec<u8>]>) -> HttpStore {
+        let mut config = Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .proxy(None)
             .timeout_connect(Some(CONNECT_WAIT))
-            .timeout_recv_response(Some(ANSWER_WAIT))
-            .build();
-        Ok(HttpStore {
+            .timeout_recv_response(Some(ANSWER_WAIT));
+        if let Some(roots) = roots {
+            let certs = roots
+                .iter()
+                .map(|der| ureq::tls::Certificate::from_der(der).to_owned());
+            config = config.tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(certs.into())
+                    .build(),
+            );
+        }
+        HttpStore {
             inner: Arc::new(Client {
                 id: NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed),
                 endpoint,
                 token,
-                agent: Agent::new_with_config(config),
+                agent: Agent::new_with_config(config.build()),
                 fences: Mutex::new(Vec::new()),
                 locks: Mutex::new(Vec::new()),
+                body_max: AtomicUsize::new(0),
             }),
-        })
+        }
     }
 
-    /// POST `req` to `op`, carrying every held lock proof in the request body
-    /// without reading the answer.
-    fn post<Q: Serialize>(&self, op: Op, req: &Q) -> Result<Response<Body>, HttpStoreError> {
+    /// Serialize the closed request envelope, including scoped lock proofs.
+    fn payload<Q: Serialize>(&self, op: Op, req: &Q) -> Vec<u8> {
         let expected_log_id = (op != Op::Log(LogOp::Identity))
             .then(served_log_id)
             .flatten()
@@ -250,17 +277,71 @@ impl HttpStore {
             expected_log_id,
             body: req,
         };
-        let body = serde_json::to_vec(&envelope).expect("a request body is plain JSON");
-        self.inner
+        serde_json::to_vec(&envelope).expect("a request body is plain JSON")
+    }
+
+    /// POST serialized JSON `body` to `op`, without reading the answer.
+    fn post_bytes(
+        &self,
+        op: Op,
+        body: &[u8],
+    ) -> Result<(Response<Body>, Option<usize>), HttpStoreError> {
+        let response = self
+            .inner
             .agent
             .post(self.inner.endpoint.url(&op.path()))
             .header("Authorization", self.inner.token.bearer())
             .content_type("application/json")
-            .send(&body[..])
+            .send(body)
             .map_err(|source| HttpStoreError::Transport {
                 op: op.name(),
                 source,
-            })
+            })?;
+        let advertised = self.inner.observe_body_max(&response);
+        Ok((response, advertised))
+    }
+
+    /// POST `req` to `op`, without reading the answer.
+    fn post<Q: Serialize>(&self, op: Op, req: &Q) -> Result<Response<Body>, HttpStoreError> {
+        let body = self.payload(op, req);
+        self.post_bytes(op, &body).map(|(response, _)| response)
+    }
+
+    /// The upstream server's advertised `body_max`, once observed.
+    pub(crate) fn body_max(&self) -> Option<usize> {
+        self.inner.body_max()
+    }
+
+    /// Clear any cached upstream `body_max` when a probe confirms the server
+    /// does not advertise one.
+    pub(crate) fn clear_body_max(&self) {
+        self.inner.body_max.store(0, Ordering::Relaxed);
+    }
+
+    /// Whether this client currently holds any lock proof on the upstream server.
+    pub(crate) fn has_locks(&self) -> bool {
+        !self.inner.proofs_for_call().is_empty()
+    }
+
+    /// Call `op` with `req`, surfacing HTTP 413 and any advertised `body_max`
+    /// so chunkable requests can adapt to the upstream bound.
+    pub(crate) fn call_sized<Q: Serialize, R: DeserializeOwned>(
+        &self,
+        op: Op,
+        req: &Q,
+    ) -> Result<CallOutcome<R>, StoreError> {
+        let payload = self.payload(op, req);
+        let (mut response, advertised) = self.post_bytes(op, &payload)?;
+        let status = response.status().as_u16();
+        let body = read(op, &mut response)?;
+        match status {
+            200 => decode(op, &body).map(|value| CallOutcome::Ok(value, advertised)),
+            413 => Ok(CallOutcome::TooLarge(
+                refused(op, status, &body),
+                advertised,
+            )),
+            _ => Err(refused(op, status, &body)),
+        }
     }
 
     /// Call `op` with `req`, carrying every held lock proof in the request
@@ -270,12 +351,9 @@ impl HttpStore {
         op: Op,
         req: &Q,
     ) -> Result<R, StoreError> {
-        let mut response = self.post(op, req)?;
-        let status = response.status().as_u16();
-        let body = read(op, &mut response)?;
-        match status {
-            200 => decode(op, &body),
-            _ => Err(refused(op, status, &body)),
+        match self.call_sized(op, req)? {
+            CallOutcome::Ok(value, _) => Ok(value),
+            CallOutcome::TooLarge(err, _) => Err(err),
         }
     }
 
@@ -435,6 +513,23 @@ impl Client {
             }));
             proofs
         })
+    }
+
+    fn body_max(&self) -> Option<usize> {
+        NonZeroUsize::new(self.body_max.load(Ordering::Relaxed)).map(NonZeroUsize::get)
+    }
+
+    fn observe_body_max(&self, response: &Response<Body>) -> Option<usize> {
+        let limit = response
+            .headers()
+            .get(BODY_MAX_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|text| text.parse::<NonZeroUsize>().ok())
+            .map(NonZeroUsize::get);
+        if let Some(limit) = limit {
+            self.body_max.store(limit, Ordering::Relaxed);
+        }
+        limit
     }
 }
 

@@ -1641,3 +1641,7 @@ fn delivery_handlers_refuse_conflicting_store_and_db_before_opening_either() {
     assert!(!db.exists());
     assert!(!fs_root.exists());
 }
+
+#[path = "store_ports_cli/http.rs"]
+mod http;
+mod http_r7;

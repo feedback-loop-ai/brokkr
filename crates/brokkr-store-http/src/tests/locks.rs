@@ -11,13 +11,14 @@ use brokkr_store::ports::{
 use brokkr_store::StoreError;
 
 use super::{config, http_refusal, Served};
+use crate::lock_subject::LockSubject;
 use crate::server::http::Status;
 use crate::server::lock::{appending, outcome};
 use crate::server::{Leases, Reply};
 use crate::{HttpStore, HttpStoreError, Scope};
 
 /// Ask `ask` until it acquires, within five seconds.
-fn acquired(ask: impl Fn() -> PortLockOutcome) -> PortLock {
+pub(super) fn acquired(ask: impl Fn() -> PortLockOutcome) -> PortLock {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match ask() {
@@ -28,7 +29,7 @@ fn acquired(ask: impl Fn() -> PortLockOutcome) -> PortLock {
     }
 }
 
-fn contended(outcome: PortLockOutcome) -> bool {
+pub(super) fn contended(outcome: PortLockOutcome) -> bool {
     matches!(outcome, PortLockOutcome::Contended)
 }
 
@@ -102,7 +103,7 @@ fn a_server_serving_all_its_connections_answers_busy() {
     }
 }
 
-fn whole(reply: Reply) -> (Status, String) {
+pub(super) fn whole(reply: Reply) -> (Status, String) {
     match reply {
         Reply::Whole(status, body) => (status, String::from_utf8(body).unwrap()),
         Reply::Held(_) => panic!("a held reply"),
@@ -115,20 +116,33 @@ fn a_backends_own_lock_is_held_and_its_contention_answered() {
     let released = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&released);
     let lock = PortLock::new(move || flag.store(true, Ordering::SeqCst));
-    let reply = outcome(&leases, Ok(PortLockOutcome::Acquired(lock)), "run:a".into()).unwrap();
+    let reply = outcome(
+        &leases,
+        Ok(PortLockOutcome::Acquired(lock)),
+        LockSubject::Run("a".into()),
+        "run:a".into(),
+    )
+    .unwrap();
     assert!(matches!(reply, Reply::Held(_)));
     drop(reply);
     assert!(released.load(Ordering::SeqCst));
-    let reply = outcome(&leases, Ok(PortLockOutcome::Contended), "run:a".into()).unwrap();
+    let reply = outcome(
+        &leases,
+        Ok(PortLockOutcome::Contended),
+        LockSubject::Run("a".into()),
+        "run:a".into(),
+    )
+    .unwrap();
     assert_eq!(whole(reply), (Status::Ok, "\"contended\"".to_string()));
     let err = outcome(
         &leases,
         Err(StoreError::RunNotFound("a".into())),
+        LockSubject::Run("a".into()),
         "run:a".into(),
     );
     assert!(matches!(err, Err(StoreError::RunNotFound(_))));
     assert_eq!(
-        whole(appending(None)),
+        whole(appending(None).unwrap()),
         (Status::Ok, "\"unneeded\"".to_string())
     );
 }
@@ -180,14 +194,14 @@ fn pause_request(
     seen: std::sync::mpsc::Sender<()>,
     proceed: std::sync::mpsc::Receiver<()>,
 ) {
-    let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
+    let request = crate::server::http::read_request(&mut stream, 1 << 20, |_| true).unwrap();
     assert_eq!(request.path, expected_path);
     seen.send(()).unwrap();
     proceed.recv().unwrap();
     let Reply::Whole(status, body) = server.answer(&request, uuid::Uuid::new_v4()) else {
         panic!("expected a whole response");
     };
-    crate::server::http::write_answer(&mut stream, status, &body).unwrap();
+    crate::server::http::write_answer(&mut stream, status, &body, None).unwrap();
 }
 
 fn serve_pausing_fourth(
@@ -1022,8 +1036,8 @@ macro_rules! impl_test_coord {
         queue_repin(i: brokkr_store::EntryId, p: &str, s: brokkr_store::Seen, b: brokkr_store::Attribution<'_>) -> ();
         queue_entry_claim_generation(i: brokkr_store::EntryId) -> Option<brokkr_store::Generation>;
         queue_entry_claim_lease(i: brokkr_store::EntryId) -> Option<(String, brokkr_store::Generation)>;
-        queue_adopt_port(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, e: &str, y: &str) -> ();
-        queue_spawn_port(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, y: &str) -> ();
+        queue_adopt_port_pinned(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, e: &str, y: &str, pin: Option<&brokkr_store::ports::EntryPin>) -> ();
+        queue_spawn_port_pinned(i: brokkr_store::EntryId, w: &str, g: brokkr_store::Generation, y: &str, pin: Option<&brokkr_store::ports::EntryPin>) -> ();
         queue_entry_spawned(i: brokkr_store::EntryId) -> bool;
         apply_cooldowns_counted(r: &str, e: &[brokkr_core::envelope::EventEnvelope]) -> brokkr_store::ports::CooldownApply;
         grant_lifts(g: &[brokkr_store::NewLiftGrant<'_>], n: time::OffsetDateTime) -> Vec<brokkr_store::LiftId>;
@@ -1083,6 +1097,7 @@ impl_test_coord!(
     // exercised by sync_pending_checked_refuses_lost_lock_when_marker_is_deleted_before_tx.
     fn sync_pending_cooldowns_checked(
         &self,
+        runs: Option<&[String]>,
         load: brokkr_store::ports::PendingEvents<'_>,
         mut check_lock: CooldownLockCheck<'_>,
     ) -> Result<u64, StoreError> {
@@ -1099,7 +1114,8 @@ impl_test_coord!(
             check_lock.check()?;
             return self.inner.sync_pending_cooldowns(load);
         }
-        self.inner.sync_pending_cooldowns_checked(load, check_lock)
+        self.inner
+            .sync_pending_cooldowns_checked(runs, load, check_lock)
     }
 );
 
@@ -1263,11 +1279,15 @@ fn legacy_coordination_adapter_refuses_lost_lock_before_fence_and_sync() {
     );
 
     drop(held);
-    let lost =
-        worker.sync_pending_cooldowns_checked(&mut |_, _| unreachable!(), CooldownLockCheck::Lost);
+    let lost = worker.sync_pending_cooldowns_checked(
+        None,
+        &mut |_, _| unreachable!(),
+        CooldownLockCheck::Lost,
+    );
     assert_lock_lost(&lost.unwrap_err(), "sync-pending");
     let err = worker
         .sync_pending_cooldowns_checked(
+            None,
             &mut |_, _| unreachable!(),
             CooldownLockCheck::Callback(&mut || Err(StoreError::UnknownHead { seq: 47 })),
         )

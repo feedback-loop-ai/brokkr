@@ -12,17 +12,20 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use brokkr_store::ports::{CooldownLockCheck, PortLock, PortLockOutcome, RebuildCheck};
+use brokkr_store::ports::{
+    CooldownLockCheck, PortLock, PortLockOutcome, RebuildCheck, SessionPorts,
+};
 use brokkr_store::StoreError;
 
-use uuid::Uuid;
-
-use super::dispatch::{answer_with, DispatchCtx};
+use super::dispatch::answer_with;
 use super::http::Status;
-use super::Reply;
-use crate::body::{Empty, LockProof, LockReply, LockSubject, RunReq};
+use super::{Ports, Reply};
+use crate::body::LockProof;
+use crate::body::{Empty, LockReply, RunReq};
+use crate::lock_subject::LockSubject;
 use crate::op::LockOp;
 use crate::HttpStoreError;
+use uuid::Uuid;
 
 /// The lock subjects whose carried proofs are no longer live on this server.
 #[derive(Default)]
@@ -105,16 +108,100 @@ impl LostLocks {
 /// A lock the server holds for a client's connection.
 pub(crate) enum Hold {
     /// The backend's own lock.
-    Backend { _held: PortLock },
+    Backend { held: PortLock },
     /// A lock the server holds by name for a backend of local file locks.
     Lease { _held: Lease },
 }
 
+impl Hold {
+    /// Whether the underlying backend lock is still held.
+    pub(crate) fn is_held(&mut self) -> bool {
+        match self {
+            Hold::Backend { held } => held.is_held(),
+            Hold::Lease { .. } => true,
+        }
+    }
+
+    /// Session-bound ports executing writes on this lock's backend session.
+    pub(crate) fn session_ports(&self) -> Option<&SessionPorts> {
+        match self {
+            Hold::Backend { held } => held.session_ports(),
+            Hold::Lease { .. } => None,
+        }
+    }
+
+    /// Borrow the underlying backend [`PortLock`], when this hold is not a
+    /// local-filesystem name lease.
+    pub(crate) fn port_lock(&self) -> Option<&PortLock> {
+        match self {
+            Hold::Backend { held } => Some(held),
+            Hold::Lease { .. } => None,
+        }
+    }
+}
+
+/// An acquired lock together with the subject its proof guards.
+pub(crate) struct HeldLock {
+    pub(crate) subject: LockSubject,
+    pub(crate) hold: Hold,
+}
+
 type Named = Arc<Mutex<BTreeSet<String>>>;
 
-/// The names the server holds for backends of local file locks.
+/// The names the server holds when serving in-process tests or handing out
+/// a single remote dispatch lease under a held journal dispatch guard.
 #[derive(Default)]
-pub(crate) struct Leases(Named);
+pub(crate) struct Leases {
+    names: Named,
+}
+
+/// Ownership of the served journal's dispatch lock.
+pub(crate) enum DispatchGuard {
+    /// No server-owned dispatch lock; delegate `LockOp::Dispatch` directly to
+    /// the backend.
+    None,
+    /// The server holds the journal's dispatch lock and verifies it before
+    /// granting a remote dispatch lease.
+    Held(PortLock),
+    /// The server noticed its dedicated dispatch lock session dropped and
+    /// refuses remote dispatch leases from then on.
+    Lost,
+}
+
+impl DispatchGuard {
+    /// Mark a held guard lost once and report the loss on stderr so the
+    /// operator sees that remote dispatch leases are refused until restart.
+    pub(crate) fn mark_lost(&mut self) {
+        if matches!(self, DispatchGuard::Held(_)) {
+            *self = DispatchGuard::Lost;
+            eprintln!(
+                "brokkr serve: lost journal dispatch lock; refusing remote dispatch leases until restart"
+            );
+        }
+    }
+
+    /// Whether this server owns a journal dispatch guard (held or lost).
+    pub(crate) fn is_present(&self) -> bool {
+        !matches!(self, DispatchGuard::None)
+    }
+
+    /// Borrow the server's held dispatch [`PortLock`], when active.
+    pub(crate) fn port_lock(&self) -> Option<&PortLock> {
+        match self {
+            DispatchGuard::Held(guard) => Some(guard),
+            DispatchGuard::None | DispatchGuard::Lost => None,
+        }
+    }
+}
+
+pub(crate) type RunLockFn<'a> = &'a dyn Fn(&str) -> Result<PortLockOutcome, StoreError>;
+
+/// Lock state and optional backend run-lock hook passed to `lock::lock`.
+pub(crate) struct Locks<'a> {
+    pub(crate) leases: &'a Leases,
+    pub(crate) dispatch_guard: &'a mut DispatchGuard,
+    pub(crate) run_lock: Option<RunLockFn<'a>>,
+}
 
 /// One held name, released when dropped.
 pub(crate) struct Lease {
@@ -125,9 +212,9 @@ pub(crate) struct Lease {
 impl Leases {
     /// Hold `name`, unless it is held already.
     fn take(&self, name: String) -> Option<Lease> {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         held.insert(name.clone()).then(|| Lease {
-            held: Arc::clone(&self.0),
+            held: Arc::clone(&self.names),
             name,
         })
     }
@@ -144,8 +231,16 @@ fn contended() -> Reply {
     Reply::json(Status::Ok, &LockReply::Contended)
 }
 
-fn held(lock: PortLock) -> Reply {
-    Reply::Held(Hold::Backend { _held: lock })
+fn held(subject: LockSubject, lock: PortLock) -> Result<Reply, StoreError> {
+    if lock.session_ports().is_some_and(|ports| {
+        ports.event_log.is_none() || ports.projections.is_none() || ports.coordination.is_none()
+    }) {
+        return Err(StoreError::SplitSessionUnsupported);
+    }
+    Ok(Reply::Held(HeldLock {
+        subject,
+        hold: Hold::Backend { held: lock },
+    }))
 }
 
 fn unneeded() -> Reply {
@@ -157,43 +252,94 @@ fn unneeded() -> Reply {
 pub(crate) fn outcome(
     leases: &Leases,
     outcome: Result<PortLockOutcome, StoreError>,
+    subject: LockSubject,
     name: String,
 ) -> Result<Reply, StoreError> {
     Ok(match outcome? {
-        PortLockOutcome::Acquired(lock) => held(lock),
+        PortLockOutcome::Acquired(lock) => return held(subject, lock),
         PortLockOutcome::Contended => contended(),
-        PortLockOutcome::LocalFilesystem => leases
-            .take(name)
-            .map_or_else(contended, |lease| Reply::Held(Hold::Lease { _held: lease })),
+        PortLockOutcome::LocalFilesystem => leases.take(name).map_or_else(contended, |lease| {
+            Reply::Held(HeldLock {
+                subject,
+                hold: Hold::Lease { _held: lease },
+            })
+        }),
     })
 }
 
 /// The backend's answer to a cool-down append lock request: a lock to
 /// hold, or none needed.
-pub(crate) fn appending(lock: Option<PortLock>) -> Reply {
-    lock.map_or_else(unneeded, held)
+pub(crate) fn appending(lock: Option<PortLock>) -> Result<Reply, StoreError> {
+    lock.map_or_else(
+        || Ok(unneeded()),
+        |lock| held(LockSubject::CooldownAppend, lock),
+    )
+}
+
+fn dispatch_lost() -> Reply {
+    Reply::refusal(Status::Busy, "the server lost its journal dispatch lock")
+}
+
+/// Answer a served journal's run lock directly from its real backend lock
+/// (file `flock` or PostgreSQL advisory lock), failing closed rather than
+/// falling back to an in-memory lease.
+pub(crate) fn lock_from_backend(
+    subject: LockSubject,
+    outcome: Result<PortLockOutcome, StoreError>,
+) -> Result<Reply, StoreError> {
+    Ok(match outcome? {
+        PortLockOutcome::Acquired(lock) => return held(subject, lock),
+        PortLockOutcome::Contended => contended(),
+        PortLockOutcome::LocalFilesystem => {
+            return Err(StoreError::Io(std::io::Error::other(
+                "served backend does not hold its own run locks",
+            )));
+        }
+    })
 }
 
 /// Answer one lock request.
-pub(super) fn lock(ctx: &DispatchCtx<'_>, op: LockOp, body: &[u8]) -> Reply {
-    let coordination = ctx.ports.coordination;
+pub(super) fn lock(ports: Ports<'_>, locks: Locks<'_>, op: LockOp, body: &[u8]) -> Reply {
+    let coordination = ports.coordination;
     match op {
-        LockOp::Run => answer_with(ctx, body, |req: RunReq, lost| {
-            lost.check_run(&req.run_id)?;
-            let name = format!("run:{}", req.run_id);
-            outcome(ctx.leases, coordination.try_lock_run(&req.run_id), name)
+        LockOp::Run => answer_with(body, |req: RunReq| {
+            let subject = LockSubject::Run(req.run_id.clone());
+            if let Some(try_lock_run) = locks.run_lock {
+                lock_from_backend(subject, try_lock_run(&req.run_id))
+            } else {
+                let name = format!("run:{}", req.run_id);
+                outcome(
+                    locks.leases,
+                    coordination.try_lock_run(&req.run_id),
+                    subject,
+                    name,
+                )
+            }
         }),
-        LockOp::Dispatch => answer_with(ctx, body, |_: Empty, lost| {
-            lost.check_dispatch()?;
-            outcome(
-                ctx.leases,
+        LockOp::Dispatch => answer_with(body, |_: Empty| match locks.dispatch_guard {
+            DispatchGuard::None => outcome(
+                locks.leases,
                 coordination.try_lock_dispatch(),
+                LockSubject::Dispatch,
                 "dispatch".to_string(),
-            )
+            ),
+            DispatchGuard::Held(guard) => {
+                if guard.is_held() {
+                    outcome(
+                        locks.leases,
+                        Ok(PortLockOutcome::LocalFilesystem),
+                        LockSubject::Dispatch,
+                        "dispatch".to_string(),
+                    )
+                } else {
+                    locks.dispatch_guard.mark_lost();
+                    Ok(dispatch_lost())
+                }
+            }
+            DispatchGuard::Lost => Ok(dispatch_lost()),
         }),
-        LockOp::CooldownAppend => answer_with(ctx, body, |_: Empty, lost| {
-            lost.check_cooldown_append()?;
-            coordination.lock_cooldown_append().map(appending)
+        LockOp::CooldownAppend => answer_with(body, |_: Empty| {
+            coordination.lock_cooldown_append().and_then(appending)
         }),
     }
 }

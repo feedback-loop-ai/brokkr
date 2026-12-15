@@ -76,6 +76,8 @@ mod ports_tests;
 #[cfg(test)]
 mod realm_tests;
 #[cfg(test)]
+mod session_tests;
+#[cfg(test)]
 mod slice2b_tests;
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
@@ -89,6 +91,7 @@ use claim::CoordinationClient;
 pub use config::{PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT};
 pub use error::PgError;
 use fence::{OwnedEventLogLink, PgHandleIdentity, PgSessionContext};
+pub use locks::advisory_key;
 pub use migrate::{PgMigrationRun, PgMigrationView};
 pub use store_ports::{PgCoordinationStore, PgEventLog, PgProjectionStore};
 pub use wire::{PgClient, PgRow, QueryResult};
@@ -175,7 +178,14 @@ impl PgStore {
             event_config: Box::new(event_cfg.clone()),
             event_log,
             projections: Arc::new(Mutex::new(projections)),
-            coordination: CoordinationClient::new(Mutex::new(coordination), coord_cfg.clone()),
+            coordination: CoordinationClient::new(
+                Arc::new(Mutex::new(coordination)),
+                coord_cfg.clone(),
+                claim::ColocatedPorts {
+                    event_log: colocated_coordination,
+                    projections: proj_identity.is_shared_with(&coord_identity),
+                },
+            ),
             event_identity,
             proj_identity,
             coord_identity,
@@ -317,7 +327,7 @@ impl PgStore {
         let coord = PgCoordinationStore::from_store(
             self.coordination,
             self.coord_identity,
-            self.event_link,
+            Some(self.event_link),
         );
         DynJournal::new(Box::new(log), Box::new(proj), Box::new(coord))
             .expect("PgStore components share one store identity")

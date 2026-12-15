@@ -349,26 +349,28 @@ impl CoordinationStore for RemoteLockCoord {
         }
         self.inner.queue_entry_claim_lease(entry)
     }
-    fn queue_adopt_port(
+    fn queue_adopt_port_pinned(
         &self,
         entry: EntryId,
         worker: &str,
         generation: Generation,
         expected_lease: &str,
         reason: &str,
+        pin: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
         self.inner
-            .queue_adopt_port(entry, worker, generation, expected_lease, reason)
+            .queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, pin)
     }
-    fn queue_spawn_port(
+    fn queue_spawn_port_pinned(
         &self,
         entry: EntryId,
         worker: &str,
         generation: Generation,
         reason: &str,
+        pin: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
         self.inner
-            .queue_spawn_port(entry, worker, generation, reason)
+            .queue_spawn_port_pinned(entry, worker, generation, reason, pin)
     }
     fn queue_entry_spawned(&self, entry: EntryId) -> Result<bool, StoreError> {
         self.inner.queue_entry_spawned(entry)
@@ -480,7 +482,9 @@ fn port_dispatch_locks_host_admission_and_deferral_edges() {
     );
     let d_acq = take_port_dispatch(&j_acq, None).unwrap().unwrap();
     assert!(d_acq.generation.0 >= 1);
-    drop(d_acq);
+    let mut remote_lock = d_acq.into_lock();
+    assert!(remote_lock.is_held());
+    drop(remote_lock);
 
     let j_cont = open_remote_journal(
         &fs_root,
@@ -488,10 +492,12 @@ fn port_dispatch_locks_host_admission_and_deferral_edges() {
         LockBehavior::Contended,
         false,
     );
-    assert!(matches!(
-        take_port_dispatch(&j_cont, None).unwrap(),
-        Err(DispatcherError::Dispatched(_, _))
-    ));
+    let contended_err = take_port_dispatch(&j_cont, None).unwrap().unwrap_err();
+    assert!(
+        matches!(&contended_err, DispatcherError::Dispatched(at, _) if at == Path::new("remote store")),
+        "unexpected remote contention error: {contended_err}"
+    );
+    assert!(!contended_err.to_string().contains("postgres"));
     let j_loc = open_remote_journal(
         &fs_root,
         LockBehavior::Acquire,

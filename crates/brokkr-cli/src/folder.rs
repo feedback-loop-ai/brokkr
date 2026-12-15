@@ -547,6 +547,31 @@ fn in_state(state: Option<PathBuf>, name: &str) -> PathBuf {
     state.unwrap_or_else(|| LIBRARY_STATE.into()).join(name)
 }
 
+/// The workspace-side secrets store candidate for `workspace` (decisions 0083
+/// R2, 0012 addendum Ruling B): refuses any malformed or unreadable `.brokkr`
+/// entry before anything opens. Only a genuinely absent `.brokkr/` folder
+/// (`PlacesError::NoPlace`) falls back to `<workspace>/.forge/secrets.env` so
+/// the caller can consult the host secret store outside a workspace.
+pub(crate) fn workspace_secrets(workspace: &Path) -> Result<PathBuf, FolderError> {
+    let layout = Layout::discover(workspace)?;
+    let state = match layout.state(false) {
+        Ok(state) => state,
+        Err(FolderError::Places(PlacesError::NoPlace { .. })) => None,
+        Err(refused) => return Err(refused),
+    };
+    if let Some(ref dir) = state {
+        let candidate = dir.join(SECRETS);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(unreadable(&candidate)(err)),
+        }
+    }
+    Ok(state
+        .unwrap_or_else(|| workspace.join(LIBRARY_STATE))
+        .join(SECRETS))
+}
+
 /// The run-local directory a verb writes beside the repository `repo`
 /// names (ruling 3): the folder's `state/` of the repository `repo`
 /// stands in, from wherever in it, else a library's own `.forge/` under

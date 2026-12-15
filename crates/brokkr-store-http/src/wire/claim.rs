@@ -2,7 +2,7 @@
 //! snapshot a client judges, its judgement, the claim's outcome, and a
 //! failed start's disposal.
 
-use brokkr_store::ports::{Awaited, ClaimCandidate, ClaimOutcome, Claimed, Judgement};
+use brokkr_store::ports::{Awaited, ClaimCandidate, ClaimOutcome, Claimed, EntryPin, Judgement};
 use brokkr_store::{Cooldown, Disposal, EntryId, Generation, Seen, StartRefusal};
 use serde::{Deserialize, Serialize};
 
@@ -245,6 +245,33 @@ impl From<WireDisposal> for Disposal {
         match disposal {
             WireDisposal::Reclaimed(count) => Self::Reclaimed(count),
             WireDisposal::Held(refusal, count) => Self::Held(refusal.into(), count),
+        }
+    }
+}
+
+/// [`EntryPin`] on the wire so a forwarding server carries its resolved entry
+/// state to the upstream write (decision 0156 ruling 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(crate) enum WireEntryPin {
+    Claimed(String),
+    NotClaimed,
+}
+
+impl From<&EntryPin> for WireEntryPin {
+    fn from(pin: &EntryPin) -> Self {
+        match pin {
+            EntryPin::Claimed(run) => Self::Claimed(run.clone()),
+            EntryPin::NotClaimed => Self::NotClaimed,
+        }
+    }
+}
+
+impl From<WireEntryPin> for EntryPin {
+    fn from(pin: WireEntryPin) -> Self {
+        match pin {
+            WireEntryPin::Claimed(run) => Self::Claimed(run),
+            WireEntryPin::NotClaimed => Self::NotClaimed,
         }
     }
 }

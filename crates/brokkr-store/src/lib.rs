@@ -75,11 +75,13 @@ mod acknowledgement;
 pub mod aggregate;
 pub mod backup;
 mod chain;
+mod commit_guard;
 mod damage;
 mod demand;
 mod error;
 mod event_index;
 mod import;
+pub use commit_guard::with_sqlite_commit_guard;
 mod literal;
 pub mod metered;
 mod opening;
@@ -113,6 +115,7 @@ pub use demand::{Unended, UsageEvent, UsageRow};
 pub use error::{StoreError, TopologyRefusal};
 pub use event_index::IndexFault;
 pub use import::{verified_events, verify_export, Adoption, Arrival, ImportError, VerifyError};
+pub use literal::{probe_sqlite_path, reject_hard_linked_sqlite};
 pub use opening::Opened;
 pub use orders::OrderRefusal;
 pub use page::{keyed, place_of, Keyed, Paged, RowRefusal, Unread};
@@ -342,8 +345,7 @@ impl Store {
         let bound = literal::journal(path)?;
         // A bound path has a parent unless it is the root, which exists.
         let _ = std::fs::create_dir_all(bound.parent().unwrap_or(&bound));
-        let mut conn =
-            Connection::open(&bound).map_err(|error| literal::as_given(error, path, &bound))?;
+        let mut conn = literal::open_sqlite_verified(&bound, path, || Connection::open(&bound))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         ensure_wal(&conn, path)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -376,6 +378,13 @@ impl Store {
         &self.path
     }
 
+    /// The `(dev, ino)` identity of the file SQLite actually opened for this
+    /// store's `"main"` database, checked via `fstat` on SQLite's live
+    /// descriptor without opening or closing a second descriptor (0156 R7).
+    pub fn main_identity(&self) -> Result<(u64, u64), StoreError> {
+        literal::main_identity(&self.conn)
+    }
+
     /// Open an EXISTING journal for reading only. The connection carries
     /// `SQLITE_OPEN_READ_ONLY`, so every write refuses at the database
     /// rather than at a reviewer's memory: a read surface that opens
@@ -392,8 +401,9 @@ impl Store {
 
     fn open_reading(path: &Path) -> Result<Store, StoreError> {
         let bound = literal::journal(path)?;
-        let conn = Connection::open_with_flags(&bound, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| literal::as_given(error, path, &bound))?;
+        let conn = literal::open_sqlite_verified(&bound, path, || {
+            Connection::open_with_flags(&bound, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        })?;
         Store::reading(conn, path, BUSY_TIMEOUT)
     }
 

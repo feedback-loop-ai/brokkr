@@ -151,10 +151,10 @@ fn scope_required(op: Op) -> Scope {
             | ClaimOp::ReclaimPort
             | ClaimOp::FailPort
             | ClaimOp::ReconcileLink
-            | ClaimOp::ReconcileReclaim
-            | ClaimOp::AdoptPort
-            | ClaimOp::SpawnPort,
+            | ClaimOp::ReconcileReclaim,
         )
+        | Op::AdoptPort
+        | Op::SpawnPort
         | Op::Entry(EntryOp::Latch)
         | Op::Cooldown(
             CooldownOp::ApplyCooldowns
@@ -165,9 +165,9 @@ fn scope_required(op: Op) -> Scope {
             | CooldownOp::MarkPending
             | CooldownOp::MarkPendingWriter
             | CooldownOp::ClearPendingWriter
-            | CooldownOp::SyncPending
             | CooldownOp::ClearPending,
         )
+        | Op::SyncPending
         | Op::Lift(LiftOp::GrantLifts | LiftOp::MarkLiftHandled)
         | Op::Lock(_) => Scope::Worker,
     }
@@ -260,8 +260,7 @@ fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
 
 #[test]
 fn a_body_past_the_bound_is_refused_too_large() {
-    let mut bounded = config();
-    bounded.body_max = 64;
+    let bounded = config().with_body_max(64).unwrap();
     let served = Served::with(bounded);
     let err = served
         .client(Scope::Worker)
@@ -272,6 +271,30 @@ fn a_body_past_the_bound_is_refused_too_large() {
         Some(HttpStoreError::Status { status: 413, refusal, .. })
             if refusal == "the request body is too large"
     ));
+
+    // Pre-auth 413 refusals (missing or invalid bearer token) must not
+    // advertise x-brokkr-body-max, while an authenticated 413 still does.
+    let big = "x".repeat(200);
+    for auth in [None, Some("Bearer wrong-token"), Some("Basic abc")] {
+        let answer = served.raw(&post("/v1/event-log/head", auth, &big));
+        assert_eq!(status(&answer), "413", "{answer}");
+        assert!(
+            !answer.to_ascii_lowercase().contains("x-brokkr-body-max"),
+            "unauthenticated 413 leaked body_max: {answer}"
+        );
+    }
+    let authed = served.raw(&post(
+        "/v1/event-log/head",
+        Some(&bearer(Scope::Worker)),
+        &big,
+    ));
+    assert_eq!(status(&authed), "413", "{authed}");
+    assert!(
+        authed
+            .to_ascii_lowercase()
+            .contains("x-brokkr-body-max: 64\r\n"),
+        "authenticated 413 should advertise body_max: {authed}"
+    );
 }
 
 #[test]
@@ -302,7 +325,7 @@ fn fake(answer: &'static str) -> (HttpStore, JoinHandle<()>) {
     );
     let serving = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        read_request(&mut stream, 1 << 20).unwrap();
+        read_request(&mut stream, 1 << 20, |_| true).unwrap();
         stream.write_all(answer.as_bytes()).unwrap();
     });
     (
@@ -420,7 +443,7 @@ fn a_parsed_requests_debug_redacts_its_bearer() {
     let auth = bearer(Scope::Admin);
     for (auth, token) in [(Some(auth.as_str()), "Some(<redacted>)"), (None, "None")] {
         let bytes = post(path, auth, "{}");
-        let request = read_request(&mut bytes.as_slice(), 1024).unwrap();
+        let request = read_request(&mut bytes.as_slice(), 1024, |_| false).unwrap();
         assert_eq!(
             format!("{request:?}"),
             format!("Request {{ path: {path:?}, token: {token}, body_len: 2 }}")
@@ -439,7 +462,9 @@ fn the_terminator_counts_towards_the_head_limit_even_on_the_final_read() {
     };
     let allowed = request(limit);
     assert_eq!(
-        read_request(&mut allowed.as_bytes(), 2).unwrap().body,
+        read_request(&mut allowed.as_bytes(), 2, |_| false)
+            .unwrap()
+            .body,
         b"{}"
     );
     let served = Served::start();
@@ -448,7 +473,7 @@ fn the_terminator_counts_towards_the_head_limit_even_on_the_final_read() {
         assert_eq!(status(&served.raw(oversized.as_bytes())), "431");
         assert!(
             matches!(
-                read_request(&mut oversized.as_bytes(), 2),
+                read_request(&mut oversized.as_bytes(), 2, |_| false),
                 Err(crate::server::http::Unread::HeadTooLarge)
             ),
             "accepted a {size}-byte head"
@@ -483,7 +508,7 @@ fn a_request_must_finish_within_one_wait_across_its_head_and_body() {
         },
     );
     assert!(matches!(
-        read_request(&mut reader, 1024),
+        read_request(&mut reader, 1024, |_| false),
         Err(crate::server::http::Unread::Cut)
     ));
     assert_eq!(elapsed.get(), Duration::from_secs(40));
@@ -494,7 +519,7 @@ fn a_request_must_finish_within_one_wait_across_its_head_and_body() {
         |_, _| panic!("a request at its deadline must not read again"),
     );
     assert!(matches!(
-        read_request(&mut expired, 1024),
+        read_request(&mut expired, 1024, |_| false),
         Err(crate::server::http::Unread::Cut)
     ));
 }
@@ -515,4 +540,101 @@ fn a_lock_line_cut_before_its_terminator_is_refused() {
         "{err:?}"
     );
     serving.join().unwrap();
+}
+
+#[test]
+fn response_write_budget_starts_after_backend_reply_is_ready() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use brokkr_store::ports::{CoordinationStore, OwnedSqlitePorts};
+    use brokkr_store::NewEntry;
+
+    use crate::{Ports, Server};
+
+    fn slow_ports(ports: &OwnedSqlitePorts) -> Ports<'_> {
+        thread::sleep(Duration::from_millis(120));
+        Ports {
+            event_log: ports,
+            projections: ports,
+            coordination: ports,
+        }
+    }
+
+    let local = super::Local::new();
+    let mut cfg = config();
+    cfg.read_wait = Duration::from_millis(60);
+    let server = Server::with_ports(local.ports, slow_ports, cfg).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let stop = Arc::new(AtomicBool::new(false));
+
+    thread::scope(|scope| {
+        let stop_ref = &stop;
+        let server_ref = &server;
+        let listener_ref = &listener;
+        scope.spawn(move || server_ref.serve(listener_ref, stop_ref));
+
+        let client = HttpStore::connect(&url, super::token(Scope::Admin)).unwrap();
+        let entry = NewEntry {
+            payload: r#"{"feature":"delayed"}"#,
+            priority: 0,
+            waits: &[],
+        };
+        let result = client.enqueue(&entry, "2026-12-13T00:00:00Z");
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(result.unwrap().0, 1);
+    });
+}
+
+#[test]
+fn serve_connections_drains_request_accepted_just_before_stop() {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::Server;
+
+    let local = super::Local::new();
+    let server = Server::new(local.ports, config()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = AtomicBool::new(false);
+
+    thread::scope(|scope| {
+        let client = scope.spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let req = post(
+                "/v1/event-log/list-run-ids",
+                Some(&bearer(Scope::Read)),
+                r#"{"body":{}}"#,
+            );
+            stream.write_all(&req).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        });
+
+        let mut accepted = false;
+        server
+            .serve_connections(
+                || {
+                    if accepted {
+                        return Ok(None);
+                    }
+                    accepted = true;
+                    let (stream, _) = listener.accept()?;
+                    stop.store(true, Ordering::SeqCst);
+                    Ok(Some(stream))
+                },
+                None,
+                &stop,
+            )
+            .unwrap();
+
+        let response = client.join().unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK\r\n"),
+            "accepted request was dropped instead of drained: {response:?}"
+        );
+    });
 }

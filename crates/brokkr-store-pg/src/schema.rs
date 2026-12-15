@@ -18,12 +18,6 @@ use std::collections::BTreeMap;
 use crate::wire::PgClient;
 use crate::PgError;
 
-/// Version 6 adds route fences and binds each coordination store to one event log.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 6;
-const V5_SCHEMA_VERSION: i64 = 5;
-const V4_SCHEMA_VERSION: i64 = 4;
-const PREVIOUS_SCHEMA_VERSION: i64 = 3;
-
 /// Fixed 64-bit PostgreSQL transaction advisory lock key (`"brokschm"`)
 /// serializing concurrent first-open schema initialization.
 const SCHEMA_INIT_LOCK_KEY: i64 = 0x6272_6f6b_7363_686d;
@@ -38,13 +32,6 @@ const SELECT_TABLE_CHECKS_SQL: &str = "SELECT c.conname, pg_get_constraintdef(c.
     WHERE n.nspname = current_schema()
       AND t.relname = $1
       AND c.contype = 'c'";
-const UPSERT_SCHEMA_META_SQL: &str = "INSERT INTO brokkr_pg_schema_meta (component, version)
-    VALUES ($1, $2::integer)
-    ON CONFLICT (component) DO NOTHING";
-const SELECT_SCHEMA_META_SQL: &str =
-    "SELECT version FROM brokkr_pg_schema_meta WHERE component = $1";
-const BUMP_SCHEMA_META_SQL: &str =
-    "UPDATE brokkr_pg_schema_meta SET version = $2::integer WHERE component = $1 AND version = $3::integer";
 const SELECT_CURRENT_SCHEMA_SQL: &str = "SELECT current_schema()";
 macro_rules! index_lookup_sql {
     ($select:literal) => {
@@ -247,17 +234,6 @@ impl SchemaKind {
     }
 }
 
-pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
-    name: "brokkr_pg_schema_meta",
-    columns: &[
-        col!("component", Text, false, "PRIMARY KEY"),
-        col!("version", Integer, false, ""),
-    ],
-    checks: &[],
-    table_constraints: &[],
-    indexes: &[],
-};
-
 pub(crate) const QUEUE_AUDIT_COLUMNS: [ColumnSpec; 5] = [
     col!("seq", BigSerial, false, "PRIMARY KEY"),
     col!(
@@ -299,6 +275,12 @@ use merges::verify_queue_merges_columns;
 pub(crate) use merges::{queue_merges_table_exists, QUEUE_MERGES_TABLE};
 
 mod fence;
+mod lock_fences;
+mod version;
+#[cfg(test)]
+pub(crate) use version::CURRENT_SCHEMA_VERSION;
+pub(crate) use version::SCHEMA_META_TABLE;
+use version::{migrate_older_if_present, verify_schema_version, verify_schema_version_read_only};
 mod worktrees;
 use worktrees::{verify_no_stale_worktree_branch_index, WORKTREES_TABLE};
 pub(crate) use worktrees::{
@@ -516,6 +498,7 @@ const COORDINATION_TABLES: &[TableSpec] = &[
     queue_audit_table("brokkr_queue_repins", &QUEUE_REPIN_COLUMNS, &[]),
     fence::FENCE_EPOCHS_TABLE,
     fence::COORDINATION_BINDING_TABLE,
+    lock_fences::LOCK_FENCES_TABLE,
 ];
 
 const ADDITIVE_COORDINATION_TABLES: &[TableSpec] = &[WORKTREES_TABLE, merges::QUEUE_MERGES_SPEC];
@@ -785,65 +768,4 @@ pub(crate) fn current_schema(tx: &mut PgClient) -> Result<String, PgError> {
 
 fn quote_pg_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
-}
-
-fn bump_schema_version(
-    tx: &mut PgClient,
-    component: &str,
-    from: i64,
-    to: i64,
-) -> Result<(), PgError> {
-    let target = to.to_string();
-    let prev = from.to_string();
-    let params = [Some(component), Some(target.as_str()), Some(prev.as_str())];
-    tx.query(BUMP_SCHEMA_META_SQL, &params)?;
-    Ok(())
-}
-
-/// Bring a version 3, 4 or 5 component to [`CURRENT_SCHEMA_VERSION`], each
-/// step additive and idempotent; any other version is left for the version
-/// check to refuse.
-fn migrate_older_if_present(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
-    let component = kind.component();
-    let res = tx.query(SELECT_SCHEMA_META_SQL, &[Some(component)])?;
-    let Some(mut found) = res.rows.first().map(|row| row.get_i64(0)).transpose()? else {
-        return Ok(());
-    };
-    if found == PREVIOUS_SCHEMA_VERSION {
-        for sql in kind.v3_to_v4_alters() {
-            tx.query(sql, &[])?;
-        }
-        bump_schema_version(tx, component, PREVIOUS_SCHEMA_VERSION, V4_SCHEMA_VERSION)?;
-        found = V4_SCHEMA_VERSION;
-    }
-    if found == V4_SCHEMA_VERSION {
-        realms::v4_to_v5(tx, kind)?;
-        bump_schema_version(tx, component, V4_SCHEMA_VERSION, V5_SCHEMA_VERSION)?;
-        found = V5_SCHEMA_VERSION;
-    }
-    if found == V5_SCHEMA_VERSION {
-        for sql in fence::v5_to_v6_alters(kind) {
-            tx.query(sql, &[])?;
-        }
-        bump_schema_version(tx, component, V5_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)?;
-    }
-    Ok(())
-}
-
-fn verify_schema_version(tx: &mut PgClient, component: &str) -> Result<(), PgError> {
-    let version = CURRENT_SCHEMA_VERSION.to_string();
-    let params = [Some(component), Some(version.as_str())];
-    tx.query(UPSERT_SCHEMA_META_SQL, &params)?;
-    verify_schema_version_read_only(tx, component)
-}
-
-fn verify_schema_version_read_only(tx: &mut PgClient, component: &str) -> Result<(), PgError> {
-    let res = tx.query(SELECT_SCHEMA_META_SQL, &[Some(component)])?;
-    let found = res.rows.first().map(|row| row.get_i64(0)).transpose()?;
-    if found != Some(CURRENT_SCHEMA_VERSION) {
-        return Err(PgError::IncompatibleSchema(format!(
-            "component '{component}' schema version {found:?} does not match expected {CURRENT_SCHEMA_VERSION}"
-        )));
-    }
-    Ok(())
 }

@@ -195,26 +195,11 @@ macro_rules! delegate_sqlite_coordination_common {
         ) -> Result<Option<(String, crate::Generation)>, crate::StoreError> {
             self.$method().queue_entry_claim_lease(entry)
         }
-        fn queue_adopt_port(
-            &self,
-            entry: crate::EntryId,
-            worker: &str,
-            generation: crate::Generation,
-            expected_lease: &str,
-            reason: &str,
-        ) -> Result<(), crate::StoreError> {
-            self.$method()
-                .queue_adopt_port(entry, worker, generation, expected_lease, reason)
+        fn queue_adopt_port_pinned(&self, entry: crate::EntryId, worker: &str, generation: crate::Generation, expected_lease: &str, reason: &str, pin: Option<&super::EntryPin>) -> Result<(), crate::StoreError> {
+            self.$method().queue_adopt_port(entry, worker, generation, expected_lease, reason, pin)
         }
-        fn queue_spawn_port(
-            &self,
-            entry: crate::EntryId,
-            worker: &str,
-            generation: crate::Generation,
-            reason: &str,
-        ) -> Result<(), crate::StoreError> {
-            self.$method()
-                .queue_spawn_port(entry, worker, generation, reason)
+        fn queue_spawn_port_pinned(&self, entry: crate::EntryId, worker: &str, generation: crate::Generation, reason: &str, pin: Option<&super::EntryPin>) -> Result<(), crate::StoreError> {
+            self.$method().queue_spawn_port(entry, worker, generation, reason, pin)
         }
         fn queue_entry_spawned(&self, entry: crate::EntryId) -> Result<bool, crate::StoreError> {
             self.$method().queue_entry_spawned(entry)
@@ -253,16 +238,17 @@ macro_rules! delegate_sqlite_coordination_common {
         fn lock_cooldown_append(&self) -> Result<Option<super::PortLock>, crate::StoreError> {
             self.$method().lock_cooldown_append()
         }
-        fn sync_pending_cooldowns(&self, load_pending: super::PendingEvents<'_>) -> Result<u64, crate::StoreError> {
-            self.$method().sync_pending_cooldowns(load_pending)
+        fn sync_pending_cooldowns_for(&self, runs: Option<&[String]>, load_pending: super::PendingEvents<'_>) -> Result<u64, crate::StoreError> {
+            self.$method().sync_pending_cooldowns(runs, load_pending)
         }
         fn sync_pending_cooldowns_checked(
             &self,
-            load_pending: super::PendingEvents<'_>,
+            runs: Option<&[String]>,
+        load_pending: super::PendingEvents<'_>,
             check_lock: super::CooldownLockCheck<'_>,
         ) -> Result<u64, crate::StoreError> {
             self.$method()
-                .sync_pending_cooldowns_checked(load_pending, check_lock)
+                .sync_pending_cooldowns_checked(runs, load_pending, check_lock)
         }
         fn clear_cooldown_pending(
             &self,

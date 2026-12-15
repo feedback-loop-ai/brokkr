@@ -1078,10 +1078,25 @@ fn port_lock_now_clock_and_by_ref_coordination_coverage() {
 
     let dropped = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&dropped);
-    let lock = PortLock::new(move || flag.store(true, Ordering::SeqCst));
+    let mut lock = PortLock::new(move || flag.store(true, Ordering::SeqCst));
+    assert!(lock.is_held());
     assert!(format!("{lock:?}").contains("PortLock"));
     drop(lock);
     assert!(dropped.load(Ordering::SeqCst));
+
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive_check = Arc::clone(&alive);
+    let released = Arc::new(AtomicBool::new(false));
+    let released_flag = Arc::clone(&released);
+    let mut checked = PortLock::checked(
+        move || released_flag.store(true, Ordering::SeqCst),
+        move || alive_check.load(Ordering::SeqCst),
+    );
+    assert!(checked.is_held());
+    alive.store(false, Ordering::SeqCst);
+    assert!(!checked.is_held());
+    drop(checked);
+    assert!(released.load(Ordering::SeqCst));
     assert!(now_rfc3339().contains('T'));
 
     let dir = tempfile::tempdir().unwrap();
