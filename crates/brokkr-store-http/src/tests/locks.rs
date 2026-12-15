@@ -554,10 +554,11 @@ fn sample_cooldown_or_lift_body(op: crate::op::Op) -> Vec<u8> {
 
 fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
     use crate::body::{
-        AppendReq, ApplyReq, FencedCreateReq, LeaseReq, LinkReq, ManifestReq, PendingReadReq,
-        ReadReq, RunReq, StepReq, StreamReq,
+        AdoptReq, AppendReq, ApplyReq, FencedCreateReq, LeaseReq, LinkReq, ManifestReq,
+        PendingReadReq, ReadReq, RunReq, SpawnReq, StepReq, StreamReq, SyncPendingReq,
+        SyncPendingScope,
     };
-    use crate::op::{ClaimOp, LockOp, LogOp, Op, ProjectionOp};
+    use crate::op::{ClaimOp, CooldownOp, LockOp, LogOp, Op, ProjectionOp};
 
     let run = || "r1".to_owned();
     let stream = || StreamReq {
@@ -616,6 +617,27 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
                 reason: "r".to_owned(),
             },
             run_id: run(),
+        })
+        .unwrap(),
+        Op::Claim(ClaimOp::AdoptPort) => serde_json::to_vec(&AdoptReq {
+            step: StepReq {
+                lease: lease(),
+                reason: "r".to_owned(),
+            },
+            expected_lease: "1:w".to_owned(),
+            pin: None,
+        })
+        .unwrap(),
+        Op::Claim(ClaimOp::SpawnPort) => serde_json::to_vec(&SpawnReq {
+            step: StepReq {
+                lease: lease(),
+                reason: "r".to_owned(),
+            },
+            pin: None,
+        })
+        .unwrap(),
+        Op::Cooldown(CooldownOp::SyncPending) => serde_json::to_vec(&SyncPendingReq {
+            scope: SyncPendingScope::All,
         })
         .unwrap(),
         _ => sample_cooldown_or_lift_body(op),

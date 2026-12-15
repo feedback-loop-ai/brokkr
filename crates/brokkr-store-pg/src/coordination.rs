@@ -523,11 +523,9 @@ pub(crate) fn queue_entry_claim_generation(
     Ok(queue_entry_claim_lease(client, entry)?.map(|(_, g)| g))
 }
 
-fn pin_columns(pin: &brokkr_store::ports::EntryPin) -> (&'static str, Option<String>) {
+fn pin_columns(pin: &brokkr_store::ports::EntryPin) -> (&'static str, Option<&str>) {
     match pin {
-        brokkr_store::ports::EntryPin::Claimed(run) => {
-            ("claimed", Some(encode_pg_text(run).into_owned()))
-        }
+        brokkr_store::ports::EntryPin::Claimed(run) => ("claimed", Some(run.as_str())),
         brokkr_store::ports::EntryPin::NotClaimed => ("launching", None),
     }
 }
@@ -570,7 +568,7 @@ pub(crate) fn queue_adopt_port(
                     Some(old_lease.as_str()),
                     Some(new_lease.as_str()),
                     Some(pin_status),
-                    pin_run.as_deref(),
+                    pin_run,
                 ],
                 generation,
             )
@@ -608,7 +606,7 @@ pub(crate) fn queue_spawn_port(
                     Some(now.as_str()),
                     Some(lease.as_str()),
                     Some(pin_status),
-                    pin_run.as_deref(),
+                    pin_run,
                 ],
                 generation,
             )

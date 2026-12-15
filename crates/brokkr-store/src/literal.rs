@@ -77,6 +77,12 @@ fn identity(meta: &Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// Return the `(dev, ino)` identity of the file SQLite opened for `"main"` via
+/// `fstat` on SQLite's live descriptor (0156 R7).
+pub(crate) fn main_identity(conn: &Connection) -> Result<(u64, u64), StoreError> {
+    sqlite_main_metadata(conn).map(|meta| identity(&meta))
+}
+
 /// Obtain the identity for a local lock root. Verify that a regular journal
 /// has one link and is readable without opening a second journal descriptor,
 /// which could release SQLite's POSIX record locks on close (0156 R7).
