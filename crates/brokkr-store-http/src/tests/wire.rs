@@ -222,6 +222,11 @@ fn contention_is_read_back_as_contention_on_the_clients_operation() {
 fn a_refusal_with_no_wire_form_is_read_back_as_its_text() {
     for err in [
         StoreError::Io(std::io::Error::other("disk")),
+        StoreError::Io(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+        StoreError::Unparsed {
+            run_id: "r".into(),
+            seq: 1,
+        },
         StoreError::Queue(QueueRefusal::LiftTime { seq: 4 }),
     ] {
         let text = err.to_string();
@@ -292,5 +297,27 @@ fn a_value_a_wire_form_cannot_hold_is_refused_at_decode() {
     assert!(
         unknown.to_string().starts_with("unknown field `more`"),
         "{unknown}"
+    );
+}
+
+#[test]
+fn body_too_large_is_read_back_as_typed_http_refusal() {
+    let err: StoreError = HttpStoreError::BodyTooLarge {
+        op: "sync-pending",
+        bytes: 73,
+        body_max: 64,
+    }
+    .into();
+    let back = round_trip(err);
+    assert!(
+        matches!(
+            http_refusal(&back),
+            Some(HttpStoreError::BodyTooLarge {
+                op: "op",
+                bytes: 73,
+                body_max: 64,
+            })
+        ),
+        "{back:?}"
     );
 }

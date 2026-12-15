@@ -235,7 +235,7 @@ fn lock_subjects(op: LockOp, body: &[u8]) -> RequestSubjects {
     }
 }
 
-/// Build the lock subjects for a `CooldownOp::SyncPending` run list.
+/// Build the lock subjects for an `Op::SyncPending` run list.
 pub(crate) fn sync_pending_runs(runs: Vec<String>) -> RequestSubjects {
     if runs.is_empty() {
         RequestSubjects::default()
