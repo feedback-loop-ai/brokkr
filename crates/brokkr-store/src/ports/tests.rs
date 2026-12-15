@@ -369,6 +369,7 @@ impl CoordinationStore for MemCoordinationStore {
             pin: None,
             added_at: now.to_string(),
             latch: None,
+            realm: None,
         });
         entries.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
         for (idx, item) in entries.iter_mut().enumerate() {

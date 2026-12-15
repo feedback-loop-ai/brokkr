@@ -92,7 +92,7 @@ fn list_of(workspace: &Path, words: &[&str]) -> (String, String) {
     )
 }
 
-/// All `brokkr queue list` says on stderr over an `fs:` backend.
+/// The notice about admission over an `fs:` backend.
 fn unjudged_notice(label: &str) -> String {
     format!(
         "{label}: admission is not judged over this backend; the queue is shown as stored, and \
@@ -100,11 +100,18 @@ fn unjudged_notice(label: &str) -> String {
     )
 }
 
-/// All `brokkr queue list` says on stderr over a `postgres://` backend.
+/// The notice about admission over a `postgres://` backend.
 fn unjudged_notice_pg(label: &str) -> String {
     format!(
         "{label}: admission is not judged over this backend; the queue is shown as stored, and \
          `judge`, `move`, `hold`, `release` and `drop` act on the SQLite journal only\n"
+    )
+}
+
+fn unresolved_notice(workspace: &Path) -> String {
+    format!(
+        "no realm resolved for {}; listing every realm\n",
+        workspace.display()
     )
 }
 
@@ -116,9 +123,10 @@ fn cells(table: &str) -> Vec<Vec<&str>> {
         .collect()
 }
 
-const HEADER: [&str; 9] = [
+const HEADER: [&str; 10] = [
     "PLACE",
     "ENTRY",
+    "REALM",
     "STATE",
     "PRIORITY",
     "AFTER",
@@ -223,13 +231,14 @@ fn an_fs_store_queues_lists_and_reads_through_the_coordination_port() {
     let (printed, said) = list_of(ws, &["--store", &target]);
     assert_eq!(
         said,
-        unjudged_notice(&format!("fs:{}", store.display())),
+        unjudged_notice(&format!("fs:{}", store.display())) + &unresolved_notice(ws),
         "{printed}"
     );
     let b = ws.join("b").display().to_string();
     let second = [
         "1",
         "2",
+        "-",
         "queued",
         "3",
         "1:completed",
@@ -238,7 +247,9 @@ fn an_fs_store_queues_lists_and_reads_through_the_coordination_port() {
         "second",
         "unjudged",
     ];
-    let first = ["2", "1", "queued", "0", "-", "-", &b, "first", "unjudged"];
+    let first = [
+        "2", "1", "-", "queued", "0", "-", "-", &b, "first", "unjudged",
+    ];
     assert_eq!(cells(&printed), [HEADER, second, first]);
 
     let (printed, _) = list_of(ws, &["--store", &target, "--json"]);
@@ -282,7 +293,10 @@ fn an_fs_store_with_no_queue_lists_empty_and_creates_nothing() {
 
     let (printed, said) = list_of(ws, &["--store", &target]);
     assert_eq!(printed, "the queue is empty\n");
-    assert_eq!(said, unjudged_notice(&format!("fs:{}", store.display())));
+    assert_eq!(
+        said,
+        unjudged_notice(&format!("fs:{}", store.display())) + &unresolved_notice(ws)
+    );
     let (printed, _) = list_of(ws, &["--store", &target, "--json"]);
     assert_eq!(printed, "[]\n");
     let cooling = cooldowns_of(ws, &["--store", &target]).unwrap();
@@ -430,13 +444,16 @@ fn a_postgres_target_queues_and_reads_without_writing_on_a_read() {
     assert_eq!(
         said,
         unjudged_notice_pg(&crate::store_target::pg_label(&server.config()))
+            + &unresolved_notice(ws)
     );
     assert!(
         !said.contains(":pw@"),
         "the password is never echoed: {said}"
     );
     let b = ws.join("b").display().to_string();
-    let first = ["1", "1", "queued", "0", "-", "-", &b, "first", "unjudged"];
+    let first = [
+        "1", "1", "-", "queued", "0", "-", "-", &b, "first", "unjudged",
+    ];
     assert_eq!(cells(&printed), [HEADER, first]);
     assert_eq!(
         cooldowns_of(ws, &["--store", &url]).unwrap(),
@@ -1278,4 +1295,45 @@ fn repin_releases_latched_entry_over_fs_and_postgres_stores() {
             "repin over {target} must persist the repinned payload"
         );
     }
+}
+
+/// Decision 0152 ruling 7 over a backend: `--realm` scopes the listing to
+/// one realm's queue, and a listing of more than one realm labels each
+/// entry; the working directory resolves no realm here, as no map is read.
+#[test]
+fn an_fs_listing_is_scoped_by_realm_and_labels_every_realm_it_covers() {
+    let host = Host::new();
+    let (ws, (store, target)) = (host.ws(), host.fs());
+    super::realm_tests::map_two_realms(ws);
+    add(ws, &target, "first", &[]);
+    add(ws, &target, "second", &["--repo", "beta"]);
+    let leading = |printed: &str| -> Vec<Vec<String>> {
+        let words = |line: &str| {
+            line.split_whitespace()
+                .take(4)
+                .map(str::to_string)
+                .collect()
+        };
+        printed.lines().map(words).collect()
+    };
+    let (every, _) = list_of(ws, &["--store", &target]);
+    assert_eq!(
+        leading(&every),
+        [
+            ["PLACE", "ENTRY", "REALM", "STATE"],
+            ["1", "1", "alpha", "queued"],
+            ["1", "2", "beta", "queued"],
+        ]
+    );
+    let (beta, said) = list_of(ws, &["--store", &target, "--realm", "beta"]);
+    assert_eq!(
+        leading(&beta),
+        [
+            ["PLACE", "ENTRY", "STATE", "PRIORITY"],
+            ["1", "2", "queued", "0"]
+        ]
+    );
+    let notice = unjudged_notice(&format!("fs:{}", store.display()));
+    let note = "realm beta's queue; --all-realms lists every realm's\n";
+    assert_eq!(said, notice + note);
 }

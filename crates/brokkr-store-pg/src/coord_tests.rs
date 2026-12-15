@@ -39,34 +39,83 @@ const MERGE_BY: Attribution<'_> = Attribution {
     reason: "PR #42 at abc0123",
 };
 
-fn merge_wait_sequence(
+fn merge_payload(realm: Option<&str>, fallback: &str) -> String {
+    match realm {
+        Some(realm) => format!(r#"{{"map":{{"ambient":{{"realm":"{realm}"}}}}}}"#),
+        None => fallback.to_string(),
+    }
+}
+
+fn assert_standing(
     coord: &dyn CoordinationStore,
-    log: &dyn EventLog,
-    mut merge: impl FnMut(EntryId) -> Result<(), StoreError>,
-) -> EntryId {
-    let now = "2026-11-27T12:00:00Z";
-    let run = "prerequisite";
+    id: EntryId,
+    realm: Option<&str>,
+    position: Option<u32>,
+    state: &EntryState,
+) {
+    let entry = coord.queue_entry(id).unwrap();
+    assert_eq!(
+        (entry.realm.as_deref(), entry.position, &entry.state),
+        (realm, position, state)
+    );
+    let listed = coord.list_queue().unwrap();
+    let row = listed.iter().find(|row| row.id == id).unwrap();
+    assert_eq!(
+        (row.realm.as_deref(), row.position, &row.state),
+        (realm, position, state)
+    );
+}
+
+fn enqueue_merge_pair(
+    coord: &dyn CoordinationStore,
+    now: &str,
+    realms: (Option<&str>, Option<&str>),
+) -> (EntryId, EntryId, Wait) {
+    let (prereq_realm, dep_realm) = realms;
+    let prereq_payload = merge_payload(prereq_realm, "A");
+    let dep_payload = merge_payload(dep_realm, "B");
     let prerequisite = coord
         .enqueue(
             &NewEntry {
-                payload: "A",
+                payload: &prereq_payload,
                 priority: 0,
                 waits: &[],
             },
             now,
         )
         .unwrap();
-    let waits = [format!("{prerequisite}:merged").parse().unwrap()];
+    let wait: Wait = format!("{prerequisite}:merged").parse().unwrap();
     let dependent = coord
         .enqueue(
             &NewEntry {
-                payload: "B",
+                payload: &dep_payload,
                 priority: 1,
-                waits: &waits,
+                waits: &[wait],
             },
             now,
         )
         .unwrap();
+    let expected_prereq_pos = if prereq_realm == dep_realm { 2 } else { 1 };
+    assert_standing(
+        coord,
+        prerequisite,
+        prereq_realm,
+        Some(expected_prereq_pos),
+        &EntryState::Queued,
+    );
+    assert_standing(coord, dependent, dep_realm, Some(1), &EntryState::Queued);
+    (prerequisite, dependent, wait)
+}
+
+fn merge_wait_sequence(
+    coord: &dyn CoordinationStore,
+    log: &dyn EventLog,
+    realms: (Option<&str>, Option<&str>),
+    mut merge: impl FnMut(EntryId) -> Result<(), StoreError>,
+) -> EntryId {
+    let now = "2026-11-27T12:00:00Z";
+    let run = "prerequisite";
+    let (prerequisite, dependent, wait) = enqueue_merge_pair(coord, now, realms);
 
     assert!(matches!(
         merge(EntryId(999)),
@@ -79,9 +128,18 @@ fn merge_wait_sequence(
         format!("queue entry {prerequisite} has started no run, so no merge of its work can be recorded")
     );
 
+    let saw_unmerged = std::cell::Cell::new(false);
     let mut judge = |candidate: &ClaimCandidate<'_>| {
+        if candidate.id == dependent
+            && candidate.waits.iter().any(|awaited| {
+                awaited.wait == wait
+                    && matches!(awaited.state, EntryState::Claimed { merged: false, .. })
+            })
+        {
+            saw_unmerged.set(true);
+        }
         if candidate.waits.iter().all(|awaited| {
-            awaited.wait == waits[0]
+            awaited.wait == wait
                 && matches!(awaited.state, EntryState::Claimed { merged: true, .. })
         }) {
             Judgement::Admit
@@ -113,53 +171,40 @@ fn merge_wait_sequence(
         .queue_link_port(prerequisite, ask.worker, ask.generation, run, "linked")
         .unwrap();
     assert_eq!(claim().unwrap(), ClaimOutcome::Deferred { judged: 1 });
+    assert!(saw_unmerged.get());
 
     merge(prerequisite).unwrap();
     let merged = EntryState::Claimed {
         run: run.into(),
         merged: true,
     };
-    assert_eq!(coord.queue_entry(prerequisite).unwrap().state, merged);
-    let listed = coord.list_queue().unwrap();
-    let entry = listed
-        .iter()
-        .find(|entry| entry.id == prerequisite)
-        .unwrap();
-    assert_eq!(entry.state, merged);
+    assert_standing(coord, prerequisite, realms.0, None, &merged);
+    assert_standing(coord, dependent, realms.1, Some(1), &EntryState::Queued);
     assert_eq!(claimed(claim()).id, dependent);
     prerequisite
 }
 
-#[test]
-fn merged_wait_and_unstarted_refusal_match_sqlite() {
+fn assert_merge_wait_parity(realms: (Option<&str>, Option<&str>)) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("journal.db");
     let sqlite = Store::open(&path).unwrap();
     let mut sqlite_writer = Store::open(&path).unwrap();
     let ports = SqlitePorts::new(&sqlite);
-    merge_wait_sequence(&ports, &ports, |entry| {
+    merge_wait_sequence(&ports, &ports, realms, |entry| {
         sqlite_writer
             .queue_command(entry, QueueCommand::Merged, MERGE_BY)
             .map(|_| ())
     });
 
     let (srv, _, pg) = connect_coord_pair();
-    let prerequisite = merge_wait_sequence(&pg, &pg, |entry| pg.queue_merge(entry, MERGE_BY));
+    let prerequisite =
+        merge_wait_sequence(&pg, &pg, realms, |entry| pg.queue_merge(entry, MERGE_BY));
     let ro = PgStore::connect_read_only(&srv.config()).unwrap();
     let expected = EntryState::Claimed {
         run: "prerequisite".into(),
         merged: true,
     };
-    assert_eq!(ro.queue_entry(prerequisite).unwrap().state, expected);
-    assert_eq!(
-        ro.list_queue()
-            .unwrap()
-            .into_iter()
-            .find(|e| e.id == prerequisite)
-            .unwrap()
-            .state,
-        expected
-    );
+    assert_standing(&ro, prerequisite, realms.0, None, &expected);
     let db = srv.db.lock().unwrap();
     assert!(db.created_tables.contains("brokkr_queue_merges"));
     let [(operator, reason, recorded_at)] = db.queue_merges[&prerequisite.0].as_slice() else {
@@ -168,6 +213,21 @@ fn merged_wait_and_unstarted_refusal_match_sqlite() {
     assert_eq!(operator, MERGE_BY.operator);
     assert_eq!(reason, MERGE_BY.reason);
     brokkr_store::ports::parse_clock(recorded_at).unwrap();
+}
+
+#[test]
+fn merged_wait_and_unstarted_refusal_match_sqlite() {
+    assert_merge_wait_parity((None, None));
+}
+
+#[test]
+fn cross_realm_merged_wait_releases_dependent_on_sqlite_and_postgres() {
+    assert_merge_wait_parity((Some("alpha"), Some("beta")));
+}
+
+#[test]
+fn same_realm_merged_wait_releases_dependent_on_sqlite_and_postgres() {
+    assert_merge_wait_parity((Some("alpha"), Some("alpha")));
 }
 
 fn seed_v4_claimed_queue() -> MockPgServer {

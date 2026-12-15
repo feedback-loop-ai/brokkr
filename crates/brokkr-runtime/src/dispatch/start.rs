@@ -523,6 +523,7 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::Stale(_)
         | QueueRefusal::OtherGeneration(..)
         | QueueRefusal::BundleMoved(..)
+        | QueueRefusal::InvalidRealmName(_)
         | QueueRefusal::Carried(..)) => Queue::Other(other),
     }
 }

@@ -333,3 +333,189 @@ fn sqlite_offers_the_cool_downs_in_force_to_the_judge() {
         .unwrap();
     assert_eq!(providers, ["anthropic", "openai"]);
 }
+
+/// Every entry `coord` offers a judge that defers each, in the order offered.
+fn offered(coord: &dyn CoordinationStore, me: &ClaimRequest<'_>) -> Vec<EntryId> {
+    let mut seen = Vec::new();
+    let mut defer = |candidate: &ClaimCandidate<'_>| {
+        seen.push(candidate.id);
+        Judgement::Defer
+    };
+    coord.claim_next(me, &mut defer).unwrap();
+    seen
+}
+
+fn put_in(
+    coord: &dyn CoordinationStore,
+    realm: &str,
+    priority: i64,
+    waits: &[Wait],
+) -> Result<EntryId, StoreError> {
+    let payload = format!(r#"{{"map":{{"named":{{"realm":"{realm}"}}}}}}"#);
+    coord.enqueue(
+        &NewEntry {
+            payload: &payload,
+            priority,
+            waits,
+        },
+        NOW,
+    )
+}
+
+#[test]
+fn sqlite_refuses_an_invalid_pinned_realm_name() {
+    let (_dir, _path, coord) = split_queue();
+    let refused = put_in(&coord, "ALPHA", 0, &[]).unwrap_err();
+    assert!(
+        matches!(refused, StoreError::Queue(QueueRefusal::InvalidRealmName(realm)) if realm == "ALPHA")
+    );
+    assert_eq!(coord.list_queue().unwrap(), []);
+}
+
+#[test]
+fn version_8_split_queue_reads_its_realms_before_migrating_on_open() {
+    let (_dir, path, coord) = split_queue();
+    let first = put_in(&coord, "alpha", 0, &[]).unwrap();
+    let second = put_in(&coord, "beta", 0, &[]).unwrap();
+    drop(coord);
+    let conn = Connection::open(&path).unwrap();
+    crate::queue::downgrade_to_v8(&conn);
+    let legacy_place: i64 = conn
+        .query_row(
+            "SELECT position FROM queue_entries WHERE entry_id = ?1",
+            [second.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(legacy_place, 2);
+    assert_eq!(crate::queue::queue_schema(&conn).unwrap(), Some(8));
+
+    let old = SqliteCoordinationStore::list_queue_read_only(&path).unwrap();
+    let labeled: Vec<_> = old
+        .iter()
+        .map(|entry| (entry.id, entry.realm.as_deref()))
+        .collect();
+    assert_eq!(labeled, [(first, Some("alpha")), (second, Some("beta"))]);
+    assert_eq!(crate::queue::queue_schema(&conn).unwrap(), Some(8));
+    let coord = SqliteCoordinationStore::open(&path).unwrap();
+    assert_eq!(crate::queue::queue_schema(&conn).unwrap(), Some(9));
+    assert_eq!(coord.list_queue().unwrap(), old);
+    let next = put_in(&coord, "alpha", 0, &[]).unwrap();
+    let ids: Vec<_> = coord
+        .list_queue()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(ids, [first, second, next]);
+}
+
+#[test]
+fn sqlite_claim_checks_a_realms_ready_entries_behind_its_latched_head() {
+    let (_dir, path, coord) = split_queue();
+    let generation = hold_split_queue(&path);
+    let head = put_in(&coord, "alpha", 0, &[]).unwrap();
+    let next = put_in(&coord, "alpha", 0, &[]).unwrap();
+    put_in(&coord, "beta", 0, &[]).unwrap();
+    coord
+        .queue_latch(
+            head,
+            "drift",
+            coord.queue_entry(head).unwrap().seen(),
+            Attribution {
+                operator: "judge",
+                reason: "drift",
+            },
+        )
+        .unwrap();
+    let mut admit = |candidate: &ClaimCandidate<'_>| {
+        assert_ne!(candidate.id, head);
+        Judgement::Admit
+    };
+    assert_eq!(
+        claimed(
+            coord
+                .claim_next(&ask("worker", generation), &mut admit)
+                .unwrap()
+        )
+        .id,
+        next
+    );
+}
+
+/// Decision 0152 ruling 4: a high-priority batch in one realm takes turns
+/// with every other realm's entries, and a claim from a realm hands the
+/// next turn to another; a wait names an entry of any realm.
+fn takes_turns_across_realms(coord: &dyn CoordinationStore, generation: Generation) {
+    let me = ask("worker-a", generation);
+    let prerequisite = put_in(coord, "alpha", 9, &[]).unwrap();
+    let wait = Wait {
+        entry: prerequisite,
+        on: WaitOn::Completed,
+    };
+    let blocked = put_in(coord, "beta", 9, &[wait]).unwrap();
+    let ready = put_in(coord, "beta", 0, &[]).unwrap();
+    let following = put_in(coord, "alpha", 0, &[]).unwrap();
+    assert_eq!(
+        offered(coord, &me),
+        [prerequisite, following, blocked, ready]
+    );
+
+    let claim_and_return = |expected: EntryId| {
+        let mut admit = |candidate: &ClaimCandidate<'_>| {
+            if candidate.id == blocked {
+                assert_eq!(
+                    candidate.waits,
+                    [Awaited {
+                        wait,
+                        state: EntryState::Queued
+                    }]
+                );
+            }
+            if candidate.waits.is_empty() {
+                Judgement::Admit
+            } else {
+                Judgement::Defer
+            }
+        };
+        assert_eq!(
+            claimed(coord.claim_next(&me, &mut admit).unwrap()).id,
+            expected
+        );
+        coord
+            .queue_reclaim_port(expected, "worker-a", generation, "returned")
+            .unwrap();
+    };
+    claim_and_return(prerequisite);
+    assert_eq!(
+        offered(coord, &me),
+        [blocked, ready, prerequisite, following]
+    );
+    claim_and_return(ready);
+    assert_eq!(
+        offered(coord, &me),
+        [prerequisite, following, blocked, ready]
+    );
+
+    let listed = coord.list_queue().unwrap();
+    let beta = listed.iter().find(|entry| entry.id == blocked).unwrap();
+    assert_eq!(
+        (beta.realm.as_deref(), beta.position),
+        (Some("beta"), Some(1))
+    );
+    assert_eq!(beta.waits, [wait]);
+}
+
+#[test]
+fn co_located_sqlite_takes_turns_across_realms() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let generation = store.dispatch_hold(7).unwrap();
+    takes_turns_across_realms(&SqlitePorts::new(&store), generation);
+}
+
+#[test]
+fn split_sqlite_takes_turns_across_realms() {
+    let (_dir, path, coord) = split_queue();
+    takes_turns_across_realms(&coord, hold_split_queue(&path));
+}

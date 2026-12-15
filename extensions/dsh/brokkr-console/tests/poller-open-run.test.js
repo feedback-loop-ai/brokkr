@@ -11,14 +11,14 @@ import { pollerOf } from '../lib/host/poller.js'
 import { ONE_HEARTH } from '../lib/host/readouts.js'
 import { buttons, findAll, mountClient, textOf } from './support/client.js'
 import { RUN, attached, displaced, heard, oneRow, realmsDoc, retained, runOf, runningOf, runningRead, windowOf } from './support/poller.js'
-import { analyticsDoc, json, row, runViewDoc, stubBrokkr } from './support/world.js'
+import { analyticsDoc, commandOf, json, row, runViewDoc, stubBrokkr } from './support/world.js'
 
 test('chief F1: an open run remains painted after its first-page cursor changes', async () => {
   const { first, running, second, arrival } = displaced()
   const brokkr = stubBrokkr([
     { match: ['runs', `--run=${running.run_id}`], responses: [json(oneRow(runningOf('alpha', 100, 13)))] },
     { match: ['runs'], responses: [json(first), json(second), json(first), json(arrival)] },
-    { match: ['inspect'], responses: [json(runViewDoc({ seq: 12 })), json(runViewDoc({ seq: 13 }))] },
+    { match: ['runs', 'inspect'], responses: [json(runViewDoc({ seq: 12 })), json(runViewDoc({ seq: 13 }))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -49,7 +49,7 @@ test('chief F2: a displaced open run is inspected on each subsequent poll', asyn
   const { first, running, second, arrival } = displaced()
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(first), json(second), json(first), json(arrival)] },
-    { match: ['inspect'], responses: [12, 13, 14, 15].map((seq) => json(runViewDoc({ seq }))) },
+    { match: ['runs', 'inspect'], responses: [12, 13, 14, 15].map((seq) => json(runViewDoc({ seq }))) },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -58,7 +58,7 @@ test('chief F2: a displaced open run is inspected on each subsequent poll', asyn
   await heard(host)
   host.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: running.run_id } })
   await heard(host)
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
   assert.equal(inspections(), 1)
 
   const counts = [inspections()]
@@ -81,7 +81,7 @@ test('chief F3: a freshly inspected completed run is not still counted as runnin
   const brokkr = stubBrokkr([
     { match: ['runs', `--run=${running.run_id}`], responses: [json(oneRow(done))] },
     { match: ['runs'], responses: [json(first), json(second), json(first)] },
-    { match: ['inspect'], responses: [json(runningRead(12)), json(completed)] },
+    { match: ['runs', 'inspect'], responses: [json(runningRead(12)), json(completed)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -113,7 +113,7 @@ test('chief C1: an open first-page run is inspected on every poll, and each read
   const page = windowOf([runningOf('alpha', 0, 12)], null)
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [12, 13, 14].map((seq) => json(runViewDoc({ seq }))) },
+    { match: ['runs', 'inspect'], responses: [12, 13, 14].map((seq) => json(runViewDoc({ seq }))) },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, {
@@ -121,7 +121,7 @@ test('chief C1: an open first-page run is inspected on every poll, and each read
     realm: ONE_HEARTH,
     run: { realm: ONE_HEARTH, run_id: 'alpha-run-0000' },
   })
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
   assert.equal(inspections(), 1)
 
   const updates = []
@@ -140,7 +140,7 @@ test('chief C1: an open run a partial listing omits is read and still paints its
   const brokkr = stubBrokkr([
     { match: ['runs', `--run=${missing}`], responses: [json(oneRow(held))] },
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [12, 13, 14].map((seq) => json(runViewDoc({ seq }))) },
+    { match: ['runs', 'inspect'], responses: [12, 13, 14].map((seq) => json(runViewDoc({ seq }))) },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: missing } })
@@ -155,7 +155,7 @@ test('chief C1: an open run a partial listing omits is read and still paints its
   painted.push({ type: 'run', run: snapshot.run })
   assert.equal(findAll(painted.tree(), (node) => node.props['aria-label'] === 'Graph').length, 1)
 
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
   host.sent.length = 0
   await poller.tick()
   assert.equal(inspections(), 2)
@@ -169,7 +169,7 @@ test('chief C2: a first-page fresh completed summary replaces its row and its co
   const brokkr = stubBrokkr([
     { match: ['runs', '--run=alpha-run-0000'], responses: [json(oneRow(done))] },
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(completed)] },
+    { match: ['runs', 'inspect'], responses: [json(completed)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, {
@@ -200,7 +200,7 @@ test('chief C3: a single mapped hearth owns its pages by journal and keeps the n
   })
   const brokkr = stubBrokkr([
     {
-      match: ['realms'],
+      match: ['system', 'realms'],
       responses: [json(realmsFor('/old/forge.db')), json(realmsFor('/old/forge.db')), json(realmsFor('/old/forge.db')), json(realmsFor('/new/forge.db'))],
     },
     { match: ['runs'], responses: [json(oldFirst), json(oldOnly), json(newFirst)] },
@@ -245,7 +245,7 @@ test('chief C4: a delayed inspect cannot patch the run now watched, nor reach it
     { match: ['runs', `--run=${running.run_id}`], responses: [json(oneRow(done))] },
     { match: ['runs'], responses: [json(parked), json(second), json(parked)] },
     {
-      match: ['inspect'],
+      match: ['runs', 'inspect'],
       responses: [json(runningRead(12)), { ...json(completed), sleep_ms: 800 }, json(runViewDoc({ seq: 5 }))],
     },
   ])
@@ -257,7 +257,7 @@ test('chief C4: a delayed inspect cannot patch the run now watched, nor reach it
   host.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: running.run_id } })
   await heard(host)
 
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
   host.sent.length = 0
   const ticking = poller.tick()
   for (let waited = 0; inspections() < 2; waited += 10) {
@@ -293,7 +293,7 @@ test('chief C5: a fresh stop replaces the cached review park’s rule and words'
   const brokkr = stubBrokkr([
     { match: ['runs', '--run=alpha-run-0000'], responses: [json(oneRow(held))] },
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(runViewDoc({ seq: 12 })), json(stopped)] },
+    { match: ['runs', 'inspect'], responses: [json(runViewDoc({ seq: 12 })), json(stopped)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, {
@@ -327,7 +327,7 @@ test('review R1: an unchanged parked read keeps the rule and verdict Brokkr deri
   read.ruling = { ...read.ruling, next: '?' }
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(read)] },
+    { match: ['runs', 'inspect'], responses: [json(read)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: RUN } })
@@ -348,10 +348,10 @@ test('review R1: an unchanged parked read keeps the rule and verdict Brokkr deri
 
 test('review R2: a refused inspect keeps a displaced open run and paints the refusal and hint', async () => {
   const { first, running, second, arrival } = displaced()
-  const words = 'brokkr inspect was refused: temporary read failure'
+  const words = 'brokkr runs inspect was refused: temporary read failure'
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(first), json(second), json(first), json(arrival)] },
-    { match: ['inspect'], responses: [json(runViewDoc({ seq: 12 })), { stderr: words, code: 1 }] },
+    { match: ['runs', 'inspect'], responses: [json(runViewDoc({ seq: 12 })), { stderr: words, code: 1 }] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -367,7 +367,7 @@ test('review R2: a refused inspect keeps a displaced open run and paints the ref
   const fleet = host.sent.find((message) => message.type === 'fleet')?.fleet
   const refused = host.sent.find((message) => message.type === 'run')?.run
   const kept = fleet?.hearths[0].runs.find((row) => row.run_id === running.run_id)
-  assert.deepEqual([kept?.seq, refused?.refused, refused?.hint], [12, words, `brokkr inspect --run=${running.run_id}`])
+  assert.deepEqual([kept?.seq, refused?.refused, refused?.hint], [12, words, `brokkr runs inspect --run=${running.run_id}`])
 
   const painted = mountClient('main')
   painted.push({ type: 'snapshot', ask: false, fleet: more.fleet, overview: null, run: opened.run })
@@ -386,15 +386,15 @@ test('review R3: an unchanged first-page open run pushes no fleet and reuses the
   const page = windowOf([runningOf('alpha', 0, 12)], null)
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(runningRead(12))] },
-    { match: ['queue'], responses: [json([])] },
-    { match: ['muninn'], responses: [json([])] },
-    { match: ['analytics'], responses: [json(analyticsDoc())] },
+    { match: ['runs', 'inspect'], responses: [json(runningRead(12))] },
+    { match: ['queue', 'list'], responses: [json([])] },
+    { match: ['runs', 'muninn', 'list'], responses: [json([])] },
+    { match: ['stats', 'analytics'], responses: [json(analyticsDoc())] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const realms = await attached(poller, { view: 'realms', run: null })
   const watcher = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: 'alpha-run-0000' } })
-  const analytics = () => brokkr.calls().filter((argv) => argv[0] === 'analytics').length
+  const analytics = () => brokkr.calls().filter((argv) => commandOf(argv) === 'stats analytics').length
   const before = analytics()
   realms.sent.length = 0
   watcher.sent.length = 0
@@ -410,15 +410,15 @@ test('review R3: a partial page’s omitted run owes one fleet and then pushes n
   const brokkr = stubBrokkr([
     { match: ['runs', `--run=${missing}`], responses: [json(oneRow(held))] },
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(runningRead(12))] },
-    { match: ['queue'], responses: [json([])] },
-    { match: ['muninn'], responses: [json([])] },
-    { match: ['analytics'], responses: [json(analyticsDoc())] },
+    { match: ['runs', 'inspect'], responses: [json(runningRead(12))] },
+    { match: ['queue', 'list'], responses: [json([])] },
+    { match: ['runs', 'muninn', 'list'], responses: [json([])] },
+    { match: ['stats', 'analytics'], responses: [json(analyticsDoc())] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const realms = await attached(poller, { view: 'realms', run: null })
   const watcher = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: missing } })
-  const analytics = () => brokkr.calls().filter((argv) => argv[0] === 'analytics').length
+  const analytics = () => brokkr.calls().filter((argv) => commandOf(argv) === 'stats analytics').length
   const before = analytics()
   realms.sent.length = 0
   watcher.sent.length = 0
@@ -445,7 +445,7 @@ test('review R4: a row read from inspect takes the timestamps its journal record
   const brokkr = stubBrokkr([
     { match: ['runs', '--run=missing-run'], responses: [json(oneRow(served))] },
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(read)] },
+    { match: ['runs', 'inspect'], responses: [json(read)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: 'missing-run' } })
@@ -469,7 +469,7 @@ test('review R1: an omitted run paints the row Brokkr served it, absent destinat
   const brokkr = stubBrokkr([
     { match: ['runs', '--run=alpha-run-0100'], responses: [json(oneRow(served))] },
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(read)] },
+    { match: ['runs', 'inspect'], responses: [json(read)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: 'alpha-run-0100' } })
@@ -493,7 +493,7 @@ test('review M1: a retained run’s fresh ruling and words move with its seq', a
   const brokkr = stubBrokkr([
     { match: ['runs', `--run=${run.run_id}`], responses: [json(oneRow(fresh))] },
     { match: ['runs'], responses: [json(first), json(second), json(first)] },
-    { match: ['inspect'], responses: [json(before), json(after)] },
+    { match: ['runs', 'inspect'], responses: [json(before), json(after)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -546,7 +546,7 @@ test('review M2: a retained run’s completed stamp moves its time bucket', asyn
   const brokkr = stubBrokkr([
     { match: ['runs', `--run=${run.run_id}`], responses: [json(oneRow(fresh))] },
     { match: ['runs'], responses: [json(first), json(second), json(first)] },
-    { match: ['inspect'], responses: [json(before), json(after)] },
+    { match: ['runs', 'inspect'], responses: [json(before), json(after)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -586,7 +586,7 @@ test('review M3: a row’s verdict text is Brokkr’s display-column clamp, not 
   const brokkr = stubBrokkr([
     { match: ['runs', `--run=${run.run_id}`], responses: [json(oneRow(fresh))] },
     { match: ['runs'], responses: [json(first), json(second), json(first)] },
-    { match: ['inspect'], responses: [json(before), json(after)] },
+    { match: ['runs', 'inspect'], responses: [json(before), json(after)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -624,7 +624,7 @@ test('review M5: a retained last page never proves a new running run is gone', a
   const brokkr = stubBrokkr([
     { match: ['runs', `--run=${running.run_id}`], responses: [12, 13, 14].map((seq) => json(oneRow(runningOf('alpha', 300, seq)))) },
     { match: ['runs'], responses: [json(first), json(second), json(first)] },
-    { match: ['inspect'], responses: reads.map((read) => json(read)) },
+    { match: ['runs', 'inspect'], responses: reads.map((read) => json(read)) },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const host = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -633,7 +633,7 @@ test('review M5: a retained last page never proves a new running run is gone', a
   await heard(host)
   host.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: running.run_id } })
   const snapshot = await heard(host)
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
   const counts = [inspections()]
   const updates = [snapshot.run.view.summary.seq]
   assert.ok(snapshot.fleet.hearths[0].runs.some((row) => row.run_id === running.run_id), 'the new running run is held')
@@ -655,11 +655,11 @@ test('review M5: a running run the first page shows but no client watches is ins
   const brokkr = stubBrokkr([
     { match: ['runs', '--run=alpha-run-0000'], responses: [json(oneRow(runningOf('alpha', 0, 13)))] },
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(runningRead(13))] },
+    { match: ['runs', 'inspect'], responses: [json(runningRead(13))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
   assert.equal(inspections(), 0, 'no client watches the run')
   client.sent.length = 0
   await poller.tick()

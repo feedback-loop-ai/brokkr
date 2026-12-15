@@ -429,15 +429,15 @@ impl DshStreamState<'_> {
 /// the launch and bindings it serves, and the mutable state its passes fold
 /// into. A parameter object, so the route takes one bundle rather than ten
 /// positional arguments (decision 0071 rulings 4 and 10).
-struct DshStreamCall<'a> {
-    command: &'a [String],
-    mode: crate::adapter_data::DshStreamMode,
-    launch: &'a DshLaunch,
-    bindings: &'a [secret::BoundSecret],
-    probe: &'a mut ProbeAnswer,
-    watch: &'a mut DshRootWatch,
-    hold: &'a mut LaunchHold,
-    session_meta: &'a mut Map<String, Value>,
+pub(super) struct DshStreamCall<'a> {
+    pub(super) command: &'a [String],
+    pub(super) mode: crate::adapter_data::DshStreamMode,
+    pub(super) launch: &'a DshLaunch,
+    pub(super) bindings: &'a [secret::BoundSecret],
+    pub(super) probe: &'a mut ProbeAnswer,
+    pub(super) watch: &'a mut DshRootWatch,
+    pub(super) hold: &'a mut LaunchHold,
+    pub(super) session_meta: &'a mut Map<String, Value>,
 }
 
 /// The qualified `--output-format stream-json` exchange (task 8.8(d)):
@@ -455,6 +455,21 @@ fn invoke_dsh_stream_json(
     call: DshStreamCall<'_>,
     emit: &mut impl FnMut(&Emitted),
     observer: &mut impl FnMut(&DshObservation),
+    wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
+) -> Result<DshRun, String> {
+    invoke_dsh_stream_json_with(call, read_stdout_lines, emit, observer, wait)
+}
+
+/// [`invoke_dsh_stream_json`] with a substitutable stdout line reader, so a
+/// test can supply a pre-populated channel without a reader thread racing the
+/// idle poll timeout (decision 0071 ruling 2).
+pub(super) fn invoke_dsh_stream_json_with(
+    call: DshStreamCall<'_>,
+    read_stdout: impl FnOnce(
+        std::process::ChildStdout,
+    ) -> std::sync::mpsc::Receiver<std::io::Result<String>>,
+    emit: &mut impl FnMut(&Emitted),
+    observer: &mut impl FnMut(&DshObservation),
     mut wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
 ) -> Result<DshRun, String> {
     let DshStreamCall {
@@ -469,7 +484,7 @@ fn invoke_dsh_stream_json(
     } = call;
     let (mut child, stderr_thread) =
         spawn_dsh(command, &launch.workdir, Stdio::piped(), launch, bindings)?;
-    let reads = read_stdout_lines(child.stdout.take().expect("piped"));
+    let reads = read_stdout(child.stdout.take().expect("piped"));
     let mut turns = 0u64;
     let mut tail = DshTail::default();
     let mut state = DshStreamState {
@@ -523,7 +538,7 @@ fn invoke_dsh_stream_json(
 
 /// The child's stdout, read line by line on its own thread so the
 /// transcript is polled on every pass whether stdout speaks or not.
-fn read_stdout_lines(
+pub(super) fn read_stdout_lines(
     stdout: std::process::ChildStdout,
 ) -> std::sync::mpsc::Receiver<std::io::Result<String>> {
     let (lines, reads) = std::sync::mpsc::channel();

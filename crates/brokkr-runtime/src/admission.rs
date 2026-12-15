@@ -62,10 +62,11 @@ mod awaited;
 pub(crate) use awaited::wait_holds;
 pub(crate) mod capacity;
 mod cooling;
-mod demand;
+pub(crate) mod demand;
 mod governing;
 mod host;
 mod standing;
+pub(crate) mod turns;
 
 pub use standing::{AdmissionStanding, Standing};
 
@@ -515,8 +516,30 @@ pub fn judge_within(
     host: &Host<'_>,
     by: Attribution<'_>,
 ) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
+    judge_within_reporting(store, host, by, |_| {})
+}
+
+/// [`judge`] plus static machine room and a live demand judge for the
+/// dispatcher's turn loop, so demand reservations commit only after a claim
+/// succeeds.
+pub(crate) fn judge_for_dispatch(
+    store: &mut Store,
+    host: &Host<'_>,
+    by: Attribution<'_>,
+) -> Result<(Vec<Judged>, Vec<Reason>, demand::Judge), AdmissionError> {
     let judged = judge(store, by)?;
-    capacity::sized(store, host, time::OffsetDateTime::now_utc(), judged)
+    capacity::sized_for_dispatch(store, host, time::OffsetDateTime::now_utc(), judged)
+}
+
+/// Judge the whole queue, reporting each entry immediately after its drift is latched.
+pub fn judge_within_reporting(
+    store: &mut Store,
+    host: &Host<'_>,
+    by: Attribution<'_>,
+    on_latch: impl FnMut(&QueueEntry),
+) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
+    latch(store, read(store)?, by, on_latch)?;
+    pass_within(store, host)
 }
 
 /// Judge the queue as [`pass`] does, and first latch on each waiting
@@ -526,7 +549,7 @@ pub fn judge_within(
 /// A finding is latched only over the pin and the latch it was measured
 /// against, so one a peer re-pinned or latched since refuses the pass.
 pub fn judge(store: &mut Store, by: Attribution<'_>) -> Result<Vec<Judged>, AdmissionError> {
-    latch(store, read(store)?, by)?;
+    latch(store, read(store)?, by, |_| {})?;
     pass(store)
 }
 
@@ -536,6 +559,7 @@ fn latch(
     store: &mut Store,
     measured: Vec<(Judged, Option<Finding>)>,
     by: Attribution<'_>,
+    mut on_latch: impl FnMut(&QueueEntry),
 ) -> Result<(), AdmissionError> {
     measured
         .into_iter()
@@ -544,7 +568,9 @@ fn latch(
             let finding = json!(finding).to_string();
             store
                 .queue_latch(entry.id, &finding, entry.seen(), by)
-                .map_err(unmeasured)
+                .map_err(unmeasured)?;
+            on_latch(&entry);
+            Ok(())
         })
 }
 
