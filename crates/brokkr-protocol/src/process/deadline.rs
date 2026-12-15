@@ -195,5 +195,61 @@ impl Deadline {
 /// round 0106b1r15, M2).
 const SLICE: Duration = Duration::from_millis(10);
 
+/// Maximum horizon ahead of `now` accepted when decoding a monotonic deadline
+/// so `Instant + Duration` never overflows on Linux or macOS.
+const MAX_DEADLINE_HORIZON_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Encode a monotonic `Instant` as milliseconds on the host's
+/// `CLOCK_MONOTONIC`, so a child process on the same host recovers the same
+/// deadline instant regardless of startup delay.
+pub fn monotonic_deadline_ms(deadline: Instant) -> u64 {
+    monotonic_deadline_ms_at(deadline, Instant::now(), monotonic_now_ms())
+}
+
+/// Recover a local monotonic `Instant` from a host `CLOCK_MONOTONIC` deadline
+/// in milliseconds produced by [`monotonic_deadline_ms`]. A deadline already
+/// at or before now maps to `now`, and a deadline further ahead than
+/// [`MAX_DEADLINE_HORIZON_MS`] is clamped.
+pub fn instant_from_monotonic_ms(deadline_ms: u64) -> Instant {
+    instant_from_monotonic_ms_at(deadline_ms, Instant::now(), monotonic_now_ms())
+}
+
+fn monotonic_deadline_ms_at(deadline: Instant, now: Instant, mono_now_ms: u64) -> u64 {
+    if deadline >= now {
+        let ahead = deadline.saturating_duration_since(now);
+        let ahead_ms = ahead.as_millis().min(u128::from(u64::MAX)) as u64;
+        mono_now_ms.saturating_add(ahead_ms)
+    } else {
+        let behind = now.saturating_duration_since(deadline);
+        let behind_ms = behind.as_millis().min(u128::from(u64::MAX)) as u64;
+        mono_now_ms.saturating_sub(behind_ms)
+    }
+}
+
+fn instant_from_monotonic_ms_at(deadline_ms: u64, now: Instant, mono_now_ms: u64) -> Instant {
+    let remaining_ms = deadline_ms
+        .saturating_sub(mono_now_ms)
+        .min(MAX_DEADLINE_HORIZON_MS);
+    now + Duration::from_millis(remaining_ms)
+}
+
+fn monotonic_now_ms() -> u64 {
+    let mut ts = std::mem::MaybeUninit::<libc::timespec>::zeroed();
+    // SAFETY: `CLOCK_MONOTONIC` is supported on Linux and macOS, and `ts` is
+    // zeroed writable memory sized for `timespec`, so it is initialized
+    // whatever the call does.
+    let ts = unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr());
+        ts.assume_init()
+    };
+    timespec_to_ms(ts.tv_sec, ts.tv_nsec)
+}
+
+fn timespec_to_ms(tv_sec: i64, tv_nsec: i64) -> u64 {
+    let secs = tv_sec.max(0) as u64;
+    let nanos = tv_nsec.max(0) as u64;
+    secs.saturating_mul(1_000).saturating_add(nanos / 1_000_000)
+}
+
 #[cfg(test)]
 mod tests;

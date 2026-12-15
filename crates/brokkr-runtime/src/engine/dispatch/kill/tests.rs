@@ -47,75 +47,22 @@ fn a_pause_between_the_clock_samples_leaves_the_kill_at_the_deadline() {
 }
 
 #[test]
-fn spawn_deadline_overlays_attempt_budget_only_for_model_driver_inherited_envs() {
-    use std::collections::BTreeMap;
-    use std::ffi::{OsStr, OsString};
-    use std::os::unix::ffi::OsStrExt;
-
-    use brokkr_protocol::process::{SpawnEnv, ATTEMPT_BUDGET_MS_ENV};
-
-    use super::SpawnDeadline;
-    use crate::engine::SiteSpawn;
-
-    let opencode_argv = ["brokkr", "driver", "opencode", "--", "-m", "m"].map(str::to_owned);
-    let mut opencode = SiteSpawn::inherit(opencode_argv.to_vec());
-    let after = SpawnDeadline::After(Duration::from_millis(4500));
-
-    // Inherit -> InheritWith with BROKKR_ATTEMPT_BUDGET_MS.
-    assert_eq!(
-        after.env_for(&opencode),
-        Some(SpawnEnv::InheritWith(BTreeMap::from([(
-            ATTEMPT_BUDGET_MS_ENV.to_owned(),
-            "4500".to_owned(),
-        )])))
-    );
-
-    // InheritWith preserves existing keys and overwrites any stale budget.
-    opencode.env = SpawnEnv::InheritWith(BTreeMap::from([
-        ("BROKKR_MAX_CPUS".to_owned(), "2".to_owned()),
-        (ATTEMPT_BUDGET_MS_ENV.to_owned(), "999999".to_owned()),
-    ]));
-    assert_eq!(
-        after.env_for(&opencode),
-        Some(SpawnEnv::InheritWith(BTreeMap::from([
-            ("BROKKR_MAX_CPUS".to_owned(), "2".to_owned()),
-            (ATTEMPT_BUDGET_MS_ENV.to_owned(), "4500".to_owned()),
-        ])))
-    );
-
-    // InheritOverlay preserves non-UTF-8 entries alongside BROKKR_ATTEMPT_BUDGET_MS.
-    let raw = OsStr::from_bytes(b"raw-\xff-val").to_os_string();
-    opencode.env = SpawnEnv::InheritOverlay(BTreeMap::from([(OsString::from("RAW"), raw.clone())]));
-    assert_eq!(
-        after.env_for(&opencode),
-        Some(SpawnEnv::InheritOverlay(BTreeMap::from([
-            (OsString::from("RAW"), raw),
-            (
-                OsString::from(ATTEMPT_BUDGET_MS_ENV),
-                OsString::from("4500"),
-            ),
-        ])))
-    );
-
-    // Exact environments are never mutated.
-    opencode.env = SpawnEnv::Exactly(BTreeMap::new());
-    assert_eq!(after.env_for(&opencode), None);
-    opencode.env = SpawnEnv::ExactlyOs(BTreeMap::new());
-    assert_eq!(after.env_for(&opencode), None);
-}
-
-#[test]
-fn spawn_deadline_by_and_dispatch_filtering_gate_attempt_budget() {
+fn only_opencode_driver_spawns_match_attempt_deadline_delivery() {
+    use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
     use brokkr_protocol::native_controls::{Origin, Segment};
-    use brokkr_protocol::process::{SpawnEnv, ATTEMPT_BUDGET_MS_ENV};
-    use std::collections::BTreeMap;
+    use brokkr_protocol::process::SpawnEnv;
+    use serde_json::json;
 
-    use super::SpawnDeadline;
+    use super::{attach_attempt_deadline, receives_attempt_deadline};
     use crate::engine::SiteSpawn;
 
-    let after = SpawnDeadline::After(Duration::from_millis(4500));
+    let opencode = SiteSpawn::inherit(
+        ["brokkr", "driver", "opencode", "--", "-m", "m"]
+            .map(str::to_owned)
+            .to_vec(),
+    );
+    assert!(receives_attempt_deadline(&opencode));
 
-    // Prefixed opencode spawn (leading Origin::Hands segment) still matches.
     let prefixed = SiteSpawn {
         argv: ["bwrap", "--", "brokkr", "driver", "opencode"]
             .map(str::to_owned)
@@ -135,88 +82,111 @@ fn spawn_deadline_by_and_dispatch_filtering_gate_attempt_budget() {
         class: None,
         charter: None,
     };
-    assert!(matches!(
-        after.env_for(&prefixed),
-        Some(SpawnEnv::InheritWith(map)) if map.get(ATTEMPT_BUDGET_MS_ENV).map(String::as_str) == Some("4500")
-    ));
+    assert!(receives_attempt_deadline(&prefixed));
 
-    // SpawnDeadline::By uses the shorter of engine-clock left and monotonic remaining, and None once past.
-    let began = Instant::now();
-    let start = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
-    let probe = ProbeDeadline::begun(began, start, Duration::from_secs(10)).unwrap();
-    let active_now = || start + time::Duration::seconds(7);
-    let by_active = SpawnDeadline::By {
-        deadline: probe,
-        now: &active_now,
-    };
-    let Some(SpawnEnv::InheritWith(map)) = by_active.env_for(&prefixed) else {
-        panic!("active By deadline must supply opencode attempt budget");
-    };
-    let ms: u64 = map[ATTEMPT_BUDGET_MS_ENV].parse().unwrap();
-    assert!(ms > 0 && ms <= 3000, "expected <= 3000ms, got {ms}");
-
-    let late_now = || start + time::Duration::seconds(11);
-    let by_late = SpawnDeadline::By {
-        deadline: probe,
-        now: &late_now,
-    };
-    assert_eq!(by_late.env_for(&prefixed), None);
-
-    // Other model drivers also receive the attempt budget; exec and raw commands receive none.
-    let claude = SiteSpawn::inherit(["brokkr", "driver", "claude"].map(str::to_owned).to_vec());
-    assert_eq!(
-        after.env_for(&claude),
-        Some(SpawnEnv::InheritWith(BTreeMap::from([(
-            ATTEMPT_BUDGET_MS_ENV.to_owned(),
-            "4500".to_owned(),
-        )])))
-    );
     for argv in [
+        ["brokkr", "driver", "claude"].map(str::to_owned).to_vec(),
+        ["brokkr", "driver", "codex"].map(str::to_owned).to_vec(),
+        ["brokkr", "driver", "dsh"].map(str::to_owned).to_vec(),
+        ["brokkr", "driver", "agy"].map(str::to_owned).to_vec(),
+        ["brokkr", "driver", "pi"].map(str::to_owned).to_vec(),
+        ["brokkr", "driver", "qoder"].map(str::to_owned).to_vec(),
         ["brokkr", "driver", "exec", "--", "true"]
             .map(str::to_owned)
             .to_vec(),
         ["/bin/true"].map(str::to_owned).to_vec(),
     ] {
         let other = SiteSpawn::inherit(argv);
-        assert_eq!(after.env_for(&other), None);
+        assert!(
+            !receives_attempt_deadline(&other),
+            "only opencode may receive the attempt deadline: {:?}",
+            other.argv
+        );
     }
+
+    let target = Instant::now() + Duration::from_secs(4);
+    let mut input = json!({"prompt": "hi"});
+    attach_attempt_deadline(&mut input, Some(target));
+    assert!(input[ATTEMPT_DEADLINE_MONO_MS].as_u64().is_some());
+
+    let mut untouched = json!({"prompt": "hi"});
+    attach_attempt_deadline(&mut untouched, None);
+    assert!(untouched.get(ATTEMPT_DEADLINE_MONO_MS).is_none());
+
+    let mut non_object = json!(null);
+    attach_attempt_deadline(&mut non_object, Some(target));
+    assert_eq!(non_object, json!(null));
 }
 
 #[test]
-fn spawned_delivers_attempt_budget_env_to_model_drivers_and_not_to_exec() {
+fn spawn_site_delivers_deadline_only_in_opencode_start_input_and_never_in_child_env() {
     use std::os::unix::fs::PermissionsExt;
 
-    use brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV;
+    use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
+    use brokkr_protocol::process::instant_from_monotonic_ms;
+    use serde_json::json;
 
     use super::SpawnDeadline;
-    use crate::engine::SiteSpawn;
+    use crate::engine::{
+        dispatch::spawn_site_by,
+        tests::{bundle, single_body},
+        SiteSpawn,
+    };
 
     let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("budget.txt");
+    let out = dir.path().join("budget-env.txt");
     let fake_brokkr = dir.path().join("fake-brokkr");
     std::fs::write(
         &fake_brokkr,
         format!(
-            "#!/bin/sh\nprintf '%s' \"${{{ATTEMPT_BUDGET_MS_ENV}:-unset}}\" > '{}'\n",
+            "#!/bin/sh\nprintf '%s' \"${{BROKKR_ATTEMPT_BUDGET_MS:-unset}}\" > '{}'\n",
             out.display()
         ),
     )
     .unwrap();
     std::fs::set_permissions(&fake_brokkr, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bundle = bundle(dir.path(), single_body(vec![]));
 
-    for (driver, expected) in [("opencode", "3200"), ("exec", "unset")] {
+    for (driver, expects_input_deadline) in [("opencode", true), ("claude", false), ("exec", false)]
+    {
         let spawn = SiteSpawn::inherit(vec![
             fake_brokkr.display().to_string(),
             "driver".into(),
             driver.into(),
         ]);
-        let proc = crate::engine::dispatch::spawned_for_test(
+        let (proc, input) = spawn_site_by(
+            &bundle,
             &spawn,
+            &json!({"prompt": "go"}),
             dir.path(),
             SpawnDeadline::After(Duration::from_millis(3200)),
+            None,
         )
         .unwrap();
-        let _ = proc.run_attempt("test", "e", "a", "work", serde_json::json!({}), |_| {});
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), expected, "{driver}");
+        let watchdog = proc.deadline().expect("armed watchdog deadline");
+        if expects_input_deadline {
+            let encoded = input[ATTEMPT_DEADLINE_MONO_MS]
+                .as_u64()
+                .expect("opencode Start input must carry attempt_deadline_mono_ms");
+            let decoded = instant_from_monotonic_ms(encoded);
+            let drift = watchdog
+                .max(decoded)
+                .saturating_duration_since(watchdog.min(decoded));
+            assert!(
+                drift < Duration::from_millis(50),
+                "opencode Start input deadline must match watchdog instant (drift {drift:?})"
+            );
+        } else {
+            assert!(
+                input.get(ATTEMPT_DEADLINE_MONO_MS).is_none(),
+                "{driver} Start input must not carry attempt_deadline_mono_ms"
+            );
+        }
+        let _ = proc.run_attempt("test", "e", "a", "work", input, |_| {});
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "unset",
+            "{driver} child environment must never carry BROKKR_ATTEMPT_BUDGET_MS"
+        );
     }
 }

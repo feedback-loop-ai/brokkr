@@ -197,10 +197,23 @@ pub(crate) enum BoundedStdout {
     ReadError,
 }
 
+/// Why a spawned `--version` probe was halted by the driver before it exited
+/// on its own, leaving its configuration diagnostics unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum VersionProbeHalt {
+    #[error("deadline elapsed")]
+    TimedOut,
+    #[error("stdout exceeded 8192-byte cap")]
+    StdoutCap,
+    #[error("stdout read failed")]
+    StdoutRead,
+}
+
 /// Outcome of probing a clean-environment harness binary (`--version`), keeping
 /// a probe that never spawned (decision 0149 ruling 4) separate from a spawned
-/// probe whose stderr capture failed to start (configuration diagnostics are
-/// then unknown and must refuse before any turn spawns).
+/// probe that was halted before exiting on its own or whose stderr capture
+/// failed to start (configuration diagnostics are then unknown and must refuse
+/// before any turn spawns).
 #[derive(Debug)]
 pub(crate) enum CleanVersionProbe {
     NotSpawned,
@@ -208,6 +221,7 @@ pub(crate) enum CleanVersionProbe {
         version: Option<String>,
         stderr: CapturedStderr,
     },
+    Halted(VersionProbeHalt),
     StderrCaptureFailed(std::io::Error),
 }
 
@@ -215,7 +229,7 @@ impl CleanVersionProbe {
     pub(crate) fn version(self) -> Option<String> {
         match self {
             Self::Spawned { version, .. } => version,
-            Self::NotSpawned | Self::StderrCaptureFailed(_) => None,
+            Self::NotSpawned | Self::Halted(_) | Self::StderrCaptureFailed(_) => None,
         }
     }
 }
@@ -276,16 +290,19 @@ pub(crate) fn observed_version_clean_with(
             Err(Unstarted::Stderr(err)) => return CleanVersionProbe::StderrCaptureFailed(err),
             Err(_) => return CleanVersionProbe::NotSpawned,
         };
-        let (version, halted) =
-            collect_bounded_version_until(&mut child, deadline, limits.output_cap);
-        let captured = if halted {
-            stderr.take(true)
-        } else {
-            stderr.take_within(deadline.saturating_duration_since(Instant::now()))
-        };
-        CleanVersionProbe::Spawned {
-            version,
-            stderr: captured,
+        match collect_bounded_version_until(&mut child, deadline, limits.output_cap) {
+            Ok(version) => {
+                let captured =
+                    stderr.take_within(deadline.saturating_duration_since(Instant::now()));
+                CleanVersionProbe::Spawned {
+                    version,
+                    stderr: captured,
+                }
+            }
+            Err(reason) => {
+                let _ = stderr.take(true);
+                CleanVersionProbe::Halted(reason)
+            }
         }
     })
 }
@@ -349,29 +366,50 @@ fn probe_version_with(
 }
 
 fn collect_bounded_version(child: &mut Spawned, limits: VersionProbeLimits) -> Option<String> {
-    collect_bounded_version_until(child, Instant::now() + limits.deadline, limits.output_cap).0
+    collect_bounded_version_until(child, Instant::now() + limits.deadline, limits.output_cap)
+        .ok()
+        .flatten()
 }
 
 fn collect_bounded_version_until(
     child: &mut Spawned,
     deadline: Instant,
     output_cap: usize,
-) -> (Option<String>, bool) {
+) -> Result<Option<String>, VersionProbeHalt> {
     let mut stdout = child.stdout.take().expect("piped");
     let read = read_bounded_pipe(&mut stdout, deadline, output_cap);
     drop(stdout);
-    let BoundedStdout::Complete(bytes) = read else {
-        let _ = crate::adapters::stop_harness(child);
-        return (None, true);
+    finish_bounded_version(child, read, deadline)
+}
+
+pub(super) fn finish_bounded_version(
+    child: &mut Spawned,
+    read: BoundedStdout,
+    deadline: Instant,
+) -> Result<Option<String>, VersionProbeHalt> {
+    let bytes = match read {
+        BoundedStdout::Complete(bytes) => bytes,
+        BoundedStdout::TimedOut => return halt_version_probe(child, VersionProbeHalt::TimedOut),
+        BoundedStdout::ExceededCap => {
+            return halt_version_probe(child, VersionProbeHalt::StdoutCap)
+        }
+        BoundedStdout::ReadError => return halt_version_probe(child, VersionProbeHalt::StdoutRead),
     };
     let Some(status) = wait_bounded_exit_with(|| child.try_wait(), deadline) else {
-        let _ = crate::adapters::stop_harness(child);
-        return (None, true);
+        return halt_version_probe(child, VersionProbeHalt::TimedOut);
     };
     if !status.success() {
-        return (None, false);
+        return Ok(None);
     }
-    (crate::adapters::parse_observed_version(&bytes), false)
+    Ok(crate::adapters::parse_observed_version(&bytes))
+}
+
+fn halt_version_probe(
+    child: &mut Spawned,
+    reason: VersionProbeHalt,
+) -> Result<Option<String>, VersionProbeHalt> {
+    let _ = crate::adapters::stop_harness(child);
+    Err(reason)
 }
 
 pub(crate) fn read_bounded_pipe(

@@ -54,16 +54,6 @@ impl<'a> VersionProbeTarget<'a> {
         }
     }
 
-    pub(crate) fn with_attempt_deadline(mut self, deadline: Option<Instant>) -> Self {
-        if let Self::Clean {
-            attempt_deadline, ..
-        } = &mut self
-        {
-            *attempt_deadline = deadline;
-        }
-        self
-    }
-
     pub(crate) fn observed(&self, bindings: &[secret::BoundSecret]) -> Option<String> {
         match self.probe_with(bindings, spawn::observed_version_clean) {
             ProbeOutcome::Inherited(version) => version,
@@ -178,6 +168,9 @@ pub(crate) fn check_launch_version_with(
         ProbeOutcome::Clean(spawn::CleanVersionProbe::NotSpawned) => None,
         ProbeOutcome::Clean(spawn::CleanVersionProbe::StderrCaptureFailed(err)) => {
             return Err(DriverError::OpencodeVersionStderrCapture(err));
+        }
+        ProbeOutcome::Clean(spawn::CleanVersionProbe::Halted(reason)) => {
+            return Err(DriverError::OpencodeVersionProbeHalted(reason));
         }
         ProbeOutcome::Clean(spawn::CleanVersionProbe::Spawned { version, stderr }) => {
             crate::adapters::opencode::check_logs(stderr.bytes(), false)

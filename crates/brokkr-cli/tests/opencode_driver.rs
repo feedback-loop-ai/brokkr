@@ -483,31 +483,39 @@ fn resume_attempt_at_deadline(
     deadline: Duration,
     tune: impl FnOnce(&mut Value),
 ) -> AttemptReport {
+    let argv = crate::built_argv!([
+        "driver",
+        "opencode",
+        "--",
+        "-m",
+        "deepseek/deepseek-flash",
+        "--variant",
+        "low"
+    ]);
+    resume_attempt_with_argv(root, workdir, offer, deadline, &argv, tune)
+}
+
+fn resume_attempt_with_argv(
+    root: &Path,
+    workdir: &Path,
+    offer: Option<&Value>,
+    deadline: Duration,
+    argv: &[String],
+    tune: impl FnOnce(&mut Value),
+) -> AttemptReport {
+    use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
     use brokkr_protocol::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
-    use brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV;
+    use brokkr_protocol::process::monotonic_deadline_ms;
 
     let binary = root.join("fake-opencode").to_string_lossy().into_owned();
     let process = DriverProcess::spawn(
-        &crate::built_argv!([
-            "driver",
-            "opencode",
-            "--",
-            "-m",
-            "deepseek/deepseek-flash",
-            "--variant",
-            "low"
-        ]),
+        argv,
         root,
         Some(deadline),
-        &SpawnEnv::InheritWith(BTreeMap::from([
-            ("BROKKR_OPENCODE_BIN".into(), binary),
-            (
-                ATTEMPT_BUDGET_MS_ENV.into(),
-                deadline.as_millis().to_string(),
-            ),
-        ])),
+        &SpawnEnv::InheritWith(BTreeMap::from([("BROKKR_OPENCODE_BIN".into(), binary)])),
     )
     .unwrap();
+    let watchdog_deadline = process.deadline().expect("armed watchdog deadline");
     let mut sealed = SealedServing::default();
     sealed.isolation.cold = SealedAssessment::Measured;
     sealed.isolation.replacement = SealedAssessment::Measured;
@@ -542,6 +550,7 @@ fn resume_attempt_at_deadline(
         "feature": "session replay", "phase": "work", "workdir": workdir,
         "result_path": result_path, "allowed_results": ["complete"],
         (brokkr_protocol::adapter_data::KEPT_SESSION_HOME): kept_home(root),
+        (ATTEMPT_DEADLINE_MONO_MS): monotonic_deadline_ms(watchdog_deadline),
         "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
         "boundary": "not applicable", "hands": "none", "resume_context": context,
         (SERVING_INPUTS): sealed.value(),
@@ -1347,6 +1356,57 @@ fn post_turn_held_stdout_declines_and_retracts_before_attempt_watchdog() {
             .stderr
             .contains("opencode export timed out before finishing"),
         "driver must time out export locally before the watchdog fires: {}",
+        report.stderr
+    );
+}
+
+#[test]
+fn post_turn_held_stdout_declines_and_retracts_even_when_driver_starts_late() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some((_temp, root, cold)) = staged_warm_offer(
+        "opencode_driver::post_turn_held_stdout_declines_and_retracts_even_when_driver_starts_late",
+    ) else {
+        return;
+    };
+    std::fs::write(root.join("post-held-stdout"), "").unwrap();
+
+    // Delay the driver's serve start by 900 ms after the watchdog arms so a
+    // driver counting its own 3 s budget from serve start would overshoot the
+    // 3 s watchdog and lose the retraction and instance-changed checkpoint.
+    let brokkr = crate::built_argv!(["driver"])[0].clone();
+    let delayed = root.join("delayed-brokkr");
+    std::fs::write(
+        &delayed,
+        format!("#!/bin/sh\nsleep 0.9\nexec '{}' \"$@\"\n", brokkr),
+    )
+    .unwrap();
+    std::fs::set_permissions(&delayed, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let argv = [
+        delayed.to_string_lossy().into_owned(),
+        "driver".into(),
+        "opencode".into(),
+        "--".into(),
+        "-m".into(),
+        "deepseek/deepseek-flash".into(),
+        "--variant".into(),
+        "low".into(),
+    ];
+    let report = resume_attempt_with_argv(
+        &root,
+        &root,
+        Some(&cold),
+        Duration::from_secs(3),
+        &argv,
+        |_| {},
+    );
+    assert_post_turn_decline(&root, &cold, &report);
+    assert!(
+        report
+            .stderr
+            .contains("opencode export timed out before finishing"),
+        "late-starting driver must still time out export before the shared watchdog instant: {}",
         report.stderr
     );
 }

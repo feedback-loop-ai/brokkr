@@ -76,6 +76,12 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
 /// Private driver input carrying the engine-owned home for this site's kept sessions.
 pub const KEPT_SESSION_HOME: &str = "kept_session_home";
 
+/// Private driver input carrying the engine watchdog's absolute monotonic
+/// deadline in milliseconds (`CLOCK_MONOTONIC`), delivered only to the
+/// `opencode` driver in `Start.input` so its bounded subcommands share the
+/// exact kill instant the watchdog armed with.
+pub const ATTEMPT_DEADLINE_MONO_MS: &str = "attempt_deadline_mono_ms";
+
 /// The four site standings recognized for a `claude` rejoin through the driver
 /// (#226; decision 0056 addendum; decision 0075 rule R6).
 ///

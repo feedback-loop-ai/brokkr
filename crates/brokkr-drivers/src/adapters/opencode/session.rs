@@ -24,7 +24,7 @@ use crate::adapters::stderr::StderrEnd;
 /// 30 s leaves ample margin over the slowest recorded 2.5.1 export
 /// (`export-thinking-turn`, 5.78 s) while still stopping a hung export on long
 /// attempts. When the runtime supplies an attempt budget
-/// (`BROKKR_ATTEMPT_BUDGET_MS`), the export is further clamped inside the
+/// (`ATTEMPT_DEADLINE_MONO_MS` in `Start.input`), the export is further clamped inside the
 /// attempt's remaining usable wall clock ahead of the runtime watchdog.
 const EXPORT_DEADLINE: Duration = Duration::from_secs(30);
 

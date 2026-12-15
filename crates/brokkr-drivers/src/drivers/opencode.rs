@@ -1,4 +1,8 @@
 //! The provisional opencode driver (decisions 0075, 0150, 0159 and 0160).
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
 use super::version_check::VersionProbeTarget;
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
 use crate::adapters::{self, Invocation};
@@ -12,6 +16,34 @@ use launch::Plan;
 /// opencode joins the MCP server and tool with one underscore.
 pub(crate) fn workspace_tool() -> String {
     format!("{SERVER_NAME}_{TOOL_NAME}")
+}
+
+/// Fixed headroom reserved before the runtime watchdog's kill instant so a
+/// halted subcommand (`--version` or `session export`) can finish killing and
+/// reaping its direct child, settling stderr (up to 100 ms), writing and
+/// flushing the retraction and instance-changed decline checkpoints, and
+/// emitting the refusal `Result` line.
+///
+/// Size: 500 ms = 50 ms stdout poll slice + 100 ms halted stderr settle +
+/// 350 ms margin for child reap, `symlink_metadata`, and stdout flush under
+/// load. Everything ahead of this reserve belongs to the subcommand.
+pub(crate) const WATCHDOG_RESERVE: Duration = Duration::from_millis(500);
+
+/// Decode the engine watchdog's shared absolute monotonic deadline from the
+/// opencode driver's `Start.input`, subtracting [`WATCHDOG_RESERVE`].
+pub(crate) fn attempt_deadline_from_input(input: &Value) -> Option<Instant> {
+    let ms = input
+        .get(brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS)?
+        .as_u64()?;
+    let watchdog = brokkr_protocol::process::instant_from_monotonic_ms(ms);
+    Some(usable_deadline(watchdog, Instant::now()))
+}
+
+/// Compute the subcommand cutoff from the shared watchdog instant and `now`,
+/// reserving only [`WATCHDOG_RESERVE`] for retraction and checkpoint flush.
+pub(crate) fn usable_deadline(watchdog: Instant, now: Instant) -> Instant {
+    let remaining = watchdog.saturating_duration_since(now);
+    now + remaining.saturating_sub(WATCHDOG_RESERVE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,14 +84,14 @@ impl HarnessDriver for OpencodeDriver {
     fn version_probe_target<'a>(
         &self,
         plan: &'a Plan,
-        _ctx: &'a LaunchContext<'_>,
+        ctx: &'a LaunchContext<'_>,
     ) -> Option<VersionProbeTarget<'a>> {
         Some(VersionProbeTarget::Clean {
             bin: &plan.argv[0],
             workdir: &plan.directory,
             env: &plan.env,
             args: &launch::INVOCATION_FLAGS,
-            attempt_deadline: None,
+            attempt_deadline: attempt_deadline_from_input(ctx.input),
         })
     }
 
@@ -77,7 +109,7 @@ impl HarnessDriver for OpencodeDriver {
             plan,
             ctx,
             run.observed_version.take(),
-            run.attempt_deadline,
+            attempt_deadline_from_input(ctx.input),
             run.emit,
         )
         .map_err(|error| masked_turn(error, ctx.bindings))

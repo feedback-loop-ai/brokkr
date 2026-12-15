@@ -400,8 +400,8 @@ fn opencode_refuses_a_service_state_file_before_invocation() {
 
 pub(super) fn kept_rejoin_input(root: &Path) -> Value {
     use crate::adapter_data::KEPT_SESSION_HOME;
-    use crate::drivers::opencode::launch::REJOIN;
     use crate::drivers::opencode::launch::tests::durable_attempt;
+    use crate::drivers::opencode::launch::REJOIN;
     use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
 
     let ((boundary, hands), shape) = REJOIN.standing;
@@ -750,6 +750,12 @@ case "$1" in
     if [ -f "$ROOT/version-held-stderr" ]; then
         sleep 30 </dev/null >/dev/null &
         printf '%s\n' "$!" >> "$ROOT/held.pids"
+    fi
+    if [ -f "$ROOT/version-hang" ]; then
+        exec sleep 6
+    fi
+    if [ -f "$ROOT/version-over-cap" ]; then
+        while true; do printf 'opencode v2.5.1-padding-padding-padding-padding\n'; done
     fi
     if [ -f "$ROOT/version-slow-stderr" ]; then
         (sleep 0.25; cat "$ROOT/config-warn.stderr" >&2) </dev/null >/dev/null &
@@ -1302,43 +1308,11 @@ fn execute_opencode(
 
 #[test]
 fn opencode_version_probe_stderr_capture_failure_refuses_retryably_without_run() {
-    use crate::adapters::lost;
     use crate::adapters::spawn::{observed_version_clean_with, VersionProbeLimits};
-    use crate::drivers::{invoke_planned_with, DriverError};
-    use crate::{Body, ResultStatus};
+    use crate::drivers::DriverError;
 
-    let fixture = PostTurnDeclineFixture::new();
-    let ctx = fixture.context(&[]);
-
-    // Extract the recorded malformed OPENCODE_CONFIG_CONTENT from cap-invalid-json-deny.cmd.
-    let cmd_record = record!("cap-invalid-json-deny", "cmd");
-    let raw_cfg = cmd_record
-        .split("OPENCODE_CONFIG_CONTENT=")
-        .nth(1)
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .replace('\\', "");
-    assert!(serde_json::from_str::<Value>(&raw_cfg).is_err());
-
-    fs::write(fixture.root.join("version-warn"), "").unwrap();
-    let mut plan = fixture.stage_warm(&[]);
-    plan.env
-        .insert("OPENCODE_CONFIG_CONTENT".into(), raw_cfg.into());
-
-    lost::invoking();
-    let mut probe = ProbeAnswer::new(false);
-    let mut rows = Vec::new();
-    let mut emit = |row: &Emitted| rows.push(row.step);
-    let mut stage = |_: &str| unreachable!();
-    let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
-
-    let err = invoke_planned_with(
-        &OpencodeDriver,
-        plan,
-        &ctx,
-        &mut run,
+    let err = refused_version_probe_with_invalid_config(
+        Some("version-warn"),
         |cmd, wd, env, bindings, attempt_deadline| {
             observed_version_clean_with(
                 cmd,
@@ -1355,44 +1329,16 @@ fn opencode_version_probe_stderr_capture_failure_refuses_retryably_without_run()
                 },
             )
         },
-    )
-    .err()
-    .expect("stderr capture failure after probe spawn must refuse launch");
-
+        "could not capture opencode version probe stderr: stderr thread unavailable",
+    );
     assert!(
         matches!(&err, DriverError::OpencodeVersionStderrCapture(io) if io.kind() == std::io::ErrorKind::WouldBlock),
         "unexpected error: {err:?}"
     );
-    assert_eq!(
-        err.to_string(),
-        "could not capture opencode version probe stderr: stderr thread unavailable"
-    );
-    assert!(
-        !fixture.run_log.exists(),
-        "version probe stderr capture failure must never spawn run"
-    );
-    assert!(rows.is_empty(), "capture failure must not emit a decline");
-
-    // Because no turn child spawned, lost::invocation_failed sends retryable ResultStatus::Failed.
-    let mut sent = Vec::new();
-    lost::invocation_failed(
-        &mut |body| sent.push(body),
-        "eff-1".into(),
-        "att-1".into(),
-        err.to_string(),
-    );
-    assert!(matches!(
-        sent.as_slice(),
-        [Body::Result {
-            status: ResultStatus::Failed,
-            refusal: None,
-            result: None,
-            error: Some(msg),
-            ..
-        }] if msg == "could not capture opencode version probe stderr: stderr thread unavailable"
-    ));
 
     // Contrast (decision 0149 ruling 4): when the probe child never spawns, check_launch_version proceeds.
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
     let mut missing_plan = fixture.stage_warm(&[]);
     missing_plan.argv[0] = fixture.root.join("missing-opencode").display().to_string();
     assert_eq!(fixture.check_version(&missing_plan, &ctx).unwrap(), None);
@@ -1524,4 +1470,115 @@ fn opencode_slow_draining_stderr_on_normal_exit_is_read_whole() {
         matches!(err, DriverError::OpencodeConfigWarning),
         "expected OpencodeConfigWarning, got {err:?}"
     );
+}
+
+fn refused_version_probe_with_invalid_config(
+    flag: Option<&str>,
+    probe_clean: crate::adapters::spawn::CleanVersionProbeFn,
+    expected_msg: &str,
+) -> DriverError {
+    use crate::adapters::lost;
+    use crate::drivers::invoke_planned_with;
+    use crate::{Body, ResultStatus};
+
+    let cmd_record = record!("cap-invalid-json-deny", "cmd");
+    let raw_cfg = cmd_record
+        .split("OPENCODE_CONFIG_CONTENT=")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .replace('\\', "");
+    assert!(serde_json::from_str::<Value>(&raw_cfg).is_err());
+
+    let fixture = PostTurnDeclineFixture::new();
+    let ctx = fixture.context(&[]);
+    if let Some(flag) = flag {
+        fs::write(fixture.root.join(flag), "").unwrap();
+    }
+    let mut plan = fixture.stage_warm(&[]);
+    plan.env
+        .insert("OPENCODE_CONFIG_CONTENT".into(), raw_cfg.into());
+
+    lost::invoking();
+    let mut probe = ProbeAnswer::new(false);
+    let mut rows = Vec::new();
+    let mut emit = |row: &Emitted| rows.push(row.step);
+    let mut stage = |_: &str| unreachable!();
+    let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
+
+    let err = invoke_planned_with(&OpencodeDriver, plan, &ctx, &mut run, probe_clean)
+        .err()
+        .unwrap_or_else(|| panic!("{flag:?}: unverified version probe must refuse launch"));
+    assert_eq!(err.to_string(), expected_msg, "{flag:?}");
+    assert!(
+        !fixture.run_log.exists(),
+        "{flag:?}: unverified version probe must never spawn run"
+    );
+    assert!(
+        rows.is_empty(),
+        "{flag:?}: launch refusal must not emit a decline"
+    );
+
+    // Because no turn child spawned, lost::invocation_failed sends retryable ResultStatus::Failed.
+    let mut sent = Vec::new();
+    lost::invocation_failed(
+        &mut |body| sent.push(body),
+        "eff-1".into(),
+        "att-1".into(),
+        err.to_string(),
+    );
+    assert!(matches!(
+        sent.as_slice(),
+        [Body::Result {
+            status: ResultStatus::Failed,
+            refusal: None,
+            result: None,
+            error: Some(msg),
+            ..
+        }] if msg == expected_msg
+    ));
+    err
+}
+
+#[test]
+fn opencode_halted_version_probe_refuses_retryably_without_spawning_run() {
+    use crate::adapters::spawn::{observed_version_clean, CleanVersionProbe, VersionProbeHalt};
+
+    // 1. Deadline halt: fake `--version` runs `exec sleep 6` past VERSION_PROBE_DEADLINE (5 s).
+    // 2. Stdout-cap halt: fake `--version` floods stdout past VERSION_PROBE_OUTPUT_CAP (8 KiB).
+    for (flag, expected_reason, expected_msg) in [
+        (
+            "version-hang",
+            VersionProbeHalt::TimedOut,
+            "opencode version probe halted before exiting: deadline elapsed",
+        ),
+        (
+            "version-over-cap",
+            VersionProbeHalt::StdoutCap,
+            "opencode version probe halted before exiting: stdout exceeded 8192-byte cap",
+        ),
+    ] {
+        let err = refused_version_probe_with_invalid_config(
+            Some(flag),
+            observed_version_clean,
+            expected_msg,
+        );
+        assert!(
+            matches!(err, DriverError::OpencodeVersionProbeHalted(reason) if reason == expected_reason),
+            "{flag}: unexpected error: {err:?}"
+        );
+    }
+
+    // 3. Stdout-read halt through `check_launch_version_with` also refuses before spawning run.
+    let err = refused_version_probe_with_invalid_config(
+        None,
+        |_, _, _, _, _| CleanVersionProbe::Halted(VersionProbeHalt::StdoutRead),
+        "opencode version probe halted before exiting: stdout read failed",
+    );
+    assert!(matches!(
+        err,
+        DriverError::OpencodeVersionProbeHalted(VersionProbeHalt::StdoutRead)
+    ));
 }

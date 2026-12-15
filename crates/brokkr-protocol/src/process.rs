@@ -53,9 +53,9 @@ mod tree;
 pub mod usage;
 
 use attempts::{Attempt, Unspawned};
-pub use deadline::By;
+pub use deadline::{instant_from_monotonic_ms, monotonic_deadline_ms, By};
 use deadline::{Arm, Deadline};
-pub use env::{SpawnEnv, ATTEMPT_BUDGET_MS_ENV};
+pub use env::SpawnEnv;
 pub use evidence::{DriverStderr, Evidence};
 pub use launched::Launched;
 use limits::{Exceeded, Frame, Limits, Retained, STDOUT_LINES};
@@ -261,6 +261,12 @@ impl DriverProcess {
         self.child.id()
     }
 
+    /// The monotonic instant at which this driver's watchdog kills the attempt,
+    /// if a deadline was armed.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline.map(|deadline| deadline.kills(self.started))
+    }
+
     /// Spawn the driver as the leader of a session, and so a process
     /// group, of its own (`attempts`). With a
     /// deadline, a watchdog kills the group when it expires; the attempt
@@ -325,8 +331,15 @@ impl DriverProcess {
             limits.stderr_bytes,
         );
         let timed_out = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
         let watched = (&child, attempt.key(), host);
-        let watchdog = deadline.map(|deadline| deadline.watch(&timed_out, watched));
+        let watchdog = deadline.map(|deadline| {
+            Deadline::At {
+                kill: deadline.kills(started),
+                armed: deadline.armed(),
+            }
+            .watch(&timed_out, watched)
+        });
         Ok(DriverProcess {
             child,
             attempt,
@@ -339,7 +352,7 @@ impl DriverProcess {
             idempotency_key: None,
             watchdog,
             deadline,
-            started: Instant::now(),
+            started,
             bounds: Bounds::DEFAULT,
             limits,
             host,

@@ -14,13 +14,13 @@
 //! The route's hold ends on no deadline: only the probe's answer, its
 //! renewed round or its tree's settlement ends it (fix round 0106b1r12, S1).
 
-use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use brokkr_protocol::adapter_data::{AdapterKind, ATTEMPT_DEADLINE_MONO_MS};
 use brokkr_protocol::native_controls::Origin;
-use brokkr_protocol::process::{By, DriverProcess, SpawnEnv, SpawnError, ATTEMPT_BUDGET_MS_ENV};
+use brokkr_protocol::process::{monotonic_deadline_ms, By, DriverProcess, SpawnEnv, SpawnError};
+use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::engine::SiteSpawn;
@@ -119,29 +119,6 @@ impl From<SpawnError> for Unspawned {
 }
 
 impl SpawnDeadline<'_> {
-    /// Overlay [`ATTEMPT_BUDGET_MS_ENV`] onto a model driver's inherited
-    /// environment so its bounded subcommands stay inside the attempt's
-    /// remaining wall clock before the watchdog fires. `exec`, raw commands,
-    /// and exact-environment spawns keep `spawn.env` unchanged.
-    pub(super) fn env_for(self, spawn: &SiteSpawn) -> Option<SpawnEnv> {
-        if !is_model_driver_spawn(spawn) {
-            return None;
-        }
-        let budget = self.remaining()?;
-        with_attempt_budget(&spawn.env, budget)
-    }
-
-    fn remaining(self) -> Option<Duration> {
-        match self {
-            SpawnDeadline::After(length) => Some(length),
-            SpawnDeadline::By { deadline, now } => {
-                let left = deadline.left(now())?;
-                let mono = deadline.kill.saturating_duration_since(Instant::now());
-                Some(left.min(mono))
-            }
-        }
-    }
-
     /// Spawn `argv` under this deadline: a probe's is read on the engine's
     /// clock at the fork itself, and one at or past it is not spawned.
     pub(super) fn spawn(
@@ -161,35 +138,32 @@ impl SpawnDeadline<'_> {
     }
 }
 
-fn is_model_driver_spawn(spawn: &SiteSpawn) -> bool {
+/// Whether `spawn` invokes a driver that reads the engine watchdog's absolute
+/// monotonic deadline from `Start.input` (directly or behind a leading
+/// `Origin::Hands` prefix).
+pub(super) fn receives_attempt_deadline(spawn: &SiteSpawn) -> bool {
     let launch: usize = spawn
         .segments
         .iter()
         .take_while(|segment| segment.origin == Origin::Hands)
         .map(|segment| segment.argv.len())
         .sum();
-    let dispatch = crate::argv::Dispatch::of(&spawn.argv[launch..]);
-    matches!(dispatch, crate::argv::Dispatch::Driver { .. }) && !dispatch.is_exec()
+    matches!(
+        crate::argv::Dispatch::of(&spawn.argv[launch..]),
+        crate::argv::Dispatch::Driver { kind, .. }
+            if AdapterKind::parse(kind).is_some_and(AdapterKind::receives_attempt_deadline)
+    )
 }
 
-fn with_attempt_budget(env: &SpawnEnv, budget: Duration) -> Option<SpawnEnv> {
-    let ms = budget.as_millis().to_string();
-    match env {
-        SpawnEnv::Inherit => Some(SpawnEnv::InheritWith(BTreeMap::from([(
-            ATTEMPT_BUDGET_MS_ENV.to_owned(),
-            ms,
-        )]))),
-        SpawnEnv::InheritWith(existing) => {
-            let mut overlay = existing.clone();
-            overlay.insert(ATTEMPT_BUDGET_MS_ENV.to_owned(), ms);
-            Some(SpawnEnv::InheritWith(overlay))
-        }
-        SpawnEnv::InheritOverlay(existing) => {
-            let mut overlay = existing.clone();
-            overlay.insert(OsString::from(ATTEMPT_BUDGET_MS_ENV), OsString::from(ms));
-            Some(SpawnEnv::InheritOverlay(overlay))
-        }
-        SpawnEnv::Exactly(_) | SpawnEnv::ExactlyOs(_) => None,
+/// Write the watchdog's absolute monotonic deadline into the opencode driver's
+/// `Start.input` object so the driver and watchdog read one deadline instant
+/// without touching any harness child's inherited environment.
+pub(super) fn attach_attempt_deadline(input: &mut Value, target: Option<Instant>) {
+    if let (Some(object), Some(target)) = (input.as_object_mut(), target) {
+        object.insert(
+            ATTEMPT_DEADLINE_MONO_MS.to_owned(),
+            Value::from(monotonic_deadline_ms(target)),
+        );
     }
 }
 

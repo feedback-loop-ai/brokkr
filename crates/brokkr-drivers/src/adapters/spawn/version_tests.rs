@@ -432,25 +432,6 @@ fn observed_version_clean_bounds_stderr_and_joins_slow_drain_on_normal_exit() {
     assert_eq!(stderr.bytes(), b"warning on stderr\n");
     assert!(matches!(stderr.end(), StderrEnd::Incomplete));
 
-    // A halted probe uses the short settle instead of hanging.
-    let hung = executable(root, "clean-hung", "#!/bin/sh\nexec sleep 10\n");
-    let CleanVersionProbe::Spawned { version, stderr } = observed_version_clean_with(
-        &[hung],
-        root,
-        &env,
-        &[],
-        VersionProbeLimits {
-            deadline: Duration::from_millis(150),
-            output_cap: VERSION_PROBE_OUTPUT_CAP,
-        },
-        None,
-        super::spawn_stderr_thread,
-    ) else {
-        panic!("expected spawned probe");
-    };
-    assert_eq!(version, None);
-    assert!(matches!(stderr.end(), StderrEnd::Eof));
-
     // Slow-draining stderr on a normal exit (250ms > 100ms settle, < 5s deadline) is read whole.
     let slow = executable(
         root,
@@ -508,10 +489,40 @@ printf 'opencode v2.5.1\n'
     assert_eq!(spawned.version().as_deref(), Some("2.5.1"));
     assert_eq!(CleanVersionProbe::NotSpawned.version(), None);
     assert_eq!(
+        CleanVersionProbe::Halted(super::VersionProbeHalt::TimedOut).version(),
+        None
+    );
+    assert_eq!(
         CleanVersionProbe::StderrCaptureFailed(io::Error::new(ErrorKind::WouldBlock, "e"))
             .version(),
         None
     );
+    assert_eq!(
+        super::VersionProbeHalt::TimedOut.to_string(),
+        "deadline elapsed"
+    );
+    assert_eq!(
+        super::VersionProbeHalt::StdoutCap.to_string(),
+        "stdout exceeded 8192-byte cap"
+    );
+    assert_eq!(
+        super::VersionProbeHalt::StdoutRead.to_string(),
+        "stdout read failed"
+    );
+
+    // finish_bounded_version maps BoundedStdout::ReadError to Halted(StdoutRead) and stops the child.
+    let sleeper = executable(root, "clean-read-err", "#!/bin/sh\nexec sleep 10\n");
+    let mut cmd = std::process::Command::new(&sleeper);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = crate::process::spawned::spawn(&mut cmd).unwrap();
+    let read_err = super::version::finish_bounded_version(
+        &mut child,
+        BoundedStdout::ReadError,
+        Instant::now() + Duration::from_secs(1),
+    );
+    assert_eq!(read_err, Err(super::VersionProbeHalt::StdoutRead));
 
     // Clean probe honours a tight attempt_deadline before the 5 s local limit.
     let hung = executable(
@@ -535,4 +546,59 @@ exec sleep 10
         "clean version probe must stop within attempt_deadline (took {elapsed:?})"
     );
     assert_eq!(probe.version(), None);
+}
+
+#[test]
+fn observed_version_clean_reports_halted_probes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let env = std::collections::BTreeMap::new();
+
+    // A halted probe (deadline elapsed) returns Halted(TimedOut) rather than Spawned { None, Eof }.
+    let hung = executable(root, "clean-hung", "#!/bin/sh\nexec sleep 10\n");
+    let probe = observed_version_clean_with(
+        &[hung],
+        root,
+        &env,
+        &[],
+        VersionProbeLimits {
+            deadline: Duration::from_millis(150),
+            output_cap: VERSION_PROBE_OUTPUT_CAP,
+        },
+        None,
+        super::spawn_stderr_thread,
+    );
+    assert!(
+        matches!(
+            probe,
+            CleanVersionProbe::Halted(super::VersionProbeHalt::TimedOut)
+        ),
+        "expected Halted(TimedOut), got {probe:?}"
+    );
+
+    // A probe halted for exceeding the stdout cap returns Halted(StdoutCap).
+    let loud = executable(
+        root,
+        "clean-loud",
+        "#!/bin/sh\nwhile true; do printf 'opencode v2.5.1-padding-padding\n'; done\n",
+    );
+    let probe = observed_version_clean_with(
+        &[loud],
+        root,
+        &env,
+        &[],
+        VersionProbeLimits {
+            deadline: Duration::from_secs(2),
+            output_cap: 128,
+        },
+        None,
+        super::spawn_stderr_thread,
+    );
+    assert!(
+        matches!(
+            probe,
+            CleanVersionProbe::Halted(super::VersionProbeHalt::StdoutCap)
+        ),
+        "expected Halted(StdoutCap), got {probe:?}"
+    );
 }

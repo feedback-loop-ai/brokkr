@@ -885,8 +885,12 @@ pub(super) fn spawn_site_by(
     deadline: SpawnDeadline<'_>,
     door: Option<Door<'_>>,
 ) -> Result<(DriverProcess, Value), Unspawned> {
-    let input = checked_input(bundle, spawn, input, door)?;
-    spawned(spawn, workdir, deadline, door).map(|process| (process, input))
+    let mut input = checked_input(bundle, spawn, input, door)?;
+    let process = spawned(spawn, workdir, deadline, door)?;
+    if kill::receives_attempt_deadline(spawn) {
+        kill::attach_attempt_deadline(&mut input, process.deadline());
+    }
+    Ok((process, input))
 }
 
 /// Every check [`spawn_site`] takes before its driver is spawned, and the
@@ -976,8 +980,7 @@ fn spawned(
         settlement::spawning(held, site, begun)
             .map_err(|refusal| Unspawned::Refused(refusal.to_string()))?;
     }
-    let env = deadline.env_for(spawn);
-    let process = deadline.spawn(&spawn.argv, workdir, env.as_ref().unwrap_or(&spawn.env))?;
+    let process = deadline.spawn(&spawn.argv, workdir, &spawn.env)?;
     if let Some(Door { held, site, .. }) = door {
         settlement::release::spawned(held, site, process.group());
     }
@@ -1023,15 +1026,6 @@ fn driver_label(body: ExecutableBody<'_>) -> String {
         }
         ExecutableBody::Sequence { steps } => format!("sequence[{}]", steps.len()),
     }
-}
-
-#[cfg(test)]
-pub(super) fn spawned_for_test(
-    spawn: &SiteSpawn,
-    workdir: &Path,
-    deadline: SpawnDeadline<'_>,
-) -> Result<DriverProcess, Unspawned> {
-    spawned(spawn, workdir, deadline, None)
 }
 
 #[cfg(test)]

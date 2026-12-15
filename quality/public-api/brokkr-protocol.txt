@@ -19,6 +19,7 @@ pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'stati
 pub fn brokkr_protocol::adapter_data::AdapterKind::keeps_sessions_in_engine_tree(self) -> bool
 pub const fn brokkr_protocol::adapter_data::AdapterKind::kept_rejoin_standing(self) -> core::option::Option<((&'static str, &'static str), &'static str)>
 pub fn brokkr_protocol::adapter_data::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapter_data::AdapterKind>
+pub const fn brokkr_protocol::adapter_data::AdapterKind::receives_attempt_deadline(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::session_finished(self) -> &'static str
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
@@ -163,6 +164,7 @@ pub fn brokkr_protocol::adapter_data::ObservedVersionReader::new() -> Self
 pub fn brokkr_protocol::adapter_data::ObservedVersionReader::push(&mut self, &[u8])
 pub const brokkr_protocol::adapter_data::ACCESS: &str
 pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
+pub const brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS: &str
 pub const brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::ClaudeRejoinStanding; 4]
 pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
 pub const brokkr_protocol::adapter_data::DRIVER_ESCAPE: &str
@@ -1144,6 +1146,7 @@ pub brokkr_protocol::process::By::kill: std::time::Instant
 pub brokkr_protocol::process::By::left: &'a dyn core::ops::function::Fn() -> core::option::Option<core::time::Duration>
 pub struct brokkr_protocol::process::DriverProcess
 impl brokkr_protocol::process::DriverProcess
+pub fn brokkr_protocol::process::DriverProcess::deadline(&self) -> core::option::Option<std::time::Instant>
 pub fn brokkr_protocol::process::DriverProcess::group(&self) -> u32
 pub fn brokkr_protocol::process::DriverProcess::probing(self) -> Self
 pub fn brokkr_protocol::process::DriverProcess::run_attempt(self, &str, &str, &str, &str, serde_json::value::Value, impl core::ops::function::FnMut(&serde_json::value::Value)) -> brokkr_protocol::AttemptReport
@@ -1170,7 +1173,8 @@ impl brokkr_protocol::process::Launched
 pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<core::option::Option<i32>, brokkr_protocol::process::Unsettled>
 pub fn brokkr_protocol::process::Launched::exited(&self) -> bool
 pub fn brokkr_protocol::process::Launched::spawn(&mut std::process::Command) -> core::io::error::Result<Self>
-pub const brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV: &str
+pub fn brokkr_protocol::process::instant_from_monotonic_ms(u64) -> std::time::Instant
+pub fn brokkr_protocol::process::monotonic_deadline_ms(std::time::Instant) -> u64
 pub mod brokkr_protocol::seat_input
 pub enum brokkr_protocol::seat_input::SeatBody
 pub brokkr_protocol::seat_input::SeatBody::Sequence

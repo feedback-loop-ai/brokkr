@@ -21,7 +21,7 @@ pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
 pub(crate) use version::{
     bounded_deadline, observed_version_clean, observed_version_in, planning_probe_workdir,
     read_bounded_pipe, resolve_program, wait_bounded_exit_with, BoundedStdout, CleanVersionProbe,
-    CleanVersionProbeFn, VersionCacheGuard,
+    CleanVersionProbeFn, VersionCacheGuard, VersionProbeHalt,
 };
 #[cfg(test)]
 pub(crate) use version::{

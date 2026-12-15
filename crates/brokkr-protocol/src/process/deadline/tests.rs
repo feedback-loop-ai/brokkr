@@ -153,3 +153,96 @@ fn a_disarmed_watchdog_never_kills() {
     let disarmed = deadline.waited_with(|| {}, || base, |_| Ok(()));
     assert!(!disarmed);
 }
+
+#[test]
+fn monotonic_deadline_encoding_and_decoding_preserve_instant_and_bounds() {
+    use super::{
+        instant_from_monotonic_ms, instant_from_monotonic_ms_at, monotonic_deadline_ms,
+        monotonic_deadline_ms_at, timespec_to_ms, MAX_DEADLINE_HORIZON_MS,
+    };
+
+    assert_eq!(timespec_to_ms(-5, -1), 0);
+    assert_eq!(timespec_to_ms(0, 999_999), 0);
+    assert_eq!(timespec_to_ms(0, 1_000_000), 1);
+    assert_eq!(timespec_to_ms(12, 345_678_901), 12_345);
+    assert_eq!(timespec_to_ms(i64::MAX, 0), u64::MAX);
+
+    let now = Instant::now();
+    let future = now + Duration::from_millis(2_500);
+    assert_eq!(monotonic_deadline_ms_at(future, now, 10_000), 12_500);
+    assert_eq!(monotonic_deadline_ms_at(now, now, 10_000), 10_000);
+    assert_eq!(monotonic_deadline_ms_at(now, future, 10_000), 7_500);
+    assert_eq!(monotonic_deadline_ms_at(now, future, 1_000), 0);
+
+    assert_eq!(
+        instant_from_monotonic_ms_at(12_500, now, 10_000),
+        now + Duration::from_millis(2_500)
+    );
+    assert_eq!(instant_from_monotonic_ms_at(10_000, now, 10_000), now);
+    assert_eq!(instant_from_monotonic_ms_at(9_500, now, 10_000), now);
+    assert_eq!(
+        instant_from_monotonic_ms_at(u64::MAX, now, 10_000),
+        now + Duration::from_millis(MAX_DEADLINE_HORIZON_MS)
+    );
+
+    // Live round-trip recovers the same monotonic instant even after a delay.
+    let target = Instant::now() + Duration::from_secs(3);
+    let encoded = monotonic_deadline_ms(target);
+    std::thread::sleep(Duration::from_millis(40));
+    let decoded = instant_from_monotonic_ms(encoded);
+    let drift = target
+        .max(decoded)
+        .saturating_duration_since(target.min(decoded));
+    assert!(
+        drift < Duration::from_millis(50),
+        "round-trip monotonic deadline drifted by {drift:?}"
+    );
+}
+
+#[test]
+fn driver_process_exposes_its_watchdog_deadline_instant() {
+    let dir = tempfile::tempdir().unwrap();
+    let without =
+        DriverProcess::spawn(&command("true"), dir.path(), None, &SpawnEnv::Inherit).unwrap();
+    assert_eq!(without.deadline(), None);
+    drop(without.run_attempt("test", "e", "a", "work", serde_json::json!({}), |_| {}));
+
+    let before = Instant::now();
+    let with_after = DriverProcess::spawn(
+        &command("true"),
+        dir.path(),
+        Some(Duration::from_secs(5)),
+        &SpawnEnv::Inherit,
+    )
+    .unwrap();
+    let after_spawn = Instant::now();
+    let dl = with_after.deadline().expect("armed deadline");
+    assert!(dl >= before + Duration::from_secs(5));
+    assert!(dl <= after_spawn + Duration::from_secs(5));
+    drop(with_after.run_attempt("test", "e", "a", "work", serde_json::json!({}), |_| {}));
+
+    let kill = Instant::now() + Duration::from_secs(4);
+    let left = || Some(Duration::from_secs(4));
+    let with_by = DriverProcess::spawn_by(
+        &command("true"),
+        dir.path(),
+        By { kill, left: &left },
+        &SpawnEnv::Inherit,
+    )
+    .unwrap();
+    assert_eq!(with_by.deadline(), Some(kill));
+    drop(with_by.run_attempt("test", "e", "a", "work", serde_json::json!({}), |_| {}));
+}
+
+#[test]
+fn only_opencode_adapter_kind_receives_attempt_deadline() {
+    use crate::adapter_data::AdapterKind;
+
+    for kind in AdapterKind::ALL {
+        assert_eq!(
+            kind.receives_attempt_deadline(),
+            *kind == AdapterKind::Opencode,
+            "{kind:?}"
+        );
+    }
+}

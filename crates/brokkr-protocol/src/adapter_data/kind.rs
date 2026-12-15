@@ -46,6 +46,13 @@ impl AdapterKind {
         self.kept_rejoin_standing().is_some()
     }
 
+    /// Whether this driver reads the engine watchdog's absolute monotonic
+    /// deadline (`ATTEMPT_DEADLINE_MONO_MS`) from `Start.input` so its bounded
+    /// subcommands share one deadline instant with the watchdog.
+    pub const fn receives_attempt_deadline(self) -> bool {
+        matches!(self, Self::Opencode)
+    }
+
     /// The measured boundary and hands, paired with the shape for rejoining a kept root.
     pub const fn kept_rejoin_standing(
         self,

@@ -644,3 +644,54 @@ exec sleep 30
     let err = export_bytes(&plan, &missing_ctx, "ses_1", Some(expired)).unwrap_err();
     assert!(matches!(err, TurnError::ExportTimedOut), "{err:?}");
 }
+
+#[test]
+fn ten_second_attempt_spawns_export_within_remaining_budget_minus_reserve() {
+    use crate::drivers::opencode::{usable_deadline, WATCHDOG_RESERVE};
+    use crate::drivers::tests::helpers::executable;
+    use serde_json::json;
+
+    let (_dir, root, plan, seat) = qwen_test_plan();
+    let spawned_marker = root.join("export.spawned");
+    let export_json = root.join("export.json");
+    std::fs::write(&export_json, crate::adapters::opencode::tests::exported()).unwrap();
+    let fast_export = executable(
+        &root,
+        "fast-export",
+        &format!(
+            "#!/bin/sh\n: > '{}'\nsleep 0.15\ncat '{}'\n",
+            spawned_marker.display(),
+            export_json.display(),
+        ),
+    );
+    let input = json!({});
+    let ctx = LaunchContext {
+        bin: &fast_export,
+        seat: &seat,
+        prompt: "p",
+        workdir: root.to_str().unwrap(),
+        input: &input,
+        session: None,
+        bindings: &[],
+        idempotency_key: None,
+    };
+
+    // Simulate a 10 s attempt with 8.8 s already spent in the turn (1.2 s left
+    // before the watchdog). With the fixed 500 ms reserve (not a 2 s reserve),
+    // the export gets the remaining 700 ms, is spawned, and finishes cleanly.
+    let attempt_length = Duration::from_secs(10);
+    let turn_elapsed = Duration::from_millis(8_800);
+    let now = Instant::now();
+    let watchdog = now + (attempt_length - turn_elapsed);
+    let usable = usable_deadline(watchdog, now);
+    assert_eq!(
+        usable.saturating_duration_since(now),
+        Duration::from_millis(1_200) - WATCHDOG_RESERVE
+    );
+
+    let bytes = export_bytes(&plan, &ctx, "ses_1", Some(usable)).expect(
+        "export finishing within remaining budget minus reserve must be spawned and succeed",
+    );
+    assert!(spawned_marker.exists(), "export must have been spawned");
+    assert!(!bytes.is_empty());
+}

@@ -737,7 +737,6 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
     let mut no_stage = |_: &str| unreachable!();
     let mut run = DriverRun {
         observed_version: None,
-        attempt_deadline: None,
         probe: &mut probe,
         emit: &mut noop_emit,
         stage: &mut no_stage,
@@ -2016,42 +2015,53 @@ fn a_kept_rule_requires_a_descriptor_standing() {
 }
 
 #[test]
-fn attempt_deadline_from_parses_bounds_and_rejects_invalid_values() {
+fn opencode_attempt_deadline_uses_shared_watchdog_instant_and_fixed_reserve() {
     use std::time::{Duration, Instant};
 
-    let started = Instant::now();
-    assert_eq!(super::attempt_deadline_from(started, None), None);
-    assert_eq!(super::attempt_deadline_from(started, Some("")), None);
-    assert_eq!(super::attempt_deadline_from(started, Some("abc")), None);
-    assert_eq!(super::attempt_deadline_from(started, Some("-5")), None);
-    assert_eq!(
-        super::attempt_deadline_from(started, Some("0")),
-        Some(started)
-    );
-    // Small budget reserves 1/4 (2000ms -> 500ms reserve -> 1500ms usable).
-    assert_eq!(
-        super::attempt_deadline_from(started, Some("2000")),
-        Some(started + Duration::from_millis(1500))
-    );
-    // Large budget caps reserve at MAX_WATCHDOG_RESERVE (2s).
-    assert_eq!(
-        super::attempt_deadline_from(started, Some("60000")),
-        Some(started + Duration::from_secs(58))
-    );
-    assert_eq!(
-        super::attempt_deadline_from(started, Some(&u64::MAX.to_string())),
-        Some(
-            started + Duration::from_millis(super::MAX_ATTEMPT_BUDGET_MS)
-                - super::MAX_WATCHDOG_RESERVE
-        )
-    );
+    use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
+    use brokkr_protocol::process::monotonic_deadline_ms;
+    use serde_json::json;
 
-    let mut env = crate::env_guard::EnvGuard::lock();
-    env.remove(brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV);
-    assert_eq!(super::attempt_deadline_from_env(started), None);
-    env.set(brokkr_protocol::process::ATTEMPT_BUDGET_MS_ENV, "2000");
+    use super::opencode::{attempt_deadline_from_input, usable_deadline, WATCHDOG_RESERVE};
+
+    assert_eq!(WATCHDOG_RESERVE, Duration::from_millis(500));
+
+    let now = Instant::now();
+    // 10 s attempt with 8.8 s elapsed (1.2 s left): export gets 700 ms (1200 ms - 500 ms reserve).
+    let watchdog = now + Duration::from_millis(1200);
     assert_eq!(
-        super::attempt_deadline_from_env(started),
-        Some(started + Duration::from_millis(1500))
+        usable_deadline(watchdog, now),
+        now + Duration::from_millis(700)
+    );
+    // Fresh 10 s attempt: export gets everything before the 500 ms reserve (9.5 s).
+    assert_eq!(
+        usable_deadline(now + Duration::from_secs(10), now),
+        now + Duration::from_millis(9500)
+    );
+    // Less than the reserve remaining clamps cleanly to `now`.
+    assert_eq!(usable_deadline(now + Duration::from_millis(400), now), now);
+    assert_eq!(usable_deadline(now, now), now);
+
+    // Input decoding: absent or non-u64 values yield None; valid monotonic ms yields watchdog - reserve.
+    assert_eq!(attempt_deadline_from_input(&json!({})), None);
+    assert_eq!(
+        attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: "2000"})),
+        None
+    );
+    assert_eq!(
+        attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: -5})),
+        None
+    );
+    let target = Instant::now() + Duration::from_secs(4);
+    let encoded = monotonic_deadline_ms(target);
+    let decoded = attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: encoded}))
+        .expect("valid attempt_deadline_mono_ms must decode");
+    let expected = target - WATCHDOG_RESERVE;
+    let drift = expected
+        .max(decoded)
+        .saturating_duration_since(expected.min(decoded));
+    assert!(
+        drift < Duration::from_millis(100),
+        "decoded attempt deadline drifted by {drift:?}"
     );
 }
