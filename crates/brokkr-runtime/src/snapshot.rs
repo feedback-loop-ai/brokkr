@@ -10,7 +10,7 @@
 //! nothing here runs and Brokkr's clean-tree refusal (decision 0122) stands
 //! unchanged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Read, Write};
@@ -72,6 +72,8 @@ pub(crate) enum SnapshotError {
     NotRepositoryRoot { path: PathBuf, toplevel: PathBuf },
     #[error("snapshot refused because git content filter '{key}' is configured")]
     ContentFilterConfigured { key: String },
+    #[error("snapshot refused because host git config could not be read: {detail}")]
+    HostConfigUnreadable { detail: String },
     #[error(
         "snapshot refused because git operation state '{state}' is in progress in '{}'",
         git_dir.display()
@@ -179,6 +181,8 @@ pub(crate) fn verify_snapshot(bundle: &Bundle) -> Option<&SnapshotConfig> {
 
 fn restore_host_git_config_with(cmd: &mut Command, get: impl Fn(&str) -> Option<OsString>) {
     for key in [
+        "HOME",
+        "XDG_CONFIG_HOME",
         "GIT_CONFIG_NOSYSTEM",
         "GIT_CONFIG_SYSTEM",
         "GIT_CONFIG_GLOBAL",
@@ -206,7 +210,7 @@ fn git_in_worktree_with_host_config(repo: &Path) -> Command {
 pub(crate) fn preflight(repo: &Path) -> Result<PathBuf, SnapshotError> {
     verify_repository(repo, git_in_worktree(repo))?;
     refuse_active_content_filters(|| git_in_worktree(repo))?;
-    refuse_active_content_filters(|| git_in_worktree_with_host_config(repo))?;
+    refuse_bound_host_content_filters(repo)?;
     let git_dir = git_dir_path(repo)?;
     refuse_in_progress_operation(&git_dir)?;
     Ok(git_dir)
@@ -540,10 +544,7 @@ fn classify_content_filters(stdout: &[u8]) -> ContentFilterCheck {
     }
 }
 
-fn bound_ambient_filter(
-    git: impl Fn() -> Command,
-    ambient_drivers: &BTreeMap<Vec<u8>, Vec<u8>>,
-) -> Result<Option<String>, SnapshotError> {
+fn check_attr_filter_output(git: &impl Fn() -> Command) -> Result<Option<Vec<u8>>, SnapshotError> {
     let mut ls = git();
     ls.args([
         "ls-files",
@@ -560,7 +561,27 @@ fn bound_ambient_filter(
     }
     let mut check = git();
     check.args(["check-attr", "--stdin", "-z", "filter"]);
-    let attrs = git_stdout_with_stdin(check, &paths, "check-attr")?;
+    git_stdout_with_stdin(check, &paths, "check-attr").map(Some)
+}
+
+fn collect_bound_filter_drivers(check_attr_stdout: &[u8]) -> BTreeSet<Vec<u8>> {
+    let fields: Vec<&[u8]> = check_attr_stdout.split(|&b| b == 0).collect();
+    fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|&&[_, _, value]| !matches!(value, b"unspecified" | b"unset"))
+        .map(|&[_, _, value]| value.to_vec())
+        .collect()
+}
+
+fn bound_ambient_filter(
+    git: impl Fn() -> Command,
+    ambient_drivers: &BTreeMap<Vec<u8>, Vec<u8>>,
+) -> Result<Option<String>, SnapshotError> {
+    let Some(attrs) = check_attr_filter_output(&git)? else {
+        return Ok(None);
+    };
     Ok(first_bound_ambient_filter(&attrs, ambient_drivers))
 }
 
@@ -574,6 +595,52 @@ fn first_bound_ambient_filter(
             .get(value)
             .map(|key| String::from_utf8_lossy(key).into_owned())
     })
+}
+
+/// Refuse ambient host-scope content filters (such as runner-wide `git-lfs`,
+/// decision 0139 ruling 1) ONLY when the worktree actually binds a `filter`
+/// attribute to at least one candidate path. Repositories with no bound
+/// `filter` attribute never read host config, so an invalid host config file
+/// cannot decide whether preflight succeeds; when a filter IS bound and host
+/// config is unreadable, fail closed with [`SnapshotError::HostConfigUnreadable`].
+fn refuse_bound_host_content_filters(repo: &Path) -> Result<(), SnapshotError> {
+    refuse_bound_host_content_filters_with(
+        || git_in_worktree(repo),
+        || git_in_worktree_with_host_config(repo),
+    )
+}
+
+fn refuse_bound_host_content_filters_with(
+    isolated: impl Fn() -> Command,
+    host: impl Fn() -> Command,
+) -> Result<(), SnapshotError> {
+    let Some(attrs) = check_attr_filter_output(&isolated)? else {
+        return Ok(());
+    };
+    let bound = collect_bound_filter_drivers(&attrs);
+    if bound.is_empty() {
+        return Ok(());
+    }
+    let mut cmd = host();
+    cmd.args(["config", "--show-scope", "--null", "--list"]);
+    let out = git_output(cmd, "config")?;
+    if !out.status.success() {
+        return Err(SnapshotError::HostConfigUnreadable {
+            detail: stderr_text(&out),
+        });
+    }
+    match classify_content_filters(&out.stdout) {
+        ContentFilterCheck::Clear => Ok(()),
+        ContentFilterCheck::Refuse(key) => Err(SnapshotError::ContentFilterConfigured { key }),
+        ContentFilterCheck::CheckAmbient(ambient) => {
+            if let Some(key) = bound.iter().find_map(|driver| ambient.get(driver)) {
+                return Err(SnapshotError::ContentFilterConfigured {
+                    key: String::from_utf8_lossy(key).into_owned(),
+                });
+            }
+            Ok(())
+        }
+    }
 }
 
 fn git_dir_path(repo: &Path) -> Result<PathBuf, SnapshotError> {

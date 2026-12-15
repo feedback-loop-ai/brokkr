@@ -8,6 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use crate::process::spawned::output;
 
@@ -114,11 +115,48 @@ pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
 }
 
 /// Pinned `-c` options applied to every scrubbed engine Git invocation so
-/// repository-local configuration cannot alter bare-repo discovery, diff
-/// shaping, quoting, colors, or status listings (decision 0164).
-const SCRUBBED_GIT_CONFIG_ARGS: [&str; 36] = [
+/// repository-local or per-user configuration cannot alter bare-repo discovery,
+/// ignore/attribute resolution, diff/numstat/patch shaping, quoting, colors, or
+/// status listings (decision 0164).
+///
+/// Pinned keys:
+/// - `safe.bareRepository=explicit`: refuse implicit bare-repository discovery
+/// - `core.abbrev=auto`: prevent repo-local abbrev overrides from inflating patch headers
+/// - `core.attributesFile=/dev/null`: block per-user or custom attributes files
+/// - `core.bigFileThreshold=512m`: prevent repo-local thresholds from marking text diffs binary
+/// - `core.excludesFile=/dev/null`: block per-user or custom excludes files
+/// - `core.quotePath=true`: deterministic path quoting (plumbing callers may override)
+/// - `color.ui=false`, `color.diff=false`, `color.status=false`: suppress ANSI colors
+/// - `diff.algorithm=myers`: deterministic diff algorithm
+/// - `diff.context=3`: deterministic unified hunk context lines
+/// - `diff.dstPrefix=b/`: deterministic destination path prefix
+/// - `diff.ignoreSubmodules=none`: never hide submodule changes
+/// - `diff.indentHeuristic=true`: deterministic hunk alignment
+/// - `diff.interHunkContext=0`: never merge adjacent hunks
+/// - `diff.mnemonicPrefix=false`: disable mnemonic diff prefixes
+/// - `diff.noprefix=false`: keep `a/` and `b/` diff prefixes
+/// - `diff.orderFile=/dev/null`: deterministic diff ordering without external order files
+/// - `diff.relative=false`: keep diff paths relative to checkout root
+/// - `diff.renames=false`: never pair renames or copies
+/// - `diff.srcPrefix=a/`: deterministic source path prefix
+/// - `diff.statGraphWidth=0`: default `--stat` graph width
+/// - `diff.statNameWidth=0`: default `--stat` filename width
+/// - `diff.submodule=short`: deterministic short submodule diff rendering
+/// - `diff.suppressBlankEmpty=false`: keep leading space on blank context lines
+/// - `status.relativePaths=false`: keep status paths relative to checkout root
+/// - `status.renames=false`: never pair renames in status
+/// - `status.showUntrackedFiles=normal`: deterministic default untracked listing
+const SCRUBBED_GIT_CONFIG_ARGS: [&str; 56] = [
     "-c",
     "safe.bareRepository=explicit",
+    "-c",
+    "core.abbrev=auto",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "core.bigFileThreshold=512m",
+    "-c",
+    "core.excludesFile=/dev/null",
     "-c",
     "core.quotePath=true",
     "-c",
@@ -131,6 +169,8 @@ const SCRUBBED_GIT_CONFIG_ARGS: [&str; 36] = [
     "diff.algorithm=myers",
     "-c",
     "diff.context=3",
+    "-c",
+    "diff.dstPrefix=b/",
     "-c",
     "diff.ignoreSubmodules=none",
     "-c",
@@ -148,7 +188,17 @@ const SCRUBBED_GIT_CONFIG_ARGS: [&str; 36] = [
     "-c",
     "diff.renames=false",
     "-c",
+    "diff.srcPrefix=a/",
+    "-c",
+    "diff.statGraphWidth=0",
+    "-c",
+    "diff.statNameWidth=0",
+    "-c",
+    "diff.submodule=short",
+    "-c",
     "diff.suppressBlankEmpty=false",
+    "-c",
+    "status.relativePaths=false",
     "-c",
     "status.renames=false",
     "-c",
@@ -198,9 +248,30 @@ fn base_git_command(worktree: &Path) -> Command {
     cmd
 }
 
+fn empty_git_home_with(make: impl FnOnce() -> std::io::Result<tempfile::TempDir>) -> PathBuf {
+    match make() {
+        Ok(dir) => dir.keep(),
+        Err(_) => PathBuf::from("/dev/null"),
+    }
+}
+
+fn empty_git_home() -> &'static Path {
+    static EMPTY_HOME: OnceLock<PathBuf> = OnceLock::new();
+    EMPTY_HOME.get_or_init(|| {
+        empty_git_home_with(|| {
+            tempfile::Builder::new()
+                .prefix("brokkr-git-home-")
+                .tempdir()
+        })
+    })
+}
+
 fn keep_inherited_env(key: &OsStr, scope: ConfigScope) -> bool {
     let bytes = key.as_bytes();
-    if !bytes.starts_with(b"GIT_") || bytes == b"GIT_TEST_ASSUME_DIFFERENT_OWNER" {
+    if matches!(bytes, b"HOME" | b"XDG_CONFIG_HOME") {
+        return scope == ConfigScope::HostGlobal;
+    }
+    if !bytes.starts_with(b"GIT_") {
         return true;
     }
     scope == ConfigScope::HostGlobal
@@ -223,9 +294,13 @@ fn scrubbed_git_command_with_env(
         }
     }
     if scope == ConfigScope::Isolated {
-        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        let empty_home = empty_git_home();
+        cmd.env("HOME", empty_home)
+            .env("XDG_CONFIG_HOME", empty_home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
     }
+    cmd.env("GIT_ATTR_NOSYSTEM", "1");
     cmd.args(SCRUBBED_GIT_CONFIG_ARGS);
     cmd
 }

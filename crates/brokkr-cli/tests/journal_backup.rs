@@ -1080,3 +1080,78 @@ fn signed_recovery_bundle_cli_refuses_open_key_unsigned_and_tampering() {
     assert!(!wsv_ok, "space-to-tab bundle.json.sig must fail closed");
     assert!(wsv_err.contains("canonical"), "{wsv_err}");
 }
+
+#[test]
+fn journal_anchor_check_accepts_relative_bare_repo_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(&work)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let db = dir.path().join("forge.db");
+    let mut store = brokkr_store::Store::open(&db).unwrap();
+    store
+        .create_run(
+            "rel-bare-run",
+            "feature",
+            "bundle",
+            &serde_json::json!({"files": {}}),
+        )
+        .unwrap();
+    drop(store);
+
+    let db_str = db.to_str().unwrap();
+    let work_str = work.to_str().unwrap();
+    let (_, a_err, a_ok) = brokkr(
+        dir.path(),
+        &[
+            "journal",
+            "anchor",
+            "--db",
+            db_str,
+            "--repo",
+            work_str,
+            "--run",
+            "rel-bare-run",
+        ],
+    );
+    assert!(a_ok, "anchor failed: {a_err}");
+
+    let bare = dir.path().join("backup.git");
+    let bare_init = std::process::Command::new("git")
+        .args(["init", "--bare", "-q"])
+        .arg(&bare)
+        .status()
+        .unwrap();
+    assert!(bare_init.success());
+    let fetch = std::process::Command::new("git")
+        .current_dir(&bare)
+        .args(["fetch", "-q"])
+        .arg(&work)
+        .arg("refs/forge/rel-bare-run:refs/forge/rel-bare-run")
+        .status()
+        .unwrap();
+    assert!(fetch.success());
+
+    let (chk_out, chk_err, chk_ok) = brokkr(
+        dir.path(),
+        &[
+            "journal",
+            "anchor",
+            "--check",
+            "--db",
+            db_str,
+            "--repo",
+            "backup.git",
+            "--run",
+            "rel-bare-run",
+        ],
+    );
+    assert!(chk_ok, "relative bare --check failed: {chk_err}");
+    let report: serde_json::Value = serde_json::from_str(&chk_out).unwrap();
+    assert_eq!(report["verdict"], "anchored");
+}

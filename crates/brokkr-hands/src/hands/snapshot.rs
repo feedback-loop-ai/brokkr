@@ -34,9 +34,9 @@ use thiserror::Error;
 
 mod git;
 use git::snapshot_git_integrity;
-pub use git::SnapshotGitScope;
 #[cfg(test)]
 use git::{find_packed_ref_oid, is_per_worktree_ref, parse_gitdir_bytes, parse_symref_target};
+pub use git::{parse_gitfile_target, SnapshotGitScope};
 
 /// Permission bits masked onto regular files, directories, and special files
 /// (user/group/other rwx + setuid/setgid/sticky).

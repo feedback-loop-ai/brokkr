@@ -133,6 +133,11 @@ pub(super) fn read_tree_with_excludes_under(
     boundary: HandsBoundary,
 ) -> TreeReading {
     let trust = GitTrust::for_boundary_and_excludes(boundary, excludes);
+    match crate::snapshot::refuse_active_content_filters(|| git_command(repo, trust)) {
+        Ok(()) => {}
+        Err(crate::snapshot::SnapshotError::Spawn { .. }) => return TreeReading::Unrun,
+        Err(_) => return TreeReading::Refused,
+    }
     let mut status = status_command_scoped(repo, untracked, excludes, trust);
     match status.output() {
         Ok(out) if excludes.is_empty() => {
@@ -311,29 +316,44 @@ fn rev_parse_scoped(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<Stri
     Some(String::from_utf8_lossy(&out).trim().to_string())
 }
 
-/// Run `git rev-parse` for `specs`. Whenever `repo` carries its own `.git`
-/// entry (primary directory, linked-worktree gitfile, or symlink), prepend
-/// `--show-toplevel` in the same invocation and verify Git did not walk upward
-/// into an enclosing repository past a corrupt or unreadable `repo/.git`
-/// (#1570).
+fn nearest_enclosing_checkout(repo: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(repo);
+    let base = canonical.as_deref().unwrap_or(repo);
+    base.ancestors()
+        .find(|dir| has_local_git(dir))
+        .map(Path::to_path_buf)
+}
+
+/// Run `git rev-parse` for `specs`. Whenever `repo` lies at or inside a
+/// physical `.git` boundary (primary directory, linked-worktree gitfile, or
+/// symlink), prepend `--show-toplevel` in the same invocation and verify Git
+/// did not walk upward past a corrupt or unreadable nearest `.git` into an
+/// enclosing repository (#1570, decision 0164).
 fn rev_parse_bounded(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<String> {
-    if !has_local_git(repo) {
+    let Some(expected_top) = nearest_enclosing_checkout(repo) else {
         return rev_parse_scoped(repo, specs, trust);
-    }
+    };
     let mut full = Vec::with_capacity(specs.len() + 1);
     full.push("--show-toplevel");
     full.extend_from_slice(specs);
     let stdout = command_stdout_bytes(rev_parse_command(repo, &full, trust));
-    bounded_tail(repo, stdout.as_deref(), specs.len())
+    bounded_tail(&expected_top, stdout.as_deref(), specs.len())
 }
 
-fn is_ownership_refusal(stderr: &[u8]) -> bool {
+fn fatal_line(stderr: &[u8]) -> Option<&[u8]> {
     stderr
         .split(|&byte| byte == b'\n')
         .find(|line| line.starts_with(b"fatal: "))
-        .is_some_and(|line| {
-            line.starts_with(b"fatal: detected dubious ownership in repository at ")
-        })
+}
+
+fn is_ownership_refusal(stderr: &[u8]) -> bool {
+    fatal_line(stderr).is_some_and(|line| {
+        line.starts_with(b"fatal: detected dubious ownership in repository at ")
+    })
+}
+
+fn is_not_a_git_repo(stderr: &[u8]) -> bool {
+    fatal_line(stderr).is_some_and(|line| line.starts_with(b"fatal: not a git repository"))
 }
 
 fn rev_parse_output(
@@ -375,24 +395,21 @@ fn classify_missing_git_dir(
     }
     if is_ownership_refusal(&out.stderr) {
         Some(MissingCandidateProbe::OwnershipRefused)
-    } else if enclosing_git {
-        Some(MissingCandidateProbe::Unreadable)
-    } else {
+    } else if !enclosing_git && is_not_a_git_repo(&out.stderr) {
         Some(MissingCandidateProbe::NotAGitRepo)
+    } else {
+        Some(MissingCandidateProbe::Unreadable)
     }
 }
 
 fn probe_git_presence(repo: &Path, trust: GitTrust) -> Option<MissingCandidateProbe> {
-    if has_local_git(repo) {
-        classify_local_toplevel(repo, rev_parse_output(repo, &["--show-toplevel"], trust))
+    if let Some(expected_top) = nearest_enclosing_checkout(repo) {
+        classify_local_toplevel(
+            &expected_top,
+            rev_parse_output(repo, &["--show-toplevel"], trust),
+        )
     } else {
-        let canonical = std::fs::canonicalize(repo);
-        let enclosing_git = canonical
-            .as_deref()
-            .unwrap_or(repo)
-            .ancestors()
-            .any(has_local_git);
-        classify_missing_git_dir(rev_parse_output(repo, &["--git-dir"], trust), enclosing_git)
+        classify_missing_git_dir(rev_parse_output(repo, &["--git-dir"], trust), false)
     }
 }
 
@@ -482,13 +499,13 @@ fn classify_ro_guard_git_dirs(
     if out.status.success() {
         return guard_git_path(workdir, &out.stdout).map(Some);
     }
-    if enclosing_git || is_ownership_refusal(&out.stderr) {
-        return Err(guard_git_error(
-            workdir,
-            std::io::Error::other("git directory unreadable"),
-        ));
+    if !enclosing_git && is_not_a_git_repo(&out.stderr) {
+        return Ok(None);
     }
-    Ok(None)
+    Err(guard_git_error(
+        workdir,
+        std::io::Error::other("git directory unreadable"),
+    ))
 }
 
 fn read_guard_git_path(
@@ -517,26 +534,6 @@ pub(crate) fn git_dirs_for_ro_guard(workdir: &Path) -> Result<SnapshotGitScope, 
 
 fn guard_io<T>(path: &Path, result: std::io::Result<T>) -> Result<T, SnapshotError> {
     result.map_err(|source| guard_git_error(path, source))
-}
-
-fn parse_enclosing_gitfile_target(
-    enclosing: &Path,
-    dot_git: &Path,
-    mut raw: &[u8],
-) -> Result<PathBuf, SnapshotError> {
-    while matches!(raw.last(), Some(b'\n' | b'\r')) {
-        raw = &raw[..raw.len() - 1];
-    }
-    let Some(target) = raw.strip_prefix(b"gitdir: ").filter(|b| !b.is_empty()) else {
-        return Err(guard_git_error(
-            dot_git,
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "malformed enclosing gitfile",
-            ),
-        ));
-    };
-    Ok(enclosing.join(Path::new(OsStr::from_bytes(target))))
 }
 
 fn expected_enclosing_git_dir(enclosing: &Path) -> Result<PathBuf, SnapshotError> {
@@ -568,8 +565,26 @@ fn expected_enclosing_git_dir(enclosing: &Path) -> Result<PathBuf, SnapshotError
     }
     let mut raw = Vec::new();
     guard_io(&dot_git, std::io::Read::read_to_end(&mut file, &mut raw))?;
-    let target = parse_enclosing_gitfile_target(enclosing, &dot_git, &raw)?;
-    guard_io(&dot_git, std::fs::canonicalize(&target))
+    let Some(target) = brokkr_hands::hands::parse_gitfile_target(enclosing, &raw) else {
+        return Err(guard_git_error(
+            &dot_git,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "malformed enclosing gitfile",
+            ),
+        ));
+    };
+    let canonical = guard_io(&dot_git, std::fs::canonicalize(&target))?;
+    if !canonical.is_dir() {
+        return Err(guard_git_error(
+            &dot_git,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "enclosing gitfile target must be a directory",
+            ),
+        ));
+    }
+    Ok(canonical)
 }
 
 fn git_dirs_for_ro_guard_with(
@@ -606,4 +621,4 @@ fn git_dirs_for_ro_guard_with(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

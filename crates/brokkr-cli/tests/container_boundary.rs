@@ -1178,11 +1178,28 @@ const VERIFY_SHIP_POLICY: &str = r#"{
   ]
 }"#;
 
+fn bin_different_owner(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = bin_without_sandbox_tools(root);
+    let git_link = bin.join("git");
+    let real_git = fs::read_link(&git_link).expect("git symlink in clean-bin");
+    fs::remove_file(&git_link).unwrap();
+    fs::write(
+        &git_link,
+        format!(
+            "#!/bin/sh\nexec env GIT_TEST_ASSUME_DIFFERENT_OWNER=1 '{}' \"$@\"\n",
+            real_git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&git_link, fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
 fn apply_different_owner_env<'a>(cmd: &'a mut Command, empty_cfg: &Path) -> &'a mut Command {
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", empty_cfg)
         .env_remove("GIT_CONFIG_SYSTEM")
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 }
 
 fn run_brokkr_different_owner(
@@ -1236,7 +1253,7 @@ fn container_different_owner_records_verified_candidate_detects_drift_and_writes
     );
 
     let bin_dir = tempfile::tempdir().unwrap();
-    let clean_bin = bin_without_sandbox_tools(bin_dir.path());
+    let clean_bin = bin_different_owner(bin_dir.path());
     let journal = repo.join(".brokkr/state/different-owner.db");
     fs::create_dir_all(journal.parent().unwrap()).unwrap();
     let mut run_cmd = brokkr_run_cmd(

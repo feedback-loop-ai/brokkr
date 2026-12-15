@@ -521,11 +521,11 @@ fn verify_supports_explicit_bare_repo_and_refuses_planted_non_bare_gitdir() {
         ),
     )
     .unwrap();
-    assert!(!is_explicit_bare_repo(&planted, HandsBoundary::Namespace));
-    assert!(!is_explicit_bare_repo(
-        &planted_app,
-        HandsBoundary::Namespace
-    ));
+    assert!(is_explicit_bare_repo(&planted, HandsBoundary::Namespace).is_none());
+    assert!(is_explicit_bare_repo(&planted_app, HandsBoundary::Namespace).is_none());
+    // Subdirectory inside a real bare repository is never treated as the bare repo itself.
+    let bare_sub = bare.path().join("objects");
+    assert!(is_explicit_bare_repo(&bare_sub, HandsBoundary::Namespace).is_none());
     assert!(matches!(
         verify(&store, &planted, "run"),
         Err(AnchorError::NoAnchor(ref id)) if id == "run"
@@ -595,4 +595,184 @@ fn verify_reports_git_errors_for_dangling_and_broken_anchor_chains() {
             ..
         })
     ));
+}
+
+#[test]
+fn verify_handles_relative_bare_repo_path_and_preserves_namespace_ownership_refusal() {
+    const REL_BARE_DB: &str = "BROKKR_TEST_ANCHOR_REL_BARE_DB";
+    const REL_BARE_NAME: &str = "BROKKR_TEST_ANCHOR_REL_BARE_NAME";
+    const FOREIGN_BARE_DIR: &str = "BROKKR_TEST_ANCHOR_FOREIGN_BARE_DIR";
+
+    if let (Some(db), Some(rel_name)) = (
+        std::env::var_os(REL_BARE_DB),
+        std::env::var_os(REL_BARE_NAME),
+    ) {
+        let store = Store::open(Path::new(&db)).unwrap();
+        let rel_path = Path::new(&rel_name);
+        assert!(rel_path.is_relative());
+        let report = verify(&store, rel_path, "run").unwrap();
+        assert_eq!(report["verdict"], "anchored");
+        return;
+    }
+    if let (Some(db), Some(bare_dir)) = (
+        std::env::var_os(REL_BARE_DB),
+        std::env::var_os(FOREIGN_BARE_DIR),
+    ) {
+        let store = Store::open(Path::new(&db)).unwrap();
+        let bare = Path::new(&bare_dir);
+        assert!(
+            is_explicit_bare_repo(bare, HandsBoundary::Namespace).is_none(),
+            "foreign-owned bare repo must refuse implicit ownership probe under Namespace"
+        );
+        assert!(
+            is_explicit_bare_repo(bare, HandsBoundary::Container).is_some(),
+            "Container boundary scopes safe.directory to the explicit bare repo"
+        );
+        assert!(matches!(
+            verify(&store, bare, "run"),
+            Err(AnchorError::NoAnchor(ref id)) if id == "run"
+        ));
+        return;
+    }
+
+    let dir = repo();
+    let db_path = dir.path().join("forge.db");
+    let store = empty_store(dir.path(), "run");
+    let tip = anchor(&store, dir.path(), "run").unwrap();
+
+    let parent = tempfile::tempdir().unwrap();
+    let bare = parent.path().join("backup.git");
+    let init = std::process::Command::new("git")
+        .args(["init", "--bare", "-q"])
+        .arg(&bare)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let fetch = std::process::Command::new("git")
+        .current_dir(&bare)
+        .args(["fetch", "-q"])
+        .arg(dir.path())
+        .arg("refs/forge/run:refs/forge/run")
+        .status()
+        .unwrap();
+    assert!(fetch.success());
+
+    let test_name = concat!(
+        module_path!(),
+        "::verify_handles_relative_bare_repo_path_and_preserves_namespace_ownership_refusal"
+    )
+    .strip_prefix("brokkr_runtime::")
+    .unwrap();
+
+    // 1. Relative `--repo backup.git` verifies cleanly instead of returning NoAnchor.
+    let rel_out = std::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(parent.path())
+        .args(["--exact", test_name, "--nocapture"])
+        .env(REL_BARE_DB, &db_path)
+        .env(REL_BARE_NAME, "backup.git")
+        .output()
+        .unwrap();
+    assert!(
+        rel_out.status.success(),
+        "relative bare repo verify failed: {}\n{}",
+        String::from_utf8_lossy(&rel_out.stdout),
+        String::from_utf8_lossy(&rel_out.stderr)
+    );
+
+    // 2. Foreign-owned bare repo under Namespace mode preserves ownership refusal.
+    let bin_dir = tempfile::tempdir().unwrap();
+    let foreign_path = crate::engine::worktree::tests::foreign_owner_git_path(bin_dir.path());
+    let foreign_out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env("PATH", foreign_path)
+        .env(REL_BARE_DB, &db_path)
+        .env(FOREIGN_BARE_DIR, &bare)
+        .output()
+        .unwrap();
+    assert!(
+        foreign_out.status.success(),
+        "foreign bare repo ownership test failed: {}\n{}",
+        String::from_utf8_lossy(&foreign_out.stdout),
+        String::from_utf8_lossy(&foreign_out.stderr)
+    );
+    assert_eq!(verify(&store, &bare, "run").unwrap()["tip"], tip);
+}
+
+#[test]
+fn anchor_commit_tree_uses_global_identity_and_falls_back_when_absent() {
+    const MODE: &str = "BROKKR_TEST_ANCHOR_ID_MODE";
+    const REPO_ENV: &str = "BROKKR_TEST_ANCHOR_ID_REPO";
+    const DB_ENV: &str = "BROKKR_TEST_ANCHOR_ID_DB";
+
+    if let Some(mode) = std::env::var_os(MODE) {
+        let repo_path = PathBuf::from(std::env::var_os(REPO_ENV).unwrap());
+        let store = Store::open(&PathBuf::from(std::env::var_os(DB_ENV).unwrap())).unwrap();
+        let sha = anchor(&store, &repo_path, "run").unwrap();
+        let author = git(
+            &repo_path,
+            &["show", "-s", "--format=%an <%ae>", &sha],
+            None,
+        )
+        .unwrap();
+        if mode == "global" {
+            assert_eq!(author, "Global Operator <global@example.test>");
+        } else {
+            assert_eq!(author, "Brokkr Anchor <brokkr-anchor@local>");
+        }
+        return;
+    }
+
+    let test_name = concat!(
+        module_path!(),
+        "::anchor_commit_tree_uses_global_identity_and_falls_back_when_absent"
+    )
+    .strip_prefix("brokkr_runtime::")
+    .unwrap();
+
+    for (mode, global_body) in [
+        (
+            "global",
+            "[user]\n\tname = Global Operator\n\temail = global@example.test\n",
+        ),
+        ("fallback", ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        std::fs::create_dir(&repo_dir).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo_dir)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        // Require explicit config-only identity with NO local user.name/user.email.
+        let cfg = std::process::Command::new("git")
+            .current_dir(&repo_dir)
+            .args(["config", "--local", "user.useConfigOnly", "true"])
+            .status()
+            .unwrap();
+        assert!(cfg.success());
+
+        let db_path = dir.path().join("forge.db");
+        let _store = empty_store(dir.path(), "run");
+
+        let global_cfg = dir.path().join("global.gitconfig");
+        std::fs::write(&global_cfg, global_body).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(MODE, mode)
+            .env(REPO_ENV, &repo_dir)
+            .env(DB_ENV, &db_path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global_cfg)
+            .env_remove("GIT_CONFIG_SYSTEM")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "anchor identity mode={mode} failed: {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

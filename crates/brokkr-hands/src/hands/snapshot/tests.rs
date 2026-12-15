@@ -1517,7 +1517,18 @@ fn snapshot_gitdir_multiple_crlf_leading_space_dir_loose_ref_whitespace_and_non_
     let foo_diff = before_foo
         .diff(&snapshot_workspace(&wt).unwrap())
         .expect("non-pseudoref `foo` must resolve in commondir");
-    assert_eq!(foo_diff.modified, vec![PathBuf::from("[git-ref]/foo")]);
+    assert!(
+        foo_diff.modified.contains(&PathBuf::from("[git-ref]/foo")),
+        "expected [git-ref]/foo in {:?}",
+        foo_diff.modified
+    );
+    assert!(
+        !foo_diff
+            .modified
+            .contains(&PathBuf::from("[git-worktree]/foo")),
+        "non-pseudoref `foo` must not resolve in per-worktree gitdir: {:?}",
+        foo_diff.modified
+    );
 
     // 4. Exact single-space `gitdir: ` keeps a second leading space as part of `" meta"`.
     let lead_ws = dir.path().join("lead-ws");
@@ -1805,4 +1816,106 @@ fn explicit_snapshot_refuses_symlinked_dot_git_through_external_alias() {
             if path == &checkout.join(".git") && source.kind() == ErrorKind::InvalidData),
         "expected symlinked .git refusal, got: {err:?}"
     );
+}
+
+#[test]
+fn snapshot_whole_git_dir_catches_worktree_config_attributes_sparse_checkout_and_skips_volatile() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let app = repo.join("packages/app");
+    fs::create_dir_all(&app).unwrap();
+    init_git_repo(&repo);
+    run_git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    let git_dir = repo.join(".git");
+
+    // 1. Primary checkout: config.worktree, info/attributes, info/sparse-checkout,
+    //    worktrees/*/config.worktree, and arbitrary future git files all trigger diffs.
+    let base = explicit_snapshot(&app, &repo, &git_dir, &git_dir).unwrap();
+    for (rel, body) in [
+        ("config.worktree", "[filter \"x\"]\n\tclean = cat\n"),
+        ("info/attributes", "* filter=x\n"),
+        ("info/sparse-checkout", "/*\n"),
+        (
+            "worktrees/other/config.worktree",
+            "[core]\n\tbare = false\n",
+        ),
+        ("future-git-metadata", "opaque\n"),
+    ] {
+        let target = git_dir.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&target, body).unwrap();
+        let after = explicit_snapshot(&app, &repo, &git_dir, &git_dir).unwrap();
+        let diff = base
+            .diff(&after)
+            .unwrap_or_else(|| panic!("expected diff for primary .git/{rel}"));
+        assert!(
+            diff.all_paths()
+                .iter()
+                .any(|p| p == &PathBuf::from(format!("[git-worktree]/{rel}"))),
+            "expected [git-worktree]/{rel} in {diff:?}"
+        );
+        fs::remove_file(&target).unwrap();
+    }
+    fs::remove_dir_all(git_dir.join("worktrees")).unwrap();
+
+    // 2. Read-volatile entries (objects, index, logs, FETCH_HEAD, ORIG_HEAD, *.lock)
+    //    do not trigger false diffs.
+    fs::write(git_dir.join("index"), b"refreshed-index").unwrap();
+    fs::write(git_dir.join("index.lock"), b"transient-lock").unwrap();
+    fs::write(git_dir.join("FETCH_HEAD"), b"fetch").unwrap();
+    fs::write(git_dir.join("ORIG_HEAD"), b"orig").unwrap();
+    fs::create_dir_all(git_dir.join("objects/info")).unwrap();
+    fs::write(
+        git_dir.join("objects/info/packs"),
+        b"P pack
+",
+    )
+    .unwrap();
+    fs::create_dir_all(git_dir.join("logs")).unwrap();
+    fs::write(
+        git_dir.join("logs/HEAD"),
+        b"log line
+",
+    )
+    .unwrap();
+    fs::write(git_dir.join("refs/heads/main.lock"), b"lock").unwrap();
+    let after_volatile = explicit_snapshot(&app, &repo, &git_dir, &git_dir).unwrap();
+    assert_eq!(
+        base.diff(&after_volatile),
+        None,
+        "read-volatile git entries and *.lock files must not trigger false diff"
+    );
+
+    // 3. Linked worktree: common info/attributes and info/sparse-checkout are watched.
+    let wt = dir.path().join("linked");
+    add_worktree_branch(&repo, "linked-br", &wt, None);
+    let wt_before = snapshot_workspace(&wt).unwrap();
+    fs::write(git_dir.join("info/attributes"), "* filter=x\n").unwrap();
+    let wt_after = snapshot_workspace(&wt).unwrap();
+    let wt_diff = wt_before
+        .diff(&wt_after)
+        .expect("common info/attributes must trigger linked worktree diff");
+    assert!(
+        wt_diff
+            .added
+            .contains(&PathBuf::from("[git-common]/info/attributes")),
+        "expected [git-common]/info/attributes in {wt_diff:?}"
+    );
+
+    // 4. Shared byte-level gitfile parser matches relative, absolute, CRLF, and rejects malformed.
+    assert_eq!(
+        parse_gitfile_target(Path::new("/work"), b"gitdir: rel/git\r\n"),
+        Some(PathBuf::from("/work/rel/git"))
+    );
+    assert_eq!(
+        parse_gitfile_target(Path::new("/work"), b"gitdir: /abs/git\n"),
+        Some(PathBuf::from("/abs/git"))
+    );
+    assert_eq!(
+        parse_gitfile_target(Path::new("/work"), b"gitdir: \n"),
+        None
+    );
+    assert_eq!(parse_gitfile_target(Path::new("/work"), b"bad\n"), None);
 }

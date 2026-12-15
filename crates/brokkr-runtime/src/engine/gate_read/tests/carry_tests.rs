@@ -824,19 +824,63 @@ const HOSTILE_ENV_SINCE: &str = "BROKKR_TEST_HOSTILE_SINCE";
 const HOSTILE_ENV_HEAD: &str = "BROKKR_TEST_HOSTILE_HEAD";
 const HOSTILE_ENV_PATCH: &str = "BROKKR_TEST_HOSTILE_PATCH";
 const HOSTILE_ENV_MARKER: &str = "BROKKR_TEST_HOSTILE_MARKER";
+const HOSTILE_ENV_UNTRACKED: &str = "BROKKR_TEST_HOSTILE_UNTRACKED";
 
 struct HostileReadFixture {
     _repo_dir: tempfile::TempDir,
     _filter_dir: tempfile::TempDir,
+    _untracked_dir: tempfile::TempDir,
     _env_dir: tempfile::TempDir,
     app: PathBuf,
     filter_repo: PathBuf,
+    untracked_repo: PathBuf,
     since: String,
     head: String,
     expected_patch: PathBuf,
     marker: PathBuf,
     global_cfg: PathBuf,
     system_cfg: PathBuf,
+    home_dir: PathBuf,
+    xdg_dir: PathBuf,
+}
+
+fn write_hostile_env_files(
+    clean_patch: &str,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+) {
+    let env_dir = tempfile::tempdir().unwrap();
+    let global_cfg = env_dir.path().join("global.gitconfig");
+    let system_cfg = env_dir.path().join("system.gitconfig");
+    let home_dir = env_dir.path().join("host-home");
+    let xdg_dir = env_dir.path().join("host-xdg");
+    let expected_patch = env_dir.path().join("clean.patch");
+    std::fs::write(&expected_patch, clean_patch).unwrap();
+    // Invalid syntax in both global and system configs gives an immediate exit-128
+    // consequence if either file is mistakenly read despite GIT_CONFIG_GLOBAL/NOSYSTEM.
+    std::fs::write(&global_cfg, "[broken-global-config\n").unwrap();
+    std::fs::write(&system_cfg, "[broken-system-config\n").unwrap();
+    std::fs::create_dir_all(home_dir.join(".config/git")).unwrap();
+    std::fs::create_dir_all(xdg_dir.join("git")).unwrap();
+    std::fs::write(home_dir.join(".gitconfig"), "[broken-home-config\n").unwrap();
+    std::fs::write(home_dir.join(".config/git/ignore"), "draft.txt\n").unwrap();
+    std::fs::write(home_dir.join(".config/git/attributes"), "* -diff\n").unwrap();
+    std::fs::write(xdg_dir.join("git/config"), "[broken-xdg-config\n").unwrap();
+    std::fs::write(xdg_dir.join("git/ignore"), "draft.txt\n").unwrap();
+    std::fs::write(xdg_dir.join("git/attributes"), "* -diff\n").unwrap();
+    (
+        env_dir,
+        global_cfg,
+        system_cfg,
+        home_dir,
+        xdg_dir,
+        expected_patch,
+    )
 }
 
 fn seed_hostile_read_fixture() -> HostileReadFixture {
@@ -891,6 +935,12 @@ fn seed_hostile_read_fixture() -> HostileReadFixture {
         ("color.ui", "always"),
         ("color.diff", "always"),
         ("color.status", "always"),
+        ("core.bigFileThreshold", "1"),
+        ("core.abbrev", "40"),
+        ("diff.statNameWidth", "10"),
+        ("diff.statGraphWidth", "5"),
+        ("diff.srcPrefix", "OLD/"),
+        ("diff.dstPrefix", "NEW/"),
     ] {
         git(&repo, &["config", "--local", k, v]);
     }
@@ -910,34 +960,28 @@ fn seed_hostile_read_fixture() -> HostileReadFixture {
     );
     std::fs::write(filter_repo.join("tracked.txt"), "after\n").unwrap();
 
-    let env_dir = tempfile::tempdir().unwrap();
-    let global_cfg = env_dir.path().join("global.gitconfig");
-    let system_cfg = env_dir.path().join("system.gitconfig");
-    let expected_patch = env_dir.path().join("clean.patch");
-    std::fs::write(&expected_patch, &clean_patch).unwrap();
-    std::fs::write(
-        &global_cfg,
-        "[diff]\n\tinterHunkContext = 80\n\torderFile = /nonexistent/global-order\n\tcontext = 40\n\tnoprefix = true\n\tmnemonicPrefix = true\n\trelative = true\n[color]\n\tui = always\n\tdiff = always\n[filter \"lfs\"]\n\tclean = false\n",
-    )
-    .unwrap();
-    std::fs::write(
-        &system_cfg,
-        "[diff]\n\torderFile = /nonexistent/system-order\n\talgorithm = patience\n",
-    )
-    .unwrap();
+    let (untracked_dir, untracked_repo, _) = init_repo_on_main();
+    std::fs::write(untracked_repo.join("draft.txt"), "untracked-draft\n").unwrap();
+
+    let (env_dir, global_cfg, system_cfg, home_dir, xdg_dir, expected_patch) =
+        write_hostile_env_files(&clean_patch);
 
     HostileReadFixture {
         _repo_dir: repo_dir,
         _filter_dir: filter_dir,
+        _untracked_dir: untracked_dir,
         _env_dir: env_dir,
         app,
         filter_repo,
+        untracked_repo,
         since,
         head,
         expected_patch,
         marker,
         global_cfg,
         system_cfg,
+        home_dir,
+        xdg_dir,
     }
 }
 
@@ -958,6 +1002,10 @@ fn spawn_hostile_env_child(fx: &HostileReadFixture) {
         .env(HOSTILE_ENV_HEAD, &fx.head)
         .env(HOSTILE_ENV_PATCH, &fx.expected_patch)
         .env(HOSTILE_ENV_MARKER, &fx.marker)
+        .env(HOSTILE_ENV_UNTRACKED, &fx.untracked_repo)
+        .env("HOME", &fx.home_dir)
+        .env("XDG_CONFIG_HOME", &fx.xdg_dir)
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
         .env("GIT_CONFIG", "/dev/null")
         .env("GIT_CONFIG_GLOBAL", &fx.global_cfg)
         .env("GIT_CONFIG_SYSTEM", &fx.system_cfg)
@@ -1012,6 +1060,49 @@ fn gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env() {
     let expected_patch =
         std::fs::read_to_string(std::env::var_os(HOSTILE_ENV_PATCH).unwrap()).unwrap();
     let marker = PathBuf::from(std::env::var_os(HOSTILE_ENV_MARKER).unwrap());
+    let untracked_repo = PathBuf::from(std::env::var_os(HOSTILE_ENV_UNTRACKED).unwrap());
+
+    // 1. Inherited XDG_CONFIG_HOME/git/ignore and HOME/.config/git/ignore must NOT
+    //    hide untracked `draft.txt` from engine status or candidate_reading.
+    assert_eq!(
+        crate::engine::worktree::read_tree_with_excludes_under(
+            &untracked_repo,
+            crate::engine::worktree::Untracked::All,
+            &[],
+            brokkr_hands::hands::HandsBoundary::Namespace,
+        ),
+        crate::engine::worktree::TreeReading::Dirty
+    );
+    assert_eq!(
+        crate::engine::decide::candidate_reading(
+            &untracked_repo,
+            &[],
+            brokkr_hands::hands::HandsBoundary::Namespace,
+        ),
+        crate::engine::decide::CandidateReading::Unclean
+    );
+
+    // 2. Inherited GIT_TEST_ASSUME_DIFFERENT_OWNER=1 must be scrubbed so an owned
+    //    repo still reads under Namespace / Ownership trust.
+    assert_eq!(
+        observe_git_diff(&app, Some(&since), GitTrust::Ownership),
+        GitDiffObservation::Delta {
+            current_head: head.clone(),
+            changed_files: vec!["app/note.txt".into()],
+            patch: PatchObservation::Complete,
+        }
+    );
+
+    // 3. System attributes file is disabled by GIT_ATTR_NOSYSTEM=1.
+    let sys_attr =
+        brokkr_hands::hands::git_command_for(&app, brokkr_hands::hands::HandsBoundary::Namespace)
+            .args(["var", "GIT_ATTR_SYSTEM"])
+            .output()
+            .unwrap();
+    assert!(
+        !sys_attr.status.success(),
+        "system attributes must be disabled by GIT_ATTR_NOSYSTEM=1"
+    );
 
     assert!(check_content_filters(&filter_repo, GitTrust::Container).is_err());
     assert!(!is_worktree_clean(&filter_repo, GitTrust::Container));

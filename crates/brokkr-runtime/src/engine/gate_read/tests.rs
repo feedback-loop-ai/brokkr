@@ -203,8 +203,8 @@ fn gate_read_git_hardens_every_trust_path() {
                             bytes,
                             b"GIT_CONFIG_NOSYSTEM"
                                 | b"GIT_CONFIG_GLOBAL"
+                                | b"GIT_ATTR_NOSYSTEM"
                                 | b"GIT_NO_LAZY_FETCH"
-                                | b"GIT_TEST_ASSUME_DIFFERENT_OWNER"
                         ),
                         "unexpected GIT_* env var {key:?} in {envs:?}"
                     );

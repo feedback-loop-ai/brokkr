@@ -1797,3 +1797,117 @@ fn preflight_refuses_local_clean_filter_under_ambient_git_config_dev_null() {
     );
     assert!(!marker.exists(), "local clean filter must not execute");
 }
+
+#[test]
+fn preflight_ignores_invalid_host_config_without_bound_filter_and_refuses_typed_when_bound() {
+    let dir = test_tempdir();
+    let bad_cfg = dir.path().join("invalid.gitconfig");
+    std::fs::write(&bad_cfg, "[broken-host-config\n").unwrap();
+
+    let empty_cfg = dir.path().join("empty.gitconfig");
+    std::fs::write(&empty_cfg, "").unwrap();
+
+    let lfs_cfg = dir.path().join("lfs.gitconfig");
+    std::fs::write(&lfs_cfg, "[filter \"lfs\"]\n\tclean = cat\n").unwrap();
+
+    let sentinel_cfg = dir.path().join("sentinel.gitconfig");
+    std::fs::write(&sentinel_cfg, "[filter \"set\"]\n\tclean = cat\n").unwrap();
+
+    let host_cmd = |repo: &Path, cfg: &Path| {
+        let mut cmd = git_in_worktree(repo);
+        cmd.env_remove("GIT_CONFIG_SYSTEM")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", cfg);
+        cmd
+    };
+
+    // 1. Empty repo (no tracked/untracked files) succeeds even with invalid host config.
+    let empty_repo = dir.path().join("empty-repo");
+    std::fs::create_dir(&empty_repo).unwrap();
+    init_repo_without_identity(&empty_repo);
+    assert!(refuse_bound_host_content_filters_with(
+        || git_in_worktree(&empty_repo),
+        || host_cmd(&empty_repo, &bad_cfg),
+    )
+    .is_ok());
+
+    // 2. Plain repo (files present, no filter attr) succeeds even with invalid host config.
+    let plain_repo = dir.path().join("plain-repo");
+    std::fs::create_dir(&plain_repo).unwrap();
+    init_repo_without_identity(&plain_repo);
+    std::fs::write(plain_repo.join("app.txt"), "hello\n").unwrap();
+    assert!(refuse_bound_host_content_filters_with(
+        || git_in_worktree(&plain_repo),
+        || host_cmd(&plain_repo, &bad_cfg),
+    )
+    .is_ok());
+
+    // 3. Repo with bound `*.bin filter=lfs`:
+    //    - invalid host config -> HostConfigUnreadable (NOT exit-128 GitFailed),
+    //    - host config defining filter.lfs.clean -> ContentFilterConfigured,
+    //    - clean host config with no filters -> Ok(()).
+    let lfs_repo = dir.path().join("lfs-repo");
+    std::fs::create_dir(&lfs_repo).unwrap();
+    init_repo_without_identity(&lfs_repo);
+    std::fs::write(lfs_repo.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+    std::fs::write(lfs_repo.join("asset.bin"), "data\n").unwrap();
+
+    let err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&lfs_repo),
+        || host_cmd(&lfs_repo, &bad_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::HostConfigUnreadable { ref detail } if !detail.is_empty()),
+        "expected HostConfigUnreadable, got {err:?}"
+    );
+    assert!(
+        err.to_string()
+            .starts_with("snapshot refused because host git config could not be read: "),
+        "unexpected Display text: {err}"
+    );
+
+    let bound_err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&lfs_repo),
+        || host_cmd(&lfs_repo, &lfs_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(bound_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.lfs.clean"),
+        "expected ContentFilterConfigured(filter.lfs.clean), got {bound_err:?}"
+    );
+
+    assert!(refuse_bound_host_content_filters_with(
+        || git_in_worktree(&lfs_repo),
+        || host_cmd(&lfs_repo, &empty_cfg),
+    )
+    .is_ok());
+
+    // 4. Repo binding `*.bin filter=other` while host defines only `lfs` -> Ok(()).
+    let other_repo = dir.path().join("other-repo");
+    std::fs::create_dir(&other_repo).unwrap();
+    init_repo_without_identity(&other_repo);
+    std::fs::write(other_repo.join(".gitattributes"), "*.bin filter=other\n").unwrap();
+    std::fs::write(other_repo.join("asset.bin"), "data\n").unwrap();
+    assert!(refuse_bound_host_content_filters_with(
+        || git_in_worktree(&other_repo),
+        || host_cmd(&other_repo, &lfs_cfg),
+    )
+    .is_ok());
+
+    // 5. Repo with boolean `*.bin filter` (`set`) and host `filter.set.clean` -> refused.
+    let set_repo = dir.path().join("set-repo");
+    std::fs::create_dir(&set_repo).unwrap();
+    init_repo_without_identity(&set_repo);
+    std::fs::write(set_repo.join(".gitattributes"), "*.bin filter\n").unwrap();
+    std::fs::write(set_repo.join("asset.bin"), "data\n").unwrap();
+    let set_err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&set_repo),
+        || host_cmd(&set_repo, &sentinel_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(set_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.set.clean"),
+        "expected ContentFilterConfigured(filter.set.clean), got {set_err:?}"
+    );
+}
