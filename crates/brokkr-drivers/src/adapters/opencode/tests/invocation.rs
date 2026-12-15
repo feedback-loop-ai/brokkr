@@ -734,12 +734,7 @@ impl PostTurnDeclineFixture {
         }
     }
 
-    fn write_fake(root: &Path) -> std::path::PathBuf {
-        executable(
-            root,
-            "fake-opencode",
-            &format!(
-                r#"#!/bin/sh
+    const FAKE_OPENCODE_TEMPLATE: &str = r#"#!/bin/sh
 set -eu
 ROOT="{root}"
 case "$1" in
@@ -756,6 +751,11 @@ case "$1" in
     fi
     if [ -f "$ROOT/version-over-cap" ]; then
         while true; do printf 'opencode v2.5.1-padding-padding-padding-padding\n'; done
+    fi
+    if [ -f "$ROOT/version-sigterm-held-stdout" ]; then
+        sleep 30 </dev/null 2>/dev/null &
+        printf '%s\n' "$!" >> "$ROOT/held.pids"
+        kill -TERM $$
     fi
     [ -f "$ROOT/version-sigkill" ] && kill -KILL $$
     [ -f "$ROOT/version-sigterm" ] && kill -TERM $$
@@ -830,11 +830,15 @@ run)
     cat "$ROOT/warm.ndjson"
     ;;
 esac
-"#,
-                root = root.display(),
-                resume_id = RESUME_ID,
-            ),
-        )
+"#;
+
+    fn write_fake(root: &Path) -> std::path::PathBuf {
+        let script = Self::FAKE_OPENCODE_TEMPLATE
+            .replace("{root}", &root.display().to_string())
+            .replace("{resume_id}", RESUME_ID)
+            .replace("{{", "{")
+            .replace("}}", "}");
+        executable(root, "fake-opencode", &script)
     }
 
     fn context<'a>(&'a self, bindings: &'a [secret::BoundSecret]) -> LaunchContext<'a> {
@@ -1128,7 +1132,8 @@ fn opencode_cold_config_warning_survives_a_masked_preflight_decline() {
 fn opencode_post_turn_export_with_held_stderr_declines_as_unreadable() {
     let fixture = PostTurnDeclineFixture::new();
     let ctx = fixture.context(&[]);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let deadline = brokkr_protocol::process::MonoInstant::now()
+        .saturating_add(std::time::Duration::from_millis(500));
     let error = fixture.invoke_declined_until(&ctx, "post-export-held-stderr", Some(deadline));
     assert!(matches!(error, TurnError::Export), "{error:?}");
 }
@@ -1142,7 +1147,7 @@ impl PostTurnDeclineFixture {
         &self,
         ctx: &LaunchContext<'_>,
         flag: &str,
-        attempt_deadline: Option<std::time::Instant>,
+        attempt_deadline: Option<brokkr_protocol::process::MonoInstant>,
     ) -> TurnError {
         let marker = self.root.join(flag);
         fs::write(&marker, "").unwrap();
@@ -1361,7 +1366,8 @@ fn opencode_version_probe_stderr_capture_failure_refuses_retryably_without_run()
 #[test]
 fn opencode_post_turn_export_with_held_stdout_declines_and_retracts_promptly() {
     use crate::drivers::tests::helpers::run_bounded;
-    use std::time::{Duration, Instant};
+    use brokkr_protocol::process::MonoInstant;
+    use std::time::Duration;
 
     run_bounded(
         Duration::from_secs(5),
@@ -1369,8 +1375,8 @@ fn opencode_post_turn_export_with_held_stdout_declines_and_retracts_promptly() {
         || {
             let fixture = PostTurnDeclineFixture::new();
             let ctx = fixture.context(&[]);
-            let started = Instant::now();
-            let attempt_deadline = started + Duration::from_millis(500);
+            let started = MonoInstant::now();
+            let attempt_deadline = started.saturating_add(Duration::from_millis(500));
             let err = fixture.invoke_declined_until(
                 &ctx,
                 "post-export-held-stdout",
@@ -1385,7 +1391,7 @@ fn opencode_post_turn_export_with_held_stdout_declines_and_retracts_promptly() {
                 "opencode export timed out before finishing"
             );
             assert!(
-                started.elapsed() < Duration::from_secs(3),
+                MonoInstant::now().saturating_duration_since(started) < Duration::from_secs(3),
                 "post-turn decline and retraction must finish promptly at attempt_deadline"
             );
         },
@@ -1606,7 +1612,9 @@ fn opencode_signalled_version_probe_refuses_retryably_without_spawning_run() {
     for (flag, sig) in [
         ("version-sigkill", libc::SIGKILL),
         ("version-sigterm", libc::SIGTERM),
+        ("version-sigterm-held-stdout", libc::SIGTERM),
     ] {
+        let started = brokkr_protocol::process::MonoInstant::now();
         let expected_msg =
             format!("opencode version probe halted before exiting: terminated by signal {sig}");
         let err = refused_version_probe_with_invalid_config(
@@ -1614,6 +1622,8 @@ fn opencode_signalled_version_probe_refuses_retryably_without_spawning_run() {
             observed_version_clean,
             &expected_msg,
         );
+        let elapsed =
+            brokkr_protocol::process::MonoInstant::now().saturating_duration_since(started);
         assert!(
             matches!(
                 err,
@@ -1621,6 +1631,10 @@ fn opencode_signalled_version_probe_refuses_retryably_without_spawning_run() {
                     if seen == sig
             ),
             "{flag}: unexpected error: {err:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{flag}: signalled probe must refuse well before the 5 s deadline (took {elapsed:?})"
         );
     }
 }

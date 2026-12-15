@@ -644,7 +644,15 @@ disables free models. [Controller's record](../evidence/adapters/opencode-cli-2-
 
 The engine builds a fresh HOME and XDG directories, writes a disabled
 service.json before making the config folder read-only, and gives
-each invocation `--standalone` and `--print-logs`. The PTY sockets live
+each invocation `--standalone` and `--print-logs`. Before launching a
+turn, the driver probes `opencode --standalone --print-logs --version`
+in the same built environment: an unreadable version token still lets
+the launch proceed under decision 0149 when the probe never spawned or
+exited normally with complete stderr free of configuration warnings,
+whereas a spawned probe that was halted (by a signal, deadline, stdout
+cap or read failure), whose stderr was not read whole, or whose stderr
+carries a configuration normalization warning refuses before any turn
+spawns so a dropped configuration never runs on defaults. The PTY sockets live
 under the seat's private temporary directory. The driver disables
 project and Claude configuration and passes the working directory's
 AGENTS.md as an absolute instruction path when present. A host with
@@ -1577,7 +1585,12 @@ the seat's secret bindings); a same-major unmeasured version or an unreadable
 `--version` answer lets the launch proceed without recording anything new
 (`brokkr doctor` is where it is reported today), and a probe start
 (`EngineMessage::Start` with `probe` set) bypasses the guard so re-measuring
-a new major stays possible. An adapter with no declared MCP shapes is exempt
+a new major stays possible. On `opencode`, that unreadable-version pass
+applies only when the probe never spawned or exited normally with complete
+stderr carrying no configuration warning; a spawned `opencode` probe that was
+halted (by a signal, deadline, stdout cap or stdout read failure) or whose
+stderr was not read whole refuses before any turn spawns so a dropped
+configuration cannot run on defaults. An adapter with no declared MCP shapes is exempt
 from the major-version guard. Other version checks, such as the exact-version
 check on `dsh` hands seats, still run. Drivers that qualify a live rejoin
 reuse the single probe. If the major-version guard admits the launch,
@@ -2170,7 +2183,11 @@ the same shared rule once on the executable it is about to spawn: a different
 major version anywhere in the record refuses the launch before any session
 process starts (except on a probe start, so re-measuring a new major stays
 possible), while an unmeasured same-major version or an unreadable `--version`
-answer still launches without recording anything new. An adapter with no
+answer still launches without recording anything new. On `opencode`, that
+unreadable-version pass covers only a probe that never spawned or exited
+normally with complete stderr free of configuration warnings; a spawned
+`opencode` probe that was halted (signal, deadline, stdout cap or read
+failure) or whose stderr was not read whole refuses before any turn spawns. An adapter with no
 declared shapes (`legacy`, `inapplicable`, or none) seals none and is exempt
 from the major-version guard (spawning no `--version` probe for the major
 guard; `dsh` hands seats still take their own exact-version probe, and live

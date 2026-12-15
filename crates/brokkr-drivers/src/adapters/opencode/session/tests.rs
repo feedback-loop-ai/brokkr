@@ -22,7 +22,7 @@ exit 0
 exec sleep 30
 ",
     );
-    let far = Instant::now() + Duration::from_secs(5);
+    let far = MonoInstant::now().saturating_add(Duration::from_secs(5));
     let spawn = |bin: &str| {
         let mut cmd = std::process::Command::new(bin);
         cmd.stdin(std::process::Stdio::null())
@@ -51,7 +51,7 @@ exec sleep 30
         &mut child,
         stderr,
         BoundedStdout::Complete(b"ok".to_vec()),
-        Instant::now() + Duration::from_millis(20),
+        MonoInstant::now().saturating_add(Duration::from_millis(20)),
         false,
         "ses_1",
     )
@@ -65,7 +65,7 @@ exec sleep 30
         &mut child,
         capture_reader(std::io::empty()),
         BoundedStdout::Complete(b"ok".to_vec()),
-        Instant::now() + Duration::from_millis(50),
+        MonoInstant::now().saturating_add(Duration::from_millis(50)),
         false,
         "ses_1",
     )
@@ -347,10 +347,8 @@ fn failed_export_classifies_recorded_session_not_found_and_other_stderr() {
     }
 }
 
-#[test]
-fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() {
+fn warm_export_fixture() -> (String, PathBuf, String, Export, Vec<u8>, serde_json::Value) {
     use crate::adapters::opencode::tests::{history_export, RESUME_ID};
-    use serde_json::json;
 
     let before_val = history_export(3);
     let after_val = history_export(6);
@@ -362,8 +360,16 @@ fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() 
     );
     let msg_id = after_val["messages"][4]["id"].as_str().unwrap().to_owned();
     let before_bytes = serde_json::to_vec(&before_val).unwrap();
-    let after_bytes = serde_json::to_vec(&after_val).unwrap();
     let before = Export::read(&before_bytes, &id).unwrap();
+    (id, dir, msg_id, before, before_bytes, after_val)
+}
+
+#[test]
+fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() {
+    use serde_json::json;
+
+    let (id, dir, msg_id, before, before_bytes, after_val) = warm_export_fixture();
+    let after_bytes = serde_json::to_vec(&after_val).unwrap();
 
     assert!(matches!(
         Export::check_warm(
@@ -437,6 +443,30 @@ fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() 
             "expected {expected:?}"
         );
     }
+}
+
+#[test]
+fn check_warm_declines_rewritten_history_with_same_prefix_length() {
+    use super::super::WarmMismatch;
+    use serde_json::json;
+
+    let (id, dir, msg_id, before, _, after_val) = warm_export_fixture();
+    let mut rewritten = after_val.clone();
+    rewritten["messages"][0]["text"] = json!("The code word is FALCON. Reply only OK.");
+    assert_eq!(
+        rewritten["messages"].as_array().unwrap().len(),
+        after_val["messages"].as_array().unwrap().len()
+    );
+    assert!(matches!(
+        Export::check_warm(
+            Ok(serde_json::to_vec(&rewritten).unwrap()),
+            &id,
+            &dir,
+            &before,
+            Some(&msg_id),
+        ),
+        Ok(WarmExport::Declined(WarmMismatch::History))
+    ));
 }
 
 #[test]
@@ -660,12 +690,12 @@ exec sleep 30
         bindings: &[],
         idempotency_key: None,
     };
-    let started = Instant::now();
-    let attempt_end = started + Duration::from_millis(200);
+    let started = MonoInstant::now();
+    let attempt_end = started.saturating_add(Duration::from_millis(200));
     let err = export_bytes(&plan, &ctx, "ses_1", Some(attempt_end)).unwrap_err();
     assert!(matches!(err, TurnError::ExportTimedOut), "{err:?}");
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        MonoInstant::now().saturating_duration_since(started) < Duration::from_secs(2),
         "export must time out promptly at attempt_deadline, not wait 30s"
     );
 
@@ -676,7 +706,7 @@ exec sleep 30
         bin: &missing_bin,
         ..ctx
     };
-    let expired = Instant::now();
+    let expired = MonoInstant::now();
     let err = export_bytes(&plan, &missing_ctx, "ses_1", Some(expired)).unwrap_err();
     assert!(matches!(err, TurnError::ExportTimedOut), "{err:?}");
 }
@@ -717,9 +747,9 @@ fn ten_second_attempt_spawns_export_within_remaining_budget_minus_reserve() {
     // the export gets the remaining 700 ms, is spawned, and finishes cleanly.
     let attempt_length = Duration::from_secs(10);
     let turn_elapsed = Duration::from_millis(8_800);
-    let now = Instant::now();
-    let watchdog = now + (attempt_length - turn_elapsed);
-    let usable = usable_deadline(watchdog, now);
+    let now = MonoInstant::now();
+    let watchdog = now.saturating_add(attempt_length - turn_elapsed);
+    let usable = usable_deadline(watchdog);
     assert_eq!(
         usable.saturating_duration_since(now),
         Duration::from_millis(1_200) - WATCHDOG_RESERVE

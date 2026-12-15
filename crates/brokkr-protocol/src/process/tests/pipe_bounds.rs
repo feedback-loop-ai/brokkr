@@ -121,7 +121,7 @@ fn stdout_is_not_read_past_its_bound_whatever_is_ready() {
     for _ in 0..2 {
         lines.send(Stdout::Line("x\n".into()), 1).unwrap();
     }
-    *process.deadline.as_mut().unwrap() = crate::process::deadline::Deadline::Mono {
+    *process.deadline.as_mut().unwrap() = crate::process::deadline::Deadline {
         kill: crate::process::deadline::MonoInstant::from_duration(Duration::ZERO),
         armed: Duration::from_secs(1),
     };

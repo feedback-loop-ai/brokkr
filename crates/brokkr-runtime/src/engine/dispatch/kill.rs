@@ -15,10 +15,10 @@
 //! renewed round or its tree's settlement ends it (fix round 0106b1r12, S1).
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brokkr_protocol::adapter_data::{AdapterKind, ATTEMPT_DEADLINE_MONO_MS};
-use brokkr_protocol::process::{By, DriverProcess, SpawnEnv, SpawnError};
+use brokkr_protocol::process::{By, DriverProcess, MonoInstant, SpawnEnv, SpawnError};
 use serde_json::Value;
 use time::OffsetDateTime;
 
@@ -41,19 +41,19 @@ pub(in crate::engine) struct Unbounded {
 pub(in crate::engine) struct ProbeDeadline {
     /// On the engine's clock: what the fork reads.
     pub(in crate::engine) ends: OffsetDateTime,
-    /// On the monotonic clock: where the probe's watchdog kills.
-    pub(in crate::engine) kill: Instant,
+    /// On `CLOCK_MONOTONIC`: where the probe's watchdog kills.
+    pub(in crate::engine) kill: MonoInstant,
 }
 
 impl ProbeDeadline {
-    /// `length` after the probe began: `began` on the monotonic clock, read
-    /// before `now` on the engine's, so a pause between the two readings
+    /// `length` after the probe began: `began` on `CLOCK_MONOTONIC`, read
+    /// before `now` on the engine's clock, so a pause between the two readings
     /// moves the kill earlier, never later.
-    /// A length the monotonic clock cannot carry past `began` is refused
+    /// A length `CLOCK_MONOTONIC` cannot carry past `began` is refused
     /// in its own words before anything is held or dispatched, never
     /// added unchecked, which would panic (fix round 0106b1r10, H4).
     pub(in crate::engine) fn begun(
-        began: Instant,
+        began: MonoInstant,
         now: OffsetDateTime,
         length: Duration,
     ) -> Result<Self, Unbounded> {

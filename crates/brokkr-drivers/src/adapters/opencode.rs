@@ -1,7 +1,7 @@
 //! Fold opencode stream rows and verify the completed turn against its export.
 
+use brokkr_protocol::process::MonoInstant;
 use std::path::Path;
-use std::time::Instant;
 
 use brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND;
 use serde_json::{json, Map, Value};
@@ -225,7 +225,7 @@ pub(crate) fn invoke(
     mut plan: Plan,
     ctx: &LaunchContext<'_>,
     observed_version: Option<String>,
-    attempt_deadline: Option<Instant>,
+    attempt_deadline: Option<MonoInstant>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, TurnError> {
     let (outcome, started) = track_launch(emit, |emit| {
@@ -252,7 +252,7 @@ fn invoke_turn(
     plan: &mut Plan,
     ctx: &LaunchContext<'_>,
     observed_version: Option<String>,
-    attempt_deadline: Option<Instant>,
+    attempt_deadline: Option<MonoInstant>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, TurnError> {
     let proof = session::TurnProof::prepare(plan, ctx, observed_version, attempt_deadline)?;

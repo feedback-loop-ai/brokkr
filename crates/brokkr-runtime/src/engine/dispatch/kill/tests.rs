@@ -1,8 +1,9 @@
 //! A probe's kill is its deadline's own instant (fix round 0106b1r9, E1).
 
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use brokkr_protocol::process::MonoInstant;
 use time::OffsetDateTime;
 
 use super::{ProbeDeadline, Unbounded};
@@ -13,7 +14,7 @@ use super::{ProbeDeadline, Unbounded};
 fn a_timeout_past_the_clock_is_refused_by_name_not_added() {
     let start = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
     let length = Duration::from_secs(u64::MAX);
-    let refused = ProbeDeadline::begun(Instant::now(), start, length).unwrap_err();
+    let refused = ProbeDeadline::begun(MonoInstant::now(), start, length).unwrap_err();
     assert_eq!(refused, Unbounded { seconds: u64::MAX });
     assert_eq!(
         refused.to_string(),
@@ -28,11 +29,11 @@ fn a_timeout_past_the_clock_is_refused_by_name_not_added() {
 /// found left, the length the kill's words name, shrinks with it.
 #[test]
 fn a_pause_between_the_clock_samples_leaves_the_kill_at_the_deadline() {
-    let began = Instant::now();
+    let began = MonoInstant::now();
     let start = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
     let deadline = ProbeDeadline::begun(began, start, Duration::from_secs(2)).unwrap();
     assert_eq!(deadline.ends, start + time::Duration::seconds(2));
-    assert_eq!(deadline.kill, began + Duration::from_secs(2));
+    assert_eq!(deadline.kill, began.saturating_add(Duration::from_secs(2)));
     // Each reading of the engine's clock comes 700 ms after the last.
     let reads = AtomicI64::new(0);
     let now = || start + time::Duration::milliseconds(700 * reads.fetch_add(1, Ordering::SeqCst));
@@ -40,7 +41,7 @@ fn a_pause_between_the_clock_samples_leaves_the_kill_at_the_deadline() {
     let by = deadline.watched(&left);
     assert_eq!((by.left)(), Some(Duration::from_secs(2)));
     assert_eq!((by.left)(), Some(Duration::from_millis(1_300)));
-    assert_eq!(by.kill, began + Duration::from_secs(2));
+    assert_eq!(by.kill, began.saturating_add(Duration::from_secs(2)));
     assert_eq!((by.left)(), Some(Duration::from_millis(600)));
     assert_eq!((by.left)(), None);
     assert_eq!(by.kill, deadline.kill);

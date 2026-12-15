@@ -53,8 +53,8 @@ mod tree;
 pub mod usage;
 
 use attempts::{Attempt, Unspawned};
-pub use deadline::{instant_from_monotonic_ms, By};
 use deadline::{Arm, Deadline, ForkDeadlineError, ForkedDeadline};
+pub use deadline::{By, MonoInstant};
 pub use env::SpawnEnv;
 pub use evidence::{DriverStderr, Evidence};
 pub use launched::Launched;

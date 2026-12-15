@@ -9,7 +9,9 @@
 //! [`assess_harness_versions`] rule answers
 //! [`VersionCompatibility::Incompatible`].
 
-use std::{collections::BTreeMap, ffi::OsString, path::Path, time::Instant};
+use std::{collections::BTreeMap, ffi::OsString, path::Path};
+
+use brokkr_protocol::process::MonoInstant;
 
 use serde_json::Value;
 
@@ -32,7 +34,7 @@ pub(crate) enum VersionProbeTarget<'a> {
         workdir: &'a Path,
         env: &'a BTreeMap<String, OsString>,
         args: &'a [&'a str],
-        attempt_deadline: Option<Instant>,
+        attempt_deadline: Option<MonoInstant>,
     },
 }
 

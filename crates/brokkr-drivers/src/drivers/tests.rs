@@ -2016,33 +2016,41 @@ fn a_kept_rule_requires_a_descriptor_standing() {
 
 #[test]
 fn opencode_attempt_deadline_uses_shared_watchdog_instant_and_fixed_reserve() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
-    use brokkr_protocol::process::{DriverProcess, SpawnEnv};
+    use brokkr_protocol::process::{DriverProcess, MonoInstant, SpawnEnv};
     use serde_json::json;
 
     use super::opencode::{attempt_deadline_from_input, usable_deadline, WATCHDOG_RESERVE};
 
     assert_eq!(WATCHDOG_RESERVE, Duration::from_millis(500));
 
-    let now = Instant::now();
+    let now = MonoInstant::from_millis(10_000);
     // 10 s attempt with 8.8 s elapsed (1.2 s left): export gets 700 ms (1200 ms - 500 ms reserve).
-    let watchdog = now + Duration::from_millis(1200);
+    let watchdog = now.saturating_add(Duration::from_millis(1_200));
     assert_eq!(
-        usable_deadline(watchdog, now),
-        now + Duration::from_millis(700)
+        usable_deadline(watchdog).saturating_duration_since(now),
+        Duration::from_millis(700)
     );
     // Fresh 10 s attempt: export gets everything before the 500 ms reserve (9.5 s).
     assert_eq!(
-        usable_deadline(now + Duration::from_secs(10), now),
-        now + Duration::from_millis(9500)
+        usable_deadline(now.saturating_add(Duration::from_secs(10))).saturating_duration_since(now),
+        Duration::from_millis(9_500)
     );
-    // Less than the reserve remaining clamps cleanly to `now`.
-    assert_eq!(usable_deadline(now + Duration::from_millis(400), now), now);
-    assert_eq!(usable_deadline(now, now), now);
+    // Less than the reserve remaining yields zero remaining past `now`.
+    assert_eq!(
+        usable_deadline(now.saturating_add(Duration::from_millis(400)))
+            .saturating_duration_since(now),
+        Duration::ZERO
+    );
+    assert_eq!(
+        usable_deadline(now).saturating_duration_since(now),
+        Duration::ZERO
+    );
 
-    // Input decoding: absent or non-u64 values yield None; valid monotonic ms yields watchdog - reserve.
+    // Input decoding: absent or non-u64 values yield None; valid monotonic ms
+    // decodes directly on CLOCK_MONOTONIC without sampling any clock or clamping.
     assert_eq!(attempt_deadline_from_input(&json!({})), None);
     assert_eq!(
         attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: "2000"})),
@@ -2053,27 +2061,30 @@ fn opencode_attempt_deadline_uses_shared_watchdog_instant_and_fixed_reserve() {
         None
     );
     let dir = tempfile::tempdir().unwrap();
-    let before = Instant::now();
+    let eight_days = Duration::from_secs(8 * 24 * 60 * 60);
     let proc = DriverProcess::spawn(
         &["true".into()],
         dir.path(),
-        Some(Duration::from_secs(4)),
+        Some(eight_days),
         &SpawnEnv::Inherit,
     )
     .unwrap();
-    let after_spawn = Instant::now();
-    let encoded = proc.deadline_mono_ms().expect("armed deadline");
-    let before_decode = Instant::now();
-    let decoded = attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: encoded}))
-        .expect("valid attempt_deadline_mono_ms must decode");
-    let decode_span = before_decode.elapsed();
+    let encoded = proc.deadline_mono_ms().expect("armed 8-day deadline");
+    let input = json!({ATTEMPT_DEADLINE_MONO_MS: encoded});
+    let first = attempt_deadline_from_input(&input).expect("8-day deadline must decode");
+    std::thread::sleep(Duration::from_millis(30));
+    let second = attempt_deadline_from_input(&input).expect("re-decode across pause");
     drop(proc.run_attempt("test", "e", "a", "work", json!({}), |_| {}));
-    let tolerance = Duration::from_millis(5);
-    let min_expected = before + Duration::from_secs(4) - WATCHDOG_RESERVE;
-    let max_expected = after_spawn + Duration::from_secs(4) - WATCHDOG_RESERVE;
+    // G1: Decoding across a pause leaves the exact same CLOCK_MONOTONIC instant.
+    assert_eq!(first, second);
+    assert_eq!(
+        first,
+        MonoInstant::from_millis(encoded).saturating_sub(WATCHDOG_RESERVE)
+    );
+    // G2: An 8-day authored timeout is not clamped to 7 days.
     assert!(
-        decoded + decode_span + tolerance >= min_expected && decoded <= max_expected + tolerance,
-        "decoded attempt deadline {decoded:?} outside [{min_expected:?}, {max_expected:?}]          (spawn {:?}, decode {decode_span:?})",
-        after_spawn.saturating_duration_since(before),
+        first.saturating_duration_since(MonoInstant::now())
+            > Duration::from_secs(7 * 24 * 60 * 60 + 23 * 60 * 60),
+        "8-day deadline was clamped below 8 days: {first:?}"
     );
 }

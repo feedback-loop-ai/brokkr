@@ -1,5 +1,7 @@
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use brokkr_protocol::process::MonoInstant;
 
 use brokkr_core::seat::{
     is_clean_transcript_path, OPENCODE_TRANSCRIPT_KIND, TRANSCRIPT_SOURCE_CAP,
@@ -74,7 +76,7 @@ enum TurnMode {
 
 pub(super) struct TurnProof {
     mode: TurnMode,
-    attempt_deadline: Option<Instant>,
+    attempt_deadline: Option<MonoInstant>,
 }
 
 impl TurnProof {
@@ -82,7 +84,7 @@ impl TurnProof {
         plan: &mut Plan,
         ctx: &LaunchContext<'_>,
         observed_version: Option<String>,
-        attempt_deadline: Option<Instant>,
+        attempt_deadline: Option<MonoInstant>,
     ) -> Result<Self, TurnError> {
         let observed = REJOIN.observed(plan.qualify, observed_version);
         let mode = match plan.offered.clone() {
@@ -252,7 +254,7 @@ pub(super) fn preflight(
     plan: &Plan,
     ctx: &LaunchContext<'_>,
     id: &str,
-    attempt_deadline: Option<Instant>,
+    attempt_deadline: Option<MonoInstant>,
 ) -> Result<Export, TurnError> {
     let bytes = lost::observing(|| export_bytes(plan, ctx, id, attempt_deadline))?;
     let export = Export::read(&bytes, id)?;
@@ -327,7 +329,7 @@ fn export_bytes(
     plan: &Plan,
     ctx: &LaunchContext<'_>,
     id: &str,
-    attempt_deadline: Option<Instant>,
+    attempt_deadline: Option<MonoInstant>,
 ) -> Result<Vec<u8>, TurnError> {
     export_bytes_with(plan, ctx, id, attempt_deadline, ExportLimits::DEFAULT)
 }
@@ -336,10 +338,10 @@ fn export_bytes_with(
     plan: &Plan,
     ctx: &LaunchContext<'_>,
     id: &str,
-    attempt_deadline: Option<Instant>,
+    attempt_deadline: Option<MonoInstant>,
     limits: ExportLimits,
 ) -> Result<Vec<u8>, TurnError> {
-    let started = Instant::now();
+    let started = MonoInstant::now();
     let deadline = bounded_deadline(started, limits.deadline, attempt_deadline);
     if started >= deadline {
         return Err(TurnError::ExportTimedOut);
@@ -366,7 +368,7 @@ fn finish_export(
     child: &mut Spawned,
     stderr: StderrCapture,
     read: BoundedStdout,
-    deadline: Instant,
+    deadline: MonoInstant,
     boxed: bool,
     id: &str,
 ) -> Result<Vec<u8>, TurnError> {
@@ -382,7 +384,7 @@ fn finish_export(
         BoundedStdout::ReadError => Err(TurnError::Export),
     };
     let captured = match &outcome {
-        Ok(_) => stderr.take_within(deadline.saturating_duration_since(Instant::now())),
+        Ok(_) => stderr.take_within(deadline.saturating_duration_since(MonoInstant::now())),
         Err(_) => {
             let _ = stop_harness(child);
             stderr.take(true)

@@ -23,7 +23,9 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use brokkr_protocol::process::MonoInstant;
 
 use super::cpu::{budget_with_affinity, run_with_cpu_budget};
 use super::{
@@ -43,15 +45,15 @@ pub(crate) const VERSION_PROBE_DEADLINE: Duration = Duration::from_secs(5);
 /// (taken before spawn), capped at `local_limit` and clamped inside
 /// `attempt_deadline` when the engine supplied an attempt budget.
 pub(crate) fn bounded_deadline(
-    started: Instant,
+    started: MonoInstant,
     local_limit: Duration,
-    attempt_deadline: Option<Instant>,
-) -> Instant {
-    let cap = match attempt_deadline {
-        Some(end) => end.saturating_duration_since(started).min(local_limit),
-        None => local_limit,
-    };
-    started + cap
+    attempt_deadline: Option<MonoInstant>,
+) -> MonoInstant {
+    let local = started.saturating_add(local_limit);
+    match attempt_deadline {
+        Some(end) => local.min(end),
+        None => local,
+    }
 }
 
 /// Maximum stdout bytes kept from a launch-time `--version` probe (#1240 M2).
@@ -245,7 +247,7 @@ pub(crate) fn observed_version_clean(
     workdir: &Path,
     env: &BTreeMap<String, OsString>,
     bindings: &[secret::BoundSecret],
-    attempt_deadline: Option<Instant>,
+    attempt_deadline: Option<MonoInstant>,
 ) -> CleanVersionProbe {
     observed_version_clean_with(
         command,
@@ -263,7 +265,7 @@ pub(crate) type CleanVersionProbeFn = fn(
     &Path,
     &BTreeMap<String, OsString>,
     &[secret::BoundSecret],
-    Option<Instant>,
+    Option<MonoInstant>,
 ) -> CleanVersionProbe;
 
 pub(crate) type SpawnStderrFn = fn(super::Worker) -> super::WorkerThread;
@@ -274,11 +276,11 @@ pub(crate) fn observed_version_clean_with(
     env: &BTreeMap<String, OsString>,
     bindings: &[secret::BoundSecret],
     limits: VersionProbeLimits,
-    attempt_deadline: Option<Instant>,
+    attempt_deadline: Option<MonoInstant>,
     spawn_stderr: SpawnStderrFn,
 ) -> CleanVersionProbe {
     lost::observing(|| {
-        let started = Instant::now();
+        let started = MonoInstant::now();
         let deadline = bounded_deadline(started, limits.deadline, attempt_deadline);
         let Ok(builder) = harness_command_clean(command, workdir, env, bindings) else {
             return CleanVersionProbe::NotSpawned;
@@ -296,7 +298,7 @@ pub(crate) fn observed_version_clean_with(
         match collect_bounded_version_until(&mut child, deadline, limits.output_cap) {
             Ok(version) => {
                 let captured =
-                    stderr.take_within(deadline.saturating_duration_since(Instant::now()));
+                    stderr.take_within(deadline.saturating_duration_since(MonoInstant::now()));
                 CleanVersionProbe::Spawned {
                     version,
                     stderr: captured,
@@ -369,26 +371,41 @@ fn probe_version_with(
 }
 
 fn collect_bounded_version(child: &mut Spawned, limits: VersionProbeLimits) -> Option<String> {
-    collect_bounded_version_until(child, Instant::now() + limits.deadline, limits.output_cap)
+    let deadline = MonoInstant::now().saturating_add(limits.deadline);
+    collect_bounded_version_until(child, deadline, limits.output_cap)
         .ok()
         .flatten()
 }
 
+fn child_signal(child: &mut Spawned) -> Option<i32> {
+    child.try_wait().ok().flatten().and_then(|s| s.signal())
+}
+
 fn collect_bounded_version_until(
     child: &mut Spawned,
-    deadline: Instant,
+    deadline: MonoInstant,
     output_cap: usize,
 ) -> Result<Option<String>, VersionProbeHalt> {
     let mut stdout = child.stdout.take().expect("piped");
-    let read = read_bounded_pipe(&mut stdout, deadline, output_cap);
+    let wait_readable = pipe_waiter(&mut stdout);
+    let read = read_probe_stdout_with(
+        &mut stdout,
+        wait_readable,
+        || child_signal(child),
+        deadline,
+        output_cap,
+    );
     drop(stdout);
-    finish_bounded_version(child, read, deadline)
+    match read {
+        Ok(outcome) => finish_bounded_version(child, outcome, deadline),
+        Err(signal) => halt_version_probe(child, VersionProbeHalt::Signalled(signal)),
+    }
 }
 
 pub(super) fn finish_bounded_version(
     child: &mut Spawned,
     read: BoundedStdout,
-    deadline: Instant,
+    deadline: MonoInstant,
 ) -> Result<Option<String>, VersionProbeHalt> {
     let bytes = match read {
         BoundedStdout::Complete(bytes) => bytes,
@@ -418,17 +435,21 @@ fn halt_version_probe(
     Err(reason)
 }
 
-pub(crate) fn read_bounded_pipe(
-    stdout: &mut std::process::ChildStdout,
-    deadline: Instant,
-    output_cap: usize,
-) -> BoundedStdout {
+fn pipe_waiter(stdout: &mut std::process::ChildStdout) -> impl FnMut(Duration) -> bool {
     set_nonblocking(stdout.as_fd());
     let fd = stdout.as_raw_fd();
-    let wait_readable = |slice: Duration| {
+    move |slice: Duration| {
         let ms = slice.as_millis().min(50) as i32;
         poll_stdout_readable(fd, ms)
-    };
+    }
+}
+
+pub(crate) fn read_bounded_pipe(
+    stdout: &mut std::process::ChildStdout,
+    deadline: MonoInstant,
+    output_cap: usize,
+) -> BoundedStdout {
+    let wait_readable = pipe_waiter(stdout);
     read_bounded_stdout_with(stdout, wait_readable, deadline, output_cap)
 }
 
@@ -442,45 +463,85 @@ fn poll_stdout_readable(fd: i32, timeout_ms: i32) -> bool {
     unsafe { libc::poll(&mut pfd, 1, timeout_ms) > 0 }
 }
 
+fn read_stdout_step(
+    reader: &mut impl Read,
+    buf: &mut Vec<u8>,
+    output_cap: usize,
+    remaining: Duration,
+    wait_readable: &mut dyn FnMut(Duration) -> bool,
+) -> Option<BoundedStdout> {
+    let mut chunk = [0u8; 1024];
+    match reader.read(&mut chunk) {
+        Ok(0) => Some(BoundedStdout::Complete(std::mem::take(buf))),
+        Ok(n) => {
+            if buf.len() + n > output_cap {
+                return Some(BoundedStdout::ExceededCap);
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            None
+        }
+        Err(err) if err.kind() == ErrorKind::WouldBlock => {
+            let _ = wait_readable(remaining.min(PROBE_POLL_SLICE));
+            None
+        }
+        Err(err) if err.kind() == ErrorKind::Interrupted => None,
+        Err(_) => Some(BoundedStdout::ReadError),
+    }
+}
+
 pub(super) fn read_bounded_stdout_with(
     reader: &mut impl Read,
     mut wait_readable: impl FnMut(Duration) -> bool,
-    deadline: Instant,
+    deadline: MonoInstant,
     output_cap: usize,
 ) -> BoundedStdout {
     let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = deadline.saturating_duration_since(MonoInstant::now());
         if remaining.is_zero() {
             return BoundedStdout::TimedOut;
         }
-        match reader.read(&mut chunk) {
-            Ok(0) => return BoundedStdout::Complete(buf),
-            Ok(n) => {
-                if buf.len() + n > output_cap {
-                    return BoundedStdout::ExceededCap;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-            }
-            Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                let _ = wait_readable(remaining.min(PROBE_POLL_SLICE));
-            }
-            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => return BoundedStdout::ReadError,
+        if let Some(done) =
+            read_stdout_step(reader, &mut buf, output_cap, remaining, &mut wait_readable)
+        {
+            return done;
+        }
+    }
+}
+
+pub(super) fn read_probe_stdout_with(
+    reader: &mut impl Read,
+    mut wait_readable: impl FnMut(Duration) -> bool,
+    mut check_signal: impl FnMut() -> Option<i32>,
+    deadline: MonoInstant,
+    output_cap: usize,
+) -> Result<BoundedStdout, i32> {
+    let mut buf = Vec::new();
+    loop {
+        if let Some(signal) = check_signal() {
+            return Err(signal);
+        }
+        let remaining = deadline.saturating_duration_since(MonoInstant::now());
+        if remaining.is_zero() {
+            return Ok(BoundedStdout::TimedOut);
+        }
+        if let Some(done) =
+            read_stdout_step(reader, &mut buf, output_cap, remaining, &mut wait_readable)
+        {
+            return Ok(done);
         }
     }
 }
 
 pub(crate) fn wait_bounded_exit_with(
     mut try_wait: impl FnMut() -> std::io::Result<Option<ExitStatus>>,
-    deadline: Instant,
+    deadline: MonoInstant,
 ) -> Option<ExitStatus> {
     loop {
         match try_wait() {
             Ok(Some(status)) => return Some(status),
             Ok(None) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+                let remaining = deadline.saturating_duration_since(MonoInstant::now());
                 if remaining.is_zero() {
                     return None;
                 }

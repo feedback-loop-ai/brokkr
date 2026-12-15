@@ -6,13 +6,14 @@ use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use brokkr_protocol::process::MonoInstant;
 use rustix::process::{test_kill_process, Pid};
 
 use super::version::{
     observed_version_bounded, observed_version_clean, observed_version_clean_with,
-    planning_probe_workdir, read_bounded_stdout_with, resolve_program, wait_bounded_exit_with,
-    BoundedStdout, CleanVersionProbe, VersionProbeCommand, VersionProbeLimits,
-    VERSION_PROBE_OUTPUT_CAP,
+    planning_probe_workdir, read_bounded_stdout_with, read_probe_stdout_with, resolve_program,
+    wait_bounded_exit_with, BoundedStdout, CleanVersionProbe, VersionProbeCommand,
+    VersionProbeLimits, VERSION_PROBE_OUTPUT_CAP,
 };
 use crate::adapters::stderr::StderrEnd;
 use crate::drivers::tests::helpers::{executable, shell_quote};
@@ -82,7 +83,7 @@ fn resolve_program_joins_relative_slash_paths_against_absolute_workdir() {
 
 #[test]
 fn read_bounded_stdout_with_handles_retries_errors_deadline_and_cap() {
-    let far = Instant::now() + Duration::from_secs(5);
+    let far = MonoInstant::now().saturating_add(Duration::from_secs(5));
     let mut reader = MockReader(VecDeque::from([
         Step::Err(ErrorKind::Interrupted),
         Step::Err(ErrorKind::WouldBlock),
@@ -118,7 +119,7 @@ fn read_bounded_stdout_with_handles_retries_errors_deadline_and_cap() {
 
     // Expired deadline returns TimedOut immediately without polling or reading,
     // even when bytes+EOF are already ready or WouldBlock would have occurred.
-    let expired = Instant::now();
+    let expired = MonoInstant::now();
     let mut stalled = MockReader(VecDeque::from([Step::Err(ErrorKind::WouldBlock)]));
     assert_eq!(
         read_bounded_stdout_with(
@@ -166,7 +167,7 @@ fn read_bounded_stdout_with_handles_retries_errors_deadline_and_cap() {
         read_bounded_stdout_with(
             &mut trickle,
             |_| panic!("trickle never yields WouldBlock"),
-            Instant::now() + Duration::from_millis(25),
+            MonoInstant::now().saturating_add(Duration::from_millis(25)),
             1024,
         ),
         BoundedStdout::TimedOut
@@ -187,19 +188,19 @@ fn wait_bounded_exit_with_handles_retry_timeout_and_error() {
                 Ok(Some(ok_status))
             }
         },
-        Instant::now() + Duration::from_secs(1),
+        MonoInstant::now().saturating_add(Duration::from_secs(1)),
     );
     assert_eq!(status, Some(ok_status));
     assert_eq!(calls, 2);
 
     // Expired deadline returns None.
-    let timed_out = wait_bounded_exit_with(|| Ok(None), Instant::now());
+    let timed_out = wait_bounded_exit_with(|| Ok(None), MonoInstant::now());
     assert_eq!(timed_out, None);
 
     // Wait error returns None.
     let errored = wait_bounded_exit_with(
         || Err(io::Error::other("wait failed")),
-        Instant::now() + Duration::from_secs(1),
+        MonoInstant::now().saturating_add(Duration::from_secs(1)),
     );
     assert_eq!(errored, None);
 }
@@ -450,28 +451,44 @@ fn observed_version_clean_bounds_stderr_and_joins_slow_drain_on_normal_exit() {
 
 #[test]
 fn bounded_deadline_and_clean_probe_version_cover_all_bounds_and_variants() {
-    let started = Instant::now();
+    let started = MonoInstant::from_millis(50_000);
     let local = Duration::from_secs(30);
 
     // Without an attempt deadline, uses the full local limit.
     assert_eq!(
         super::bounded_deadline(started, local, None),
-        started + local
+        started.saturating_add(local)
     );
     // Long attempt deadline caps at local limit.
     assert_eq!(
-        super::bounded_deadline(started, local, Some(started + Duration::from_secs(3600))),
-        started + local
+        super::bounded_deadline(
+            started,
+            local,
+            Some(started.saturating_add(Duration::from_secs(3600)))
+        ),
+        started.saturating_add(local)
     );
     // Tight attempt deadline clamps to the remaining wall clock.
     assert_eq!(
-        super::bounded_deadline(started, local, Some(started + Duration::from_secs(2))),
-        started + Duration::from_secs(2)
+        super::bounded_deadline(
+            started,
+            local,
+            Some(started.saturating_add(Duration::from_secs(2)))
+        ),
+        started.saturating_add(Duration::from_secs(2))
     );
-    // Exhausted attempt deadline yields zero usable time.
+    // Exhausted or already-past attempt deadline yields no usable time past started.
     assert_eq!(
         super::bounded_deadline(started, local, Some(started)),
         started
+    );
+    assert_eq!(
+        super::bounded_deadline(
+            started,
+            local,
+            Some(started.saturating_sub(Duration::from_secs(5)))
+        ),
+        started.saturating_sub(Duration::from_secs(5))
     );
 
     // CleanVersionProbe::version extracts version only from Spawned.
@@ -514,20 +531,6 @@ printf 'opencode v2.5.1\n'
         format!("terminated by signal {}", libc::SIGKILL)
     );
 
-    // finish_bounded_version maps BoundedStdout::ReadError to Halted(StdoutRead) and stops the child.
-    let sleeper = executable(root, "clean-read-err", "#!/bin/sh\nexec sleep 10\n");
-    let mut cmd = std::process::Command::new(&sleeper);
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let mut child = crate::process::spawned::spawn(&mut cmd).unwrap();
-    let read_err = super::version::finish_bounded_version(
-        &mut child,
-        BoundedStdout::ReadError,
-        Instant::now() + Duration::from_secs(1),
-    );
-    assert_eq!(read_err, Err(super::VersionProbeHalt::StdoutRead));
-
     // Clean probe honours a tight attempt_deadline before the 5 s local limit.
     let hung = executable(
         root,
@@ -536,15 +539,15 @@ printf 'opencode v2.5.1\n'
 exec sleep 10
 ",
     );
-    let t0 = Instant::now();
+    let t0 = MonoInstant::now();
     let probe = observed_version_clean(
         &[hung],
         root,
         &env,
         &[],
-        Some(t0 + Duration::from_millis(200)),
+        Some(t0.saturating_add(Duration::from_millis(200))),
     );
-    let elapsed = t0.elapsed();
+    let elapsed = MonoInstant::now().saturating_duration_since(t0);
     assert!(
         elapsed < Duration::from_secs(2),
         "clean version probe must stop within attempt_deadline (took {elapsed:?})"
@@ -648,5 +651,99 @@ exit 1
                 if matches!(stderr.end(), crate::adapters::stderr::StderrEnd::Eof)
         ),
         "expected Spawned(None, Eof) on normal exit 1, got {probe:?}"
+    );
+}
+
+#[test]
+fn finish_bounded_version_reports_read_error_and_signal_after_stdout_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // finish_bounded_version maps BoundedStdout::ReadError to Halted(StdoutRead) and stops the child.
+    let sleeper = executable(root, "clean-read-err", "#!/bin/sh\nexec sleep 10\n");
+    let mut cmd = std::process::Command::new(&sleeper);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = crate::process::spawned::spawn(&mut cmd).unwrap();
+    let read_err = super::version::finish_bounded_version(
+        &mut child,
+        BoundedStdout::ReadError,
+        MonoInstant::now().saturating_add(Duration::from_secs(1)),
+    );
+    assert_eq!(read_err, Err(super::VersionProbeHalt::StdoutRead));
+
+    // finish_bounded_version also reports Signalled(sig) when stdout reached EOF
+    // before the probe died by a signal.
+    let sig_after_eof = executable(root, "clean-sig-eof", "#!/bin/sh\nkill -TERM $$\n");
+    let mut cmd = std::process::Command::new(&sig_after_eof);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = crate::process::spawned::spawn(&mut cmd).unwrap();
+    let sig_err = super::version::finish_bounded_version(
+        &mut child,
+        BoundedStdout::Complete(Vec::new()),
+        MonoInstant::now().saturating_add(Duration::from_secs(2)),
+    );
+    assert_eq!(
+        sig_err,
+        Err(super::VersionProbeHalt::Signalled(libc::SIGTERM))
+    );
+}
+
+#[test]
+fn observed_version_clean_reports_sigterm_immediately_when_descendant_holds_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let env = std::collections::BTreeMap::new();
+    // G3: A probe killed by SIGTERM while a background descendant holds stdout
+    // refuses immediately with Halted(Signalled(15)) well before the deadline.
+    let mut blocked = MockReader(VecDeque::from([
+        Step::Err(ErrorKind::WouldBlock),
+        Step::Err(ErrorKind::WouldBlock),
+    ]));
+    let mut checks = 0usize;
+    let sig = read_probe_stdout_with(
+        &mut blocked,
+        |_| true,
+        || {
+            checks += 1;
+            (checks >= 2).then_some(libc::SIGTERM)
+        },
+        MonoInstant::now().saturating_add(Duration::from_secs(5)),
+        64,
+    );
+    assert_eq!(sig, Err(libc::SIGTERM));
+
+    let held_pid = root.join("held-stdout.pid");
+    let held_sigterm = executable(
+        root,
+        "clean-sigterm-held-stdout",
+        &format!(
+            "#!/bin/sh\nsleep 10 </dev/null 2>/dev/null &\nprintf %s\n \"$!\" > {}\nkill -TERM $$\n",
+            shell_quote(&held_pid.display().to_string()),
+        ),
+    );
+    let t0 = MonoInstant::now();
+    let probe = observed_version_clean(&[held_sigterm], root, &env, &[], None);
+    let elapsed = MonoInstant::now().saturating_duration_since(t0);
+    if let Ok(pid_text) = std::fs::read_to_string(&held_pid) {
+        if let Ok(raw) = pid_text.trim().parse::<i32>() {
+            if let Some(pid) = Pid::from_raw(raw) {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
+    }
+    assert!(
+        matches!(
+            probe,
+            CleanVersionProbe::Halted(super::VersionProbeHalt::Signalled(sig))
+                if sig == libc::SIGTERM
+        ),
+        "held-stdout SIGTERM must return Halted(Signalled(15)), got {probe:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "held-stdout SIGTERM must refuse well before the 5 s deadline (took {elapsed:?})"
     );
 }

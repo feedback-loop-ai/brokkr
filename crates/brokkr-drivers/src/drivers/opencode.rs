@@ -1,6 +1,7 @@
 //! The provisional opencode driver (decisions 0075, 0150, 0159 and 0160).
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use brokkr_protocol::process::MonoInstant;
 use serde_json::Value;
 
 use super::version_check::VersionProbeTarget;
@@ -29,21 +30,21 @@ pub(crate) fn workspace_tool() -> String {
 /// load. Everything ahead of this reserve belongs to the subcommand.
 pub(crate) const WATCHDOG_RESERVE: Duration = Duration::from_millis(500);
 
-/// Decode the engine watchdog's shared absolute monotonic deadline from the
-/// opencode driver's `Start.input`, subtracting [`WATCHDOG_RESERVE`].
-pub(crate) fn attempt_deadline_from_input(input: &Value) -> Option<Instant> {
+/// Decode the engine watchdog's shared absolute `CLOCK_MONOTONIC` deadline
+/// from the opencode driver's `Start.input`, subtracting [`WATCHDOG_RESERVE`]
+/// without sampling any clock or converting through `std::time::Instant`.
+pub(crate) fn attempt_deadline_from_input(input: &Value) -> Option<MonoInstant> {
     let ms = input
         .get(brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS)?
         .as_u64()?;
-    let watchdog = brokkr_protocol::process::instant_from_monotonic_ms(ms);
-    Some(usable_deadline(watchdog, Instant::now()))
+    Some(usable_deadline(MonoInstant::from_millis(ms)))
 }
 
-/// Compute the subcommand cutoff from the shared watchdog instant and `now`,
-/// reserving only [`WATCHDOG_RESERVE`] for retraction and checkpoint flush.
-pub(crate) fn usable_deadline(watchdog: Instant, now: Instant) -> Instant {
-    let remaining = watchdog.saturating_duration_since(now);
-    now + remaining.saturating_sub(WATCHDOG_RESERVE)
+/// Compute the subcommand cutoff on `CLOCK_MONOTONIC` from the shared watchdog
+/// instant, reserving only [`WATCHDOG_RESERVE`] for retraction and checkpoint
+/// flush.
+pub(crate) fn usable_deadline(watchdog: MonoInstant) -> MonoInstant {
+    watchdog.saturating_sub(WATCHDOG_RESERVE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
