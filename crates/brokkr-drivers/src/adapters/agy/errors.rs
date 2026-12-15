@@ -114,8 +114,9 @@ pub(crate) enum LaunchError {
     )]
     RelativeRoot(DriverRoot),
     #[error(
-        "refusing to invoke the agent CLI: Antigravity CLI is signed out: run `agy` once and \
-         sign in; the login is ~/.gemini/antigravity-cli/antigravity-oauth-token (#1200)"
+        "refusing to invoke the agent CLI: agy is signed out: run `agy` and sign in; \
+         ~/.gemini/antigravity-cli/antigravity-oauth-token or antigravity-oauth-token-unified \
+         (#1200, #1720)"
     )]
     SignedOut,
     /// The engine's HOME could not be made.
