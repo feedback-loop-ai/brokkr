@@ -1,0 +1,80 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-root-session-id",
+  "x-tbh-session-id",
+  "x-tbh-thread-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "main",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "developer",
+    "content": {
+     "elided": "same as cap-bash-default.requests/002.json.body.input[0].content",
+     "chars": 33915,
+     "sha256": "1a0f39e9d8c397c4576a5f6d8807824bca48c6c20c11d911a7d20e845b56823f"
+    }
+   },
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Run ls -1 && id -u && touch made.txt."
+   },
+   {
+    "type": "function_call",
+    "id": "fc_7d160bb0bc69",
+    "call_id": "call_285a9c8fce51",
+    "name": "muse.bash",
+    "arguments": "{\"command\": \"ls -1 && id -u && touch made.txt\", \"description\": \"probe\"}"
+   },
+   {
+    "type": "function_call_output",
+    "call_id": "call_285a9c8fce51",
+    "output": "tool failed: environment failure: bubblewrap setup failed before command execution: bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n\nThe execution environment is broken: the command was never started and every later command will fail the same way. Do not retry and do not fabricate command output; report this environment failure."
+   }
+  ],
+  "instructions": {
+   "elided": "same as requests-shared/instructions.txt",
+   "chars": 64435,
+   "sha256": "c58f7e2fd6983764cb12ddc2e275b2bebfe1ec91880fe48689f95c557c62fa4b"
+  },
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": {
+   "elided": "same as requests-shared/tools.json",
+   "chars": 52417,
+   "sha256": "3a7632134a24af6bcd64279a893b0e1a4adaee4fa853a929a98f9d2f3f6ed29a"
+  },
+  "reasoning": {
+   "effort": "high",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:main:01a269f2-4565-7142-af70-6db32cb8b439",
+  "stream": true
+ }
+}

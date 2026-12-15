@@ -12,12 +12,14 @@ use thiserror::Error;
 mod cpu;
 #[cfg(test)]
 mod cpu_tests;
+#[cfg(test)]
+mod inherit_tests;
 mod version;
 #[cfg(test)]
 mod version_tests;
 
 use cpu::{budget_with_affinity, run_with_cpu_budget};
-pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
+pub(crate) use cpu::{budgeted_output, budgeted_succeeds, Hints};
 pub(crate) use version::{
     observed_version_clean, observed_version_in, planning_probe_workdir, resolve_program,
     VersionCacheGuard,
@@ -63,7 +65,7 @@ pub(super) fn spawn_harness(
     bindings: &[secret::BoundSecret],
 ) -> Result<Spawned, String> {
     let builder = harness_command(command, workdir, env, bindings)?;
-    Ok(spawned(builder, stdin, stdout)?)
+    Ok(spawned(builder, stdin, stdout, Hints::Apply)?)
 }
 
 /// Spawn a harness and start draining its stderr on a fallible, cancellable
@@ -82,6 +84,7 @@ pub(super) fn spawn_draining(
         stdin,
         stdout,
         spawn_stderr_thread,
+        Hints::Apply,
     )?)
 }
 
@@ -165,10 +168,16 @@ impl FoldDisposition {
 }
 
 /// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
-fn spawned(mut builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
+fn spawned(
+    mut builder: Command,
+    stdin: Stdio,
+    stdout: Stdio,
+    hints: Hints,
+) -> Result<Spawned, Unstarted> {
     builder.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
     let child = run_with_cpu_budget(
         builder,
+        hints,
         CpuBudget::detect,
         budget_with_affinity,
         crate::process::spawned::spawn,
@@ -184,8 +193,9 @@ fn spawn_draining_builder(
     spawn_stderr: impl FnOnce(
         Box<dyn FnOnce() + Send + 'static>,
     ) -> std::io::Result<std::thread::JoinHandle<()>>,
+    hints: Hints,
 ) -> Result<(Spawned, StderrCapture), Unstarted> {
-    let mut child = spawned(builder, stdin, stdout)?;
+    let mut child = spawned(builder, stdin, stdout, hints)?;
     // Start draining stderr BEFORE feeding stdin so a large prompt plus a
     // chatty wrapper cannot fill both pipes and deadlock.
     match try_drain_stderr_with(&mut child, spawn_stderr) {
@@ -631,19 +641,47 @@ pub(crate) fn spawn_fed_with(
     spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
 ) -> Result<FedChild, Unstarted> {
     let builder = harness_command_in(command, workdir, env, bindings)?;
-    feed_builder(builder, prompt, spawn_stderr, spawn_prompt)
+    feed_builder(builder, prompt, spawn_stderr, spawn_prompt, Hints::Apply)
 }
 
 /// Feed a child with an engine-built environment through the registered spawn path.
+/// When `inherit` is given, its `FD_CLOEXEC` flag is cleared for that child alone.
 pub(crate) fn spawn_fed_clean(
     command: &[String],
     prompt: &str,
     workdir: &std::path::Path,
     env: &std::collections::BTreeMap<String, std::ffi::OsString>,
     bindings: &[secret::BoundSecret],
+    hints: Hints,
+    inherit: Option<std::os::fd::BorrowedFd<'_>>,
 ) -> Result<FedChild, Unstarted> {
-    let builder = harness_command_clean(command, workdir, env, bindings)?;
-    feed_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
+    let mut builder = harness_command_clean(command, workdir, env, bindings)?;
+    if let Some(fd) = inherit {
+        let raw = fd.as_raw_fd();
+        // SAFETY: `inherit_fd` runs between fork and exec and invokes only
+        // async-signal-safe `fcntl(F_SETFD, 0)` on `raw`, kept live across spawn.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(&mut builder, inherit_fd(raw)) };
+    }
+    feed_builder(
+        builder,
+        prompt,
+        spawn_stderr_thread,
+        spawn_prompt_thread,
+        hints,
+    )
+}
+
+fn inherit_fd(
+    raw: std::os::fd::RawFd,
+) -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
+    move || {
+        // SAFETY: `fcntl(F_SETFD, 0)` is async-signal-safe and validates `raw`
+        // in the kernel without constructing a `BorrowedFd`.
+        if unsafe { libc::fcntl(raw, libc::F_SETFD, 0) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 fn harness_command_clean(
@@ -669,9 +707,11 @@ fn feed_builder(
     prompt: &str,
     spawn_stderr: impl FnOnce(Worker) -> WorkerThread,
     spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
+    hints: Hints,
 ) -> Result<FedChild, Unstarted> {
     let piped = Stdio::piped;
-    let (mut child, stderr) = spawn_draining_builder(builder, piped(), piped(), spawn_stderr)?;
+    let (mut child, stderr) =
+        spawn_draining_builder(builder, piped(), piped(), spawn_stderr, hints)?;
     let pid = child_pid(&child);
     let kill_gate = ChildKillGate::new(pid);
     let stdin = child.stdin.take().expect("piped");
@@ -746,7 +786,7 @@ pub(crate) fn spawn_fed_custom_ready(
     ready: impl FnMut() -> WaitReady + Send + 'static,
 ) -> FedChild {
     let builder = harness_command_in(command, workdir, &[], &[]).unwrap();
-    let mut child = spawned(builder, Stdio::piped(), Stdio::piped()).unwrap();
+    let mut child = spawned(builder, Stdio::piped(), Stdio::piped(), Hints::Apply).unwrap();
     drop(child.stdin.take());
     let stderr = match stderr_override {
         Some(custom) => {

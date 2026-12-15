@@ -175,3 +175,19 @@ fn opencode_override_uses_its_current_name_or_builtin() {
         );
     }
 }
+
+#[test]
+fn muse_binary_override_has_its_own_name_and_default() {
+    let driver = Override::of_driver(AdapterKind::Muse);
+    assert_eq!(driver, Override::MuseBin);
+    assert_eq!(driver.name(), "BROKKR_MUSE_BIN");
+    assert_eq!(driver.retired(), None);
+    assert_eq!(read_with(driver, environment(&[])), Ok("muse".into()));
+    assert_eq!(
+        read_with(
+            driver,
+            environment(&[("BROKKR_MUSE_BIN", "/pinned/muse-bin-1.4.28")])
+        ),
+        Ok("/pinned/muse-bin-1.4.28".into())
+    );
+}

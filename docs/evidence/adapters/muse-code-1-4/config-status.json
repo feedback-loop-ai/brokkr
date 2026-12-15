@@ -1,0 +1,17 @@
+{
+  "generation": "sha256:4138a0d0437728ed36f558f31c29e0faa33f03eb90052c25b205438192ec7169",
+  "pinned_at": "runtime_open",
+  "schema_version": 1,
+  "sources": [
+    {
+      "plane": "defaults",
+      "source_class": "system_file",
+      "state": "absent"
+    },
+    {
+      "plane": "policy",
+      "source_class": "system_file",
+      "state": "absent"
+    }
+  ]
+}

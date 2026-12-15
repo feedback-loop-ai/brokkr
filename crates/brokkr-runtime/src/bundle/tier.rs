@@ -72,10 +72,11 @@ impl From<Boundary> for RealmLaw {
 }
 
 /// Why a site may not seat the provisional model one of its links names.
-/// Each names the seat, the adapter that declares the model provisional,
-/// and which rule fired.
+/// Names the adapter and the provisional admission rule that fired.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProvisionalRefusal {
+    #[error("{adapter} requires every model to be provisional and judges to be empty")]
+    AdapterTier { adapter: String },
     #[error(
         "seat '{seat}' is gate class but link {link} seats model '{model}', which adapter \
          '{adapter}' declares provisional; a provisional model never holds a gate, whatever \
@@ -166,6 +167,14 @@ pub(super) fn admitted(
 ) -> Result<SeatClass, CompileError> {
     let class = parse_class(what, raw)?;
     let command = command_parts(raw);
+    let kind = crate::argv::driver_dispatch(&command)
+        .and_then(|(name, _)| brokkr_protocol::adapter_data::AdapterKind::parse(name));
+    if let Some(kind) = kind.filter(|kind| kind.requires_provisional_office()) {
+        return Err(CompileError::Capability(format!(
+            "seat '{what}' uses driver '{}' inline, which requires a listed provisional office",
+            kind.command_name()
+        )));
+    }
     if let Some((adapters, offices)) = agents.for_tier(what, &command, candidates, class) {
         judge((what, &command), candidates, class, adapters, offices)?;
     }

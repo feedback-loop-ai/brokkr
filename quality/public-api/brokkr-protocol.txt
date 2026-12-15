@@ -8,17 +8,21 @@ pub brokkr_protocol::adapter_data::AdapterKind::Codex
 pub brokkr_protocol::adapter_data::AdapterKind::Dsh
 pub brokkr_protocol::adapter_data::AdapterKind::Exec
 pub brokkr_protocol::adapter_data::AdapterKind::Lanetally
+pub brokkr_protocol::adapter_data::AdapterKind::Muse
 pub brokkr_protocol::adapter_data::AdapterKind::Opencode
 pub brokkr_protocol::adapter_data::AdapterKind::Pi
 pub brokkr_protocol::adapter_data::AdapterKind::Qoder
 impl brokkr_protocol::adapter_data::AdapterKind
 pub const brokkr_protocol::adapter_data::AdapterKind::ALL: &[Self]
+pub fn brokkr_protocol::adapter_data::AdapterKind::binary_flag(self) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::adapter_data::AdapterKind::capability_name(self) -> &'static str
 pub fn brokkr_protocol::adapter_data::AdapterKind::checkpoint_harness(self) -> &'static str
 pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'static str
 pub fn brokkr_protocol::adapter_data::AdapterKind::keeps_sessions_in_engine_tree(self) -> bool
 pub const fn brokkr_protocol::adapter_data::AdapterKind::kept_rejoin_standing(self) -> core::option::Option<((&'static str, &'static str), &'static str)>
+pub fn brokkr_protocol::adapter_data::AdapterKind::lock_deadline_key(self) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::adapter_data::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapter_data::AdapterKind>
+pub fn brokkr_protocol::adapter_data::AdapterKind::requires_provisional_office(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::session_finished(self) -> &'static str
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
@@ -105,6 +109,7 @@ pub brokkr_protocol::adapter_data::ServingShape::Agy
 pub brokkr_protocol::adapter_data::ServingShape::Claude
 pub brokkr_protocol::adapter_data::ServingShape::Codex
 pub brokkr_protocol::adapter_data::ServingShape::Dsh
+pub brokkr_protocol::adapter_data::ServingShape::Muse
 pub brokkr_protocol::adapter_data::ServingShape::Opencode
 pub brokkr_protocol::adapter_data::ServingShape::Pi
 pub brokkr_protocol::adapter_data::ServingShape::Qoder
@@ -169,6 +174,8 @@ pub const brokkr_protocol::adapter_data::DRIVER_ESCAPE: &str
 pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str
 pub const brokkr_protocol::adapter_data::DSH_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::DshRejoinStanding; 2]
 pub const brokkr_protocol::adapter_data::KEPT_SESSION_HOME: &str
+pub const brokkr_protocol::adapter_data::MUSE_BINARY_FLAG: &str
+pub const brokkr_protocol::adapter_data::MUSE_LOCK_DEADLINE: &str
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
@@ -812,6 +819,7 @@ pub brokkr_protocol::native_controls::RebuildRefusal::DshMissingOverlayOrPrompt
 pub brokkr_protocol::native_controls::RebuildRefusal::DshOnlyOnStdinHarness
 pub brokkr_protocol::native_controls::RebuildRefusal::DshRejoinWithoutStream
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledAgy
+pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledMuse
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledOpencode
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledPi
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledQoder
@@ -1170,6 +1178,7 @@ impl brokkr_protocol::process::Launched
 pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<core::option::Option<i32>, brokkr_protocol::process::Unsettled>
 pub fn brokkr_protocol::process::Launched::exited(&self) -> bool
 pub fn brokkr_protocol::process::Launched::spawn(&mut std::process::Command) -> core::io::error::Result<Self>
+pub fn brokkr_protocol::process::tree_settled() -> bool
 pub mod brokkr_protocol::seat_input
 pub enum brokkr_protocol::seat_input::SeatBody
 pub brokkr_protocol::seat_input::SeatBody::Sequence

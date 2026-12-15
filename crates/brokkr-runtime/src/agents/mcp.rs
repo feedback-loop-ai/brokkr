@@ -539,17 +539,18 @@ fn inapplicable(wire: InapplicableWire, driver: &[String]) -> Result<McpSupport,
         Some(AdapterKind::Exec) => Ok(McpSupport::Inapplicable {
             reason: wire.inapplicable.0,
         }),
-        Some(
-            AdapterKind::Claude
-            | AdapterKind::Lanetally
+        None
+        | Some(
+            AdapterKind::Agy
+            | AdapterKind::Claude
             | AdapterKind::Codex
             | AdapterKind::Dsh
-            | AdapterKind::Qoder
+            | AdapterKind::Lanetally
+            | AdapterKind::Muse
             | AdapterKind::Opencode
             | AdapterKind::Pi
-            | AdapterKind::Agy,
-        )
-        | None => Err(McpError::ModelHarness(harness.to_string())),
+            | AdapterKind::Qoder,
+        ) => Err(McpError::ModelHarness(harness.to_string())),
     }
 }
 

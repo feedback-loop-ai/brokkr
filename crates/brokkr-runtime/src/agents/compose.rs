@@ -8,10 +8,10 @@ use std::path::Path;
 use brokkr_protocol::native_controls::{Application, Origin, Segment};
 
 use super::{
-    capability_gap, declared_permissions, declared_template, driver_template, lower_allow,
-    native_alias, route_is_effortless, Adapter, Adapters, Agent, Availability, BoundaryFragments,
-    CapabilityGap, ChainEntry, Composition, DeclaredDialect, DeclaredRouteOverlay, HarnessHands,
-    Intent, Lowering, Presence, ResolveError, RouteOverlayLookup, ServingInputs,
+    capability_gap, declared_permissions, declared_template, lower_allow, native_alias,
+    route_is_effortless, Adapter, Adapters, Agent, Availability, BoundaryFragments, CapabilityGap,
+    ChainEntry, Composition, DeclaredDialect, DeclaredRouteOverlay, HarnessHands, Intent, Lowering,
+    Presence, ResolveError, RouteOverlayLookup, ServingInputs,
 };
 
 /// Compose one candidate, or refuse. A lookup and a join: there is no
@@ -30,7 +30,12 @@ pub(super) fn compose(
     workdir: &Path,
 ) -> Result<Composition, ResolveError> {
     let intent = Intent::of(agent);
-    let mut segments = vec![driver_template(adapter)];
+    let template = serving_template(adapter);
+    let expected_template = declared_template(&template);
+    let mut segments = vec![Segment {
+        origin: Origin::Template,
+        argv: template,
+    }];
     // The serving inputs are filled as each contribution is chosen
     // (rebuild unit 14a1), never read back from the segments.
     let mut serving = ServingInputs {
@@ -88,9 +93,22 @@ pub(super) fn compose(
         mcp: crate::bundle::McpIntent::composed(intent.hands, boundary),
         intent,
         application,
-        template: declared_template(&adapter.driver),
+        template: expected_template,
         serving: Box::new(serving),
     })
+}
+
+/// Append the adapter's declared binary when its driver descriptor carries one.
+fn serving_template(adapter: &Adapter) -> Vec<String> {
+    use brokkr_protocol::adapter_data::AdapterKind;
+    let mut template = adapter.driver.clone();
+    if let Some(flag) = crate::argv::driver_dispatch(&template)
+        .and_then(|(name, _)| AdapterKind::parse(name))
+        .and_then(AdapterKind::binary_flag)
+    {
+        template.extend([flag.into(), adapter.binary.clone()]);
+    }
+    template
 }
 
 /// The refusal a seat carrying two overlays earns, naming both.

@@ -100,6 +100,7 @@ mod literal_journal;
 mod machine_profiles;
 mod machine_proof;
 mod muninn;
+mod muse_driver;
 mod mutants_gate;
 mod opencode_driver;
 mod openspec_retention;

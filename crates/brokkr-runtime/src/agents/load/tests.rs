@@ -767,3 +767,42 @@ fn an_agent_s_invalid_hands_spec_stays_typed_through_library_load() {
         other => panic!("expected LibraryError::Hands(SpecRefusal::Network), got {other:?}"),
     }
 }
+
+#[test]
+fn provisional_only_adapters_refuse_non_provisional_models_and_judges() {
+    let raw = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/examples/adapters/muse.json"),
+    )
+    .unwrap();
+    let example: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    for (label, mutate) in [
+        (
+            "non_provisional",
+            Box::new(|doc: &mut serde_json::Value| {
+                doc["models"]["muse-spark-1-3"] = json!("muse-spark-1.3");
+            }) as Box<dyn Fn(&mut serde_json::Value)>,
+        ),
+        (
+            "non_empty_judges",
+            Box::new(|doc: &mut serde_json::Value| {
+                doc["judges"] = json!(["muse-spark-1-3"]);
+            }),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = example.clone();
+        mutate(&mut doc);
+        let path = dir.path().join("muse.json");
+        std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
+        let err = Adapters::load(dir.path()).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                LibraryError::Provisional(crate::bundle::ProvisionalRefusal::AdapterTier { adapter })
+                    if adapter == &super::models::described("muse", &path.canonicalize().unwrap())
+            ),
+            "{label}: {err:?}"
+        );
+    }
+}

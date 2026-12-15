@@ -261,7 +261,11 @@ pub(super) struct Served {
     pub(super) judges: Vec<String>,
 }
 
-pub(super) fn served(map: &Map<String, Value>, what: &str) -> Result<Served, LibraryError> {
+pub(super) fn served(
+    map: &Map<String, Value>,
+    what: &str,
+    driver: &[String],
+) -> Result<Served, LibraryError> {
     let (models, provisional) = models::models(map, what)?;
     let judges = match map.get("judges") {
         Some(_) => string_array(map, "judges", what)?,
@@ -274,6 +278,16 @@ pub(super) fn served(map: &Map<String, Value>, what: &str) -> Result<Served, Lib
                 "{what} declares judge '{judge}' but maps no model with that abstract name"
             ));
         }
+    }
+    let kind = crate::argv::driver_dispatch(driver)
+        .and_then(|(name, _)| brokkr_protocol::adapter_data::AdapterKind::parse(name));
+    if kind.is_some_and(brokkr_protocol::adapter_data::AdapterKind::requires_provisional_office)
+        && (models.len() != provisional.len() || !judges.is_empty())
+    {
+        return Err(crate::bundle::ProvisionalRefusal::AdapterTier {
+            adapter: what.into(),
+        }
+        .into());
     }
     Ok(Served {
         models,

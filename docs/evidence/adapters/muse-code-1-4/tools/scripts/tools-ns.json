@@ -1,0 +1,1 @@
+{"steps":[{"calls":[{"name":"write_file","namespace":"muse","arguments":{"path":"probe.txt","content":"hello from probe\n"}},{"name":"bash","namespace":"muse","arguments":{"command":"ls -1 && id -u","description":"list files and uid"}}]},{"text":"DONE-TOOLS"}],"side":"OK"}

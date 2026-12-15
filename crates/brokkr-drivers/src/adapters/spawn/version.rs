@@ -178,6 +178,7 @@ pub(crate) fn observed_version_clean(
     workdir: &Path,
     env: &BTreeMap<String, OsString>,
     bindings: &[secret::BoundSecret],
+    hints: super::Hints,
 ) -> Option<String> {
     probe_version_with(
         || harness_command_clean(command, workdir, env, bindings),
@@ -185,6 +186,7 @@ pub(crate) fn observed_version_clean(
         |builder| {
             run_with_cpu_budget(
                 builder,
+                hints,
                 CpuBudget::detect,
                 budget_with_affinity,
                 crate::process::spawned::spawn,
@@ -220,6 +222,7 @@ pub(crate) fn observed_version_with(
         |builder| {
             run_with_cpu_budget(
                 builder,
+                super::Hints::Apply,
                 detect,
                 with_affinity,
                 crate::process::spawned::spawn,

@@ -221,6 +221,10 @@ fn opencode_launch_and_export_failures_cannot_answer() {
     let body = r#"if [ "$1" = export ]; then cat export.json; exit 7; fi
 cat stream.ndjson"#;
     assert!(matches!(run_stream(stream(), body), Err(TurnError::Export)));
+    assert!(matches!(
+        run_stream(stream(), r#"cat stream.ndjson; rm -f "$0""#),
+        Err(TurnError::Spawn(Unstarted::Spawn(error))) if error.kind() == io::ErrorKind::NotFound
+    ));
     let answered = run_stream(stream(), &body.replace("exit 7", "exit 0")).unwrap();
     assert_eq!(answered.answer, Some(json!("READY")));
     assert!(matches!(
@@ -275,7 +279,15 @@ fn opencode_bindings_cannot_replace_configuration() {
 fn the_clean_spawn_path_requires_an_executable() {
     let dir = tempfile::tempdir().unwrap();
     assert!(matches!(
-        spawn_fed_clean(&[], "", dir.path(), &BTreeMap::new(), &[]),
+        spawn_fed_clean(
+            &[],
+            "",
+            dir.path(),
+            &BTreeMap::new(),
+            &[],
+            crate::adapters::spawn::Hints::Apply,
+            None,
+        ),
         Err(Unstarted::Command(HarnessCommandRefusal::Empty))
     ));
 }

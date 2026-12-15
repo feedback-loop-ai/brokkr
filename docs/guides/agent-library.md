@@ -170,6 +170,7 @@ unreachable by construction rather than by convention.
    | `claude`, `lanetally` | Yes: the `isApiErrorMessage` `assistant` record, the error `result`, or a `rate_limit_event` | Fails to start; the chain falls |
    | `codex` | Yes: an `error` event or `turn.failed` before the first `turn.started` | Fails to start; the chain falls |
    | `dsh` | Yes: a `turn/end` before the first `assistant/message` whose `data.reason.error` carries `code: "QUOTA"`, status 402 or status 429, read from its session record (a file the seat itself can write) | Fails to start; a quota is `rate_limit` and cools the route down |
+   | `muse` | An HTTP 400 or 404 provider status before model work, at any exit (0, nonzero or signal). See [the recorded HTTP 400](../evidence/adapters/muse-code-1-4/cap-provider-error-400.ndjson). | Fails to start and falls back |
    | `exec` | Not applicable: no model turn, no provider | Not classified |
 
    A driver that vanishes before any machine-readable refusal is

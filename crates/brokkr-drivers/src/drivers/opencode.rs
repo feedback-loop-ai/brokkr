@@ -56,6 +56,7 @@ impl HarnessDriver for OpencodeDriver {
             bin: &plan.argv[0],
             workdir: &plan.directory,
             env: &plan.env,
+            hints: adapters::spawn::Hints::Apply,
         })
     }
 

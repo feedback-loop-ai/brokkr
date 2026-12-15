@@ -57,6 +57,14 @@ fn staged(kind: AdapterKind, child: &mut Command, dir: &Path, shim: &Path) -> Ve
                 .env("HOME", home);
             pinned(super::agy::tests::FLASH)
         }
+        AdapterKind::Muse => {
+            child
+                .env("BROKKR_MUSE_BIN", muse(dir, shim))
+                .env("HOME", dir);
+            ["--model", "muse-spark-1.2", "--reasoning-effort", "low"]
+                .map(str::to_string)
+                .into()
+        }
         AdapterKind::Exec => vec![shim.to_string_lossy().into_owned()],
         AdapterKind::Pi => {
             use crate::drivers::pi::tests::{ready, FLASH};
@@ -71,6 +79,55 @@ fn staged(kind: AdapterKind, child: &mut Command, dir: &Path, shim: &Path) -> Ve
 fn qoder(dir: &Path, shim: &Path) -> PathBuf {
     let rows = super::qoder::tests::tool_less_rows();
     prefixed(dir, shim, &rows, "qodercli")
+}
+
+fn muse(dir: &Path, shim: &Path) -> PathBuf {
+    use crate::drivers::muse::tests::{first_export, recording, stream_response_ids};
+    let auth = dir.join(".config/muse/auth.json");
+    std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    std::fs::write(auth, "{}").unwrap();
+    let rows = recording("live-04-model-muse-spark-1.2-low.ndjson");
+    let last: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+    let id = last["stream"]["id"].as_str().unwrap();
+    let stream_response = stream_response_ids(&rows).into_iter().next().unwrap();
+    let base_export = first_export();
+    let export_response = base_export["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|event| {
+            event["envelope"]["payload"]["event"]["response_id"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap();
+    let export = base_export
+        .to_string()
+        .replace("0199bbbb-0000-7000-8000-000000000001", id)
+        .replace(&export_response, &stream_response)
+        .replace("muse-spark-1.3", "muse-spark-1.2");
+    std::fs::write(dir.join("export.json"), &export).unwrap();
+    std::fs::write(dir.join("stream.ndjson"), rows).unwrap();
+    let mut session = String::new();
+    let export: Value = serde_json::from_str(&export).unwrap();
+    for row in export["events"].as_array().unwrap() {
+        session.push_str(&row["envelope"].to_string());
+        session.push('\n');
+    }
+    std::fs::write(dir.join("session.jsonl"), session).unwrap();
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = export ]; then cp export.json "$5"; exit; fi
+d="$XDG_DATA_HOME/muse/sessions/2000/01/01/{id}"
+mkdir -p "$d"
+cp session.jsonl "$d/session.jsonl"
+cat stream.ndjson
+exec '{}'
+"#,
+        shim.display()
+    );
+    executable(dir, "muse-bin", &body)
 }
 
 /// A harness `name` that prints `rows` on its stdout, then runs `shim` as
@@ -179,7 +236,8 @@ fn no_adapter_puts_its_harness_stderr_on_the_wire() {
             let extra = staged(kind, &mut child, dir.path(), &shim);
             let result = dir.path().join("result.json");
             let mut input = json!({"role_path": "/dev/null", "allowed_results": ["complete"],
-                                   "result_path": result, "workdir": dir.path()});
+                                   "result_path": result, "workdir": dir.path(),
+                                   "scratch_dir": dir.path().join("scratch")});
             if kind == AdapterKind::Exec {
                 input["dialect_exec"] = json!({"failure_result": "fail"});
             }
@@ -191,6 +249,14 @@ fn no_adapter_puts_its_harness_stderr_on_the_wire() {
                 dir.path().join("ran").exists(),
                 "{kind:?} {code}: {stdout:?}"
             );
+            if kind == AdapterKind::Muse && code != 0 {
+                let row: Value = serde_json::from_str(stdout.last().unwrap()).unwrap();
+                assert_eq!(row["type"], "accepted", "{stdout:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("muse refused with exit 3")
+                );
+                continue;
+            }
             // Exec's verdict is its exit; every model harness's is its
             // delivered result, and a failed exit delivers none.
             let expected = match (kind, code) {

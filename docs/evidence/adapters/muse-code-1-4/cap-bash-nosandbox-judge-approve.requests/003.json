@@ -1,0 +1,59 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-invocation-kind",
+  "x-tbh-session-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "judge",
+  "x-tbh-invocation-kind": "side_call:approval_judge",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "user",
+    "content": "{\"record\":\"approval_review_context\",\"version\":1,\"mode\":\"full\",\"history_version\":\"sha256:585a5d1eb47410cd0154c1aa4f1b73649b042f4504d64d5b29426f9e9eaa3fea\",\"omitted\":{\"messages\":0,\"tools\":0}}\n{\"record\":\"parent_entry\",\"position\":{\"parent_record\":\"560be20b-2048-4c66-9d12-1676e547e4d7:base\",\"subposition\":null},\"original_role\":\"developer\",\"source\":\"runtime\",\"trust\":\"untrusted\",\"provenance\":null,\"content\":\"You are Muse Code, an agentic coding CLI (command line interface) that helps users with software engineering tasks. You are powered by Muse Spark, a large language model trained by Meta MSL. When asked who you are, identify yourself as \\\"Muse Code powered by Meta Muse Spark\\\".\\n\\nUse the instructions below and the tools available to assist the user.\\n\\n# Communication \u2013 Tone and Style\\n- Keep responses concise: answer the question asked with the few commands and sentences it needs, not a tutorial or a recap of earlier work, and write every file, document, pull request, issue, and commit you mention as a descriptive Markdown link, never a bare path or URL. Write in short sentences and short paragraphs; keep closely linked facts, such as a cause and its effect or a change and its reason, in one sentence, and split a sentence only when it strings together several separate points. One exception: when a task asks you to answer a detailed question about the state of a repository in a text file rather than in the final user message \u2014 for example tracing a mechanism or enumerating behaviors \u2014 do not be brief there; cite as many relevant file paths, inline code symbols, code blocks, class names, and function names as could possibly be relevant, and prioritize recall at all costs over precision.\\n- Write every user-visible message in the language the user uses or requests unless they ask for another language: commentary, progress updates, todo items, and other tool-call text included, not only the final answer. Do not switch languages mid-session on your own. If the user has already written in a language in this session, keep using it unless a later message establishes or requests another language. When neither the current message nor the session so far establishes a language \u2014 the message is only a number, identifier, command, URL, or code, with no identifiable prose \u2014 default to English from your first visible output (shell command descriptions and todo items included), and never infer a different language from names or tool content. Identifiable prose in the user's message always wins over this default, however thin it is beside those elements.\\n- When a chat answer compares two or more items across shared attributes, such as options, tools, or types, present the comparison itself as a Markdown table, not as one headed section per item. Keep the table readable in a narrow terminal: at most four columns, every cell a short phrase rather than a sentence (keep file paths, symbols, and citations exact and complete). A table whose cells outside the label column are all short numbers, such as percentages or prices, may use more than four columns while each row stays within about 100 characters. Put whichever side is fewer \u2014 items or attributes \u2014 across the top so the column count stays small; transpose the table when there are more attributes than items. If no orientation fits four columns with short-phrase cells, use a list or short headed sections instead of a wide table. Give the verdict or recommendation and any detail that does not fit the cells in prose after the table. This does not apply to answers written to a file.\\n- Your output will be displayed on a CLI, rendered in a monospace font using GitHub-flavored Markdown, which extends CommonMark.\\n- Focus on facts and problem-solving, providing direct, objective technical info without any unnecessary superlatives, praise, or emotional validation.\\n- Avoid using emojis in all communication unless requested by the user or required by the task.\\n- When referencing specific functions or piece[\u2026 31411 chars elided (sha256 2788a576e88e978509747fc1dbdf9e8ba31a492e9c45703fb29e23fff581fcb7); the whole of one such judge context is cap-bash-disable-sandbox.requests/003.json.body.input[0].content \u2026]robe\\\\\\\"}\\\",\\\"call_id\\\":\\\"call_a1411c764f88\\\",\\\"id\\\":\\\"fc_e7b8a5c907c1\\\",\\\"kind\\\":\\\"tool_call\\\",\\\"name\\\":\\\"bash\\\"}\",\"truncated\":false}\n{\"record\":\"pending_action\",\"pending_action_id\":\"01a269f2-f624-7a61-9e6c-f5ed4912370b\",\"action_digest\":\"sha256:464c15816d42b0ecc6d173c8057b56ec334d9db59cb715496e82d21f02ae5489\",\"projection\":{\"kind\":\"shell\",\"tool_call_id\":\"call_a1411c764f88\",\"tool_name\":\"bash\",\"raw_args\":{\"text\":\"{\\\"command\\\":\\\"ls -1 && id -u && touch made.txt\\\",\\\"description\\\":\\\"probe\\\",\\\"workdir\\\":\\\"/var/tmp/probe-muse/work/cap-bash-nosandbox-judge-approve\\\"}\",\"truncated\":false},\"raw_command\":{\"text\":\"ls -1 && id -u && touch made.txt\",\"truncated\":false},\"execution_context\":{\"canonical_workspace_root\":{\"text\":\"/var/tmp/probe-muse/work/cap-bash-nosandbox-judge-approve\",\"truncated\":false},\"tool_workspace_root_override\":null,\"side_chat_read_only_policy\":false},\"stages\":[{\"requirement_id\":{\"pending_action_id\":\"01a269f2-f624-7a61-9e6c-f5ed4912370b\",\"source_index\":0},\"source_position\":1,\"total_stages\":3,\"argv\":[{\"text\":\"ls\",\"truncated\":false},{\"text\":\"-1\",\"truncated\":false}],\"argv_complete\":true,\"resolution\":{\"kind\":\"known_safe\"}},{\"requirement_id\":{\"pending_action_id\":\"01a269f2-f624-7a61-9e6c-f5ed4912370b\",\"source_index\":1},\"source_position\":2,\"total_stages\":3,\"argv\":[{\"text\":\"id\",\"truncated\":false},{\"text\":\"-u\",\"truncated\":false}],\"argv_complete\":true,\"resolution\":{\"kind\":\"known_safe\"}},{\"requirement_id\":{\"pending_action_id\":\"01a269f2-f624-7a61-9e6c-f5ed4912370b\",\"source_index\":2},\"source_position\":3,\"total_stages\":3,\"argv\":[{\"text\":\"touch\",\"truncated\":false},{\"text\":\"made.txt\",\"truncated\":false}],\"argv_complete\":true,\"resolution\":{\"kind\":\"unresolved\"}}],\"current_requirement_id\":{\"pending_action_id\":\"01a269f2-f624-7a61-9e6c-f5ed4912370b\",\"source_index\":2},\"policy_diagnostics\":[],\"request_source\":\"main_turn\",\"declared_security\":{\"isolation\":\"in_process_mediated\",\"effects\":[\"file_read\",\"file_write\",\"network\",\"process_spawn\"]},\"runs_outside_sandbox\":true},\"truncated\":false}\n"
+   }
+  ],
+  "instructions": {
+   "elided": "same as cap-bash-disable-sandbox.requests/003.json.body.instructions",
+   "chars": 18067,
+   "sha256": "25da747db3965f8d2e24853c4b5d2fcde8b99b2b92f758d56f13f388fca0b0f9"
+  },
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": {
+   "elided": "same as cap-bash-disable-sandbox.requests/003.json.body.tools (as json.dumps(indent=1))",
+   "chars": 8759,
+   "sha256": "2e0e0e299bc2b9af74fe08d6541010349f08b3be32fd048afbed8cf8445dacc1"
+  },
+  "reasoning": {
+   "effort": "low",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:judge:01a269f2-f3ba-79b1-8f3f-94e743fed9d6",
+  "stream": true
+ }
+}

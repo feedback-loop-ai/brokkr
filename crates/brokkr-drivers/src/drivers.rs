@@ -30,6 +30,7 @@ pub(crate) mod dsh;
 mod durable_home;
 pub(crate) mod exec;
 pub(crate) mod kept_rejoin;
+pub(crate) mod muse;
 pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod qoder;
@@ -39,6 +40,17 @@ pub(crate) mod tests;
 pub(crate) mod version_check;
 
 pub(crate) use seat_argv::{ArgvBuilder, SeatArgv};
+
+pub(crate) fn binary(
+    kind: AdapterKind,
+    extra: &[String],
+) -> Result<String, crate::overrides::OverrideError> {
+    if kind == AdapterKind::Muse {
+        muse::binary(extra)
+    } else {
+        crate::overrides::read(Override::of_driver(kind))
+    }
+}
 pub(crate) use version_check::VersionProbeTarget;
 
 /// Failure while staging a prompt file for an `exec` command template
@@ -112,6 +124,8 @@ pub(crate) enum DriverError {
     PiLaunch(#[from] pi::LaunchError),
     #[error("{0}")]
     PiTurn(PreSessionRefusal),
+    #[error("{0}")]
+    MaskedMuse(String),
     #[error(
         "refusing to invoke the agent CLI: installed {harness} version {observed} differs from \
          measured {measured} (different major version is not compatible); re-measure the harness \
@@ -325,6 +339,7 @@ pub(crate) enum Driver {
     Qoder(qoder::QoderDriver),
     Opencode(opencode::OpencodeDriver),
     Pi(pi::PiDriver),
+    Muse(muse::MuseDriver),
     Agy(agy::AgyDriver),
 }
 
@@ -339,6 +354,7 @@ impl Driver {
             AdapterKind::Qoder => Self::Qoder(qoder::QoderDriver),
             AdapterKind::Opencode => Self::Opencode(opencode::OpencodeDriver),
             AdapterKind::Pi => Self::Pi(pi::PiDriver),
+            AdapterKind::Muse => Self::Muse(muse::MuseDriver),
             AdapterKind::Agy => Self::Agy(agy::AgyDriver),
         }
     }
@@ -352,6 +368,7 @@ impl Driver {
             Self::Qoder(driver) => driver.binary_override(),
             Self::Opencode(driver) => driver.binary_override(),
             Self::Pi(driver) => driver.binary_override(),
+            Self::Muse(driver) => driver.binary_override(),
             Self::Agy(driver) => driver.binary_override(),
         }
     }
@@ -365,6 +382,7 @@ impl Driver {
             Self::Qoder(driver) => driver.driver_name(),
             Self::Opencode(driver) => driver.driver_name(),
             Self::Pi(driver) => driver.driver_name(),
+            Self::Muse(driver) => driver.driver_name(),
             Self::Agy(driver) => driver.driver_name(),
         }
     }
@@ -378,6 +396,7 @@ impl Driver {
             Self::Qoder(driver) => driver.provider_name(),
             Self::Opencode(driver) => driver.provider_name(),
             Self::Pi(driver) => driver.provider_name(),
+            Self::Muse(driver) => driver.provider_name(),
             Self::Agy(driver) => driver.provider_name(),
         }
     }
@@ -391,6 +410,7 @@ impl Driver {
             Self::Qoder(driver) => driver.supports_resume(),
             Self::Opencode(driver) => driver.supports_resume(),
             Self::Pi(driver) => driver.supports_resume(),
+            Self::Muse(driver) => driver.supports_resume(),
             Self::Agy(driver) => driver.supports_resume(),
         }
     }
@@ -404,6 +424,7 @@ impl Driver {
             Self::Qoder(driver) => driver.advertises_probe(),
             Self::Opencode(driver) => driver.advertises_probe(),
             Self::Pi(driver) => driver.advertises_probe(),
+            Self::Muse(driver) => driver.advertises_probe(),
             Self::Agy(driver) => driver.advertises_probe(),
         }
     }
@@ -417,6 +438,7 @@ impl Driver {
             Self::Qoder(driver) => driver.default_sentinels(),
             Self::Opencode(driver) => driver.default_sentinels(),
             Self::Pi(driver) => driver.default_sentinels(),
+            Self::Muse(driver) => driver.default_sentinels(),
             Self::Agy(driver) => driver.default_sentinels(),
         }
     }
@@ -430,6 +452,7 @@ impl Driver {
             Self::Qoder(driver) => driver.classify_refusal(event),
             Self::Opencode(driver) => driver.classify_refusal(event),
             Self::Pi(driver) => driver.classify_refusal(event),
+            Self::Muse(driver) => driver.classify_refusal(event),
             Self::Agy(driver) => driver.classify_refusal(event),
         }
     }
@@ -443,6 +466,7 @@ impl Driver {
             Self::Qoder(driver) => driver.is_probe_answer(event),
             Self::Opencode(driver) => driver.is_probe_answer(event),
             Self::Pi(driver) => driver.is_probe_answer(event),
+            Self::Muse(driver) => driver.is_probe_answer(event),
             Self::Agy(driver) => driver.is_probe_answer(event),
         }
     }
@@ -460,6 +484,7 @@ impl Driver {
             Self::Qoder(driver) => invoke_driver(&driver, ctx, run),
             Self::Opencode(driver) => invoke_driver(&driver, ctx, run),
             Self::Pi(driver) => invoke_driver(&driver, ctx, run),
+            Self::Muse(driver) => invoke_driver(&driver, ctx, run),
             Self::Agy(driver) => invoke_driver(&driver, ctx, run),
         }
     }

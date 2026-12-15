@@ -968,6 +968,38 @@ fn a_qoder_seat_outside_the_listed_offices_or_at_a_gate_is_refused() {
     provisional_office_refusals(&workspace, "qoder-fast", "qoder");
 }
 
+#[test]
+fn muse_serves_only_provisional_work_in_a_listed_office() {
+    let alias = "muse-spark-1-3";
+    let workspace = provisional_workspace("muse", alias);
+    provisional_office_refusals(&workspace, alias, "muse");
+    let admitted = workspace
+        .compile(seat("researcher", "work"), &["researcher"])
+        .unwrap();
+    assert_eq!(chain(&admitted), [alias]);
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &admitted.seats["work"].body
+    else {
+        panic!("expected a single Muse seat");
+    };
+    assert_eq!(
+        &candidates[0].argv[4..6],
+        [brokkr_protocol::adapter_data::MUSE_BINARY_FLAG, "muse"]
+    );
+}
+
+#[test]
+fn muse_inline_dispatch_needs_an_office_even_without_the_adapter() {
+    let workspace = Workspace::new();
+    let raw = inline_on(
+        "muse",
+        "gate",
+        &["--model", "muse-spark-1.3", "--reasoning-effort", "low"],
+    );
+    let refused = workspace.compile(raw, &["researcher"]).unwrap_err();
+    assert!(matches!(refused, CompileError::Capability(words)
+        if words == "seat 'work' uses driver 'muse' inline, which requires a listed provisional office"));
+}
+
 fn provisional_office_refusals(workspace: &Workspace, alias: &str, provider: &str) {
     let unlisted = workspace.refusal(seat("researcher", "work"), &["reviewer"]);
     assert_eq!(

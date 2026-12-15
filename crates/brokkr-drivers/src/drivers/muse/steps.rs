@@ -1,0 +1,154 @@
+//! Prove completed model steps by the provider response IDs in Muse's records.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use super::wire::{self, JsonSource};
+use super::Error;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Steps {
+    pending: Option<Response>,
+    completed: BTreeMap<String, Completion>,
+    order: Vec<String>,
+    envelopes: BTreeSet<String>,
+    sources: BTreeSet<String>,
+    last_sequence: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Response {
+    id: String,
+    model: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Completion {
+    envelope: String,
+    source: String,
+    sequence: u64,
+}
+
+impl Steps {
+    pub(super) fn observe(
+        &mut self,
+        row: &Value,
+        pin: &str,
+        source: JsonSource,
+    ) -> Result<(), Error> {
+        if row["payload_type"] != "runtime.session" {
+            return Ok(());
+        }
+        let payload = &row["payload"];
+        let event = &payload["event"];
+        match event["kind"].as_str() {
+            Some("model_response_created") => self.open(event, payload, pin, source),
+            Some("status") if event["details"]["phase"] == "stream_succeeded" => {
+                self.observe_producer(event, pin, source)
+            }
+            Some("model_completed") => self.finish(row, payload, event, pin, source),
+            _ => Ok(()),
+        }
+    }
+
+    fn open(
+        &mut self,
+        event: &Value,
+        payload: &Value,
+        pin: &str,
+        source: JsonSource,
+    ) -> Result<(), Error> {
+        let id = nonempty(&event["response_id"], source)?;
+        if self.pending.is_some() || self.completed.contains_key(id) {
+            return Err(source.error());
+        }
+        self.advance(payload, source)?;
+        self.pending = Some(Response {
+            id: id.into(),
+            model: wire::verify_value_models(event, pin)?,
+        });
+        Ok(())
+    }
+
+    fn observe_producer(
+        &mut self,
+        event: &Value,
+        pin: &str,
+        source: JsonSource,
+    ) -> Result<(), Error> {
+        let pending = self.pending.as_mut().ok_or(source.error())?;
+        let facets = event["details"]["facets"]
+            .as_array()
+            .ok_or(source.error())?;
+        for facet in facets.iter().filter(|facet| facet["kind"] == "producer") {
+            if nonempty(&facet["detail"]["response_id"], source)? != pending.id {
+                return Err(source.error());
+            }
+        }
+        pending.model |= wire::verify_value_models(event, pin)?;
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        row: &Value,
+        payload: &Value,
+        event: &Value,
+        pin: &str,
+        source: JsonSource,
+    ) -> Result<(), Error> {
+        let response = self.pending.take().ok_or(source.error())?;
+        if !response.model && !wire::verify_value_models(event, pin)? {
+            return Err(source.error());
+        }
+        let envelope = nonempty(&row["id"], source)?;
+        let record = nonempty(&payload["source_run_record_id"], source)?;
+        if !self.envelopes.insert(envelope.into()) || !self.sources.insert(record.into()) {
+            return Err(source.error());
+        }
+        // The run record sequence increases across response starts and completions.
+        // Reissuing only the outer ID and source ID cannot put a copied completion
+        // inside a later response's interval.
+        self.advance(payload, source)?;
+        self.order.push(response.id.clone());
+        self.completed.insert(
+            response.id,
+            Completion {
+                envelope: envelope.into(),
+                source: record.into(),
+                sequence: self.last_sequence,
+            },
+        );
+        Ok(())
+    }
+
+    fn advance(&mut self, payload: &Value, source: JsonSource) -> Result<(), Error> {
+        let seq = payload["source_run_record_sequence"]
+            .as_u64()
+            .ok_or(source.error())?;
+        if seq <= self.last_sequence {
+            return Err(source.error());
+        }
+        self.last_sequence = seq;
+        Ok(())
+    }
+
+    pub(super) fn count(&self) -> Result<usize, Error> {
+        if self.pending.is_some() {
+            return Err(Error::Export);
+        }
+        Ok(self.completed.len())
+    }
+
+    pub(super) fn matches_stream(&self, stream_responses: &[String]) -> bool {
+        self.pending.is_none() && self.order == stream_responses
+    }
+}
+
+fn nonempty(value: &Value, source: JsonSource) -> Result<&str, Error> {
+    value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or(source.error())
+}

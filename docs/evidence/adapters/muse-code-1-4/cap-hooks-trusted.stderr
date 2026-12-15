@@ -1,0 +1,2 @@
+muse: workspace root: /var/tmp/probe-muse/work/hooks/ws (cwd default)
+muse: workspace trust: trusted source=run-flag

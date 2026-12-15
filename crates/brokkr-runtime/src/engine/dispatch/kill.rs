@@ -114,6 +114,24 @@ impl From<SpawnError> for Unspawned {
 }
 
 impl SpawnDeadline<'_> {
+    /// Leave time to send a lock refusal before the engine's watchdog
+    /// signals the attempt. The watchdog still bounds the entire tree.
+    pub(super) fn seal_lock(self, argv: &[String], input: &mut serde_json::Value) {
+        use brokkr_protocol::adapter_data::AdapterKind;
+        let key = crate::argv::driver_dispatch(argv)
+            .and_then(|(name, _)| AdapterKind::parse(name))
+            .and_then(AdapterKind::lock_deadline_key);
+        let (Some(key), Self::After(length)) = (key, self) else {
+            return;
+        };
+        let left = length.saturating_sub(Duration::from_millis(100));
+        let end = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .saturating_add(left);
+        input[key] = u64::try_from(end.as_millis()).unwrap_or(u64::MAX).into();
+    }
+
     /// Spawn `argv` under this deadline: a probe's is read on the engine's
     /// clock at the fork itself, and one at or past it is not spawned.
     pub(super) fn spawn(

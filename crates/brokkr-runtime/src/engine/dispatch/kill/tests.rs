@@ -45,3 +45,25 @@ fn a_pause_between_the_clock_samples_leaves_the_kill_at_the_deadline() {
     assert_eq!((by.left)(), None);
     assert_eq!(by.kill, deadline.kill);
 }
+
+#[test]
+fn the_muse_lock_deadline_precedes_the_attempt_watchdog() {
+    use brokkr_protocol::adapter_data::MUSE_LOCK_DEADLINE;
+    use serde_json::json;
+    use std::time::UNIX_EPOCH;
+
+    use super::SpawnDeadline;
+
+    let launch = |name| ["brokkr", "driver", name, "--"].map(str::to_string);
+    let elapsed_ms = || UNIX_EPOCH.elapsed().unwrap().as_millis();
+    let mut input = json!({});
+    let timeout = SpawnDeadline::After(Duration::from_secs(2));
+    timeout.seal_lock(&launch("pi"), &mut input);
+    assert_eq!(input, json!({}));
+
+    let before = elapsed_ms();
+    timeout.seal_lock(&launch("muse"), &mut input);
+    let after = elapsed_ms();
+    let sealed = u128::from(input[MUSE_LOCK_DEADLINE].as_u64().unwrap());
+    assert!((before + 1_900..=after + 1_900).contains(&sealed));
+}

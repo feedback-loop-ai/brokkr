@@ -32,6 +32,8 @@ pub enum Override {
     /// The CLI a level 1 opencode seat runs (#1653).
     OpencodeBin,
     PiBin,
+    /// The versioned Muse Code executable.
+    MuseBin,
     /// The Antigravity CLI an `agy` seat runs (#1200). Born after decision
     /// 0019, so it never had a retired spelling.
     AgyBin,
@@ -73,6 +75,7 @@ impl Override {
             Override::QoderBin => "BROKKR_QODER_BIN",
             Override::OpencodeBin => "BROKKR_OPENCODE_BIN",
             Override::PiBin => "BROKKR_PI_BIN",
+            Override::MuseBin => "BROKKR_MUSE_BIN",
             Override::AgyBin => "BROKKR_AGY_BIN",
             Override::ExecName => "BROKKR_EXEC_NAME",
             Override::BrowserBin => "BROKKR_BROWSER_BIN",
@@ -92,6 +95,7 @@ impl Override {
             Override::QoderBin => "qodercli",
             Override::OpencodeBin => "opencode",
             Override::PiBin => "pi",
+            Override::MuseBin => "muse",
             Override::AgyBin => "agy",
             Override::ExecName => crate::adapter_data::AdapterKind::Exec.capability_name(),
             Override::BrowserBin => "xdg-open",
@@ -117,6 +121,7 @@ impl Override {
             | Override::OpencodeBin
             | Override::AgyBin
             | Override::PiBin
+            | Override::MuseBin
             | Override::DshRunner => None,
         }
     }

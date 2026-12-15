@@ -409,7 +409,7 @@ fn an_overflowing_cost_sum_is_unreported() {
 }
 
 #[test]
-fn opencode_has_no_reconstructed_serving_command() {
+fn staged_model_drivers_report_their_unmodelled_serving_shape() {
     use crate::adapter_data::ServingShape;
     use crate::native_controls::{Composed, RebuildRefusal, Serving};
 
@@ -417,15 +417,15 @@ fn opencode_has_no_reconstructed_serving_command() {
         extra: Vec::new(),
         managed: Vec::new(),
     };
-    assert_eq!(
-        crate::adapters::serving_command(
-            ServingShape::Opencode,
-            &Serving::default(),
-            &composed,
-            None
-        ),
-        Err(RebuildRefusal::UnmodelledOpencode)
-    );
+    for (shape, refusal) in [
+        (ServingShape::Opencode, RebuildRefusal::UnmodelledOpencode),
+        (ServingShape::Muse, RebuildRefusal::UnmodelledMuse),
+    ] {
+        assert_eq!(
+            crate::adapters::serving_command(shape, &Serving::default(), &composed, None),
+            Err(refusal)
+        );
+    }
 }
 
 const RESUME_ID: &str = "ses_d9fec988dffegkFyftU7NRmQvj";

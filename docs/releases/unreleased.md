@@ -4,6 +4,11 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Added
 
+- **Provisional Muse Code seats** (#1682). `brokkr driver muse` serves five
+  explicitly pinned models in listed unboxed offices. It uses the host login
+  one seat at a time and requires a verified served model and shell audit
+  before accepting a completed turn.
+
 - **OpenCode sessions and transcripts** (#1654). Unboxed OpenCode work
   seats can rejoin their confirmed session on the measured 1.19.6 shape.
   The local transcript reader shows messages, reasoning and tool state

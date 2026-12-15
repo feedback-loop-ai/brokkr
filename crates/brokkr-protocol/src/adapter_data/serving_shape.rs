@@ -16,6 +16,7 @@ pub enum ServingShape {
     Opencode,
     Agy,
     Pi,
+    Muse,
 }
 
 impl ServingShape {

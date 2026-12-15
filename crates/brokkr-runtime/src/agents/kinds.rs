@@ -400,9 +400,13 @@ enum V7Rejoin {
 
 fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> V7Rejoin {
     match driver {
-        Some(AdapterKind::Qoder | AdapterKind::Opencode | AdapterKind::Agy | AdapterKind::Pi) => {
-            V7Rejoin::Closed
-        }
+        Some(
+            AdapterKind::Qoder
+            | AdapterKind::Opencode
+            | AdapterKind::Agy
+            | AdapterKind::Pi
+            | AdapterKind::Muse,
+        ) => V7Rejoin::Closed,
         Some(AdapterKind::Codex) => V7Rejoin::StandingBound,
         None
         | Some(
@@ -473,9 +477,8 @@ fn rejoins_declared_root(
         )
     };
     match (driver, driver.and_then(kept_standing)) {
-        (Some(AdapterKind::Qoder), _) | (Some(AdapterKind::Pi | AdapterKind::Opencode), None) => {
-            false
-        }
+        (Some(AdapterKind::Qoder | AdapterKind::Muse), _)
+        | (Some(AdapterKind::Pi | AdapterKind::Opencode), None) => false,
         (_, Some(((boundary, hands), shape))) => {
             standing == (Standing { boundary, hands }) && rejoin.shape(shape).is_some_and(covers)
         }

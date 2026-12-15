@@ -10,6 +10,9 @@ use super::{render_prompt, AdapterKind, OfferState, PendingOffer, StartRefusal, 
 use crate::native_controls::{SealedServers, SealedServing, SERVING_INPUTS};
 use crate::overrides::OverrideError;
 
+mod hook;
+pub(super) use hook::hook;
+
 /// What the driver's process takes on itself before it spawns a harness the
 /// engine brokers MCP for: `no_new_privs` on Linux (U9b1b's ruling F1), set
 /// by the verb, as this crate's rustix does not carry the call.

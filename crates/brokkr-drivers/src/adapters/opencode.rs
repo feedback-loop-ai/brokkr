@@ -221,6 +221,8 @@ fn run_turn(
         &plan.directory,
         &plan.env,
         ctx.bindings,
+        super::spawn::Hints::Apply,
+        None,
     )?;
     let mut fold = Fold {
         offered: plan.offered.clone(),

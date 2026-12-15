@@ -261,6 +261,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0161](0161-keyed-kept-harness-sessions.md) | One keyed home for kept harness sessions | Declared driver sessions share the engine facility for site-specific homes and run-lifetime retention. | accepted | built |
 | [0162](0162-a-scaffold-finishes-under-the-container-boundary.md) | A scaffold finishes under the container boundary | For [#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570), amends decision 0142 with container-only Codex launch policy, the active ledger exemption, omission of empty store creation and exact checkout Git trust for seats and engine commands. | proposed | built |
 | [0171](0171-agy-driver-carries-unified-login-and-refuses-empty.md) | Agy driver carries unified login and refuses empty login files | For [#1720](https://github.com/feedback-loop-ai/brokkr/issues/1720): select the operator's non-empty `antigravity-oauth-token` or fallback `antigravity-oauth-token-unified` by metadata length alone (linked at `antigravity-oauth-token`), refuse empty or missing logins as `LaunchError::SignedOut` before creating an engine HOME, and keep the signed-out refusal within `REFUSAL_TEXT_LIMIT` behind any `NAMED` status. | proposed | built |
+| [0173](0173-muse-provisional-driver.md) | Muse Code is a provisional level-one harness | Adds an unboxed driver, login interlock and post-turn shell and served-model checks. | proposed | built |
 
 ## Numbers without a decision
 
@@ -277,6 +278,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0168 | Unused on this branch; this row goes when a decision holds 0168. |
 | 0169 | Unused on this branch; this row goes when a decision holds 0169. |
 | 0170 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
+| 0172 | Reserved for the Grok Build driver (#1679). |
 
 ## How a decision is made
 

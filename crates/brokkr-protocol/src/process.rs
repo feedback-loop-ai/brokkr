@@ -70,6 +70,23 @@ pub use own_engine::{in_its_own_engine, in_its_own_engine_relaying_stderr};
 pub use tree::Unsettled;
 use tree::{Bounds, Host};
 
+/// Has this process confirmed that no descendant lives?
+///
+/// On Linux, a child subreaper adopts every orphan of its tree, so an empty
+/// held-child registry and a clean `/proc` walk of its own subtree with no
+/// descendants prove the tree is settled. Off Linux (macOS) or outside a
+/// subreaper, orphans reparent away unseen, so this returns `false`.
+pub fn tree_settled() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        reaper::tree_settled()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SpawnError {
     #[error("driver command is empty")]
