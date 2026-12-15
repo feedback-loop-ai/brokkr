@@ -1766,21 +1766,12 @@ fn port_dispatcher_into_lock_and_try_lock_run_file() {
     let dir = tempfile::tempdir().unwrap();
     let fs_root = dir.path().join("fs-store");
     let journal = open_fs_journal(&fs_root);
-    let held = take_port_dispatch(&journal, Some(&fs_root))
-        .unwrap()
-        .unwrap();
-    let mut file_lock = held.into_lock();
+    let dispatch = || take_port_dispatch(&journal, Some(&fs_root)).unwrap();
+    let mut file_lock = dispatch().unwrap().into_lock();
     assert!(file_lock.is_held());
-    assert!(matches!(
-        take_port_dispatch(&journal, Some(&fs_root)).unwrap(),
-        Err(DispatcherError::Dispatched(_, _))
-    ));
+    assert!(matches!(dispatch(), Err(DispatcherError::Dispatched(_, _))));
     drop(file_lock);
-    drop(
-        take_port_dispatch(&journal, Some(&fs_root))
-            .unwrap()
-            .unwrap(),
-    );
+    drop(dispatch().unwrap());
 
     let run_lock =
         match brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap() {

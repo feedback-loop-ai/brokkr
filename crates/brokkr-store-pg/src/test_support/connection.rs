@@ -100,63 +100,15 @@ fn serve_conn(
             b'B' => pending_params = decode_bind_params(&body),
             b'S' => {
                 let res = exec_sql(&db, &locks, conn_id, &mut tx, &pending_sql, &pending_params);
-                if !try_send_frame(&mut stream, b'1', b"")
-                    || !try_send_frame(&mut stream, b'2', b"")
-                {
-                    break;
-                }
-                let ok = match res {
-                    Ok((rows, cmd)) => {
-                        let head_ok = if let Some(first) = rows.first() {
-                            try_send_frame(&mut stream, b'T', &row_description_payload(first.len()))
-                        } else {
-                            try_send_frame(&mut stream, b'n', b"")
-                        };
-                        let rows_ok = head_ok
-                            && rows.iter().all(|row| {
-                                let refs: Vec<Option<&str>> =
-                                    row.iter().map(|c| c.as_deref()).collect();
-                                try_send_frame(&mut stream, b'D', &data_row_payload(&refs))
-                            });
-                        if let Some(on_killed) = take_kill_after_check_hook(
-                            &locks,
-                            tx.active,
-                            &pending_sql,
-                            &pending_params,
-                            &rows,
-                        ) {
-                            release_all_conn_locks(&locks, conn_id);
-                            on_killed();
-                            let mut ctag = cmd.into_bytes();
-                            ctag.push(0);
-                            send_frame(&mut stream, b'C', &ctag);
-                            send_frame(&mut stream, b'Z', b"I");
-                            let _ = stream.shutdown(std::net::Shutdown::Both);
-                            break;
-                        }
-                        let mut ctag = cmd.into_bytes();
-                        ctag.push(0);
-                        if should_close_after_commit(&db, &ctag) {
-                            break;
-                        }
-                        rows_ok
-                            && try_send_frame(&mut stream, b'C', &ctag)
-                            && try_send_frame(
-                                &mut stream,
-                                b'Z',
-                                if tx.active { b"T" } else { b"I" },
-                            )
-                    }
-                    Err((code, msg)) => {
-                        let constraint = db.lock().unwrap().error_constraint.take();
-                        try_send_frame(
-                            &mut stream,
-                            b'E',
-                            &error_payload(&code, &msg, constraint.as_deref()),
-                        ) && try_send_frame(&mut stream, b'Z', if tx.active { b"E" } else { b"I" })
-                    }
-                };
-                if !ok {
+                if !send_result(
+                    &mut stream,
+                    &db,
+                    &locks,
+                    conn_id,
+                    tx.active,
+                    (&pending_sql, &pending_params),
+                    res,
+                ) {
                     break;
                 }
             }
@@ -170,6 +122,62 @@ fn serve_conn(
     }
     streams.lock().unwrap().remove(&conn_id);
     release_all_conn_locks(&locks, conn_id);
+}
+
+fn send_rows(stream: &mut TcpStream, rows: &[Vec<Option<String>>]) -> bool {
+    let head_ok = if let Some(first) = rows.first() {
+        try_send_frame(stream, b'T', &row_description_payload(first.len()))
+    } else {
+        try_send_frame(stream, b'n', b"")
+    };
+    head_ok
+        && rows.iter().all(|row| {
+            let refs: Vec<Option<&str>> = row.iter().map(|c| c.as_deref()).collect();
+            try_send_frame(stream, b'D', &data_row_payload(&refs))
+        })
+}
+
+fn send_result(
+    stream: &mut TcpStream,
+    db: &Mutex<MockDb>,
+    locks: &(Mutex<LockTable>, Condvar),
+    conn_id: u64,
+    active: bool,
+    (sql, params): (&str, &[Option<String>]),
+    res: super::SqlRes,
+) -> bool {
+    if !try_send_frame(stream, b'1', b"") || !try_send_frame(stream, b'2', b"") {
+        return false;
+    }
+    match res {
+        Ok((rows, cmd)) => {
+            let rows_ok = send_rows(stream, &rows);
+            let mut ctag = cmd.into_bytes();
+            ctag.push(0);
+            if let Some(on_killed) = take_kill_after_check_hook(locks, active, sql, params, &rows) {
+                release_all_conn_locks(locks, conn_id);
+                on_killed();
+                send_frame(stream, b'C', &ctag);
+                send_frame(stream, b'Z', b"I");
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                return false;
+            }
+            if should_close_after_commit(db, &ctag) {
+                return false;
+            }
+            rows_ok
+                && try_send_frame(stream, b'C', &ctag)
+                && try_send_frame(stream, b'Z', if active { b"T" } else { b"I" })
+        }
+        Err((code, msg)) => {
+            let constraint = db.lock().unwrap().error_constraint.take();
+            try_send_frame(
+                stream,
+                b'E',
+                &error_payload(&code, &msg, constraint.as_deref()),
+            ) && try_send_frame(stream, b'Z', if active { b"E" } else { b"I" })
+        }
+    }
 }
 
 fn should_close_after_commit(db: &Mutex<MockDb>, ctag: &[u8]) -> bool {

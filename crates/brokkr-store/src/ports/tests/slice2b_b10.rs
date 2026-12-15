@@ -527,18 +527,8 @@ struct SharedFenceLog {
 }
 
 impl EventLog for SharedFenceLog {
-    fn create_run(&self, run_id: &str, manifest: &serde_json::Value) -> Result<(), StoreError> {
-        self.inner.create_run(run_id, manifest)
-    }
-    fn create_run_with_events(
-        &self,
-        run_id: &str,
-        manifest: &serde_json::Value,
-        envelopes: &[brokkr_core::envelope::EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner
-            .create_run_with_events(run_id, manifest, envelopes)
-    }
+    super::delegate_log_writes!();
+
     fn create_run_with_events_fenced(
         &self,
         run_id: &str,
@@ -548,23 +538,6 @@ impl EventLog for SharedFenceLog {
     ) -> Result<(), StoreError> {
         self.inner
             .create_run_with_events_fenced(run_id, manifest, envelopes, lease)
-    }
-    fn append_envelopes(
-        &self,
-        run_id: &str,
-        expected_head: (u64, &str),
-        envelopes: &[brokkr_core::envelope::EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner
-            .append_envelopes(run_id, expected_head, envelopes)
-    }
-    fn import_run_stream(
-        &self,
-        run_id: &str,
-        manifest: &serde_json::Value,
-        envelopes: &[brokkr_core::envelope::EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner.import_run_stream(run_id, manifest, envelopes)
     }
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
         self.inner.head(run_id)

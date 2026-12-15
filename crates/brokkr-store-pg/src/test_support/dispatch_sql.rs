@@ -357,6 +357,13 @@ fn pin_matches(row: &super::QueueRow, params: &[Option<String>], status_idx: usi
             && row.5.as_deref() == params[status_idx + 1].as_deref())
 }
 
+fn linked_lease_matches(row: &super::QueueRow, lease: &str, params: &[Option<String>]) -> bool {
+    row.2 == "claimed"
+        && row.5.is_some()
+        && row.3.as_deref() == Some(lease)
+        && pin_matches(row, params, 3)
+}
+
 fn exec_adopt_and_spawn(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
     if norm == "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2"
         || norm == "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2 AND status = $4 AND run_id IS NOT DISTINCT FROM $5"
@@ -367,11 +374,7 @@ fn exec_adopt_and_spawn(db: &mut MockDb, norm: &str, params: &[Option<String>]) 
         let spawned = db.queue_spawned_at.contains_key(&id);
         let affected = match db.queue_entries.get_mut(&id) {
             Some(row)
-                if row.2 == "claimed"
-                    && row.5.is_some()
-                    && !spawned
-                    && row.3.as_deref() == Some(old_lease)
-                    && pin_matches(row, params, 3) =>
+                if !spawned && linked_lease_matches(row, old_lease, params) =>
             {
                 row.3 = Some(new_lease.into());
                 1
@@ -388,10 +391,7 @@ fn exec_adopt_and_spawn(db: &mut MockDb, norm: &str, params: &[Option<String>]) 
         let lease = pstr(params, 2);
         let affected = match db.queue_entries.get(&id) {
             Some(row)
-                if row.2 == "claimed"
-                    && row.5.is_some()
-                    && row.3.as_deref() == Some(lease)
-                    && pin_matches(row, params, 3) =>
+                if linked_lease_matches(row, lease, params) =>
             {
                 db.queue_spawned_at.entry(id).or_insert_with(|| ts.into());
                 1

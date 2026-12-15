@@ -296,11 +296,7 @@ fn pg_fenced_append_matches_server_identity_across_two_addresses() {
         store.head("run-alias").unwrap(),
         (wait.seq, wait.event_hash)
     );
-    assert!(store
-        .active_cooldowns("2026-12-10T00:00:02Z")
-        .unwrap()
-        .iter()
-        .any(|c| c.provider == "openai" && c.route == "responses"));
+    crate::slice2b_tests::assert_responses_cooling(&store);
     let (coord_conn, event_conn, locks) = srv.fence_lock_connections();
     assert_eq!(coord_conn, event_conn);
     let key = route_advisory_key("openai", "responses");
