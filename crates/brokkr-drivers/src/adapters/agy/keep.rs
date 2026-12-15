@@ -758,17 +758,32 @@ fn record_none(
     transcript.finish(session_meta, emit);
 }
 
-/// Report a keep notice without changing the turn's own outcome: join onto the
+/// Report a keep, restore or effort notice without changing the turn's own
+/// outcome: mask through the seat's secret bindings first, then join onto the
 /// invocation's stderr on `Ok` (including beside `SIGN_IN_WITHHELD` on a
-/// signed-out turn, #1227 U3), and write to driver stderr on `Err`.
+/// signed-out turn, #1227 U3), or write to driver stderr on `Err` (#1577).
 pub(super) fn report_notice(
     outcome: &mut Result<crate::adapters::Invocation, super::Ended>,
     notice: &impl std::fmt::Display,
+    bindings: &[crate::secret::BoundSecret],
 ) {
+    report_notice_with(outcome, notice, bindings, |line| eprintln!("{line}"));
+}
+
+/// Closure seam for [`report_notice`] so tests bind masking on both the joined
+/// (`Ok`) and printed (`Err`) paths (#1577).
+pub(super) fn report_notice_with(
+    outcome: &mut Result<crate::adapters::Invocation, super::Ended>,
+    notice: &impl std::fmt::Display,
+    bindings: &[crate::secret::BoundSecret],
+    write_err: impl FnOnce(&str),
+) {
+    let raw = notice.to_string();
+    let masked = crate::adapters::escapes::plain_evidence(raw.as_bytes(), bindings);
     match outcome {
         Ok(invocation) => {
-            crate::adapters::stderr::join_note(&mut invocation.stderr, &notice.to_string());
+            crate::adapters::stderr::join_note(&mut invocation.stderr, &masked);
         }
-        Err(_) => eprintln!("{notice}"),
+        Err(_) => write_err(&masked),
     }
 }

@@ -58,12 +58,6 @@ pub(super) fn exec_schema(
     norm: &str,
     params: &[Option<String>],
 ) -> Option<SqlRes> {
-    if norm == "SELECT current_schema()" {
-        return Some(Ok((
-            vec![vec![db.search_path.current_schema()]],
-            "SELECT 1".into(),
-        )));
-    }
     if norm.starts_with("SELECT 1 FROM pg_index ix") {
         let (schema, table, index) = (pstr(params, 0), pstr(params, 1), pstr(params, 2));
         let found = db

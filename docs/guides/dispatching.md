@@ -29,9 +29,12 @@ only.
 3. **Read the bound**: the number of counted refusals after which an
    entry is held.
 4. **Judge the queue**, as `brokkr queue judge` would.
-5. **Start each admitted entry**, in the queue's order: priority first,
-   higher before lower, then place. `brokkr queue move` orders an entry
-   only among those of its own priority. Each entry gets
+5. **Start each admitted entry**, in the queue's order. Each realm keeps
+   a queue of its own, priority first, higher before lower, then place,
+   and the realms take turns: the realm claimed from longest ago goes
+   first, so a high-priority batch in one realm never starves another.
+   `brokkr queue move` orders an entry only among those of its own realm
+   and its own priority. Each entry gets
    its claim, its run, its link, its `spawn` row and its driver before the
    next entry is claimed.
 
@@ -257,7 +260,16 @@ Both commands act on a SQLite journal (`--db`) only; they take no
   It also names the bound in force, and each entry left `launching`, or
   linked with no `spawn` row.
 
-`brokkr queue list` is where you read each entry's verdict.
+`brokkr queue list` is where you read each entry's verdict. It, `brokkr
+queue judge` and `brokkr queue move` cover the active realm's queue: the
+realm `--realm` names, else the one the repository at `--repo`, or the
+working directory, is in. When no realm resolves, `list` covers every
+realm, warns on stderr and labels each row by realm. `judge` and `move`
+refuse and name the unresolved path. Use `--all-realms` to cover every realm, or name the
+entry's realm with `--realm` to move it. An entry queued with no realm
+waits in a queue of its own, labelled `-`. The judge checks for drift
+across the whole journal and reports every realm in which it recorded a
+latch, even when the listing is scoped to one realm.
 
 ## Boxed seats in linked worktrees
 

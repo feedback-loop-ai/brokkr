@@ -40,7 +40,11 @@ pub(crate) fn lock_route_xact(
     provider: &str,
     route: &str,
 ) -> Result<(), StoreError> {
-    let key = route_key(provider, route).to_string();
+    lock_advisory_xact(tx, route_key(provider, route))
+}
+
+pub(crate) fn lock_advisory_xact(tx: &mut PgClient, key: i64) -> Result<(), StoreError> {
+    let key = key.to_string();
     tx.query(ADVISORY_XACT_LOCK_SQL, &[Some(key.as_str())])
         .map_err(PgError::into_store_error)?;
     Ok(())

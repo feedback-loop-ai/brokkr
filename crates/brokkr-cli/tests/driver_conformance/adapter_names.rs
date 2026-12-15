@@ -8,12 +8,11 @@ use super::{
 };
 
 #[test]
-#[cfg_attr(target_os = "macos", ignore = "fails on macOS until #1659 is fixed")]
 fn exec_finish_step_is_stable_under_the_host_label() {
     let dir = tempfile::tempdir().unwrap();
     let store = write_store(dir.path(), "");
     let (rows, _) = drive_with_secrets(
-        &["exec", "--", "/bin/true"],
+        &["exec", "--", "true"],
         dir.path(),
         &store,
         &[],

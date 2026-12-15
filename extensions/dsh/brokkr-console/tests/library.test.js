@@ -1,5 +1,5 @@
 // The Library, slice one (change 2026-10-17-568): a recipe's graph and the
-// Graph Pareto frontier. The host reads `brokkr graph --json` through one
+// Graph Pareto frontier. The host reads `brokkr stats graph --json` through one
 // fenced route, its values checked before anything runs; the page draws
 // Brokkr's figures as the boards lay them out, judges only the quadrant a
 // recipe falls in at the viewer's own targets, and sends no command.
@@ -50,24 +50,24 @@ test('a graph is asked for by a recipe’s plain name, a range Brokkr takes and 
 })
 
 test('a graph is read with each value a flag, the recipe and the realm only when named, and reaches the page as the console read it', async () => {
-  const { ask, calls } = await hosted([{ match: ['graph'], responses: [json(graphDoc())] }])
+  const { ask, calls } = await hosted([{ match: ['stats', 'graph'], responses: [json(graphDoc())] }])
   const answer = await ask({ realm: 'brokkr', recipe: 'self', range: '30d' })
   assert.deepEqual([answer.status, JSON.parse(answer.body)], [200, graphOf(graphDoc())])
   await ask({ recipe: 'self' })
   await ask({ realm: 'brokkr' })
-  assert.deepEqual(calls(), ['graph --recipe=self --realm=brokkr --range=30d --json', 'graph --recipe=self --range=7d --json', 'graph --realm=brokkr --range=7d --json'])
+  assert.deepEqual(calls(), ['stats graph --recipe=self --realm=brokkr --range=30d --json', 'stats graph --recipe=self --range=7d --json', 'stats graph --realm=brokkr --range=7d --json'])
 })
 
 test('Brokkr’s refusal of a recipe it does not know, and a graph at another version, reach the page as their own words', async () => {
   const unknown = "no recipe 'nosuch' in brokkr: the recipes it knows are frontier and self"
   const { ask } = await hosted([
     { match: ['--recipe=nosuch'], responses: [{ code: 2, stderr: `${unknown}\n` }] },
-    { match: ['graph'], responses: [json(graphDoc({ view_version: 3 }))] },
+    { match: ['stats', 'graph'], responses: [json(graphDoc({ view_version: 3 }))] },
   ])
   const refused = await ask({ realm: 'brokkr', recipe: 'nosuch' })
   assert.deepEqual([refused.status, JSON.parse(refused.body)], [502, { error: unknown }])
   const newer = await ask({ realm: 'brokkr', recipe: 'self' })
-  assert.deepEqual([newer.status, JSON.parse(newer.body)], [502, { error: 'brokkr graph is at view version 3; this console paints version 2 only' }])
+  assert.deepEqual([newer.status, JSON.parse(newer.body)], [502, { error: 'brokkr stats graph is at view version 3; this console paints version 2 only' }])
 })
 
 // ------------------------------------------------------------- the page
@@ -345,7 +345,7 @@ test('Brokkr’s words for the recipe head the graph, retired rules and the drif
 })
 
 test('a graph at a version the console does not know says which version it found, and draws nothing', async () => {
-  const words = 'brokkr graph is at view version 3; this console paints version 2 only'
+  const words = 'brokkr stats graph is at view version 3; this console paints version 2 only'
   assert.throws(() => graphOf(graphDoc({ view_version: 3 })), { message: words })
   const client = await onLibrary(answers({ [GRAPH]: refusedWith(words) }))
   assert.deepEqual(findAll(client.tree(), (node) => node.props.className === 'bk-error').map(textOf), [`The graph could not be read: ${words}`])

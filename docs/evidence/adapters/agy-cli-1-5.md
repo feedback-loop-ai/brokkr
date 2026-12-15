@@ -1717,6 +1717,25 @@ individually live-injected; macOS; any model or effort other than
 conversation; a boxed rejoin with network or extra binds; and unboxed
 `stream-work-site` resume on `1.5.25` beyond the refused cold turns.
 
+## Sixteenth measurement, on 1.5.30: the model catalogue (2026-12-13)
+
+Measured on Linux on 2026-12-13 with Antigravity CLI 1.5.30 by running
+`agy models` (stdout recorded verbatim in
+[`models-1-5-30.txt`](agy-cli-1-5/models-1-5-30.txt); stderr held one line,
+`Fetching available models...`).
+
+Against the original 1.5.13 catalogue in [`models.txt`](agy-cli-1-5/models.txt),
+seven slugs left the list: `gemini-4-argon-medium`, `gemini-4-argon-high`,
+`gemini-4-argon-low`, `gemini-3.8-flash-high`, `gemini-3.8-flash-medium`,
+`gemini-3.8-flash-low` and `gpt-oss-120b-medium`. `gemini-pro-orchestrator-argon`
+remains listed.
+
+Because those slugs are no longer served, the recorded 1.5 turns that ran on
+Argon (`named-model-argon-base.ndjson`) or Flash (the `gemini-3.8-flash-low`
+turns of the first measurement) cannot be run again as written. The earlier
+`models.txt`, recordings and `turns.log` stay unchanged as the record of what
+1.5.13 served.
+
 ## Not measured
 
 - macOS.

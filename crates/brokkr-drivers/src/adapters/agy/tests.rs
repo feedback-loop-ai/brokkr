@@ -281,6 +281,7 @@ fn failed(failure: Failure, status: Option<&str>, timed_out: bool) -> Verdict {
 /// print timeout behind it.
 #[test]
 fn a_turn_stopped_at_a_denial_is_a_failure_naming_each_action() {
+    const DENIED_ACCEPT_CID: &str = "b943e448-f37e-4d22-bf13-8ab7da3df542";
     let failure = |actions: &[&str], timed_out| {
         failed(Failure::Denied(argv(actions)), Some("SUCCESS"), timed_out)
     };
@@ -299,6 +300,29 @@ fn a_turn_stopped_at_a_denial_is_a_failure_naming_each_action() {
             );
         }
         assert_eq!(response(stdout), "");
+        if stdout == DENIED_ACCEPT {
+            // #1620 item 2: agy names only the kind of action it denied and no
+            // step id, so the denied `run_command` that read `DONE` stays
+            // journaled as a use beside the turn's denial.
+            assert_eq!(
+                read.rows,
+                [
+                    turn_row(1, FLASH),
+                    tool_row(
+                        1,
+                        FLASH,
+                        "write_file",
+                        Some(&format!("{DENIED_ACCEPT_CID}:2"))
+                    ),
+                    tool_row(
+                        1,
+                        FLASH,
+                        "run_command",
+                        Some(&format!("{DENIED_ACCEPT_CID}:3"))
+                    ),
+                ]
+            );
+        }
     }
     // The denied step read ERROR once and DONE the other time.
     let denied = "\"state\":\"ERROR\",\"step_type\":\"tool\",\"tool_name\":\"run_command\"";
