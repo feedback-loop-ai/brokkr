@@ -849,6 +849,24 @@ fn prepare_qualified_probe(
     (transcript, launch, command)
 }
 
+/// Poll `child` for exit up to `deadline`, killing it and failing with
+/// `reason` if it outlives the kill deadline.
+#[cfg(unix)]
+fn bounded_wait_for_exit(
+    child: &mut Spawned,
+    deadline: std::time::Instant,
+    reason: &'static str,
+) -> std::io::Result<Option<i32>> {
+    if let Some(code) = super::tests::wait_for_exit(child)? {
+        return Ok(Some(code));
+    }
+    if std::time::Instant::now() >= deadline {
+        let _ = super::stop_harness(child);
+        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, reason));
+    }
+    Ok(None)
+}
+
 /// Drive one qualified cold probe whose shim is `body` and report what it
 /// answered beside the wall time.
 #[cfg(unix)]
@@ -860,13 +878,20 @@ fn run_qualified_probe(
 ) -> (Invocation, std::time::Duration) {
     let (_, launch, command) = prepare_qualified_probe(dir, name, body);
     let began = std::time::Instant::now();
+    let deadline = began + std::time::Duration::from_secs(5);
     let invocation = super::dsh_launch::invoke_dsh_launch_observed(
         launch,
         command,
         &[],
         &mut ProbeAnswer::new(requested),
         &mut |_| {},
-        super::tests::wait_for_exit,
+        move |child| {
+            bounded_wait_for_exit(
+                child,
+                deadline,
+                "the probe did not stop its child within the 5 s kill deadline; killed held child",
+            )
+        },
         &mut |_| {},
     )
     .expect("the qualified probe reports");
@@ -905,16 +930,41 @@ fn assert_answered_under(
 fn a_qualified_dsh_probe_that_answers_then_hangs_reports_its_answer() {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     let dir = tempfile::tempdir().unwrap();
     let hold = dir.path().join("hold.fifo");
     let c_hold = CString::new(hold.as_os_str().as_bytes()).unwrap();
     // SAFETY: `c_hold` is a valid NUL-terminated path for `mkfifo`.
     assert_eq!(unsafe { libc::mkfifo(c_hold.as_ptr(), 0o600) }, 0);
-    let wait_forever = format!("read _ < '{}'\n", hold.display());
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-answer", true, |file| {
-        dsh_probe_body_with(file, "sleep 0.2\n", &wait_forever)
+    let wait_forever = "fifo=\"${0%/*}/hold.fifo\"\nread _ <\"$fifo\"\n";
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let timed_out_flag = Arc::clone(&timed_out);
+    let hold_watchdog = hold.clone();
+    let watchdog = std::thread::spawn(move || {
+        if matches!(
+            done_rx.recv_timeout(std::time::Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            timed_out_flag.store(true, Ordering::SeqCst);
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&hold_watchdog);
+        }
     });
+    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-answer", true, |file| {
+        dsh_probe_body_with(file, "sleep 0.2\n", wait_forever)
+    });
+    drop(done_tx);
+    watchdog.join().unwrap();
+    assert!(
+        !timed_out.load(Ordering::SeqCst),
+        "the probe did not stop its held child within the 5 s kill deadline"
+    );
     assert!(
         super::lost::by_signal(report.0.exit_code),
         "the probe must stop the silent child after its answer"
@@ -1008,17 +1058,11 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
             }
         },
         move |child| {
-            if let Some(code) = super::tests::wait_for_exit(child)? {
-                return Ok(Some(code));
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = super::stop_harness(child);
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "the probe never answered after stdout closed; killed held child",
-                ));
-            }
-            Ok(None)
+            bounded_wait_for_exit(
+                child,
+                deadline,
+                "the probe never answered after stdout closed; killed held child",
+            )
         },
     )
     .expect("the qualified probe reports");

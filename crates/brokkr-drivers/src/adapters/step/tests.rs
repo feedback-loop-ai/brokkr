@@ -1,0 +1,132 @@
+use serde_json::json;
+
+use super::*;
+use crate::drivers::secret_mask::{sha256, StagedRefreshError};
+
+fn parse_valid(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
+    raw.strip_prefix(b"VALID:")
+        .map(|secret| vec![("STAGED_TOKEN", secret.to_vec())])
+}
+
+fn watched_gate() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    AttemptSecrets,
+    LiveCheckpoints<'static>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let initial = b"VALID:initial-secret-tok";
+    std::fs::write(&path, initial).unwrap();
+    let secrets = AttemptSecrets::new(Vec::new());
+    secrets.watch_staged(
+        path.clone(),
+        sha256(initial),
+        vec![("STAGED_TOKEN", b"initial-secret-tok".to_vec())],
+        parse_valid,
+    );
+    let gate = LiveCheckpoints::new(AdapterKind::Pi, false, "eff-1", "att-1", None);
+    (dir, path, secrets, gate)
+}
+
+#[test]
+fn the_checkpoint_word_comes_from_its_typed_step() {
+    for (step, word) in [
+        (Step::Transcript, "transcript"),
+        (Step::HarnessStarted, "harness-started"),
+        (Step::RootRetracted, "root-retracted"),
+        (Step::ExecStarted, "exec-started"),
+        (Step::SeatTurn, "seat-turn"),
+        (Step::TurnStarted, "turn-started"),
+        (Step::ItemStarted, "item-started"),
+        (Step::ItemCompleted, "item-completed"),
+        (Step::TurnCompleted, "turn-completed"),
+    ] {
+        let emitted = Emitted::new(step, json!({"step":"wrong","turn":2}));
+        assert_eq!(emitted.step, step);
+        assert_eq!(emitted.row, json!({"step":word,"turn":2}));
+    }
+}
+
+#[test]
+fn live_checkpoints_hold_during_stale_window_and_flush_masked_in_order() {
+    let (_dir, path, secrets, mut gate) = watched_gate();
+    let mut sent = Vec::new();
+
+    // Truncated file enters stale window: rows up to MAX_HELD_CHECKPOINT_ROWS are held.
+    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    for index in 0..MAX_HELD_CHECKPOINT_ROWS {
+        let row = Emitted::new(
+            Step::ItemStarted,
+            json!({
+                "tool_use_id": format!("call-{index}-refreshed-secret-tok"),
+                "target": "dir/refreshed-secret-tok"
+            }),
+        );
+        gate.live_checkpoint(&row, &secrets, &mut |body| sent.push(body));
+    }
+    assert!(sent.is_empty(), "no row may publish while stale: {sent:?}");
+    assert!(!gate.began_work());
+    assert_eq!(secrets.violation(), None);
+
+    // Valid refresh makes the mask ready; next live row flushes all held rows in order first.
+    std::fs::write(&path, b"VALID:refreshed-secret-tok").unwrap();
+    let after = Emitted::new(
+        Step::ItemCompleted,
+        json!({"tool_use_id": "call-after-refreshed-secret-tok"}),
+    );
+    gate.live_checkpoint(&after, &secrets, &mut |body| sent.push(body));
+    assert!(gate.began_work());
+    assert_eq!(sent.len(), 1 + MAX_HELD_CHECKPOINT_ROWS + 1);
+    assert!(matches!(sent[0], Body::Accepted { .. }));
+    let wire = serde_json::to_string(&sent).unwrap();
+    assert!(!wire.contains("refreshed-secret-tok"), "{wire}");
+    for (index, body) in sent[1..=MAX_HELD_CHECKPOINT_ROWS].iter().enumerate() {
+        let Body::Checkpoint { data, .. } = body else {
+            panic!("expected checkpoint at {index}, got {body:?}");
+        };
+        assert_eq!(
+            data["tool_use_id"],
+            format!("call-{index}-[secret:STAGED_TOKEN]")
+        );
+        assert_eq!(data["target"], "dir/[secret:STAGED_TOKEN]");
+    }
+    let Body::Checkpoint { data, .. } = sent.last().unwrap() else {
+        panic!("expected trailing checkpoint");
+    };
+    assert_eq!(data["tool_use_id"], "call-after-[secret:STAGED_TOKEN]");
+}
+
+#[test]
+fn live_checkpoints_passing_hold_limit_latches_refusal_and_drops_held_rows() {
+    let (_dir, path, secrets, mut gate) = watched_gate();
+    let mut sent = Vec::new();
+
+    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    for index in 0..=MAX_HELD_CHECKPOINT_ROWS {
+        let row = Emitted::new(
+            Step::ItemStarted,
+            json!({"tool_use_id": format!("call-{index}-unseen-token")}),
+        );
+        gate.live_checkpoint(&row, &secrets, &mut |body| sent.push(body));
+    }
+    assert!(sent.is_empty());
+    let expected = StagedRefreshError::HoldLimitExceeded {
+        path: path.clone(),
+        limit: MAX_HELD_CHECKPOINT_ROWS,
+    };
+    assert_eq!(secrets.violation(), Some(expected.clone()));
+    let text = expected.to_string();
+    assert!(text.contains(&path.display().to_string()), "{text}");
+    assert!(
+        text.contains(&MAX_HELD_CHECKPOINT_ROWS.to_string()),
+        "{text}"
+    );
+
+    // Even after a valid rewrite, the latched violation keeps checkpoints suppressed.
+    std::fs::write(&path, b"VALID:unseen-token").unwrap();
+    let later = Emitted::new(Step::ItemCompleted, json!({"tool_use_id": "call-later"}));
+    gate.live_checkpoint(&later, &secrets, &mut |body| sent.push(body));
+    assert!(sent.is_empty());
+    assert_eq!(secrets.verify_staged(), Err(expected));
+}

@@ -3,10 +3,17 @@
 use serde_json::{json, Value};
 
 use crate::adapter_data::AdapterKind;
-use crate::drivers::secret_mask::AttemptSecrets;
+use crate::drivers::secret_mask::{AttemptSecrets, LiveMaskState};
+use crate::secret::BoundSecret;
+use crate::Body;
 
-use super::probe::seat_checkpoint;
+use super::probe::{self, seat_checkpoint};
 use super::row::CapturedId;
+
+/// Maximum live checkpoints held while a watched staged credential file has
+/// changed and does not yet parse. Passing this limit drops held rows and
+/// latches a staged-refresh refusal.
+pub(crate) const MAX_HELD_CHECKPOINT_ROWS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Step {
@@ -75,24 +82,6 @@ impl Emitted {
         }
     }
 
-    /// Probe output is reported after invocation. Live output requires a
-    /// valid staged credential so a row cannot reveal an unobserved refresh.
-    pub(super) fn live_checkpoint(
-        &self,
-        kind: AdapterKind,
-        secrets: &AttemptSecrets,
-        probe: bool,
-    ) -> Option<Value> {
-        if probe {
-            return None;
-        }
-        let bindings = secrets.current();
-        secrets
-            .violation()
-            .is_none()
-            .then(|| seat_checkpoint(kind, &bindings, self))
-    }
-
     pub(crate) fn transcript(address: &Value, identity: Option<CapturedId>) -> Self {
         let mut emitted = Self::new(Step::Transcript, json!({"transcript": address}));
         emitted.identity = identity;
@@ -126,27 +115,128 @@ impl super::LaunchHold {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
+/// Live checkpoint gate for one seat attempt.
+///
+/// Buffers pre-session checkpoints until work begins (decision 0053) and holds
+/// raw checkpoints while a watched staged credential file is half-written so no
+/// live row is ever published under a stale mask (decision 0166).
+pub(super) struct LiveCheckpoints<'a> {
+    kind: AdapterKind,
+    probe: bool,
+    effect_id: &'a str,
+    attempt_id: &'a str,
+    echo_key: Option<&'a str>,
+    accepted_sent: bool,
+    began_work: bool,
+    buffered: Vec<(Step, Value)>,
+    held: Vec<Emitted>,
+}
 
-    #[test]
-    fn the_checkpoint_word_comes_from_its_typed_step() {
-        for (step, word) in [
-            (Step::Transcript, "transcript"),
-            (Step::HarnessStarted, "harness-started"),
-            (Step::RootRetracted, "root-retracted"),
-            (Step::ExecStarted, "exec-started"),
-            (Step::SeatTurn, "seat-turn"),
-            (Step::TurnStarted, "turn-started"),
-            (Step::ItemStarted, "item-started"),
-            (Step::ItemCompleted, "item-completed"),
-            (Step::TurnCompleted, "turn-completed"),
-        ] {
-            let emitted = Emitted::new(step, json!({"step":"wrong","turn":2}));
-            assert_eq!(emitted.step, step);
-            assert_eq!(emitted.row, json!({"step":word,"turn":2}));
+impl<'a> LiveCheckpoints<'a> {
+    pub(super) fn new(
+        kind: AdapterKind,
+        probe: bool,
+        effect_id: &'a str,
+        attempt_id: &'a str,
+        echo_key: Option<&'a str>,
+    ) -> Self {
+        Self {
+            kind,
+            probe,
+            effect_id,
+            attempt_id,
+            echo_key,
+            accepted_sent: false,
+            began_work: false,
+            buffered: Vec::new(),
+            held: Vec::new(),
+        }
+    }
+
+    pub(super) fn began_work(&self) -> bool {
+        self.began_work
+    }
+
+    /// Probe output is reported after invocation. Live output requires a
+    /// non-stale, valid staged credential so a row cannot reveal an unobserved
+    /// refresh: while the staged file has changed and does not parse, rows are
+    /// held in order up to [`MAX_HELD_CHECKPOINT_ROWS`] and published only
+    /// after a later refresh parses.
+    pub(super) fn live_checkpoint(
+        &mut self,
+        data: &Emitted,
+        secrets: &AttemptSecrets,
+        send: &mut impl FnMut(Body),
+    ) {
+        if self.probe {
+            return;
+        }
+        match secrets.live_mask() {
+            LiveMaskState::Ready(bindings) => {
+                let pending = std::mem::take(&mut self.held);
+                for held in pending {
+                    self.publish(
+                        held.step,
+                        seat_checkpoint(self.kind, &bindings, &held),
+                        send,
+                    );
+                }
+                self.publish(data.step, seat_checkpoint(self.kind, &bindings, data), send);
+            }
+            LiveMaskState::Stale => {
+                if self.held.len() >= MAX_HELD_CHECKPOINT_ROWS {
+                    self.held.clear();
+                    secrets.latch_hold_limit(MAX_HELD_CHECKPOINT_ROWS);
+                    return;
+                }
+                self.held.push(Emitted {
+                    step: data.step,
+                    row: data.row.clone(),
+                    identity: None,
+                });
+            }
+            LiveMaskState::Violated => {
+                self.held.clear();
+            }
+        }
+    }
+
+    /// Publish any rows held during a stale-mask window once the attempt has
+    /// succeeded and the authoritative final refresh populated `bindings`.
+    pub(super) fn flush_held(&mut self, bindings: &[BoundSecret], send: &mut impl FnMut(Body)) {
+        let pending = std::mem::take(&mut self.held);
+        for held in pending {
+            self.publish(held.step, seat_checkpoint(self.kind, bindings, &held), send);
+        }
+    }
+
+    /// Send `accepted` once and flush buffered pre-session checkpoints, never
+    /// touching unmasked held rows.
+    pub(super) fn accept_and_flush(&mut self, send: &mut impl FnMut(Body)) {
+        probe::accept_and_flush(
+            send,
+            self.effect_id,
+            self.attempt_id,
+            self.echo_key,
+            &mut self.accepted_sent,
+            &mut self.buffered,
+        );
+    }
+
+    fn publish(&mut self, step: Step, row: Value, send: &mut impl FnMut(Body)) {
+        if self.began_work || begins_work(step) {
+            self.began_work = true;
+            self.accept_and_flush(send);
+            send(Body::Checkpoint {
+                effect_id: self.effect_id.to_owned(),
+                attempt_id: self.attempt_id.to_owned(),
+                data: row,
+            });
+        } else {
+            self.buffered.push((step, row));
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

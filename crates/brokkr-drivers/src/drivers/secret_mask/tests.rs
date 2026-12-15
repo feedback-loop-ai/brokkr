@@ -191,3 +191,48 @@ fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_writt
     drop(after_unwatch);
     assert_eq!(fresh.violation(), None);
 }
+
+#[test]
+fn live_mask_tracks_stale_recovery_and_hold_limit_violation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let initial = b"VALID:initial-tok";
+    std::fs::write(&path, initial).unwrap();
+
+    fn parse_valid(raw: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
+        raw.strip_prefix(b"VALID:")
+            .map(|secret| vec![("TOKEN", secret.to_vec())])
+    }
+
+    let secrets = AttemptSecrets::new(Vec::new());
+    secrets.watch_staged(
+        path.clone(),
+        sha256(initial),
+        vec![("TOKEN", b"initial-tok".to_vec())],
+        parse_valid,
+    );
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Ready(_)));
+
+    // Changed digest with unparseable content enters Stale without latching a violation.
+    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Stale));
+    assert_eq!(secrets.violation(), None);
+
+    // Restoring the exact prior digest clears Stale and returns Ready.
+    std::fs::write(&path, initial).unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Ready(_)));
+
+    // Entering Stale again and latching a hold limit transitions to Violated.
+    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Stale));
+    secrets.latch_hold_limit(64);
+    assert!(matches!(secrets.live_mask(), LiveMaskState::Violated));
+    let expected = StagedRefreshError::HoldLimitExceeded {
+        path: path.clone(),
+        limit: 64,
+    };
+    assert_eq!(secrets.verify_staged(), Err(expected.clone()));
+    let text = expected.to_string();
+    assert!(text.contains(&path.display().to_string()), "{text}");
+    assert!(text.contains("64"), "{text}");
+}

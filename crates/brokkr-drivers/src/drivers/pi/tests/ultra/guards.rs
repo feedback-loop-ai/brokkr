@@ -76,19 +76,47 @@ EOF_ROWS
     }
 }
 
-#[test]
-fn ultra_mid_turn_half_written_auth_still_succeeds_after_refresh() {
-    let mut env = EnvGuard::lock();
-    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
-    let (session, declared, settled) = stream_frame();
-    let recovered = "mid-turn-recovered-token";
-    let (tool_row, tool_result) = tool_pair("call-half-written", "tool-ok");
-    let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", recovered);
-    let valid_refreshed = json!({
+fn boxed_result_start(fx: &UltraFixture, result_file: &Path) -> Value {
+    ultra_seat_start(
+        fx.dir.path(),
+        &fx.workdir,
+        Some(result_file),
+        None,
+        &[],
+        false,
+    )
+}
+
+fn assert_wire_hides_secrets(bodies: &[crate::Body], extra: &[&str]) {
+    let wire = bodies_text(bodies);
+    for secret in ULTRA_SECRETS.into_iter().chain(extra.iter().copied()) {
+        assert!(!wire.contains(secret), "wire leaked {secret}: {wire}");
+    }
+}
+
+fn assert_refused_without_checkpoints(
+    env: &mut EnvGuard,
+    fx: &UltraFixture,
+    bin: &str,
+    result_file: &Path,
+    token: &str,
+) {
+    let start = boxed_result_start(fx, result_file);
+    let (complete, bodies) = capture_seat(env, bin, &fx.args, &start);
+    assert!(!complete, "stale or exceeded checkpoint hold must refuse");
+    assert!(!bodies.iter().any(|body| matches!(
+        body,
+        crate::Body::Checkpoint { .. } | crate::Body::Result { .. }
+    )));
+    assert_wire_hides_secrets(&bodies, &[token]);
+}
+
+fn write_refreshed_ultra_auth(path: &Path, access: &str) {
+    let payload = json!({
         "google-ai-ultra": {
             "type": "oauth",
             "refresh": "fixture-refresh-token",
-            "access": recovered,
+            "access": access,
             "expires": 1720003600000_u64,
             "dpopKey": {
                 "kty": "EC",
@@ -99,10 +127,57 @@ fn ultra_mid_turn_half_written_auth_still_succeeds_after_refresh() {
             }
         }
     });
+    fs::write(path, payload.to_string()).unwrap();
+}
+
+/// Write >128 KiB of ignored informational NDJSON lines so a shell fake that
+/// prints this file blocks on stdout until the parent driver has drained the
+/// preceding stream rows through `live_checkpoint`.
+fn write_pipe_barrier(path: &Path) {
+    let line = format!(
+        "{{\"type\":\"agent_start\",\"pad\":\"{}\"}}\n",
+        "p".repeat(1024)
+    );
+    fs::write(path, line.repeat(140)).unwrap();
+}
+
+#[test]
+fn ultra_mid_turn_half_written_auth_still_succeeds_after_refresh() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (session, declared, settled) = stream_frame();
+    let recovered_first = "mid-turn-recovered-first";
+    let recovered_second = "mid-turn-recovered-second";
+    let (held_1_start, held_1_end) = tool_pair(
+        &format!("call-1-{recovered_first}"),
+        &format!("dir/{recovered_first}-1.txt"),
+    );
+    let (live_2_start, live_2_end) = tool_pair(
+        &format!("call-2-{recovered_first}"),
+        &format!("dir/{recovered_first}-2.txt"),
+    );
+    let (held_3_start, held_3_end) = tool_pair(
+        &format!("call-3-{recovered_second}"),
+        &format!("dir/{recovered_second}-3.txt"),
+    );
+    let answer_row = assistant_answer_row(
+        "google-ai-ultra",
+        "gemini-4-neon",
+        &format!("{recovered_first} {recovered_second}"),
+    );
     let half_file = fx.dir.path().join("half-auth.json");
-    let valid_file = fx.dir.path().join("valid-auth.json");
+    let valid_first = fx.dir.path().join("valid-auth-1.json");
+    let valid_second = fx.dir.path().join("valid-auth-2.json");
+    let barrier = fx.dir.path().join("pipe-barrier.ndjson");
+    let result_file = fx.dir.path().join("half-result.json");
     fs::write(&half_file, r#"{"google-ai-ultra":{"access":"half"#).unwrap();
-    fs::write(&valid_file, valid_refreshed.to_string()).unwrap();
+    write_refreshed_ultra_auth(&valid_first, recovered_first);
+    write_refreshed_ultra_auth(&valid_second, recovered_second);
+    write_pipe_barrier(&barrier);
+    let result_payload = json!({
+        "result": "complete",
+        "notes": format!("{recovered_first} {recovered_second}"),
+    });
     let bin = executable(
         fx.dir.path(),
         "fake-pi-mid-turn-half",
@@ -112,27 +187,210 @@ set -e
 if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
 cat >/dev/null
 auth=\"$PI_CODING_AGENT_DIR/auth.json\"
-cat '{}' > \"$auth\"
-cat <<'EOF_MID'
+cat '{half}' > \"$auth\"
+cat <<'EOF_HELD_1'
 {session}
 {declared}
-{tool_row}
-{tool_result}
-EOF_MID
-cat '{}' > \"$auth\"
+{held_1_start}
+{held_1_end}
+EOF_HELD_1
+cat '{barrier}'
+cat '{valid_1}' > \"$auth\"
+cat <<'EOF_LIVE_2'
+{live_2_start}
+{live_2_end}
+EOF_LIVE_2
+cat '{barrier}'
+cat '{half}' > \"$auth\"
+cat <<'EOF_HELD_3'
+{held_3_start}
+{held_3_end}
+EOF_HELD_3
+cat '{barrier}'
+cat '{valid_2}' > \"$auth\"
+printf '%s' '{result_payload}' > '{result}'
 cat <<'EOF_END'
 {answer_row}
 {settled}
 EOF_END
 ",
-            half_file.display(),
-            valid_file.display(),
+            half = half_file.display(),
+            barrier = barrier.display(),
+            valid_1 = valid_first.display(),
+            valid_2 = valid_second.display(),
+            result = result_file.display(),
         ),
     );
-    let inv = fx
-        .invoke_boxed(&bin)
-        .expect("mid-turn half-written auth.json followed by valid refresh must succeed");
-    assert_eq!(answer(&inv), "[secret:GOOGLE_AI_ULTRA_CREDENTIAL]");
+    let start = boxed_result_start(&fx, &result_file);
+    let bodies = drive_seat(&mut env, &bin, &fx.args, &start);
+    assert_wire_hides_secrets(&bodies, &[recovered_first, recovered_second]);
+    let mut checkpoints = Vec::new();
+    for body in &bodies {
+        if let crate::Body::Checkpoint { data, .. } = body {
+            checkpoints.push(data);
+        }
+    }
+    assert_eq!(
+        checkpoints.len(),
+        7,
+        "expected 6 tool + 1 finish: {checkpoints:?}"
+    );
+    let expected_tool_ids = [
+        ("item-started", "call-1-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"),
+        (
+            "item-completed",
+            "call-1-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+        ),
+        ("item-started", "call-2-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"),
+        (
+            "item-completed",
+            "call-2-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+        ),
+        ("item-started", "call-3-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"),
+        (
+            "item-completed",
+            "call-3-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
+        ),
+    ];
+    for (row, (step, tool_id)) in checkpoints.iter().zip(expected_tool_ids) {
+        assert_eq!(row["step"], step, "{row}");
+        assert_eq!(row["tool_use_id"], tool_id, "{row}");
+    }
+    assert_eq!(
+        checkpoints[0]["target"],
+        "dir/[secret:GOOGLE_AI_ULTRA_CREDENTIAL]-1.txt"
+    );
+    assert_eq!(
+        checkpoints[2]["target"],
+        "dir/[secret:GOOGLE_AI_ULTRA_CREDENTIAL]-2.txt"
+    );
+    assert_eq!(
+        checkpoints[4]["target"],
+        "dir/[secret:GOOGLE_AI_ULTRA_CREDENTIAL]-3.txt"
+    );
+    assert_eq!(checkpoints[6]["step"], "pi-session-finished");
+    assert_eq!(checkpoints[6]["exit_code"], 0);
+    let result_body = bodies
+        .iter()
+        .find_map(|body| match body {
+            crate::Body::Result {
+                status: crate::ResultStatus::Succeeded,
+                result: Some(value),
+                ..
+            } => Some(value),
+            _ => None,
+        })
+        .expect("recovered half-written turn must succeed");
+    assert_eq!(
+        result_body["notes"],
+        "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+    );
+}
+
+#[test]
+fn ultra_truncated_auth_holds_live_checkpoint_and_refuses_without_leaking_token() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (session, declared, settled) = stream_frame();
+    let leaked_token = "truncated-live-leak-token";
+    let (tool_start, tool_end) = tool_pair(
+        &format!("call-{leaked_token}"),
+        &format!("dir/{leaked_token}.txt"),
+    );
+    let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", leaked_token);
+    let refreshed_file = fx.dir.path().join("refreshed-before-trunc.json");
+    let result_file = fx.dir.path().join("trunc-result.json");
+    write_refreshed_ultra_auth(&refreshed_file, leaked_token);
+    let bin = executable(
+        fx.dir.path(),
+        "fake-pi-write-trunc-print",
+        &format!(
+            "#!/bin/sh
+set -e
+if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
+cat >/dev/null
+auth=\"$PI_CODING_AGENT_DIR/auth.json\"
+cat '{refreshed}' > \"$auth\"
+: > \"$auth\"
+printf '{{\"result\":\"complete\",\"notes\":\"{leaked_token}\"}}' > '{result}'
+cat <<'EOF_ROWS'
+{session}
+{declared}
+{tool_start}
+{tool_end}
+{answer_row}
+{settled}
+EOF_ROWS
+",
+            refreshed = refreshed_file.display(),
+            result = result_file.display(),
+        ),
+    );
+    assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, leaked_token);
+}
+
+#[test]
+fn ultra_stale_checkpoint_hold_limit_refuses_even_after_later_valid_refresh() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (session, declared, settled) = stream_frame();
+    let unseen_token = "hold-limit-unseen-token";
+    let half_file = fx.dir.path().join("limit-half.json");
+    let valid_file = fx.dir.path().join("limit-valid.json");
+    let flood_file = fx.dir.path().join("limit-flood.ndjson");
+    let barrier = fx.dir.path().join("limit-barrier.ndjson");
+    let result_file = fx.dir.path().join("limit-result.json");
+    fs::write(&half_file, r#"{"google-ai-ultra":{"access":"half"#).unwrap();
+    write_refreshed_ultra_auth(&valid_file, unseen_token);
+    write_pipe_barrier(&barrier);
+    let mut flood = String::new();
+    let pairs = (crate::adapters::step::MAX_HELD_CHECKPOINT_ROWS / 2) + 2;
+    for index in 0..pairs {
+        let (start_row, end_row) = tool_pair(
+            &format!("call-flood-{index}-{unseen_token}"),
+            &format!("dir/{unseen_token}-{index}.txt"),
+        );
+        flood.push_str(&start_row.to_string());
+        flood.push('\n');
+        flood.push_str(&end_row.to_string());
+        flood.push('\n');
+    }
+    fs::write(&flood_file, flood).unwrap();
+    let (after_start, after_end) = tool_pair("call-after-limit", "dir/after.txt");
+    let answer_row = assistant_answer_row("google-ai-ultra", "gemini-4-neon", unseen_token);
+    let bin = executable(
+        fx.dir.path(),
+        "fake-pi-hold-limit",
+        &format!(
+            "#!/bin/sh
+set -e
+if [ \"$1\" = --version ]; then printf '1.9.0\\n'; exit 0; fi
+cat >/dev/null
+auth=\"$PI_CODING_AGENT_DIR/auth.json\"
+cat '{half}' > \"$auth\"
+cat <<'EOF_HEAD'
+{session}
+{declared}
+EOF_HEAD
+cat '{flood}'
+cat '{barrier}'
+cat '{valid}' > \"$auth\"
+printf '{{\"result\":\"complete\",\"notes\":\"{unseen_token}\"}}' > '{result}'
+cat <<'EOF_TAIL'
+{after_start}
+{after_end}
+{answer_row}
+{settled}
+EOF_TAIL
+",
+            half = half_file.display(),
+            flood = flood_file.display(),
+            barrier = barrier.display(),
+            valid = valid_file.display(),
+            result = result_file.display(),
+        ),
+    );
+    assert_refused_without_checkpoints(&mut env, &fx, &bin, &result_file, unseen_token);
 }
 
 fn plan_boxed_ultra<'a>(

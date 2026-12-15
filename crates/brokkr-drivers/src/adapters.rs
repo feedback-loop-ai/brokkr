@@ -82,7 +82,9 @@ pub(crate) mod start;
 pub(crate) mod stderr;
 pub(crate) mod step;
 pub(crate) mod stream_turn;
+#[cfg(test)]
 use step::begins_work;
+use step::LiveCheckpoints;
 pub(crate) use step::{Emitted, Step};
 // Design D6 (b) seals the producer: the seams, the structured
 // observation, its error and the one entry point. Every parser, hasher,
@@ -3731,13 +3733,10 @@ fn run_seat_with(
     // widens but the refusal decision 0016 already calls a failure to
     // start; a refusal after the first turn is still a mid-session
     // failure under 0016.
-    let mut accepted_sent = false;
-    // A checkpoint is withheld until one proves work began. The rows a
-    // driver writes before the session opens — the transcript locator and
-    // the codex/dsh launch row — are buffered, flushed once the attempt
-    // crosses the boundary, and dropped when it refused to start.
-    let mut began_work = false;
-    let mut buffered: Vec<(Step, Value)> = Vec::new();
+    // A checkpoint is withheld until one proves work began (decision 0053)
+    // and held while a watched staged credential file is half-written
+    // (decision 0166).
+    let mut checkpoints = LiveCheckpoints::new(kind, probe, &effect_id, &attempt_id, echo_key);
     let result_path = start.site.result_path.as_deref().map(Path::new);
     if let Some(parent) = result_path.and_then(Path::parent) {
         let _ = std::fs::create_dir_all(parent);
@@ -3777,27 +3776,7 @@ fn run_seat_with(
     // stream-json becomes a live protocol checkpoint on this attempt.
     lost::invoking();
     let invocation = match invoke(&prompt, &start, &secrets, &mut |data: &Emitted| {
-        let Some(row) = data.live_checkpoint(kind, &secrets, probe) else {
-            return;
-        };
-        if began_work || begins_work(data.step) {
-            began_work = true;
-            probe::accept_and_flush(
-                send,
-                &effect_id,
-                &attempt_id,
-                echo_key,
-                &mut accepted_sent,
-                &mut buffered,
-            );
-            send(Body::Checkpoint {
-                effect_id: effect_id.clone(),
-                attempt_id: attempt_id.clone(),
-                data: row,
-            });
-        } else {
-            buffered.push((data.step, row));
-        }
+        checkpoints.live_checkpoint(data, &secrets, send);
     }) {
         Ok(invocation) => invocation,
         Err(error) => {
@@ -3807,14 +3786,7 @@ fn run_seat_with(
             // moves the fail-to-start boundary. A probe admits no
             // `accepted`, so its failure carries none.
             if !probe {
-                probe::accept_and_flush(
-                    send,
-                    &effect_id,
-                    &attempt_id,
-                    echo_key,
-                    &mut accepted_sent,
-                    &mut buffered,
-                );
+                checkpoints.accept_and_flush(send);
             }
             lost::invocation_failed(send, effect_id, attempt_id, error);
             return;
@@ -3839,6 +3811,7 @@ fn run_seat_with(
         );
         return;
     }
+    checkpoints.flush_held(&bindings, send);
     let Invocation {
         exit_code,
         mut session_meta,
@@ -3883,7 +3856,7 @@ fn run_seat_with(
     // leaves no result, whatever the stream classified (`lost`).
     if let Some(reason) = lost::refusal_to_start(
         refusal,
-        began_work,
+        checkpoints.began_work(),
         || result_exists.unwrap_or_else(|| result_path.is_some_and(|path| path.exists())),
         exit_code,
         launch,
@@ -3907,14 +3880,7 @@ fn run_seat_with(
     // Every non-refusal path reports `accepted` exactly as it always
     // did, flushing the pre-session rows buffered while the session was
     // opening.
-    probe::accept_and_flush(
-        send,
-        &effect_id,
-        &attempt_id,
-        echo_key,
-        &mut accepted_sent,
-        &mut buffered,
-    );
+    checkpoints.accept_and_flush(send);
     // A rejoin that never confirmed the exact offered root — or that
     // named a DIFFERENT one — has an unknown session, whatever the
     // process exited with and whatever it wrote. Design D7: a missing

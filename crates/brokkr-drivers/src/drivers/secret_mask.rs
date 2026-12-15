@@ -58,6 +58,19 @@ pub(crate) enum StagedRefreshError {
         path.display()
     )]
     InvalidContent { path: PathBuf },
+    #[error(
+        "held live checkpoints while staged credential file '{}' was unreadable exceeded the {limit}-row limit",
+        path.display()
+    )]
+    HoldLimitExceeded { path: PathBuf, limit: usize },
+}
+
+/// Disposition of live checkpoint masking after refreshing a watched staged
+/// credential file.
+pub(crate) enum LiveMaskState<'a> {
+    Ready(Ref<'a, [BoundSecret]>),
+    Stale,
+    Violated,
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +82,7 @@ enum RefreshMode {
 struct StagedCredential {
     path: PathBuf,
     last_digest: [u8; 32],
+    stale: bool,
     seen: HashSet<[u8; 32]>,
     reader: SecretReader,
 }
@@ -125,6 +139,7 @@ impl AttemptSecrets {
         state.staged = Some(StagedCredential {
             path,
             last_digest,
+            stale: false,
             seen,
             reader,
         });
@@ -160,9 +175,11 @@ impl AttemptSecrets {
         };
         let digest = sha256(&raw);
         if digest == staged.last_digest {
+            staged.stale = false;
             return;
         }
         let Some(entries) = (staged.reader)(&raw) else {
+            staged.stale = true;
             if matches!(mode, RefreshMode::Final) {
                 violation.get_or_insert(StagedRefreshError::InvalidContent {
                     path: staged.path.clone(),
@@ -172,6 +189,7 @@ impl AttemptSecrets {
         };
         append_unseen(bindings, &mut staged.seen, entries);
         staged.last_digest = digest;
+        staged.stale = false;
     }
 
     /// Authoritatively refresh after no child is running (refusing an empty,
@@ -200,6 +218,35 @@ impl AttemptSecrets {
     /// First staged-file integrity violation observed during refresh, if any.
     pub(crate) fn violation(&self) -> Option<StagedRefreshError> {
         self.inner.state.borrow().violation.clone()
+    }
+
+    /// Refresh any watched staged credential and report whether live
+    /// checkpoints may be masked and published now, must be held while the
+    /// staged file is half-written, or are blocked by a latched violation.
+    pub(crate) fn live_mask(&self) -> LiveMaskState<'_> {
+        self.refresh();
+        let state = self.inner.state.borrow();
+        if state.violation.is_some() {
+            return LiveMaskState::Violated;
+        }
+        if state.staged.as_ref().is_some_and(|staged| staged.stale) {
+            return LiveMaskState::Stale;
+        }
+        LiveMaskState::Ready(Ref::map(state, |state| state.bindings.as_slice()))
+    }
+
+    /// Latch a refusal when rows held during a stale-mask window exceed `limit`.
+    pub(crate) fn latch_hold_limit(&self, limit: usize) {
+        let mut state = self.inner.state.borrow_mut();
+        let path = state
+            .staged
+            .as_ref()
+            .expect("hold limit only trips while a staged file is stale")
+            .path
+            .clone();
+        state
+            .violation
+            .get_or_insert(StagedRefreshError::HoldLimitExceeded { path, limit });
     }
 
     /// Refresh any watched staged credential and borrow the unified slice of
