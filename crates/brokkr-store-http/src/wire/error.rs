@@ -25,6 +25,24 @@ pub(crate) use queue::{WireClaimRefusal, WireEntryRefusal};
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub(crate) enum WireError {
     RunNotFound(String),
+    Journal(WireJournalRefusal),
+    Log(WireLogRefusal),
+    Entry(WireEntryRefusal),
+    Claim(WireClaimRefusal),
+    ProbeHoldUnserved,
+    LockLost,
+    SplitSessionUnsupported,
+    RunLockHeld,
+    MultipleRunSessions,
+    CommitIndeterminate(String),
+    Http(WireHttpRefusal),
+    Other { message: String },
+}
+
+/// Run-stream and journal refusals carried inside [`WireError::Journal`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(crate) enum WireJournalRefusal {
     RunExists(String),
     HeadMoved {
         expected_seq: u64,
@@ -45,20 +63,15 @@ pub(crate) enum WireError {
         run_id: String,
         source: Box<WireError>,
     },
-    Log(WireLogRefusal),
-    Entry(WireEntryRefusal),
-    Claim(WireClaimRefusal),
-    ProbeHoldUnserved,
-    LockLost,
     JournalIdentityChanged(Vec<u8>),
-    SplitSessionUnsupported,
-    RunLockHeld,
-    MultipleRunSessions,
-    CommitIndeterminate(String),
+}
+
+/// HTTP-layer refusals carried inside [`WireError::Http`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(crate) enum WireHttpRefusal {
     Port(PortRefusal),
-    Other {
-        message: String,
-    },
+    BodyTooLarge { bytes: u64, body_max: u64 },
 }
 
 /// Refusals a server can return while composing the storage ports.
@@ -185,41 +198,48 @@ impl From<StoreError> for WireError {
     fn from(err: StoreError) -> Self {
         match err {
             StoreError::RunNotFound(run_id) => Self::RunNotFound(run_id),
-            StoreError::RunExists(run_id) => Self::RunExists(run_id),
-            StoreError::HeadMoved {
-                expected_seq,
-                found_seq,
-            } => Self::HeadMoved {
-                expected_seq,
-                found_seq,
-            },
-            StoreError::AfterTerminal {
-                run_id,
-                status,
-                event_type,
-            } => Self::AfterTerminal {
-                run_id,
-                status: status.into(),
-                event_type,
-            },
-            StoreError::Contended { waited_ms, .. } => Self::Contended { waited_ms },
-            StoreError::Clock { now } => Self::Clock { now },
-            StoreError::ProjectionLag { run_id, source } => Self::ProjectionLag {
-                run_id,
-                source: Box::new(Self::from(*source)),
-            },
             StoreError::Queue(refusal) => queue::wire_of(refusal),
             StoreError::LockLost => Self::LockLost,
-            StoreError::JournalIdentityChanged(path) => {
-                Self::JournalIdentityChanged(path.as_os_str().as_bytes().to_vec())
-            }
             StoreError::SplitSessionUnsupported => Self::SplitSessionUnsupported,
             StoreError::RunLockHeld => Self::RunLockHeld,
             StoreError::MultipleRunSessions => Self::MultipleRunSessions,
             StoreError::CommitIndeterminate(msg) => Self::CommitIndeterminate(msg),
-            other => log_of(other),
+            other => journal_of(other),
         }
     }
+}
+
+fn journal_of(err: StoreError) -> WireError {
+    let refusal = match err {
+        StoreError::RunExists(run_id) => WireJournalRefusal::RunExists(run_id),
+        StoreError::HeadMoved {
+            expected_seq,
+            found_seq,
+        } => WireJournalRefusal::HeadMoved {
+            expected_seq,
+            found_seq,
+        },
+        StoreError::AfterTerminal {
+            run_id,
+            status,
+            event_type,
+        } => WireJournalRefusal::AfterTerminal {
+            run_id,
+            status: status.into(),
+            event_type,
+        },
+        StoreError::Contended { waited_ms, .. } => WireJournalRefusal::Contended { waited_ms },
+        StoreError::Clock { now } => WireJournalRefusal::Clock { now },
+        StoreError::ProjectionLag { run_id, source } => WireJournalRefusal::ProjectionLag {
+            run_id,
+            source: Box::new(WireError::from(*source)),
+        },
+        StoreError::JournalIdentityChanged(path) => {
+            WireJournalRefusal::JournalIdentityChanged(path.as_os_str().as_bytes().to_vec())
+        }
+        other => return log_of(other),
+    };
+    WireError::Journal(refusal)
 }
 
 /// The event log's refusals, and every other error as its text.
@@ -251,16 +271,33 @@ fn log_of(err: StoreError) -> WireError {
         StoreError::AlreadyAcknowledged { run_id, seq } => {
             WireLogRefusal::AlreadyAcknowledged { run_id, seq }
         }
-        other => {
-            return match PortRefusal::of(&other) {
-                Some(port) => WireError::Port(port),
-                None => WireError::Other {
-                    message: other.to_string(),
-                },
-            };
-        }
+        other => return other_of(other),
     };
     WireError::Log(refusal)
+}
+
+fn other_of(err: StoreError) -> WireError {
+    if let Some(port) = PortRefusal::of(&err) {
+        return WireError::Http(WireHttpRefusal::Port(port));
+    }
+    if let Some((bytes, body_max)) = body_too_large_of(&err) {
+        return WireError::Http(WireHttpRefusal::BodyTooLarge { bytes, body_max });
+    }
+    WireError::Other {
+        message: err.to_string(),
+    }
+}
+
+fn body_too_large_of(err: &StoreError) -> Option<(u64, u64)> {
+    match err {
+        StoreError::Io(io) => match io.get_ref()?.downcast_ref::<HttpStoreError>()? {
+            HttpStoreError::BodyTooLarge {
+                bytes, body_max, ..
+            } => Some((*bytes as u64, *body_max as u64)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 impl WireError {
@@ -268,6 +305,25 @@ impl WireError {
     pub(crate) fn into_store(self, op: &'static str) -> StoreError {
         match self {
             Self::RunNotFound(run_id) => StoreError::RunNotFound(run_id),
+            Self::Journal(refusal) => refusal.into_store(op),
+            Self::Log(refusal) => refusal.into(),
+            Self::Entry(refusal) => StoreError::Queue(refusal.into()),
+            Self::Claim(refusal) => StoreError::Queue(refusal.into()),
+            Self::LockLost => HttpStoreError::LockLost(op).into(),
+            Self::SplitSessionUnsupported => StoreError::SplitSessionUnsupported,
+            Self::RunLockHeld => StoreError::RunLockHeld,
+            Self::MultipleRunSessions => StoreError::MultipleRunSessions,
+            Self::CommitIndeterminate(msg) => StoreError::CommitIndeterminate(msg),
+            Self::ProbeHoldUnserved => HttpStoreError::ProbeHoldUnserved.into(),
+            Self::Http(refusal) => refusal.into_store(op),
+            Self::Other { message } => HttpStoreError::Remote { op, message }.into(),
+        }
+    }
+}
+
+impl WireJournalRefusal {
+    fn into_store(self, op: &'static str) -> StoreError {
+        match self {
             Self::RunExists(run_id) => StoreError::RunExists(run_id),
             Self::HeadMoved {
                 expected_seq,
@@ -294,20 +350,23 @@ impl WireError {
                 run_id,
                 source: Box::new(source.into_store(op)),
             },
-            Self::Log(refusal) => refusal.into(),
-            Self::Entry(refusal) => StoreError::Queue(refusal.into()),
-            Self::Claim(refusal) => StoreError::Queue(refusal.into()),
-            Self::LockLost => HttpStoreError::LockLost(op).into(),
             Self::JournalIdentityChanged(path) => {
                 StoreError::JournalIdentityChanged(std::ffi::OsString::from_vec(path).into())
             }
-            Self::SplitSessionUnsupported => StoreError::SplitSessionUnsupported,
-            Self::RunLockHeld => StoreError::RunLockHeld,
-            Self::MultipleRunSessions => StoreError::MultipleRunSessions,
-            Self::CommitIndeterminate(msg) => StoreError::CommitIndeterminate(msg),
-            Self::ProbeHoldUnserved => HttpStoreError::ProbeHoldUnserved.into(),
+        }
+    }
+}
+
+impl WireHttpRefusal {
+    fn into_store(self, op: &'static str) -> StoreError {
+        match self {
             Self::Port(refusal) => refusal.into_store(),
-            Self::Other { message } => HttpStoreError::Remote { op, message }.into(),
+            Self::BodyTooLarge { bytes, body_max } => HttpStoreError::BodyTooLarge {
+                op,
+                bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+                body_max: usize::try_from(body_max).unwrap_or(usize::MAX),
+            }
+            .into(),
         }
     }
 }
