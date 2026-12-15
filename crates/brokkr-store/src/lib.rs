@@ -377,6 +377,13 @@ impl Store {
         &self.path
     }
 
+    /// The `(dev, ino)` identity of the file SQLite actually opened for this
+    /// store's `"main"` database, checked via `fstat` on SQLite's live
+    /// descriptor without opening or closing a second descriptor (0156 R7).
+    pub fn main_identity(&self) -> Result<(u64, u64), StoreError> {
+        literal::main_identity(&self.conn)
+    }
+
     /// Open an EXISTING journal for reading only. The connection carries
     /// `SQLITE_OPEN_READ_ONLY`, so every write refuses at the database
     /// rather than at a reviewer's memory: a read surface that opens

@@ -283,6 +283,9 @@ pub(super) fn take_dispatch_with(
 ) -> Result<Result<Dispatcher, DispatcherError>, StoreError> {
     let given = store.path().to_path_buf();
     let identity = LockIdentity::of(&given)?;
+    if identity.inode != Some(store.main_identity()?) {
+        return Err(StoreError::JournalIdentityChanged(given));
+    }
     let held = match acquire_local_dispatch(&identity, &given, open, || store.dispatch_holder())? {
         Ok(lock) => lock,
         Err(refused) => return Ok(Err(refused)),

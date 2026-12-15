@@ -473,15 +473,23 @@ mod tests {
         let PortLockOutcome::Acquired(dispatch_lock) = store.try_lock_dispatch().unwrap() else {
             panic!("expected dispatch lock");
         };
-        let PortLockOutcome::Acquired(run_lock_1) = store.try_lock_run("run-stale").unwrap() else {
-            panic!("expected run lock 1");
+        let acquire_stale_run = || match store.try_lock_run("run-stale").unwrap() {
+            PortLockOutcome::Acquired(lock) => lock,
+            other => panic!("expected acquired run lock, got {other:?}"),
         };
+        // Bump the fence row to valid epoch 2 so the stale proof carries valid
+        // positive epoch 1 (not 0, which PostgreSQL never issues).
+        let run_lock_1 = acquire_stale_run();
         assert_eq!(srv.fence_epoch("run", "run-stale"), Some(1));
-        let (peer_pid, peer_key, peer_epoch) = run_lock_1
+        drop(run_lock_1);
+        let run_lock_2 = acquire_stale_run();
+        assert_eq!(srv.fence_epoch("run", "run-stale"), Some(2));
+        let (peer_pid, peer_key, peer_epoch) = run_lock_2
             .liveness_probe()
             .unwrap()
             .postgres_advisory_lock()
             .unwrap();
+        assert_eq!(peer_epoch, 2);
         let log = dispatch_lock
             .session_ports()
             .unwrap()
@@ -489,16 +497,17 @@ mod tests {
             .as_deref()
             .unwrap();
 
-        // Control: live peer advisory lock + matching fence epoch commits cleanly.
-        assert!(dispatch_lock.set_peer_guard(run_lock_1.liveness_probe()));
+        // Control: live peer advisory lock + matching fence epoch 2 commits cleanly.
+        assert!(dispatch_lock.set_peer_guard(run_lock_2.liveness_probe()));
         log.create_run("run-fence-live", &sample_manifest("live"))
             .unwrap();
         assert_eq!(store.head("run-fence-live").unwrap().0, 0);
 
-        // Stale epoch while `run_lock_1`'s advisory lock stays LIVE in `pg_locks`:
-        // only the fence epoch comparison can refuse this write.
+        // Stale valid epoch 1 against current epoch 2 while `run_lock_2`'s
+        // advisory lock stays LIVE in `pg_locks`: only exact epoch equality can
+        // refuse this write.
         let stale = brokkr_store::ports::PortLock::checked(|| {}, || true)
-            .with_postgres_advisory_lock(peer_pid, peer_key, peer_epoch - 1);
+            .with_postgres_advisory_lock(peer_pid, peer_key, 1);
         assert!(dispatch_lock.set_peer_guard(stale.liveness_probe()));
         let refused = log
             .create_run("run-fence-stale", &sample_manifest("stale"))
@@ -509,9 +518,32 @@ mod tests {
             Err(StoreError::RunNotFound(_))
         ));
 
-        // Missing fence row while `run_lock_1`'s advisory lock stays LIVE in `pg_locks`:
+        // Live-row FOR KEY SHARE control: with the fence row present at epoch 2,
+        // unlocked and FOR KEY SHARE reads return epoch 2 without blocking a
+        // concurrent non-key epoch bump to 3, and unknown clauses are refused.
+        drop(run_lock_2);
+        let mut raw = crate::wire::PgClient::connect(&srv.config()).unwrap();
+        let key_s = peer_key.to_string();
+        raw.query("BEGIN", &[]).unwrap();
+        for suffix in ["", " FOR KEY SHARE"] {
+            let sql =
+                format!("SELECT epoch FROM brokkr_lock_fences WHERE lock_key = $1::bigint{suffix}");
+            let res = raw.query(&sql, &[Some(key_s.as_str())]).unwrap();
+            assert_eq!(res.rows[0].get_i64(0).unwrap(), 2, "suffix={suffix:?}");
+        }
+        let run_lock_3 = acquire_stale_run();
+        assert_eq!(srv.fence_epoch("run", "run-stale"), Some(3));
+        raw.query("ROLLBACK", &[]).unwrap();
+        assert!(raw
+            .query(
+                "SELECT epoch FROM brokkr_lock_fences WHERE lock_key = $1::bigint FOR UPDATE",
+                &[Some(key_s.as_str())],
+            )
+            .is_err());
+
+        // Missing fence row while `run_lock_3`'s advisory lock stays LIVE in `pg_locks`:
         // only the fence row check can refuse this write.
-        assert!(dispatch_lock.set_peer_guard(run_lock_1.liveness_probe()));
+        assert!(dispatch_lock.set_peer_guard(run_lock_3.liveness_probe()));
         srv.clear_fence_epoch_for("run", "run-stale");
         let missing_err = log
             .create_run("run-fence-missing", &sample_manifest("missing"))
@@ -525,17 +557,7 @@ mod tests {
             Err(StoreError::RunNotFound(_))
         ));
 
-        // Verify mock fence-read parser accepts unlocked and non-blocking FOR KEY SHARE reads and rejects unknown clauses.
-        let mut raw = crate::wire::PgClient::connect(&srv.config()).unwrap();
-        let key_s = peer_key.to_string();
-        for (suffix, expect_ok) in [("", true), (" FOR KEY SHARE", true), (" FOR UPDATE", false)] {
-            let sql =
-                format!("SELECT epoch FROM brokkr_lock_fences WHERE lock_key = $1::bigint{suffix}");
-            let res = raw.query(&sql, &[Some(key_s.as_str())]);
-            assert_eq!(res.is_ok(), expect_ok, "suffix={suffix:?}: {res:?}");
-        }
-
-        drop(run_lock_1);
+        drop(run_lock_3);
         drop(dispatch_lock);
     }
 }

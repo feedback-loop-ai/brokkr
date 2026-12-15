@@ -193,8 +193,13 @@ fn sqlite_main_metadata_matches_opened_file_inode() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal.db");
-    drop(Store::open(&path).unwrap());
+    let store = Store::open(&path).unwrap();
     let expected = std::fs::metadata(&path).unwrap();
+    assert_eq!(
+        store.main_identity().unwrap(),
+        (expected.dev(), expected.ino())
+    );
+    drop(store);
 
     for conn in [
         rusqlite::Connection::open(&path).unwrap(),

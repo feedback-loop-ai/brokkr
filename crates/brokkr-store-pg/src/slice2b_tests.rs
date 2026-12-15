@@ -1719,22 +1719,23 @@ fn pg_schema_v4_migrates_cleanly_to_v5_and_refuses_read_only_before_upgrade() {
     let _rw_ok = PgStore::connect(&srv.config()).unwrap();
 }
 
-#[test]
-fn pg_pinned_adopt_and_spawn_refuse_wrong_or_unclaimed_pin() {
-    use brokkr_store::ports::{ClaimOutcome, ClaimRequest, CoordinationStore, EntryPin, Judgement};
-    use brokkr_store::{NewEntry, QueueRefusal, StoreError};
+fn link_pg_entry(
+    store: &PgStore,
+    gen1: brokkr_store::Generation,
+    payload: &str,
+    run_id: &str,
+) -> brokkr_store::EntryId {
+    use brokkr_store::ports::{ClaimOutcome, ClaimRequest, CoordinationStore, Judgement};
+    use brokkr_store::{EntryState, NewEntry};
 
-    let srv = MockPgServer::start();
-    let store = PgStore::connect(&srv.config()).unwrap();
-    let gen1 = store.dispatch_hold(7).unwrap();
     let entry = store
         .enqueue(
             &NewEntry {
-                payload: "pg-pin",
+                payload,
                 priority: 0,
                 waits: &[],
             },
-            "2026-12-14T00:00:00Z",
+            "2026-12-15T00:00:00Z",
         )
         .unwrap();
     let claimed = store
@@ -1742,39 +1743,97 @@ fn pg_pinned_adopt_and_spawn_refuse_wrong_or_unclaimed_pin() {
             &ClaimRequest {
                 worker: "w1",
                 generation: gen1,
-                now: "2026-12-14T00:00:01Z",
+                now: "2026-12-15T00:00:01Z",
             },
             &mut |_| Judgement::Admit,
         )
         .unwrap();
     assert!(matches!(claimed, ClaimOutcome::Claimed(c) if c.id == entry));
     store
-        .queue_link_port(entry, "w1", gen1, "run-a", "link")
+        .queue_link_port(entry, "w1", gen1, run_id, "link")
         .unwrap();
+    assert_eq!(
+        store.queue_entry(entry).unwrap().state,
+        EntryState::Claimed {
+            run: run_id.to_string(),
+            merged: false,
+        }
+    );
+    entry
+}
 
-    for bad in [EntryPin::NotClaimed, EntryPin::Claimed("run-b".into())] {
+fn assert_pg_pin_fencing(
+    store: &PgStore,
+    entry: brokkr_store::EntryId,
+    gen1: brokkr_store::Generation,
+    bad_pins: &[brokkr_store::ports::EntryPin],
+    good_pin: &brokkr_store::ports::EntryPin,
+) {
+    use brokkr_store::ports::CoordinationStore;
+    use brokkr_store::{QueueRefusal, StoreError};
+
+    for bad in bad_pins {
         let adopt_err = store
-            .queue_adopt_port_pinned(entry, "w2", gen1, "1:w1", "adopt", Some(&bad))
+            .queue_adopt_port_pinned(entry, "w2", gen1, "1:w1", "adopt", Some(bad))
             .unwrap_err();
         assert!(matches!(
             adopt_err,
             StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1
         ));
         let spawn_err = store
-            .queue_spawn_port_pinned(entry, "w1", gen1, "spawn", Some(&bad))
+            .queue_spawn_port_pinned(entry, "w1", gen1, "spawn", Some(bad))
             .unwrap_err();
         assert!(matches!(
             spawn_err,
             StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1
         ));
     }
-
-    let good = EntryPin::Claimed("run-a".into());
     store
-        .queue_adopt_port_pinned(entry, "w2", gen1, "1:w1", "adopt", Some(&good))
+        .queue_adopt_port_pinned(entry, "w2", gen1, "1:w1", "adopt", Some(good_pin))
         .unwrap();
     store
-        .queue_spawn_port_pinned(entry, "w2", gen1, "spawn", Some(&good))
+        .queue_spawn_port_pinned(entry, "w2", gen1, "spawn", Some(good_pin))
         .unwrap();
     assert!(store.queue_entry_spawned(entry).unwrap());
+}
+
+#[test]
+fn pg_pinned_adopt_and_spawn_refuse_wrong_or_unclaimed_pin() {
+    use brokkr_store::ports::{CoordinationStore, EntryPin};
+
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let gen1 = store.dispatch_hold(7).unwrap();
+    let entry = link_pg_entry(&store, gen1, "pg-pin", "run-a");
+    assert_pg_pin_fencing(
+        &store,
+        entry,
+        gen1,
+        &[EntryPin::NotClaimed, EntryPin::Claimed("run-b".into())],
+        &EntryPin::Claimed("run-a".into()),
+    );
+}
+
+#[test]
+fn pg_pinned_adopt_and_spawn_match_backslash_run_ids_literally() {
+    use brokkr_store::ports::{CoordinationStore, EntryPin};
+
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let gen1 = store.dispatch_hold(9).unwrap();
+
+    let run_y = r"run\a";
+    let run_x = crate::schema::encode_pg_text(run_y).into_owned();
+    assert_eq!(run_x, r"run\\a");
+    assert_ne!(run_x, run_y);
+
+    let pin_y = EntryPin::Claimed(run_y.into());
+    let pin_x = EntryPin::Claimed(run_x.clone());
+    for (payload, linked, bad, good) in [
+        ("pg-pin-x", run_x.as_str(), &pin_y, &pin_x),
+        ("pg-pin-y", run_y, &pin_x, &pin_y),
+    ] {
+        let entry = link_pg_entry(&store, gen1, payload, linked);
+        assert_pg_pin_fencing(&store, entry, gen1, std::slice::from_ref(bad), good);
+    }
 }

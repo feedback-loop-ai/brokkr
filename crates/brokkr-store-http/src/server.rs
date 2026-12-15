@@ -284,7 +284,7 @@ impl<B> Backend<B> {
         &self,
         proofs: &[Uuid],
         subjects: &RequestSubjects,
-        op: WorkOp,
+        op: &WorkOp,
     ) -> Result<Option<&PortLock>, StoreError> {
         if subjects.any_run && self.has_unpresented_run_session(proofs) {
             return Err(StoreError::RunLockHeld);
@@ -303,8 +303,7 @@ impl<B> Backend<B> {
         let Some(primary) = sessions.next() else {
             return Ok(covered.next());
         };
-        let needs_one_session =
-            subjects.any_run || op == WorkOp::Cooldown(crate::op::CooldownOp::SyncPending);
+        let needs_one_session = subjects.any_run || matches!(op, WorkOp::SyncPending);
         if needs_one_session && sessions.any(|lock| !std::ptr::eq(primary, lock)) {
             return Err(StoreError::MultipleRunSessions);
         }
@@ -330,7 +329,7 @@ impl<B> Backend<B> {
 
     fn local_dispatch_probe(
         &self,
-        work: WorkOp,
+        work: &WorkOp,
         proofs: &[Uuid],
         subjects: Option<&RequestSubjects>,
     ) -> Option<brokkr_store::ports::LivenessProbe> {
@@ -351,7 +350,7 @@ impl<B> Backend<B> {
     fn ports_for<'a>(
         &'a self,
         ports: Ports<'a>,
-        op: WorkOp,
+        op: &WorkOp,
         proofs: &[Uuid],
         subjects: &RequestSubjects,
     ) -> Result<(Ports<'a>, Option<PeerGuardReset<'a>>), StoreError> {
@@ -560,28 +559,35 @@ impl<B: Send> Server<B> {
                 "the token's scope does not cover that operation",
             );
         }
-        if op == Op::Cooldown(crate::op::CooldownOp::SyncPending) {
-            return dispatch::answer_with(&request.body, |req: crate::body::SyncPendingReq| {
-                Ok(self.answer_work_request(request, op, Some(req.scope)))
-            });
-        }
-        self.answer_work_request(request, op, None)
+        let decoded = match crate::lock_subject::DecodedOp::decode(op, &request.body) {
+            Ok(decoded) => decoded,
+            Err(err) => {
+                return Reply::refusal(
+                    Status::BadRequest,
+                    &format!("the request body is not this operation's: {err}"),
+                );
+            }
+        };
+        self.answer_work_request(request, decoded)
     }
 
     fn answer_work_request(
         &self,
         request: &http::Request,
-        op: Op,
-        sync_scope: Option<crate::body::SyncPendingScope>,
+        decoded: crate::lock_subject::DecodedOp,
     ) -> Reply {
+        use crate::lock_subject::DecodedOp;
+
         let mut backend = self.backend();
         let needs_subjects = !request.locks.is_empty()
             || backend.dispatch_guard.is_present()
-            || op == Op::Projection(crate::op::ProjectionOp::RebuildFrom);
+            || matches!(
+                decoded,
+                DecodedOp::Projection(crate::op::ProjectionOp::RebuildFrom)
+            );
         let subjects = match session::resolve_subjects(
-            op,
+            &decoded,
             &request.body,
-            sync_scope,
             needs_subjects,
             (self.ports)(&backend.value).coordination,
         ) {
@@ -594,14 +600,19 @@ impl<B: Send> Server<B> {
         {
             return Reply::json(Status::Conflict, &WireError::LockLost);
         }
-        let work = match op {
-            Op::Lock(lock_op) => return self.answer_lock(&mut backend, lock_op, &request.body),
-            Op::Log(op) => WorkOp::Log(op),
-            Op::Projection(op) => WorkOp::Projection(op),
-            Op::Claim(op) => WorkOp::Claim(op),
-            Op::Entry(op) => WorkOp::Entry(op),
-            Op::Cooldown(op) => WorkOp::Cooldown(op),
-            Op::Lift(op) => WorkOp::Lift(op),
+        let work = match decoded {
+            DecodedOp::Lock(lock_op) => {
+                return self.answer_lock(&mut backend, lock_op, &request.body);
+            }
+            DecodedOp::Log(op) => WorkOp::Log(op),
+            DecodedOp::Projection(op) => WorkOp::Projection(op),
+            DecodedOp::Claim(op) => WorkOp::Claim(op),
+            DecodedOp::AdoptPort(req) => WorkOp::AdoptPort(req),
+            DecodedOp::SpawnPort(req) => WorkOp::SpawnPort(req),
+            DecodedOp::Entry(op) => WorkOp::Entry(op),
+            DecodedOp::Cooldown(op) => WorkOp::Cooldown(op),
+            DecodedOp::SyncPending(_) => WorkOp::SyncPending,
+            DecodedOp::Lift(op) => WorkOp::Lift(op),
         };
         if subjects.as_ref().is_some_and(|s| s.dispatch) && !backend.verify_dispatch_guard() {
             return Reply::json(Status::Conflict, &WireError::LockLost);
@@ -649,13 +660,14 @@ impl<B: Send> Server<B> {
         let outcome = {
             let base_ports = (self.ports)(&backend.value);
             let routed = match subjects {
-                Some(subjects) => backend.ports_for(base_ports, work, locks, subjects),
+                Some(subjects) => backend.ports_for(base_ports, &work, locks, subjects),
                 None => Ok((base_ports, None)),
             };
             match routed {
                 Ok((ports, _peer_guard)) => {
+                    let probe = backend.local_dispatch_probe(&work, locks, subjects);
                     let write = || dispatch::dispatch(ports, self.log_id, work, body, subjects);
-                    if let Some(probe) = backend.local_dispatch_probe(work, locks, subjects) {
+                    if let Some(probe) = probe {
                         brokkr_store::with_sqlite_commit_guard(move || probe.is_held(), write)
                     } else {
                         write()
