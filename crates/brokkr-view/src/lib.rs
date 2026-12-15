@@ -61,7 +61,8 @@ pub use analytics::{
     Reviews, RunFacts, RunOrder, SiteFact, SiteOrder, SpendFact, WholeRead, Window,
 };
 pub use analytics::{recipe_usage, Ledger, PhaseUsage, Range, Spread};
-pub use brokkr_core::policy::RuleSeverity;
+pub use brokkr_core::policy::{RuleSeverity, Severity};
+mod vocabulary;
 use brokkr_core::seat::meter;
 use brokkr_core::seat::{boundary_entries, count_item, finish_usage, stamp_of, transcript_of};
 pub use brokkr_core::seat::{reported_cost, seat_costs, SeatCost, TokenUsage, Transcript};
@@ -69,6 +70,7 @@ pub use clarify::Clarify;
 use clarify::{clarify, worktree};
 use commands::{commands, unavailable};
 pub use commands::{member_retry_refusal, operator_commands, operator_refusal};
+pub use vocabulary::{NodeState, NoticeKind, SeatStatus, StatusClass};
 mod started;
 mod told;
 use told::{Finish, Told};
@@ -308,7 +310,7 @@ pub struct FleetView {
 pub struct Ruling {
     pub rule_id: String,
     /// A closed-set key, never a class name from the journal.
-    pub severity_class: String,
+    pub severity_class: StatusClass,
     pub from: String,
     pub next: String,
     pub result: Option<String>,
@@ -398,8 +400,7 @@ pub struct Provenance {
 /// is the ruling's "never nothing" defeated.
 #[derive(Serialize, Clone, PartialEq, Eq)]
 pub struct RunNotice {
-    /// A closed vocabulary: `capability-gap` or `fallback`.
-    pub kind: String,
+    pub kind: NoticeKind,
     pub text: String,
 }
 
@@ -423,8 +424,8 @@ pub struct Participant {
     pub visit: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_read: Option<GateReadCell>,
-    pub status: String,
-    pub status_class: String,
+    pub status: SeatStatus,
+    pub status_class: StatusClass,
     /// Whether the participant is still at work, and so can still gain
     /// prose: served so the browser paints it rather than testing the
     /// status word itself (decision 0013; #351).
@@ -481,13 +482,10 @@ pub struct LiveLine {
     pub text: String,
 }
 
-#[derive(Serialize)]
 pub struct Node {
     pub label: String,
     pub key: String,
-    pub state: String,
-    pub state_class: String,
-    #[serde(flatten)]
+    pub state: NodeState,
     pub served: ModelAtBoundary,
 }
 
@@ -542,7 +540,7 @@ pub struct Road {
 pub struct What {
     pub text: String,
     pub badge: Option<String>,
-    pub badge_class: Option<String>,
+    pub badge_class: Option<StatusClass>,
     pub arrow: Option<String>,
     pub problem: Option<String>,
 }
@@ -608,7 +606,7 @@ pub struct RunView {
     /// The ordered chain composition pinned at start, when present (decision 0136, Slice 2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain: Option<ChainView>,
-    /// Digest-bound, single-use operator approvals recorded on this run (proposed decision 0147).
+    /// Digest-bound, single-use operator approvals recorded on this run (decision 0147).
     #[serde(default, skip_serializing_if = "ApprovalsView::is_empty")]
     pub approvals: ApprovalsView,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -657,63 +655,51 @@ fn type_tail(type_str: &str) -> &str {
         .trim_start_matches('/')
 }
 
-/// The three terminal effect events and the (status, badge class) pair
-/// each implies. Pairing them keeps the class total: a derived status
-/// always has a class, so no surface needs an unreachable fallback.
+/// The seat status implied by one of the three terminal effect events.
 /// Which events are terminal is [`Outcome::of`]'s one exhaustive reading.
-fn terminal_status(event_type: EventType) -> Option<(&'static str, &'static str)> {
+fn terminal_status(event_type: EventType) -> Option<SeatStatus> {
     Outcome::of(event_type).map(|outcome| match outcome {
-        Outcome::Succeeded => SUCCEEDED,
-        Outcome::Failed => FAILED,
-        Outcome::Indeterminate => INDETERMINATE,
+        Outcome::Succeeded => SeatStatus::Succeeded,
+        Outcome::Failed => SeatStatus::Failed,
+        Outcome::Indeterminate => SeatStatus::Indeterminate,
     })
 }
-
-const WORKING: (&str, &str) = ("working", "running");
-const SUCCEEDED: (&str, &str) = ("succeeded", "completed");
-const FAILED: (&str, &str) = ("failed", "stopped");
-const INDETERMINATE: (&str, &str) = ("indeterminate", "awaiting_operator");
-/// A member its effect's last start carries (decision 0093).
-const CARRIED: (&str, &str) = ("carried", "completed");
 
 /// The allowlist a panel member's own outcome must pass to override the
 /// effect's terminal status. `working` is in it, so a member really can
 /// be pinned to `working` after the effect concluded.
-fn outcome_status(outcome: &str) -> Option<(&'static str, &'static str)> {
+fn outcome_status(outcome: &str) -> Option<SeatStatus> {
     match outcome {
-        "working" => Some(WORKING),
-        "succeeded" => Some(SUCCEEDED),
-        "failed" => Some(FAILED),
-        "indeterminate" => Some(INDETERMINATE),
+        "working" => Some(SeatStatus::Working),
+        "succeeded" => Some(SeatStatus::Succeeded),
+        "failed" => Some(SeatStatus::Failed),
+        "indeterminate" => Some(SeatStatus::Indeterminate),
         _ => None,
     }
 }
 
-/// A node's (state, class) pair for the inner topology.
-fn outcome_state(token: &str) -> Option<(&'static str, &'static str)> {
-    match token {
-        "succeeded" => Some(("finished", "on-phosphor")),
-        "failed" => Some(("failed", "on-halt")),
-        "indeterminate" => Some(("indeterminate", "on-park")),
-        _ => None,
+/// A seat status that ends a node's activity.
+fn outcome_state(status: SeatStatus) -> Option<NodeState> {
+    match status {
+        SeatStatus::Succeeded => Some(NodeState::Finished),
+        SeatStatus::Failed => Some(NodeState::Failed),
+        SeatStatus::Indeterminate => Some(NodeState::Indeterminate),
+        SeatStatus::Working | SeatStatus::Carried => None,
     }
 }
-
-const NODE_FINISHED: (&str, &str) = ("finished", "on-phosphor");
-const NODE_ACTIVE: (&str, &str) = ("active", "in-active");
 
 /// The severity class of a payload's `severity`.
-fn severity_class(payload: &Value) -> &'static str {
+fn severity_class(payload: &Value) -> StatusClass {
     class_of_severity(field(payload, "severity").and_then(RuleSeverity::named))
 }
 
 /// The fixed severity table. A severity outside the vocabulary, or none,
 /// falls back to the empty key — journal data never names a class.
-fn class_of_severity(severity: Option<RuleSeverity>) -> &'static str {
+fn class_of_severity(severity: Option<RuleSeverity>) -> StatusClass {
     match severity {
-        Some(RuleSeverity::Flagged) => "awaiting_operator",
-        Some(RuleSeverity::Hard) => "stopped",
-        Some(RuleSeverity::Normal) | None => "",
+        Some(RuleSeverity::Flagged) => StatusClass::AwaitingOperator,
+        Some(RuleSeverity::Hard) => StatusClass::Stopped,
+        Some(RuleSeverity::Normal) | None => StatusClass::Neutral,
     }
 }
 
@@ -963,7 +949,7 @@ struct EffectFacts {
     phase: Option<String>,
     attempts: u64,
     open: Option<String>,
-    terminal: Option<(&'static str, &'static str)>,
+    terminal: Option<SeatStatus>,
     terminal_index: Option<usize>,
     started_at: Option<String>,
 }
@@ -1006,8 +992,7 @@ struct Build {
     checkpoints: Vec<told::Recorded>,
     /// What its records told, typed once the scan has read them all.
     told: Told,
-    status: &'static str,
-    status_class: &'static str,
+    status: SeatStatus,
 }
 
 struct Scan {
@@ -1042,8 +1027,7 @@ fn ensure(scan: &mut Scan, slot: usize, effect_id: &str, member: Option<&str>) -
         member_finished_at: None,
         checkpoints: Vec::new(),
         told: Told::default(),
-        status: WORKING.0,
-        status_class: WORKING.1,
+        status: SeatStatus::Working,
     });
     let index = scan.parts.len() - 1;
     scan.by_key.insert(key, index);
@@ -1197,7 +1181,7 @@ fn scan_participants(events: &[EventEnvelope]) -> Scan {
     }
     for part in &mut scan.parts {
         let effect = &scan.effects[part.effect_index];
-        (part.status, part.status_class) = started::status_of(part, effect);
+        part.status = started::status_of(part, effect);
         part.told = Told::scanned(part);
     }
     scan
@@ -1321,6 +1305,8 @@ fn session_id(transcript: Option<&Transcript>, told: Option<&String>) -> Option<
             | Kind::CodexThread
             | Kind::DshSession
             | Kind::AgyConversation
+            | Kind::PiSession
+            | Kind::OpencodeSession
             | Kind::None,
         ) => told.cloned(),
     }
@@ -1408,7 +1394,7 @@ fn activity_for(
             bits.push(duration);
         }
     }
-    let live = if part.status == WORKING.0 {
+    let live = if part.status == SeatStatus::Working {
         part.told.turn.as_ref()
     } else {
         None
@@ -1681,9 +1667,9 @@ fn participants(events: &[EventEnvelope], scan: &Scan) -> Vec<Participant> {
             phase: scan.effects[part.effect_index].phase.clone(),
             visit: visits.get(part.effect_index).copied().flatten(),
             gate_read: gate_read_cells.get(part.effect_index).cloned().flatten(),
-            status: part.status.to_string(),
-            status_class: part.status_class.to_string(),
-            working: part.status == WORKING.0,
+            status: part.status,
+            status_class: part.status.class(),
+            working: part.status == SeatStatus::Working,
             attempts,
             turns,
             turns_aggregated,
@@ -1857,29 +1843,27 @@ fn live_line(label: String, turn: Option<(String, String)>) -> LiveLine {
 /// finished step is phosphor even though its participant inherits the
 /// effect's terminal status; otherwise the effect's terminal decides,
 /// else the node is active — checkpoints arriving with no terminal yet.
-fn node_state(part: Option<&Build>, step_done: bool) -> (&'static str, &'static str) {
+fn node_state(part: Option<&Build>, step_done: bool) -> NodeState {
     let outcome = part.and_then(|part| part.told.word.as_deref());
-    if let Some(state) = outcome.and_then(outcome_state) {
+    if let Some(state) = outcome.and_then(outcome_status).and_then(outcome_state) {
         return state;
     }
     if step_done {
-        return NODE_FINISHED;
+        return NodeState::Finished;
     }
     match part.and_then(|part| outcome_state(part.status)) {
         Some(state) => state,
-        None => NODE_ACTIVE,
+        None => NodeState::Active,
     }
 }
 
 fn make_node(scan: &Scan, effect_id: &str, label: &str, tag: Option<&str>, done: bool) -> Node {
     let key = participant::key_of(effect_id, tag);
     let part = scan.by_key.get(&key).map(|index| &scan.parts[*index]);
-    let (state, state_class) = node_state(part, done);
     Node {
         label: label.to_string(),
         key,
-        state: state.to_string(),
-        state_class: state_class.to_string(),
+        state: node_state(part, done),
         served: ModelAtBoundary {
             model: cell_of(
                 part.and_then(|part| part.model.clone()),
@@ -1989,7 +1973,7 @@ fn what_of(
             What {
                 text: format!("{rule}{arrow}"),
                 badge: Some(rule),
-                badge_class: Some(severity_class(payload).to_string()),
+                badge_class: Some(severity_class(payload)),
                 arrow: Some(arrow),
                 problem: match payload.get("problem") {
                     Some(problem) if truthy(Some(problem)) => Some(js::to_display(Some(problem))),
@@ -2232,7 +2216,7 @@ fn ruling_of(decision: Option<&Decided>, superseded: Option<Superseded>) -> Opti
     };
     Some(Ruling {
         rule_id: word_or_mark(decision.rule_id.present()),
-        severity_class: class_of_severity(decision.severity.present().copied()).to_string(),
+        severity_class: class_of_severity(decision.severity.present().copied()),
         from: decision.from.clone(),
         next: word_or_mark(decision.next.present()),
         result: nonempty(Some(&decision.result)),

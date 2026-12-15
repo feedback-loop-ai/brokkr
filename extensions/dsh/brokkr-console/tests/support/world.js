@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 
+import { VIEW_VERSION } from '../../lib/host/readouts.js'
+
 const STUB = new URL('./stub-brokkr.mjs', import.meta.url).pathname
+
+/** The leading command words of an argv (every non-flag word), joined by spaces. */
+export const commandOf = (argv) => argv.filter((word) => !word.startsWith('-')).join(' ')
 
 // ------------------------------------------------------------- readouts
 
@@ -40,7 +45,7 @@ export function row(over = {}) {
 /** A world's `FleetView`: `[[realm, rows], ...]`. */
 export function fleetDoc(realms, over = {}) {
   return {
-    view_version: 29,
+    view_version: VIEW_VERSION,
     realms: realms.map(([realm, runs]) => ({ realm, journal: `/hearths/${realm}/forge.db`, runs, count: runs.length, detail: null })),
     count: realms.reduce((sum, [, runs]) => sum + runs.length, 0),
     ...over,
@@ -72,12 +77,12 @@ export function journalRow(seq, eventType, payload = {}, text = eventType) {
 
 const cellOf = (text, note = null) => (text === null ? { text: '—', absent: true, note } : { text, absent: false, note: null })
 
-/** A seat's plan provenance as `brokkr inspect --json` prints it: the security agent's first choice, served through dsh, unless told otherwise. */
+/** A seat's plan provenance as `brokkr runs inspect --json` prints it: the security agent's first choice, served through dsh, unless told otherwise. */
 export function provenance(over = {}) {
   return { agent: 'security', model: 'glm-flash', effort: 'high', provider: 'dsh', chain_index: 0, fallback: false, line: 'security · selected glm-flash via dsh', ...over }
 }
 
-/** One participant as `brokkr inspect --json` prints it: the security review seat, finished, unless told otherwise. */
+/** One participant as `brokkr runs inspect --json` prints it: the security review seat, finished, unless told otherwise. */
 export function seat(over = {}) {
   return {
     key: 'seat-security-1',
@@ -116,11 +121,11 @@ export function seat(over = {}) {
   }
 }
 
-/** A `RunView` as `brokkr inspect --json` prints it: parked at review, head `seq`. */
+/** A `RunView` as `brokkr runs inspect --json` prints it: parked at review, head `seq`. */
 export function runViewDoc(over = {}) {
   const { seq = 12, ...rest } = over
   return {
-    view_version: 29,
+    view_version: VIEW_VERSION,
     summary: {
       consecutive_failures: {},
       cursor: 'park',
@@ -136,7 +141,7 @@ export function runViewDoc(over = {}) {
       detail: null,
       strategy: null,
     },
-    // `next` is absent-on-the-wire as `brokkr inspect --json` states it: `word_or_mark` writes `?` for none, not an empty string.
+    // `next` is absent-on-the-wire as `brokkr runs inspect --json` states it: `word_or_mark` writes `?` for none, not an empty string.
     ruling: { rule_id: 'REVIEW-SECURITY-RESIDUAL', severity_class: 'awaiting_operator', from: 'review', next: '?', result: null, inputs: [], problem: null, superseded: null },
     participants: [],
     live: [],
@@ -168,13 +173,13 @@ export function costFigure(usd, over = {}) {
   return { ...figure, ...over }
 }
 
-/** One realm's row of `brokkr analytics --json`: lanetally's, unless told otherwise. */
+/** One realm's row of `brokkr stats analytics --json`: lanetally's, unless told otherwise. */
 export function realmRow(realm = 'lanetally', over = {}) {
   return { realm, shipped: 3, stopped: 1, median: { millis: 15_120_000, text: '4h 12m' }, waiting_millis: 3_600_000, waiting_text: '1.0h', cost: { kind: 'not_reported' }, cost_text: 'not reported', unreadable_runs: 0, ...over }
 }
 
 /**
- * One `recipes[]` row of `brokkr analytics --json` (design D6): lanetally's
+ * One `recipes[]` row of `brokkr stats analytics --json` (design D6): lanetally's
  * `self`, 3 of 4 runs done at $2.00 a run, on the frontier, unless told
  * otherwise; `usd: null` is a recipe whose seats reported no cost.
  */
@@ -194,10 +199,10 @@ export function recipeRow(over = {}) {
   }
 }
 
-/** `brokkr analytics --json` for one realm whose seats reported no cost. */
+/** `brokkr stats analytics --json` for one realm whose seats reported no cost. */
 export function analyticsDoc(over = {}) {
   return {
-    view_version: 29,
+    view_version: VIEW_VERSION,
     range: '7d',
     realm: null,
     from: '2026-10-06T09:00:00Z',
@@ -273,7 +278,7 @@ export function linksOf(rules) {
 }
 
 /**
- * `brokkr graph --recipe self --realm brokkr --json`: intake, implement,
+ * `brokkr stats graph --recipe self --realm brokkr --json`: intake, implement,
  * verify, review and ship in a row with done at its end and stop beneath; a
  * self-loop at implement, a back edge from review and a dormant one, forward
  * edges, a terminal into done and two into stop, a dormant rule into stop, a

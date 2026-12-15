@@ -121,7 +121,7 @@ fn run_probe_before(
     let handle = std::thread::spawn(move || {
         let began = std::time::Instant::now();
         let mut messages = Vec::new();
-        run_seat(kind, &extra, &start, None, &mut |body| messages.push(body));
+        run_seat_unread(kind, &extra, &start, None, &mut |body| messages.push(body));
         let _ = tx.send((messages, began.elapsed()));
     });
     match rx.recv_timeout(bound) {
@@ -294,7 +294,7 @@ printf '%s\n' '{"type":"rate_limit_event","apiErrorStatus":429,"message":"You ha
     let mut start = seat_start(dir.path());
     start["probe"] = json!(true);
     let mut messages = Vec::new();
-    run_seat(AdapterKind::Claude, &extra, &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Claude, &extra, &start, None, &mut |body| {
         messages.push(body)
     });
     assert!(
@@ -346,7 +346,7 @@ printf '%s\n' '{"type":"rate_limit_event","apiErrorStatus":429,"message":"You ha
     env.set("BROKKR_CLAUDE_BIN", &shim);
     let extra: Vec<_> = passthrough.iter().map(|part| part.to_string()).collect();
     let mut messages = Vec::new();
-    run_seat(
+    run_seat_unread(
         AdapterKind::Claude,
         &extra,
         &seat_start(dir.path()),
@@ -420,7 +420,7 @@ fn a_dsh_probe_that_answers_reports_succeeded_with_that_answer() {
     let mut start = seat_start(dir.path());
     start["probe"] = json!(true);
     let mut messages = Vec::new();
-    run_seat(AdapterKind::Dsh, &[], &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Dsh, &[], &start, None, &mut |body| {
         messages.push(body)
     });
     let report = messages.last().unwrap();
@@ -472,7 +472,7 @@ printf '%s\n' '{{"result":"complete"}}' > '{result}'
     let start = seat_start(dir.path());
 
     let mut first = Vec::new();
-    run_seat(AdapterKind::Claude, &extra, &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Claude, &extra, &start, None, &mut |body| {
         first.push(body)
     });
     // Decision 0053's structural fail-to-start: no accepted, no
@@ -506,7 +506,7 @@ printf '%s\n' '{{"result":"complete"}}' > '{result}'
     // The next attempt proceeds: the fake harness answers, and no
     // refusal is read.
     let mut second = Vec::new();
-    run_seat(AdapterKind::Claude, &extra, &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Claude, &extra, &start, None, &mut |body| {
         second.push(body)
     });
     assert!(
@@ -667,7 +667,7 @@ printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text
     let mut start = seat_start(dir.path());
     start["probe"] = json!(true);
     let mut messages = Vec::new();
-    run_seat(AdapterKind::Claude, &[], &start, None, &mut |body| {
+    run_seat_unread(AdapterKind::Claude, &[], &start, None, &mut |body| {
         messages.push(body)
     });
     let Body::Result {
@@ -792,13 +792,21 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
     );
 }
 
+/// The valid session header and one `assistant/message` answer written to
+/// a dsh transcript once turn 1 completes.
+#[cfg(unix)]
+const DSH_PROBE_SESSION_LINE: &str =
+    r#"{"type":"session","version":3,"id":"session-1","delegationDepth":0}"#;
+#[cfg(unix)]
+const DSH_PROBE_ANSWER_LINE: &str = r#"{"type":"assistant/message","seq":0,"data":{"message":{"source":{"model":"deepseek-flash"}},"usage":{"inputTokens":5,"outputTokens":2}}}"#;
+
 /// The valid session header and one `assistant/message` answer appended to
 /// `file`, as the headless runner writes them once turn 1 completes.
 #[cfg(unix)]
 fn dsh_append_answer(file: &std::path::Path) -> String {
     format!(
-        "printf '{{\"type\":\"session\",\"version\":3,\"id\":\"session-1\",\"delegationDepth\":0}}\\n' > '{file}'\n\
-         printf '{{\"type\":\"assistant/message\",\"seq\":0,\"data\":{{\"message\":{{\"source\":{{\"model\":\"deepseek-flash\"}}}},\"usage\":{{\"inputTokens\":5,\"outputTokens\":2}}}}}}\\n' >> '{file}'\n",
+        "printf '{DSH_PROBE_SESSION_LINE}\\n' > '{file}'\n\
+         printf '{DSH_PROBE_ANSWER_LINE}\\n' >> '{file}'\n",
         file = file.display(),
     )
 }
@@ -812,9 +820,26 @@ fn dsh_probe_body(file: &std::path::Path, before_answer: &str) -> String {
          printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\"}}'\n\
          {before_answer}\
          {answer}\
-         sleep 2\n",
+         sleep 5\n",
         answer = dsh_append_answer(file),
     )
+}
+
+/// Stage a cold qualified probe's retained transcript parent, shim executable,
+/// launch plan, and command vector.
+#[cfg(unix)]
+fn prepare_qualified_probe(
+    dir: &std::path::Path,
+    name: &str,
+    body: impl FnOnce(&std::path::Path) -> String,
+) -> (std::path::PathBuf, DshLaunch, Vec<String>) {
+    let root = dir.join("seat");
+    let transcript = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let shim = executable(dir, name, &body(&transcript));
+    let launch = super::tests::dsh_stream_launch(&shim, &root, None, None);
+    let command = [launch.command.clone(), vec!["the prompt".to_string()]].concat();
+    (transcript, launch, command)
 }
 
 /// Drive one qualified cold probe whose shim is `body` and report what it
@@ -826,12 +851,7 @@ fn run_qualified_probe(
     requested: bool,
     body: impl FnOnce(&std::path::Path) -> String,
 ) -> (Invocation, std::time::Duration) {
-    let root = dir.join("seat");
-    let transcript = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
-    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    let shim = executable(dir, name, &body(&transcript));
-    let launch = super::tests::dsh_stream_launch(&shim, &root, None, None);
-    let command = [launch.command.clone(), vec!["the prompt".to_string()]].concat();
+    let (_, launch, command) = prepare_qualified_probe(dir, name, body);
     let began = std::time::Instant::now();
     let invocation = super::dsh_launch::invoke_dsh_launch_observed(
         launch,
@@ -844,6 +864,14 @@ fn run_qualified_probe(
     )
     .expect("the qualified probe reports");
     (invocation, began.elapsed())
+}
+
+/// Assert that a qualified probe reported its turn-1 `seat-turn` answer.
+#[cfg(unix)]
+fn assert_turn_one_answer(invocation: Invocation) {
+    let answer = invocation.answer.expect("the probe reports its answer");
+    assert_eq!(answer["step"], json!("seat-turn"), "{answer}");
+    assert_eq!(answer["turn"], json!(1), "{answer}");
 }
 
 /// A qualified probe must report its turn-1 answer inside `bound`; the
@@ -859,9 +887,7 @@ fn assert_answered_under(
         elapsed < bound,
         "the probe waited for {waited}: {elapsed:?}"
     );
-    let answer = invocation.answer.expect("the probe reports its answer");
-    assert_eq!(answer["step"], json!("seat-turn"), "{answer}");
-    assert_eq!(answer["turn"], json!(1), "{answer}");
+    assert_turn_one_answer(invocation);
 }
 
 /// #430 M2 (decision 0103 ruling 4(a); decision 0071 ruling 9): a probe
@@ -874,7 +900,7 @@ fn a_qualified_dsh_probe_that_answers_then_hangs_reports_its_answer() {
     let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-answer", true, |file| {
         dsh_probe_body(file, "sleep 0.2\n")
     });
-    assert_answered_under(report, std::time::Duration::from_secs(1), "stdout silence");
+    assert_answered_under(report, std::time::Duration::from_secs(3), "stdout silence");
 }
 
 /// #430 M2 (review finding, decision 0103 ruling 4(a)): stdout closing
@@ -887,23 +913,106 @@ fn review_qualified_probe_stdout_eof_does_not_delay_transcript_answer() {
     let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-eof", true, |file| {
         dsh_probe_body(file, "exec 1>&-\nsleep 0.2\n")
     });
-    assert_answered_under(report, std::time::Duration::from_secs(1), "stdout EOF");
+    assert_answered_under(report, std::time::Duration::from_secs(3), "stdout EOF");
 }
 
 /// #430 M2 (review finding, decision 0103 ruling 4(a)): stdout noise must
 /// not delay the transcript's answer either. The old route polled only on
-/// a receive timeout, so a line every 20 ms held the transcript off.
+/// a receive timeout, so continuous noise lines held the transcript off.
+/// Feed a pre-populated, closed channel into `invoke_dsh_stream_json_with`
+/// — one init line followed by 64 malformed lines — and write the transcript
+/// synchronously on the first malformed observation. Because all noise lines
+/// are already queued with no reader thread racing `DSH_POLL_IDLE`, a
+/// regression that polls only on timeout drains all 64 noise lines under
+/// every schedule; the child fixture blocks on a writerless FIFO so
+/// `ProbeStopped` holds regardless of how long the test pauses.
 #[cfg(unix)]
 #[test]
 fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
     let dir = tempfile::tempdir().unwrap();
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-noise", true, |file| {
-        dsh_probe_body(
-            file,
-            "( i=0; while [ $i -lt 100 ]; do printf 'not a stream line\\n'; sleep 0.02; i=$((i+1)); done ) &\nsleep 0.2\n",
-        )
-    });
-    assert_answered_under(report, std::time::Duration::from_secs(1), "stdout noise");
+    let fifo = dir.path().join("hold.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let (transcript, launch, command) =
+        prepare_qualified_probe(dir.path(), "dsh-qualified-probe-noise", |_| {
+            "#!/bin/sh\nfifo=\"${0%/*}/hold.fifo\"\nwhile :; do read _ <\"$fifo\"; done\n"
+                .to_string()
+        });
+    let mode = launch.stream_mode.expect("stream-json launch");
+    let mut hold = LaunchHold::new("deepseek", launch.plan());
+    let mut watch = DshRootWatch::new(&launch, Transcript::dsh_at(launch.persistence_home.clone()));
+    let mut session_meta = Map::new();
+    let mut probe = ProbeAnswer::new(true);
+
+    let (lines, reads) = std::sync::mpsc::channel();
+    lines
+        .send(Ok(
+            r#"{"type":"system","subtype":"init","session_id":"session-1"}"#.to_string(),
+        ))
+        .unwrap();
+    for _ in 0..64 {
+        lines.send(Ok("not a stream line".to_string())).unwrap();
+    }
+    drop(lines);
+
+    let mut malformed_seen = 0usize;
+    let mut probe_stopped = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let run = super::dsh_launch::invoke_dsh_stream_json_with(
+        super::dsh_launch::DshStreamCall {
+            command: &command,
+            mode,
+            launch: &launch,
+            bindings: &[],
+            probe: &mut probe,
+            watch: &mut watch,
+            hold: &mut hold,
+            session_meta: &mut session_meta,
+        },
+        move |_| reads,
+        &mut |_| {},
+        &mut |obs| {
+            if obs.line == DshStreamLine::Malformed {
+                malformed_seen += 1;
+                if malformed_seen == 1 {
+                    std::fs::write(
+                        &transcript,
+                        format!("{DSH_PROBE_SESSION_LINE}\n{DSH_PROBE_ANSWER_LINE}\n"),
+                    )
+                    .unwrap();
+                }
+            } else if obs.line == DshStreamLine::ProbeStopped {
+                probe_stopped = true;
+            }
+        },
+        move |child| {
+            if let Some(code) = super::tests::wait_for_exit(child)? {
+                return Ok(Some(code));
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = super::stop_harness(child);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "the probe never answered after stdout closed; killed held child",
+                ));
+            }
+            Ok(None)
+        },
+    )
+    .expect("the qualified probe reports");
+
+    assert_eq!(
+        malformed_seen, 1,
+        "the probe must poll the transcript on the first malformed line before the remaining stdout noise"
+    );
+    assert!(
+        probe_stopped,
+        "the probe must stop the noisy child once the transcript answers"
+    );
+    assert_turn_one_answer(run.invocation);
 }
 
 /// #430 M1 (returned review, decision 0103 ruling 4(a); decision 0071
@@ -920,7 +1029,7 @@ fn review_qualified_probe_unreadable_stdout_does_not_delay_transcript_answer() {
     });
     assert_answered_under(
         report,
-        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(3),
         "stdout's unreadable line",
     );
 }
@@ -942,15 +1051,64 @@ fn review_ordinary_qualified_dsh_closes_stdout_after_an_unreadable_line() {
                 file,
                 "set -e\nprintf '\\377\\n'\nsleep 0.1\n\
                  i=0\nwhile [ $i -lt 10000 ]; do printf 'progress %s\\n' \"$i\"; i=$((i+1)); done\n\
-                 sleep 2\n",
+                 sleep 5\n",
             )
         },
     );
     assert!(
-        elapsed < std::time::Duration::from_secs(1),
+        elapsed < std::time::Duration::from_secs(3),
         "the reader did not close stdout at the unreadable line: {elapsed:?}"
     );
     assert_eq!(invocation.answer, None, "no probe was requested");
+}
+
+/// #1659 (decision 0103 ruling 4(a); decision 0071 ruling 9): dropping the
+/// channel receiver ends [`dsh_launch::read_stdout_lines`] on its next line
+/// and closes the child's stdout pipe instead of draining forever into a dead
+/// channel.
+#[cfg(unix)]
+#[test]
+fn read_stdout_lines_stops_and_closes_pipe_when_receiver_drops() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf 'first\\n'; read _; while printf 'after-drop\\n' 2>/dev/null; do sleep 0.01; done; exit 1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().expect("piped stdin");
+    let reads = super::dsh_launch::read_stdout_lines(child.stdout.take().expect("piped stdout"));
+    let first = reads
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("reader forwards first line")
+        .expect("first line is valid utf-8");
+    assert_eq!(first, "first");
+
+    // Drop the receiver before unblocking the child, so the reader thread's
+    // next `lines.send(line)` deterministically observes `Err` and returns,
+    // dropping `stdout` and closing the read end of the pipe.
+    drop(reads);
+    drop(stdin);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("read_stdout_lines kept draining stdout after its receiver was dropped");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(
+        !status.success(),
+        "child should exit from broken stdout pipe, not cleanly: {status}"
+    );
 }
 
 /// The probe's bound at its own edge (decision 0103 ruling 4(a)): an

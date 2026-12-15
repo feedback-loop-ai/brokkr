@@ -1,5 +1,5 @@
 //! Dispatch-time gate-read freshness checks and abort helpers on [`Engine`]
-//! (decision 0109; proposed decision 0154; #1088 Slice 1).
+//! (decision 0109; decision 0154; #1088 Slice 1).
 
 use brokkr_core::envelope::EventType;
 
@@ -42,7 +42,7 @@ impl Engine {
                 observed: format_observed_head(live.as_deref()),
             });
         }
-        if !super::is_worktree_clean(&self.repo, heads::safe_directory_scoped(&self.bundle)) {
+        if !super::is_worktree_clean(&self.repo, super::GitTrust::for_bundle(&self.bundle)) {
             return Err(GateReadDispatchRefusal::WorktreeDirty {
                 planned: current_head.clone(),
             });
@@ -53,7 +53,7 @@ impl Engine {
     pub(in crate::engine) fn observe_active_gate_read_cleanliness(&mut self) {
         if let Some(active) = &mut self.active_gate_read {
             active.worktree_dirty |=
-                !super::is_worktree_clean(&self.repo, heads::safe_directory_scoped(&self.bundle));
+                !super::is_worktree_clean(&self.repo, super::GitTrust::for_bundle(&self.bundle));
         }
     }
 

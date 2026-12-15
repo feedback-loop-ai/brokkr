@@ -88,14 +88,35 @@ fn agy_row(index: usize) -> String {
     }
 }
 
+fn pi_row(index: usize) -> String {
+    format!(
+        "{{\"type\":\"message\",\"id\":\"{index}\",\"parentId\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"question {index}\"}}]}}}}\n",
+        index.saturating_sub(1),
+    )
+}
+
+fn opencode_message(index: usize) -> String {
+    format!(
+        "{{\"info\":{{\"role\":\"user\"}},\"parts\":[{{\"type\":\"text\",\"text\":\"question {index}\"}}]}}"
+    )
+}
+
 /// The largest source of `kind` the reader admits whole: rows until the
 /// next would pass `SOURCE_CAP`.
 fn source(kind: TranscriptKind) -> Vec<u8> {
-    let (header, row): (&str, fn(usize) -> String) = match kind {
-        TranscriptKind::ClaudeSession => ("", claude_row),
-        TranscriptKind::CodexThread => ("", codex_row),
-        TranscriptKind::DshSession => ("{\"type\":\"session\",\"version\":0}\n", dsh_row),
-        TranscriptKind::AgyConversation => ("", agy_row),
+    type RenderRecord = fn(usize) -> String;
+    let (header, row, separator, closing): (&str, RenderRecord, &str, &str) = match kind {
+        TranscriptKind::ClaudeSession => ("", claude_row, "", ""),
+        TranscriptKind::CodexThread => ("", codex_row, "", ""),
+        TranscriptKind::DshSession => ("{\"type\":\"session\",\"version\":0}\n", dsh_row, "", ""),
+        TranscriptKind::AgyConversation => ("", agy_row, "", ""),
+        TranscriptKind::PiSession => ("{\"type\":\"session\",\"version\":3}\n", pi_row, "", ""),
+        TranscriptKind::OpencodeSession => (
+            "{\"info\":{\"id\":\"ses_heap\"},\"messages\":[",
+            opencode_message,
+            ",",
+            "]}",
+        ),
         TranscriptKind::None => panic!("the `None` kind names no transcript to measure"),
     };
     let cap = usize::try_from(SOURCE_CAP).expect("the cap fits in memory");
@@ -103,11 +124,14 @@ fn source(kind: TranscriptKind) -> Vec<u8> {
     text.push_str(header);
     for index in 0.. {
         let next = row(index);
-        if text.len() + next.len() > cap {
+        let separator = if index == 0 { "" } else { separator };
+        if text.len() + separator.len() + next.len() + closing.len() > cap {
             break;
         }
+        text.push_str(separator);
         text.push_str(&next);
     }
+    text.push_str(closing);
     text.into_bytes()
 }
 

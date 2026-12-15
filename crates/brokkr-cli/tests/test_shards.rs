@@ -499,7 +499,8 @@ const SHARDS: [&str; 16] = [
     "--test heap_claude --test heap_codex --test heap_dsh --test heap_agy",
     "--bin brokkr --test driver_conformance --test transcript_surfaces --test hands_exits \
      --test secret_drop --test capability_launch --test operated_repo --test queued_launch --test snapshot_env \
-     --test seatbelt_lifetime_probe --test summary_heap --test heap_open --test heap_costs",
+     --test seatbelt_lifetime_probe --test summary_heap --test heap_open --test heap_costs \
+     --test heap_pi --test heap_opencode",
     "--test heap_fleet",
     RUN_VIEW_FIRST,
     RUN_VIEW_REST,

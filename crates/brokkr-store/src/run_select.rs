@@ -205,7 +205,7 @@ impl Store {
     /// Return distinct `run_id`s whose journal contains at least one
     /// `effect/requested` event carrying an opt-in `gate_read` provenance
     /// record, optionally scoped to `[from_ms, to_ms)` so windowed analytics
-    /// skips out-of-window runs without full-journal reloads (proposed decision
+    /// skips out-of-window runs without full-journal reloads (decision
     /// 0154). Read-only, zero writes.
     pub fn gate_read_run_ids(&self, window: Option<(i64, i64)>) -> Result<Vec<String>, StoreError> {
         let mut stmt = self.conn.prepare(

@@ -23,6 +23,7 @@ test-support = []
 [dependencies]
 brokkr-core = { workspace = true }
 brokkr-store = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
@@ -30,3 +31,4 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 brokkr-core = { workspace = true, features = ["test-support"] }
+tempfile = { workspace = true }

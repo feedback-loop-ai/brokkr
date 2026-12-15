@@ -122,6 +122,14 @@ by decision 0046 and refuses at start until slice (ii) builds it.
 `brokkr doctor` prints one `boundaries` line saying which this machine
 offers.
 
+Under `container`, every Codex seat runs with its sandbox off and approvals
+never. This gives weaker confinement than `namespace`. The outer container
+provides filesystem isolation, and the read-only tree check exempts this
+run's ledger file and the ledger directory entry while checking other
+files there. If another uid owns the checkout, first give Git its exact
+absolute checkout path with `git config --global --add safe.directory /absolute/path/to/checkout` before running `brokkr init`. The container
+realm applies scoped Git trust once the run starts.
+
 Which shipped bundles run under `harness` today is a fact of the tree,
 not a promise: the twelve whose hands sites are their own `./` exec gates
 compile — `recipes/fast`, `recipes/landing`, `recipes/standby`, `recipes/node`, `recipes/preflight`,
@@ -146,7 +154,7 @@ rest are Brokkr-only (decision 0087 ruling 5).
 
 ```text
 $ brokkr --version
-brokkr 0.18.0
+brokkr 0.19.0
 ```
 
 > **Building from a checkout** is a fallback, not a co-equal option: it
@@ -164,7 +172,7 @@ brokkr 0.18.0
 ```text
 $ brokkr doctor
 warn     folder: none from /home/you/my-app up to /home/you/my-app — brokkr init . writes one
-ok       contracts: engine 0.18.0, event_schema 1, database_schema 1, driver_protocol 1
+ok       contracts: engine 0.19.0, event_schema 1, database_schema 1, driver_protocol 1
 …
 warn     adapters: adapters: adapters adapters: No such file or directory (os error 2)
 …

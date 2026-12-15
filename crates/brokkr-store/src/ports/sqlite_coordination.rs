@@ -34,17 +34,24 @@ const META_DDL: &str = "CREATE TABLE IF NOT EXISTS meta (
 /// `?1`: a coordination database that holds one is a monolith journal.
 const MONOLITH_META_SQL: &str = "SELECT COUNT(*) FROM meta WHERE key = ?1";
 
-static EXPECTED_COORDINATION_SCHEMA: LazyLock<ExpectedSchema> = LazyLock::new(|| {
+static EXPECTED_COORDINATION_SCHEMA: LazyLock<ExpectedSchema> =
+    LazyLock::new(|| expected_schema(queue::migrate_queue));
+
+static EXPECTED_COORDINATION_V8_SCHEMA: LazyLock<ExpectedSchema> =
+    LazyLock::new(|| expected_schema(queue::migrate_queue_v8));
+
+fn expected_schema(initialize_queue: fn(&Connection) -> Result<(), StoreError>) -> ExpectedSchema {
     ExpectedSchema::from_initializer(|conn| {
         conn.execute_batch(META_DDL)
             .expect("canonical coordination meta DDL");
-        queue::migrate_queue(conn).expect("canonical coordination queue migration");
+        initialize_queue(conn).expect("canonical coordination queue schema");
     })
-});
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CoordinationSchemaState {
     Fresh,
+    V8,
     Ready,
 }
 
@@ -180,7 +187,7 @@ fn require_ready_coordination_schema(
     state: CoordinationSchemaState,
 ) -> Result<(), StoreError> {
     match state {
-        CoordinationSchemaState::Ready => Ok(()),
+        CoordinationSchemaState::V8 | CoordinationSchemaState::Ready => Ok(()),
         CoordinationSchemaState::Fresh => Err(StoreError::Damaged {
             journal: normalized.to_path_buf(),
             damage: Damage::NoSchema,
@@ -195,6 +202,36 @@ fn foreign_coordination_db(path: &Path) -> StoreError {
     }
 }
 
+fn classify_coordination_schema(
+    conn: &Connection,
+    path: &Path,
+) -> Result<CoordinationSchemaState, StoreError> {
+    match EXPECTED_COORDINATION_SCHEMA.matches(conn)? {
+        SchemaMatch::Empty => Ok(CoordinationSchemaState::Fresh),
+        SchemaMatch::Exact => Ok(CoordinationSchemaState::Ready),
+        SchemaMatch::Foreign => {
+            if EXPECTED_COORDINATION_V8_SCHEMA.matches(conn)? == SchemaMatch::Exact {
+                Ok(CoordinationSchemaState::V8)
+            } else {
+                Err(foreign_coordination_db(path))
+            }
+        }
+    }
+}
+
+fn verify_coordination_meta(
+    conn: &Connection,
+    path: &Path,
+    expected_version: u32,
+) -> Result<(), StoreError> {
+    let monolith_meta: i64 =
+        conn.query_row(MONOLITH_META_SQL, [DATABASE_SCHEMA_KEY], |row| row.get(0))?;
+    if monolith_meta > 0 || queue::queue_schema(conn)? != Some(expected_version) {
+        return Err(foreign_coordination_db(path));
+    }
+    Ok(())
+}
+
 fn inspect_coordination_schema(
     conn: &Connection,
     path: &Path,
@@ -203,23 +240,19 @@ fn inspect_coordination_schema(
     if user_version != 0 || queue::has_foreign_queue_triggers(conn)? {
         return Err(foreign_coordination_db(path));
     }
-    match EXPECTED_COORDINATION_SCHEMA.matches(conn)? {
-        SchemaMatch::Empty => Ok(CoordinationSchemaState::Fresh),
-        SchemaMatch::Foreign => Err(foreign_coordination_db(path)),
-        SchemaMatch::Exact => {
-            let monolith_meta: i64 =
-                conn.query_row(MONOLITH_META_SQL, [DATABASE_SCHEMA_KEY], |row| row.get(0))?;
-            if monolith_meta > 0 || queue::queue_schema(conn)? != Some(queue::QUEUE_SCHEMA) {
-                return Err(foreign_coordination_db(path));
-            }
-            Ok(CoordinationSchemaState::Ready)
-        }
-    }
+    let state = classify_coordination_schema(conn, path)?;
+    let expected_version = match state {
+        CoordinationSchemaState::Fresh => return Ok(state),
+        CoordinationSchemaState::V8 => queue::QUEUE_SCHEMA_V8,
+        CoordinationSchemaState::Ready => queue::QUEUE_SCHEMA,
+    };
+    verify_coordination_meta(conn, path, expected_version)?;
+    Ok(state)
 }
 
 fn ensure_schema(conn: &Connection, path: &Path) -> Result<(), StoreError> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    if inspect_coordination_schema(&tx, path)? == CoordinationSchemaState::Fresh {
+    if inspect_coordination_schema(&tx, path)? != CoordinationSchemaState::Ready {
         tx.execute_batch(META_DDL)?;
         queue::migrate_queue(&tx)?;
     }

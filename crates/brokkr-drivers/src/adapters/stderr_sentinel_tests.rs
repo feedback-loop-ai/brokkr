@@ -59,8 +59,8 @@ fn staged(kind: AdapterKind, child: &mut Command, dir: &Path, shim: &Path) -> Ve
         }
         AdapterKind::Exec => vec![shim.to_string_lossy().into_owned()],
         AdapterKind::Pi => {
-            use crate::drivers::pi::tests::{FLASH, READY};
-            child.env("BROKKR_PI_BIN", prefixed(dir, shim, READY, "pi"));
+            use crate::drivers::pi::tests::{ready, FLASH};
+            child.env("BROKKR_PI_BIN", prefixed(dir, shim, ready(), "pi"));
             pinned(FLASH)
         }
     }

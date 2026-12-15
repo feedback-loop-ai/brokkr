@@ -16,7 +16,7 @@ use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
 #[cfg(target_os = "linux")]
 use crate::adapters::dsh_launch_with;
 use crate::adapters::step::{Emitted, Step};
-use crate::adapters::{run_seat_with, LaunchTerminal};
+use crate::adapters::{start::run_seat_with, LaunchTerminal};
 #[cfg(target_os = "linux")]
 use crate::env_guard::EnvGuard;
 use crate::hands::HandsSpec;
@@ -183,7 +183,7 @@ fn dashscope_extra() -> Vec<String> {
     ]
 }
 
-fn run_dsh_seat<F>(effect_id: &str, input: Value, invoke: F) -> Vec<Body>
+fn run_dsh_seat<F>(effect_id: &str, input: Value, mut invoke: F) -> Vec<Body>
 where
     F: FnMut(
         &str,
@@ -199,7 +199,7 @@ where
         Ok(()),
         &start,
         &mut |body| sent.push(body),
-        invoke,
+        |prompt, start, bindings, emit| invoke(prompt, &start.input, bindings, emit),
     );
     sent
 }

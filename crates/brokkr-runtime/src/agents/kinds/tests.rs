@@ -1422,3 +1422,120 @@ fn codex_rejoin_standings_bind_engine_offers_strictly() {
     assert!(!unmeasured_work.rejoins_by_legacy(work_harness));
     assert!(!unmeasured_work.rejoins_by_legacy(work_inline));
 }
+
+#[test]
+fn keyed_root_offers_use_the_driver_descriptor_standing() {
+    for (driver, example) in [
+        (AdapterKind::Pi, "../../docs/examples/adapters/pi.json"),
+        (
+            AdapterKind::Opencode,
+            "../../docs/examples/adapters/opencode.json",
+        ),
+    ] {
+        let ((boundary, hands), paired) = driver.kept_rejoin_standing().unwrap();
+        let name = driver.command_name();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(example);
+        let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let loaded = loaded_from(&[example]);
+        let adapter = loaded.0.get(name).unwrap();
+        let shape = adapter.resume.shape(paired).unwrap().clone();
+        let renamed = ResumeAssessment::new(BTreeMap::from([("other".into(), shape.clone())]));
+        let measured = ResumeAssessment::new(BTreeMap::from([(paired.into(), shape)]));
+        let standing = Standing { boundary, hands };
+
+        let lookup = AdapterKind::kept_rejoin_standing;
+        assert!(rejoins_declared_root(
+            Some(driver),
+            standing,
+            &measured,
+            lookup
+        ));
+        assert!(!rejoins_declared_root(
+            Some(driver),
+            standing,
+            &renamed,
+            lookup
+        ));
+        assert!(!rejoins_declared_root(
+            Some(driver),
+            standing,
+            &measured,
+            |_| None
+        ));
+        assert!(!rejoins_declared_root(
+            Some(AdapterKind::Exec),
+            standing,
+            &renamed,
+            |_| Some(((boundary, hands), paired))
+        ));
+    }
+}
+
+#[test]
+fn pi_root_is_offerable_only_with_the_declared_unboxed_print_shape() {
+    use brokkr_core::seat::PI_TRANSCRIPT_KIND;
+    let argv = argv(&["{brokkr}", "driver", "pi", "--"]);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/adapters/pi.json");
+    let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let loaded = loaded_from(std::slice::from_ref(&example)).seat(Some("pi"), &argv);
+    let unboxed = Some(Standing {
+        boundary: "not applicable",
+        hands: "none",
+    });
+    assert!(loaded.declares(Member::Transcript, PI_TRANSCRIPT_KIND));
+    assert!(loaded.declares(Member::RootSession, PI_TRANSCRIPT_KIND));
+    assert!(loaded.rejoins(PI_TRANSCRIPT_KIND, unboxed));
+    assert!(loaded.keeps_sessions_in_engine_tree(unboxed));
+    let wrong_boundary = unboxed.map(|standing| Standing {
+        boundary: "harness",
+        ..standing
+    });
+    assert!(!loaded.keeps_sessions_in_engine_tree(wrong_boundary));
+    assert!(!loaded.rejoins(PI_TRANSCRIPT_KIND, None));
+    for boundary in ["namespace", "not applicable"] {
+        assert!(!loaded.rejoins(
+            PI_TRANSCRIPT_KIND,
+            Some(Standing {
+                boundary,
+                hands: "boxed"
+            })
+        ));
+    }
+    let mut renamed = example;
+    let shape = renamed["resume"]
+        .as_object_mut()
+        .unwrap()
+        .remove("print-work-site")
+        .unwrap();
+    renamed["resume"]["other"] = shape;
+    renamed["record_kinds"]["resume_shape"] = json!(["other"]);
+    renamed["mcp"]["shapes"][2]["invocation"]["resume"] = json!("other");
+    let renamed = loaded_from(&[renamed]).seat(Some("pi"), &argv);
+    assert!(!renamed.rejoins(PI_TRANSCRIPT_KIND, unboxed));
+}
+
+#[test]
+fn opencode_only_offers_the_declared_unboxed_work_site_root() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/adapters/opencode.json");
+    let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let command = argv(&["{brokkr}", "driver", "opencode", "--"]);
+    let kinds = loaded_from(&[example]).seat(Some("opencode"), &command);
+    let unboxed = Some(Standing {
+        boundary: "not applicable",
+        hands: "none",
+    });
+    let namespace = Some(Standing {
+        boundary: "namespace",
+        hands: "boxed",
+    });
+    assert!(kinds.rejoins("opencode-session", unboxed));
+    assert!(!kinds.rejoins("opencode-session", namespace));
+    assert!(!kinds.rejoins("opencode-session", None));
+    assert!(!kinds.rejoins_by_legacy(unboxed));
+    assert_eq!(
+        kinds.declared_transcript_kind(),
+        Some(brokkr_protocol::DeclaredTranscriptKind::OpencodeSession)
+    );
+}

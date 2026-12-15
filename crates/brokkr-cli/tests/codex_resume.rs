@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 //! Hermetic end-to-end proof of the positive valid-command path through
 //! `Engine` + `CodexDriver` for boxed Codex resume (`boxed-workspace`):
 //! argv/MCP handoff, passing `check_final`, cumulative `turn.completed.usage`

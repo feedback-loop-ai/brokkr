@@ -168,6 +168,7 @@ impl From<WireLatch> for Latch {
 pub(crate) struct WireQueueEntry {
     id: i64,
     position: Option<u32>,
+    realm: Option<String>,
     state: WireEntryState,
     priority: i64,
     waits: Vec<WireWait>,
@@ -183,6 +184,7 @@ impl From<&QueueEntry> for WireQueueEntry {
         Self {
             id: entry.id.0,
             position: entry.position,
+            realm: entry.realm.clone(),
             state: WireEntryState::from(&entry.state),
             priority: entry.priority,
             waits: waits_of(&entry.waits),
@@ -204,7 +206,8 @@ impl From<WireQueueEntry> for QueueEntry {
             waits_from(wire.waits),
             wire.payload,
             wire.added_at,
-        );
+        )
+        .with_realm(wire.realm);
         entry.set_pin(wire.pin);
         entry.latch = wire.latch.map(Into::into);
         entry

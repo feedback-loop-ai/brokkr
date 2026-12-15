@@ -31,7 +31,7 @@ use std::fmt::Write as _;
 use brokkr_view::transcript::TranscriptRead;
 use brokkr_view::{
     keeps_participant, keeps_row, JournalRow, Lens, ModelAtBoundary, Participant, RunRow, RunView,
-    RunsView, ScopeError,
+    RunsView, ScopeError, Standing, StatusClass,
 };
 
 pub(crate) mod ending;
@@ -167,25 +167,23 @@ pub(crate) enum Tone {
 
 /// Waiting uses the running presentation while keeping its own display word.
 pub(crate) fn running_ink(status: &str) -> &str {
-    match status {
-        "waiting" => "running",
-        other => other,
+    if status == Standing::Waiting.label() {
+        brokkr_core::Status::Running.as_str()
+    } else {
+        status
     }
 }
 
-/// The fixed status table, the same four the console colours. A status
-/// outside the known four falls to the quiet arm; it is never guessed
-/// into one of the four (decision 0001).
-pub(crate) fn tone(status: &str) -> Tone {
-    match running_ink(status) {
-        "completed" | "succeeded" | "carried" => Tone::Good,
-        "stopped" | "failed" => Tone::Bad,
-        "running" | "working" => Tone::Live,
-        _ => Tone::Quiet,
+pub(crate) fn tone(class: StatusClass) -> Tone {
+    match class {
+        StatusClass::Running => Tone::Live,
+        StatusClass::Completed => Tone::Good,
+        StatusClass::Stopped => Tone::Bad,
+        StatusClass::AwaitingOperator | StatusClass::Neutral => Tone::Quiet,
     }
 }
 
-fn status_code(status: &str) -> &'static str {
+fn status_code(status: StatusClass) -> &'static str {
     match tone(status) {
         Tone::Good => GREEN,
         Tone::Bad => RED,
@@ -476,7 +474,7 @@ fn seats_block(view: &RunView, lens: Option<&Lens>, style: &Style) -> String {
         let pair = served_text(&part.served);
         rows.push([
             Safe::new(&part.label),
-            Safe::new(&part.status),
+            Safe::new(part.status.as_str()),
             Safe::new(&part.attempts.to_string()),
             Safe::new(&part.turns_cell.text),
             Safe::new(&part.cost_cell.text),
@@ -512,7 +510,7 @@ fn seats_block(view: &RunView, lens: Option<&Lens>, style: &Style) -> String {
         for (index, width) in widths.iter().enumerate() {
             let piece = row[index].padded(*width);
             line.push_str(&if index == 1 {
-                tint(&piece, status_code(&part.status), style)
+                tint(&piece, status_code(part.status_class), style)
             } else {
                 piece
             });
@@ -664,7 +662,7 @@ pub(crate) fn inspect(
             &mut out,
             &format!(
                 "note  {} — {}",
-                Safe::new(&notice.kind).as_str(),
+                Safe::new(notice.kind.as_str()).as_str(),
                 Safe::new(&notice.text).as_str()
             ),
         );
@@ -746,7 +744,7 @@ pub(crate) fn transcript(
             &format!(
                 "turn {} · {} · {}",
                 number,
-                Safe::new(&entry.role).as_str(),
+                Safe::new(entry.role.into_wire()).as_str(),
                 Safe::new(&entry.ts).as_str()
             ),
         );
@@ -777,6 +775,3 @@ pub(crate) fn shell_word(text: &str) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests;
-
-#[cfg(test)]
-mod member_tests;

@@ -100,12 +100,12 @@ pub(super) enum LiftDuty {
 }
 
 /// The single decision for whether `(kind, stored)` judges and clears the lift
-/// tables: only the monolith journal at v8 does today; older journals hold no
+/// tables: only the monolith journal at v8 or v9 does today; older journals hold no
 /// lift tables and the split coordination store (`queue.db`) clears nothing
 /// until a later 0106 slice gives it its own probes.
 pub(super) const fn lift_duty(kind: BackendKind, stored: Stored) -> LiftDuty {
     match (kind, stored) {
-        (BackendKind::Journal, Stored::V8) => LiftDuty::JudgeAndClear,
+        (BackendKind::Journal, Stored::V8 | Stored::V9) => LiftDuty::JudgeAndClear,
         (
             BackendKind::Journal,
             Stored::V1
@@ -125,7 +125,8 @@ pub(super) const fn lift_duty(kind: BackendKind, stored: Stored) -> LiftDuty {
             | Stored::V5
             | Stored::V6
             | Stored::V7
-            | Stored::V8,
+            | Stored::V8
+            | Stored::V9,
         ) => LiftDuty::Skip,
     }
 }

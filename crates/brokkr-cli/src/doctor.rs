@@ -274,7 +274,7 @@ fn dsh_provider_line_with(
 ) -> Observed {
     // The DSH work shape's name, one spelling in Rust so the guide
     // sample and this line cannot drift apart silently.
-    const DSH_SHAPE: &str = "headless-work";
+    const DSH_SHAPE: &str = brokkr_protocol::adapter_data::DshRejoinStanding::HeadlessWork.shape();
     let shape = adapter.resume.shape(DSH_SHAPE);
     let declared = shape.and_then(|shape| match &shape.identity {
         ResumeIdentity::Measured { wrapper_digest, .. } => wrapper_digest.clone(),

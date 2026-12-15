@@ -132,6 +132,16 @@ impl Fixture {
         );
     }
 
+    /// Keep a bundle with the fixture's current seats for another entry.
+    pub(crate) fn copy_bundle(&self, name: &str) {
+        let from = self.root.join("bundle");
+        let to = self.root.join(format!("bundle-{name}"));
+        std::fs::create_dir_all(to.join("roles")).unwrap();
+        for file in ["bundle.json", "policy.json", "roles/work.md"] {
+            std::fs::copy(from.join(file), to.join(file)).unwrap();
+        }
+    }
+
     /// The launch `brokkr queue add --bundle <bundle>` makes here.
     pub(crate) fn launch_in(&self, bundle: &str) -> QueuedLaunch {
         let request = LaunchRequest {

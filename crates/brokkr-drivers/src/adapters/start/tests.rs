@@ -1,12 +1,16 @@
 //! A `resume` to a driver whose `supports` declares no receipt poisons the
-//! exchange, so its start launches nothing (#1190; decision 0030).
+//! exchange, so its start launches nothing (#1190; decision 0030), and a
+//! start is read once or refused by name (#346).
 
 use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::super::{AdapterKind, OfferState};
-use super::{hello_and_start, reoffered, serve_io};
+use brokkr_protocol::seat_input::SiteInput;
+
+use super::super::probe::ProbeRequest;
+use super::super::{AdapterKind, OfferState, StartRefusal};
+use super::{hello_and_start, reoffered, serve_io, SeatStart, Unread, Unstarted};
 use crate::{env_guard::EnvGuard, Body, Message, ResultStatus};
 
 const HANDLE: &str = "session-1190";
@@ -59,15 +63,7 @@ fn exec_start(dir: &Path) -> (Vec<String>, Value) {
 fn a_resume_to_a_driver_that_declares_no_receipt_launches_nothing() {
     let _env = EnvGuard::lock();
     let silent = declaring(false);
-    assert_eq!(
-        silent,
-        [
-            AdapterKind::Qoder,
-            AdapterKind::Opencode,
-            AdapterKind::Exec,
-            AdapterKind::Pi
-        ]
-    );
+    assert_eq!(silent, [AdapterKind::Qoder, AdapterKind::Exec]);
     let refusal = "resume exchange refused: resume offered to a driver that declares no resume";
     // Each kind's (whether it answered capabilities then one failed result,
     // that result's error, whether its command spawned), all compared at once.
@@ -123,14 +119,16 @@ fn the_same_exec_start_with_no_resume_spawns_its_command() {
 #[test]
 fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
     let receivers = declaring(true);
-    let five = [
+    let expected = [
         AdapterKind::Claude,
         AdapterKind::Lanetally,
         AdapterKind::Codex,
         AdapterKind::Dsh,
+        AdapterKind::Opencode,
         AdapterKind::Agy,
+        AdapterKind::Pi,
     ];
-    assert_eq!(receivers, five);
+    assert_eq!(receivers, expected);
     for kind in receivers {
         let correlation = ("effect".to_string(), "attempt".to_string());
         let held = reoffered(kind, &OfferState::None, true, correlation, Some(HANDLE));
@@ -141,4 +139,135 @@ fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
             "{kind:?} did not hold the offer"
         );
     }
+}
+
+/// #346: a start is read once into its typed correlation, probe marker,
+/// echo key and site input, an absent input reading as an empty one.
+#[test]
+fn a_start_is_read_once_into_its_typed_fields() {
+    let start = json!({"effect_id": "fx", "attempt_id": "a1", "idempotency_key": "k",
+        "input": {"workdir": "/w", "result_path": "/r.json", "role_path": "role.md"}});
+    let Ok(read) = SeatStart::read(&start) else {
+        panic!("a well-formed start is read")
+    };
+    let typed = (
+        read.effect_id.as_str(),
+        read.attempt_id.as_str(),
+        read.probe,
+    );
+    assert_eq!(typed, ("fx", "a1", false));
+    assert_eq!(read.idempotency_key.as_deref(), Some("k"));
+    let site = SiteInput {
+        workdir: Some("/w".into()),
+        result_path: Some("/r.json".into()),
+        scratch_dir: None,
+    };
+    assert_eq!((read.site, read.input), (site, start["input"].clone()));
+    let Ok(bare) = SeatStart::read(&json!({"effect_id": "fx", "attempt_id": "a1"})) else {
+        panic!("a start with no input is read")
+    };
+    assert_eq!((bare.site, bare.input), (SiteInput::default(), json!({})));
+}
+
+/// #346: a start that names no correlation, a malformed probe marker, a
+/// correlation that is not text, or an input whose typed fields are not
+/// text launches nothing, refused by name under the ids it did name.
+#[test]
+fn a_start_that_cannot_be_read_is_refused_by_name() {
+    let unstarted = |effect_id: &str, attempt_id: &str, refusal: Unread| Unstarted {
+        effect_id: effect_id.into(),
+        attempt_id: attempt_id.into(),
+        refusal,
+    };
+    let cases = [
+        (
+            json!({"effect_id": 7, "attempt_id": "a1"}),
+            unstarted("", "", StartRefusal::Malformed("start").into()),
+        ),
+        (
+            json!({"effect_id": "", "attempt_id": "a1"}),
+            unstarted(
+                "",
+                "a1",
+                StartRefusal::MissingCorrelation("effect_id").into(),
+            ),
+        ),
+        (
+            json!({"effect_id": "fx", "probe": false}),
+            unstarted("fx", "", ProbeRequest::Malformed.into()),
+        ),
+        (
+            json!({"effect_id": "fx", "attempt_id": "a1", "input": {"result_path": 7}}),
+            unstarted("fx", "a1", StartRefusal::Malformed("input").into()),
+        ),
+    ];
+    for (start, refused) in cases {
+        let Err(unread) = SeatStart::read(&start) else {
+            panic!("{start} is refused")
+        };
+        assert_eq!(unread, refused, "{start}");
+    }
+    // On the wire, the refusal is the start's one answer: no `accepted`.
+    let failed = Message::new(Body::Result {
+        refusal: None,
+        effect_id: "effect".into(),
+        attempt_id: "attempt".into(),
+        status: ResultStatus::Failed,
+        result: None,
+        error: Some(
+            "seat refused to start: its input is not the shape the driver protocol names".into(),
+        ),
+    });
+    // Each message's own id is fresh, so the bodies are compared without it.
+    let wire = |message: &Message| {
+        let mut value = serde_json::to_value(message).unwrap();
+        value.as_object_mut().unwrap().remove("msg_id");
+        value
+    };
+    for kind in [AdapterKind::Exec, AdapterKind::Opencode, AdapterKind::Pi] {
+        let answered = answers(kind, &[], json!({"result_path": 7}), false);
+        assert_eq!(wire(answered.last().unwrap()), wire(&failed), "{kind:?}");
+        assert_eq!(
+            answered.len(),
+            2,
+            "{kind:?} sends capabilities, then the refusal"
+        );
+    }
+}
+
+#[test]
+fn the_resume_docs_name_the_kinds_that_declare_no_receipt() {
+    let guide = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/guides/provider-adapters.md"),
+    )
+    .unwrap();
+    let section = guide.split_once("## Resume —").unwrap().1;
+    let silent = declaring(false);
+    let names: Vec<_> = silent.iter().map(|kind| kind.command_name()).collect();
+    assert!(section.contains(&format!(
+        "Only `{}` declare no `resume` receipt.",
+        names.join("` and `")
+    )));
+    let rows: Vec<_> = section
+        .lines()
+        .filter_map(|row| {
+            if row.starts_with("| `") && row.contains("declares no `resume` receipt") {
+                row.split('`').nth(1)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(rows, names);
+    let source = include_str!("../../adapters.rs");
+    let title: Vec<_> = silent.iter().map(|kind| format!("{kind:?}")).collect();
+    let expected = format!("/// {} declare no `resume` receipt.", title.join(" and "));
+    assert_eq!(
+        source
+            .lines()
+            .filter(|line| line.starts_with(&expected))
+            .count(),
+        2
+    );
 }
