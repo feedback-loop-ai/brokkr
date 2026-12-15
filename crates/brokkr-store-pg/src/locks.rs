@@ -371,6 +371,15 @@ mod tests {
         ));
     }
 
+    fn held_run(id: &str) -> (MockPgServer, PgStore, brokkr_store::ports::PortLock) {
+        let srv = MockPgServer::start();
+        let store = PgStore::connect(&srv.config()).unwrap();
+        let PortLockOutcome::Acquired(guard) = store.try_lock_run(id).unwrap() else {
+            panic!("expected run lock");
+        };
+        (srv, store, guard)
+    }
+
     /// Low 1 (0156 R4): an I/O error while reading the COMMIT reply on a
     /// guarded session must report `StoreError::CommitIndeterminate` (never
     /// `LockLost` "nothing was written") when PostgreSQL committed, while
@@ -378,14 +387,7 @@ mod tests {
     #[test]
     fn commit_reply_io_error_reports_commit_indeterminate_and_keeps_exclusion_fail_closed() {
         use brokkr_store::ports::EventLog;
-
-        let srv = MockPgServer::start();
-        let cfg = srv.config();
-        let store = PgStore::connect(&cfg).unwrap();
-        let PortLockOutcome::Acquired(mut run_lock) = store.try_lock_run("commit-indet").unwrap()
-        else {
-            panic!("expected run lock");
-        };
+        let (srv, store, mut run_lock) = held_run("commit-indet");
         let manifest = sample_manifest("indet");
         let log = run_lock
             .session_ports()
@@ -415,13 +417,7 @@ mod tests {
     #[test]
     fn co_guard_hook_rolls_back_when_peer_lock_is_lost_before_commit() {
         use brokkr_store::ports::EventLog;
-
-        let srv = MockPgServer::start();
-        let cfg = srv.config();
-        let store = PgStore::connect(&cfg).unwrap();
-        let PortLockOutcome::Acquired(run_lock) = store.try_lock_run("co-guard").unwrap() else {
-            panic!("expected run lock");
-        };
+        let (_srv, store, run_lock) = held_run("co-guard");
         let dead = brokkr_store::ports::PortLock::checked(|| {}, || false);
         assert!(run_lock.set_peer_guard(dead.liveness_probe()));
         let log = run_lock

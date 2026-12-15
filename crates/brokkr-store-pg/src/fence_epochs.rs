@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_store::ports::{extract_cooldowns, CooldownBatch, LockProofLost};
-use brokkr_store::{QueueRefusal, StoreError, UnwrittenHold};
+use brokkr_store::{QueueRefusal, StoreError};
 
 use crate::config::PgConfig;
 use crate::error::PgError;
@@ -235,16 +235,6 @@ pub(crate) fn bump_fence_epochs(
     Ok(states.into_iter().map(|(k, v)| (k, v.epoch)).collect())
 }
 
-/// Construct a `StartHeld` refusal for `(run_id, provider, route)`.
-pub(crate) fn start_held(run_id: &str, provider: &str, route: &str) -> StoreError {
-    QueueRefusal::StartHeld(Box::new(UnwrittenHold {
-        run_id: run_id.to_string(),
-        provider: provider.to_string(),
-        route: route.to_string(),
-    }))
-    .into()
-}
-
 /// Refuse with `StartHeld` if any route's event-log `cooldown_until` is still
 /// active at `clear_at`. SQL `NULL` (`None`) is never a hold.
 pub(crate) fn check_epoch_states_clear(
@@ -260,7 +250,7 @@ pub(crate) fn check_epoch_states_clear(
             .and_then(|st| st.cooldown_until)
             .is_some_and(|until| until > clear_at)
         {
-            return Err(start_held(run_id, provider, route));
+            return Err(QueueRefusal::start_held(run_id, provider, route).into());
         }
     }
     Ok(())
@@ -308,7 +298,7 @@ pub(crate) fn require_shared_fence_epochs_clear_tx(
             return Err(LockProofLost.into());
         };
         if state.cooldown_until.is_some_and(|until| until > clear_at) {
-            return Err(start_held(run_id, &exp.provider, &exp.route));
+            return Err(QueueRefusal::start_held(run_id, &exp.provider, &exp.route).into());
         }
         if state.epoch != exp.epoch {
             return Err(LockProofLost.into());

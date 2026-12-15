@@ -340,9 +340,7 @@ impl SqliteCoordOps<'_> {
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError> {
         self.append_clear_fenced_checked(
-            run_id,
-            routes,
-            now,
+            (run_id, routes, now),
             load_pending,
             CooldownLockCheck::Available,
             append,
@@ -351,9 +349,7 @@ impl SqliteCoordOps<'_> {
 
     pub(super) fn append_clear_fenced_checked(
         &self,
-        run_id: &str,
-        routes: &[(&str, &str)],
-        now: OffsetDateTime,
+        clear: (&str, &[(&str, &str)], OffsetDateTime),
         load_pending: PendingEvents<'_>,
         mut check_lock: CooldownLockCheck<'_>,
         append: ClearAppend<'_>,
@@ -368,7 +364,7 @@ impl SqliteCoordOps<'_> {
             queue::append_clear_fenced_conn(
                 self.conn(),
                 is_journal,
-                (run_id, routes, now),
+                clear,
                 &mut sync_pending,
                 append,
             )

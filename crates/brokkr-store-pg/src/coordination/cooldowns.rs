@@ -473,7 +473,7 @@ pub(crate) fn append_clear_fenced(
                 .copied()
                 .find(|(p, r)| active.iter().any(|c| c.provider == *p && c.route == *r))
             {
-                return Err(crate::fence_epochs::start_held(run_id, provider, route));
+                return Err(brokkr_store::QueueRefusal::start_held(run_id, provider, route).into());
             }
             let routes_vec: Vec<(&str, &str)> = sorted.iter().copied().collect();
             let subjects = route_epoch_subjects(&routes_vec);

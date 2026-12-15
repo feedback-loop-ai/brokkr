@@ -1288,6 +1288,8 @@ pub brokkr_store::QueueRefusal::Unmeasured
 pub brokkr_store::QueueRefusal::Unmeasured::entry: brokkr_store::EntryId
 pub brokkr_store::QueueRefusal::Unseen(brokkr_store::EntryId)
 pub brokkr_store::QueueRefusal::Unstarted(brokkr_store::EntryId)
+impl brokkr_store::QueueRefusal
+pub fn brokkr_store::QueueRefusal::start_held(&str, &str, &str) -> Self
 pub enum brokkr_store::RoundAppend
 pub brokkr_store::RoundAppend::NoTable
 pub brokkr_store::RoundAppend::Written

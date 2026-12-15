@@ -180,6 +180,30 @@ fn route_fenced_create<'a>(locks: &ActiveLocks<'a>) -> Option<&'a PortLock> {
     locks.run_session.or(locks.dispatch_session)
 }
 
+/// The port used to choose and bind the request's primary session.
+#[derive(Clone, Copy)]
+enum Target {
+    Log(LogOp),
+    Projection,
+    Coordination,
+}
+
+impl Target {
+    fn of(op: &WorkOp) -> Self {
+        match op {
+            WorkOp::Log(log) => Self::Log(*log),
+            WorkOp::Projection(_) => Self::Projection,
+            WorkOp::Claim(_)
+            | WorkOp::AdoptPort(_)
+            | WorkOp::SpawnPort(_)
+            | WorkOp::Entry(_)
+            | WorkOp::Cooldown(_)
+            | WorkOp::SyncPending
+            | WorkOp::Lift(_) => Self::Coordination,
+        }
+    }
+}
+
 /// Route writes through a session holding their subject. Attach the other
 /// held lock to the committing session for every write that touches both.
 pub(crate) fn route_ports<'a>(
@@ -189,16 +213,11 @@ pub(crate) fn route_ports<'a>(
     locks: &ActiveLocks<'a>,
 ) -> Result<(Ports<'a>, Option<PeerGuardReset<'a>>), StoreError> {
     let writing = is_write_op(op);
-    let primary = match op {
-        WorkOp::Log(LogOp::CreateRunWithEventsFenced) => route_fenced_create(locks),
-        WorkOp::Log(_) | WorkOp::Projection(_) => locks.run_session,
-        WorkOp::Claim(_)
-        | WorkOp::AdoptPort(_)
-        | WorkOp::SpawnPort(_)
-        | WorkOp::Entry(_)
-        | WorkOp::Cooldown(_)
-        | WorkOp::SyncPending
-        | WorkOp::Lift(_) => {
+    let target = Target::of(op);
+    let primary = match target {
+        Target::Log(LogOp::CreateRunWithEventsFenced) => route_fenced_create(locks),
+        Target::Log(_) | Target::Projection => locks.run_session,
+        Target::Coordination => {
             if subjects.dispatch {
                 if writing && locks.run_session.is_some() && locks.dispatch_session.is_none() {
                     return Err(missing_session_port());
@@ -216,7 +235,7 @@ pub(crate) fn route_ports<'a>(
         return Ok((ports, None));
     };
     if let Some(session) = primary.session_ports() {
-        bind_port(&mut ports, op, session, writing)?;
+        bind_port(&mut ports, target, session, writing)?;
     }
     let peer = if subjects.dispatch {
         [locks.dispatch_lock, locks.run_lock]
@@ -233,17 +252,17 @@ pub(crate) fn route_ports<'a>(
 
 fn bind_port<'a>(
     ports: &mut Ports<'a>,
-    op: &WorkOp,
+    target: Target,
     session: &'a SessionPorts,
     writing: bool,
 ) -> Result<(), StoreError> {
-    match op {
-        WorkOp::Log(_) => {
+    match target {
+        Target::Log(op) => {
             if let Some(log) = session.event_log.as_deref() {
                 ports.event_log = log;
                 // A fenced append commits on the coordination transaction.
                 // Keep both sides of that transaction on the lock session.
-                if matches!(op, WorkOp::Log(LogOp::AppendEnvelopes)) {
+                if matches!(op, LogOp::AppendEnvelopes) {
                     ports.coordination = session
                         .coordination
                         .as_deref()
@@ -253,19 +272,13 @@ fn bind_port<'a>(
                 return Err(missing_session_port());
             }
         }
-        WorkOp::Projection(_) => {
+        Target::Projection => {
             ports.projections = session
                 .projections
                 .as_deref()
                 .ok_or_else(missing_session_port)?;
         }
-        WorkOp::Claim(_)
-        | WorkOp::AdoptPort(_)
-        | WorkOp::SpawnPort(_)
-        | WorkOp::Entry(_)
-        | WorkOp::Cooldown(_)
-        | WorkOp::SyncPending
-        | WorkOp::Lift(_) => {
+        Target::Coordination => {
             if let Some(coord) = session.coordination.as_deref() {
                 ports.coordination = coord;
             } else if writing {

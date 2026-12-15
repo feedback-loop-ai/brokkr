@@ -403,17 +403,6 @@ impl CoordinationStore for HttpStore {
         Ok(lease.map(|(text, generation)| (text, Generation(generation))))
     }
 
-    fn queue_adopt_port(
-        &self,
-        entry: EntryId,
-        worker: &str,
-        generation: Generation,
-        expected_lease: &str,
-        reason: &str,
-    ) -> Result<(), StoreError> {
-        self.queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, None)
-    }
-
     fn queue_adopt_port_pinned(
         &self,
         entry: EntryId,
@@ -429,16 +418,6 @@ impl CoordinationStore for HttpStore {
             pin: pin.map(WireEntryPin::from),
         };
         self.call(Op::AdoptPort, &req)
-    }
-
-    fn queue_spawn_port(
-        &self,
-        entry: EntryId,
-        worker: &str,
-        generation: Generation,
-        reason: &str,
-    ) -> Result<(), StoreError> {
-        self.queue_spawn_port_pinned(entry, worker, generation, reason, None)
     }
 
     fn queue_spawn_port_pinned(
