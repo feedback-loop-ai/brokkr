@@ -654,19 +654,19 @@ fn an_older_queue_holds_no_lift_and_its_writers_refuse() {
     store
         .conn
         .execute(
-            "INSERT INTO meta (key, value) VALUES ('queue_schema', '9')",
+            "INSERT INTO meta (key, value) VALUES ('queue_schema', '10')",
             [],
         )
         .unwrap();
     let mismatch = store.unconsumed_lifts("run-a", "eff-1").unwrap_err();
     assert!(matches!(
         mismatch,
-        StoreError::Queue(QueueRefusal::SchemaMismatch { found: 9 })
+        StoreError::Queue(QueueRefusal::SchemaMismatch { found: 10 })
     ));
 
     let unstorable_text = "the journal's queue storage is not one this binary writes, so it takes \
                            no lift or probe record and nothing was written";
-    for version in ["7", "9"] {
+    for version in ["7", "10"] {
         store
             .conn
             .execute(

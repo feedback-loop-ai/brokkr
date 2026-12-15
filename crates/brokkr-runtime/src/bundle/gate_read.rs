@@ -1,5 +1,5 @@
 //! Compile-time parsing and validation for a gate seat's opt-in `gate_read`
-//! policy (decision 0109 ruling 11; proposed decision 0154; #1088 Slice 1).
+//! policy (decision 0109 ruling 11; decision 0154; #1088 Slice 1).
 //!
 //! `gate_read` is admitted ONLY on an all-gate seat (`GateAssessment::AllGate`).
 //! Per accepted decision 0109 ruling 11, any security-class seat — including
@@ -19,10 +19,12 @@ use crate::phase_name;
 const SECURITY_HOLD: &str = "security-hold";
 
 /// Typed compile-time refusal for an invalid `gate_read` declaration
-/// (decision 0109 ruling 11; proposed decision 0154; decision 0071 ruling 8).
+/// (decision 0109 ruling 11; decision 0154; decision 0071 ruling 8).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GateReadCompileError {
-    #[error("seat '{phase}' declares gate_read, which is only valid on a gate seat (proposed decision 0154)")]
+    #[error(
+        "seat '{phase}' declares gate_read, which is only valid on a gate seat (decision 0154)"
+    )]
     NotGateSeat { phase: String },
     #[error(
         "seat '{phase}' is security-class ({reason}) and cannot declare gate_read mode 'delta'; \

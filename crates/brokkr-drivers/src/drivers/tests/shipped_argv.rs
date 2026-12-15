@@ -1,4 +1,4 @@
-//! Byte-identical launch argv regression test across all seven shipped recipe
+//! Byte-identical launch argv regression test across the shipped recipe
 //! harness shapes (`exec`, `claude`, `lanetally`, `codex`, `dsh`, `agy`,
 //! `qoder`), plus shipped resume and gate shapes, exercised end-to-end through
 //! `Driver::of(kind).invoke(...)` with NUL-delimited argv recording
@@ -167,7 +167,7 @@ fn assert_codex_argv(dir: &Path, workdir: &str, log: &Path) {
     let rec = argv_recorder(dir, "codex-rec", log, rows);
     let extra = strings(&[
         "--model",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
         "--effort",
         "high",
         "--sandbox",
@@ -188,7 +188,7 @@ fn assert_codex_argv(dir: &Path, workdir: &str, log: &Path) {
             "-c",
             "model_reasoning_effort=\"high\"",
             "--model",
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "--sandbox",
             "workspace-write",
         ])
@@ -202,7 +202,7 @@ fn assert_codex_argv(dir: &Path, workdir: &str, log: &Path) {
     let result_path_str = result_path.to_str().unwrap();
     let gate_extra = strings(&[
         "--model",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
         "--effort",
         "high",
         "--sandbox",
@@ -225,7 +225,7 @@ fn assert_codex_argv(dir: &Path, workdir: &str, log: &Path) {
             "-c",
             "model_reasoning_effort=\"high\"",
             "--model",
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "--sandbox",
             "read-only",
             "--output-last-message",
@@ -247,7 +247,7 @@ fn assert_codex_resume_argv(dir: &Path, workdir: &str) {
     );
     let extra = strings(&[
         "--model",
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
         "--effort",
         "high",
         "--sandbox",
@@ -272,7 +272,7 @@ fn assert_codex_resume_argv(dir: &Path, workdir: &str) {
             "-c",
             "model_reasoning_effort=\"high\"",
             "--model",
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "thread-resume-1",
             "-",
         ])
@@ -301,7 +301,11 @@ fn assert_dsh_argv(dir: &Path, workdir: &str, log: &Path) {
         .expect("utf-8 overlay file name");
     assert_eq!(
         overlay_path.parent(),
-        Some(std::env::temp_dir().as_path()),
+        Some(
+            crate::adapters::mcp::host_config_root(workdir, &input)
+                .unwrap()
+                .as_path()
+        ),
         "dsh overlay must be staged in temp dir: {}",
         got[3]
     );

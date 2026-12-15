@@ -11,11 +11,15 @@ Both show the same console, with three views, **Realms**, **Analytics** and
 **Library**, in
 DSH's light or dark theme, whichever DSH's Settings has chosen. It is a DSH plugin
 kept in this repository at `extensions/dsh/brokkr-console/` (decision 0085).
-It targets DSH `0.2.0-rc.2`. It spawns an installed `brokkr`,
-so while the 0.15 aliases remain (until
-[#1169](https://github.com/feedback-loop-ai/brokkr/issues/1169) removes
-them) it types the verbs as a 0.15 release spells them; its
-[README](../../extensions/dsh/brokkr-console/README.md) says which.
+It targets DSH `0.2.0-rc.2`. It spawns an installed `brokkr` and calls the
+nested command spellings (`system realms --json`, `runs inspect`,
+`runs transcript`, `stats analytics`, `stats graph`, `runs muninn list`,
+`runs operator retry`, `runs operator stop` and `runs conclude`, beside
+`runs`, `queue list` and `resume`); its
+[README](../../extensions/dsh/brokkr-console/README.md) lists them. The
+console needs a 0.20.0 or later `brokkr` (it calls the nested spellings and
+reads view version 34); pointing `BROKKR_CONSOLE_BROKKR` at a 0.18.0 or older
+`brokkr` no longer works.
 
 The console paints Brokkr's own readouts and presses Brokkr's own verbs. It
 decides nothing: every standing, park reason, admitted command, refusal,
@@ -202,8 +206,7 @@ them. The console sends the command with a fresh command id and the
 run head you were looking at. The plugin reads the run again first. If the head moved, nothing
 is sent: the outcome says "not sent" and shows the run as it is now. If
 Brokkr no longer admits the command, the outcome shows Brokkr's refusal. Otherwise the
-plugin runs `brokkr runs operator retry` or `stop`, or `brokkr runs conclude`
-(spelled as its README says), with
+plugin runs `brokkr runs operator retry` or `stop`, or `brokkr runs conclude`, with
 the cause you picked and your reason, followed by the console's command id so the record can be
 matched. A retry is followed by `brokkr resume`, which keeps driving the run
 after the panel is closed.

@@ -896,3 +896,30 @@ fn the_declared_home_seam_reads_the_home_it_is_handed() {
         })
     );
 }
+
+#[test]
+fn dsh_container_child_keeps_the_scoped_git_environment() {
+    use crate::hands::{ContainerProfile, CONTAINER_SERVE};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().to_str().unwrap();
+    let input = json!({CONTAINER_SERVE: ContainerProfile::default().sealed_serve(None)});
+    let (facts, git_config) = crate::adapters::dsh_launch::git_context(workdir, &input);
+    let launch = DshLaunch {
+        facts,
+        git_config,
+        ..crate::adapters::tests::dsh_stream_launch(Path::new("/bin/true"), dir.path(), None, None)
+    };
+    let exact = dir.path().canonicalize().unwrap();
+    let value = format!(
+        "'commit.gpgsign'='false' 'safe.directory'='{}'",
+        exact.display()
+    );
+    let env = dsh_child_env(&launch);
+    assert_eq!(
+        env.iter()
+            .find(|(key, _)| *key == "GIT_CONFIG_PARAMETERS")
+            .map(|(_, val)| *val),
+        Some(value.as_str()),
+    );
+}

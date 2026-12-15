@@ -44,13 +44,12 @@ pub(crate) fn lock_route_xact(
     provider: &str,
     route: &str,
 ) -> Result<(), StoreError> {
-    lock_route_xact_key(tx, route_key(provider, route))
+    lock_advisory_xact(tx, route_key(provider, route))
 }
 
-/// Acquire a transaction-scoped advisory lock by precomputed `key`.
-pub(crate) fn lock_route_xact_key(tx: &mut PgClient, key: i64) -> Result<(), StoreError> {
-    let key_str = key.to_string();
-    tx.query(ADVISORY_XACT_LOCK_SQL, &[Some(key_str.as_str())])
+pub(crate) fn lock_advisory_xact(tx: &mut PgClient, key: i64) -> Result<(), StoreError> {
+    let key = key.to_string();
+    tx.query(ADVISORY_XACT_LOCK_SQL, &[Some(key.as_str())])
         .map_err(PgError::into_store_error)?;
     Ok(())
 }
@@ -100,7 +99,7 @@ pub(crate) fn try_lock_routes_xact(
 /// released, without holding any handle mutex on the calling thread.
 pub(crate) fn wait_for_route_release(config: &PgConfig, key: i64) -> Result<(), StoreError> {
     let mut waiter = PgClient::connect(config).map_err(PgError::into_store_error)?;
-    waiter.in_transaction(|tx| lock_route_xact_key(tx, key), PgError::into_store_error)
+    waiter.in_transaction(|tx| lock_advisory_xact(tx, key), PgError::into_store_error)
 }
 
 /// Run `body` inside a transaction on `client` holding every route advisory

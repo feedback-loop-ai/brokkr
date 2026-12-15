@@ -6,9 +6,13 @@ use std::os::unix::fs::PermissionsExt;
 
 use brokkr_core::seat::AGY_TRANSCRIPT_KIND;
 
-use super::super::keep::KeepNotice;
+use super::super::effort::EffortNotice;
+use super::super::keep::{self, KeepNotice};
+use super::super::rejoin::RejoinNotice;
+use super::super::restore::RestoreNotice;
 use super::super::roots::{DriverRoot, SettledRoots};
 use super::judged::bound;
+use super::rejoin_launch::support::{rejoin_input_for, UUID_A};
 use super::*;
 
 const TEST_UUID: &str = "11111111-2222-3333-4444-555555555555";
@@ -345,5 +349,161 @@ fn signed_out_stderr_masks_bound_words_beside_a_keep_notice() {
     assert_eq!(
         masked_beside.stderr,
         format!("{expected_withheld}{}\n", KeepNotice::RefusedToStart)
+    );
+}
+
+fn write_notice_fake_agy(dir: &Path, transcript: Option<&str>, db_bytes: Option<&str>) -> PathBuf {
+    let stdout = format!(
+        "{{\"event\":\"init\",\"conversation_id\":\"{TEST_UUID}\",\"init\":{{\"model\":\"{FLASH}\"}}}}\n         {{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"OK\"}}}}\n"
+    );
+    let mut extra = String::new();
+    if let Some(body) = transcript {
+        let path = dir.join("transcript.src");
+        std::fs::write(&path, body).unwrap();
+        extra.push_str(&format!(
+            "mkdir -p \"$HOME/.gemini/antigravity-cli/brain/{TEST_UUID}/.system_generated/logs\"\n             cp '{}' \"$HOME/.gemini/antigravity-cli/brain/{TEST_UUID}/.system_generated/logs/transcript.jsonl\"\n",
+            path.display()
+        ));
+    }
+    if let Some(db) = db_bytes {
+        let path = dir.join("db.src");
+        std::fs::write(&path, db).unwrap();
+        extra.push_str(&format!(
+            "mkdir -p \"$HOME/.gemini/antigravity-cli/conversations\"\n             cp '{}' \"$HOME/.gemini/antigravity-cli/conversations/{TEST_UUID}.db\"\n",
+            path.display()
+        ));
+    }
+    let out_file = dir.join("stdout.src");
+    std::fs::write(&out_file, stdout).unwrap();
+    let script = dir.join("fake-agy-notice");
+    let body = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '1.5.18\\n'; exit 0; fi\n         cat >/dev/null\n{extra}cat '{}'\n",
+        out_file.display()
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+fn drive_notice_turn(
+    transcript: Option<&str>,
+    db_bytes: Option<&str>,
+    resume_offer: Option<&str>,
+    declare_root: bool,
+    bindings: &[secret::BoundSecret],
+) -> Invocation {
+    let mut world = World::new();
+    let bin = write_notice_fake_agy(&world.seat(), transcript, db_bytes);
+    world.set(&bin);
+    let (input, mode) = match resume_offer {
+        Some(offered) => {
+            let parent = world
+                .operator_home()
+                .join(".local/state/brokkr/agy-conversations");
+            std::fs::create_dir_all(&parent).unwrap();
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let input = rejoin_input_for(&world, offered, "1.5.18", "not applicable", "none");
+            let mode = StartMode {
+                session: Some(offered),
+                ..StartMode::default()
+            };
+            (input, mode)
+        }
+        None => {
+            let mut input = world.input(None);
+            let mut ctx = json!({"declared_transcript_kind": AGY_TRANSCRIPT_KIND});
+            if declare_root {
+                ctx["declared_root_session_kind"] = json!(AGY_TRANSCRIPT_KIND);
+            }
+            input["resume_context"] = ctx;
+            (input, StartMode::default())
+        }
+    };
+    drive_flash(&bin, mode, &input, bindings).unwrap()
+}
+
+fn printed_err_notice(notice: &impl std::fmt::Display, bindings: &[secret::BoundSecret]) -> String {
+    let mut outcome: Result<Invocation, Ended> = Err(Ended::Driver(String::new()));
+    let mut printed = None;
+    keep::report_notice_with(&mut outcome, notice, bindings, |line| {
+        printed = Some(line.to_string());
+    });
+    printed.expect("Err outcome must write notice to driver stderr")
+}
+
+/// Every notice the agy driver joins onto invocation stderr from the keeper,
+/// the restorer (and rejoin keeper) and the effort reading passes the same
+/// mask `SIGN_IN_WITHHELD` does (#1577 item 2).
+#[test]
+fn keep_restore_and_effort_notices_mask_bound_words_on_joined_stderr() {
+    let user_row = "{\"step_index\":1,\"type\":\"USER_INPUT\"}\n";
+    let effort_row =
+        format!("{{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"model\":\"{FLASH}\"}}\n");
+    let cases = [
+        (
+            "keep",
+            None,
+            None,
+            None,
+            false,
+            "absent",
+            "agy transcript not kept: transcript file is [secret:WORD]\n",
+        ),
+        (
+            "restore",
+            Some(user_row),
+            Some("non-empty-db"),
+            Some(UUID_A),
+            true,
+            "skipped",
+            "agy rejoin [secret:WORD]: kept conversation state is absent\n",
+        ),
+        (
+            "rejoin",
+            Some(user_row),
+            Some(""),
+            None,
+            true,
+            "database",
+            "agy rejoin state not kept: conversation [secret:WORD] is empty\n",
+        ),
+        (
+            "effort",
+            Some(effort_row.as_str()),
+            None,
+            None,
+            false,
+            "effort",
+            "agy applied [secret:WORD] not reported: transcript model slug does not carry an \
+             [secret:WORD] for the launched model\n",
+        ),
+    ];
+    for (label, transcript, db, offer, root, word, expected) in cases {
+        let inv = drive_notice_turn(transcript, db, offer, root, &[bound("WORD", word)]);
+        assert_eq!(inv.stderr, expected, "{label}");
+        assert!(!inv.stderr.contains(word), "{label}: {}", inv.stderr);
+    }
+}
+
+/// On an `Err` turn outcome, `keep::report_notice` also masks keeper, restorer,
+/// rejoin-keeper and effort notices before printing them to driver stderr
+/// (#1577 item 2).
+#[test]
+fn keep_restore_and_effort_notices_mask_bound_words_on_printed_err_path() {
+    assert_eq!(
+        printed_err_notice(&KeepNotice::RefusedToStart, &[bound("WORD", "refused")]),
+        "agy transcript not kept: turn [secret:WORD] to start and recorded no transcript"
+    );
+    assert_eq!(
+        printed_err_notice(&RestoreNotice::Absent, &[bound("WORD", "skipped")]),
+        "agy rejoin [secret:WORD]: kept conversation state is absent"
+    );
+    assert_eq!(
+        printed_err_notice(&RejoinNotice::EmptyDatabase, &[bound("WORD", "database")]),
+        "agy rejoin state not kept: conversation [secret:WORD] is empty"
+    );
+    assert_eq!(
+        printed_err_notice(&EffortNotice::Disagreed, &[bound("WORD", "disagreed")]),
+        "agy applied effort not reported: PLANNER_RESPONSE rows [secret:WORD] on effort"
     );
 }

@@ -11,7 +11,7 @@
       "GOOGLE_GEMINI_BASE_URL",
       "GOOGLE_GENAI_USE_VERTEXAI"
     ],
-    "measured": "Antigravity CLI 1.5.13 (Linux, 2026-11-20): strings of the installed binary name these six; none was exercised, and the measured login is one file under HOME, ~/.gemini/antigravity-cli/antigravity-oauth-token (docs/evidence/adapters/agy-cli-1-5.md, Host and versions, Facts and Not measured)"
+    "measured": "Antigravity CLI 1.5.13 (Linux, 2026-11-20) and 1.5.30 (Linux, 2026-12-14, #1720, measured by the operator's controller in scratch home directories): strings of the installed 1.5.13 binary name these six; none was exercised, and the measured login under HOME is ~/.gemini/antigravity-cli/antigravity-oauth-token (1.5.13) or ~/.gemini/antigravity-cli/antigravity-oauth-token-unified when 1.5.30 leaves antigravity-oauth-token empty while still reading antigravity-oauth-token (docs/evidence/adapters/agy-cli-1-5.md, Host and versions, Facts and Not measured)"
   },
   "binary": "agy",
   "driver": [
@@ -21,7 +21,6 @@
     "--"
   ],
   "models": {
-    "agy-argon": "gemini-4-argon",
     "agy-carbon": "gemini-4-carbon",
     "agy-claude-opus": "claude-opus-5-5",
     "agy-claude-sonnet": "claude-sonnet-5-5",
@@ -253,7 +252,7 @@
           "limitations": [
             "the gate's hook was measured as gate.py and web-gate.py, not as brokkr driver agy's gate mode, which answers the same decisions",
             "whether a PreToolUse hook also sees a subagent's tool calls is not measured (docs/evidence/adapters/agy-cli-1-5.md, Not measured)",
-            "restrictions on search_web are not measured; each search_web call is journaled with its tool, capability, dialect and call id, while its query is not journaled by the seat record's rule and MCP calls through call_mcp_tool are not observed by this reader"
+            "restrictions on search_web are not measured; a search_web call is stamped with its tool, capability, dialect and call id only once its step reads a terminal state under a held web-search capability (an unheld call is refused and yields no checkpoint, and a call left at ACTIVE yields no row), while its query is not journaled by the seat record's rule and MCP calls through call_mcp_tool are not observed by this reader"
           ]
         }
       }

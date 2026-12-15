@@ -90,6 +90,7 @@ pub use launch_refusal::{
 };
 mod isolation;
 pub(crate) mod journal;
+pub(crate) mod kept_sessions;
 pub use isolation::{sealed_isolation, serving_inputs};
 pub use journal::EngineStore;
 use journal::JournalFence;
@@ -230,7 +231,7 @@ pub struct Engine {
     /// (decision 0109 ruling 7), spent by its terminal event.
     covering: Option<verdict::Covering>,
     /// Active opt-in gate-read state for the dispatched attempt (decision 0109;
-    /// proposed decision 0154), spent by its terminal event alongside `covering`.
+    /// decision 0154), spent by its terminal event alongside `covering`.
     active_gate_read: Option<gate_read::ActiveGateRead>,
     /// Every HEAD read the engine takes (decision 0109 ruling 7).
     heads: heads::HeadReads,
@@ -516,8 +517,8 @@ impl Engine {
         self
     }
 
-    /// Closure seam over [`Engine::drive`] (decision 0071 ruling 2, proposed
-    /// decision 0147) invoking optional one-shot hooks immediately before
+    /// Closure seam over [`Engine::drive`] (decision 0071 ruling 2, decision
+    /// 0147) invoking optional one-shot hooks immediately before
     /// atomic approval consumption and immediately before driver handoff
     /// candidate re-verification.
     #[doc(hidden)]
@@ -826,7 +827,7 @@ impl Engine {
         let gate_read = seat.and_then(|s| s.gate_read.as_ref()).map(|policy| {
             let plan = gate_read::plan_for_request(
                 &self.repo,
-                heads::safe_directory_scoped(&self.bundle),
+                gate_read::GitTrust::for_bundle(&self.bundle),
                 events,
                 &phase,
                 policy,
@@ -1004,7 +1005,7 @@ impl Engine {
             built_boundary(self.boundary),
             Ok(BuiltBoundary::Namespace | BuiltBoundary::Container)
         );
-        let unrooted = self.prepared(&artifacts, hands.filter(|_| boxed));
+        let unrooted = self.prepared(&artifacts, hands.filter(|_| boxed), &command);
         SiteComposer::compose(
             &ctx,
             ComposeInputs {

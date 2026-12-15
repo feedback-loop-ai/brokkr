@@ -83,7 +83,7 @@ impl Override {
     /// What the harness runs, or names itself, when the override is unset.
     /// The DSH runner falls to this binary first, and to this name only
     /// when the host cannot say which binary that is.
-    pub(crate) const fn fallback(self) -> &'static str {
+    pub(crate) fn fallback(self) -> &'static str {
         match self {
             Override::ClaudeBin => "claude",
             Override::LanetallyBin => "claude-lanetally",
@@ -93,7 +93,7 @@ impl Override {
             Override::OpencodeBin => "opencode",
             Override::PiBin => "pi",
             Override::AgyBin => "agy",
-            Override::ExecName => "exec",
+            Override::ExecName => crate::adapter_data::AdapterKind::Exec.capability_name(),
             Override::BrowserBin => "xdg-open",
             Override::DshRunner => "brokkr",
         }

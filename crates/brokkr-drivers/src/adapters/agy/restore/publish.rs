@@ -59,19 +59,19 @@ pub(in crate::adapters::agy) fn publish_turn(
                 turn.bindings,
                 target_meta,
             ) {
-                keep::report_notice(outcome, &notice);
+                keep::report_notice(outcome, &notice, turn.bindings);
             }
             Some(kept)
         }
         keep::TranscriptOutcome::NotKept(notice) => {
             if let Some(notice) = notice {
-                keep::report_notice(outcome, notice);
+                keep::report_notice(outcome, notice, turn.bindings);
             }
             None
         }
     };
     if let Some(notice) = publish_root_session(&turn, hold, resumed, kept_transcript, emit) {
-        keep::report_notice(outcome, &notice);
+        keep::report_notice(outcome, &notice, turn.bindings);
     }
 }
 

@@ -13,9 +13,11 @@ use brokkr_store::ports::{
 use brokkr_store::{Generation, StoreError};
 use serde_json::{json, Value};
 
+mod cooldown_sql;
 pub(crate) mod dispatch_sql;
 mod fence_sql;
 pub use fence_sql::MultiTargetProxy;
+mod realm_sql;
 pub(crate) mod schema_sql;
 mod store_sql;
 pub(crate) mod wire_frame;
@@ -158,15 +160,25 @@ pub struct MockDb {
     pub indexes: BTreeMap<(String, String), String>,
     pub index_defs: BTreeMap<(String, String), String>,
     pub omit_tables: BTreeSet<String>,
+    pub denied_tables: BTreeSet<String>,
+    pub column_select_grants: BTreeMap<String, BTreeSet<String>>,
+    pub table_reference_grants: BTreeSet<String>,
+    pub table_insert_grants: BTreeSet<String>,
     pub omit_columns: BTreeSet<(String, String)>,
     pub override_column_meta: BTreeMap<(String, String), (String, String)>,
+    pub column_domain_types: BTreeMap<(String, String), String>,
     pub omit_checks: BTreeSet<(String, String)>,
     pub override_check_defs: BTreeMap<(String, String), String>,
     pub force_checkpoint_extra_rows: Vec<(i64, String)>,
     pub queue_next_id: i64,
     pub queue_entries: BTreeMap<i64, QueueRow>,
     pub queue_spawned_at: BTreeMap<i64, String>,
+    /// Each entry's realm, where its launch selected one (decision 0152).
+    pub queue_realms: BTreeMap<i64, String>,
+    /// Each claimed entry's latest claim mark.
+    pub queue_claim_marks: BTreeMap<i64, i64>,
     pub queue_waits: BTreeMap<(i64, i64), String>,
+    pub queue_merges: BTreeMap<i64, Vec<(String, String, String)>>,
     pub cooldown_next_seq: i64,
     pub cooldowns: BTreeMap<i64, CooldownDbRow>,
     pub worktrees: BTreeMap<(String, String), WorktreeDbRow>,
@@ -210,6 +222,7 @@ struct LockTable {
     session_held: BTreeMap<i64, (u64, usize)>,
     waiters: BTreeMap<i64, usize>,
     epochs: fence_sql::EpochLockTable,
+    candidate_rows: BTreeMap<u64, BTreeSet<i64>>,
 }
 
 #[derive(Default)]
@@ -346,6 +359,21 @@ impl MockPgServer {
         fence_sql::wait_for_epoch_waiter(&self.locks, schema, subject, MOCK_LOCK_TIMEOUT);
     }
 
+    /// A server whose three schema components stand at `version`, the
+    /// rest of its state as `configure` seeds it.
+    #[cfg(test)]
+    pub(crate) fn seeded(version: i64, configure: impl FnOnce(&mut MockDb)) -> Self {
+        let srv = Self::start();
+        {
+            let mut db = srv.db.lock().unwrap();
+            for component in ["event_log", "projection", "coordination"] {
+                db.schema_meta.insert(component.into(), version);
+            }
+            configure(&mut db);
+        }
+        srv
+    }
+
     pub fn wait_for_advisory_waiter(&self, key: i64) {
         assert!(
             self.wait_for_advisory_waiter_within(key, MOCK_LOCK_TIMEOUT),
@@ -360,6 +388,19 @@ impl MockPgServer {
             t.waiters.get(&key).copied().unwrap_or(0) > 0
         })
         .1
+    }
+
+    #[cfg(test)]
+    pub(crate) fn locked_candidates(&self) -> Vec<i64> {
+        self.locks
+            .0
+            .lock()
+            .unwrap()
+            .candidate_rows
+            .values()
+            .flatten()
+            .copied()
+            .collect()
     }
 
     pub fn url(&self) -> String {
@@ -489,21 +530,24 @@ fn release_session_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: 
     unlocked
 }
 
-fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
+fn release_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, include_session: bool) {
     let (lock, cvar) = locks;
     let mut table = lock.lock().unwrap();
     table.held.retain(|_, (owner, _)| *owner != conn_id);
     table.epochs.release_conn(conn_id);
+    table.candidate_rows.remove(&conn_id);
+    if include_session {
+        table.session_held.retain(|_, (owner, _)| *owner != conn_id);
+    }
     cvar.notify_all();
 }
 
+fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
+    release_locks(locks, conn_id, false);
+}
+
 fn release_all_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
-    let (lock, cvar) = locks;
-    let mut table = lock.lock().unwrap();
-    table.held.retain(|_, (owner, _)| *owner != conn_id);
-    table.session_held.retain(|_, (owner, _)| *owner != conn_id);
-    table.epochs.release_conn(conn_id);
-    cvar.notify_all();
+    release_locks(locks, conn_id, true);
 }
 
 fn serve_conn(
@@ -740,6 +784,35 @@ fn take_unlocked_hook(db: &mut MockDb, norm: &str) -> Option<Arc<dyn Fn() + Send
     }
 }
 
+fn exec_candidate_savepoint(table: &Mutex<LockTable>, conn_id: u64, norm: &str) -> Option<SqlRes> {
+    let tag = match norm {
+        "SAVEPOINT queue_candidate" => "SAVEPOINT",
+        "ROLLBACK TO SAVEPOINT queue_candidate" => {
+            table.lock().unwrap().candidate_rows.remove(&conn_id);
+            "ROLLBACK"
+        }
+        _ => return None,
+    };
+    Some(Ok((vec![], tag.into())))
+}
+
+fn note_candidate_lock(table: &Mutex<LockTable>, conn_id: u64, norm: &str, res: &SqlRes) {
+    if !norm.ends_with("FOR UPDATE SKIP LOCKED LIMIT 1") {
+        return;
+    }
+    if let Ok((rows, _)) = res {
+        for row in rows {
+            table
+                .lock()
+                .unwrap()
+                .candidate_rows
+                .entry(conn_id)
+                .or_default()
+                .insert(pi64(row, 0));
+        }
+    }
+}
+
 fn exec_sql(
     db_arc: &Arc<Mutex<MockDb>>,
     locks: &(Mutex<LockTable>, Condvar),
@@ -758,6 +831,9 @@ fn exec_sql(
         if release_locks {
             release_conn_locks(locks, conn_id);
         }
+        return res;
+    }
+    if let Some(res) = exec_candidate_savepoint(&locks.0, conn_id, &norm) {
         return res;
     }
     if has_nul_param(params) {
@@ -829,12 +905,24 @@ fn exec_sql(
         hook();
         db = db_arc.lock().unwrap();
     }
+    exec_statement(&mut db, &locks.0, conn_id, tx, &norm, params, is_read_only)
+}
+
+fn exec_statement(
+    db: &mut MockDb,
+    locks: &Mutex<LockTable>,
+    conn_id: u64,
+    tx: &mut ConnTx,
+    norm: &str,
+    params: &[Option<String>],
+    is_read_only: bool,
+) -> SqlRes {
     let read_view: &mut MockDb = if is_read_only {
-        tx.rr_snapshot.as_mut().unwrap_or(&mut db)
+        tx.rr_snapshot.as_mut().unwrap_or(db)
     } else {
-        &mut db
+        db
     };
-    if let Some(res) = exec_emptiness_probe(read_view, &norm) {
+    if let Some(res) = exec_emptiness_probe(read_view, norm) {
         return res;
     }
     if let Some(res) = exec_schema(
@@ -842,10 +930,14 @@ fn exec_sql(
         tx.schema_override.as_deref(),
         &tx.database,
         &tx.user,
-        &norm,
+        norm,
         params,
     ) {
         return res;
     }
-    exec_event_log(read_view, &norm, params)
+    let res = exec_event_log(read_view, norm, params);
+    if tx.active {
+        note_candidate_lock(locks, conn_id, norm, &res);
+    }
+    res
 }

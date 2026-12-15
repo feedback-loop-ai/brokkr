@@ -1,6 +1,7 @@
 use super::claude_fold::Source::Claude;
 use super::dsh_native::{owned_dsh_root, OwnedDshTargetError};
 use super::raw_fold_tests::claude_refusal;
+use super::start::{run_seat_unread as run_seat, run_seat_with};
 use super::*;
 use crate::adapter_data::DshStreamMode;
 use crate::env_guard::EnvGuard;
@@ -169,10 +170,9 @@ pub(super) fn invoke_case(
         kind,
         pinned,
         prompt,
-        input,
+        &SeatStart::for_invocation(input, case.probe),
         case.session,
         bindings,
-        case.probe,
         &mut |row| emit(&row.row),
         stage_prompt,
     )
@@ -524,10 +524,9 @@ fn invoke_with_stager_exec_emits_checkpoints_before_staging_failure() {
         AdapterKind::Exec,
         Pinned::of("exec", &tpl),
         "prompt",
-        &json!({}),
+        &SeatStart::for_invocation(&json!({}), false),
         None,
         &[],
-        false,
         &mut |d| steps.push(d.step),
         |_| {
             Err(PromptStageError::Create(std::io::Error::other(
@@ -4906,7 +4905,7 @@ pub(super) fn synthetic_dsh_composite(digest: &str) -> DshComposite {
 }
 
 #[cfg(unix)]
-pub(super) fn dsh_version_shim(dir: &Path, name: &str, version: &str) -> std::path::PathBuf {
+pub(crate) fn dsh_version_shim(dir: &Path, name: &str, version: &str) -> std::path::PathBuf {
     executable(
         dir,
         name,
@@ -5559,56 +5558,12 @@ fn the_planned_dsh_fold_boundary_reaches_the_transcript_drain() {
     assert_eq!(warm.first_seq, Some(0), "the offered store's boundary");
 }
 
-/// A settled DSH launch over a synthetic store and a synthetic child, so
-/// the Pass C confirmation cases drive production's own
-/// `invoke_dsh_launch` without an installed provider.
 #[cfg(unix)]
-pub(super) fn dsh_stream_launch(
-    shim: &std::path::Path,
-    root: &std::path::Path,
-    rejoining: Option<&str>,
-    first_seq: Option<u64>,
-) -> DshLaunch {
-    DshLaunch {
-        command: vec![shim.to_string_lossy().into_owned()],
-        rejoining: rejoining.map(str::to_string),
-        refusal: None,
-        observed: Some("0.1.5-rc.1".to_string()),
-        wrapper_digest: Some("a".repeat(64)),
-        stream_mode: Some(DshStreamMode::LegacyPlugin),
-        effortless: false,
-        facts: crate::hands::GitFacts::default(),
-        staged: None,
-        first_seq,
-        engine_file: None,
-        locator: "seat".to_string(),
-        root: root.to_path_buf(),
-        persistence_home: dsh_planted_home(root).path().to_path_buf(),
-        workdir: ".".to_string(),
-        overlay: dsh_seat_overlay_with(None, None, root, None, None).unwrap(),
-        home: dsh_planted_home(root),
-        hands: None,
-    }
-}
-
-/// The operator home a seat's `root` was planted under
-/// ([`plant_dsh_session`]), given by the caller's own path and never read
-/// from the process's `HOME`, which another test may hold away (#1224).
+mod dsh_launch_fixtures;
 #[cfg(unix)]
-fn dsh_planted_home(root: &std::path::Path) -> crate::transcript::DshHome {
-    let home = root.parent().expect("a seat root is planted under a home");
-    crate::transcript::DshHome::Operator(home.to_path_buf())
-}
-
-/// [`dsh_stream_launch`] with no recorded digest and no `--effort` pin.
+use dsh_launch_fixtures::dsh_effortless_launch;
 #[cfg(unix)]
-fn dsh_effortless_launch(shim: &std::path::Path, root: &std::path::Path) -> DshLaunch {
-    DshLaunch {
-        wrapper_digest: None,
-        effortless: true,
-        ..dsh_stream_launch(shim, root, None, None)
-    }
-}
+pub(super) use dsh_launch_fixtures::dsh_stream_launch;
 
 /// Run one synthetic stream-json child through production's dispatch and
 /// report the invocation beside every row it published.
@@ -7423,7 +7378,7 @@ fn a_qualified_dsh_child_confirms_the_root_and_folds_current_only() {
     });
     let (rejoined, boundary) = owned_dsh_root(dir.path(), &offered, "session-1", &dsh_session_file)
         .expect("the published address re-admits its own root");
-    assert_eq!(rejoined, root);
+    assert_eq!(rejoined, std::fs::canonicalize(&root).unwrap());
     assert_eq!(
         boundary, 28,
         "the current work is the next offer's baseline"
@@ -13065,7 +13020,7 @@ fn an_eighty_character_multibyte_dsh_locator_round_trips_through_warm_planning()
     assert!(!launch.command.contains(&"--new".to_string()));
     assert_eq!(
         launch.root,
-        dir.path().join(&locator),
+        std::fs::canonicalize(dir.path().join(&locator)).unwrap(),
         "the original root, not a replacement allocation"
     );
     assert_eq!(dsh_staging_calls(), 1);
@@ -14071,13 +14026,13 @@ fn a_bound_dsh_route_reaches_neither_the_composite_nor_the_launch_row_nor_the_jo
             Ok(()),
             &start,
             &mut |body| messages.push(body),
-            |prompt, input, _, emit| {
+            |prompt, start, _, emit| {
                 let launch = dsh_plan_probed(
                     &child,
                     &bound_extra,
                     &workdir,
                     session,
-                    input,
+                    &start.input,
                     &install.seams,
                 );
                 let invocation = invoke_dsh_launch(
@@ -17320,7 +17275,7 @@ fn canonical_seat_dir() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn dsh_test_home() -> (EnvGuard, tempfile::TempDir, PathBuf) {
+pub(super) fn dsh_test_home() -> (EnvGuard, tempfile::TempDir, PathBuf) {
     let mut env = EnvGuard::lock();
     let (dir, root) = canonical_seat_dir();
     env.set("DSH_HOME", &root);

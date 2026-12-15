@@ -871,7 +871,14 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     );
     assert_eq!(pi.models.len(), 4);
     assert_eq!(pi.judges, Vec::<String>::new());
-    assert_eq!(pi.hands, None);
+    assert_eq!(pi.hands, Some(Vec::new()));
+    assert_eq!(
+        pi.mcp.carries("pi"),
+        Err(crate::agents::Uncarried {
+            provider: "pi".into(),
+            reason: "The Pi 1.9.0 boxed driver admits only the engine workspace server. Brokered capability servers are unsupported.".into(),
+        })
+    );
 
     provisional_office_refusals(&workspace, "pi-deepseek-flash", "pi");
 
@@ -900,19 +907,31 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn pi_admits_cold_isolation_and_refuses_a_boxed_seat() {
+fn pi_admits_cold_isolation_with_and_without_boxed_hands() {
     let workspace = provisional_workspace("pi", "pi-deepseek-flash");
     assert_eq!(chain(&si2(&workspace).unwrap()), ["pi-deepseek-flash"]);
     let office = workspace.path("agents/researcher.json");
     let mut body: Value = serde_json::from_slice(&std::fs::read(&office).unwrap()).unwrap();
     body["hands"] = json!("workspace");
     std::fs::write(office, body.to_string()).unwrap();
-    let Err(refused @ CompileError::Invalid(_)) = si2(&workspace) else {
-        panic!("expected a boxed pi seat to be refused");
+    let boxed = si2(&workspace).unwrap();
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &boxed.seats["work"].body
+    else {
+        panic!("a single seat");
     };
-    assert!(refused
-        .to_string()
-        .contains("provider declares hands unsupported"));
+    assert_eq!(chain(&boxed), ["pi-deepseek-flash"]);
+    assert_eq!(
+        candidates[0].argv[1..],
+        [
+            "driver",
+            "pi",
+            "--",
+            "--model",
+            "deepseek/deepseek-flash",
+            "--thinking",
+            "high"
+        ]
+    );
 }
 
 #[test]
@@ -1167,17 +1186,16 @@ fn agy_office_with_effort(model: &str, effort: &str) -> Workspace {
 }
 
 /// [`agy_workspace`] with its `researcher` office hiring `model` alone, at
-/// `high`, an effort all six models take.
+/// `high`, an effort all five models take.
 fn agy_office(model: &str) -> Workspace {
     agy_office_with_effort(model, "high")
 }
 
-/// Decision 0021's addendum of 2026-11-22 (#1252) and #1382: every agy model
-/// holds a work office the realm does not list.
+/// Decision 0021's addendum of 2026-11-22 (#1252), #1382 and #1563: every agy
+/// model holds a work office the realm does not list.
 #[test]
 fn every_agy_model_holds_an_office_no_provisional_list_names() {
     for model in [
-        "agy-argon",
         "agy-carbon",
         "agy-claude-opus",
         "agy-claude-sonnet",
@@ -1225,9 +1243,9 @@ fn the_agy_claude_models_launch_at_their_three_measured_efforts() {
     }
 }
 
-/// Decision 0021's addendum (#1252) and #1382: Neon and Carbon are agy's
-/// judges, so a gate seats either, while Hydrogen, Argon, Claude Opus and
-/// Claude Sonnet draw the refusal of a model outside `judges` (decision 0041
+/// Decision 0021's addendum (#1252), #1382 and #1563: Neon and Carbon are agy's
+/// judges, so a gate seats either, while Hydrogen, Claude Opus and Claude
+/// Sonnet draw the refusal of a model outside `judges` (decision 0041
 /// ruling 3).
 #[test]
 fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() {
@@ -1236,12 +1254,7 @@ fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() 
         let compiled = workspace.compile(seat("researcher", "gate"), &[]);
         assert_eq!(chain(&compiled.unwrap()), [judge]);
     }
-    for model in [
-        "agy-hydrogen",
-        "agy-argon",
-        "agy-claude-opus",
-        "agy-claude-sonnet",
-    ] {
+    for model in ["agy-hydrogen", "agy-claude-opus", "agy-claude-sonnet"] {
         let workspace = agy_office(model);
         let refused = workspace.compile(seat("researcher", "gate"), &[]);
         let Err(CompileError::Invalid(words)) = refused else {
@@ -1257,13 +1270,14 @@ fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() 
     }
 }
 
-/// Agy's example maps six aliases to their base slugs — four Gemini 4 models
-/// holding decision 0021's promotion ruling (#1252) and two Claude 5.5 work
-/// models without a promotion ruling (#1382) — with none marked `provisional`,
-/// Carbon and Neon its judges, and hands that ride no argument (#1224): the
-/// engine HOME's document carries the server.
+/// Agy's example maps five aliases to their base slugs — three Gemini 4 models
+/// holding decision 0021's promotion ruling (#1252, after Argon left Antigravity
+/// CLI 1.5.30 in #1563) and two Claude 5.5 work models without a promotion
+/// ruling (#1382) — with none marked `provisional`, Carbon and Neon its judges,
+/// and hands that ride no argument (#1224): the engine HOME's document carries
+/// the server.
 #[test]
-fn the_agy_example_maps_six_aliases_no_provisional_two_judges_and_argumentless_hands() {
+fn the_agy_example_maps_five_aliases_no_provisional_two_judges_and_argumentless_hands() {
     let workspace = agy_workspace();
     let loaded = Adapters::load(&workspace.path("adapters")).unwrap();
     let agy = loaded.adapter("agy").unwrap();
@@ -1271,7 +1285,6 @@ fn the_agy_example_maps_six_aliases_no_provisional_two_judges_and_argumentless_h
         .map(|(alias, slug)| (alias.as_str(), slug.as_str()))
         .collect();
     let expected = [
-        ("agy-argon", "gemini-4-argon"),
         ("agy-carbon", "gemini-4-carbon"),
         ("agy-claude-opus", "claude-opus-5-5"),
         ("agy-claude-sonnet", "claude-sonnet-5-5"),
@@ -1554,19 +1567,27 @@ fn shipped_compiles(adapters: &Path) -> Vec<(String, Result<(), String>)> {
     compiled
 }
 
-#[test]
-fn the_opencode_example_serves_only_listed_work_offices() {
+const OPENCODE_ALIAS: &str = "opencode-qwen4-max";
+
+fn opencode_workspace(hands: bool) -> Workspace {
     let workspace = Workspace::new();
     let example = shipped().join("docs/examples/adapters/opencode.json");
     std::fs::copy(example, workspace.path("adapters/opencode.json")).unwrap();
-    let alias = "opencode-qwen4-max";
-    workspace.agent("researcher", &[alias]);
+    workspace.agent("researcher", &[OPENCODE_ALIAS]);
     let path = workspace.path("agents/researcher.json");
     let mut agent: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    agent["efforts"] = json!({(alias): "high"});
+    agent["efforts"] = json!({(OPENCODE_ALIAS): "high"});
     agent["tools"] = json!({"allow": ["cargo", "gh-pr-view"]});
+    if hands {
+        agent["hands"] = json!("workspace");
+    }
     std::fs::write(path, agent.to_string()).unwrap();
+    workspace
+}
 
+#[test]
+fn the_opencode_example_serves_only_listed_work_offices() {
+    let workspace = opencode_workspace(false);
     let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
     let opencode = adapters.adapter("opencode").unwrap();
     assert_eq!(opencode.models.len(), 4);
@@ -1575,7 +1596,7 @@ fn the_opencode_example_serves_only_listed_work_offices() {
         opencode.models.keys().collect::<Vec<_>>()
     );
     assert_eq!(opencode.judges, Vec::<String>::new());
-    assert_eq!(opencode.hands, None);
+    assert_eq!(opencode.hands, Some(Vec::new()));
 
     let admitted = workspace
         .compile(seat("researcher", "work"), &["researcher"])
@@ -1599,5 +1620,32 @@ fn the_opencode_example_serves_only_listed_work_offices() {
         ]
     );
 
-    provisional_office_refusals(&workspace, alias, "opencode");
+    provisional_office_refusals(&workspace, OPENCODE_ALIAS, "opencode");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
+    let workspace = opencode_workspace(true);
+    let compiled = si2(&workspace).unwrap();
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &compiled.seats["work"].body
+    else {
+        panic!("one candidate");
+    };
+    assert_eq!(
+        crate::bundle::mcp::McpIntent::of_candidate(&candidates[0]),
+        Some(crate::bundle::mcp::McpIntent::Hands)
+    );
+    assert_eq!(
+        candidates[0].argv[1..],
+        [
+            "driver",
+            "opencode",
+            "--",
+            "-m",
+            "alibaba-token-plan/qwen4-max",
+            "--variant",
+            "high"
+        ]
+    );
 }

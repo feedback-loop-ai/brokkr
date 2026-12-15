@@ -4,7 +4,7 @@
 use brokkr_core::{EventEnvelope, EventType};
 use serde_json::Value;
 
-use crate::{field, provenance_of, RunNotice};
+use crate::{field, provenance_of, NoticeKind, RunNotice};
 
 /// Run-level notices, from two journaled sources and no third: the
 /// compile-time record already carried inside `run/started`'s manifest,
@@ -12,11 +12,8 @@ use crate::{field, provenance_of, RunNotice};
 /// first-seen order.
 pub(crate) fn run_notices(events: &[EventEnvelope]) -> Vec<RunNotice> {
     let mut out: Vec<RunNotice> = Vec::new();
-    let mut push = |kind: &str, text: String| {
-        let notice = RunNotice {
-            kind: kind.to_string(),
-            text,
-        };
+    let mut push = |kind: NoticeKind, text: String| {
+        let notice = RunNotice { kind, text };
         if !out.contains(&notice) {
             out.push(notice);
         }
@@ -36,7 +33,7 @@ pub(crate) fn run_notices(events: &[EventEnvelope]) -> Vec<RunNotice> {
             .unwrap_or_default();
         for notice in notices {
             let message = field(&notice, "message").unwrap_or("capability gap");
-            push("capability-gap", format!("{site}: {message}"));
+            push(NoticeKind::CapabilityGap, format!("{site}: {message}"));
         }
     }
     for event in events {
@@ -53,7 +50,7 @@ pub(crate) fn run_notices(events: &[EventEnvelope]) -> Vec<RunNotice> {
             let derived = provenance_of(&entry);
             if derived.fallback {
                 let site = field(&entry, "member").unwrap_or("seat").to_string();
-                push("fallback", format!("{site}: {}", derived.line));
+                push(NoticeKind::Fallback, format!("{site}: {}", derived.line));
             }
         }
     }

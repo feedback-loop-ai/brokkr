@@ -512,11 +512,25 @@ pub(crate) fn unlink_if_same_at(
 /// loss. macOS may answer `EINVAL` for directory sync; on Linux `EINVAL` is
 /// never suppressed.
 pub(crate) fn sync_dir_file(dir: &File) -> std::io::Result<()> {
-    match dir.sync_all() {
-        Ok(()) => Ok(()),
-        #[cfg(target_os = "macos")]
-        Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => Ok(()),
-        Err(err) => Err(err),
+    sync_dir_file_with(|| dir.sync_all())
+}
+
+pub(crate) fn sync_dir_file_with(
+    sync: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        sync().or_else(|err| {
+            if err.kind() == std::io::ErrorKind::InvalidInput {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        sync()
     }
 }
 

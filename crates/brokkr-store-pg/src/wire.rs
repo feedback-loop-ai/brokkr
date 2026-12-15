@@ -22,6 +22,10 @@ use crate::wire_codec::{
 };
 use crate::PgError;
 
+// PostgreSQL replies to a savepoint rollback with the same tag as a
+// full rollback. The active transaction status distinguishes the two.
+pub(crate) const ROLLBACK_CANDIDATE_SQL: &str = "ROLLBACK TO SAVEPOINT queue_candidate";
+
 const PROTOCOL_VERSION_3_0: i32 = 196_608;
 const MAX_FRAME_LEN: u32 = 64 * 1024 * 1024;
 const AUTH_OK: i32 = 0;
@@ -177,7 +181,7 @@ impl PgClient {
             Ok(res) => {
                 if self.in_tx
                     && (self.tx_status == b'I'
-                        || matches!(&res, Ok((_, tag)) if is_tx_ending_tag(tag.as_deref())))
+                        || matches!(&res, Ok((_, tag)) if ends_transaction(sql, tag.as_deref())))
                 {
                     self.tx_compromised = true;
                 }
@@ -613,6 +617,10 @@ impl QueryReadState {
 
 pub(crate) fn proto(msg: impl Into<String>) -> PgError {
     PgError::Protocol(msg.into())
+}
+
+fn ends_transaction(sql: &str, tag: Option<&str>) -> bool {
+    is_tx_ending_tag(tag) && (tag, sql) != (Some("ROLLBACK"), ROLLBACK_CANDIDATE_SQL)
 }
 
 fn is_tx_ending_tag(tag: Option<&str>) -> bool {

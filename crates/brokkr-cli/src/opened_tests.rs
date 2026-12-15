@@ -178,6 +178,7 @@ fn drawn_after(db: &Path, run: &str, steps: &[&str]) -> serde_json::Value {
     let served = format!("var __served = {};", serde_json::Value::Object(served));
     let page = [
         served.as_str(),
+        page_block("view-palette"),
         page_block("transcript-controller"),
         page_block("opened-run"),
         BROWSER,
@@ -440,7 +441,12 @@ function __listed() {
 fn drawn_in_the_run_list(runs: serde_json::Value) -> serde_json::Value {
     let mut boa = boa_engine::Context::default();
     let served = format!("var __served = {runs};");
-    for source in [page_block("run-list"), RUN_LIST, served.as_str()] {
+    for source in [
+        page_block("view-palette"),
+        page_block("run-list"),
+        RUN_LIST,
+        served.as_str(),
+    ] {
         boa.eval(boa_engine::Source::from_bytes(source.as_bytes()))
             .unwrap_or_else(|error| panic!("evaluating the page: {error}"));
     }
@@ -524,7 +530,7 @@ fn the_console_paints_every_row_in_its_tone_class_and_groups_the_fleet() {
         .lines()
         .nth(2)
         .expect("the harness polyfills Object.hasOwn");
-    for source in [polyfill, page_block("run-tone")] {
+    for source in [polyfill, page_block("view-palette"), page_block("run-tone")] {
         boa.eval(boa_engine::Source::from_bytes(source.as_bytes()))
             .unwrap_or_else(|error| panic!("evaluating the page: {error}"));
     }
@@ -611,6 +617,7 @@ fn a_waiting_run_keeps_the_browser_forging_and_its_current_phase_pulses() {
     let served = format!("var view = {};", serde_json::to_string(&view).unwrap());
     let mut boa = boa_engine::Context::default();
     for source in [
+        page_block("view-palette"),
         page_block("run-list"),
         RUN_LIST,
         page_block("run-graph"),

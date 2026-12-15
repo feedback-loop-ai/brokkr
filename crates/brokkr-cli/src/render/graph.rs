@@ -4,7 +4,8 @@
 //! the same class in ratatui (#1168). A class names its colour in the
 //! small vocabulary here, so the two renderings cannot drift apart.
 
-use brokkr_view::{keeps_phase, Lens, Phase, RunView};
+use brokkr_core::fold::Status;
+use brokkr_view::{keeps_phase, Lens, NodeState, Phase, RunView};
 
 use super::{push_line, tint, Safe, Style, BOLD, DIM, GREEN, RED};
 
@@ -83,27 +84,27 @@ pub(crate) fn mark(class: Class) -> (Paint, [&'static str; 4]) {
 
 /// A phase's own rail node. An unrecognised `summary.status` renders
 /// **quiet, never live** — a deliberate, named divergence from
-/// `ui.html`, which falls through to green. The terminal declines to
-/// guess, in the manner of `render::tone`'s own `_ => Tone::Quiet`.
-pub(crate) fn class_for_phase(current: bool, status: &str) -> Class {
-    match (current, super::running_ink(status)) {
-        (false, _) => Class::Visited,
-        (true, "running" | "completed") => Class::Current,
-        (true, "awaiting_operator") => Class::Park,
-        (true, "stopped") => Class::Failed,
-        (true, _) => Class::Unknown,
+/// `ui.html`, which falls through to green.
+pub(crate) fn class_for_phase(current: bool, status: Option<Status>) -> Class {
+    if !current {
+        return Class::Visited;
+    }
+    match status {
+        Some(Status::Running | Status::Completed) => Class::Current,
+        Some(Status::AwaitingOperator) => Class::Park,
+        Some(Status::Stopped) => Class::Failed,
+        None => Class::Unknown,
     }
 }
 
-/// A node inside a phase, from the model's closed-set key. **No journal
-/// string reaches this table**, and an unlisted key is the quiet arm.
-pub(crate) fn class_for_node(state_class: &str) -> Class {
-    match state_class {
-        "on-phosphor" => Class::Finished,
-        "in-active" => Class::Active,
-        "on-park" => Class::Park,
-        "on-halt" => Class::Failed,
-        _ => Class::Unknown,
+/// A node inside a phase, painted according to its typed state.
+pub(crate) fn class_for_node(state: NodeState) -> Class {
+    match state {
+        NodeState::Finished => Class::Finished,
+        NodeState::Active => Class::Active,
+        NodeState::Indeterminate => Class::Park,
+        NodeState::Failed => Class::Failed,
+        NodeState::Unknown => Class::Unknown,
     }
 }
 
@@ -130,8 +131,8 @@ fn painted(text: &str, class: Class, style: &Style) -> String {
 }
 
 /// A node's still glyph in its class's paint.
-fn node_glyph(state_class: &str, style: &Style) -> String {
-    let class = class_for_node(state_class);
+fn node_glyph(state: NodeState, style: &Style) -> String {
+    let class = class_for_node(state);
     painted(mark(class).1[0], class, style)
 }
 
@@ -159,7 +160,7 @@ pub(super) fn graph_block(view: &RunView, lens: Option<&Lens>, style: &Style) ->
     let status = view
         .summary
         .as_ref()
-        .map_or("", |summary| summary.status_word());
+        .and_then(|summary| Status::named(super::running_ink(summary.status_word())));
     let mut out = String::from("graph\n");
     for phase in phases {
         let class = class_for_phase(phase.current, status);
@@ -197,9 +198,9 @@ pub(super) fn graph_block(view: &RunView, lens: Option<&Lens>, style: &Style) ->
                     &mut out,
                     &format!(
                         "    → {} {} · {}",
-                        node_glyph(&node.state_class, style),
+                        node_glyph(node.state, style),
                         Safe::new(label).as_str(),
-                        Safe::new(&node.state).as_str()
+                        Safe::new(node.state.as_str()).as_str()
                     ),
                 );
             } else {
@@ -213,9 +214,9 @@ pub(super) fn graph_block(view: &RunView, lens: Option<&Lens>, style: &Style) ->
                         &mut out,
                         &format!(
                             "      {} {} · {}",
-                            node_glyph(&node.state_class, style),
+                            node_glyph(node.state, style),
                             Safe::new(&node.label).as_str(),
-                            Safe::new(&node.state).as_str()
+                            Safe::new(node.state.as_str()).as_str()
                         ),
                     );
                 }

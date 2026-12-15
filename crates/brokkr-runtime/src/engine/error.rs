@@ -144,7 +144,7 @@ pub enum EngineError {
     /// (R4; decision 0071 rulings 6 and 8).
     #[error("settle refused, nothing was written: {0}")]
     SettleRefused(SettleRefusal),
-    /// `approve` or `reject` refused an approval record, and wrote nothing (proposed decision 0147).
+    /// `approve` or `reject` refused an approval record, and wrote nothing (decision 0147).
     #[error("approval refused, nothing was written: {0}")]
     ApprovalRefused(ApprovalOpRefusal),
     /// Dispatch refused an invalid approval policy in the opening event.

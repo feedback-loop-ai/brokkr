@@ -11,10 +11,10 @@ import { test } from 'node:test'
 import { brokkrOf } from '../lib/host/brokkr.js'
 import { FLEET_WINDOW } from '../lib/host/config.js'
 import { pollerOf } from '../lib/host/poller.js'
-import { ONE_HEARTH } from '../lib/host/readouts.js'
+import { ONE_HEARTH, VIEW_VERSION } from '../lib/host/readouts.js'
 import { buttons, findAll, mountClient, textOf } from './support/client.js'
 import { attached, heard, oneRow, peer, realmsDoc, realmsMap, runOf, runningOf, runningRead, windowOf } from './support/poller.js'
-import { analyticsDoc, json, row, runViewDoc, stubBrokkr } from './support/world.js'
+import { analyticsDoc, commandOf, json, row, runViewDoc, stubBrokkr } from './support/world.js'
 
 test('chief F4: changing a realm journal discards pages read from its old journal', async () => {
   const names = ['alpha', 'beta']
@@ -29,7 +29,7 @@ test('chief F4: changing a realm journal discards pages read from its old journa
   const newFirst = windowOf([runOf('alpha', 2)], cursor)
   const beta = windowOf([runOf('beta', 0)], null)
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsWith('/hearths/alpha/forge.db')), json(realmsWith('/hearths/alpha/forge.db')), json(realmsWith('/hearths/alpha/forge.db')), json(realmsWith('/hearths/alpha-new/forge.db'))] },
+    { match: ['system', 'realms'], responses: [json(realmsWith('/hearths/alpha/forge.db')), json(realmsWith('/hearths/alpha/forge.db')), json(realmsWith('/hearths/alpha/forge.db')), json(realmsWith('/hearths/alpha-new/forge.db'))] },
     { match: ['runs', '--db=/hearths/alpha/forge.db'], responses: [json(oldFirst), json(oldOnly)] },
     { match: ['runs', '--db=/hearths/alpha-new/forge.db'], responses: [json(newFirst)] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(beta)] },
@@ -75,16 +75,16 @@ test('review M4: an inspect from a replaced journal publishes nothing', async ()
   const newRead = runViewDoc({ seq: 25 })
   newRead.summary = { ...newRead.summary, run_id: runId }
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
+    { match: ['system', 'realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
     { match: ['runs', '--db=/hearths/alpha/old.db'], responses: [json(oldPage)] },
     { match: ['runs', '--db=/hearths/alpha/new.db'], responses: [json(newPage)] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(betaPage)] },
-    { match: ['inspect'], responses: [{ ...json(oldRead), sleep_ms: 700 }, json(newRead)] },
+    { match: ['runs', 'inspect'], responses: [{ ...json(oldRead), sleep_ms: 700 }, json(newRead)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = peer()
   client.receive = poller.attach(client)
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
   client.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: runId } })
   for (let waited = 0; inspections() === 0; waited += 10) {
     assert.ok(waited < 10_000, 'the old journal’s inspect did not start within 10s')
@@ -118,14 +118,14 @@ test('review M4: a delayed run-row read from a replaced journal paints no snapsh
     { match: ['runs', '--db=/hearths/alpha/old.db'], responses: [json(oldPage)] },
     { match: ['runs', '--db=/hearths/alpha/new.db'], responses: [json(newPage)] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(betaPage)] },
-    { match: ['realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
-    { match: ['inspect'], responses: [json(oldRead), json(newRead)] },
+    { match: ['system', 'realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
+    { match: ['runs', 'inspect'], responses: [json(oldRead), json(newRead)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = peer()
   client.receive = poller.attach(client)
   client.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: watched.run_id } })
-  const started = () => brokkr.calls().some((argv) => argv[0] === 'runs' && argv.includes(`--run=${watched.run_id}`))
+  const started = () => brokkr.calls().some((argv) => commandOf(argv) === 'runs' && argv.includes(`--run=${watched.run_id}`))
   for (let waited = 0; !started(); waited += 10) {
     assert.ok(waited < 10_000, 'the old journal’s run-row read did not start within 10s')
     await new Promise((wake) => setTimeout(wake, 10))
@@ -148,13 +148,13 @@ test('review M4: a delayed first page cannot roll a repointed realm back', async
   const world = (journal) => realmsMap(journal, ['alpha'])
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [{ ...json(oldPage), sleep_ms: 700 }, json(newPage)] },
-    { match: ['realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db')), json(world('/hearths/alpha/new.db'))] },
+    { match: ['system', 'realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db')), json(world('/hearths/alpha/new.db'))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const first = peer()
   first.receive = poller.attach(first)
   first.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: null })
-  const pages = () => brokkr.calls().filter((argv) => argv[0] === 'runs').length
+  const pages = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs').length
   for (let waited = 0; pages() === 0; waited += 10) {
     assert.ok(waited < 10_000, 'the old first page did not start within 10s')
     await new Promise((wake) => setTimeout(wake, 10))
@@ -177,13 +177,13 @@ test('review M4: a Show more page from a replaced journal paints nothing', async
   const world = (journal) => realmsMap(journal, ['alpha'])
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(first), { ...json(second), sleep_ms: 700 }, json(fresh)] },
-    { match: ['realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
+    { match: ['system', 'realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: 'alpha', run: null })
   client.sent.length = 0
   client.receive({ type: 'more', realm: 'alpha' })
-  const reads = () => brokkr.calls().filter((argv) => argv[0] === 'runs').length
+  const reads = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs').length
   for (let waited = 0; reads() < 2; waited += 10) {
     assert.ok(waited < 10_000, 'the Show more page did not start within 10s')
     await new Promise((wake) => setTimeout(wake, 10))
@@ -216,14 +216,14 @@ test('review M4: a poll’s queued update from a replaced journal reaches no cli
     { match: ['runs', '--db=/hearths/alpha/new.db'], responses: [json(newPage)] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(betaPage)] },
     {
-      match: ['realms'],
+      match: ['system', 'realms'],
       responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))],
     },
-    { match: ['inspect'], responses: [json(held), json(moved), { ...json(late), sleep_ms: 700 }] },
+    { match: ['runs', 'inspect'], responses: [json(held), json(moved), { ...json(late), sleep_ms: 700 }] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: watched.run_id } })
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
 
   // A poll queues the watched run's moved read, then waits on the other
   // first-page running run before it can send anything.
@@ -254,13 +254,13 @@ test('review M4: a newer watch drops the snapshot its older watch read', async (
   const world = (journal) => realmsMap(journal, ['alpha'])
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [{ ...json(oldPage), sleep_ms: 700 }, json(newPage)] },
-    { match: ['realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db')), json(world('/hearths/alpha/new.db'))] },
+    { match: ['system', 'realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db')), json(world('/hearths/alpha/new.db'))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = peer()
   client.receive = poller.attach(client)
   client.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: null })
-  const pages = () => brokkr.calls().filter((argv) => argv[0] === 'runs').length
+  const pages = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs').length
   for (let waited = 0; pages() === 0; waited += 10) {
     assert.ok(waited < 10_000, 'the old first page did not start within 10s')
     await new Promise((wake) => setTimeout(wake, 10))
@@ -286,13 +286,13 @@ test('review F1: a one-realm map names its realm journal, not the map’s world 
     realms: [{ default_branch: 'main', head: '0000000', journal: '/hearths/alpha/realm.db', name: 'alpha', path: '../alpha' }],
   }
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realms)] },
+    { match: ['system', 'realms'], responses: [json(realms)] },
     { match: ['runs'], responses: [json(page)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: 'alpha', run: null })
   assert.deepEqual(
-    brokkr.calls().filter((argv) => argv[0] === 'runs'),
+    brokkr.calls().filter((argv) => commandOf(argv) === 'runs'),
     [['runs', '--json', '--db=/hearths/alpha/realm.db', `--limit=${FLEET_WINDOW}`]],
   )
   assert.equal(client.sent[0].fleet.hearths[0].journal, '/hearths/alpha/realm.db')
@@ -307,17 +307,17 @@ test('review F1: a one-realm map repointed before the inspect paints no snapshot
   newRead.summary = { ...newRead.summary, run_id: runId }
   const served = row({ run_id: runId, title: 'alpha run 0', feature: 'alpha run 0', seq: 25 })
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
+    { match: ['system', 'realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
     { match: ['runs', `--run=${runId}`], responses: [json(oneRow(served))] },
     { match: ['runs'], responses: [json(oldPage), json(newPage)] },
-    { match: ['inspect'], responses: [json(newRead), json(newRead)] },
+    { match: ['runs', 'inspect'], responses: [json(newRead), json(newRead)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = peer()
   client.receive = poller.attach(client)
   client.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: runId } })
-  const calls = (verb) => brokkr.calls().filter((argv) => argv[0] === verb).length
-  for (let waited = 0; calls('inspect') === 0 || (calls('realms') < 3 && client.sent.length === 0); waited += 10) {
+  const calls = (verb) => brokkr.calls().filter((argv) => commandOf(argv) === verb).length
+  for (let waited = 0; calls('runs inspect') === 0 || (calls('system realms') < 3 && client.sent.length === 0); waited += 10) {
     assert.ok(waited < 10_000, 'the old journal’s inspect and its map re-read did not finish within 10s')
     await new Promise((wake) => setTimeout(wake, 10))
   }
@@ -346,14 +346,14 @@ test('review F1: a poll whose one-realm map moves while it reads paints nothing'
   const movedRead = runningRead(13)
   movedRead.summary = { ...movedRead.summary, run_id: runId }
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
+    { match: ['system', 'realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
     { match: ['runs'], responses: [json(oldPage), json(movedPage)] },
-    { match: ['inspect'], responses: [json(oldRead), { ...json(movedRead), sleep_ms: 500 }] },
+    { match: ['runs', 'inspect'], responses: [json(oldRead), { ...json(movedRead), sleep_ms: 500 }] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: runId } })
   client.sent.length = 0
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
 
   // The poll reads a moved head, then the map moves while its inspect is in
   // flight: the poll's own page and runs are no longer labelable.
@@ -373,13 +373,13 @@ test('review F1: a one-realm map repointed while a Show more page is in flight p
   const world = (journal) => realmsMap(journal, ['alpha'])
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(first), { ...json(second), sleep_ms: 500 }] },
-    { match: ['realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
+    { match: ['system', 'realms'], responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: 'alpha', run: null })
   client.sent.length = 0
   client.receive({ type: 'more', realm: 'alpha' })
-  const reads = () => brokkr.calls().filter((argv) => argv[0] === 'runs').length
+  const reads = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs').length
   for (let waited = 0; reads() < 2; waited += 10) {
     assert.ok(waited < 10_000, 'the Show more page did not start within 10s')
     await new Promise((wake) => setTimeout(wake, 10))
@@ -401,7 +401,7 @@ test('review F2: a replaced watch’s refused fleet read paints no error banner'
   const client = peer()
   client.receive = poller.attach(client)
   client.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: null })
-  const reads = () => brokkr.calls().filter((argv) => argv[0] === 'runs').length
+  const reads = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs').length
   for (let waited = 0; reads() === 0; waited += 10) {
     assert.ok(waited < 10_000, 'the refused fleet read did not start within 10s')
     await new Promise((wake) => setTimeout(wake, 10))
@@ -449,13 +449,13 @@ test('review F3: an absence from a fleet this poll has replaced reaches no clien
   const brokkr = stubBrokkr([
     { match: ['runs', `--run=${slowId}`], responses: [json(oneRow(servedSlow))] },
     { match: ['runs'], responses: [json(page1), json(page2), json(page3)] },
-    { match: ['realms'], responses: [json(realms)] },
-    { match: ['inspect'], responses: [json(goneRead), { ...json(slowRead), sleep_ms: 500 }, json(slowRead)] },
+    { match: ['system', 'realms'], responses: [json(realms)] },
+    { match: ['runs', 'inspect'], responses: [json(goneRead), { ...json(slowRead), sleep_ms: 500 }, json(slowRead)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: goneId } })
   client.sent.length = 0
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
 
   // This poll lists the run gone, then waits on the other running run.
   const ticking = poller.tick()
@@ -489,19 +489,19 @@ test('review F1: a map repointed before the inspect publishes nothing in a two-h
   for (const names of [['alpha'], ['alpha', 'beta']]) {
     const brokkr = stubBrokkr([
       {
-        match: ['realms'],
+        match: ['system', 'realms'],
         responses: [json(world('/hearths/alpha/old.db', names)), json(world('/hearths/alpha/old.db', names)), json(world('/hearths/alpha/new.db', names))],
       },
       { match: ['runs', '--db=/hearths/alpha/old.db'], responses: [json(oldPage)] },
       { match: ['runs', '--db=/hearths/alpha/new.db'], responses: [json(newPage)] },
       ...(names.length === 2 ? [{ match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(betaPage)] }] : []),
-      { match: ['inspect'], responses: [{ ...json(oldRead), sleep_ms: 100 }, json(newRead)] },
+      { match: ['runs', 'inspect'], responses: [{ ...json(oldRead), sleep_ms: 100 }, json(newRead)] },
     ])
     const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
     const client = peer()
     client.receive = poller.attach(client)
-    const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
-    const realms = () => brokkr.calls().filter((argv) => argv[0] === 'realms').length
+    const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
+    const realms = () => brokkr.calls().filter((argv) => commandOf(argv) === 'system realms').length
     client.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: runId } })
     for (let waited = 0; inspections() === 0; waited += 10) {
       assert.ok(waited < 10_000, 'the old journal’s inspect did not start within 10s')
@@ -524,29 +524,29 @@ test('review F1: a map repointed before the inspect publishes nothing in a two-h
 test('review F1: a map appearing after a no-map fleet read drops the inspect, and the next poll reads the world whole', async () => {
   const runId = 'alpha-run-0000'
   // The no-map listing names no journal: its row is all the console has.
-  const oldPage = { view_version: 29, runs: [{ ...runOf('alpha', 0), seq: 25 }], count: 1 }
+  const oldPage = { view_version: VIEW_VERSION, runs: [{ ...runOf('alpha', 0), seq: 25 }], count: 1 }
   const newPage = windowOf([{ ...runOf('alpha', 0), seq: 25 }], null)
   const world = {
     journal: './.forge/forge.db',
     map: './realms.json',
     realms: [{ default_branch: 'main', head: '0000000', journal: '/hearths/alpha/new.db', name: 'alpha', path: '../alpha' }],
   }
-  const refused = { stderr: 'brokkr realms was refused: this workspace names no realms map', code: 1 }
+  const refused = { stderr: 'brokkr system realms was refused: this workspace names no realms map', code: 1 }
   const oldRead = runViewDoc({ seq: 12 })
   oldRead.summary = { ...oldRead.summary, run_id: runId }
   const newRead = runViewDoc({ seq: 25 })
   newRead.summary = { ...newRead.summary, run_id: runId }
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [refused, refused, json(world)] },
+    { match: ['system', 'realms'], responses: [refused, refused, json(world)] },
     { match: ['runs', '--db=/hearths/alpha/new.db'], responses: [json(newPage)] },
     { match: ['runs'], responses: [json(oldPage)] },
-    { match: ['inspect'], responses: [{ ...json(oldRead), sleep_ms: 100 }, json(newRead)] },
+    { match: ['runs', 'inspect'], responses: [{ ...json(oldRead), sleep_ms: 100 }, json(newRead)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = peer()
   client.receive = poller.attach(client)
-  const inspections = () => brokkr.calls().filter((argv) => argv[0] === 'inspect').length
-  const realms = () => brokkr.calls().filter((argv) => argv[0] === 'realms').length
+  const inspections = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length
+  const realms = () => brokkr.calls().filter((argv) => commandOf(argv) === 'system realms').length
   client.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: runId } })
   for (let waited = 0; inspections() === 0; waited += 10) {
     assert.ok(waited < 10_000, 'the no-map world’s inspect did not start within 10s')
@@ -580,7 +580,7 @@ test('review residual F1-A: a dropped one-run row fence withholds the snapshot i
   for (const names of [['alpha'], ['alpha', 'beta']]) {
     const brokkr = stubBrokkr([
       {
-        match: ['realms'],
+        match: ['system', 'realms'],
         responses: [
           json(world('/hearths/alpha/old.db', names)),
           json(world('/hearths/alpha/old.db', names)),
@@ -592,13 +592,13 @@ test('review residual F1-A: a dropped one-run row fence withholds the snapshot i
       { match: ['runs', '--db=/hearths/alpha/old.db'], responses: [json(oldPage)] },
       { match: ['runs', '--db=/hearths/alpha/new.db'], responses: [json(newPage)] },
       ...(names.length === 2 ? [{ match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(betaPage)] }] : []),
-      { match: ['inspect'], responses: [json(oldRead), json(newRead)] },
+      { match: ['runs', 'inspect'], responses: [json(oldRead), json(newRead)] },
     ])
     const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
     const client = peer()
     client.receive = poller.attach(client)
-    const realms = () => brokkr.calls().filter((argv) => argv[0] === 'realms').length
-    const rows = () => brokkr.calls().filter((argv) => argv[0] === 'runs' && argv.includes(`--run=${runId}`)).length
+    const realms = () => brokkr.calls().filter((argv) => commandOf(argv) === 'system realms').length
+    const rows = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs' && argv.includes(`--run=${runId}`)).length
     client.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: runId } })
     for (let waited = 0; rows() === 0 || realms() < 4; waited += 10) {
       assert.ok(waited < 10_000, 'the row read and its map re-read did not finish within 10s')
@@ -631,12 +631,12 @@ test('review residual F1-A: a poll whose row fence drops paints no fleet and no 
   movedRead.summary = { ...movedRead.summary, run_id: runId }
   const brokkr = stubBrokkr([
     {
-      match: ['realms'],
+      match: ['system', 'realms'],
       responses: [json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/old.db')), json(world('/hearths/alpha/new.db'))],
     },
     { match: ['runs', `--run=${runId}`], responses: [json(oneRow(moved))] },
     { match: ['runs'], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(oldRead), json(movedRead)] },
+    { match: ['runs', 'inspect'], responses: [json(oldRead), json(movedRead)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: runId } })
@@ -657,7 +657,7 @@ test('review residual F1-B: a journal another realm names after a swap does not 
   oldRead.summary = { ...oldRead.summary, run_id: runId }
   const brokkr = stubBrokkr([
     {
-      match: ['realms'],
+      match: ['system', 'realms'],
       responses: [
         json(world('/hearths/alpha/old.db', '/hearths/beta/forge.db')),
         json(world('/hearths/alpha/old.db', '/hearths/beta/forge.db')),
@@ -666,12 +666,12 @@ test('review residual F1-B: a journal another realm names after a swap does not 
     },
     { match: ['runs', '--db=/hearths/alpha/old.db'], responses: [json(alphaPage)] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(betaPage)] },
-    { match: ['inspect'], responses: [json(oldRead)] },
+    { match: ['runs', 'inspect'], responses: [json(oldRead)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = peer()
   client.receive = poller.attach(client)
-  const realms = () => brokkr.calls().filter((argv) => argv[0] === 'realms').length
+  const realms = () => brokkr.calls().filter((argv) => commandOf(argv) === 'system realms').length
   client.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: runId } })
   for (let waited = 0; realms() < 3; waited += 10) {
     assert.ok(waited < 10_000, 'the inspect’s map re-read did not finish within 10s')
@@ -693,7 +693,7 @@ test('review residual M1: a joined hearth publishes nothing when one of its name
   oldRead.summary = { ...oldRead.summary, run_id: runId }
   const brokkr = stubBrokkr([
     {
-      match: ['realms'],
+      match: ['system', 'realms'],
       responses: [
         json(realmsDoc(['alpha', 'beta'], () => shared)),
         json(realmsDoc(['alpha', 'beta'], () => shared)),
@@ -701,12 +701,12 @@ test('review residual M1: a joined hearth publishes nothing when one of its name
       ],
     },
     { match: ['runs', `--db=${shared}`], responses: [json(page)] },
-    { match: ['inspect'], responses: [json(oldRead)] },
+    { match: ['runs', 'inspect'], responses: [json(oldRead)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = peer()
   client.receive = poller.attach(client)
-  const realms = () => brokkr.calls().filter((argv) => argv[0] === 'realms').length
+  const realms = () => brokkr.calls().filter((argv) => commandOf(argv) === 'system realms').length
   client.receive({ type: 'watch', view: 'realm', realm: 'alpha+beta', run: { realm: 'alpha+beta', run_id: runId } })
   for (let waited = 0; realms() < 3; waited += 10) {
     assert.ok(waited < 10_000, 'the joined hearth’s map re-read did not finish within 10s')
@@ -733,16 +733,16 @@ test('review residual M2: a poll withholds a fleet its own last map read already
     return read
   }
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(oldMap), json(oldMap), json(oldMap), json(oldMap), json(oldMap), json(newMap), json(newMap), json(newMap), json(newMap), json(newMap)] },
+    { match: ['system', 'realms'], responses: [json(oldMap), json(oldMap), json(oldMap), json(oldMap), json(oldMap), json(newMap), json(newMap), json(newMap), json(newMap), json(newMap)] },
     { match: ['runs', '--db=/hearths/alpha/old.db'], responses: [json(windowOf([heldAlpha], null)), json(windowOf([movedAlpha], null))] },
     { match: ['runs', '--db=/hearths/alpha/new.db'], responses: [json(windowOf([freshAlpha], null))] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(windowOf([heldBeta], null)), json(windowOf([heldBeta], null)), json(windowOf([heldBeta], null))] },
-    { match: ['inspect'], responses: [json(readOf(heldAlpha, 13)), json(readOf(heldBeta, 12)), json(readOf(freshAlpha, 25)), json(readOf(heldBeta, 12))] },
+    { match: ['runs', 'inspect'], responses: [json(readOf(heldAlpha, 13)), json(readOf(heldBeta, 12)), json(readOf(freshAlpha, 25)), json(readOf(heldBeta, 12))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: 'alpha', run: null })
   client.sent.length = 0
-  const realms = () => brokkr.calls().filter((argv) => argv[0] === 'realms').length
+  const realms = () => brokkr.calls().filter((argv) => commandOf(argv) === 'system realms').length
 
   // The poll's beta fence resolves the moved map after its alpha fence did
   // not: the old-world fleet it read is no longer labelable and paints nothing.
@@ -760,7 +760,7 @@ test('review residual M2: a poll withholds a fleet its own last map read already
   assert.equal(realms(), 10, 'the next poll adds one map read per read again')
 })
 
-/** The two-hearth map that moves beta to new.db on the `move`th `realms` read; alpha stays on old.db. */
+/** The two-hearth map that moves beta to new.db on the `move`th `system realms` read; alpha stays on old.db. */
 function movedMap(move) {
   const oldMap = realmsMap('/hearths/alpha/old.db')
   const newMap = realmsDoc(['alpha', 'beta'], (name) => (name === 'alpha' ? '/hearths/alpha/old.db' : '/hearths/beta/new.db'))
@@ -787,15 +787,15 @@ async function until(done, what) {
 }
 
 /** The calls of one verb the stub Brokkr answered. */
-const callsOf = (brokkr, verb) => brokkr.calls().filter((argv) => argv[0] === verb).length
+const callsOf = (brokkr, verb) => brokkr.calls().filter((argv) => commandOf(argv) === verb).length
 
 /** The moved-map world's rules: alpha and beta pages, and the inspect answers. */
 function movedRules({ move, alpha, beta, inspect = [] }) {
   return [
-    { match: ['realms'], responses: movedMap(move) },
+    { match: ['system', 'realms'], responses: movedMap(move) },
     { match: ['runs', '--db=/hearths/alpha/old.db'], responses: alpha.map(json) },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: beta.map(json) },
-    ...(inspect.length === 0 ? [] : [{ match: ['inspect'], responses: inspect.map(json) }]),
+    ...(inspect.length === 0 ? [] : [{ match: ['runs', 'inspect'], responses: inspect.map(json) }]),
   ]
 }
 
@@ -808,8 +808,8 @@ test('review 907p6 R-1(a): a snapshot withholds a fleet its own last map read co
     movedRules({ move: 3, alpha: [windowOf([heldAlpha], null)], beta: [windowOf([heldBeta], null)], inspect: [inspect] }),
     { view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: heldAlpha.run_id } },
   )
-  await until(() => callsOf(brokkr, 'realms') >= 3, 'the snapshot’s map reads')
-  assert.equal(callsOf(brokkr, 'realms'), 3, 'the fleet, its fence and the inspect read one map each')
+  await until(() => callsOf(brokkr, 'system realms') >= 3, 'the snapshot’s map reads')
+  assert.equal(callsOf(brokkr, 'system realms'), 3, 'the fleet, its fence and the inspect read one map each')
   assert.deepEqual(client.sent, [], 'a fleet beta left behind paints nothing')
 })
 
@@ -826,8 +826,8 @@ test('review 907p6 R-1(b): Show more withholds a fleet whose other hearth moved'
   await until(() => client.sent.length > 0, 'the snapshot')
   client.sent.length = 0
   client.receive({ type: 'more', realm: 'alpha' })
-  await until(() => callsOf(brokkr, 'realms') >= 3 && brokkr.calls().some((argv) => argv.some((word) => word.startsWith('--after='))), 'the Show more page')
-  assert.equal(callsOf(brokkr, 'realms'), 3, 'the snapshot and the page each read the map once more')
+  await until(() => callsOf(brokkr, 'system realms') >= 3 && brokkr.calls().some((argv) => argv.some((word) => word.startsWith('--after='))), 'the Show more page')
+  assert.equal(callsOf(brokkr, 'system realms'), 3, 'the snapshot and the page each read the map once more')
   assert.deepEqual(client.sent, [], 'the paged fleet beta left behind paints nothing')
 })
 
@@ -839,19 +839,19 @@ test('review 907p6 R-2: a withheld snapshot leaves its client owed the fleet the
   inspect.summary = { ...inspect.summary, run_id: heldAlpha.run_id }
   const { brokkr, poller, client } = watching(
     [
-      { match: ['realms'], responses: [json(map), json(map), { stderr: 'transient realms read failure', code: 1 }, json(map), json(map), json(map)] },
+      { match: ['system', 'realms'], responses: [json(map), json(map), { stderr: 'transient realms read failure', code: 1 }, json(map), json(map), json(map)] },
       { match: ['runs', '--db=/hearths/alpha/forge.db'], responses: [json(windowOf([heldAlpha], null))] },
       { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(windowOf([heldBeta], null))] },
-      { match: ['inspect'], responses: [json(inspect)] },
+      { match: ['runs', 'inspect'], responses: [json(inspect)] },
     ],
     { view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: heldAlpha.run_id } },
   )
-  await until(() => callsOf(brokkr, 'realms') >= 3, 'the withheld snapshot')
-  assert.equal(callsOf(brokkr, 'realms'), 3, 'the snapshot reads the map twice and the inspect fence once')
+  await until(() => callsOf(brokkr, 'system realms') >= 3, 'the withheld snapshot')
+  assert.equal(callsOf(brokkr, 'system realms'), 3, 'the snapshot reads the map twice and the inspect fence once')
   assert.deepEqual(client.sent, [], 'the failed fence paints no snapshot')
   client.sent.length = 0
   await poller.tick()
-  assert.equal(callsOf(brokkr, 'realms'), 6, 'the poll reads the map for the fleet, its fence and the inspect fence')
+  assert.equal(callsOf(brokkr, 'system realms'), 6, 'the poll reads the map for the fleet, its fence and the inspect fence')
   const fleet = client.sent.find((message) => message.type === 'fleet')
   assert.ok(fleet, 'the next successful poll sends the withheld fleet')
   assert.deepEqual(
@@ -878,11 +878,11 @@ async function overlappingPoll() {
     // Seven reads resolve the old map: the first snapshot, the poll's fleet and
     // its fence, the second snapshot's fleet and fence. The eighth is the
     // held inspect's fence, after beta moved.
-    { match: ['realms'], responses: [...Array.from({ length: 7 }, () => json(oldMap)), json(newMap)] },
+    { match: ['system', 'realms'], responses: [...Array.from({ length: 7 }, () => json(oldMap)), json(newMap)] },
     { match: ['runs', '--db=/hearths/alpha/forge.db'], responses: [json(windowOf([held], null))] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(windowOf([beta], null))] },
     { match: ['runs', '--db=/hearths/beta/new.db'], responses: [json(windowOf([beta], null))] },
-    { match: ['inspect'], responses: [json(read), { ...json(read), sleep_ms: 700 }] },
+    { match: ['runs', 'inspect'], responses: [json(read), { ...json(read), sleep_ms: 700 }] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = peer()
@@ -891,7 +891,7 @@ async function overlappingPoll() {
   await until(() => client.sent.length > 0, 'the first client’s snapshot')
   client.sent.length = 0
   const ticking = poller.tick()
-  await until(() => callsOf(brokkr, 'inspect') >= 2, 'the poll’s held inspect')
+  await until(() => callsOf(brokkr, 'runs inspect') >= 2, 'the poll’s held inspect')
   // The second snapshot installs its fleet and paints itself while the first
   // poll still waits; the held inspect's fence then resolves the moved map.
   const second = await attached(poller, { view: 'realm', realm: 'beta', run: null })
@@ -903,7 +903,7 @@ test('review 907p6 finding 1: a poll withholds a newer installed fleet its own l
   const { brokkr, client, second } = await overlappingPoll()
   const painted = second.sent.find((message) => message.type === 'snapshot')
   assert.equal(painted?.fleet.hearths.find((hearth) => hearth.realm === 'beta').journal, '/hearths/beta/forge.db', 'the second client painted the old world before the move')
-  assert.equal(callsOf(brokkr, 'realms'), 8, 'the poll’s held inspect is fenced by the moved map')
+  assert.equal(callsOf(brokkr, 'system realms'), 8, 'the poll’s held inspect is fenced by the moved map')
   assert.deepEqual(client.sent, [], 'the poll paints nothing from the newer fleet the moved map contradicts')
 })
 
@@ -917,10 +917,10 @@ test('review 907p6 finding 2: a fleet installed while one snapshot is withheld i
   const brokkr = stubBrokkr([
     // The second snapshot's inspect fence is refused once; every later read
     // resolves the same map.
-    { match: ['realms'], responses: [json(map), json(map), json(map), json(map), { stderr: 'transient realms read failure', code: 1 }, json(map)] },
+    { match: ['system', 'realms'], responses: [json(map), json(map), json(map), json(map), { stderr: 'transient realms read failure', code: 1 }, json(map)] },
     { match: ['runs', '--db=/hearths/alpha/forge.db'], responses: [json(windowOf([alpha12], null)), json(windowOf([alpha13], null))] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(windowOf([beta], null))] },
-    { match: ['inspect'], responses: [json(read)] },
+    { match: ['runs', 'inspect'], responses: [json(read)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const first = await attached(poller, { view: 'realm', realm: 'alpha', run: null })
@@ -929,7 +929,7 @@ test('review 907p6 finding 2: a fleet installed while one snapshot is withheld i
   const second = peer()
   second.receive = poller.attach(second)
   second.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: alpha13.run_id } })
-  await until(() => callsOf(brokkr, 'realms') >= 5, 'the withheld second snapshot')
+  await until(() => callsOf(brokkr, 'system realms') >= 5, 'the withheld second snapshot')
   assert.deepEqual(second.sent, [], 'the withheld snapshot paints nothing')
   assert.deepEqual(first.sent, [], 'the second client’s install paints the first client nothing')
   await poller.tick()
@@ -947,10 +947,10 @@ test('review 907p6 finding 2b: a withheld snapshot of an unchanged fleet still o
   const brokkr = stubBrokkr([
     // The second client's snapshot reads the fleet the first already
     // installed, so nothing changes; its inspect fence is refused once.
-    { match: ['realms'], responses: [json(map), json(map), json(map), json(map), { stderr: 'transient realms read failure', code: 1 }, json(map)] },
+    { match: ['system', 'realms'], responses: [json(map), json(map), json(map), json(map), { stderr: 'transient realms read failure', code: 1 }, json(map)] },
     { match: ['runs', '--db=/hearths/alpha/forge.db'], responses: [json(windowOf([held], null))] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(windowOf([beta], null))] },
-    { match: ['inspect'], responses: [json(read)] },
+    { match: ['runs', 'inspect'], responses: [json(read)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const first = await attached(poller, { view: 'realm', realm: 'alpha', run: null })
@@ -958,7 +958,7 @@ test('review 907p6 finding 2b: a withheld snapshot of an unchanged fleet still o
   const second = peer()
   second.receive = poller.attach(second)
   second.receive({ type: 'watch', view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: held.run_id } })
-  await until(() => callsOf(brokkr, 'realms') >= 5, 'the withheld unchanged snapshot')
+  await until(() => callsOf(brokkr, 'system realms') >= 5, 'the withheld unchanged snapshot')
   assert.deepEqual(second.sent, [], 'the withheld snapshot paints nothing')
   await poller.tick()
   const fleet = second.sent.find((message) => message.type === 'fleet')
@@ -976,12 +976,12 @@ test('review 907p6 reforge: a snapshot’s retained-page row patch is owed to ev
   const read = runViewDoc({ seq: 13 })
   read.summary = { ...read.summary, run_id: paged.run_id }
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(map)] },
+    { match: ['system', 'realms'], responses: [json(map)] },
     { match: ['runs', `--after=${cursor}`], responses: [json(windowOf([paged], null))] },
     { match: ['runs', `--run=${paged.run_id}`], responses: [json(oneRow(advanced))] },
     { match: ['runs', '--db=/hearths/alpha/forge.db'], responses: [json(windowOf([held], cursor))] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(windowOf([beta], null))] },
-    { match: ['inspect'], responses: [json(read)] },
+    { match: ['runs', 'inspect'], responses: [json(read)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const first = await attached(poller, { view: 'realm', realm: 'alpha', run: null })
@@ -998,10 +998,10 @@ test('review 907p6 reforge: a snapshot’s retained-page row patch is owed to ev
   assert.equal(painted.fleet.hearths.find((hearth) => hearth.realm === 'alpha').runs.at(-1).seq, 13, 'the snapshot paints the moved row')
   assert.deepEqual(first.sent, [], 'the snapshot paints the first client nothing')
 
-  const before = callsOf(brokkr, 'realms')
+  const before = callsOf(brokkr, 'system realms')
   first.sent.length = 0
   await poller.tick()
-  assert.equal(callsOf(brokkr, 'realms') - before, 3, 'the poll reads the map for the fleet, its fence and the watched run’s fence')
+  assert.equal(callsOf(brokkr, 'system realms') - before, 3, 'the poll reads the map for the fleet, its fence and the watched run’s fence')
   const fleet = first.sent.find((message) => message.type === 'fleet')
   assert.ok(fleet, 'the next poll sends the first client the fleet the snapshot patched')
   assert.equal(fleet.fleet.hearths.find((hearth) => hearth.realm === 'alpha').runs.at(-1).seq, 13, 'the first client is owed the patched fleet')
@@ -1025,7 +1025,7 @@ function publishingPaths() {
           movedRules({ move: 3, alpha: [windowOf([heldAlpha], null)], beta: [windowOf([heldBeta], null)], inspect: [readOf(heldAlpha, 12)] }),
           { view: 'realm', realm: 'alpha', run: { realm: 'alpha', run_id: heldAlpha.run_id } },
         )
-        await until(() => callsOf(brokkr, 'realms') >= 3, 'the snapshot')
+        await until(() => callsOf(brokkr, 'system realms') >= 3, 'the snapshot')
         return client
       },
     },
@@ -1044,7 +1044,7 @@ function publishingPaths() {
         await until(() => client.sent.length > 0, 'the snapshot')
         client.sent.length = 0
         client.receive({ type: 'more', realm: 'alpha' })
-        await until(() => callsOf(brokkr, 'realms') >= 3, 'the Show more page')
+        await until(() => callsOf(brokkr, 'system realms') >= 3, 'the Show more page')
         return client
       },
     },
@@ -1061,7 +1061,7 @@ function publishingPaths() {
         await until(() => client.sent.length > 0, 'the snapshot')
         client.sent.length = 0
         await poller.tick()
-        assert.equal(callsOf(brokkr, 'realms'), 6, 'the poll’s step fences read the moved map')
+        assert.equal(callsOf(brokkr, 'system realms'), 6, 'the poll’s step fences read the moved map')
         return client
       },
     },
@@ -1069,7 +1069,7 @@ function publishingPaths() {
       name: 'poll over a newer install',
       async run() {
         const { brokkr, client } = await overlappingPoll()
-        assert.equal(callsOf(brokkr, 'realms'), 8, 'the poll’s held inspect is fenced by the moved map')
+        assert.equal(callsOf(brokkr, 'system realms'), 8, 'the poll’s held inspect is fenced by the moved map')
         return client
       },
     },
@@ -1086,7 +1086,7 @@ function publishingPaths() {
         await until(() => client.sent.length > 0, 'the snapshot')
         client.sent.length = 0
         await poller.tick()
-        assert.equal(callsOf(brokkr, 'realms'), 7, 'the poll’s row fence reads the moved map')
+        assert.equal(callsOf(brokkr, 'system realms'), 7, 'the poll’s row fence reads the moved map')
         return client
       },
     },
@@ -1103,11 +1103,11 @@ function realmsWorlds() {
       name: 'no-map world',
       over: { workspace: noMapFolder(), ask: true },
       rules: () => [
-        { match: ['realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP] },
+        { match: ['system', 'realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP] },
         { match: ['runs'], responses: [json(noMapPage(12))] },
-        { match: ['queue'], responses: [json([])] },
-        { match: ['muninn'], responses: [json([])] },
-        { match: ['analytics'], responses: [json(analyticsDoc())] },
+        { match: ['queue', 'list'], responses: [json([])] },
+        { match: ['runs', 'muninn', 'list'], responses: [json([])] },
+        { match: ['stats', 'analytics'], responses: [json(analyticsDoc())] },
       ],
       watch: { view: 'realms', realm: ONE_HEARTH, run: null },
       journals: [[ONE_HEARTH, null]],
@@ -1122,10 +1122,10 @@ function realmsWorlds() {
           { match: ['runs', '--db=/hearths/alpha/old.db'], responses: [json(windowOf([{ ...runOf('alpha', 0), seq: 12 }], null))] },
           { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(windowOf([runOf('beta', 0)], null))] },
           { match: ['runs', '--db=/hearths/beta/new.db'], responses: [json(windowOf([runOf('beta', 0)], null))] },
-          { match: ['realms'], responses: [oldMap, oldMap, oldMap, oldMap, oldMap, newMap, newMap, newMap, newMap, newMap] },
-          { match: ['queue'], responses: [json([])] },
-          { match: ['muninn'], responses: [json([])] },
-          { match: ['analytics'], responses: [json(analyticsDoc())] },
+          { match: ['system', 'realms'], responses: [oldMap, oldMap, oldMap, oldMap, oldMap, newMap, newMap, newMap, newMap, newMap] },
+          { match: ['queue', 'list'], responses: [json([])] },
+          { match: ['runs', 'muninn', 'list'], responses: [json([])] },
+          { match: ['stats', 'analytics'], responses: [json(analyticsDoc())] },
         ]
       },
       watch: { view: 'realms', realm: 'alpha', run: null },
@@ -1144,7 +1144,7 @@ async function assertRealmsRepaid(world) {
   const primed = client.sent[0].overview
   client.sent.length = 0
   client.receive({ type: 'watch', ...world.watch })
-  await until(() => callsOf(brokkr, 'realms') >= 6, `${world.name}’s withheld realms snapshot`)
+  await until(() => callsOf(brokkr, 'system realms') >= 6, `${world.name}’s withheld realms snapshot`)
   assert.deepEqual(client.sent, [], `${world.name}’s realms snapshot behind a moved or unresolved map paints nothing`)
   await poller.tick()
   assert.deepEqual(client.sent.map((message) => message.type), ['fleet', 'overview'], `${world.name}’s withheld realms payload is repaid whole`)
@@ -1174,8 +1174,8 @@ test('review 907p6: every publishing path withholds a fleet one moved map contra
 // no `realms.json` is on disk (here.js's one rule); any other refusal at a
 // fence withholds the publication and leaves the client owed.
 
-/** A `brokkr realms` refusal that says the workspace names no map. */
-const NO_MAP = { stderr: 'brokkr realms was refused: this workspace names no realms map', code: 1 }
+/** A `brokkr system realms` refusal that says the workspace names no map. */
+const NO_MAP = { stderr: 'brokkr system realms was refused: this workspace names no realms map', code: 1 }
 
 /** A map read that did not resolve: a successful process whose output is not the readout. */
 const NOT_A_MAP = { stdout: 'this is not a realms document' }
@@ -1200,29 +1200,29 @@ test('chief confirms adversarial H1-A: unresolved final fence after concurrent i
     // A's snapshot resolves the absent map three times; the poll's fleet and
     // fence resolve it twice more; B's snapshot, with no open run, twice more;
     // the poll's held inspect is then fenced by a read that is not a map.
-    { match: ['realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP] },
+    { match: ['system', 'realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP] },
     { match: ['runs'], responses: [json(noMapPage(12))] },
-    { match: ['inspect'], responses: [json(noMapView(runId, 12)), { ...json(noMapView(runId, 12)), sleep_ms: 700 }] },
+    { match: ['runs', 'inspect'], responses: [json(noMapView(runId, 12)), { ...json(noMapView(runId, 12)), sleep_ms: 700 }] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000, workspace })
   const first = peer()
   first.receive = poller.attach(first)
   first.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: runId } })
   await until(() => first.sent.some((message) => message.type === 'snapshot'), 'A’s snapshot')
-  assert.equal(callsOf(brokkr, 'realms'), 3, 'A’s snapshot resolves the map for its fleet, its fence and its inspect')
+  assert.equal(callsOf(brokkr, 'system realms'), 3, 'A’s snapshot resolves the map for its fleet, its fence and its inspect')
   first.sent.length = 0
 
   const ticking = poller.tick()
-  await until(() => callsOf(brokkr, 'inspect') >= 2, 'the poll’s held inspect')
+  await until(() => callsOf(brokkr, 'runs inspect') >= 2, 'the poll’s held inspect')
 
   const second = peer()
   second.receive = poller.attach(second)
   second.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: null })
   await until(() => second.sent.some((message) => message.type === 'snapshot'), 'B’s snapshot')
-  assert.equal(callsOf(brokkr, 'realms'), 7, 'B’s snapshot installs a newer, unchanged fleet while the poll holds its inspect')
+  assert.equal(callsOf(brokkr, 'system realms'), 7, 'B’s snapshot installs a newer, unchanged fleet while the poll holds its inspect')
 
   await ticking
-  assert.equal(callsOf(brokkr, 'realms'), 8, 'the poll’s final fence is the read that did not resolve')
+  assert.equal(callsOf(brokkr, 'system realms'), 8, 'the poll’s final fence is the read that did not resolve')
   assert.deepEqual(first.sent, [], 'an unresolved final fence withholds even on the superseded path')
 })
 
@@ -1234,33 +1234,33 @@ test('chief H1-A Realms view: unresolved final fence after concurrent install pa
     // fence resolve it twice more; B's runless snapshot, twice more; the
     // poll's held inspect is then fenced by a read that is not a map. The
     // last three answer the next poll's fleet, its fence and the run's fence.
-    { match: ['realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP, NO_MAP, NO_MAP, NO_MAP] },
+    { match: ['system', 'realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP, NO_MAP, NO_MAP, NO_MAP] },
     { match: ['runs'], responses: [json(noMapPage(12))] },
-    { match: ['inspect'], responses: [json(noMapView(runId, 12)), { ...json(noMapView(runId, 12)), sleep_ms: 700 }] },
-    { match: ['queue'], responses: [json([])] },
-    { match: ['muninn'], responses: [json([])] },
-    { match: ['analytics'], responses: [json(analyticsDoc())] },
+    { match: ['runs', 'inspect'], responses: [json(noMapView(runId, 12)), { ...json(noMapView(runId, 12)), sleep_ms: 700 }] },
+    { match: ['queue', 'list'], responses: [json([])] },
+    { match: ['runs', 'muninn', 'list'], responses: [json([])] },
+    { match: ['stats', 'analytics'], responses: [json(analyticsDoc())] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000, workspace })
   const first = peer()
   first.receive = poller.attach(first)
   first.receive({ type: 'watch', view: 'realms', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: runId } })
   await until(() => first.sent.some((message) => message.type === 'snapshot'), 'A’s snapshot')
-  assert.equal(callsOf(brokkr, 'realms'), 3, 'A’s snapshot resolves the map for its fleet, its fence and its inspect')
+  assert.equal(callsOf(brokkr, 'system realms'), 3, 'A’s snapshot resolves the map for its fleet, its fence and its inspect')
   assert.deepEqual([first.sent[0].type, first.sent[0].overview.queue.value], ['snapshot', []], 'A’s snapshot carries an overview')
   first.sent.length = 0
 
   const ticking = poller.tick()
-  await until(() => callsOf(brokkr, 'inspect') >= 2, 'the poll’s held inspect')
+  await until(() => callsOf(brokkr, 'runs inspect') >= 2, 'the poll’s held inspect')
 
   const second = peer()
   second.receive = poller.attach(second)
   second.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: null })
   await until(() => second.sent.some((message) => message.type === 'snapshot'), 'B’s snapshot')
-  assert.equal(callsOf(brokkr, 'realms'), 7, 'B’s snapshot installs a newer, unchanged fleet while the poll holds its inspect')
+  assert.equal(callsOf(brokkr, 'system realms'), 7, 'B’s snapshot installs a newer, unchanged fleet while the poll holds its inspect')
 
   await ticking
-  assert.equal(callsOf(brokkr, 'realms'), 8, 'the poll’s final fence is the read that did not resolve')
+  assert.equal(callsOf(brokkr, 'system realms'), 8, 'the poll’s final fence is the read that did not resolve')
   assert.deepEqual(first.sent, [], 'an unresolved final fence withholds the overview too, on the superseded path')
 
   // A already holds the fleet its snapshot painted; the next successful gate
@@ -1278,13 +1278,13 @@ test('chief L1: a withheld overview is repaid after a concurrent install even th
     // each, the withheld poll's fleet and its fence. B's snapshot then reads
     // the new map twice and installs it while the withheld poll holds its
     // queue read; the next poll reads the new map twice more.
-    { match: ['realms'], responses: [...Array.from({ length: 6 }, () => oldMap), newMap, newMap, newMap, newMap] },
+    { match: ['system', 'realms'], responses: [...Array.from({ length: 6 }, () => oldMap), newMap, newMap, newMap, newMap] },
     { match: ['runs', '--db=/hearths/alpha/forge.db'], responses: [json(windowOf([runOf('alpha', 0)], null))] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(windowOf([runOf('beta', 0)], null))] },
     { match: ['runs', '--db=/hearths/beta/new.db'], responses: [json(windowOf([runOf('beta', 0)], null))] },
-    { match: ['queue'], responses: [json([]), json([]), { ...json(queued), sleep_ms: 800 }, json(queued)] },
-    { match: ['muninn'], responses: [json([])] },
-    { match: ['analytics'], responses: [json(analyticsDoc())] },
+    { match: ['queue', 'list'], responses: [json([]), json([]), { ...json(queued), sleep_ms: 800 }, json(queued)] },
+    { match: ['runs', 'muninn', 'list'], responses: [json([])] },
+    { match: ['stats', 'analytics'], responses: [json(analyticsDoc())] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const first = await attached(poller, { view: 'realms', run: null })
@@ -1295,7 +1295,7 @@ test('chief L1: a withheld overview is repaid after a concurrent install even th
   first.sent.length = 0
 
   const ticking = poller.tick()
-  await until(() => callsOf(brokkr, 'queue') >= 3, 'the withheld poll’s queue read')
+  await until(() => callsOf(brokkr, 'queue list') >= 3, 'the withheld poll’s queue read')
   const second = await attached(poller, { view: 'realm', run: null })
   assert.equal(second.sent[0].fleet.hearths.find((hearth) => hearth.realm === 'beta').journal, '/hearths/beta/new.db', 'B installs the new map’s fleet')
   await ticking
@@ -1312,19 +1312,19 @@ test('chief confirms adversarial H1-B: ELOOP is not confirmed absence', async ()
   const brokkr = stubBrokkr([
     // The snapshot's fleet read and its fence confirm the no-map world; the
     // inspect's fence, after the map becomes a symlink loop, is a failed read.
-    { match: ['realms'], responses: [NO_MAP, NO_MAP, { stderr: 'realms map read failed: too many levels of symbolic links', code: 1 }] },
+    { match: ['system', 'realms'], responses: [NO_MAP, NO_MAP, { stderr: 'realms map read failed: too many levels of symbolic links', code: 1 }] },
     { match: ['runs'], responses: [json(noMapPage(12))] },
-    { match: ['inspect'], responses: [{ ...json(noMapView(runId, 12)), sleep_ms: 400 }] },
+    { match: ['runs', 'inspect'], responses: [{ ...json(noMapView(runId, 12)), sleep_ms: 400 }] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000, workspace })
   const client = peer()
   client.receive = poller.attach(client)
   client.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: runId } })
-  await until(() => callsOf(brokkr, 'realms') >= 2, 'the snapshot’s no-map fleet fence')
+  await until(() => callsOf(brokkr, 'system realms') >= 2, 'the snapshot’s no-map fleet fence')
   symlinkSync('realms.json', join(workspace, 'realms.json'))
-  await until(() => callsOf(brokkr, 'realms') >= 3, 'the inspect’s failed fence')
+  await until(() => callsOf(brokkr, 'system realms') >= 3, 'the inspect’s failed fence')
   assert.deepEqual(client.sent, [], 'a symlink loop is not a confirmed absence')
-  assert.equal(callsOf(brokkr, 'realms'), 3, 'the inspect fence is the read that failed')
+  assert.equal(callsOf(brokkr, 'system realms'), 3, 'the inspect fence is the read that failed')
 })
 
 test('review 907L H1: a failed map read is not a no-map world', async () => {
@@ -1333,33 +1333,33 @@ test('review 907L H1: a failed map read is not a no-map world', async () => {
   const brokkr = stubBrokkr([
     // The first two reads confirm the no-map world; the inspect's fence is a
     // failed read while a map is on disk, which the console must report.
-    { match: ['realms'], responses: [NO_MAP, NO_MAP, { stderr: 'realms map read failed: permission denied', code: 1, sleep_ms: 300 }] },
+    { match: ['system', 'realms'], responses: [NO_MAP, NO_MAP, { stderr: 'realms map read failed: permission denied', code: 1, sleep_ms: 300 }] },
     { match: ['runs'], responses: [json(noMapPage())] },
-    { match: ['inspect'], responses: [json(noMapView(runId, 12))] },
+    { match: ['runs', 'inspect'], responses: [json(noMapView(runId, 12))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000, workspace })
   const client = peer()
   client.receive = poller.attach(client)
   client.receive({ type: 'watch', view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: runId } })
-  await until(() => callsOf(brokkr, 'realms') >= 3, 'the refused inspect fence')
+  await until(() => callsOf(brokkr, 'system realms') >= 3, 'the refused inspect fence')
   writeFileSync(join(workspace, 'realms.json'), '{"schema": "forge.realms/v3", "realms": []}')
   await new Promise((wake) => setTimeout(wake, 500))
   assert.deepEqual(client.sent, [], 'a failed map read is not a confirmed no-map world')
-  assert.equal(callsOf(brokkr, 'realms'), 3, 'the inspect fence is the read that failed')
+  assert.equal(callsOf(brokkr, 'system realms'), 3, 'the inspect fence is the read that failed')
 })
 
 test('review 907p7 H1: a snapshot paints nothing when its open run’s fence is not a map', async () => {
   const runId = runOf('alpha', 0).run_id
   const { brokkr, client } = watching(
     [
-      { match: ['realms'], responses: [NO_MAP, NO_MAP, NOT_A_MAP] },
+      { match: ['system', 'realms'], responses: [NO_MAP, NO_MAP, NOT_A_MAP] },
       { match: ['runs'], responses: [json(noMapPage())] },
-      { match: ['inspect'], responses: [json(noMapView(runId, 12))] },
+      { match: ['runs', 'inspect'], responses: [json(noMapView(runId, 12))] },
     ],
     { view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: runId } },
     { workspace: noMapFolder() },
   )
-  await until(() => callsOf(brokkr, 'realms') >= 3, 'the snapshot’s refused fence')
+  await until(() => callsOf(brokkr, 'system realms') >= 3, 'the snapshot’s refused fence')
   assert.deepEqual(client.sent, [], 'a snapshot paints nothing behind a fence that did not resolve')
 })
 
@@ -1369,9 +1369,9 @@ test('review 907p7 H1: a poll withholds a no-map fleet whose run fence is not a 
     [
       // The snapshot resolves the no-map world three times; the poll’s fleet
       // and its run fence follow, and the run fence is the read that fails.
-      { match: ['realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP] },
+      { match: ['system', 'realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP] },
       { match: ['runs'], responses: [json(noMapPage(12)), json(noMapPage(13))] },
-      { match: ['inspect'], responses: [json(noMapView(runId, 12)), json(noMapView(runId, 13))] },
+      { match: ['runs', 'inspect'], responses: [json(noMapView(runId, 12)), json(noMapView(runId, 13))] },
     ],
     { view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: runId } },
     { workspace: noMapFolder() },
@@ -1381,14 +1381,14 @@ test('review 907p7 H1: a poll withholds a no-map fleet whose run fence is not a 
   client.sent.length = 0
   await poller.tick()
   assert.deepEqual(client.sent, [], 'a poll paints nothing behind a fence that did not resolve')
-  assert.equal(callsOf(brokkr, 'realms'), 6, 'the poll’s run fence is the read that failed')
+  assert.equal(callsOf(brokkr, 'system realms'), 6, 'the poll’s run fence is the read that failed')
 })
 
 test('review 907p7 H1: Show more withholds a no-map page whose fence is not a map', async () => {
   const cursor = 'needs-you:1:alpha-run-0000'
   const { brokkr, client } = watching(
     [
-      { match: ['realms'], responses: [NO_MAP, NO_MAP, NOT_A_MAP] },
+      { match: ['system', 'realms'], responses: [NO_MAP, NO_MAP, NOT_A_MAP] },
       { match: ['runs', `--after=${cursor}`], responses: [json(windowOf([{ ...runOf('alpha', 1), seq: 13 }], null))] },
       { match: ['runs'], responses: [json(windowOf([{ ...runOf('alpha', 0), seq: 12 }], cursor))] },
     ],
@@ -1398,7 +1398,7 @@ test('review 907p7 H1: Show more withholds a no-map page whose fence is not a ma
   await until(() => client.sent.length > 0, 'the snapshot')
   client.sent.length = 0
   client.receive({ type: 'more', realm: ONE_HEARTH })
-  await until(() => callsOf(brokkr, 'realms') >= 3, 'the page’s refused fence')
+  await until(() => callsOf(brokkr, 'system realms') >= 3, 'the page’s refused fence')
   assert.deepEqual(client.sent, [], 'Show more paints nothing behind a fence that did not resolve')
 })
 
@@ -1409,15 +1409,15 @@ test('review 907p7 H1: the open run’s row withholds a no-map snapshot whose ro
     [
       // The snapshot resolves the no-map world for the fleet, its fence and
       // the inspect; the row read after the moved inspect is the failed fence.
-      { match: ['realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP] },
+      { match: ['system', 'realms'], responses: [NO_MAP, NO_MAP, NO_MAP, NOT_A_MAP] },
       { match: ['runs', `--run=${runId}`], responses: [json(oneRow({ ...held, seq: 13 }))] },
       { match: ['runs'], responses: [json(windowOf([held], null))] },
-      { match: ['inspect'], responses: [json(noMapView(runId, 13))] },
+      { match: ['runs', 'inspect'], responses: [json(noMapView(runId, 13))] },
     ],
     { view: 'realm', realm: ONE_HEARTH, run: { realm: ONE_HEARTH, run_id: runId } },
     { workspace: noMapFolder() },
   )
-  await until(() => callsOf(brokkr, 'realms') >= 4, 'the row’s refused fence')
+  await until(() => callsOf(brokkr, 'system realms') >= 4, 'the row’s refused fence')
   assert.deepEqual(client.sent, [], 'the open run’s row paints nothing behind a fence that did not resolve')
 })
 
@@ -1427,11 +1427,11 @@ test('review 907p7 low 1: a withheld snapshot owes the overview, workspace and a
   const brokkr = stubBrokkr([
     // A's snapshot and its priming poll resolve the map four times; B's
     // snapshot reads it twice more and its fleet fence is refused once.
-    { match: ['realms'], responses: [json(map), json(map), json(map), json(map), json(map), { stdout: 'not JSON' }, json(map), json(map)] },
+    { match: ['system', 'realms'], responses: [json(map), json(map), json(map), json(map), json(map), { stdout: 'not JSON' }, json(map), json(map)] },
     { match: ['runs'], responses: [json(windowOf([held], null))] },
-    { match: ['queue'], responses: [json([])] },
-    { match: ['muninn'], responses: [json([])] },
-    { match: ['analytics'], responses: [json(analyticsDoc())] },
+    { match: ['queue', 'list'], responses: [json([])] },
+    { match: ['runs', 'muninn', 'list'], responses: [json([])] },
+    { match: ['stats', 'analytics'], responses: [json(analyticsDoc())] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000, workspace: '/workspace', ask: true })
   const first = await attached(poller, { view: 'realms', run: null })
@@ -1443,7 +1443,7 @@ test('review 907p7 low 1: a withheld snapshot owes the overview, workspace and a
   const second = peer()
   second.receive = poller.attach(second)
   second.receive({ type: 'watch', view: 'realms', run: null })
-  await until(() => callsOf(brokkr, 'realms') >= 6, 'the withheld second snapshot')
+  await until(() => callsOf(brokkr, 'system realms') >= 6, 'the withheld second snapshot')
   assert.deepEqual(second.sent, [], 'the withheld snapshot paints nothing')
   await poller.tick()
   assert.deepEqual(second.sent.map((message) => message.type), ['fleet', 'overview'], 'the whole withheld snapshot is repaid, not the fleet alone')

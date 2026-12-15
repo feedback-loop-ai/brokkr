@@ -1,0 +1,30 @@
+use super::TranscriptKind;
+
+#[test]
+fn every_transcript_kind_round_trips_its_wire_word() {
+    // The match generated from these rows is exhaustive. Adding a kind
+    // requires adding its wire spelling to the test.
+    macro_rules! check_kinds {
+        ($($variant:ident => $word:literal),+ $(,)?) => {
+            let expected = |kind| match kind {
+                $(TranscriptKind::$variant => $word),+
+            };
+            for kind in [$(TranscriptKind::$variant),+] {
+                let word = expected(kind);
+                assert_eq!(kind.as_str(), word);
+                assert_eq!(TranscriptKind::parse(word), Some(kind));
+            }
+        };
+    }
+
+    check_kinds! {
+        ClaudeSession => "claude-session",
+        CodexThread => "codex-thread",
+        DshSession => "dsh-session",
+        AgyConversation => "agy-conversation",
+        PiSession => "pi-session",
+        OpencodeSession => "opencode-session",
+        None => "none",
+    }
+    assert_eq!(TranscriptKind::parse("other-session"), None);
+}

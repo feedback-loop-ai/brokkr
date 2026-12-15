@@ -7,6 +7,8 @@ use thiserror::Error;
 
 /// SQLSTATE for PostgreSQL unique-constraint violations (`unique_violation`).
 pub(crate) const SQLSTATE_UNIQUE_VIOLATION: &str = "23505";
+/// SQLSTATE for PostgreSQL privilege errors (`insufficient_privilege`).
+pub(crate) const SQLSTATE_INSUFFICIENT_PRIVILEGE: &str = "42501";
 
 /// Typed error returned by the synchronous PostgreSQL v3 wire client.
 #[derive(Debug, Error)]
@@ -48,6 +50,16 @@ impl PgError {
             | PgError::TransactionAborted
             | PgError::IncompatibleSchema(_)
             | PgError::UnsupportedTopology(_) => None,
+        }
+    }
+
+    /// Construct a typed privilege refusal (`SQLSTATE 42501`) for an existing table
+    /// the current role cannot read.
+    pub(crate) fn insufficient_privilege(table: &str) -> Self {
+        PgError::Server {
+            sqlstate: SQLSTATE_INSUFFICIENT_PRIVILEGE.into(),
+            message: format!("permission denied for table {table}"),
+            constraint: None,
         }
     }
 

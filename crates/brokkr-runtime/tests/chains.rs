@@ -839,11 +839,13 @@ fn non_chain_baseline_manifest_and_digest_remain_byte_identical() {
     let schema: Value = serde_json::from_str(&schema_text).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
 
-    // Pinned pre-Slice-2 (`b0d6f05a9b`) golden manifest digest and canonical JSON
-    // on a self-contained deterministic standalone recipe fixture.
+    // Golden manifest digest and canonical JSON of a self-contained deterministic
+    // standalone recipe fixture. The fixture's shape is the pre-Slice-2 one
+    // (`b0d6f05a9b`, whose engine was 0.17.0); the pinned bytes and digest carry
+    // the current engine version (0.19.0) and are re-measured at each version bump.
     const GOLDEN_PRE_SLICE2_DIGEST: &str =
-        "52b19b25d3b2791b54d5f6c8026f437c4ca5d00fe198bea27b6a581aa1ecc4c4";
-    const GOLDEN_PRE_SLICE2_CANONICAL: &str = r#"{"bundle_name":"golden-standalone","capabilities":{"definitions":{},"dialects":{},"grants":{},"realm":"<unmapped>","sites":{"review":{"asks":{},"candidates":[{"held":{},"model_pins":{"read":[]},"native":{"inventory":"unmeasured","reason":"no adapter declares provider 'exec'"},"not_held":{},"notices":[],"provider":"exec"}],"office":"review","subtracted":[]},"work":{"asks":{},"candidates":[{"held":{},"model_pins":{"read":[]},"native":{"inventory":"unmeasured","reason":"no adapter declares provider 'exec'"},"not_held":{},"notices":[],"provider":"exec"}],"office":"work","subtracted":[]}}},"database_schema":1,"driver_protocol":1,"engine":"0.18.0","event_schema":1,"files":{"bundle.json":"ce4112af72980a3e9edbb8488286b46ffd0f203462c6bca08caa75662840dc98","policy.json":"6bf9dc95236e9ca932f38a0d081264729c695010b73881293405e9525d56f32d","roles/review.md":"c63f564fc0fa10863e13c094c10255866edc675e04ed0046555ec30740a49e49","roles/work.md":"20ae93e096f81486b8c0f9cf63d1bcdcd3ee67895720a41bbf82ec7272c4b2c7"}}"#;
+        "ba5217139b9a1b31de85484711d300dabea0feb5ea5f79819ee9246cdf35997b";
+    const GOLDEN_PRE_SLICE2_CANONICAL: &str = r#"{"bundle_name":"golden-standalone","capabilities":{"definitions":{},"dialects":{},"grants":{},"realm":"<unmapped>","sites":{"review":{"asks":{},"candidates":[{"held":{},"model_pins":{"read":[]},"native":{"inventory":"unmeasured","reason":"no adapter declares provider 'exec'"},"not_held":{},"notices":[],"provider":"exec"}],"office":"review","subtracted":[]},"work":{"asks":{},"candidates":[{"held":{},"model_pins":{"read":[]},"native":{"inventory":"unmeasured","reason":"no adapter declares provider 'exec'"},"not_held":{},"notices":[],"provider":"exec"}],"office":"work","subtracted":[]}}},"database_schema":1,"driver_protocol":1,"engine":"0.19.0","event_schema":1,"files":{"bundle.json":"ce4112af72980a3e9edbb8488286b46ffd0f203462c6bca08caa75662840dc98","policy.json":"6bf9dc95236e9ca932f38a0d081264729c695010b73881293405e9525d56f32d","roles/review.md":"c63f564fc0fa10863e13c094c10255866edc675e04ed0046555ec30740a49e49","roles/work.md":"20ae93e096f81486b8c0f9cf63d1bcdcd3ee67895720a41bbf82ec7272c4b2c7"}}"#;
 
     let tmp = tempfile::tempdir().unwrap();
     let fixture = tmp.path().join("golden");
