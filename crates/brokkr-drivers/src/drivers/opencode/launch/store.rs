@@ -20,6 +20,14 @@ pub(crate) struct Store {
     lease: File,
 }
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        // A fork can retain this open file description until exec. The
+        // visit ends here, even while that inherited copy remains open.
+        let _ = flock(&self.lease, FlockOperation::Unlock);
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OwnedTarget {

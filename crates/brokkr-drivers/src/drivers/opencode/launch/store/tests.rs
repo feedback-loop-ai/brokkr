@@ -112,3 +112,39 @@ fn the_retained_export_must_exist_and_be_regular_and_bounded() {
     fs::write(&export, b"export").unwrap();
     assert_eq!(store.retained_export().unwrap(), b"export");
 }
+
+#[test]
+fn the_next_opencode_visit_does_not_wait_for_an_inherited_directory_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let durable = DurableHome::open(&durable_attempt(&root)).unwrap();
+    let cold = Store::cold(Some(&durable), &root).unwrap();
+    let home = cold.home.clone();
+    let reopen = || Store::reopen(&durable, &home);
+    let contended = || {
+        assert!(matches!(
+            reopen(),
+            Err(LaunchError::KeptStore(err)) if err.kind() == io::ErrorKind::WouldBlock
+        ));
+    };
+
+    // A duplicate models the open file description a concurrent fork holds
+    // until exec. Neither it nor a failed contender owns the visit.
+    let inherited = cold.lease.try_clone().unwrap();
+    contended();
+    contended();
+    drop(cold);
+    let warm = Store {
+        home: home.clone(),
+        lease: reopen().unwrap(),
+    };
+    drop(inherited);
+    contended();
+
+    let inherited = warm.lease.try_clone().unwrap();
+    drop(warm);
+    let next = reopen().unwrap();
+    drop(inherited);
+    contended();
+    drop(next);
+}
