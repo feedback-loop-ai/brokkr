@@ -6,6 +6,7 @@
 //! last observation, and the box carries those handles, and no other, into
 //! bubblewrap ([`Boxed::launch`]).
 
+use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
@@ -113,7 +114,7 @@ impl Workspace<'_> {
             let target = namespace_path(Path::new(SANDBOX_BUNDLE));
             namespace.mount(Mount::RoBind, bundle_root, &target);
         }
-        git(&mut namespace, &mut protected, sealed, &workdir)?;
+        let git_retained = git(&mut namespace, &mut protected, sealed, &workdir)?;
         // U8a, U8h: each directory between the worktree and an artifact root
         // or a secrets store it holds is a mount of its own, so no write in the
         // box renames it, both chains pinned together, outermost first; the
@@ -140,7 +141,7 @@ impl Workspace<'_> {
             namespace.setenv(key, value);
         }
         self.finished(
-            namespace,
+            (namespace, git_retained),
             &protected,
             &views,
             (&workdir, private),
@@ -229,7 +230,7 @@ impl Workspace<'_> {
     /// hands the descriptors to bubblewrap.
     fn finished(
         &self,
-        mut namespace: Namespace,
+        (mut namespace, git_retained): (Namespace, Vec<sealed::Beneath>),
         protected: &evidence::Protected,
         views: &sealed::MountedViews,
         (workdir, private): (&Path, Private),
@@ -248,8 +249,12 @@ impl Workspace<'_> {
             }
         }
         let mut opened = views.opened(sealed)?;
-        let inner = sealed.retained().into_iter();
-        let inner = inner.chain(views.store.beneath(sealed, workdir)).collect();
+        let inner = sealed
+            .retained()
+            .into_iter()
+            .chain(git_retained)
+            .chain(views.store.beneath(sealed, workdir))
+            .collect();
         opened.extend(sealed::beneath(&opened, inner)?);
         #[cfg(test)]
         if let Some(step) = FINISHING.with_borrow_mut(Option::take) {
@@ -306,13 +311,17 @@ fn git(
     protected: &mut evidence::Protected,
     sealed: &Sealed,
     workdir: &Path,
-) -> std::io::Result<()> {
+) -> std::io::Result<Vec<sealed::Beneath>> {
     if let Some(private) = sealed.private_common() {
-        return git_private(namespace, protected, sealed, private);
+        git_private(namespace, protected, sealed, private)?;
+        return Ok(Vec::new());
     }
-    let Some(common) = sealed.common() else {
-        return Ok(());
+    refuse_commondir_in_primary(&sealed.worktree_path().join(".git"))?;
+    let Some(git) = sealed.git() else {
+        return Ok(Vec::new());
     };
+    let common = git.common().path();
+    refuse_unsafe_git_at_arm(git.dir().path(), common)?;
     let worktree = sealed.worktree_path();
     let inside = common
         .strip_prefix(worktree)
@@ -328,7 +337,155 @@ fn git(
     namespace.tmpfs(&namespace_join(&namespace_path(&seen), Path::new("hooks")));
     let config = namespace_path(&seen.join("config"));
     namespace.mount(Mount::RoBind, &common.join("config"), &config);
+    git_direction_mounts(namespace, common, &seen)
+}
+
+/// Why the workspace box refused to arm against a Git repository's metadata
+/// (decision 0164 ruling 4).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(in crate::hands) enum GitArmRefusal {
+    #[error(
+        "workspace box refused because primary Git directory carries a commondir file at '{}'",
+        path.display()
+    )]
+    PrimaryCommonDir { path: PathBuf },
+    #[error(
+        "workspace box refused because extensions.worktreeConfig is enabled in '{}'",
+        path.display()
+    )]
+    WorktreeConfigEnabled { path: PathBuf },
+}
+
+fn path_exists(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn refuse_commondir_in_primary(dir: &Path) -> std::io::Result<()> {
+    if dir.file_name() != Some(OsStr::new(".git")) {
+        return Ok(());
+    }
+    let is_dir = std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir());
+    if !is_dir {
+        return Ok(());
+    }
+    let commondir = dir.join("commondir");
+    if path_exists(&commondir)? {
+        return Err(std::io::Error::other(GitArmRefusal::PrimaryCommonDir {
+            path: commondir,
+        }));
+    }
     Ok(())
+}
+
+fn refuse_unsafe_git_at_arm(git_dir: &Path, common: &Path) -> std::io::Result<()> {
+    refuse_commondir_in_primary(git_dir)?;
+    refuse_commondir_in_primary(common)?;
+    let config = common.join("config");
+    if super::super::git::config_file_enables_worktree_config(&config)? {
+        return Err(std::io::Error::other(
+            GitArmRefusal::WorktreeConfigEnabled { path: config },
+        ));
+    }
+    Ok(())
+}
+
+fn ro_bind_if_exists(
+    namespace: &mut Namespace,
+    (common, seen): (&Path, &Path),
+    rel: &Path,
+    expected: sealed::Expected,
+    extra: &mut Vec<sealed::Beneath>,
+) -> std::io::Result<()> {
+    let host = common.join(rel);
+    if path_exists(&host)? {
+        namespace.mount(Mount::RoBind, &host, &namespace_path(&seen.join(rel)));
+        extra.push(sealed::Beneath {
+            host,
+            within: common.to_path_buf(),
+            rest: rel.to_path_buf(),
+            expected,
+        });
+    }
+    Ok(())
+}
+
+fn sorted_child_dirs(dir: &Path) -> std::io::Result<Vec<OsString>> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            names.push(entry.file_name());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn ro_bind_worktree_entries(
+    namespace: &mut Namespace,
+    dirs: (&Path, &Path),
+    extra: &mut Vec<sealed::Beneath>,
+) -> std::io::Result<()> {
+    let worktrees_rel = Path::new("worktrees");
+    for name in sorted_child_dirs(&dirs.0.join(worktrees_rel))? {
+        let wt_rel = worktrees_rel.join(&name);
+        for leaf in ["commondir", "config.worktree", "gitdir"] {
+            ro_bind_if_exists(
+                namespace,
+                dirs,
+                &wt_rel.join(leaf),
+                sealed::Expected::File,
+                extra,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn ro_bind_module_configs(
+    namespace: &mut Namespace,
+    dirs: (&Path, &Path),
+    rel_dir: &Path,
+    extra: &mut Vec<sealed::Beneath>,
+) -> std::io::Result<()> {
+    for name in sorted_child_dirs(&dirs.0.join(rel_dir))? {
+        let child_rel = rel_dir.join(&name);
+        let config_rel = child_rel.join("config");
+        if path_exists(&dirs.0.join(&config_rel))? {
+            ro_bind_if_exists(namespace, dirs, &config_rel, sealed::Expected::File, extra)?;
+            ro_bind_module_configs(namespace, dirs, &child_rel.join("modules"), extra)?;
+        } else {
+            ro_bind_module_configs(namespace, dirs, &child_rel, extra)?;
+        }
+    }
+    Ok(())
+}
+
+fn git_direction_mounts(
+    namespace: &mut Namespace,
+    common: &Path,
+    seen: &Path,
+) -> std::io::Result<Vec<sealed::Beneath>> {
+    let mut extra = Vec::new();
+    let dirs = (common, seen);
+    for (name, expected) in [
+        ("commondir", sealed::Expected::File),
+        ("config.worktree", sealed::Expected::File),
+        ("info", sealed::Expected::Dir),
+        ("gitdir", sealed::Expected::File),
+    ] {
+        ro_bind_if_exists(namespace, dirs, Path::new(name), expected, &mut extra)?;
+    }
+    ro_bind_worktree_entries(namespace, dirs, &mut extra)?;
+    ro_bind_module_configs(namespace, dirs, Path::new("modules"), &mut extra)?;
+    Ok(extra)
 }
 
 /// Decision 0138 ruling 7: bind a linked worktree's Git metadata through a

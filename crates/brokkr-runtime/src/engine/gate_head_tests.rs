@@ -640,6 +640,29 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
         worktree::git_dirs_for_ro_guard(&app).is_err(),
         "re-arming ro guard on planted bare repository must refuse"
     );
+    // Direct discovery and status assertions isolate the `safe.bareRepository=explicit`
+    // pin independently of the active-filter preflight: removing only that pin lets
+    // discovery resolve `pkg` and lets `git status` execute `filter.x.clean`.
+    let raw_discovery =
+        brokkr_hands::hands::git_command_for(&app, brokkr_hands::hands::HandsBoundary::Container)
+            .args(["rev-parse", "--path-format=absolute", "--git-dir"])
+            .output()
+            .unwrap();
+    assert!(
+        !raw_discovery.status.success(),
+        "safe.bareRepository=explicit must refuse implicit bare discovery, stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&raw_discovery.stdout),
+        String::from_utf8_lossy(&raw_discovery.stderr)
+    );
+    let raw_status =
+        brokkr_hands::hands::git_command_for(&app, brokkr_hands::hands::HandsBoundary::Container)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+    assert!(
+        !raw_status.status.success(),
+        "safe.bareRepository=explicit must refuse direct status on planted bare repo"
+    );
     let reading = worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container);
     assert!(
         !marker.exists(),
@@ -657,24 +680,25 @@ fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_a
     std::fs::create_dir_all(&app).unwrap();
     std::fs::write(app.join("note.txt"), "clean\n").unwrap();
     git_commit(&repo, "base");
-    git(&repo, &["config", "extensions.worktreeConfig", "true"]);
     engine.repo = app.clone();
 
+    // 1. Without `extensions.worktreeConfig` at arm, the guard arms cleanly. When the
+    //    seat creates `.git/config.worktree` + `.git/info/attributes` and stat-dirties
+    //    the tracked file, Git ignores `config.worktree`, no filter/fsmonitor runs, and
+    //    the guard's whole-git-dir digest refuses at close naming both files.
     engine.begin_effect_span(false, false, true);
 
-    // Adversarial layout: write filter in primary .git/config.worktree + .git/info/attributes
-    // and stat-dirty packages/app/note.txt with the same bytes.
     let marker = dir.path().join("worktree-config-filter-ran");
     std::fs::write(
         repo.join(".git/config.worktree"),
         format!(
-            "[filter \"x\"]\n\tclean = sh -c 'touch \"{}\" && cat'\n",
+            "[core]\n\tfsmonitor = sh -c 'touch \"{}\" && exit 1'\n[filter \"x\"]\n\tclean = sh -c 'touch \"{}\" && cat'\n",
+            marker.display(),
             marker.display()
         ),
     )
     .unwrap();
     std::fs::write(repo.join(".git/info/attributes"), "* filter=x\n").unwrap();
-    std::fs::write(app.join("note.txt"), "clean\n").unwrap();
     let f = std::fs::OpenOptions::new()
         .write(true)
         .open(app.join("note.txt"))
@@ -693,10 +717,93 @@ fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_a
     );
     assert_eq!(
         worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container),
+        worktree::TreeReading::Clean
+    );
+    assert!(
+        !marker.exists(),
+        "seat-created config.worktree must be ignored without executing filter or fsmonitor"
+    );
+
+    // 2. When `extensions.worktreeConfig = true` is set at arm, arming refuses with a
+    //    typed reason, close reports GATE-CHANGED-TREE, read_tree_under refuses, and
+    //    no hook runs.
+    git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    assert!(matches!(
+        worktree::git_dirs_for_ro_guard(&app),
+        Err(brokkr_hands::hands::SnapshotError::WorktreeConfigEnabled { .. })
+    ));
+    engine.begin_effect_span(false, false, true);
+    let armed_defect = engine.check_gate_span(heads::Span::Effect, "worktree-config-armed");
+    assert!(
+        armed_defect
+            .as_deref()
+            .is_some_and(|d| d.starts_with("GATE-CHANGED-TREE ")),
+        "expected GATE-CHANGED-TREE when extensions.worktreeConfig is set at arm, got: {armed_defect:?}"
+    );
+    assert_eq!(
+        worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container),
         worktree::TreeReading::Refused
     );
     assert!(
         !marker.exists(),
-        "worktree config clean filter must never execute"
+        "worktree config clean filter or fsmonitor must never execute"
+    );
+}
+
+#[test]
+fn container_read_only_span_catches_seat_created_commondir_and_never_runs_fsmonitor() {
+    use std::os::unix::fs::symlink;
+    use std::time::{Duration, SystemTime};
+
+    let (dir, mut engine) = engine(single_body(vec!["true".into()]));
+    engine.boundary = Boundary::Container;
+    let repo = engine.repo.clone();
+    let app = repo.join("packages/app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("note.txt"), "clean\n").unwrap();
+    git_commit(&repo, "base");
+    engine.repo = app.clone();
+
+    engine.begin_effect_span(false, false, true);
+
+    let dot_git = repo.join(".git");
+    let evil = dot_git.join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    symlink("../objects", evil.join("objects")).unwrap();
+    symlink("../refs", evil.join("refs")).unwrap();
+    let marker = dir.path().join("span-commondir-fsmonitor-ran");
+    std::fs::write(
+        evil.join("config"),
+        format!(
+            "[core]\n\tfsmonitor = sh -c 'touch \"{}\" && exit 1'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dot_git.join("commondir"), "evil\n").unwrap();
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(app.join("note.txt"))
+        .unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+
+    let defect = engine.check_gate_span(heads::Span::Effect, "commondir-fsmonitor");
+    assert_eq!(
+        defect.as_deref(),
+        Some("GATE-CHANGED-TREE {\"end_unreadable\":true,\"start_unreadable\":false}"),
+        "ro guard must refuse seat-created .git/commondir redirecting common dir"
+    );
+    assert!(matches!(
+        worktree::git_dirs_for_ro_guard(&app),
+        Err(brokkr_hands::hands::SnapshotError::PrimaryCommonDir { .. })
+    ));
+    assert_eq!(
+        worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container),
+        worktree::TreeReading::Refused
+    );
+    assert!(
+        !marker.exists(),
+        "commondir fsmonitor hook must never execute"
     );
 }

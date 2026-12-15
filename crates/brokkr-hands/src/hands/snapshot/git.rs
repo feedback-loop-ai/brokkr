@@ -484,6 +484,21 @@ fn is_git_lock_name(name: &OsStr) -> bool {
     name.as_bytes().ends_with(b".lock")
 }
 
+/// Skip volatile per-worktree stat caches at `worktrees/<name>/index` just as
+/// the root `index` is skipped (decision 0164 ruling 4), so a timestamp-only
+/// refresh in a linked worktree does not trip the primary checkout's guard.
+fn is_nested_worktree_index(rel: &Path, name: &OsStr) -> bool {
+    if name.as_bytes() != b"index" {
+        return false;
+    }
+    let mut parts = rel.components();
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(Component::Normal(top)), Some(Component::Normal(_)), None)
+            if top.as_bytes() == b"worktrees"
+    )
+}
+
 fn is_skipped_top_level(name: &OsStr, extra_skips: &[&str]) -> bool {
     let bytes = name.as_bytes();
     is_git_lock_name(name)
@@ -592,7 +607,7 @@ fn record_git_entry(
             },
         );
         for name in sorted_dir_names(abs)? {
-            if is_git_lock_name(&name) {
+            if is_git_lock_name(&name) || is_nested_worktree_index(rel, &name) {
                 continue;
             }
             record_git_entry(&abs.join(&name), make_key, &rel.join(&name), entries)?;

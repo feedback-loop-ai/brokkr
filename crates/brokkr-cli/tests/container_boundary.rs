@@ -1188,7 +1188,7 @@ fn bin_different_owner(root: &Path) -> PathBuf {
         &git_link,
         format!(
             "#!/bin/sh\nexec env GIT_TEST_ASSUME_DIFFERENT_OWNER=1 '{}' \"$@\"\n",
-            real_git.display()
+            real_git.to_string_lossy().replace('\'', "'\\''")
         ),
     )
     .unwrap();

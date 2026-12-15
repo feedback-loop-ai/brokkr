@@ -53,6 +53,10 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     let boxed = boxed.unwrap();
     let common = main.join(".git");
     let config = common.join("config");
+    let info = common.join("info");
+    let git_dir = common.join("worktrees/linked");
+    let wt_commondir = git_dir.join("commondir");
+    let wt_gitdir = git_dir.join("gitdir");
     let (home, tmp) = (
         dir.path().join("scratch/home"),
         dir.path().join("scratch/tmp"),
@@ -62,7 +66,19 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     // through, in the call's held scratch (#1091 ar7).
     let etc = ["passwd", "group", "hosts", "nsswitch.conf"]
         .map(|name| dir.path().join("scratch/etc").join(name));
-    let mounted = [&linked, &common, &tools, &pad, &layer, &config, &home, &tmp];
+    let mounted = [
+        &linked,
+        &common,
+        &tools,
+        &pad,
+        &layer,
+        &config,
+        &info,
+        &wt_commondir,
+        &wt_gitdir,
+        &home,
+        &tmp,
+    ];
     let mounted: Vec<&PathBuf> = mounted.into_iter().chain(&etc).collect();
     assert_eq!(held, mounted);
     let raw = boxed.argv().join(" ");
@@ -72,9 +88,20 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
         l = layer.display()
     );
     assert!(raw.contains(&lower), "{lower}: {raw}");
-    let git_dir = common.join("worktrees/linked");
     let sealed = [
-        &linked, &git_dir, &common, &tools, &pad, &absent, &layer, &config, &home, &tmp,
+        &linked,
+        &git_dir,
+        &common,
+        &tools,
+        &pad,
+        &absent,
+        &layer,
+        &config,
+        &info,
+        &wt_commondir,
+        &wt_gitdir,
+        &home,
+        &tmp,
     ];
     let sealed: Vec<&PathBuf> = sealed.into_iter().chain(&etc).collect();
     let named: Vec<PathBuf> = (boxed.argv().windows(2))

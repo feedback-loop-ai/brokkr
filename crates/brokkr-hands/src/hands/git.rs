@@ -126,10 +126,15 @@ pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
 /// - `core.attributesFile=/dev/null`: block per-user or custom attributes files
 /// - `core.bigFileThreshold=512m`: prevent repo-local thresholds from marking text diffs binary
 /// - `core.excludesFile=/dev/null`: block per-user or custom excludes files
+/// - `core.fsmonitor=false`: never invoke a repository-configured fsmonitor hook
+/// - `core.hooksPath=/dev/null`: never invoke repository-configured hooks
 /// - `core.quotePath=true`: deterministic path quoting (plumbing callers may override)
+/// - `core.useBuiltinFSMonitor=false`: disable builtin fsmonitor daemon
+/// - `core.useReplaceRefs=false`: never resolve git replace refs
 /// - `color.ui=false`, `color.diff=false`, `color.status=false`: suppress ANSI colors
 /// - `diff.algorithm=myers`: deterministic diff algorithm
 /// - `diff.context=3`: deterministic unified hunk context lines
+/// - `diff.default.binary=false`: prevent repo-local default diff driver from marking text diffs binary
 /// - `diff.dstPrefix=b/`: deterministic destination path prefix
 /// - `diff.ignoreSubmodules=none`: never hide submodule changes
 /// - `diff.indentHeuristic=true`: deterministic hunk alignment
@@ -147,7 +152,7 @@ pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
 /// - `status.relativePaths=false`: keep status paths relative to checkout root
 /// - `status.renames=false`: never pair renames in status
 /// - `status.showUntrackedFiles=normal`: deterministic default untracked listing
-const SCRUBBED_GIT_CONFIG_ARGS: [&str; 56] = [
+const SCRUBBED_GIT_CONFIG_ARGS: [&str; 66] = [
     "-c",
     "safe.bareRepository=explicit",
     "-c",
@@ -159,7 +164,15 @@ const SCRUBBED_GIT_CONFIG_ARGS: [&str; 56] = [
     "-c",
     "core.excludesFile=/dev/null",
     "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
     "core.quotePath=true",
+    "-c",
+    "core.useBuiltinFSMonitor=false",
+    "-c",
+    "core.useReplaceRefs=false",
     "-c",
     "color.ui=false",
     "-c",
@@ -170,6 +183,8 @@ const SCRUBBED_GIT_CONFIG_ARGS: [&str; 56] = [
     "diff.algorithm=myers",
     "-c",
     "diff.context=3",
+    "-c",
+    "diff.default.binary=false",
     "-c",
     "diff.dstPrefix=b/",
     "-c",
@@ -476,6 +491,113 @@ pub(super) fn parse_git_dirs(git: &[u8], common: &[u8]) -> (Option<PathBuf>, Opt
         (Some(git), Some(common)) => (Some(git), Some(common)),
         _ => (None, None),
     }
+}
+
+/// Pin an engine Git invocation to the arm-time `worktree`, `git_dir`, and
+/// `common_dir` so a seat-written `.git/commondir` file cannot redirect
+/// config, refs, or objects (decision 0164 ruling 4).
+///
+/// Measured on Git 2.53.0: with `.git/commondir` pointing to `evil` (carrying
+/// `evil/objects -> ../objects`, `evil/refs -> ../refs`, and `evil/config`
+/// with `[core] fsmonitor`), passing `--git-dir <git_dir> --work-tree
+/// <worktree>` and `GIT_COMMON_DIR=<common_dir>` causes `git rev-parse
+/// --path-format=absolute --git-common-dir` to report `<common_dir>`, omits
+/// `evil/config` from `git config --show-scope --list`, and runs `git status
+/// --porcelain` without invoking `evil/config`'s `core.fsmonitor` even when
+/// `-c core.fsmonitor=false` is omitted.
+///
+/// Because `--git-dir` marks the repository explicit in Git (bypassing
+/// implicit discovery's `safe.directory` check), callers enforcing ownership
+/// verify repository trust before pinning.
+pub fn pin_git_dirs(cmd: &mut Command, worktree: &Path, git_dir: &Path, common_dir: &Path) {
+    cmd.arg("--git-dir")
+        .arg(git_dir)
+        .arg("--work-tree")
+        .arg(worktree)
+        .env("GIT_COMMON_DIR", common_dir);
+}
+
+fn config_record_key(record: &[u8]) -> &[u8] {
+    match record.iter().position(|&b| b == b'\n') {
+        Some(pos) => &record[..pos],
+        None => record,
+    }
+}
+
+fn is_git_bool_enabled(record: &[u8]) -> bool {
+    let Some(pos) = record.iter().position(|&b| b == b'\n') else {
+        return true;
+    };
+    let value = &record[pos + 1..];
+    !(value.is_empty()
+        || value.eq_ignore_ascii_case(b"false")
+        || value.eq_ignore_ascii_case(b"no")
+        || value.eq_ignore_ascii_case(b"off")
+        || value == b"0")
+}
+
+/// Whether `git config --null --list` output (with or without `--show-scope`)
+/// enables `extensions.worktreeConfig` or already loaded any `worktree`-scoped
+/// entry (decision 0164 ruling 4).
+///
+/// Measured on Git 2.53.0: when `extensions.worktreeConfig` is absent or false
+/// in repository config, Git ignores `.git/config.worktree` completely
+/// (neither `git config --show-scope --list` nor `git status --porcelain`
+/// reads it). When enabled (including as a bare key or with
+/// `core.repositoryformatversion = 0`), `-c extensions.worktreeConfig=false`
+/// does not stop Git from loading `config.worktree`, so engine reads refuse
+/// whenever it is enabled.
+pub fn worktree_config_enabled(config_null_list: &[u8], with_scope: bool) -> bool {
+    let mut enabled = false;
+    let fields: Vec<&[u8]> = config_null_list.split(|&b| b == 0).collect();
+    if with_scope {
+        for &[scope, record] in fields.as_chunks::<2>().0 {
+            if scope == b"worktree" {
+                return true;
+            }
+            if config_record_key(record) == b"extensions.worktreeconfig" {
+                enabled = is_git_bool_enabled(record);
+            }
+        }
+        return enabled;
+    }
+    for record in fields {
+        if config_record_key(record) == b"extensions.worktreeconfig" {
+            enabled = is_git_bool_enabled(record);
+        }
+    }
+    enabled
+}
+
+/// Whether repository `config` enables `extensions.worktreeConfig`
+/// (decision 0164 ruling 4). A missing file returns `Ok(false)`; an
+/// unreadable or syntactically invalid config fails closed.
+pub(super) fn config_file_enables_worktree_config(config: &Path) -> std::io::Result<bool> {
+    if matches!(
+        std::fs::symlink_metadata(config),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Ok(false);
+    }
+    let out = output(scrubbed_git_command("git").args([
+        OsStr::new("config"),
+        OsStr::new("--file"),
+        config.as_os_str(),
+        OsStr::new("--includes"),
+        OsStr::new("--null"),
+        OsStr::new("--list"),
+    ]))?;
+    if !out.status.success() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "git config could not read '{}': {}",
+                config.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(worktree_config_enabled(&out.stdout, false))
 }
 
 #[cfg(test)]

@@ -159,13 +159,18 @@ fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
 
     let isolated = scrubbed_git_command_with_env("git", inherited, ConfigScope::Isolated);
     let iso_envs: Vec<_> = isolated.get_envs().collect();
-    let expected_home = empty_git_home().as_os_str();
+    let expected_home_path = empty_git_home();
+    let expected_home = expected_home_path.as_os_str();
     assert!(expected_home != OsStr::new("/tmp/host-home"));
-    assert!(empty_git_home().is_dir());
-    assert!(std::fs::read_dir(empty_git_home())
-        .unwrap()
-        .next()
-        .is_none());
+    if expected_home_path == Path::new("/dev/null") {
+        assert!(!expected_home_path.is_dir());
+    } else {
+        assert!(expected_home_path.is_dir());
+        assert!(std::fs::read_dir(expected_home_path)
+            .unwrap()
+            .next()
+            .is_none());
+    }
     assert!(iso_envs.contains(&(OsStr::new("PATH"), Some(OsStr::new("/usr/bin")))));
     assert!(iso_envs.contains(&(OsStr::new("HOME"), Some(expected_home))));
     assert!(iso_envs.contains(&(OsStr::new("XDG_CONFIG_HOME"), Some(expected_home))));
@@ -336,4 +341,166 @@ fn empty_git_home_reuses_owner_only_dir_and_refuses_tampered_paths() {
     assert!(!is_empty_dir(Err(std::io::Error::from(
         ErrorKind::PermissionDenied
     ))));
+}
+
+#[test]
+fn pin_git_dirs_overrides_planted_commondir_and_hardening_blocks_fsmonitor_hook() {
+    use std::os::unix::fs::symlink;
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+    };
+    run(&["init", "-q"]);
+    run(&["config", "user.email", "test@example.invalid"]);
+    run(&["config", "user.name", "Test"]);
+    std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
+    run(&["add", "tracked.txt"]);
+    run(&["commit", "-q", "-m", "base"]);
+
+    let dot_git = repo.join(".git");
+    let evil = dot_git.join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    symlink("../objects", evil.join("objects")).unwrap();
+    symlink("../refs", evil.join("refs")).unwrap();
+    let marker = dir.path().join("fsmonitor-pwned");
+    std::fs::write(
+        evil.join("config"),
+        format!(
+            "[core]\n\tfsmonitor = sh -c 'touch \"{}\" && exit 1'\n[custom]\n\tkey = from-evil\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dot_git.join("commondir"), "evil\n").unwrap();
+
+    // Stat-dirty tracked file so `git status` invokes fsmonitor if not blocked.
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(repo.join("tracked.txt"))
+        .unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+
+    // 1. Even WITHOUT `-c core.fsmonitor=false`, `pin_git_dirs` (`--git-dir` +
+    //    `--work-tree` + `GIT_COMMON_DIR`) overrides `.git/commondir`.
+    let mut pinned = Command::new("git");
+    pinned
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    pin_git_dirs(&mut pinned, &repo, &dot_git, &dot_git);
+    let common_out = pinned
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .unwrap();
+    assert!(common_out.status.success());
+    assert_eq!(
+        parse_git_directory(&common_out.stdout).unwrap(),
+        dot_git.canonicalize().unwrap()
+    );
+
+    let mut pinned_cfg = Command::new("git");
+    pinned_cfg
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    pin_git_dirs(&mut pinned_cfg, &repo, &dot_git, &dot_git);
+    let cfg_out = pinned_cfg
+        .args(["config", "--show-scope", "--list"])
+        .output()
+        .unwrap();
+    assert!(cfg_out.status.success());
+    let cfg_text = String::from_utf8_lossy(&cfg_out.stdout);
+    assert!(!cfg_text.contains("from-evil"), "{cfg_text}");
+
+    let mut pinned_status = Command::new("git");
+    pinned_status
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    pin_git_dirs(&mut pinned_status, &repo, &dot_git, &dot_git);
+    let st_out = pinned_status
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(st_out.status.success());
+    assert!(!marker.exists(), "pin_git_dirs must prevent evil fsmonitor");
+
+    // 2. Unconditional hardening in `git_command_for` blocks fsmonitor even without pinning.
+    let status = git_command_for(&repo, crate::hands::HandsBoundary::Namespace)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    assert!(
+        !marker.exists(),
+        "unconditional core.fsmonitor=false must block evil fsmonitor"
+    );
+}
+
+#[test]
+fn worktree_config_enabled_classifies_booleans_scopes_and_config_files() {
+    assert!(!worktree_config_enabled(b"", false));
+    assert!(!worktree_config_enabled(b"core.bare\nfalse\0", false));
+    assert!(worktree_config_enabled(
+        b"extensions.worktreeconfig\0",
+        false
+    ));
+    assert!(worktree_config_enabled(
+        b"extensions.worktreeconfig\ntrue\0",
+        false
+    ));
+    assert!(!worktree_config_enabled(
+        b"extensions.worktreeconfig\ntrue\0extensions.worktreeconfig\nfalse\0",
+        false
+    ));
+    for falsy in [b"".as_slice(), b"false", b"FALSE", b"no", b"off", b"0"] {
+        let mut buf = b"extensions.worktreeconfig\n".to_vec();
+        buf.extend_from_slice(falsy);
+        buf.push(0);
+        assert!(!worktree_config_enabled(&buf, false), "falsy={falsy:?}");
+    }
+
+    assert!(!worktree_config_enabled(b"local\0core.bare\nfalse\0", true));
+    assert!(worktree_config_enabled(
+        b"local\0extensions.worktreeconfig\ntrue\0",
+        true
+    ));
+    assert!(worktree_config_enabled(
+        b"worktree\0custom.key\nval\0",
+        true
+    ));
+    assert!(!worktree_config_enabled(
+        b"local\0extensions.worktreeconfig\ntrue\0local\0extensions.worktreeconfig\nfalse\0",
+        true
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!config_file_enables_worktree_config(&dir.path().join("missing")).unwrap());
+    let plain = dir.path().join("plain");
+    std::fs::write(&plain, "[core]\n\tbare = false\n").unwrap();
+    assert!(!config_file_enables_worktree_config(&plain).unwrap());
+
+    let enabled = dir.path().join("enabled");
+    std::fs::write(&enabled, "[extensions]\n\tworktreeConfig\n").unwrap();
+    assert!(config_file_enables_worktree_config(&enabled).unwrap());
+
+    let included = dir.path().join("extra.cfg");
+    std::fs::write(&included, "[extensions]\n\tworktreeConfig = yes\n").unwrap();
+    let via_include = dir.path().join("via_include");
+    std::fs::write(&via_include, "[include]\n\tpath = extra.cfg\n").unwrap();
+    assert!(config_file_enables_worktree_config(&via_include).unwrap());
+
+    let broken = dir.path().join("broken");
+    std::fs::write(&broken, "[broken\n").unwrap();
+    let err = config_file_enables_worktree_config(&broken).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 }

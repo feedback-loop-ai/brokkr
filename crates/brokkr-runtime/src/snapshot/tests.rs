@@ -1229,7 +1229,10 @@ fn classify_content_filters_handles_scopes_sentinels_and_non_utf8_keys() {
         ContentFilterCheck::CheckAmbient(expected_ambient.clone())
     );
     assert_eq!(
-        first_bound_ambient_filter(b"a.txt\0filter\0unspecified\0", &expected_ambient),
+        first_bound_ambient_filter(
+            b"a.txt\0text\0auto\0a.txt\0filter\0unspecified\0",
+            &expected_ambient
+        ),
         None
     );
     assert_eq!(
@@ -1835,6 +1838,7 @@ fn preflight_ignores_invalid_host_config_without_bound_filter_and_refuses_typed_
     let plain_repo = dir.path().join("plain-repo");
     std::fs::create_dir(&plain_repo).unwrap();
     init_repo_without_identity(&plain_repo);
+    std::fs::write(plain_repo.join(".gitattributes"), "*.txt text=auto\n").unwrap();
     std::fs::write(plain_repo.join("app.txt"), "hello\n").unwrap();
     assert!(refuse_bound_host_content_filters_with(
         || git_in_worktree(&plain_repo),
@@ -1909,5 +1913,61 @@ fn preflight_ignores_invalid_host_config_without_bound_filter_and_refuses_typed_
     assert!(
         matches!(set_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.set.clean"),
         "expected ContentFilterConfigured(filter.set.clean), got {set_err:?}"
+    );
+}
+
+#[test]
+fn preflight_refuses_sentinel_filter_driver_names_unset_and_unspecified() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_cmd = |repo: &Path, cfg: &Path| {
+        let mut cmd = git_in_worktree(repo);
+        cmd.env_remove("GIT_CONFIG_SYSTEM")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", cfg);
+        cmd
+    };
+
+    // Repo with literal `asset.bin filter=unset` and global `filter.unset.clean` -> refused.
+    let unset_cfg = dir.path().join("unset.gitconfig");
+    std::fs::write(&unset_cfg, "[filter \"unset\"]\n\tclean = cat\n").unwrap();
+    let unset_repo = dir.path().join("unset-repo");
+    std::fs::create_dir(&unset_repo).unwrap();
+    init_repo_without_identity(&unset_repo);
+    std::fs::write(
+        unset_repo.join(".gitattributes"),
+        "asset.bin filter=unset\n",
+    )
+    .unwrap();
+    std::fs::write(unset_repo.join("asset.bin"), "data\n").unwrap();
+    let unset_err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&unset_repo),
+        || host_cmd(&unset_repo, &unset_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(unset_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.unset.clean"),
+        "expected ContentFilterConfigured(filter.unset.clean), got {unset_err:?}"
+    );
+
+    // 7. Repo with literal `asset.bin filter=unspecified` and global `filter.unspecified.clean` -> refused.
+    let unspec_cfg = dir.path().join("unspec.gitconfig");
+    std::fs::write(&unspec_cfg, "[filter \"unspecified\"]\n\tclean = cat\n").unwrap();
+    let unspec_repo = dir.path().join("unspec-repo");
+    std::fs::create_dir(&unspec_repo).unwrap();
+    init_repo_without_identity(&unspec_repo);
+    std::fs::write(
+        unspec_repo.join(".gitattributes"),
+        "asset.bin filter=unspecified\n",
+    )
+    .unwrap();
+    std::fs::write(unspec_repo.join("asset.bin"), "data\n").unwrap();
+    let unspec_err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&unspec_repo),
+        || host_cmd(&unspec_repo, &unspec_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(unspec_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.unspecified.clean"),
+        "expected ContentFilterConfigured(filter.unspecified.clean), got {unspec_err:?}"
     );
 }

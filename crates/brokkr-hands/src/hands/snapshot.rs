@@ -50,6 +50,16 @@ pub enum SnapshotError {
     NotADirectory { path: PathBuf },
     #[error("workspace snapshot entry {} ceased to be a regular file before read", path.display())]
     NotRegularFile { path: PathBuf },
+    #[error(
+        "read-only guard refused because primary git directory carries a commondir file at {}",
+        path.display()
+    )]
+    PrimaryCommonDir { path: PathBuf },
+    #[error(
+        "read-only guard refused because extensions.worktreeConfig is enabled at {}",
+        path.display()
+    )]
+    WorktreeConfigEnabled { path: PathBuf },
     #[error("workspace snapshot I/O failure at {}: {source}", path.display())]
     Io {
         path: PathBuf,

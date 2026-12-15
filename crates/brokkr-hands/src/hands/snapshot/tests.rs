@@ -1919,3 +1919,78 @@ fn snapshot_whole_git_dir_catches_worktree_config_attributes_sparse_checkout_and
     );
     assert_eq!(parse_gitfile_target(Path::new("/work"), b"bad\n"), None);
 }
+
+#[test]
+fn snapshot_skips_nested_worktree_index_on_timestamp_refresh_and_catches_seat_created_git_files() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main");
+    let linked = dir.path().join("linked");
+    fs::create_dir(&main).unwrap();
+    init_git_repo(&main);
+    fs::write(main.join("tracked.txt"), "hello\n").unwrap();
+    run_git(&main, &["add", "tracked.txt"]);
+    run_git(&main, &["commit", "-q", "-m", "seed"]);
+    run_git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            linked.to_str().unwrap(),
+            "-b",
+            "linked-branch",
+        ],
+    );
+
+    let git_dir = main.join(".git");
+    let nested_index = git_dir.join("worktrees/linked/index");
+    let before_bytes = fs::read(&nested_index).unwrap();
+    let base = explicit_snapshot(&main, &main, &git_dir, &git_dir).unwrap();
+
+    // Timestamp-only refresh in the linked worktree rewrites `.git/worktrees/linked/index`.
+    let tracked = fs::OpenOptions::new()
+        .write(true)
+        .open(linked.join("tracked.txt"))
+        .unwrap();
+    tracked
+        .set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+    run_git(&linked, &["status", "--porcelain"]);
+    let after_bytes = fs::read(&nested_index).unwrap();
+    assert_ne!(
+        before_bytes, after_bytes,
+        "linked worktree status must refresh nested index bytes"
+    );
+
+    let after_refresh = explicit_snapshot(&main, &main, &git_dir, &git_dir).unwrap();
+    assert!(
+        base.diff(&after_refresh).is_none(),
+        "nested worktrees/<name>/index refresh must not trip primary guard: {:?}",
+        base.diff(&after_refresh)
+    );
+
+    // Non-index files under worktrees/<name> and seat-created commondir/config.worktree still trip.
+    for (rel, content) in [
+        (
+            "worktrees/linked/config.worktree",
+            "[core]\n\tbare = false\n",
+        ),
+        ("config.worktree", "[core]\n\tfsmonitor = true\n"),
+        ("commondir", ".\n"),
+    ] {
+        let target = git_dir.join(rel);
+        fs::write(&target, content).unwrap();
+        let mutated = explicit_snapshot(&main, &main, &git_dir, &git_dir).unwrap();
+        let diff = base
+            .diff(&mutated)
+            .unwrap_or_else(|| panic!("expected diff for {rel}"));
+        assert!(
+            diff.all_paths().iter().any(|p| p.ends_with(rel)),
+            "expected diff naming {rel}, got {:?}",
+            diff.all_paths()
+        );
+        fs::remove_file(&target).unwrap();
+    }
+}

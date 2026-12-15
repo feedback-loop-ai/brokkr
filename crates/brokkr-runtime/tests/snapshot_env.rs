@@ -178,7 +178,7 @@ fn opted_in_snapshot_reads_head_and_ships_under_dubious_ownership() {
         &shim,
         format!(
             "#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '{}' \"$@\"\n",
-            real_git.display()
+            real_git.to_string_lossy().replace('\'', "'\\''")
         ),
     )
     .unwrap();

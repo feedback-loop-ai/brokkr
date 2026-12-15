@@ -687,7 +687,7 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
                  --ro-bind-fd <fd> /etc/nsswitch.conf \
                  --bind-fd <fd> {SANDBOX_HOME} --bind-fd <fd> /tmp --bind-fd <fd> {w} \
                  {bundle} --bind-fd <fd> {c} --tmpfs {c}/hooks \
-                 --ro-bind-fd <fd> {c}/config --bind-fd <fd> {w}/.forge {overlay} \
+                 --ro-bind-fd <fd> {c}/config --ro-bind-fd <fd> {c}/info                  --ro-bind-fd <fd> {c}/worktrees/work/commondir                  --ro-bind-fd <fd> {c}/worktrees/work/gitdir                  --bind-fd <fd> {w}/.forge {overlay} \
                  --ro-bind /dev/null {k}/credentials.toml --ro-bind-fd <fd> {h}/tools \
                  --bind-fd <fd> {h}/pad {exec} \
                  --ro-bind-fd <fd> {w}/.forge/artifacts --setenv HOME {SANDBOX_HOME} \

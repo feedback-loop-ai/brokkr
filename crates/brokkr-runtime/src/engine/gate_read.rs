@@ -36,9 +36,7 @@ mod patch_file;
 
 use super::input::{spelled, RunPath, Unspelled};
 
-use crate::snapshot::{
-    apply_git_hardening, refuse_active_content_filters, run_with_stdin, verify_repository,
-};
+use crate::snapshot::{refuse_active_content_filters, run_with_stdin, verify_repository};
 
 /// Fail-closed dispatch refusal when a journaled delta `gate_read` plan no
 /// longer matches the live worktree HEAD or cleanliness (decision 0109;
@@ -262,9 +260,6 @@ pub(super) use super::worktree::GitTrust;
 /// gate-read paths.
 fn git_cmd(repo: &Path, trust: GitTrust) -> Command {
     let mut cmd = super::worktree::git_command(repo, trust);
-    if trust == GitTrust::Ownership {
-        apply_git_hardening(&mut cmd);
-    }
     cmd.env("GIT_NO_LAZY_FETCH", "1");
     cmd
 }
@@ -313,12 +308,20 @@ pub(super) fn is_worktree_clean(repo: &Path, trust: GitTrust) -> bool {
 /// Filter preflight must precede Git's first worktree inspection. In particular,
 /// disabling global attributes still leaves repository attributes active.
 fn observe_worktree(repo: &Path, trust: GitTrust, allow_forge: bool) -> WorktreeState {
-    if check_content_filters(repo, trust).is_err() {
+    let Ok(pinned) = super::worktree::resolve_pinned_checkout(repo, trust) else {
+        return WorktreeState::Unreadable;
+    };
+    let pinned_cmd = || {
+        let mut cmd = super::worktree::pinned_git_command(repo, trust, &pinned);
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        cmd
+    };
+    if refuse_active_content_filters(pinned_cmd).is_err() {
         return WorktreeState::Unreadable;
     }
-    let run_git = |args: &[&str]| git_cmd(repo, trust).args(args).output().ok();
+    let run_git = |args: &[&str]| pinned_cmd().args(args).output().ok();
     let check_ignore = |stdin: &[u8]| {
-        let mut cmd = git_cmd(repo, trust);
+        let mut cmd = pinned_cmd();
         cmd.args(CHECK_IGNORE_ARGS);
         run_with_stdin(cmd, stdin).ok()
     };
@@ -356,12 +359,11 @@ fn observe_submodules(
     };
     let top = repo.join(OsStr::from_bytes(top.strip_suffix(b"\n").unwrap_or(&top)));
     for path in gitlinks {
-        let submodule = top.join(OsStr::from_bytes(path));
-        match submodule.join(".git").symlink_metadata() {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return WorktreeState::Unreadable,
-            Ok(_) => {}
-        }
+        let submodule = match super::worktree::populated_submodule(&top, path) {
+            Ok(Some(sub)) => sub,
+            Ok(None) => continue,
+            Err(()) => return WorktreeState::Unreadable,
+        };
         if verify_repository(&submodule, preflight_git(&submodule, trust)).is_err() {
             return WorktreeState::Unreadable;
         }

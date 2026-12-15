@@ -883,6 +883,69 @@ fn write_hostile_env_files(
     )
 }
 
+fn configure_hostile_local_git(repo: &Path, root: &Path, since: &str, head: &str) {
+    for (k, v) in [
+        ("diff.interHunkContext", "80"),
+        ("diff.orderFile", "/nonexistent/local-order"),
+        ("diff.context", "40"),
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.renames", "true"),
+        ("diff.algorithm", "histogram"),
+        ("diff.relative", "true"),
+        ("core.quotePath", "false"),
+        ("color.ui", "always"),
+        ("color.diff", "always"),
+        ("color.status", "always"),
+        ("core.bigFileThreshold", "1"),
+        ("core.abbrev", "40"),
+        ("diff.statNameWidth", "10"),
+        ("diff.statGraphWidth", "5"),
+        ("diff.srcPrefix", "OLD/"),
+        ("diff.dstPrefix", "NEW/"),
+        ("diff.default.binary", "true"),
+    ] {
+        git(repo, &["config", "--local", k, v]);
+    }
+    let hostile_attr = root.join("hostile.gitattributes");
+    std::fs::write(&hostile_attr, "* -diff\n").unwrap();
+    let positive_binary = std::process::Command::new("git")
+        .current_dir(repo)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args([
+            "-c",
+            "diff.orderFile=/dev/null",
+            "-c",
+            "diff.default.binary=false",
+            "-c",
+            "core.bigFileThreshold=512m",
+            "-c",
+            &format!("core.attributesFile={}", hostile_attr.display()),
+            "diff",
+            "--numstat",
+            since,
+            head,
+        ])
+        .output()
+        .unwrap();
+    assert!(positive_binary.status.success());
+    assert!(
+        String::from_utf8_lossy(&positive_binary.stdout).starts_with("-\t-\t"),
+        "positive control: -diff rule must turn diff binary when unpinned, got: {:?}",
+        String::from_utf8_lossy(&positive_binary.stdout)
+    );
+    git(
+        repo,
+        &[
+            "config",
+            "--local",
+            "core.attributesFile",
+            hostile_attr.to_str().unwrap(),
+        ],
+    );
+}
+
 fn seed_hostile_read_fixture() -> HostileReadFixture {
     let (repo_dir, repo, _) = init_repo_on_main();
     let note = "app/note.txt";
@@ -922,28 +985,7 @@ fn seed_hostile_read_fixture() -> HostileReadFixture {
                 && carried_findings.iter().map(|f| f.line()).collect::<Vec<_>>() == [Some(21)]
     ));
 
-    for (k, v) in [
-        ("diff.interHunkContext", "80"),
-        ("diff.orderFile", "/nonexistent/local-order"),
-        ("diff.context", "40"),
-        ("diff.noprefix", "true"),
-        ("diff.mnemonicPrefix", "true"),
-        ("diff.renames", "true"),
-        ("diff.algorithm", "histogram"),
-        ("diff.relative", "true"),
-        ("core.quotePath", "false"),
-        ("color.ui", "always"),
-        ("color.diff", "always"),
-        ("color.status", "always"),
-        ("core.bigFileThreshold", "1"),
-        ("core.abbrev", "40"),
-        ("diff.statNameWidth", "10"),
-        ("diff.statGraphWidth", "5"),
-        ("diff.srcPrefix", "OLD/"),
-        ("diff.dstPrefix", "NEW/"),
-    ] {
-        git(&repo, &["config", "--local", k, v]);
-    }
+    configure_hostile_local_git(&repo, repo_dir.path(), &since, &head);
 
     let (filter_dir, filter_repo, _) = init_repo_on_main();
     std::fs::write(filter_repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
@@ -1093,7 +1135,20 @@ fn gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env() {
         }
     );
 
-    // 3. System attributes file is disabled by GIT_ATTR_NOSYSTEM=1.
+    // 3. System attributes file is disabled by GIT_ATTR_NOSYSTEM=1 (with a positive
+    //    control proving this Git version actually supports `git var GIT_ATTR_SYSTEM`).
+    let sys_attr_enabled = std::process::Command::new("git")
+        .current_dir(&app)
+        .env_remove("GIT_ATTR_NOSYSTEM")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["var", "GIT_ATTR_SYSTEM"])
+        .output()
+        .unwrap();
+    assert!(
+        sys_attr_enabled.status.success() && !sys_attr_enabled.stdout.is_empty(),
+        "positive control: git var GIT_ATTR_SYSTEM must succeed without GIT_ATTR_NOSYSTEM"
+    );
     let sys_attr =
         brokkr_hands::hands::git_command_for(&app, brokkr_hands::hands::HandsBoundary::Namespace)
             .args(["var", "GIT_ATTR_SYSTEM"])

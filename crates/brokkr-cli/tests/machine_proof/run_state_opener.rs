@@ -174,6 +174,7 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-hands/src/hands/namespace/sources/host.rs", "mount_table", "File::open(", "/proc/self/mountinfo: no run state's folder"),
     ("brokkr-hands/src/hands/namespace/sources/host.rs", "readable", "fs::open(", "a regular file reopened through its own path handle: not a folder"),
     ("brokkr-hands/src/hands/namespace/sources/host.rs", "root", "fs::open(", "the host's `/`, every observation's start: no run state's folder"),
+    ("brokkr-hands/src/hands/namespace/workspace.rs", "sorted_child_dirs", "read_dir(", "lists `worktrees/` and `modules/` inside the sealed Git common directory to bind direction-bearing metadata read-only: no run state's folder"),
     ("brokkr-hands/src/hands/private_common/fs_ops.rs", "copy_dir_fd_checked", "create_dir_all(", "a subdirectory of a private Git store staged under TMPDIR: no run state's folder"),
     ("brokkr-hands/src/hands/private_common/fs_ops.rs", "copy_file_at_nofollow", "openat(", "a source file opened with `O_NOFOLLOW | O_NONBLOCK` beneath an `O_NOFOLLOW`-verified Git directory fd during private store staging: no run state's folder"),
     ("brokkr-hands/src/hands/private_common/fs_ops.rs", "ensure_dir_at", "mkdirat(", "a subdirectory (`objects`, `objects/info`) created inside the `O_NOFOLLOW`-verified private Git store fd during reclaim: no run state's folder"),

@@ -694,7 +694,7 @@ fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
     std::fs::write(rel_wt.join(".git"), "gitdir: ../repo/.git\r\n").unwrap();
     assert_eq!(
         expected_enclosing_git_dir(&rel_wt).unwrap(),
-        repo.join(".git")
+        (repo.join(".git"), false)
     );
 
     let bad_wt = root.join("bad-gitfile-wt");
@@ -926,7 +926,7 @@ pub(crate) fn foreign_owner_git_path(bin_dir: &Path) -> std::ffi::OsString {
         &wrapper,
         format!(
             "#!/bin/sh\nexec env GIT_TEST_ASSUME_DIFFERENT_OWNER=1 '{}' \"$@\"\n",
-            real_git.trim()
+            real_git.trim().replace('\'', "'\\''")
         ),
     )
     .unwrap();
@@ -937,4 +937,303 @@ pub(crate) fn foreign_owner_git_path(bin_dir: &Path) -> std::ffi::OsString {
         path.push(existing);
     }
     path
+}
+
+#[test]
+fn adversarial_commondir_fsmonitor_layout_refuses_and_never_runs() {
+    use std::os::unix::fs::symlink;
+    use std::time::{Duration, SystemTime};
+
+    // 1. Adversarial `commondir` layout: `.git/commondir` -> `evil`, `evil/{objects,refs}`
+    //    symlinks, `evil/config` carrying `[core] fsmonitor`, plus stat-dirty tracked file.
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("commondir-repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
+    let _head = git_commit(&repo, "base");
+
+    // Arm a PanelSpan BEFORE the seat plants `.git/commondir`.
+    let mut span =
+        crate::engine::carry::record::PanelSpan::open_under(&repo, HandsBoundary::Namespace);
+    assert_eq!(span.tree.at_start, TreeReading::Clean);
+
+    let dot_git = repo.join(".git");
+    let evil = dot_git.join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    symlink("../objects", evil.join("objects")).unwrap();
+    symlink("../refs", evil.join("refs")).unwrap();
+    let cd_marker = dir.path().join("commondir-fsmonitor-ran");
+    std::fs::write(
+        evil.join("config"),
+        format!(
+            "[core]\n\tfsmonitor = sh -c 'touch \"{}\" && exit 1'\n",
+            cd_marker.display()
+        ),
+    )
+    .unwrap();
+    let commondir_file = dot_git.join("commondir");
+    std::fs::write(&commondir_file, "evil\n").unwrap();
+    let tracked = std::fs::OpenOptions::new()
+        .write(true)
+        .open(repo.join("tracked.txt"))
+        .unwrap();
+    tracked
+        .set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+
+    // Closing the armed span refuses and never runs the hook.
+    span.close_under(&repo, HandsBoundary::Namespace);
+    assert_eq!(span.tree.at_end, TreeReading::Refused);
+    assert_eq!(
+        read_tree_under(&repo, HandsBoundary::Namespace),
+        TreeReading::Refused
+    );
+    assert_eq!(
+        read_tree_under(&repo, HandsBoundary::Container),
+        TreeReading::Refused
+    );
+    let ro_err = git_dirs_for_ro_guard(&repo).unwrap_err();
+    assert!(
+        matches!(ro_err, SnapshotError::PrimaryCommonDir { ref path } if path == &dot_git.canonicalize().unwrap().join("commondir")),
+        "expected PrimaryCommonDir, got {ro_err:?}"
+    );
+    assert!(
+        ro_err
+            .to_string()
+            .contains("primary git directory carries a commondir file"),
+        "unexpected Display: {ro_err}"
+    );
+    assert!(
+        !cd_marker.exists(),
+        "commondir fsmonitor hook must never run"
+    );
+}
+
+#[test]
+fn adversarial_worktree_config_fsmonitor_layout_refuses_and_never_runs() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let wt_repo = dir.path().join("wt-config-repo");
+    std::fs::create_dir(&wt_repo).unwrap();
+    std::fs::write(wt_repo.join("tracked.txt"), "hello\n").unwrap();
+    let _wt_head = git_commit(&wt_repo, "base");
+    let cfg_ok = Command::new("git")
+        .current_dir(&wt_repo)
+        .args(["config", "extensions.worktreeConfig", "true"])
+        .status()
+        .unwrap();
+    assert!(cfg_ok.success());
+    let wt_marker = dir.path().join("wt-fsmonitor-ran");
+    std::fs::write(
+        wt_repo.join(".git/config.worktree"),
+        format!(
+            "[core]\n\tfsmonitor = sh -c 'touch \"{}\" && exit 1'\n",
+            wt_marker.display()
+        ),
+    )
+    .unwrap();
+    let wt_tracked = std::fs::OpenOptions::new()
+        .write(true)
+        .open(wt_repo.join("tracked.txt"))
+        .unwrap();
+    wt_tracked
+        .set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+
+    let ro_wt_err = git_dirs_for_ro_guard(&wt_repo).unwrap_err();
+    assert!(
+        matches!(ro_wt_err, SnapshotError::WorktreeConfigEnabled { .. }),
+        "expected WorktreeConfigEnabled at ro-guard arm, got {ro_wt_err:?}"
+    );
+    assert!(
+        ro_wt_err
+            .to_string()
+            .contains("extensions.worktreeConfig is enabled"),
+        "unexpected Display: {ro_wt_err}"
+    );
+    let snap_err = crate::snapshot::refuse_active_content_filters(|| {
+        git_command(&wt_repo, GitTrust::Ownership)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            snap_err,
+            crate::snapshot::SnapshotError::WorktreeConfigEnabled
+        ),
+        "expected SnapshotError::WorktreeConfigEnabled, got {snap_err:?}"
+    );
+    assert_eq!(
+        snap_err.to_string(),
+        "snapshot refused because extensions.worktreeConfig is enabled"
+    );
+    assert_eq!(
+        read_tree_under(&wt_repo, HandsBoundary::Namespace),
+        TreeReading::Refused
+    );
+    assert_eq!(
+        read_tree_under(&wt_repo, HandsBoundary::Container),
+        TreeReading::Refused
+    );
+    assert!(
+        !wt_marker.exists(),
+        "config.worktree fsmonitor hook must never run"
+    );
+}
+
+#[test]
+fn read_tree_preflights_initialized_submodule_lfs_clean_filter_before_status() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let sub_src = dir.path().join("sub-src");
+    std::fs::create_dir(&sub_src).unwrap();
+    std::fs::write(sub_src.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+    std::fs::write(sub_src.join("asset.bin"), "lfs-payload\n").unwrap();
+    let _ = git_commit(&sub_src, "seed submodule");
+
+    let parent = dir.path().join("parent");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::write(parent.join("README.md"), "parent\n").unwrap();
+    let _ = git_commit(&parent, "seed parent");
+
+    let add_sub = Command::new("git")
+        .current_dir(&parent)
+        .args([
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "-q",
+            "add",
+            sub_src.to_str().unwrap(),
+            "sub",
+        ])
+        .status()
+        .unwrap();
+    assert!(add_sub.success());
+    let _ = git_commit(&parent, "add submodule");
+
+    // Clean submodule without filter reads Clean; editing it reads Dirty.
+    assert_eq!(
+        read_tree_under(&parent, HandsBoundary::Namespace),
+        TreeReading::Clean
+    );
+    std::fs::write(parent.join("sub/asset.bin"), "modified\n").unwrap();
+    assert_eq!(
+        read_tree_under(&parent, HandsBoundary::Namespace),
+        TreeReading::Dirty
+    );
+    std::fs::write(parent.join("sub/asset.bin"), "lfs-payload\n").unwrap();
+
+    // Configure local LFS clean filter inside the initialized submodule and stat-dirty
+    // the tracked LFS path so an unpreflighted `git status` would invoke the clean filter.
+    let marker = dir.path().join("submodule-lfs-clean-ran");
+    let cfg = Command::new("git")
+        .current_dir(parent.join("sub"))
+        .args([
+            "config",
+            "--local",
+            "filter.lfs.clean",
+            &format!("sh -c 'touch \"{}\" && cat'", marker.display()),
+        ])
+        .status()
+        .unwrap();
+    assert!(cfg.success());
+    let asset = std::fs::OpenOptions::new()
+        .write(true)
+        .open(parent.join("sub/asset.bin"))
+        .unwrap();
+    asset
+        .set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+
+    assert_eq!(
+        read_tree_under(&parent, HandsBoundary::Namespace),
+        TreeReading::Refused
+    );
+    assert_eq!(
+        read_tree_under(&parent, HandsBoundary::Container),
+        TreeReading::Refused
+    );
+    assert_eq!(
+        read_tree_with_excludes_under(&parent, Untracked::All, &[], HandsBoundary::Container),
+        TreeReading::Refused
+    );
+    assert!(
+        !marker.exists(),
+        "initialized submodule LFS clean filter must never execute"
+    );
+
+    // Uninitialized submodule (no `.git` entry) is skipped cleanly.
+    std::fs::remove_dir_all(parent.join("sub")).unwrap();
+    std::fs::create_dir(parent.join("sub")).unwrap();
+    assert_eq!(
+        read_tree_under(&parent, HandsBoundary::Namespace),
+        TreeReading::Clean
+    );
+}
+
+#[test]
+fn pinned_checkout_helpers_cover_error_and_edge_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let head = git_commit(&repo, "base");
+
+    // `parse_abs_output`: spawn error, non-zero status, relative/malformed path, valid absolute.
+    assert_eq!(
+        parse_abs_output(Err(std::io::Error::from(std::io::ErrorKind::NotFound))),
+        Err(CheckoutError::Spawn)
+    );
+    let fail_out = Command::new("sh").args(["-c", "exit 1"]).output().unwrap();
+    assert_eq!(parse_abs_output(Ok(fail_out)), Err(CheckoutError::Refused));
+    let rel_out = Command::new("sh")
+        .args(["-c", "printf 'relative\\n'"])
+        .output()
+        .unwrap();
+    assert_eq!(parse_abs_output(Ok(rel_out)), Err(CheckoutError::Refused));
+
+    // `classify_ro_guard_config`: IO error, non-zero exit, enabled, disabled.
+    let fail_cfg = Command::new("sh").args(["-c", "exit 1"]).output().unwrap();
+    assert!(matches!(
+        classify_ro_guard_config(
+            &repo,
+            &repo.join(".git"),
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        ),
+        Err(SnapshotError::Io { .. })
+    ));
+    assert!(matches!(
+        classify_ro_guard_config(&repo, &repo.join(".git"), Ok(fail_cfg)),
+        Err(SnapshotError::Io { .. })
+    ));
+
+    // `populated_submodule`: regular file at gitlink path produces Err(()) (ENOTDIR).
+    std::fs::write(repo.join("not-a-dir"), "x\n").unwrap();
+    assert_eq!(populated_submodule(&repo, b"not-a-dir"), Err(()));
+
+    // `read_tree_pinned` with armed checkout on a missing directory hits preflight Spawn -> Unrun.
+    let armed = arm_pinned_checkout(&repo, HandsBoundary::Namespace).unwrap();
+    assert_eq!(
+        git_head_pinned(&repo, HandsBoundary::Namespace, Some(&armed)).as_deref(),
+        Some(head.as_str())
+    );
+    assert_eq!(
+        git_head_pinned(&repo, HandsBoundary::Namespace, None).as_deref(),
+        Some(head.as_str())
+    );
+    let missing = dir.path().join("gone");
+    assert_eq!(
+        read_tree_pinned(&missing, HandsBoundary::Namespace, Some(&armed)),
+        TreeReading::Unrun
+    );
+
+    // Corrupt nested `.git` directory inside a checkout causes boundary mismatch -> Refused.
+    let inner = repo.join("inner");
+    std::fs::create_dir_all(inner.join(".git")).unwrap();
+    std::fs::write(inner.join(".git/placeholder"), "not-a-repo\n").unwrap();
+    assert_eq!(
+        resolve_pinned_checkout(&inner, GitTrust::Container),
+        Err(CheckoutError::Refused)
+    );
 }
