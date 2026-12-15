@@ -249,10 +249,6 @@ fn host_global_scope_keeps_host_config_drops_test_owner_and_disables_system_attr
         );
     }
 
-    // Fallback when temporary home directory creation fails.
-    let fallback = empty_git_home_with(|| Err(std::io::Error::from(ErrorKind::PermissionDenied)));
-    assert_eq!(fallback, PathBuf::from("/dev/null"));
-
     // System attributes file is disabled by GIT_ATTR_NOSYSTEM=1 in real Git.
     let dir = tempfile::tempdir().unwrap();
     let sys_attr = git_command_for(dir.path(), crate::hands::HandsBoundary::Namespace)
@@ -263,4 +259,81 @@ fn host_global_scope_keeps_host_config_drops_test_owner_and_disables_system_attr
         !sys_attr.status.success(),
         "GIT_ATTR_NOSYSTEM=1 must disable system gitattributes resolution"
     );
+}
+
+#[test]
+fn empty_git_home_reuses_owner_only_dir_and_refuses_tampered_paths() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+    let uid = rustix::process::geteuid().as_raw();
+    let root = tempfile::tempdir().unwrap();
+
+    // Creates a 0500 empty directory on first use and reuses it without leaking extras.
+    let created = empty_git_home_in(root.path(), uid);
+    assert_eq!(created, root.path().join(format!("brokkr-git-home-{uid}")));
+    assert_eq!(
+        std::fs::symlink_metadata(&created).unwrap().mode() & 0o7777,
+        0o500
+    );
+    assert_eq!(empty_git_home_in(root.path(), uid), created);
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+
+    // Mismatched UID refuses the existing directory.
+    assert_eq!(
+        empty_git_home_in(root.path(), uid.wrapping_add(1)),
+        PathBuf::from("/dev/null")
+    );
+    let _ = std::fs::remove_dir(
+        root.path()
+            .join(format!("brokkr-git-home-{}", uid.wrapping_add(1))),
+    );
+    // Verify uid mismatch directly on an existing 0500 directory owned by current uid.
+    assert!(!is_usable_empty_git_home(&created, uid.wrapping_add(1)));
+
+    // Nonexistent root cannot create the directory and falls back to /dev/null.
+    assert_eq!(
+        empty_git_home_in(&root.path().join("missing-parent"), uid),
+        PathBuf::from("/dev/null")
+    );
+
+    // Symlink at the fixed path is rejected without following it.
+    let sym_root = tempfile::tempdir().unwrap();
+    let target = sym_root.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    symlink(
+        &target,
+        sym_root.path().join(format!("brokkr-git-home-{uid}")),
+    )
+    .unwrap();
+    assert_eq!(
+        empty_git_home_in(sym_root.path(), uid),
+        PathBuf::from("/dev/null")
+    );
+
+    // Writable mode (0700) is rejected.
+    let mode_root = tempfile::tempdir().unwrap();
+    let wrong_mode = mode_root.path().join(format!("brokkr-git-home-{uid}"));
+    std::fs::create_dir(&wrong_mode).unwrap();
+    std::fs::set_permissions(&wrong_mode, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        empty_git_home_in(mode_root.path(), uid),
+        PathBuf::from("/dev/null")
+    );
+
+    // Non-empty 0500 directory is rejected.
+    let nonempty_root = tempfile::tempdir().unwrap();
+    let nonempty = nonempty_root.path().join(format!("brokkr-git-home-{uid}"));
+    std::fs::create_dir(&nonempty).unwrap();
+    std::fs::write(nonempty.join(".gitconfig"), "[core]\n").unwrap();
+    std::fs::set_permissions(&nonempty, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(
+        empty_git_home_in(nonempty_root.path(), uid),
+        PathBuf::from("/dev/null")
+    );
+    std::fs::set_permissions(&nonempty, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Unreadable ReadDir result reports non-empty (fail-closed).
+    assert!(!is_empty_dir(Err(std::io::Error::from(
+        ErrorKind::PermissionDenied
+    ))));
 }
