@@ -77,13 +77,14 @@ fn proxy_one_connection(client: TcpStream, upstream: SocketAddr) {
     let _ = forward.join();
 }
 
-fn spawn_header_stripping_proxy(
-    upstream: SocketAddr,
+fn spawn_tcp_loop(
+    handler: impl Fn(TcpStream) + Send + Sync + 'static,
 ) -> (SocketAddr, Arc<AtomicBool>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let stop_srv = Arc::clone(&stop);
+    let handler = Arc::new(handler);
     let handle = thread::spawn(move || {
         let mut conns = Vec::new();
         for incoming in listener.incoming() {
@@ -91,15 +92,20 @@ fn spawn_header_stripping_proxy(
                 break;
             }
             let Ok(client) = incoming else { break };
-            conns.push(thread::spawn(move || {
-                proxy_one_connection(client, upstream)
-            }));
+            let h = Arc::clone(&handler);
+            conns.push(thread::spawn(move || h(client)));
         }
         for conn in conns {
             let _ = conn.join();
         }
     });
     (addr, stop, handle)
+}
+
+fn spawn_header_stripping_proxy(
+    upstream: SocketAddr,
+) -> (SocketAddr, Arc<AtomicBool>, JoinHandle<()>) {
+    spawn_tcp_loop(move |client| proxy_one_connection(client, upstream))
 }
 
 fn serve_headerless_64(server: &Server<SharedSplit>, mut stream: TcpStream) {
@@ -313,7 +319,7 @@ fn sync_pending_runs_recovers_stale_cached_body_max_on_shrink() {
             Some(HttpStoreError::BodyTooLarge {
                 op: "sync-pending",
                 bytes: 73,
-                body_max: 64,
+                body_max: Some(64),
             })
         ),
         "{single_err:?}"
@@ -369,7 +375,11 @@ fn sync_pending_runs_recovers_stale_cached_body_max_on_headerless_413() {
         .unwrap_err();
     assert!(matches!(
         super::http_refusal(&hl_single_err),
-        Some(HttpStoreError::Status { status: 413, .. })
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            bytes: 73,
+            body_max: None,
+        })
     ));
 
     let run_r1 = format!("run-{}", "p".repeat(28));
@@ -462,7 +472,11 @@ fn sync_pending_runs_adaptive_preflights_locks_and_mixed_batch_before_writing() 
         .unwrap_err();
     assert!(matches!(
         super::http_refusal(&mixed_err),
-        Some(HttpStoreError::Status { status: 413, .. })
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            bytes: 73,
+            body_max: None,
+        })
     ));
     let mut pending = check.pending_cooldown_runs().unwrap();
     pending.sort();
@@ -611,4 +625,349 @@ fn sync_pending_runs_reports_partial_commit_when_later_chunk_fails_and_relays_it
         .sync_pending_cooldowns_for(Some(&[run_c, run_d]), &mut |_, _| Ok(Vec::new()))
         .unwrap_err();
     assert_partial_lock_lost(&relayed_err);
+}
+
+fn parse_content_length(head: &[u8]) -> usize {
+    for line in String::from_utf8_lossy(head).split("\r\n") {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                return value.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    0
+}
+
+fn read_http_request_raw(stream: &mut TcpStream) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (head, mut rest) = read_response_head(stream)?;
+    let len = parse_content_length(&head);
+    while rest.len() < len {
+        let mut buf = [0u8; 256];
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        rest.extend_from_slice(&buf[..n]);
+    }
+    rest.truncate(len);
+    Some((head, rest))
+}
+
+fn proxy_bounded_connection(
+    mut client: TcpStream,
+    upstream: SocketAddr,
+    limit: usize,
+    reset: bool,
+) {
+    let Some((head, body)) = read_http_request_raw(&mut client) else {
+        return;
+    };
+    if body.len() > limit {
+        if !reset {
+            let msg = br#"{"refusal":"proxy body too large"}"#;
+            let resp = format!(
+                "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                msg.len()
+            );
+            let _ = client.write_all(resp.as_bytes());
+            let _ = client.write_all(msg);
+        }
+        return;
+    }
+    let Ok(mut up) = TcpStream::connect(upstream) else {
+        return;
+    };
+    let _ = up.write_all(&head);
+    let _ = up.write_all(&body);
+    let _ = up.shutdown(Shutdown::Write);
+    let _ = std::io::copy(&mut up, &mut client);
+    let _ = client.shutdown(Shutdown::Both);
+}
+
+fn assert_sync_transport_err(err: &StoreError) {
+    assert!(
+        matches!(
+            super::http_refusal(err),
+            Some(HttpStoreError::Transport {
+                op: "sync-pending",
+                ..
+            })
+        ),
+        "{err:?}"
+    );
+}
+
+fn assert_proxy_reset_cases(
+    client: &HttpStore,
+    proxy_url: &str,
+    runs: &[String],
+    oversized: &str,
+    check: &SqliteCoordinationStore,
+) {
+    let _ = client.pending_cooldown_runs().unwrap();
+    assert_eq!(
+        client
+            .sync_pending_cooldowns_for(Some(&runs[4..8]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        4
+    );
+
+    let fresh_reset = HttpStore::connect(proxy_url, super::token(Scope::Worker)).unwrap();
+    assert_eq!(
+        fresh_reset
+            .sync_pending_cooldowns_for(Some(&runs[8..10]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+
+    let _ = client.pending_cooldown_runs().unwrap();
+    let single_err = client
+        .sync_pending_cooldowns_for(Some(&[oversized.to_string()]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert_sync_transport_err(&single_err);
+
+    let _ = client.pending_cooldown_runs().unwrap();
+    let mixed_err = client
+        .sync_pending_cooldowns_for(
+            Some(&[runs[10].clone(), oversized.to_string()]),
+            &mut |_, _| Ok(Vec::new()),
+        )
+        .unwrap_err();
+    assert_sync_transport_err(&mixed_err);
+    assert_eq!(
+        check.pending_cooldown_runs().unwrap(),
+        vec![(runs[10].clone(), 2)]
+    );
+}
+
+#[test]
+fn sync_pending_runs_adapts_behind_smaller_proxy_whose_origin_advertises_larger_bound() {
+    let split = super::Split::new();
+    let path = split._dir.path().join("queue.db");
+    let runs: Vec<String> = (b'a'..=b'k')
+        .map(|ch| format!("run-{}", (ch as char).to_string().repeat(28)))
+        .collect();
+    let run_refs: Vec<&str> = runs.iter().map(String::as_str).collect();
+    let oversized = "r".repeat(50);
+
+    seed_wait_pending_runs(&split, &run_refs, "dead-proxy-reprobe");
+    // Origin advertises body_max=128 on every 200 (including the 21B probe),
+    // while the proxy in front enforces 64B without x-brokkr-body-max.
+    let origin = super::Served::from_server(
+        Server::with_ports(
+            split,
+            super::split_ports,
+            super::config().with_body_max(128).unwrap(),
+        )
+        .unwrap(),
+        path.clone(),
+    );
+    let reset_mode = Arc::new(AtomicBool::new(false));
+    let reset_srv = Arc::clone(&reset_mode);
+    let upstream_addr = origin.addr;
+    let (proxy_addr, proxy_stop, proxy_handle) = spawn_tcp_loop(move |client| {
+        proxy_bounded_connection(client, upstream_addr, 64, reset_srv.load(Ordering::SeqCst));
+    });
+    let proxy_url = format!("http://127.0.0.1:{}", proxy_addr.port());
+    let check = SqliteCoordinationStore::open(&path).unwrap();
+
+    // 1. Cached origin bound (128B) behind 64B headerless-413 proxy must NOT
+    // re-trust the origin's 128B probe header; both batches reconcile cleanly.
+    let client = HttpStore::connect(&proxy_url, super::token(Scope::Worker)).unwrap();
+    let _ = client.pending_cooldown_runs().unwrap();
+    assert_eq!(
+        client
+            .sync_pending_cooldowns_for(Some(&runs[0..2]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        client
+            .sync_pending_cooldowns_for(Some(&runs[2..4]), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        2
+    );
+
+    // 2. Singleton exceeding the 64B proxy (73B <= origin 128B) returns typed
+    // BodyTooLarge with body_max: None rather than looping or bare Status(413).
+    let _ = client.pending_cooldown_runs().unwrap();
+    let single_err = client
+        .sync_pending_cooldowns_for(Some(std::slice::from_ref(&oversized)), &mut |_, _| {
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+    let refusal = super::http_refusal(&single_err).unwrap();
+    assert!(
+        matches!(
+            refusal,
+            HttpStoreError::BodyTooLarge {
+                op: "sync-pending",
+                bytes: 73,
+                body_max: None,
+            }
+        ),
+        "{refusal:?}"
+    );
+
+    // 3. Switch proxy to TCP reset on >64B and verify adaptive transport recovery.
+    reset_mode.store(true, Ordering::SeqCst);
+    assert_proxy_reset_cases(&client, &proxy_url, &runs, &oversized, &check);
+
+    proxy_stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(proxy_addr);
+    proxy_handle.join().unwrap();
+}
+
+fn proxy_drop_after_commit(
+    mut client: TcpStream,
+    upstream: SocketAddr,
+    write_count: &AtomicUsize,
+    drop_at: &AtomicUsize,
+    kill_lock: &AtomicBool,
+    alive: &AtomicBool,
+) {
+    let Some((head, body)) = read_http_request_raw(&mut client) else {
+        return;
+    };
+    let is_non_empty_runs =
+        body.starts_with(br#"{"scope":{"runs":["#) && !body.starts_with(br#"{"scope":{"runs":[]"#);
+    let Ok(mut up) = TcpStream::connect(upstream) else {
+        return;
+    };
+    let _ = up.write_all(&head);
+    let _ = up.write_all(&body);
+    let _ = up.shutdown(Shutdown::Write);
+    if is_non_empty_runs {
+        let n = write_count.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == drop_at.load(Ordering::SeqCst) {
+            // Drain upstream's 200 response so SQLite has definitely committed,
+            // then close the client socket without forwarding the answer.
+            let mut sink = Vec::new();
+            let _ = up.read_to_end(&mut sink);
+            assert!(
+                sink.starts_with(b"HTTP/1.1 200"),
+                "{:?}",
+                String::from_utf8_lossy(&sink)
+            );
+            if kill_lock.swap(false, Ordering::SeqCst) {
+                alive.store(false, Ordering::SeqCst);
+            }
+            let _ = client.shutdown(Shutdown::Both);
+            return;
+        }
+    }
+    let mut c_r = client.try_clone().unwrap();
+    let u_w = up.try_clone().unwrap();
+    let watch = thread::spawn(move || {
+        let mut sink = [0u8; 64];
+        while matches!(c_r.read(&mut sink), Ok(n) if n > 0) {}
+        let _ = u_w.shutdown(Shutdown::Both);
+    });
+    let _ = std::io::copy(&mut up, &mut client);
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = watch.join();
+}
+
+#[test]
+fn sync_pending_runs_does_not_resend_or_undercount_after_post_commit_transport_loss() {
+    let runs: Vec<String> = (b'a'..=b'f')
+        .map(|ch| format!("run-{}", (ch as char).to_string().repeat(28)))
+        .collect();
+    let run_refs: Vec<&str> = runs.iter().map(String::as_str).collect();
+    let alive_f = Arc::new(AtomicBool::new(true));
+
+    let split = super::Split::new();
+    let path = split._dir.path().join("queue.db");
+    seed_wait_pending_runs(&split, &run_refs, "dead-commit-drop");
+    let served = super::Served::from_server(
+        Server::with_ports(
+            AdaptiveLockSplit {
+                split,
+                alive_b: Arc::clone(&alive_f),
+                run_b: runs[5].clone(),
+            },
+            adaptive_lock_ports,
+            super::config().with_body_max(64).unwrap(),
+        )
+        .unwrap()
+        .with_run_lock_for_test(adaptive_lock_run),
+        path.clone(),
+    );
+
+    let write_count = Arc::new(AtomicUsize::new(0));
+    let drop_on_write = Arc::new(AtomicUsize::new(0));
+    let kill_lock = Arc::new(AtomicBool::new(false));
+    let (wc_c, drop_c, kill_c, alive_c) = (
+        Arc::clone(&write_count),
+        Arc::clone(&drop_on_write),
+        Arc::clone(&kill_lock),
+        Arc::clone(&alive_f),
+    );
+    let upstream_addr = served.addr;
+    let (addr, stop, handle) = spawn_tcp_loop(move |client| {
+        proxy_drop_after_commit(client, upstream_addr, &wc_c, &drop_c, &kill_c, &alive_c);
+    });
+
+    let url = format!("http://127.0.0.1:{}", addr.port());
+    let client = HttpStore::connect(&url, super::token(Scope::Worker)).unwrap();
+    let _ = client.pending_cooldown_runs().unwrap();
+    let check = SqliteCoordinationStore::open(&path).unwrap();
+
+    // 1. Chunk 0 (run_a) commits then loses its response: surfaces Transport
+    // honestly rather than resending run_a (returns 0) and returning Ok(1).
+    drop_on_write.store(1, Ordering::SeqCst);
+    let err1 = client
+        .sync_pending_cooldowns_for(Some(&runs[0..2]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert_sync_transport_err(&err1);
+    let pending_after_1 = check.pending_cooldown_runs().unwrap();
+    assert!(!pending_after_1.iter().any(|(r, _)| r == &runs[0]));
+    assert!(pending_after_1.iter().any(|(r, _)| r == &runs[1]));
+
+    // 2. Chunk 0 succeeds; chunk 1 commits then loses its response: reports
+    // PartialSync { committed: 1, chunks: 1, source: Transport }.
+    drop_on_write.store(3, Ordering::SeqCst);
+    let err2 = client
+        .sync_pending_cooldowns_for(Some(&runs[2..5]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(
+            super::http_refusal(&err2),
+            Some(HttpStoreError::PartialSync {
+                committed: 1,
+                chunks: 1,
+                source,
+            }) if matches!(
+                super::http_refusal(source),
+                Some(HttpStoreError::Transport {
+                    op: "sync-pending",
+                    ..
+                })
+            )
+        ),
+        "{err2:?}"
+    );
+    let pending_after_2 = check.pending_cooldown_runs().unwrap();
+    assert!(!pending_after_2
+        .iter()
+        .any(|(r, _)| r == &runs[2] || r == &runs[3]));
+    assert!(pending_after_2.iter().any(|(r, _)| r == &runs[4]));
+
+    // 3. Commit-then-drop followed by CheckLocks returning Err(LockLost).
+    let _lock_f = match client.try_lock_run(&runs[5]).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_f, got {other:?}"),
+    };
+    kill_lock.store(true, Ordering::SeqCst);
+    drop_on_write.store(4, Ordering::SeqCst);
+    let err3 = client
+        .sync_pending_cooldowns_for(Some(&runs[5..6]), &mut |_, _| Ok(Vec::new()))
+        .unwrap_err();
+    assert_sync_transport_err(&err3);
+    drop(_lock_f);
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    handle.join().unwrap();
 }

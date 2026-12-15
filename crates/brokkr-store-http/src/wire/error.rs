@@ -81,7 +81,8 @@ pub(crate) enum WireHttpRefusal {
     Port(PortRefusal),
     BodyTooLarge {
         bytes: u64,
-        body_max: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body_max: Option<u64>,
     },
     PartialSync {
         committed: u64,
@@ -90,17 +91,42 @@ pub(crate) enum WireHttpRefusal {
     },
 }
 
-const JOURNAL_TAGS: &[&str] = &[
-    "run_exists",
-    "head_moved",
-    "after_terminal",
-    "contended",
-    "clock",
-    "projection_lag",
-    "journal_identity_changed",
-];
+struct TagProbe<'a> {
+    tag: &'a str,
+    matched: &'a mut bool,
+}
 
-const HTTP_TAGS: &[&str] = &["port", "body_too_large", "partial_sync"];
+impl<'de> serde::de::MapAccess<'de> for TagProbe<'_> {
+    type Error = serde::de::value::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        seed.deserialize(serde::de::value::StrDeserializer::new(self.tag))
+            .map(Some)
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        _seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        *self.matched = true;
+        Err(serde::de::Error::custom("tag probe matched"))
+    }
+}
+
+/// Ask `T`'s derived `Deserialize` whether `tag` is one of its externally-tagged
+/// variants without restating the variant list a second time (decision 0071 ruling 5).
+fn accepts_tag<T: serde::de::DeserializeOwned>(tag: &str) -> bool {
+    let mut matched = false;
+    let probe = TagProbe {
+        tag,
+        matched: &mut matched,
+    };
+    let _ = T::deserialize(serde::de::value::MapAccessDeserializer::new(probe));
+    matched
+}
 
 struct SingleTagMapAccess<A> {
     tag: String,
@@ -145,8 +171,8 @@ impl<'de> serde::de::Visitor<'de> for WireErrorVisitor {
         let Some(tag) = map.next_key::<String>()? else {
             return Err(serde::de::Error::invalid_length(0, &self));
         };
-        let is_journal = JOURNAL_TAGS.contains(&tag.as_str());
-        let is_http = HTTP_TAGS.contains(&tag.as_str());
+        let is_journal = accepts_tag::<WireJournalRefusal>(&tag);
+        let is_http = accepts_tag::<WireHttpRefusal>(&tag);
         let de = serde::de::value::MapAccessDeserializer::new(SingleTagMapAccess { tag, map });
         if is_journal {
             WireJournalRefusal::deserialize(de).map(WireError::Journal)
@@ -394,7 +420,7 @@ fn http_of(err: HttpStoreError, message: String) -> WireError {
             bytes, body_max, ..
         } => WireError::Http(WireHttpRefusal::BodyTooLarge {
             bytes: bytes as u64,
-            body_max: body_max as u64,
+            body_max: body_max.map(|limit| limit as u64),
         }),
         HttpStoreError::PartialSync {
             committed,
@@ -487,7 +513,7 @@ impl WireHttpRefusal {
             Self::BodyTooLarge { bytes, body_max } => HttpStoreError::BodyTooLarge {
                 op,
                 bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
-                body_max: usize::try_from(body_max).unwrap_or(usize::MAX),
+                body_max: body_max.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
             }
             .into(),
             Self::PartialSync {

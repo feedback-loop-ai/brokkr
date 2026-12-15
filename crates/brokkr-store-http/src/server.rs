@@ -568,12 +568,10 @@ impl<B: Send> Server<B> {
         use crate::lock_subject::DecodedOp;
 
         let mut backend = self.backend();
-        if matches!(
-            decoded,
-            DecodedOp::SyncPending(crate::body::SyncPendingScope::CheckLocks(_))
-        ) {
+        if let DecodedOp::SyncPending(crate::body::SyncPendingScope::CheckLocks(ref runs)) = decoded
+        {
             let targets = crate::lock_subject::subjects_of_decoded(&decoded, &request.body);
-            return self.preflight_sync_locks(&mut backend, &request.locks, &targets);
+            return self.preflight_sync_locks(&mut backend, &request.locks, &targets, runs);
         }
         let needs_subjects = !request.locks.is_empty()
             || backend.dispatch_guard.is_present()
@@ -627,13 +625,17 @@ impl<B: Send> Server<B> {
         backend: &mut Backend<B>,
         locks: &[Uuid],
         targets: &RequestSubjects,
+        runs: &[String],
     ) -> Reply {
         if !backend.verify_locks(locks, targets) {
             return Reply::json(Status::Conflict, &WireError::lock_lost());
         }
         let base_ports = (self.ports)(&backend.value);
-        match backend.ports_for(base_ports, &WorkOp::SyncPending, locks, targets) {
-            Ok(_) => Reply::json(Status::Ok, &0u64),
+        match backend
+            .ports_for(base_ports, &WorkOp::SyncPending, locks, targets)
+            .and_then(|(ports, _)| ports.coordination.preflight_sync_cooldowns(runs))
+        {
+            Ok(()) => Reply::json(Status::Ok, &0u64),
             Err(err) => dispatch::refused(err),
         }
     }

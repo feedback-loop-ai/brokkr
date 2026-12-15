@@ -496,6 +496,17 @@ impl CoordinationStore for HttpStore {
         self.sync_pending_cooldowns_for(None, load_pending)
     }
 
+    /// Forward a `CheckLocks` preflight upstream so a relaying server verifies
+    /// upstream lock liveness and session routing before any chunk commits.
+    fn preflight_sync_cooldowns(&self, runs: &[String]) -> Result<(), StoreError> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        SyncRunner::for_preflight(self)
+            .sync_pending_runs(runs)
+            .map(|_| ())
+    }
+
     /// Delegate cool-down sync upstream, carrying the exact checked run set on
     /// the wire so the upstream server syncs only those runs and checks them
     /// against the proofs it receives (decision 0156 ruling 4). Multi-run sets
@@ -507,7 +518,7 @@ impl CoordinationStore for HttpStore {
     ) -> Result<u64, StoreError> {
         match runs {
             Some([]) => Ok(0),
-            Some(runs) => SyncRunner::new(self).run(runs),
+            Some(runs) => SyncRunner::new(self).sync_pending_runs(runs),
             None => self.call(
                 Op::SyncPending,
                 &SyncPendingReq {

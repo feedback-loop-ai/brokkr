@@ -2,7 +2,7 @@
 pub mod brokkr_store_http
 pub enum brokkr_store_http::HttpStoreError
 pub brokkr_store_http::HttpStoreError::BodyTooLarge
-pub brokkr_store_http::HttpStoreError::BodyTooLarge::body_max: usize
+pub brokkr_store_http::HttpStoreError::BodyTooLarge::body_max: core::option::Option<usize>
 pub brokkr_store_http::HttpStoreError::BodyTooLarge::bytes: usize
 pub brokkr_store_http::HttpStoreError::BodyTooLarge::op: &'static str
 pub brokkr_store_http::HttpStoreError::Cleartext(alloc::string::String)
@@ -84,6 +84,7 @@ pub fn brokkr_store_http::HttpStore::mark_cooldown_pending(&self, &str, u64) -> 
 pub fn brokkr_store_http::HttpStore::mark_cooldown_pending_writer(&self, &str, u64, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::mark_lift_handled(&self, &str, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::pending_cooldown_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, u64)>, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::preflight_sync_cooldowns(&self, &[alloc::string::String]) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::queue_adopt_port(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str, &str) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::queue_adopt_port_pinned(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str, &str, core::option::Option<&brokkr_store::ports::lock::EntryPin>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::queue_entry(&self, brokkr_store::queue::EntryId) -> core::result::Result<brokkr_store::queue::QueueEntry, brokkr_store::error::StoreError>
