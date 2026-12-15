@@ -721,32 +721,41 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
 
     let saved = home.join("session-export.json");
     let database = home.join("sessions.db");
+    std::fs::write(root.join("wrong-pin"), "").unwrap();
+    std::fs::copy(&saved, &database).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert!(report
+        .checkpoints
+        .iter()
+        .all(|row| row.get("launch").is_none()));
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .stderr
+            .contains("names 'deepseek/deepseek-flash (high)'"),
+        "wrong-pin: {report:?}"
+    );
+    std::fs::remove_file(root.join("wrong-pin")).unwrap();
+
     for (mode, words) in [
-        ("wrong-pin", "names 'deepseek/deepseek-flash (high)'"),
         ("no-append", "does not show the current turn appended"),
+        (
+            "lost-history",
+            "does not contain the recorded pre-turn history",
+        ),
     ] {
-        std::fs::write(root.join(mode), "").unwrap();
         std::fs::copy(&saved, &database).unwrap();
+        let _ = std::fs::remove_file(root.join("run-calls"));
+        std::fs::write(root.join(mode), "").unwrap();
         let report = resume_attempt(&root, Some(&cold));
-        assert!(report
-            .checkpoints
-            .iter()
-            .all(|row| row.get("launch").is_none()));
-        assert!(
-            matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
-            "{report:?}"
-        );
+        assert_post_turn_decline(&root, &cold, &report);
         assert!(report.stderr.contains(words), "{mode}: {report:?}");
         std::fs::remove_file(root.join(mode)).unwrap();
+        let _ = std::fs::remove_file(root.join("result.json"));
     }
-
-    std::fs::copy(&saved, &database).unwrap();
-    let _ = std::fs::remove_file(root.join("run-calls"));
-    std::fs::write(root.join("lost-history"), "").unwrap();
-    let report = resume_attempt(&root, Some(&cold));
-    assert_post_turn_decline(&root, &cold, &report);
-    std::fs::remove_file(root.join("lost-history")).unwrap();
-    let _ = std::fs::remove_file(root.join("result.json"));
     std::fs::copy(&saved, &database).unwrap();
 
     std::fs::write(root.join("append"), "").unwrap();

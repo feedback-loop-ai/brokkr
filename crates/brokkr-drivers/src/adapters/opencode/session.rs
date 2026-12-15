@@ -150,10 +150,15 @@ impl TurnProof {
                 Ok((bytes, export))
             }
             TurnMode::Warm(rejoin) => {
-                match Export::check_warm(fetched, &fold.session, &plan.directory, &rejoin.before)? {
+                match Export::check_warm(
+                    fetched,
+                    &fold.session,
+                    &plan.directory,
+                    &rejoin.before,
+                    message,
+                )? {
                     WarmExport::Confirmed(bytes, export) => {
                         plan.store.require_database()?;
-                        export.verify_appended(Some(&rejoin.before), message)?;
                         Ok((bytes, export))
                     }
                     WarmExport::Declined(mismatch) => {

@@ -819,6 +819,8 @@ run)
         cat "$ROOT/moved-dir.json" > "$OPENCODE_DB"
     elif [ -f "$ROOT/other-session" ]; then
         cat "$ROOT/other-session.json" > "$OPENCODE_DB"
+    elif [ -f "$ROOT/post-export-unchanged" ]; then
+        :
     else
         cat "$ROOT/lost.json" > "$OPENCODE_DB"
     fi
@@ -1254,6 +1256,16 @@ fn opencode_post_turn_directory_or_session_mismatch_declines_and_retracts() {
     assert_eq!(
         bad_json_err.to_string(),
         "opencode export could not be read for the turn"
+    );
+
+    let unchanged_err = fixture.invoke_declined(&ctx, "post-export-unchanged");
+    assert!(
+        matches!(unchanged_err, TurnError::ExportTurn),
+        "{unchanged_err:?}"
+    );
+    assert_eq!(
+        unchanged_err.to_string(),
+        "opencode export does not show the current turn appended"
     );
 }
 

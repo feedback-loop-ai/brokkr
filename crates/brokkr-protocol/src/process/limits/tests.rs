@@ -230,11 +230,12 @@ fn a_refused_line_outranks_the_deadline_while_a_checkpoint_is_journaled() {
     let driver = Driver::playing(vec![played]);
     let mut process = driver.spawned(framing(512), b"", "; read -r never", Some(deadline));
     process.bounds.drain = Duration::from_millis(100);
-    let give_up = process
-        .deadline
-        .expect("armed deadline")
-        .kill
-        .saturating_add(process.bounds.drain);
+    let crate::process::deadline::Deadline::Mono { kill, .. } =
+        process.deadline.expect("armed deadline")
+    else {
+        panic!("expected Deadline::Mono");
+    };
+    let give_up = kill.saturating_add(process.bounds.drain);
     let fired = Arc::clone(&process.timed_out);
     let report = process.run_attempt("test", "effect", "attempt", "seat", json!({}), |_| {
         use crate::process::deadline::MonoInstant;

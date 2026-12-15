@@ -349,89 +349,123 @@ fn failed_export_classifies_recorded_session_not_found_and_other_stderr() {
 
 #[test]
 fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() {
-    use crate::adapters::opencode::tests::exported;
+    use crate::adapters::opencode::tests::{history_export, RESUME_ID};
     use serde_json::json;
 
-    let raw = exported();
-    let mut base: serde_json::Value = serde_json::from_str(raw).unwrap();
-    let id = base["info"]["id"].as_str().unwrap().to_owned();
-    let dir = PathBuf::from(base["info"]["location"]["directory"].as_str().unwrap());
-    let before = Export::read(raw.as_bytes(), &id).unwrap();
+    let before_val = history_export(3);
+    let after_val = history_export(6);
+    let id = RESUME_ID.to_owned();
+    let dir = PathBuf::from(
+        before_val["info"]["location"]["directory"]
+            .as_str()
+            .unwrap(),
+    );
+    let msg_id = after_val["messages"][4]["id"].as_str().unwrap().to_owned();
+    let before_bytes = serde_json::to_vec(&before_val).unwrap();
+    let after_bytes = serde_json::to_vec(&after_val).unwrap();
+    let before = Export::read(&before_bytes, &id).unwrap();
 
     assert!(matches!(
-        Export::check_warm(Err(TurnError::ConfigWarning), &id, &dir, &before),
+        Export::check_warm(
+            Err(TurnError::ConfigWarning),
+            &id,
+            &dir,
+            &before,
+            Some(&msg_id),
+        ),
         Err(TurnError::ConfigWarning)
     ));
     assert!(matches!(
-        Export::check_warm(Ok(raw.as_bytes().to_vec()), &id, &dir, &before),
+        Export::check_warm(Ok(after_bytes.clone()), &id, &dir, &before, Some(&msg_id)),
         Ok(WarmExport::Confirmed(_, _))
     ));
 
-    let mut wrong_id = base.clone();
+    let mut wrong_id = after_val.clone();
     wrong_id["info"]["id"] = json!("ses_other");
-    let mut wrong_dir = base.clone();
+    let mut wrong_dir = after_val.clone();
     wrong_dir["info"]["location"]["directory"] = json!("/elsewhere");
-    base["messages"] = json!([]);
+    let mut empty_history = after_val.clone();
+    empty_history["messages"] = json!([]);
 
-    for (input, expected) in [
+    use super::super::WarmMismatch;
+    use crate::adapters::spawn::Unstarted;
+    let msg = Some(msg_id.as_str());
+    let cases = [
+        (Err(TurnError::ExportMissing), msg, WarmMismatch::Missing),
         (
-            Err(TurnError::ExportMissing),
-            super::super::WarmMismatch::Missing,
+            Err(TurnError::Spawn(Unstarted::Stderr(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "eagain",
+            )))),
+            msg,
+            WarmMismatch::Spawn,
         ),
         (
-            Err(TurnError::Spawn(crate::adapters::spawn::Unstarted::Stderr(
-                std::io::Error::new(std::io::ErrorKind::WouldBlock, "eagain"),
-            ))),
-            super::super::WarmMismatch::Spawn,
+            Err(TurnError::Spawn(Unstarted::Spawn(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "missing",
+            )))),
+            msg,
+            WarmMismatch::Spawn,
         ),
-        (
-            Err(TurnError::Spawn(crate::adapters::spawn::Unstarted::Spawn(
-                std::io::Error::new(std::io::ErrorKind::NotFound, "missing"),
-            ))),
-            super::super::WarmMismatch::Spawn,
-        ),
-        (
-            Err(TurnError::ExportTimedOut),
-            super::super::WarmMismatch::TimedOut,
-        ),
-        (
-            Err(TurnError::ExportTooLarge),
-            super::super::WarmMismatch::TooLarge,
-        ),
-        (
-            Err(TurnError::Export),
-            super::super::WarmMismatch::Unreadable,
-        ),
-        (
-            Ok(b"{not json".to_vec()),
-            super::super::WarmMismatch::Unreadable,
-        ),
+        (Err(TurnError::ExportTimedOut), msg, WarmMismatch::TimedOut),
+        (Err(TurnError::ExportTooLarge), msg, WarmMismatch::TooLarge),
+        (Err(TurnError::Export), msg, WarmMismatch::Unreadable),
+        (Ok(b"{not json".to_vec()), msg, WarmMismatch::Unreadable),
         (
             Ok(serde_json::to_vec(&wrong_id).unwrap()),
-            super::super::WarmMismatch::Session,
+            msg,
+            WarmMismatch::Session,
         ),
         (
             Ok(serde_json::to_vec(&wrong_dir).unwrap()),
-            super::super::WarmMismatch::Directory,
+            msg,
+            WarmMismatch::Directory,
         ),
         (
-            Ok(serde_json::to_vec(&base).unwrap()),
-            super::super::WarmMismatch::History,
+            Ok(serde_json::to_vec(&empty_history).unwrap()),
+            msg,
+            WarmMismatch::History,
         ),
-    ] {
-        let res = Export::check_warm(input, &id, &dir, &before);
+        (Ok(before_bytes), msg, WarmMismatch::Turn),
+        (Ok(after_bytes), None, WarmMismatch::Turn),
+    ];
+    for (input, message, expected) in cases {
+        let res = Export::check_warm(input, &id, &dir, &before, message);
         assert!(
             matches!(res, Ok(WarmExport::Declined(got)) if got == expected),
             "expected {expected:?}"
         );
     }
+}
 
-    // Missing location or missing info.model with mismatched directory classifies as Directory.
-    let mut no_loc: serde_json::Value = serde_json::from_str(raw).unwrap();
+#[test]
+fn check_warm_declines_missing_location_or_no_model_directory_mismatch() {
+    use super::super::WarmMismatch;
+    use crate::adapters::opencode::tests::{history_export, RESUME_ID};
+    use serde_json::json;
+
+    let before_val = history_export(3);
+    let mut no_loc = history_export(6);
+    let id = RESUME_ID.to_owned();
+    let dir = PathBuf::from(
+        before_val["info"]["location"]["directory"]
+            .as_str()
+            .unwrap(),
+    );
+    let msg_id = no_loc["messages"][4]["id"].as_str().unwrap().to_owned();
+    let before = Export::read(&serde_json::to_vec(&before_val).unwrap(), &id).unwrap();
+
     no_loc["info"].as_object_mut().unwrap().remove("location");
     assert!(matches!(
-        Export::check_warm(Ok(serde_json::to_vec(&no_loc).unwrap()), &id, &dir, &before),
-        Ok(WarmExport::Declined(super::super::WarmMismatch::Directory))
+        Export::check_warm(
+            Ok(serde_json::to_vec(&no_loc).unwrap()),
+            &id,
+            &dir,
+            &before,
+            Some(&msg_id),
+        ),
+        Ok(WarmExport::Declined(WarmMismatch::Directory))
     ));
     let no_model_raw = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -448,9 +482,10 @@ fn check_warm_declines_every_export_mismatch_and_propagates_non_export_errors() 
             Ok(serde_json::to_vec(&no_model).unwrap()),
             &id,
             &dir,
-            &before
+            &before,
+            Some(&msg_id),
         ),
-        Ok(WarmExport::Declined(super::super::WarmMismatch::Directory))
+        Ok(WarmExport::Declined(WarmMismatch::Directory))
     ));
 }
 
@@ -509,6 +544,7 @@ fn non_file_result_after_warm_mismatch_names_every_cause() {
         WarmMismatch::Session,
         WarmMismatch::Directory,
         WarmMismatch::History,
+        WarmMismatch::Turn,
     ] {
         let err = post_turn_result_error(Some(&subdir), mismatch);
         assert!(matches!(

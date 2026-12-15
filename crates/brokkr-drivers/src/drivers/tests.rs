@@ -2053,7 +2053,7 @@ fn opencode_attempt_deadline_uses_shared_watchdog_instant_and_fixed_reserve() {
         None
     );
     let dir = tempfile::tempdir().unwrap();
-    let target = Instant::now() + Duration::from_secs(4);
+    let before = Instant::now();
     let proc = DriverProcess::spawn(
         &["true".into()],
         dir.path(),
@@ -2061,16 +2061,19 @@ fn opencode_attempt_deadline_uses_shared_watchdog_instant_and_fixed_reserve() {
         &SpawnEnv::Inherit,
     )
     .unwrap();
+    let after_spawn = Instant::now();
     let encoded = proc.deadline_mono_ms().expect("armed deadline");
-    drop(proc.run_attempt("test", "e", "a", "work", json!({}), |_| {}));
+    let before_decode = Instant::now();
     let decoded = attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: encoded}))
         .expect("valid attempt_deadline_mono_ms must decode");
-    let expected = target - WATCHDOG_RESERVE;
-    let drift = expected
-        .max(decoded)
-        .saturating_duration_since(expected.min(decoded));
+    let decode_span = before_decode.elapsed();
+    drop(proc.run_attempt("test", "e", "a", "work", json!({}), |_| {}));
+    let tolerance = Duration::from_millis(5);
+    let min_expected = before + Duration::from_secs(4) - WATCHDOG_RESERVE;
+    let max_expected = after_spawn + Duration::from_secs(4) - WATCHDOG_RESERVE;
     assert!(
-        drift < Duration::from_millis(100),
-        "decoded attempt deadline drifted by {drift:?}"
+        decoded + decode_span + tolerance >= min_expected && decoded <= max_expected + tolerance,
+        "decoded attempt deadline {decoded:?} outside [{min_expected:?}, {max_expected:?}]          (spawn {:?}, decode {decode_span:?})",
+        after_spawn.saturating_duration_since(before),
     );
 }

@@ -54,7 +54,7 @@ pub mod usage;
 
 use attempts::{Attempt, Unspawned};
 pub use deadline::{instant_from_monotonic_ms, By};
-use deadline::{Arm, Deadline, ForkDeadlineError, MonoInstant};
+use deadline::{Arm, Deadline, ForkDeadlineError, ForkedDeadline};
 pub use env::SpawnEnv;
 pub use evidence::{DriverStderr, Evidence};
 pub use launched::Launched;
@@ -329,7 +329,7 @@ impl DriverProcess {
             }),
         };
         let spawned = Attempt::spawn_at(&mut builder, host, at_fork);
-        let (mut child, attempt, deadline) = spawned.map_err(|unspawned| {
+        let (mut child, attempt, forked) = spawned.map_err(|unspawned| {
             let command = command.join(" ");
             match unspawned {
                 Unspawned::Table(source) => SpawnError::Unwatched { command, source },
@@ -347,6 +347,7 @@ impl DriverProcess {
             limits.stderr_bytes,
         );
         let timed_out = Arc::new(AtomicBool::new(false));
+        let deadline = forked.map(ForkedDeadline::arm);
         let watched = (&child, attempt.key(), host);
         let watchdog = deadline.map(|deadline| deadline.watch(&timed_out, watched));
         Ok(DriverProcess {
@@ -412,8 +413,7 @@ impl DriverProcess {
         match self.deadline {
             None => self.stdout.recv().ok(),
             Some(deadline) => {
-                let give_up = deadline.kill.saturating_add(self.bounds.drain);
-                let wait = give_up.checked_duration_since(MonoInstant::now())?;
+                let wait = deadline.remaining_with_drain(self.bounds.drain)?;
                 self.stdout.recv_timeout(wait).ok()
             }
         }

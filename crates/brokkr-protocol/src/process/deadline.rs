@@ -102,7 +102,7 @@ impl MonoInstant {
         self.0.as_millis().min(u128::from(u64::MAX)) as u64
     }
 
-    pub(super) fn saturating_duration_since(self, earlier: Self) -> Duration {
+    pub(super) fn saturating_duration_since(&self, earlier: Self) -> Duration {
         self.0.saturating_sub(earlier.0)
     }
 
@@ -118,79 +118,118 @@ pub(super) enum ForkDeadlineError {
     Overflow { seconds: u64 },
 }
 
-fn arm_mono(
-    now: MonoInstant,
-    length: Duration,
-    armed: Duration,
-) -> Result<Deadline, ForkDeadlineError> {
-    let kill = now.checked_add(length).ok_or(ForkDeadlineError::Overflow {
-        seconds: armed.as_secs(),
-    })?;
-    Ok(Deadline { kill, armed })
+/// A spawn's deadline once the fork check passed: an attempt's length whose
+/// clock arms after spawn and pipe setup, or a probe's absolute instant
+/// carried verbatim from [`By::kill`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ForkedDeadline {
+    After(Duration),
+    At { kill: Instant, armed: Duration },
+}
+
+impl ForkedDeadline {
+    /// Arm the deadline after spawn and pipe setup finish. For `After`,
+    /// `CLOCK_MONOTONIC` is sampled once so the watchdog and
+    /// [`DriverProcess::deadline_mono_ms`] read that exact instant; for `At`,
+    /// [`By::kill`] is carried verbatim and never re-derived.
+    pub(super) fn arm(self) -> Deadline {
+        self.arm_on(MonoInstant::now)
+    }
+
+    fn arm_on(self, mono_now: impl Fn() -> MonoInstant) -> Deadline {
+        match self {
+            Self::After(length) => Deadline::Mono {
+                kill: mono_now().saturating_add(length),
+                armed: length,
+            },
+            Self::At { kill, armed } => Deadline::At { kill, armed },
+        }
+    }
 }
 
 impl Arm<'_> {
-    /// The watchdog's deadline, resolved before the fork on one `CLOCK_MONOTONIC`
-    /// instant: `Err(Late)` for an absolute deadline already past (which spawns
-    /// nothing), and `Err(Overflow)` for a timeout length that cannot be
-    /// represented on the host's monotonic clock (checked before any fork).
+    /// Validate the spawn's deadline before the fork: `Err(Late)` for an
+    /// absolute deadline already past (which spawns nothing), and
+    /// `Err(Overflow)` for an attempt timeout length that cannot be
+    /// represented on the host's `CLOCK_MONOTONIC` (checked before any fork,
+    /// without arming the attempt's clock early).
     ///
-    /// For `Arm::After`, `CLOCK_MONOTONIC` is sampled once; both the watchdog
-    /// and [`DriverProcess::deadline_mono_ms`] read that exact instant.
-    ///
-    /// For `Arm::By`, the caller's clock is read first, then `CLOCK_MONOTONIC`
-    /// before `Instant::now()`, so a deadline that passes while the caller's
-    /// clock is read refuses the spawn (fix round 0106b1r13, M1) and any pause
-    /// between the two clock reads only moves the shared `kill` instant earlier,
-    /// never past `by.kill`, while keeping the watchdog and encoded deadline
-    /// identical to the millisecond.
-    pub(super) fn at_fork(self) -> Result<Deadline, ForkDeadlineError> {
+    /// For `Arm::By`, the caller's clock is read first, then `Instant::now()`,
+    /// so a deadline that passes while the caller's clock is read refuses the
+    /// spawn (fix round 0106b1r13, M1) while `by.kill` is carried verbatim and
+    /// never re-derived from a second clock.
+    pub(super) fn at_fork(self) -> Result<ForkedDeadline, ForkDeadlineError> {
         self.at_fork_on(Instant::now, MonoInstant::now)
     }
 
-    /// [`Arm::at_fork`] with injected clocks so clock ordering, single-sample
-    /// arming, and overflow are proved on no wall time (fix round 0106b1r14, M2).
+    /// [`Arm::at_fork`] with injected clocks so clock ordering and overflow
+    /// are proved on no wall time (fix round 0106b1r14, M2).
     fn at_fork_on(
         self,
         inst_now: impl Fn() -> Instant,
         mono_now: impl Fn() -> MonoInstant,
-    ) -> Result<Deadline, ForkDeadlineError> {
+    ) -> Result<ForkedDeadline, ForkDeadlineError> {
         match self {
-            Arm::After(length) => arm_mono(mono_now(), length, length),
+            Arm::After(length) => {
+                mono_now()
+                    .checked_add(length)
+                    .ok_or(ForkDeadlineError::Overflow {
+                        seconds: length.as_secs(),
+                    })?;
+                Ok(ForkedDeadline::After(length))
+            }
             Arm::By(by) => {
-                let armed = (by.left)().ok_or(ForkDeadlineError::Late)?;
-                let now_mono = mono_now();
-                let now_inst = inst_now();
-                if now_inst >= by.kill {
-                    return Err(ForkDeadlineError::Late);
-                }
-                let remaining = by.kill.saturating_duration_since(now_inst);
-                arm_mono(now_mono, remaining, armed)
+                let left = (by.left)();
+                let ahead = inst_now() < by.kill;
+                left.filter(|_| ahead)
+                    .map(|armed| ForkedDeadline::At {
+                        kill: by.kill,
+                        armed,
+                    })
+                    .ok_or(ForkDeadlineError::Late)
             }
         }
     }
 }
 
-/// A driver's armed deadline on the host's `CLOCK_MONOTONIC`: one instant shared
-/// by the watchdog and [`DriverProcess::deadline_mono_ms`].
+/// A driver's armed deadline: one `CLOCK_MONOTONIC` instant shared by the
+/// watchdog and [`DriverProcess::deadline_mono_ms`] (`Mono`, for every attempt
+/// length), or a cool-down probe's exact [`By::kill`] instant (`At`), carried
+/// verbatim without ever re-deriving from a second clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Deadline {
-    /// When the watchdog kills, on `CLOCK_MONOTONIC`.
-    pub(super) kill: MonoInstant,
-    /// The length the kill's words name.
-    pub(super) armed: Duration,
+pub(super) enum Deadline {
+    Mono { kill: MonoInstant, armed: Duration },
+    At { kill: Instant, armed: Duration },
 }
 
 impl Deadline {
-    /// The encoded millisecond timestamp on `CLOCK_MONOTONIC` for the exact
-    /// instant the watchdog kills at (no second clock sample).
+    /// The encoded millisecond timestamp on `CLOCK_MONOTONIC` for this
+    /// deadline. For `Mono`, read directly from the watchdog's single sample;
+    /// for `At`, translated from `kill` with `CLOCK_MONOTONIC` sampled before
+    /// `Instant::now()` so a pause never shifts the child's deadline past the
+    /// watchdog's `kill` instant.
     pub(super) fn mono_ms(self) -> u64 {
-        self.kill.as_millis()
+        match self {
+            Self::Mono { kill, .. } => kill.as_millis(),
+            Self::At { kill, .. } => instant_to_mono_ms(kill),
+        }
     }
 
     /// The length the kill's words name.
     pub(super) fn armed(self) -> Duration {
-        self.armed
+        match self {
+            Self::Mono { armed, .. } | Self::At { armed, .. } => armed,
+        }
+    }
+
+    /// How long remains until this deadline plus `drain`, or `None` once past.
+    pub(super) fn remaining_with_drain(self, drain: Duration) -> Option<Duration> {
+        match self {
+            Self::Mono { kill, .. } => kill
+                .saturating_add(drain)
+                .checked_duration_since(MonoInstant::now()),
+            Self::At { kill, .. } => (kill + drain).checked_duration_since(Instant::now()),
+        }
     }
 
     /// The watchdog of the attempt `key`, whose driver is `child`: at this
@@ -211,7 +250,23 @@ impl Deadline {
         let group = Pid::from_child(child);
         let thread = std::thread::spawn(move || {
             let recv = |wait| rx.recv_timeout(wait);
-            if self.waited_with(|| {}, MonoInstant::now, recv) {
+            let expired = match self {
+                Self::Mono { kill, .. } => wait_until(
+                    kill,
+                    MonoInstant::saturating_duration_since,
+                    || {},
+                    MonoInstant::now,
+                    recv,
+                ),
+                Self::At { kill, .. } => wait_until(
+                    kill,
+                    Instant::saturating_duration_since,
+                    || {},
+                    Instant::now,
+                    recv,
+                ),
+            };
+            if expired {
                 timed_out.store(true, Ordering::SeqCst);
                 let _ = (host.kill_group)(group);
                 // A refusal here is met again, and carried, by
@@ -222,39 +277,44 @@ impl Deadline {
         });
         (tx, thread)
     }
+}
 
-    /// Wait through `recv`, the disarm channel's timed receive, until this
-    /// deadline: `true` once it is reached, `false` once the watchdog is
-    /// disarmed. The target is one absolute instant on `CLOCK_MONOTONIC`,
-    /// resolved once at fork before the watchdog arms. Stable std has no
-    /// receive bound to an absolute instant, so no single wait is longer
-    /// than one [`SLICE`], and every wake reads `now` again and kills once
-    /// the target has passed. A thread descheduled after a wait's sample
-    /// and before that wait (where a test injects `pause`) waits out at most
-    /// the one slice it sampled once it resumes, so its kill lands at most
-    /// one slice past the target or past the pause's end (fix round
-    /// 0106b1r15, M2, the bar the operator ruled). The thread's own clock
-    /// and channel are the production seam, with no pause; a test injects
-    /// all three.
-    fn waited_with(
-        self,
-        mut pause: impl FnMut(),
-        now: impl Fn() -> MonoInstant,
-        mut recv: impl FnMut(Duration) -> Result<(), RecvTimeoutError>,
-    ) -> bool {
-        let target = self.kill;
-        loop {
-            let wait = target.saturating_duration_since(now()).min(SLICE);
-            pause();
-            match recv(wait) {
-                Err(RecvTimeoutError::Timeout) => {}
-                Ok(()) | Err(RecvTimeoutError::Disconnected) => return false,
-            }
-            if now() >= target {
-                return true;
-            }
+/// Wait through `recv`, the disarm channel's timed receive, until `target`:
+/// `true` once it is reached, `false` once the watchdog is disarmed. Stable
+/// std has no receive bound to an absolute instant, so no single wait is
+/// longer than one [`SLICE`], and every wake reads `now` again and kills once
+/// `target` has passed. A thread descheduled after a wait's sample and before
+/// that wait (where a test injects `pause`) waits out at most the one slice it
+/// sampled once it resumes, so its kill lands at most one slice past the
+/// target or past the pause's end (fix round 0106b1r15, M2, the bar the
+/// operator ruled).
+fn wait_until<T: Copy + Ord>(
+    target: T,
+    remaining: impl Fn(&T, T) -> Duration,
+    mut pause: impl FnMut(),
+    now: impl Fn() -> T,
+    mut recv: impl FnMut(Duration) -> Result<(), RecvTimeoutError>,
+) -> bool {
+    loop {
+        let wait = remaining(&target, now()).min(SLICE);
+        pause();
+        match recv(wait) {
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => return false,
+        }
+        if now() >= target {
+            return true;
         }
     }
+}
+
+fn instant_to_mono_ms(kill: Instant) -> u64 {
+    instant_to_mono_ms_at(kill, MonoInstant::now(), Instant::now())
+}
+
+fn instant_to_mono_ms_at(kill: Instant, mono_now: MonoInstant, inst_now: Instant) -> u64 {
+    let remaining = kill.saturating_duration_since(inst_now);
+    mono_now.saturating_add(remaining).as_millis()
 }
 
 /// The longest any watchdog waits before it reads the clock again (fix

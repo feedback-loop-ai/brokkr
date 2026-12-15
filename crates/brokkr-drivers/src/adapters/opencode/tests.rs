@@ -501,8 +501,8 @@ fn opencode_has_no_reconstructed_serving_command() {
     );
 }
 
-const RESUME_ID: &str = "ses_d93c7d09dffeMItcDPT6eIL1Pc";
-fn history_export(count: usize) -> Value {
+pub(super) const RESUME_ID: &str = "ses_d93c7d09dffeMItcDPT6eIL1Pc";
+pub(super) fn history_export(count: usize) -> Value {
     let mut export: Value =
         serde_json::from_str(record!("session-export-resumed", "json")).unwrap();
     export["info"]["model"] = export["messages"][1]["model"].clone();

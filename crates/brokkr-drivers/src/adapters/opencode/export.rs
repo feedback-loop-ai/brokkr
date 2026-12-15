@@ -152,43 +152,30 @@ impl Export {
     }
 
     /// Decide once whether a warm turn's post-turn export confirmed the offered
-    /// session, directory and pre-turn history, or declined as a mismatch.
+    /// session, directory, pre-turn history and appended turn, or declined as a
+    /// mismatch.
     pub(super) fn check_warm(
         fetched: Result<Vec<u8>, TurnError>,
         session: &str,
         directory: &Path,
         before: &Self,
+        message: Option<&str>,
     ) -> Result<WarmExport, TurnError> {
         let (bytes, export) = match fetched.and_then(|bytes| {
             let export = Self::read(&bytes, session)?;
             Ok((bytes, export))
         }) {
             Ok(pair) => pair,
-            Err(TurnError::ExportMissing) => {
-                return Ok(WarmExport::Declined(WarmMismatch::Missing));
-            }
-            Err(TurnError::ExportTimedOut) => {
-                return Ok(WarmExport::Declined(WarmMismatch::TimedOut));
-            }
-            Err(TurnError::ExportTooLarge) => {
-                return Ok(WarmExport::Declined(WarmMismatch::TooLarge));
-            }
-            Err(TurnError::Export) => {
-                return Ok(WarmExport::Declined(WarmMismatch::Unreadable));
-            }
-            Err(TurnError::ExportSession) => {
-                return Ok(WarmExport::Declined(WarmMismatch::Session));
-            }
-            Err(TurnError::Spawn(_)) => {
-                return Ok(WarmExport::Declined(WarmMismatch::Spawn));
-            }
-            Err(error) => return Err(error),
+            Err(error) => return Ok(WarmExport::Declined(WarmMismatch::of_fetch(error)?)),
         };
         if export.directory() != Some(directory) {
             return Ok(WarmExport::Declined(WarmMismatch::Directory));
         }
         if export.require_history(before).is_err() {
             return Ok(WarmExport::Declined(WarmMismatch::History));
+        }
+        if export.verify_appended(Some(before), message).is_err() {
+            return Ok(WarmExport::Declined(WarmMismatch::Turn));
         }
         Ok(WarmExport::Confirmed(bytes, export))
     }
@@ -208,7 +195,7 @@ impl Export {
         self.verify_appended(before, message)
     }
 
-    pub(super) fn verify_appended(
+    fn verify_appended(
         &self,
         before: Option<&Self>,
         message: Option<&str>,
@@ -258,9 +245,22 @@ pub(crate) enum WarmMismatch {
     Session,
     Directory,
     History,
+    Turn,
 }
 
 impl WarmMismatch {
+    fn of_fetch(error: TurnError) -> Result<Self, TurnError> {
+        match error {
+            TurnError::ExportMissing => Ok(Self::Missing),
+            TurnError::ExportTimedOut => Ok(Self::TimedOut),
+            TurnError::ExportTooLarge => Ok(Self::TooLarge),
+            TurnError::Export => Ok(Self::Unreadable),
+            TurnError::ExportSession => Ok(Self::Session),
+            TurnError::Spawn(_) => Ok(Self::Spawn),
+            other => Err(other),
+        }
+    }
+
     pub(super) fn error(self) -> TurnError {
         match self {
             Self::Missing => TurnError::ExportMissing,
@@ -271,6 +271,7 @@ impl WarmMismatch {
             Self::Session => TurnError::ExportSession,
             Self::Directory => TurnError::ExportDirectory,
             Self::History => TurnError::ExportHistory,
+            Self::Turn => TurnError::ExportTurn,
         }
     }
 }
