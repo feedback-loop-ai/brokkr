@@ -123,6 +123,16 @@ pub enum StoreError {
         #[source]
         source: Box<StoreError>,
     },
+    /// A fenced append for `run_id` rolled back before commit because updating
+    /// projections inside the fencing transaction failed. Nothing was recorded.
+    #[error(
+        "fenced append for run '{run_id}' rolled back after projection update failed ({source}); nothing was recorded"
+    )]
+    FencedAppendRolledBack {
+        run_id: String,
+        #[source]
+        source: Box<StoreError>,
+    },
     /// An event log or projection update diverges from this store's local
     /// `runs`/`events` state.
     #[error("event log for run '{run_id}' diverges from local store state")]

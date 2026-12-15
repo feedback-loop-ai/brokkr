@@ -13,7 +13,8 @@ use brokkr_store::ports::SEAT_CANDIDATE_KINDS;
 use crate::wire::PgClient;
 use crate::PgError;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
+const V4_SCHEMA_VERSION: i64 = 4;
 const PREVIOUS_SCHEMA_VERSION: i64 = 3;
 
 /// Fixed 64-bit PostgreSQL transaction advisory lock key (`"brokschm"`)
@@ -372,6 +373,7 @@ pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
 
 const EVENT_TABLE: &str = "brokkr_events";
 
+mod fence;
 mod worktrees;
 use worktrees::{verify_no_stale_worktree_branch_index, ADDITIVE_COORDINATION_TABLES};
 pub(crate) use worktrees::{
@@ -410,6 +412,7 @@ const EVENT_LOG_TABLES: &[TableSpec] = &[
         table_constraints: &["PRIMARY KEY (run_id, seq)"],
         indexes: &[],
     },
+    fence::FENCE_EPOCHS_TABLE,
 ];
 
 const PROJECTION_TABLES: &[TableSpec] = &[
@@ -839,20 +842,34 @@ fn quote_pg_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
+fn bump_schema_version(
+    tx: &mut PgClient,
+    component: &str,
+    from: i64,
+    to: i64,
+) -> Result<(), PgError> {
+    let target = to.to_string();
+    let prev = from.to_string();
+    let params = [Some(component), Some(target.as_str()), Some(prev.as_str())];
+    tx.query(BUMP_SCHEMA_META_SQL, &params)?;
+    Ok(())
+}
+
 fn migrate_v3_if_present(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
     let component = kind.component();
     let res = tx.query(SELECT_SCHEMA_META_SQL, &[Some(component)])?;
-    let Some(found) = res.rows.first().map(|row| row.get_i64(0)).transpose()? else {
+    let Some(mut found) = res.rows.first().map(|row| row.get_i64(0)).transpose()? else {
         return Ok(());
     };
     if found == PREVIOUS_SCHEMA_VERSION {
         for sql in kind.v3_to_v4_alters() {
             tx.query(sql, &[])?;
         }
-        let target = CURRENT_SCHEMA_VERSION.to_string();
-        let prev = PREVIOUS_SCHEMA_VERSION.to_string();
-        let params = [Some(component), Some(target.as_str()), Some(prev.as_str())];
-        tx.query(BUMP_SCHEMA_META_SQL, &params)?;
+        bump_schema_version(tx, component, PREVIOUS_SCHEMA_VERSION, V4_SCHEMA_VERSION)?;
+        found = V4_SCHEMA_VERSION;
+    }
+    if found == V4_SCHEMA_VERSION {
+        bump_schema_version(tx, component, V4_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)?;
     }
     Ok(())
 }

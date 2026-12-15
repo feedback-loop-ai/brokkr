@@ -44,6 +44,10 @@ fn typed_refusals() -> Vec<StoreError> {
             run_id: "r".into(),
             source: Box::new(StoreError::UnknownHead { seq: 3 }),
         },
+        StoreError::FencedAppendRolledBack {
+            run_id: "r".into(),
+            source: Box::new(StoreError::UnknownHead { seq: 3 }),
+        },
         StoreError::UnknownHead { seq: 3 },
         StoreError::RowBeforeChain {
             run_id: "r".into(),

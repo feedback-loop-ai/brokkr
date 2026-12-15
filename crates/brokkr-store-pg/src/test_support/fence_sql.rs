@@ -1,0 +1,318 @@
+//! Fence-epoch row locking, startup parameter parsing, role ACL simulation,
+//! and multi-target TCP routing proxy for `MockPgServer`.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::io;
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::{pstr, MockDb, SqlRes};
+
+#[derive(Clone, Debug)]
+pub(super) struct StartupParams {
+    pub(super) user: String,
+    pub(super) database: String,
+    pub(super) options: Option<String>,
+}
+
+pub(super) fn parse_startup_params(body: &[u8]) -> StartupParams {
+    let mut user = "brokkr".to_string();
+    let mut database = "brokkr".to_string();
+    let mut options = None;
+    let Some(mut rest) = body.get(4..) else {
+        return StartupParams {
+            user,
+            database,
+            options,
+        };
+    };
+    while !rest.is_empty() && rest[0] != 0 {
+        let Some(key_end) = rest.iter().position(|&b| b == 0) else {
+            break;
+        };
+        let Ok(key) = std::str::from_utf8(&rest[..key_end]) else {
+            break;
+        };
+        rest = &rest[key_end + 1..];
+        let Some(val_end) = rest.iter().position(|&b| b == 0) else {
+            break;
+        };
+        let Ok(val) = std::str::from_utf8(&rest[..val_end]) else {
+            break;
+        };
+        rest = &rest[val_end + 1..];
+        match key {
+            "user" => user = val.to_string(),
+            "database" => database = val.to_string(),
+            "options" => options = Some(val.to_string()),
+            _ => {}
+        }
+    }
+    StartupParams {
+        user,
+        database,
+        options,
+    }
+}
+
+pub(super) fn check_role_acl(db: &MockDb, user: &str, norm: &str) -> Option<SqlRes> {
+    let table = if norm.starts_with("INSERT INTO brokkr_events") {
+        "brokkr_events"
+    } else if norm.starts_with("INSERT INTO brokkr_projected_events") {
+        "brokkr_projected_events"
+    } else {
+        return None;
+    };
+    if db
+        .denied_insert_roles
+        .contains(&(user.to_string(), table.to_string()))
+    {
+        return Some(Err((
+            "42501".into(),
+            format!("permission denied for table {table}"),
+        )));
+    }
+    None
+}
+
+enum EpochLockMode {
+    Shared(BTreeMap<u64, usize>),
+    Exclusive(u64, usize),
+}
+
+#[derive(Default)]
+pub(super) struct EpochLockTable {
+    held: BTreeMap<(String, String), EpochLockMode>,
+    waiters: BTreeMap<(String, String), usize>,
+}
+
+impl EpochLockTable {
+    pub(super) fn conflicts(&self, key: &(String, String), conn_id: u64, exclusive: bool) -> bool {
+        match self.held.get(key) {
+            None => false,
+            Some(EpochLockMode::Exclusive(owner, _)) => *owner != conn_id,
+            Some(EpochLockMode::Shared(holders)) => {
+                exclusive && holders.keys().any(|&owner| owner != conn_id)
+            }
+        }
+    }
+
+    pub(super) fn grant(&mut self, key: (String, String), conn_id: u64, exclusive: bool) {
+        match self.held.get_mut(&key) {
+            Some(EpochLockMode::Exclusive(owner, count)) if *owner == conn_id => *count += 1,
+            Some(EpochLockMode::Shared(holders)) if !exclusive => {
+                *holders.entry(conn_id).or_insert(0) += 1;
+            }
+            Some(EpochLockMode::Shared(holders)) if exclusive => {
+                let prev = holders.remove(&conn_id).unwrap_or(0);
+                self.held
+                    .insert(key, EpochLockMode::Exclusive(conn_id, prev + 1));
+            }
+            _ if exclusive => {
+                self.held.insert(key, EpochLockMode::Exclusive(conn_id, 1));
+            }
+            _ => {
+                let mut holders = BTreeMap::new();
+                holders.insert(conn_id, 1);
+                self.held.insert(key, EpochLockMode::Shared(holders));
+            }
+        }
+    }
+
+    pub(super) fn release_conn(&mut self, conn_id: u64) {
+        let keys: Vec<_> = self.held.keys().cloned().collect();
+        for key in keys {
+            let remove = match self.held.get_mut(&key) {
+                Some(EpochLockMode::Exclusive(owner, _)) => *owner == conn_id,
+                Some(EpochLockMode::Shared(holders)) => {
+                    holders.remove(&conn_id);
+                    holders.is_empty()
+                }
+                None => false,
+            };
+            if remove {
+                self.held.remove(&key);
+            }
+        }
+    }
+
+    pub(super) fn has_waiter(&self, key: &(String, String)) -> bool {
+        self.waiters.get(key).copied().unwrap_or(0) > 0
+    }
+}
+
+pub(super) fn acquire_epoch_lock(
+    locks: &(Mutex<super::LockTable>, Condvar),
+    conn_id: u64,
+    key: (String, String),
+    exclusive: bool,
+    limit: Duration,
+) {
+    let (lock, cvar) = locks;
+    let mut table = lock.lock().unwrap();
+    if table.epochs.conflicts(&key, conn_id, exclusive) {
+        *table.epochs.waiters.entry(key.clone()).or_insert(0) += 1;
+        cvar.notify_all();
+        let deadline = Instant::now() + limit;
+        let mut acquired = false;
+        while table.epochs.conflicts(&key, conn_id, exclusive) {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let (guard, res) = cvar.wait_timeout(table, rem).unwrap();
+            table = guard;
+            if res.timed_out() {
+                break;
+            }
+        }
+        if !table.epochs.conflicts(&key, conn_id, exclusive) {
+            acquired = true;
+        }
+        *table
+            .epochs
+            .waiters
+            .get_mut(&key)
+            .expect("epoch waiter registered") -= 1;
+        assert!(acquired, "timed out waiting for mock fence epoch lock");
+    }
+    table.epochs.grant(key, conn_id, exclusive);
+}
+
+pub(super) fn wait_for_epoch_waiter(
+    locks: &(Mutex<super::LockTable>, Condvar),
+    schema: &str,
+    subject: &str,
+    limit: Duration,
+) {
+    let (lock, cvar) = locks;
+    let key = (schema.to_string(), subject.to_string());
+    let mut table = lock.lock().unwrap();
+    let deadline = Instant::now() + limit;
+    while !table.epochs.has_waiter(&key) {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        let (guard, res) = cvar.wait_timeout(table, rem).unwrap();
+        table = guard;
+        if res.timed_out() {
+            assert!(
+                table.epochs.has_waiter(&key),
+                "timed out waiting for mock fence epoch waiter on {schema}.{subject}"
+            );
+            return;
+        }
+    }
+}
+
+pub(super) fn is_bump_epoch_sql(norm: &str) -> bool {
+    norm.starts_with("INSERT INTO brokkr_fence_epochs (subject, epoch)")
+}
+
+pub(super) fn is_lock_epoch_share_sql(norm: &str) -> bool {
+    norm == "SELECT epoch FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE"
+}
+
+pub(super) fn apply_bump_epoch(db: &mut MockDb, schema: &str, params: &[Option<String>]) -> SqlRes {
+    if db.force_empty_returning {
+        return Ok((Vec::new(), "INSERT 0 0".into()));
+    }
+    let subject = pstr(params, 0).to_string();
+    let entry = db
+        .fence_epochs
+        .entry((schema.to_string(), subject))
+        .or_insert(0);
+    *entry += 1;
+    Ok((vec![vec![Some(entry.to_string())]], "INSERT 0 1".into()))
+}
+
+pub(super) fn apply_lock_epoch_share(
+    db: &MockDb,
+    schema: &str,
+    params: &[Option<String>],
+) -> SqlRes {
+    let subject = pstr(params, 0).to_string();
+    let rows = db
+        .fence_epochs
+        .get(&(schema.to_string(), subject))
+        .map(|epoch| vec![vec![Some(epoch.to_string())]])
+        .unwrap_or_default();
+    Ok((rows, "SELECT".into()))
+}
+
+/// Deterministic TCP forwarder that routes successive connections to a
+/// scripted list of backend ports, modeling a multi-address target whose
+/// event-log and coordination connections land on different PostgreSQL servers.
+pub struct MultiTargetProxy {
+    pub port: u16,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl MultiTargetProxy {
+    pub fn start(target_ports: Vec<u16>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy");
+        listener.set_nonblocking(true).expect("nonblocking proxy");
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let fallback = *target_ports.last().expect("at least one target port");
+        let mut queue: VecDeque<u16> = target_ports.into();
+        let handle = thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !stop_bg.load(Ordering::Relaxed) {
+                let Ok((client, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                let target_port = queue.pop_front().unwrap_or(fallback);
+                let target = SocketAddr::from(([127, 0, 0, 1], target_port));
+                workers.push(thread::spawn(move || proxy_pair(client, target)));
+            }
+            for w in workers {
+                let _ = w.join();
+            }
+        });
+        Self {
+            port,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("postgres://brokkr:pw@127.0.0.1:{}/brokkr", self.port)
+    }
+}
+
+fn proxy_pair(client: TcpStream, target: SocketAddr) {
+    let Ok(server) = TcpStream::connect(target) else {
+        return;
+    };
+    let _ = client.set_nodelay(true);
+    let _ = server.set_nodelay(true);
+    let Ok(mut c_read) = client.try_clone() else {
+        return;
+    };
+    let Ok(mut s_write) = server.try_clone() else {
+        return;
+    };
+    let mut s_read = server;
+    let mut c_write = client;
+    let t = thread::spawn(move || {
+        let _ = io::copy(&mut c_read, &mut s_write);
+        let _ = s_write.shutdown(Shutdown::Both);
+    });
+    let _ = io::copy(&mut s_read, &mut c_write);
+    let _ = c_write.shutdown(Shutdown::Both);
+    let _ = t.join();
+}
+
+impl Drop for MultiTargetProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        let _ = self.handle.take().expect("proxy thread").join();
+    }
+}

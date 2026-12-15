@@ -110,6 +110,18 @@ macro_rules! forward_event_log {
             fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
                 (**self).list_run_ids()
             }
+
+            fn prepare_route_fence(
+                &self,
+                run_id: &str,
+                routes: &[(&str, &str)],
+            ) -> Result<(), StoreError> {
+                (**self).prepare_route_fence(run_id, routes)
+            }
+
+            fn in_shared_fence_tx(&self, run_id: &str) -> bool {
+                (**self).in_shared_fence_tx(run_id)
+            }
         }
     };
 }

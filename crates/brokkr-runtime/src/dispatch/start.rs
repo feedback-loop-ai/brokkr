@@ -430,6 +430,7 @@ pub(crate) fn refused(error: StoreError) -> Refused {
         | StoreError::Orders(_)
         | StoreError::Worktree(_)
         | StoreError::ProjectionLag { .. }
+        | StoreError::FencedAppendRolledBack { .. }
         | StoreError::ProviderWait(_)
         | StoreError::RowBeforeChain { .. }
         | StoreError::RunExists(_)

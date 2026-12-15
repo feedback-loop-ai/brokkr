@@ -16,7 +16,7 @@ use brokkr_store::ports::{
 use brokkr_store::{Cooldown, Cooling, QueueRefusal, StoreError, UnwrittenHold};
 
 use crate::error::PgError;
-use crate::fence::{ActiveFenceTxGuard, PgDbIdentity};
+use crate::fence::{ActiveFenceTxGuard, PgHandleIdentity};
 use crate::schema::encode_pg_text;
 use crate::wire::{PgClient, PgRow};
 
@@ -37,7 +37,7 @@ const SELECT_COOLDOWN_CONFLICT_SQL: &str =
      FROM brokkr_provider_cooldowns
      WHERE run_id = $1 AND event_seq = $2::bigint AND site = $3 AND rounds = $4::bigint";
 
-struct CooldownRow<'a> {
+pub(crate) struct CooldownRow<'a> {
     run_id: &'a str,
     seq_str: String,
     rounds_str: String,
@@ -180,17 +180,17 @@ pub(crate) fn apply_derived_tx(
     apply_derived_rows_tx(tx, run_id, derived)
 }
 
-pub(crate) fn apply_derived_rows_tx(
-    tx: &mut PgClient,
-    run_id: &str,
-    derived: &[CooldownBatch<'_>],
-) -> Result<CooldownApply, StoreError> {
-    let mut total = CooldownApply::default();
+pub(crate) fn prepare_derived_rows<'a>(
+    run_id: &'a str,
+    derived: &'a [CooldownBatch<'a>],
+) -> Result<Vec<CooldownRow<'a>>, StoreError> {
+    let mut prepared = Vec::new();
     for (event_seq, recorded_at, rows) in derived {
         // `provider_waits` refuses empty `waits` arrays (tested by
         // `coord_tests::coordination_idempotent_cooldowns_and_conflict_refusals`),
         // so `rows` is always non-empty here.
         let recorded = parse_clock(recorded_at)?.unix_timestamp();
+        let seq_str = checked_seq(*event_seq)?.to_string();
         let mut seen = BTreeSet::new();
         for row in rows {
             if !seen.insert((row.site.as_str(), row.rounds)) {
@@ -198,41 +198,57 @@ pub(crate) fn apply_derived_rows_tx(
                     run_id: run_id.to_string(),
                 });
             }
-            let one = upsert_cooldown_row(tx, run_id, *event_seq, recorded, row)?;
-            total.inserted += one.inserted;
-            total.active_held += one.active_held;
-            total.newly_inserted_held += one.newly_inserted_held;
+            prepared.push(CooldownRow {
+                run_id,
+                seq_str: seq_str.clone(),
+                rounds_str: checked_cooldown_i64("rounds", row.rounds)?.to_string(),
+                row,
+                until: cooldown_until_second(row.until_at),
+                retry_i64: row
+                    .retry_after_seconds
+                    .map(|v| checked_cooldown_i64("retry_after_seconds", v))
+                    .transpose()?,
+                recorded,
+                held_flag: row.held.map(|_| 1i64),
+                max_seconds: row
+                    .held
+                    .map(|h| checked_cooldown_i64("max_seconds", h.max_seconds))
+                    .transpose()?,
+            });
         }
+    }
+    Ok(prepared)
+}
+
+pub(crate) fn apply_prepared_rows_tx(
+    tx: &mut PgClient,
+    rows: &[CooldownRow<'_>],
+) -> Result<CooldownApply, StoreError> {
+    let mut total = CooldownApply::default();
+    for checked in rows {
+        let one = upsert_cooldown_row(tx, checked)?;
+        total.inserted += one.inserted;
+        total.active_held += one.active_held;
+        total.newly_inserted_held += one.newly_inserted_held;
     }
     Ok(total)
 }
 
-fn upsert_cooldown_row(
+pub(crate) fn apply_derived_rows_tx(
     tx: &mut PgClient,
     run_id: &str,
-    event_seq: u64,
-    recorded: i64,
-    row: &Cooling,
+    derived: &[CooldownBatch<'_>],
 ) -> Result<CooldownApply, StoreError> {
-    let checked = CooldownRow {
-        run_id,
-        seq_str: checked_seq(event_seq)?.to_string(),
-        rounds_str: checked_cooldown_i64("rounds", row.rounds)?.to_string(),
-        row,
-        until: cooldown_until_second(row.until_at),
-        retry_i64: row
-            .retry_after_seconds
-            .map(|v| checked_cooldown_i64("retry_after_seconds", v))
-            .transpose()?,
-        recorded,
-        held_flag: row.held.map(|_| 1i64),
-        max_seconds: row
-            .held
-            .map(|h| checked_cooldown_i64("max_seconds", h.max_seconds))
-            .transpose()?,
-    };
+    let prepared = prepare_derived_rows(run_id, derived)?;
+    apply_prepared_rows_tx(tx, &prepared)
+}
+
+fn upsert_cooldown_row(
+    tx: &mut PgClient,
+    checked: &CooldownRow<'_>,
+) -> Result<CooldownApply, StoreError> {
     if checked.until <= checked.recorded {
-        verify_existing_cooldown(tx, &checked, false)?;
+        verify_existing_cooldown(tx, checked, false)?;
         return Ok(CooldownApply::default());
     }
     let until_str = checked.until.to_string();
@@ -265,7 +281,7 @@ fn upsert_cooldown_row(
         .map_err(PgError::into_store_error)?;
     let inserted = u64::from(res.rows_affected > 0);
     if inserted == 0 {
-        verify_existing_cooldown(tx, &checked, true)?;
+        verify_existing_cooldown(tx, checked, true)?;
     }
     let active_held = u64::from(checked.row.held.is_some());
     let newly_inserted_held = if checked.row.held.is_some() {
@@ -393,7 +409,7 @@ pub(crate) fn cooldown_rounds(
 
 pub(crate) fn append_clear_fenced(
     client: &mut PgClient,
-    identity: &Arc<PgDbIdentity>,
+    identity: &Arc<PgHandleIdentity>,
     run_id: &str,
     routes: &[(&str, &str)],
     now: OffsetDateTime,
@@ -419,8 +435,8 @@ pub(crate) fn append_clear_fenced(
                 }))
                 .into());
             }
-            let _guard = ActiveFenceTxGuard::enter(Arc::clone(identity), tx);
-            append()
+            let guard = ActiveFenceTxGuard::enter(run_id, &sorted, Arc::clone(identity), tx);
+            guard.finish(append())
         },
         PgError::into_store_error,
     )

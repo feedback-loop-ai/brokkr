@@ -510,3 +510,163 @@ fn sqlite_rebuild_checks_a_run_present_only_in_event_index() {
         .unwrap();
     assert_eq!(remaining, 1);
 }
+
+struct SharedFenceLog {
+    inner: FsEventLog,
+    in_fence: std::sync::atomic::AtomicBool,
+    prepared: std::sync::atomic::AtomicBool,
+}
+
+impl EventLog for SharedFenceLog {
+    fn create_run(&self, run_id: &str, manifest: &serde_json::Value) -> Result<(), StoreError> {
+        self.inner.create_run(run_id, manifest)
+    }
+    fn create_run_with_events(
+        &self,
+        run_id: &str,
+        manifest: &serde_json::Value,
+        envelopes: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner
+            .create_run_with_events(run_id, manifest, envelopes)
+    }
+    fn create_run_with_events_fenced(
+        &self,
+        run_id: &str,
+        manifest: &serde_json::Value,
+        envelopes: &[brokkr_core::envelope::EventEnvelope],
+        lease: crate::ports::ClaimLease<'_>,
+    ) -> Result<(), StoreError> {
+        self.inner
+            .create_run_with_events_fenced(run_id, manifest, envelopes, lease)
+    }
+    fn append_envelopes(
+        &self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        envelopes: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner
+            .append_envelopes(run_id, expected_head, envelopes)
+    }
+    fn import_run_stream(
+        &self,
+        run_id: &str,
+        manifest: &serde_json::Value,
+        envelopes: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner.import_run_stream(run_id, manifest, envelopes)
+    }
+    fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
+        self.inner.head(run_id)
+    }
+    fn read_stream(
+        &self,
+        run_id: &str,
+        from_seq: u64,
+    ) -> Result<Vec<brokkr_core::envelope::EventEnvelope>, StoreError> {
+        self.inner.read_stream(run_id, from_seq)
+    }
+    fn manifest(&self, run_id: &str) -> Result<serde_json::Value, StoreError> {
+        self.inner.manifest(run_id)
+    }
+    fn run_metadata(&self, run_id: &str) -> Result<Option<crate::ports::RunMetadata>, StoreError> {
+        self.inner.run_metadata(run_id)
+    }
+    fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        self.inner.run_claim_lease(run_id)
+    }
+    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
+        self.inner.list_run_ids()
+    }
+    fn prepare_route_fence(
+        &self,
+        _run_id: &str,
+        _routes: &[(&str, &str)],
+    ) -> Result<(), StoreError> {
+        self.prepared
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    fn in_shared_fence_tx(&self, _run_id: &str) -> bool {
+        self.in_fence.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+struct FailingSharedProj;
+
+impl crate::ports::ProjectionStore for FailingSharedProj {
+    fn apply_envelopes(
+        &self,
+        _run_id: &str,
+        _manifest: Option<&serde_json::Value>,
+        _envelopes: &[brokkr_core::envelope::EventEnvelope],
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Io(std::io::Error::other("proj fail")))
+    }
+    fn rebuild_from(&self, _log: &dyn EventLog) -> Result<u64, StoreError> {
+        Ok(0)
+    }
+    fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn fenced_append_rolled_back_display_and_event_log_fence_defaults_and_forwarders() {
+    use crate::ports::NewEvent;
+    use brokkr_core::envelope::EventType;
+    use std::sync::atomic::AtomicBool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fs_log = FsEventLog::open(dir.path().join("fs")).unwrap();
+    fs_log.prepare_route_fence("r", &[]).unwrap();
+    assert!(!fs_log.in_shared_fence_tx("r"));
+    let ref_log: &FsEventLog = &fs_log;
+    EventLog::prepare_route_fence(&ref_log, "r", &[]).unwrap();
+    assert!(!EventLog::in_shared_fence_tx(&ref_log, "r"));
+    let boxed: Box<dyn EventLog + Send> =
+        Box::new(FsEventLog::open(dir.path().join("fs2")).unwrap());
+    boxed.prepare_route_fence("r", &[]).unwrap();
+    assert!(!boxed.in_shared_fence_tx("r"));
+
+    let wrapped = SharedFenceLog {
+        inner: FsEventLog::open(dir.path().join("shared")).unwrap(),
+        in_fence: AtomicBool::new(true),
+        prepared: AtomicBool::new(false),
+    };
+    let coord = SqliteCoordinationStore::open(dir.path().join("coord.db")).unwrap();
+    let j = Journal::new(wrapped, FailingSharedProj, coord);
+    let mf = serde_json::json!({"engine": "0.18.0", "feature": "f", "bundle_name": "b"});
+    let _ = j.start_run(
+        "r-rb",
+        &mf,
+        NewEvent {
+            event_type: EventType::RunStarted,
+            payload: serde_json::json!({"feature": "f", "manifest": mf}),
+            causation_id: None,
+            attempt_id: None,
+            ts: "2026-12-10T00:00:00Z",
+        },
+    );
+    let err = j
+        .append_event(
+            "r-rb",
+            NewEvent {
+                event_type: EventType::PhaseEntered,
+                payload: serde_json::json!({"phase": "p"}),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-12-10T00:00:01Z",
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        &err,
+        StoreError::FencedAppendRolledBack { run_id, .. } if run_id == "r-rb"
+    ));
+    assert_eq!(
+        err.to_string(),
+        "fenced append for run 'r-rb' rolled back after projection update failed (io: proj fail); nothing was recorded"
+    );
+}

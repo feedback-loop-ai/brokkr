@@ -230,8 +230,10 @@ pub fn brokkr_store::ports::FsEventLog::create_run_with_events(&self, &str, &ser
 pub fn brokkr_store::ports::FsEventLog::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::FsEventLog::in_shared_fence_tx(&self, &str) -> bool
 pub fn brokkr_store::ports::FsEventLog::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::StoreError>
+pub fn brokkr_store::ports::FsEventLog::prepare_route_fence(&self, &str, &[(&str, &str)]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
@@ -337,8 +339,10 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_with_events(&self, &str
 pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::in_shared_fence_tx(&self, &str) -> bool
 pub fn brokkr_store::ports::OwnedSqlitePorts::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::prepare_route_fence(&self, &str, &[(&str, &str)]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
@@ -492,8 +496,10 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_with_events(&self, &str,
 pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::in_shared_fence_tx(&self, &str) -> bool
 pub fn brokkr_store::ports::SqlitePorts<'_>::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::prepare_route_fence(&self, &str, &[(&str, &str)]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
@@ -819,8 +825,10 @@ pub fn brokkr_store::ports::EventLog::create_run_with_events(&self, &str, &serde
 pub fn brokkr_store::ports::EventLog::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::EventLog::in_shared_fence_tx(&self, &str) -> bool
 pub fn brokkr_store::ports::EventLog::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::StoreError>
+pub fn brokkr_store::ports::EventLog::prepare_route_fence(&self, &str, &[(&str, &str)]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
@@ -833,8 +841,10 @@ pub fn brokkr_store::ports::FsEventLog::create_run_with_events(&self, &str, &ser
 pub fn brokkr_store::ports::FsEventLog::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::FsEventLog::in_shared_fence_tx(&self, &str) -> bool
 pub fn brokkr_store::ports::FsEventLog::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::StoreError>
+pub fn brokkr_store::ports::FsEventLog::prepare_route_fence(&self, &str, &[(&str, &str)]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
@@ -847,8 +857,10 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_with_events(&self, &str
 pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::in_shared_fence_tx(&self, &str) -> bool
 pub fn brokkr_store::ports::OwnedSqlitePorts::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::prepare_route_fence(&self, &str, &[(&str, &str)]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
@@ -861,8 +873,10 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_with_events(&self, &str,
 pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::in_shared_fence_tx(&self, &str) -> bool
 pub fn brokkr_store::ports::SqlitePorts<'_>::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::prepare_route_fence(&self, &str, &[(&str, &str)]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
@@ -875,8 +889,10 @@ pub fn &T::create_run_with_events(&self, &str, &serde_json::value::Value, &[brok
 pub fn &T::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
 pub fn &T::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn &T::in_shared_fence_tx(&self, &str) -> bool
 pub fn &T::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn &T::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::StoreError>
+pub fn &T::prepare_route_fence(&self, &str, &[(&str, &str)]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn &T::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn &T::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
@@ -889,8 +905,10 @@ pub fn alloc::boxed::Box<T>::create_run_with_events(&self, &str, &serde_json::va
 pub fn alloc::boxed::Box<T>::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::in_shared_fence_tx(&self, &str) -> bool
 pub fn alloc::boxed::Box<T>::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::prepare_route_fence(&self, &str, &[(&str, &str)]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
@@ -1317,6 +1335,9 @@ pub brokkr_store::StoreError::Damaged::damage: brokkr_store::Damage
 pub brokkr_store::StoreError::Damaged::journal: std::path::PathBuf
 pub brokkr_store::StoreError::DivergentEventLog
 pub brokkr_store::StoreError::DivergentEventLog::run_id: alloc::string::String
+pub brokkr_store::StoreError::FencedAppendRolledBack
+pub brokkr_store::StoreError::FencedAppendRolledBack::run_id: alloc::string::String
+pub brokkr_store::StoreError::FencedAppendRolledBack::source: alloc::boxed::Box<brokkr_store::StoreError>
 pub brokkr_store::StoreError::ForeignDatabase
 pub brokkr_store::StoreError::ForeignDatabase::expected: &'static str
 pub brokkr_store::StoreError::ForeignDatabase::path: std::path::PathBuf

@@ -1698,3 +1698,217 @@ fn port_held_cooldown_persists_and_recovers_on_terminal_lag() {
         "expected recover_lagged_cooldowns to persist cooldown despite ProjectionLag"
     );
 }
+
+struct RolledBackProjection {
+    inner: SqliteProjectionStore,
+    fail_on_seq: u64,
+    remaining_failures: Arc<AtomicUsize>,
+    attempts: Arc<AtomicUsize>,
+    fs_root: std::path::PathBuf,
+}
+
+impl ProjectionStore for RolledBackProjection {
+    fn apply_envelopes(
+        &self,
+        run_id: &str,
+        manifest: Option<&Value>,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        if envelopes.iter().any(|e| e.seq == self.fail_on_seq) {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            let rem = self.remaining_failures.load(Ordering::SeqCst);
+            if rem > 0 {
+                self.remaining_failures.store(rem - 1, Ordering::SeqCst);
+                // Simulate shared-tx rollback by removing the uncommitted seq
+                // from the FsEventLog so a retry can cleanly append it again.
+                let events_path = self.fs_root.join("runs").join(run_id).join("events.ndjson");
+                let text = fs::read_to_string(&events_path).unwrap();
+                let mut lines: Vec<&str> = text.lines().collect();
+                lines.pop();
+                let mut rebuilt = lines.join("\n");
+                if !rebuilt.is_empty() {
+                    rebuilt.push('\n');
+                }
+                fs::write(&events_path, rebuilt).unwrap();
+                return Err(StoreError::Io(std::io::Error::other(
+                    "injected fence rollback",
+                )));
+            }
+        }
+        self.inner.apply_envelopes(run_id, manifest, envelopes)
+    }
+    fn rebuild_from(&self, _log: &dyn EventLog) -> Result<u64, StoreError> {
+        unreachable!("rebuild_from unused in RolledBackProjection")
+    }
+    fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+        unreachable!("list_runs unused in RolledBackProjection")
+    }
+}
+
+struct SharedTxMarkerLog(FsEventLog);
+
+impl EventLog for SharedTxMarkerLog {
+    fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
+        self.0.create_run(run_id, manifest)
+    }
+    fn create_run_with_events(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.0.create_run_with_events(run_id, manifest, envelopes)
+    }
+    fn create_run_with_events_fenced(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+        lease: brokkr_store::ports::ClaimLease<'_>,
+    ) -> Result<(), StoreError> {
+        self.0
+            .create_run_with_events_fenced(run_id, manifest, envelopes, lease)
+    }
+    fn append_envelopes(
+        &self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.0.append_envelopes(run_id, expected_head, envelopes)
+    }
+    fn import_run_stream(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.0.import_run_stream(run_id, manifest, envelopes)
+    }
+    fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
+        self.0.head(run_id)
+    }
+    fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
+        self.0.read_stream(run_id, from_seq)
+    }
+    fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
+        self.0.manifest(run_id)
+    }
+    fn run_metadata(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<brokkr_store::ports::RunMetadata>, StoreError> {
+        self.0.run_metadata(run_id)
+    }
+    fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        self.0.run_claim_lease(run_id)
+    }
+    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
+        self.0.list_run_ids()
+    }
+    fn in_shared_fence_tx(&self, _run_id: &str) -> bool {
+        true
+    }
+}
+
+#[test]
+fn port_fenced_append_rolled_back_retries_without_treating_as_landed() {
+    // Subcase A: transient FencedAppendRolledBack -> Engine::resolve_append_error
+    // treats the event as NOT landed, retries once, and completes the run cleanly.
+    let dir_ok = tempfile::tempdir().unwrap();
+    let ws_ok = dir_ok.path().join("ws");
+    fs::create_dir_all(&ws_ok).unwrap();
+    let bundle_ok = write_parity_bundle(&ws_ok, &dir_ok.path().join("b-rb-ok"), "s2b-rb-ok", None);
+    let root_ok = dir_ok.path().join("fs-rb-ok");
+    fs::create_dir_all(&root_ok).unwrap();
+    let attempts_ok = Arc::new(AtomicUsize::new(0));
+    let journal_ok: DynJournal = Journal::new(
+        Box::new(SharedTxMarkerLog(
+            FsEventLog::open(root_ok.join("runs")).unwrap(),
+        )),
+        Box::new(RolledBackProjection {
+            inner: SqliteProjectionStore::open(root_ok.join("index.db")).unwrap(),
+            fail_on_seq: 2,
+            remaining_failures: Arc::new(AtomicUsize::new(1)),
+            attempts: Arc::clone(&attempts_ok),
+            fs_root: root_ok.clone(),
+        }),
+        Box::new(SqliteCoordinationStore::open(root_ok.join("queue.db")).unwrap()),
+    );
+    let req_ok = launch_req(&ws_ok, &bundle_ok, root_ok.clone());
+    let mut noop = |_: &str| {};
+    let mut engine_ok = launch::start_in_journal(
+        req_ok,
+        new_run("rb-retry-ok"),
+        journal_ok,
+        Some(root_ok.clone()),
+        &mut noop,
+    )
+    .unwrap();
+    let run_ok = engine_ok.run_id.clone();
+    engine_ok.drive().unwrap();
+    assert_eq!(
+        attempts_ok.load(Ordering::SeqCst),
+        2,
+        "must retry once after FencedAppendRolledBack"
+    );
+    let verify_ok = open_fs_journal(&root_ok);
+    assert!(verify_ok.load_verified(&run_ok).unwrap().len() >= 2);
+
+    // Subcase B: persistent FencedAppendRolledBack -> Engine retries once and
+    // surfaces FencedAppendRolledBack without treating the rolled-back event as landed.
+    let dir_err = tempfile::tempdir().unwrap();
+    let ws_err = dir_err.path().join("ws");
+    fs::create_dir_all(&ws_err).unwrap();
+    let bundle_err = write_parity_bundle(
+        &ws_err,
+        &dir_err.path().join("b-rb-err"),
+        "s2b-rb-err",
+        None,
+    );
+    let root_err = dir_err.path().join("fs-rb-err");
+    fs::create_dir_all(&root_err).unwrap();
+    let attempts_err = Arc::new(AtomicUsize::new(0));
+    let journal_err: DynJournal = Journal::new(
+        Box::new(SharedTxMarkerLog(
+            FsEventLog::open(root_err.join("runs")).unwrap(),
+        )),
+        Box::new(RolledBackProjection {
+            inner: SqliteProjectionStore::open(root_err.join("index.db")).unwrap(),
+            fail_on_seq: 2,
+            remaining_failures: Arc::new(AtomicUsize::new(5)),
+            attempts: Arc::clone(&attempts_err),
+            fs_root: root_err.clone(),
+        }),
+        Box::new(SqliteCoordinationStore::open(root_err.join("queue.db")).unwrap()),
+    );
+    let req_err = launch_req(&ws_err, &bundle_err, root_err.clone());
+    let mut engine_err = launch::start_in_journal(
+        req_err,
+        new_run("rb-retry-err"),
+        journal_err,
+        Some(root_err.clone()),
+        &mut noop,
+    )
+    .unwrap();
+    let run_err = engine_err.run_id.clone();
+    let err = engine_err.drive().unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            EngineError::Store(StoreError::FencedAppendRolledBack { run_id, .. }) if run_id == &run_err
+        ),
+        "expected FencedAppendRolledBack, got: {err:?}"
+    );
+    assert_eq!(
+        attempts_err.load(Ordering::SeqCst),
+        2,
+        "must attempt initial + retry"
+    );
+    let verify_err = open_fs_journal(&root_err);
+    assert_eq!(
+        verify_err.load_verified(&run_err).unwrap().len(),
+        1,
+        "rolled-back event must not be recorded in the event log"
+    );
+}
