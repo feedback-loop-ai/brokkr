@@ -1180,15 +1180,16 @@ fn seed_sync_session_served(
 }
 
 fn assert_session_preflight_blocks_until_second_lock_drops(
+    holder: &crate::HttpStore,
     client: &crate::HttpStore,
     db_path: &std::path::Path,
     runs: &[String; 3],
 ) {
-    let _lock_b = match client.try_lock_run(&runs[1]).unwrap() {
+    let _lock_b = match holder.try_lock_run(&runs[1]).unwrap() {
         PortLockOutcome::Acquired(lock) => lock,
         other => panic!("expected lock_b acquired, got {other:?}"),
     };
-    let lock_c = match client.try_lock_run(&runs[2]).unwrap() {
+    let lock_c = match holder.try_lock_run(&runs[2]).unwrap() {
         PortLockOutcome::Acquired(lock) => lock,
         other => panic!("expected lock_c acquired, got {other:?}"),
     };
@@ -1228,11 +1229,8 @@ fn assert_session_preflight_blocks_until_second_lock_drops(
 #[test]
 fn sync_pending_check_locks_preflights_session_routing_before_first_chunk_commits() {
     let (_dir, db_path, served, runs) = seed_sync_session_served(228, "dead-sess");
-    assert_session_preflight_blocks_until_second_lock_drops(
-        &served.client(Scope::Worker),
-        &db_path,
-        &runs,
-    );
+    let client = served.client(Scope::Worker);
+    assert_session_preflight_blocks_until_second_lock_drops(&client, &client, &db_path, &runs);
 
     // CheckLocks also catches a session missing its coordination port up front.
     let split_dir = tempfile::tempdir().unwrap();
@@ -1279,7 +1277,12 @@ fn sync_pending_relay_preflights_upstream_session_routing_before_first_chunk_com
     let downstream = relay.client(Scope::Worker);
 
     downstream.preflight_sync_cooldowns(&[]).unwrap();
-    assert_session_preflight_blocks_until_second_lock_drops(&downstream, &db_path, &runs);
+    assert_session_preflight_blocks_until_second_lock_drops(
+        &downstream,
+        &downstream,
+        &db_path,
+        &runs,
+    );
 
     // When upstream enforces an even smaller body_max (37B) than the relay (64B),
     // relay preflight chunks [run_b, run_c] upstream on 413 without writing.
@@ -1322,4 +1325,17 @@ fn the_label_of_a_live_run_lock_must_match_its_issued_subject() {
     let refusal = serde_json::from_str::<WireError>(&body).unwrap();
     assert_eq!(refusal, WireError::lock_lost());
     assert!(!closed.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_relay_can_hold_upstream_sessions_that_the_downstream_does_not_know_about() {
+    // At 68 bytes the relay accepts the first run by itself, then the
+    // remaining pair together. The upstream client holds both pair locks.
+    let (_dir, path, upstream, runs) = seed_sync_session_served(300, "dead-relay-direct");
+    let holder = upstream.client(Scope::Worker);
+    let server = Server::new(holder.clone(), config().with_body_max(68).unwrap()).unwrap();
+    let relay = super::Served::from_server(server, path.clone());
+    let client = relay.client(Scope::Worker);
+    client.pending_cooldown_runs().unwrap();
+    assert_session_preflight_blocks_until_second_lock_drops(&holder, &client, &path, &runs);
 }

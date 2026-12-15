@@ -318,11 +318,6 @@ impl HttpStore {
         self.inner.body_max.store(0, Ordering::Relaxed);
     }
 
-    /// Whether this client currently holds any lock proof on the upstream server.
-    pub(crate) fn has_locks(&self) -> bool {
-        !self.inner.proofs_for_call().is_empty()
-    }
-
     /// Call `op` with `req`, surfacing HTTP 413 and any advertised `body_max`
     /// so chunkable requests can adapt to the upstream bound.
     pub(crate) fn call_sized<Q: Serialize, R: DeserializeOwned>(

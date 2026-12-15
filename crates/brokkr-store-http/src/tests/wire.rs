@@ -505,22 +505,38 @@ fn wire_error_tags_stay_flat_and_pin_legacy_journal_port_and_partial_sync_shapes
         refusal.to_string(),
         "the chunked sync-pending committed 2 event(s) across 1 chunk(s) before failing: io: the store refused sync-pending because this client lost a held lock connection"
     );
+}
 
-    // Reject accidental nested wrappers and malformed wire refusals.
-    for invalid in [
-        r#"{"journal":{"run_exists":"r"}}"#,
-        r#"{"http":{"port":"different_log"}}"#,
-        r#"{"http":{"body_too_large":{"bytes":73,"body_max":64}}}"#,
-        r#"{}"#,
-        r#"123"#,
-        r#"{"run_exists":"r","extra":1}"#,
-        r#"{"head_moved":{"expected_seq":1,"found_seq":2,"extra":3}}"#,
-        r#"{"unknown_tag":1}"#,
-        r#""unknown_unit""#,
+#[test]
+fn wire_error_rejects_malformed_refusals_for_the_right_reason() {
+    for (invalid, reason) in [
+        (
+            r#"{"journal":{"run_exists":"r"}}"#,
+            "unknown variant `journal`",
+        ),
+        (
+            r#"{"http":{"port":"different_log"}}"#,
+            "unknown variant `http`",
+        ),
+        (
+            r#"{"http":{"body_too_large":{"bytes":73,"body_max":64}}}"#,
+            "unknown variant `http`",
+        ),
+        (r#"{}"#, "invalid length 0"),
+        (r#"123"#, "invalid type: integer"),
+        (r#"{"run_exists":"r","extra":1}"#, "trailing comma"),
+        (
+            r#"{"head_moved":{"expected_seq":1,"found_seq":2,"extra":3}}"#,
+            "unknown field `extra`",
+        ),
+        (r#"{"unknown_tag":1}"#, "unknown variant `unknown_tag`"),
+        (r#""unknown_unit""#, "unknown variant `unknown_unit`"),
     ] {
+        serde_json::from_str::<serde_json::Value>(invalid).unwrap();
+        let err = serde_json::from_str::<WireError>(invalid).unwrap_err();
         assert!(
-            serde_json::from_str::<WireError>(invalid).is_err(),
-            "expected decode refusal for {invalid}"
+            err.to_string().contains(reason),
+            "{invalid} was refused as {err}"
         );
     }
 }

@@ -1329,7 +1329,7 @@ fn sync_pending_runs_probes_before_huge_upload_and_handles_bare_413() {
     let check = SqliteCoordinationStore::open(&huge_served.path).unwrap();
     assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
 
-    // 2. A server returning 413 without x-brokkr-body-max propagates bare 413.
+    // 2. A singleton 413 names the run size even if the server goes away.
     let (raw_port, raw_srv) = spawn_bare_413_once("bare 413");
     let raw_client = crate::HttpStore::connect(
         &format!("http://127.0.0.1:{raw_port}"),
@@ -1616,7 +1616,7 @@ fn sync_pending_runs_adapts_against_headerless_server_past_small_body_max() {
     handle.join().unwrap();
 
     // 4. Huge batch (>32 KiB) whose empty probe receives a bare 413 without
-    //    x-brokkr-body-max propagates that bare 413 refusal.
+    //    x-brokkr-body-max reports an oversized run with an unknown bound.
     let (raw_port, raw_srv) = spawn_bare_413_once("bare probe 413");
     let raw_client = crate::HttpStore::connect(
         &format!("http://127.0.0.1:{raw_port}"),
@@ -1629,6 +1629,10 @@ fn sync_pending_runs_adapts_against_headerless_server_past_small_body_max() {
     raw_srv.join().unwrap();
     assert!(matches!(
         super::http_refusal(&probe_err),
-        Some(HttpStoreError::Status { status: 413, refusal, .. }) if refusal == "bare probe 413"
+        Some(HttpStoreError::BodyTooLarge {
+            op: "sync-pending",
+            body_max: None,
+            ..
+        })
     ));
 }
