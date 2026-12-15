@@ -12,7 +12,7 @@ use brokkr_store::EntryId;
 use crate::body::{
     AdoptReq, AppendReq, ApplyReq, CommandReq, EffectReq, EnvelopesReq, FencedCreateReq, GrantReq,
     LinkReq, ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq, SiteReq,
-    StepReq, StreamReq, WriterMarkReq, WriterReq,
+    SpawnReq, StreamReq, SyncPendingReq, SyncPendingScope, WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, ProjectionOp};
 
@@ -131,11 +131,16 @@ fn cooldown_subjects(op: CooldownOp, body: &[u8]) -> RequestSubjects {
         }
         CooldownOp::ClearPendingWriter => cooldown_run(one_run::<WriterReq>(body, |r| r.run_id)),
         CooldownOp::AppendRound => cooldown_run(one_run::<RoundReq>(body, |r| r.site.run_id)),
+        // `SyncPending` with an explicit run set scopes directly to those runs;
+        // `SyncPendingScope::All` derives its exact runs from
+        // `pending_cooldown_runs()` in the server's `resolve_subjects`.
+        CooldownOp::SyncPending => match sync_pending_scope(body) {
+            Some(SyncPendingScope::Runs(runs)) if !runs.is_empty() => cooldown_run(runs),
+            _ => RequestSubjects::default(),
+        },
         // `EndProbe` always passes a `None` hold over HTTP (touching no run or
-        // cooldown), and `SyncPending` derives its exact runs (and whether
-        // cooldown is touched at all) from `pending_cooldown_runs()` in the
-        // server's `resolve_subjects`.
-        CooldownOp::SyncPending | CooldownOp::EndProbe => RequestSubjects::default(),
+        // cooldown).
+        CooldownOp::EndProbe => RequestSubjects::default(),
         CooldownOp::CooldownRounds | CooldownOp::CooldownHeldRounds => {
             run_only(one_run::<SiteReq>(body, |r| r.run_id))
         }
@@ -173,12 +178,19 @@ fn lock_subjects(op: LockOp, body: &[u8]) -> RequestSubjects {
     }
 }
 
+/// Decode the scope of `CooldownOp::SyncPending`.
+pub(crate) fn sync_pending_scope(body: &[u8]) -> Option<SyncPendingScope> {
+    serde_json::from_slice::<SyncPendingReq>(body)
+        .ok()
+        .map(|req| req.scope)
+}
+
 /// Decode the entry targeted by `ClaimOp::SpawnPort` so the server can scope
 /// its run subject to that entry's linked run rather than every run.
 pub(crate) fn spawn_entry(body: &[u8]) -> Option<EntryId> {
-    serde_json::from_slice::<StepReq>(body)
+    serde_json::from_slice::<SpawnReq>(body)
         .ok()
-        .map(|req| req.lease.entry())
+        .map(|req| req.step.lease.entry())
 }
 
 /// Decode the entry targeted by `ClaimOp::AdoptPort` so the server can scope

@@ -502,3 +502,383 @@ fn filtered_sync_over_http_store_delegates_upstream_and_clears_abandoned_writer_
     let _ = std::net::TcpStream::connect(addr);
     serving.join().unwrap();
 }
+
+fn step_req(entry: i64, worker: &str, gen: i64, reason: &str) -> crate::body::StepReq {
+    crate::body::StepReq {
+        lease: crate::body::LeaseReq {
+            entry,
+            worker: worker.into(),
+            generation: gen,
+        },
+        reason: reason.into(),
+    }
+}
+
+fn adopt_body(
+    entry: i64,
+    worker: &str,
+    gen: i64,
+    expected: &str,
+    pin: Option<crate::wire::WireEntryPin>,
+) -> Vec<u8> {
+    serde_json::to_vec(&crate::body::AdoptReq {
+        step: step_req(entry, worker, gen, "adopt"),
+        expected_lease: expected.into(),
+        pin,
+    })
+    .unwrap()
+}
+
+fn spawn_body(
+    entry: i64,
+    worker: &str,
+    gen: i64,
+    pin: Option<crate::wire::WireEntryPin>,
+) -> Vec<u8> {
+    serde_json::to_vec(&crate::body::SpawnReq {
+        step: step_req(entry, worker, gen, "spawn"),
+        pin,
+    })
+    .unwrap()
+}
+
+fn answer_worker<B: Send>(
+    server: &crate::server::Server<B>,
+    path: &str,
+    locks: Vec<uuid::Uuid>,
+    body: Vec<u8>,
+) -> (crate::server::http::Status, String) {
+    super::locks::whole(server.answer(&crate::server::http::Request {
+        path: path.into(),
+        token: Some(super::secret(Scope::Worker).into_bytes()),
+        locks,
+        body,
+    }))
+}
+
+#[test]
+fn chained_sync_pending_carries_checked_run_set_and_refuses_empty_body() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::body::{SyncPendingReq, SyncPendingScope};
+    use crate::lock_subject::{subjects_of, LockSubject};
+    use crate::op::{CooldownOp, Op};
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let scoped = subjects_of(
+        Op::Cooldown(CooldownOp::SyncPending),
+        &serde_json::to_vec(&SyncPendingReq {
+            scope: SyncPendingScope::Runs(vec!["run-a".into()]),
+        })
+        .unwrap(),
+    );
+    assert!(
+        scoped.covers(&LockSubject::CooldownAppend)
+            && scoped.covers(&LockSubject::Run("run-a".into()))
+            && !scoped.covers(&LockSubject::Run("run-b".into()))
+    );
+    for raw in [
+        serde_json::to_vec(&SyncPendingReq {
+            scope: SyncPendingScope::Runs(Vec::new()),
+        })
+        .unwrap(),
+        b"{}".to_vec(),
+    ] {
+        assert!(subjects_of(Op::Cooldown(CooldownOp::SyncPending), &raw).is_empty());
+    }
+
+    let upstream = super::Served::split();
+    let upstream_client = upstream.client(Scope::Worker);
+    for run in ["run-a", "run-b"] {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        upstream_client
+            .create_run_with_events(run, &m, &[ev])
+            .unwrap();
+    }
+    upstream_client
+        .mark_cooldown_pending_writer("run-a", 2, "dead-a")
+        .unwrap();
+
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let (lost_b, _) =
+        outer.insert_checked_lock_for_test(LockSubject::Run("run-b".into()), || false);
+    let injected = Arc::new(AtomicBool::new(false));
+    let injected_hook = Arc::clone(&injected);
+    let upstream_writer = upstream.client(Scope::Worker);
+    let (live_a, _) =
+        outer.insert_checked_lock_for_test(LockSubject::Run("run-a".into()), move || {
+            if !injected_hook.swap(true, Ordering::SeqCst) {
+                upstream_writer
+                    .mark_cooldown_pending_writer("run-b", 2, "dead-b")
+                    .unwrap();
+            }
+            true
+        });
+
+    let (empty_status, _) = answer_worker(
+        &outer,
+        "/v1/cooldown/sync-pending",
+        vec![lost_b, live_a],
+        b"{}".to_vec(),
+    );
+    assert_eq!(empty_status, Status::BadRequest);
+
+    let (status, body) = answer_worker(
+        &outer,
+        "/v1/cooldown/sync-pending",
+        vec![lost_b, live_a],
+        br#"{"scope":"all"}"#.to_vec(),
+    );
+    assert_eq!((status, body.as_str()), (Status::Ok, "0"));
+    assert!(injected.load(Ordering::SeqCst));
+
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(
+        check.pending_cooldown_runs().unwrap(),
+        vec![("run-b".to_string(), 2)],
+        "upstream must sync only run-a and leave run-b untouched"
+    );
+}
+
+#[test]
+fn upstream_sync_pending_checks_explicit_run_set_against_proofs() {
+    use crate::body::{SyncPendingReq, SyncPendingScope};
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::WireError;
+
+    let local = super::Local::new();
+    for run in ["run-a", "run-b"] {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        local.ports.create_run_with_events(run, &m, &[ev]).unwrap();
+        local
+            .ports
+            .mark_cooldown_pending_writer(run, 2, "dead")
+            .unwrap();
+    }
+    let up_srv = Server::new(local.ports, super::config()).unwrap();
+    let (lost_a, _) =
+        up_srv.insert_checked_lock_for_test(LockSubject::Run("run-a".into()), || false);
+    let (lost_b, _) =
+        up_srv.insert_checked_lock_for_test(LockSubject::Run("run-b".into()), || false);
+    let (live_a, _) =
+        up_srv.insert_checked_lock_for_test(LockSubject::Run("run-a".into()), || true);
+    let only_a = serde_json::to_vec(&SyncPendingReq {
+        scope: SyncPendingScope::Runs(vec!["run-a".into()]),
+    })
+    .unwrap();
+
+    let (refused_status, refused_body) = answer_worker(
+        &up_srv,
+        "/v1/cooldown/sync-pending",
+        vec![lost_a],
+        only_a.clone(),
+    );
+    assert_eq!(refused_status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&refused_body).unwrap(),
+        WireError::LockLost
+    );
+
+    let (ok_status, ok_body) = answer_worker(
+        &up_srv,
+        "/v1/cooldown/sync-pending",
+        vec![lost_b, live_a],
+        only_a,
+    );
+    assert_eq!((ok_status, ok_body.as_str()), (Status::Ok, "0"));
+
+    let (runs_status, runs_body) = answer_worker(
+        &up_srv,
+        "/v1/cooldown/pending-runs",
+        Vec::new(),
+        b"{}".to_vec(),
+    );
+    assert_eq!(runs_status, Status::Ok);
+    assert_eq!(
+        serde_json::from_str::<Vec<(String, u64)>>(&runs_body).unwrap(),
+        vec![("run-b".to_string(), 2)]
+    );
+}
+
+#[test]
+fn chained_pinned_adopt_and_spawn_refuse_concurrent_link_port_upstream() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::WireError;
+    use brokkr_store::ports::SqliteCoordinationStore;
+
+    let upstream = super::Served::split();
+    let client = upstream.client(Scope::Worker);
+    let admin = upstream.client(Scope::Admin);
+    let gen1 = client.dispatch_hold(42).unwrap();
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let expected = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
+    let (lost_b, _) =
+        outer.insert_checked_lock_for_test(LockSubject::Run("run-b".into()), || false);
+
+    let link_on_check = |entry: brokkr_store::EntryId, run_id: &'static str| {
+        let linked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&linked);
+        let up = upstream.client(Scope::Worker);
+        let (proof, _) = outer.insert_checked_lock_for_test(LockSubject::Dispatch, move || {
+            if !flag.swap(true, Ordering::SeqCst) {
+                up.queue_link_port(entry, "w1", gen1, run_id, "link")
+                    .unwrap();
+            }
+            true
+        });
+        (proof, linked)
+    };
+
+    let adopt_entry = super::locks_session::claim_launching_on(
+        &admin,
+        &client,
+        gen1,
+        "adopt",
+        "2026-12-15T00:00:00Z",
+    );
+    let (disp_adopt, linked_adopt) = link_on_check(adopt_entry, "run-b-adopt");
+    let (status, body) = answer_worker(
+        &outer,
+        "/v1/queue/adopt-port",
+        vec![disp_adopt, lost_b],
+        adopt_body(adopt_entry.0, "w2", gen1.0, "1:w1", None),
+    );
+    assert_eq!(status, Status::Conflict, "body={body}");
+    assert_eq!(serde_json::from_str::<WireError>(&body).unwrap(), expected);
+    assert!(linked_adopt.load(Ordering::SeqCst));
+
+    let spawn_entry = super::locks_session::claim_launching_on(
+        &admin,
+        &client,
+        gen1,
+        "spawn",
+        "2026-12-15T00:00:01Z",
+    );
+    let (disp_spawn, linked_spawn) = link_on_check(spawn_entry, "run-b-spawn");
+    let (status, body) = answer_worker(
+        &outer,
+        "/v1/queue/spawn-port",
+        vec![disp_spawn, lost_b],
+        spawn_body(spawn_entry.0, "w1", gen1.0, None),
+    );
+    assert_eq!(status, Status::Conflict, "body={body}");
+    assert_eq!(serde_json::from_str::<WireError>(&body).unwrap(), expected);
+    assert!(linked_spawn.load(Ordering::SeqCst));
+
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(
+        check.queue_entry_claim_lease(adopt_entry).unwrap(),
+        Some(("1:w1".to_string(), gen1))
+    );
+    assert!(!check.queue_entry_spawned(spawn_entry).unwrap());
+}
+
+#[test]
+fn http_pinned_adopt_and_spawn_forward_claimed_pin_and_refuse_wrong_run() {
+    use crate::lock_subject::LockSubject;
+    use crate::server::http::Status;
+    use crate::server::Server;
+    use crate::wire::{WireEntryPin, WireError};
+    use brokkr_store::ports::{EntryPin, SqliteCoordinationStore};
+
+    let upstream = super::Served::split();
+    let client = upstream.client(Scope::Worker);
+    let admin = upstream.client(Scope::Admin);
+    let gen1 = client.dispatch_hold(42).unwrap();
+    let adopt_entry = super::locks_session::claim_launching_on(
+        &admin,
+        &client,
+        gen1,
+        "adopt",
+        "2026-12-15T00:00:00Z",
+    );
+    client
+        .queue_link_port(adopt_entry, "w1", gen1, "run-b-adopt", "link")
+        .unwrap();
+    let spawn_entry = super::locks_session::claim_launching_on(
+        &admin,
+        &client,
+        gen1,
+        "spawn",
+        "2026-12-15T00:00:01Z",
+    );
+    client
+        .queue_link_port(spawn_entry, "w1", gen1, "run-b-spawn", "link")
+        .unwrap();
+
+    let wrong = EntryPin::Claimed("run-a".into());
+    let adopt_err = client
+        .queue_adopt_port_pinned(adopt_entry, "w2", gen1, "1:w1", "adopt", Some(&wrong))
+        .unwrap_err();
+    assert!(matches!(adopt_err, StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1));
+    let spawn_err = client
+        .queue_spawn_port_pinned(spawn_entry, "w1", gen1, "spawn", Some(&wrong))
+        .unwrap_err();
+    assert!(matches!(spawn_err, StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1));
+
+    let outer = Server::new(upstream.client(Scope::Worker), super::config()).unwrap();
+    let expected = WireError::from(StoreError::Queue(QueueRefusal::Superseded(gen1)));
+    let (live_disp, _) = outer.insert_checked_lock_for_test(LockSubject::Dispatch, || true);
+    let (mismatch_status, mismatch_body) = answer_worker(
+        &outer,
+        "/v1/queue/adopt-port",
+        vec![live_disp],
+        adopt_body(
+            adopt_entry.0,
+            "w2",
+            gen1.0,
+            "1:w1",
+            Some(WireEntryPin::Claimed("run-a".into())),
+        ),
+    );
+    assert_eq!(mismatch_status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&mismatch_body).unwrap(),
+        expected
+    );
+
+    let (adopt_ok, _) = answer_worker(
+        &outer,
+        "/v1/queue/adopt-port",
+        vec![live_disp],
+        adopt_body(
+            adopt_entry.0,
+            "w2",
+            gen1.0,
+            "1:w1",
+            Some(WireEntryPin::Claimed("run-b-adopt".into())),
+        ),
+    );
+    assert_eq!(adopt_ok, Status::Ok);
+    let (spawn_ok, _) = answer_worker(
+        &outer,
+        "/v1/queue/spawn-port",
+        vec![live_disp],
+        spawn_body(
+            spawn_entry.0,
+            "w1",
+            gen1.0,
+            Some(WireEntryPin::Claimed("run-b-spawn".into())),
+        ),
+    );
+    assert_eq!(spawn_ok, Status::Ok);
+
+    let check = SqliteCoordinationStore::open(&upstream.path).unwrap();
+    assert_eq!(
+        check.queue_entry_claim_lease(adopt_entry).unwrap(),
+        Some(("1:w2".to_string(), gen1))
+    );
+    assert!(check.queue_entry_spawned(spawn_entry).unwrap());
+}

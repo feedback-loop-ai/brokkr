@@ -189,6 +189,32 @@ fn pg_http_adopt_and_spawn_port_refuse_when_link_port_commits_between_resolution
     drop(srv);
 }
 
+fn sample_fs_start(run_id: &str) -> (serde_json::Value, brokkr_core::envelope::EventEnvelope) {
+    let manifest = json!({
+        "schema_version": "run-manifest/v14",
+        "engine": "0.18.0",
+        "feature": "fs-served",
+        "bundle_name": "b",
+        "created_at": "2026-12-14T00:00:00Z"
+    });
+    let ev = brokkr_core::envelope::EventEnvelope {
+        event_id: "ev-1".into(),
+        run_id: run_id.into(),
+        seq: 1,
+        event_type: brokkr_core::envelope::EventType::RunStarted,
+        event_schema_version: 1,
+        payload: json!({}),
+        causation_id: None,
+        correlation_id: run_id.into(),
+        attempt_id: None,
+        recorded_at: "2026-12-14T00:00:00Z".into(),
+        previous_hash: brokkr_core::canonical::ZERO_HASH.into(),
+        event_hash: String::new(),
+    }
+    .sealed();
+    (manifest, ev)
+}
+
 #[test]
 fn served_fs_fenced_create_refuses_when_both_dispatch_sidecars_removed_at_create_lock() {
     let dir = tempfile::tempdir().unwrap();
@@ -216,6 +242,28 @@ fn served_fs_fenced_create_refuses_when_both_dispatch_sidecars_removed_at_create
         .collect();
     assert_eq!(sidecars.len(), 2, "expected both dispatch sidecars");
 
+    // Delete both dispatch sidecars deterministically AFTER the server's initial
+    // dispatch-guard check and `.create.lock` acquisition, right before the in-lock
+    // commit-guard check and `fs::rename` publish.
+    let hook_ran = Arc::new(AtomicBool::new(false));
+    let hook_ran_for_hook = Arc::clone(&hook_ran);
+    let sidecars_for_hook = sidecars.clone();
+    let lock_path = events_dir.join(".create.lock");
+    log.set_before_publish_hook(move || {
+        let probe_fd = std::fs::File::options()
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        assert!(matches!(
+            probe_fd.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        for file in &sidecars_for_hook {
+            std::fs::remove_file(file).unwrap();
+        }
+        hook_ran_for_hook.store(true, Ordering::SeqCst);
+    });
+
     let server = Server::for_journal(
         (log, proj, coord, root.clone()),
         |(log, proj, coord, _)| Ports {
@@ -228,62 +276,21 @@ fn served_fs_fenced_create_refuses_when_both_dispatch_sidecars_removed_at_create
         |(_, _, _, root), run_id| brokkr_runtime::dispatch::try_lock_run_file(root, run_id),
     );
     let srv = StartedServer::start(server);
-    let url = srv.url.clone();
 
-    // Hold `.create.lock` so fenced create passes the server's initial dispatch guard
-    // check and then blocks inside `FsEventLog::create_run_dir_atomic_with`.
-    let create_lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(events_dir.join(".create.lock"))
-        .unwrap();
-    create_lock.lock().unwrap();
-
-    let manifest = json!({
-        "schema_version": "run-manifest/v14",
-        "engine": "0.18.0",
-        "feature": "fs-served",
-        "bundle_name": "b",
-        "created_at": "2026-12-14T00:00:00Z"
-    });
-    let ev = brokkr_core::envelope::EventEnvelope {
-        event_id: "ev-1".into(),
-        run_id: "r-fs-served".into(),
-        seq: 1,
-        event_type: brokkr_core::envelope::EventType::RunStarted,
-        event_schema_version: 1,
-        payload: json!({}),
-        causation_id: None,
-        correlation_id: "r-fs-served".into(),
-        attempt_id: None,
-        recorded_at: "2026-12-14T00:00:00Z".into(),
-        previous_hash: brokkr_core::canonical::ZERO_HASH.into(),
-        event_hash: String::new(),
-    }
-    .sealed();
-    let client_url = url.clone();
-    let client_handle = std::thread::spawn(move || {
-        let client =
-            HttpStore::connect(&client_url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
-        let lease = ClaimLease {
-            entry: brokkr_store::EntryId(1),
-            worker: "r7-fs",
-            generation: gen1,
-        };
-        client.create_run_with_events_fenced("r-fs-served", &manifest, &[ev], lease)
-    });
-
-    // Give the HTTP request time to clear initial guard verification and block on `.create.lock`,
-    // then delete both dispatch sidecars before releasing `.create.lock`.
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    for file in &sidecars {
-        std::fs::remove_file(file).unwrap();
-    }
-    drop(create_lock);
-
-    let err = client_handle.join().unwrap().unwrap_err();
+    let (manifest, ev) = sample_fs_start("r-fs-served");
+    let client = HttpStore::connect(&srv.url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let lease = ClaimLease {
+        entry: brokkr_store::EntryId(1),
+        worker: "r7-fs",
+        generation: gen1,
+    };
+    let err = client
+        .create_run_with_events_fenced("r-fs-served", &manifest, &[ev], lease)
+        .unwrap_err();
+    assert!(
+        hook_ran.load(Ordering::SeqCst),
+        "before_publish hook must execute after `.create.lock` and before rename"
+    );
     let is_lock_lost = matches!(err, StoreError::LockLost)
         || matches!(
             &err,

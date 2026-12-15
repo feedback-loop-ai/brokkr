@@ -23,7 +23,8 @@ use time::OffsetDateTime;
 mod claim;
 mod error;
 pub(crate) use claim::{
-    OwnedCandidate, WireCandidate, WireClaimOutcome, WireDisposal, WireJudgement, WireStartRefusal,
+    OwnedCandidate, WireCandidate, WireClaimOutcome, WireDisposal, WireEntryPin, WireJudgement,
+    WireStartRefusal,
 };
 pub(crate) use error::{PortRefusal, WireError};
 

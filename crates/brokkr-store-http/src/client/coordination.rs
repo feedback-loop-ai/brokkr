@@ -21,12 +21,12 @@ use super::{HttpStore, Locked};
 use crate::body::{
     AdoptReq, CommandReq, EffectReq, Empty, EndProbeReq, EnqueueReq, EnvelopesReq, FailReq,
     FenceReq, GrantReq, MarkReq, NewGrantReq, NowReq, PidReq, RoundReq, SettleReq, SiteReq,
-    WriterMarkReq, WriterReq,
+    SpawnReq, SyncPendingReq, SyncPendingScope, WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, Op};
 use crate::wire::{
-    cooldowns_from, waits_of, WireCooldownApply, WireDisposal, WireEffectLifts, WireHeld,
-    WireQueueEntry, WireRoundAppend,
+    cooldowns_from, waits_of, WireCooldownApply, WireDisposal, WireEffectLifts, WireEntryPin,
+    WireHeld, WireQueueEntry, WireRoundAppend,
 };
 use crate::HttpStoreError;
 
@@ -389,12 +389,10 @@ impl CoordinationStore for HttpStore {
         reason: &str,
         pin: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
-        if matches!(pin, Some(brokkr_store::ports::EntryPin::NotClaimed)) {
-            return Err(brokkr_store::QueueRefusal::Superseded(generation).into());
-        }
         let req = AdoptReq {
             step: step(entry, worker, generation, reason),
             expected_lease: expected_lease.to_string(),
+            pin: pin.map(WireEntryPin::from),
         };
         self.call(Op::Claim(ClaimOp::AdoptPort), &req)
     }
@@ -417,10 +415,11 @@ impl CoordinationStore for HttpStore {
         reason: &str,
         pin: Option<&brokkr_store::ports::EntryPin>,
     ) -> Result<(), StoreError> {
-        if matches!(pin, Some(brokkr_store::ports::EntryPin::NotClaimed)) {
-            return Err(brokkr_store::QueueRefusal::Superseded(generation).into());
-        }
-        self.claim_step(ClaimOp::SpawnPort, step(entry, worker, generation, reason))
+        let req = SpawnReq {
+            step: step(entry, worker, generation, reason),
+            pin: pin.map(WireEntryPin::from),
+        };
+        self.call(Op::Claim(ClaimOp::SpawnPort), &req)
     }
 
     fn queue_entry_spawned(&self, id: EntryId) -> Result<bool, StoreError> {
@@ -496,17 +495,23 @@ impl CoordinationStore for HttpStore {
         self.sync_pending_cooldowns_for(None, load_pending)
     }
 
-    /// Delegate filtered cool-down sync upstream so the server keeps upstream
-    /// SQLite reconciliation (such as clearing abandoned-writer markers).
+    /// Delegate cool-down sync upstream, carrying the exact checked run set on
+    /// the wire so the upstream server syncs only those runs and checks them
+    /// against the proofs it receives (decision 0156 ruling 4).
     fn sync_pending_cooldowns_for(
         &self,
         runs: Option<&[String]>,
         _load_pending: PendingEvents<'_>,
     ) -> Result<u64, StoreError> {
-        if runs.is_some_and(<[String]>::is_empty) {
-            return Ok(0);
-        }
-        self.call(Op::Cooldown(CooldownOp::SyncPending), &Empty {})
+        let scope = match runs {
+            Some([]) => return Ok(0),
+            Some(runs) => SyncPendingScope::Runs(runs.to_vec()),
+            None => SyncPendingScope::All,
+        };
+        self.call(
+            Op::Cooldown(CooldownOp::SyncPending),
+            &SyncPendingReq { scope },
+        )
     }
 
     fn clear_cooldown_pending(&self, run_id: &str, through_seq: u64) -> Result<(), StoreError> {

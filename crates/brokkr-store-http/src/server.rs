@@ -561,7 +561,7 @@ impl<B: Send> Server<B> {
             );
         }
         if op == Op::Cooldown(crate::op::CooldownOp::SyncPending) {
-            return dispatch::answer_with(&request.body, |_: crate::body::Empty| {
+            return dispatch::answer_with(&request.body, |_: crate::body::SyncPendingReq| {
                 Ok(self.answer_work_request(request, op))
             });
         }

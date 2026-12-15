@@ -990,13 +990,16 @@ fn committed_write_is_not_misreported_and_session_lock_loss_commits_nothing() {
 }
 
 fn step_req_body(entry: i64, gen: i64, reason: &str) -> Vec<u8> {
-    serde_json::to_vec(&crate::body::StepReq {
-        lease: crate::body::LeaseReq {
-            entry,
-            worker: "w1".into(),
-            generation: gen,
+    serde_json::to_vec(&crate::body::SpawnReq {
+        step: crate::body::StepReq {
+            lease: crate::body::LeaseReq {
+                entry,
+                worker: "w1".into(),
+                generation: gen,
+            },
+            reason: reason.into(),
         },
-        reason: reason.into(),
+        pin: None,
     })
     .unwrap()
 }

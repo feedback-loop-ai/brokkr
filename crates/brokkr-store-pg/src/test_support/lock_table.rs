@@ -111,15 +111,29 @@ fn release_fence_shares(table: &mut LockTable, conn_id: u64) {
         .retain(|_, holders| !holders.is_empty());
 }
 
+/// Parse a fence epoch query against `brokkr_lock_fences`, returning
+/// `Some(true)` only when the SQL itself requests a row share lock
+/// (`FOR SHARE` / `FOR KEY SHARE`) and `Some(false)` for an unlocked read.
+pub(super) fn parse_fence_read(norm: &str) -> Option<bool> {
+    let rest =
+        norm.strip_prefix("SELECT epoch FROM brokkr_lock_fences WHERE lock_key = $1::bigint")?;
+    match rest.trim() {
+        "" => Some(false),
+        "FOR SHARE" | "FOR KEY SHARE" => Some(true),
+        _ => None,
+    }
+}
+
 pub(super) fn check_fence_share(
     locks: &(Mutex<LockTable>, Condvar),
     conn_id: u64,
     key: i64,
+    take_share: bool,
 ) -> Option<i64> {
     let (lock, _) = locks;
     let mut table = lock.lock().unwrap();
     let epoch = table.fence_epochs.get(&key).copied();
-    if epoch.is_some() {
+    if take_share && epoch.is_some() {
         table
             .fence_share_holders
             .entry(key)

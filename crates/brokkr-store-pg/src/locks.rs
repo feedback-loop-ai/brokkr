@@ -477,19 +477,29 @@ mod tests {
             panic!("expected run lock 1");
         };
         assert_eq!(srv.fence_epoch("run", "run-stale"), Some(1));
-        assert!(dispatch_lock.set_peer_guard(run_lock_1.liveness_probe()));
-
-        srv.close_advisory_lock_session_for("run", "run-stale");
-        let PortLockOutcome::Acquired(run_lock_2) = store.try_lock_run("run-stale").unwrap() else {
-            panic!("expected run lock 2");
-        };
-        assert_eq!(srv.fence_epoch("run", "run-stale"), Some(2));
+        let (peer_pid, peer_key, peer_epoch) = run_lock_1
+            .liveness_probe()
+            .unwrap()
+            .postgres_advisory_lock()
+            .unwrap();
         let log = dispatch_lock
             .session_ports()
             .unwrap()
             .event_log
             .as_deref()
             .unwrap();
+
+        // Control: live peer advisory lock + matching fence epoch commits cleanly.
+        assert!(dispatch_lock.set_peer_guard(run_lock_1.liveness_probe()));
+        log.create_run("run-fence-live", &sample_manifest("live"))
+            .unwrap();
+        assert_eq!(store.head("run-fence-live").unwrap().0, 0);
+
+        // Stale epoch while `run_lock_1`'s advisory lock stays LIVE in `pg_locks`:
+        // only the fence epoch comparison can refuse this write.
+        let stale = brokkr_store::ports::PortLock::checked(|| {}, || true)
+            .with_postgres_advisory_lock(peer_pid, peer_key, peer_epoch - 1);
+        assert!(dispatch_lock.set_peer_guard(stale.liveness_probe()));
         let refused = log
             .create_run("run-fence-stale", &sample_manifest("stale"))
             .unwrap_err();
@@ -499,9 +509,10 @@ mod tests {
             Err(StoreError::RunNotFound(_))
         ));
 
-        let missing = brokkr_store::ports::PortLock::checked(|| {}, || true)
-            .with_postgres_advisory_lock(1, 0x5555_5555, 1);
-        assert!(dispatch_lock.set_peer_guard(missing.liveness_probe()));
+        // Missing fence row while `run_lock_1`'s advisory lock stays LIVE in `pg_locks`:
+        // only the fence row check can refuse this write.
+        assert!(dispatch_lock.set_peer_guard(run_lock_1.liveness_probe()));
+        srv.clear_fence_epoch_for("run", "run-stale");
         let missing_err = log
             .create_run("run-fence-missing", &sample_manifest("missing"))
             .unwrap_err();
@@ -509,8 +520,21 @@ mod tests {
             matches!(missing_err, StoreError::LockLost),
             "{missing_err:?}"
         );
+        assert!(matches!(
+            store.head("run-fence-missing"),
+            Err(StoreError::RunNotFound(_))
+        ));
 
-        drop(run_lock_2);
+        // Verify mock fence-read parser distinguishes unlocked, FOR KEY SHARE, and unknown clauses.
+        let mut raw = crate::wire::PgClient::connect(&srv.config()).unwrap();
+        let key_s = peer_key.to_string();
+        for (suffix, expect_ok) in [("", true), (" FOR KEY SHARE", true), (" FOR UPDATE", false)] {
+            let sql =
+                format!("SELECT epoch FROM brokkr_lock_fences WHERE lock_key = $1::bigint{suffix}");
+            let res = raw.query(&sql, &[Some(key_s.as_str())]);
+            assert_eq!(res.is_ok(), expect_ok, "suffix={suffix:?}: {res:?}");
+        }
+
         drop(run_lock_1);
         drop(dispatch_lock);
     }

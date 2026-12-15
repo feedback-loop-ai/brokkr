@@ -859,6 +859,22 @@ fn proofless_dispatch_hold_is_refused_once_dispatch_guard_is_lost() {
     assert_eq!(status, Status::Ok);
 }
 
+fn adopt_req_body(entry: i64, generation: i64, expected_lease: &str) -> Vec<u8> {
+    serde_json::to_vec(&crate::body::AdoptReq {
+        step: crate::body::StepReq {
+            lease: crate::body::LeaseReq {
+                entry,
+                worker: "w2".into(),
+                generation,
+            },
+            reason: "adopt".into(),
+        },
+        expected_lease: expected_lease.into(),
+        pin: None,
+    })
+    .unwrap()
+}
+
 /// High 8 (`resolve_subjects` fails closed on read errors), High 9 (`AdoptPort`
 /// scoped by claimed entry's linked run), and Medium 2 (`SyncPending` scoped by
 /// actual pending markers).
@@ -923,20 +939,8 @@ fn adopt_port_sync_pending_and_resolve_subjects_read_errors_enforce_touch_only_s
         .insert_checked_lock_for_test(LockSubject::CooldownAppend, || false)
         .0;
 
-    let adopt_body = |id: i64| {
-        serde_json::to_vec(&crate::body::AdoptReq {
-            step: crate::body::StepReq {
-                lease: crate::body::LeaseReq {
-                    entry: id,
-                    worker: "w2".into(),
-                    generation: gen.0,
-                },
-                reason: "adopt".into(),
-            },
-            expected_lease: brokkr_store::ports::lease_text("w1", gen),
-        })
-        .unwrap()
-    };
+    let expected_lease = brokkr_store::ports::lease_text("w1", gen);
+    let adopt_body = |id: i64| adopt_req_body(id, gen.0, &expected_lease);
     let (status, body) = whole(server.answer(&Request {
         path: "/v1/queue/adopt-port".into(),
         token: tok.clone(),
@@ -995,13 +999,16 @@ fn assert_spawn_refuses_missing_dispatch_session(
             path: "/v1/queue/spawn-port".into(),
             token: tok.clone(),
             locks: vec![live_run],
-            body: serde_json::to_vec(&crate::body::StepReq {
-                lease: crate::body::LeaseReq {
-                    entry: entry.0,
-                    worker: "w2".into(),
-                    generation: generation.0,
+            body: serde_json::to_vec(&crate::body::SpawnReq {
+                step: crate::body::StepReq {
+                    lease: crate::body::LeaseReq {
+                        entry: entry.0,
+                        worker: "w2".into(),
+                        generation: generation.0,
+                    },
+                    reason: "spawn".into(),
                 },
-                reason: "spawn".into(),
+                pin: None,
             })
             .unwrap(),
         }),
@@ -1022,12 +1029,13 @@ fn assert_sync_pending_touch_only(
 ) {
     use crate::server::http::{Request, Status};
     use crate::wire::WireError;
+    let sync_all = br#"{"scope":"all"}"#.to_vec();
     for (proof, name) in [(lost_b, "run-b"), (lost_cd, "cooldown")] {
         let (status, body) = whole(server.answer(&Request {
             path: "/v1/cooldown/sync-pending".into(),
             token: tok.clone(),
             locks: vec![proof],
-            body: b"{}".to_vec(),
+            body: sync_all.clone(),
         }));
         assert_eq!(status, Status::Conflict, "must refuse lost {name}");
         assert_eq!(
@@ -1039,7 +1047,7 @@ fn assert_sync_pending_touch_only(
         path: "/v1/cooldown/sync-pending".into(),
         token: tok.clone(),
         locks: vec![lost_a],
-        body: b"{}".to_vec(),
+        body: sync_all,
     }));
     assert_eq!(status, Status::Ok);
 }
@@ -1053,20 +1061,7 @@ fn resolve_subjects_read_errors_fail_closed_with_typed_error() {
     use crate::wire::WireError;
 
     let tok = Some(super::secret(Scope::Worker).into_bytes());
-    let adopt_body = |id: i64| {
-        serde_json::to_vec(&crate::body::AdoptReq {
-            step: crate::body::StepReq {
-                lease: crate::body::LeaseReq {
-                    entry: id,
-                    worker: "w2".into(),
-                    generation: 1,
-                },
-                reason: "adopt".into(),
-            },
-            expected_lease: "w1#1".into(),
-        })
-        .unwrap()
-    };
+    let adopt_body = |id: i64| adopt_req_body(id, 1, "w1#1");
     let local_err = super::Local::new();
     let err_server = Server::with_ports(
         (local_err.ports, FaultCoord(CoordFault::ReadErr)),
@@ -1081,19 +1076,22 @@ fn resolve_subjects_read_errors_fail_closed_with_typed_error() {
     let lost_err_a = err_server
         .insert_checked_lock_for_test(LockSubject::Run("run-a".into()), || false)
         .0;
-    let spawn_body = serde_json::to_vec(&crate::body::StepReq {
-        lease: crate::body::LeaseReq {
-            entry: 1,
-            worker: "w1".into(),
-            generation: 1,
+    let spawn_body = serde_json::to_vec(&crate::body::SpawnReq {
+        step: crate::body::StepReq {
+            lease: crate::body::LeaseReq {
+                entry: 1,
+                worker: "w1".into(),
+                generation: 1,
+            },
+            reason: "spawn".into(),
         },
-        reason: "spawn".into(),
+        pin: None,
     })
     .unwrap();
     for (path, body) in [
         ("/v1/queue/spawn-port", spawn_body),
         ("/v1/queue/adopt-port", adopt_body(1)),
-        ("/v1/cooldown/sync-pending", b"{}".to_vec()),
+        ("/v1/cooldown/sync-pending", br#"{"scope":"all"}"#.to_vec()),
     ] {
         let (status, resp) = whole(err_server.answer(&Request {
             path: path.into(),
@@ -1178,7 +1176,7 @@ fn sync_pending_leaves_runs_added_after_subject_resolution() {
         path: "/v1/cooldown/sync-pending".into(),
         token: Some(super::secret(Scope::Worker).into_bytes()),
         locks: vec![racing, existing],
-        body: b"{}".to_vec(),
+        body: br#"{"scope":"all"}"#.to_vec(),
     }));
     assert_eq!((status, body.as_str()), (Status::Ok, "0"));
     let reader = OwnedSqlitePorts::new(brokkr_store::Store::open(&path).unwrap());
@@ -1188,17 +1186,15 @@ fn sync_pending_leaves_runs_added_after_subject_resolution() {
     );
 }
 
-fn claim_launching_sqlite(
-    db_path: &std::path::Path,
+pub(super) fn claim_launching_on(
+    enqueuer: &dyn CoordinationStore,
+    claimer: &dyn CoordinationStore,
     gen: brokkr_store::Generation,
     payload: &str,
     ts: &str,
 ) -> brokkr_store::EntryId {
-    use brokkr_store::ports::{
-        ClaimOutcome, ClaimRequest, CoordinationStore, Judgement, OwnedSqlitePorts,
-    };
-    let side = OwnedSqlitePorts::new(brokkr_store::Store::open(db_path).unwrap());
-    let entry = side
+    use brokkr_store::ports::{ClaimOutcome, ClaimRequest, Judgement};
+    let entry = enqueuer
         .enqueue(
             &brokkr_store::NewEntry {
                 payload,
@@ -1208,7 +1204,7 @@ fn claim_launching_sqlite(
             ts,
         )
         .unwrap();
-    let claimed = side
+    let claimed = claimer
         .claim_next(
             &ClaimRequest {
                 worker: "w1",
@@ -1220,6 +1216,17 @@ fn claim_launching_sqlite(
         .unwrap();
     assert!(matches!(claimed, ClaimOutcome::Claimed(c) if c.id == entry));
     entry
+}
+
+fn claim_launching_sqlite(
+    db_path: &std::path::Path,
+    gen: brokkr_store::Generation,
+    payload: &str,
+    ts: &str,
+) -> brokkr_store::EntryId {
+    let side =
+        brokkr_store::ports::OwnedSqlitePorts::new(brokkr_store::Store::open(db_path).unwrap());
+    claim_launching_on(&side, &side, gen, payload, ts)
 }
 
 #[test]
@@ -1275,6 +1282,7 @@ fn adopt_and_spawn_port_refuse_when_link_port_commits_between_resolution_and_wri
             reason: "adopt".into(),
         },
         expected_lease: format!("{}:w1", gen1.0),
+        pin: None,
     })
     .unwrap();
     let (status, body) = whole(server.answer(&Request {
@@ -1294,13 +1302,16 @@ fn adopt_and_spawn_port_refuse_when_link_port_commits_between_resolution_and_wri
 
     let spawn_entry = claim_launching_sqlite(&db_path, gen1, "spawn-race", "2026-12-14T00:00:02Z");
     let (dispatch_spawn, linked_spawn) = link_once(spawn_entry, "run-b");
-    let spawn_body = serde_json::to_vec(&crate::body::StepReq {
-        lease: crate::body::LeaseReq {
-            entry: spawn_entry.0,
-            worker: "w1".into(),
-            generation: gen1.0,
+    let spawn_body = serde_json::to_vec(&crate::body::SpawnReq {
+        step: crate::body::StepReq {
+            lease: crate::body::LeaseReq {
+                entry: spawn_entry.0,
+                worker: "w1".into(),
+                generation: gen1.0,
+            },
+            reason: "spawn".into(),
         },
-        reason: "spawn".into(),
+        pin: None,
     })
     .unwrap();
     let (status, body) = whole(server.answer(&Request {
@@ -1362,7 +1373,11 @@ fn rebuild_and_sync_distinguish_held_run_lock_and_multiple_run_sessions() {
             Scope::Admin,
             br#"{"shipped":{"runs":[]}}"#.as_slice(),
         ),
-        ("/v1/cooldown/sync-pending", Scope::Worker, b"{}".as_slice()),
+        (
+            "/v1/cooldown/sync-pending",
+            Scope::Worker,
+            br#"{"scope":"all"}"#.as_slice(),
+        ),
     ] {
         let (status, body) = whole(server.answer(&Request {
             path: path.into(),

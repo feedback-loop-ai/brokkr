@@ -8,9 +8,12 @@ use std::collections::BTreeMap;
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_store::ports::{
-    verify_chain_checked, ClaimLease, ClaimOutcome, CoordinationStore, Journal, Judgement,
+    verify_chain_checked, ClaimLease, ClaimOutcome, CoordinationStore, EntryPin, Journal, Judgement,
 };
-use brokkr_store::{Attribution, CooldownRound, EntryId, NewEntry, NewLiftGrant, StoreError};
+use brokkr_store::{
+    Attribution, CooldownRound, EntryId, Generation, NewEntry, NewLiftGrant, QueueRefusal,
+    StoreError,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -22,12 +25,13 @@ use crate::body::{
     AdoptReq, AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, CommandReq, EffectReq,
     Empty, EndProbeReq, EnqueueReq, EntryReq, EnvelopesReq, FailReq, FencedCreateReq, GrantReq,
     LeaseReq, LinkReq, ManifestReq, MarkReq, NowReq, PendingReadReq, PidReq, ReadReq, RebuildReq,
-    RoundReq, RunReq, SettleReq, StepReq, StreamReq, WriterMarkReq, WriterReq,
+    RoundReq, RunReq, SettleReq, SpawnReq, StepReq, StreamReq, SyncPendingReq, SyncPendingScope,
+    WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, ProjectionOp};
 use crate::wire::{
     cooldowns_of, waits_from, PortRefusal, Text, WireCandidate, WireCooldownApply, WireDisposal,
-    WireEffectLifts, WireError, WireHeld, WireQueueEntry, WireRoundAppend,
+    WireEffectLifts, WireEntryPin, WireError, WireHeld, WireQueueEntry, WireRoundAppend,
 };
 use crate::HttpStoreError;
 
@@ -286,6 +290,20 @@ pub(crate) fn claim_reply(
     }
 }
 
+fn effective_pin(
+    request_pin: Option<WireEntryPin>,
+    resolved_pin: Option<&EntryPin>,
+    generation: Generation,
+) -> Result<Option<EntryPin>, StoreError> {
+    let request_pin = request_pin.map(EntryPin::from);
+    match (request_pin, resolved_pin) {
+        (Some(req), Some(res)) if &req != res => Err(QueueRefusal::Superseded(generation).into()),
+        (Some(req), _) => Ok(Some(req)),
+        (None, Some(res)) => Ok(Some(res.clone())),
+        (None, None) => Ok(None),
+    }
+}
+
 fn claim(
     coordination: &dyn CoordinationStore,
     op: ClaimOp,
@@ -356,22 +374,25 @@ fn claim(
         }),
         ClaimOp::AdoptPort => answer(body, |r: AdoptReq| {
             let lease = &r.step.lease;
+            let pin = effective_pin(r.pin, entry_pin, lease.generation())?;
             c.queue_adopt_port_pinned(
                 lease.entry(),
                 &lease.worker,
                 lease.generation(),
                 &r.expected_lease,
                 &r.step.reason,
-                entry_pin,
+                pin.as_ref(),
             )
         }),
-        ClaimOp::SpawnPort => answer(body, |r: StepReq| {
+        ClaimOp::SpawnPort => answer(body, |r: SpawnReq| {
+            let lease = &r.step.lease;
+            let pin = effective_pin(r.pin, entry_pin, lease.generation())?;
             c.queue_spawn_port_pinned(
-                r.lease.entry(),
-                &r.lease.worker,
-                r.lease.generation(),
-                &r.reason,
-                entry_pin,
+                lease.entry(),
+                &lease.worker,
+                lease.generation(),
+                &r.step.reason,
+                pin.as_ref(),
             )
         }),
     }
@@ -487,9 +508,12 @@ fn cooldown(
         CooldownOp::ClearPendingWriter => answer(body, |r: WriterReq| {
             c.clear_cooldown_pending_writer(&r.run_id, &r.writer_id)
         }),
-        CooldownOp::SyncPending => store_reply(match subjects {
-            Some(subjects) => journal(ports).sync_pending_cooldowns_for(&subjects.runs),
-            None => journal(ports).sync_pending_cooldowns(),
+        CooldownOp::SyncPending => answer(body, |r: SyncPendingReq| match r.scope {
+            SyncPendingScope::Runs(runs) => journal(ports).sync_pending_cooldowns_for(&runs),
+            SyncPendingScope::All => match subjects {
+                Some(subjects) => journal(ports).sync_pending_cooldowns_for(&subjects.runs),
+                None => journal(ports).sync_pending_cooldowns(),
+            },
         }),
         CooldownOp::ClearPending => answer(body, |r: MarkReq| {
             c.clear_cooldown_pending(&r.run_id, r.seq)

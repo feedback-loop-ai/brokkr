@@ -22,9 +22,9 @@ pub(crate) mod worktree_sql;
 
 use crate::PgConfig;
 use lock_table::{
-    acquire_advisory_lock, bump_fence_epoch, check_fence_share, release_all_conn_locks,
-    release_conn_locks, release_session_lock, take_kill_after_check_hook, try_acquire_session_lock,
-    wait_lock_table_until, LockTable, MOCK_LOCK_TIMEOUT,
+    acquire_advisory_lock, bump_fence_epoch, check_fence_share, parse_fence_read,
+    release_all_conn_locks, release_conn_locks, release_session_lock, take_kill_after_check_hook,
+    try_acquire_session_lock, wait_lock_table_until, LockTable, MOCK_LOCK_TIMEOUT,
 };
 use schema_sql::{drop_mock_index, exec_schema};
 use store_sql::exec_event_log;
@@ -324,6 +324,15 @@ impl MockPgServer {
             .fence_epochs
             .get(&target)
             .copied()
+    }
+
+    /// Remove only the `brokkr_lock_fences` row for `(namespace, subject)`
+    /// while leaving any live advisory-lock session intact.
+    #[cfg(test)]
+    pub(crate) fn clear_fence_epoch_for(&self, namespace: &str, subject: &str) {
+        let target = crate::locks::advisory_key(namespace, subject);
+        self.locks.0.lock().unwrap().fence_epochs.remove(&target);
+        self.locks.1.notify_all();
     }
 
     fn close_advisory_lock_owners(&self, matches: impl Fn(i64) -> bool) {
@@ -686,9 +695,9 @@ fn exec_lock_sql<'a>(
             "INSERT 0 1".into(),
         )));
     }
-    if norm_eq(norm, crate::locks::CHECK_PEER_FENCE_SQL) {
+    if let Some(take_share) = parse_fence_read(norm) {
         drop(db);
-        let rows = check_fence_share(locks, conn_id, pi64(params, 0))
+        let rows = check_fence_share(locks, conn_id, pi64(params, 0), take_share)
             .map(|epoch| vec![vec![Some(epoch.to_string())]])
             .unwrap_or_default();
         return Ok(Ok((rows, "SELECT 1".into())));
