@@ -52,6 +52,7 @@ fn cleartext_beyond_loopback_and_urls_that_carry_more_are_refused() {
     }
     for url in [
         "https://user@store.example",
+        "https://@store.example",
         "https://:secret@store.example",
         "https://store.example/?token=secret",
         "https://store.example/#secret",
@@ -112,10 +113,12 @@ fn a_token_holds_the_widest_scope_it_was_configured_with() {
 
     let line = token(Scope::Read).digest_line(Scope::Read);
     assert!(TokenDigests::parse(&format!("\n{line}\n")).is_ok());
-    assert!(matches!(
-        TokenDigests::parse(&format!("{line} extra")),
-        Err(HttpStoreError::TokenLine(1))
-    ));
+    for malformed in [format!("{line} extra"), "read not-a-digest".into()] {
+        assert!(matches!(
+            TokenDigests::parse(&format!("{line}\n{malformed}")),
+            Err(HttpStoreError::TokenLine(2))
+        ));
+    }
 }
 
 #[test]

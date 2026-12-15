@@ -17,10 +17,11 @@ use crate::HttpStoreError;
 
 /// `err` sent and read back by `op`'s client.
 fn round_trip(err: StoreError) -> StoreError {
-    let json = serde_json::to_string(&WireError::from(err)).unwrap();
-    serde_json::from_str::<WireError>(&json)
-        .unwrap()
-        .into_store("op")
+    let sent = WireError::from(err);
+    let json = serde_json::to_string(&sent).unwrap();
+    let received = serde_json::from_str::<WireError>(&json).unwrap();
+    assert_eq!(sent, received);
+    received.into_store("op")
 }
 
 fn hold() -> Box<UnwrittenHold> {
