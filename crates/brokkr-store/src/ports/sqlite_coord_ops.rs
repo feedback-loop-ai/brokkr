@@ -364,7 +364,7 @@ impl SqliteCoordOps<'_> {
         let result = patiently("append_clear_fenced", self.patience, self.path, || {
             let is_journal = matches!(self.target, SqliteCoordTarget::Journal(_));
             let mut sync_pending =
-                |tx: &Transaction<'_>| sync_pending_in_tx(tx, load_pending, writers_active);
+                |tx: &Transaction<'_>| sync_pending_in_tx(tx, load_pending, writers_active, None);
             queue::append_clear_fenced_conn(
                 self.conn(),
                 is_journal,
@@ -429,6 +429,7 @@ impl SqliteCoordOps<'_> {
         generation: Generation,
         expected_lease: &str,
         reason: &str,
+        pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
         patiently("queue_adopt_port", self.patience, self.path, || {
             queue::advance_linked_port_claim(
@@ -438,6 +439,7 @@ impl SqliteCoordOps<'_> {
                 generation,
                 reason,
                 queue::LinkedStep::Adopt(expected_lease),
+                pin,
             )
         })
     }
@@ -448,6 +450,7 @@ impl SqliteCoordOps<'_> {
         worker: &str,
         generation: Generation,
         reason: &str,
+        pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
         patiently("queue_spawn_port", self.patience, self.path, || {
             queue::advance_linked_port_claim(
@@ -457,6 +460,7 @@ impl SqliteCoordOps<'_> {
                 generation,
                 reason,
                 queue::LinkedStep::Spawn,
+                pin,
             )
         })
     }
@@ -526,21 +530,24 @@ impl SqliteCoordOps<'_> {
 
     pub(super) fn sync_pending_cooldowns(
         &self,
+        runs: Option<&[String]>,
         load_pending: PendingEvents<'_>,
     ) -> Result<u64, StoreError> {
-        self.sync_pending_cooldowns_checked(load_pending, CooldownLockCheck::Available)
+        self.sync_pending_cooldowns_checked(runs, load_pending, CooldownLockCheck::Available)
     }
 
     pub(super) fn sync_pending_cooldowns_checked(
         &self,
+        runs: Option<&[String]>,
         load_pending: PendingEvents<'_>,
         check_lock: CooldownLockCheck<'_>,
     ) -> Result<u64, StoreError> {
-        self.sync_pending_cooldowns_checked_with(load_pending, check_lock, || {})
+        self.sync_pending_cooldowns_checked_with(runs, load_pending, check_lock, || {})
     }
 
     pub(super) fn sync_pending_cooldowns_checked_with(
         &self,
+        runs: Option<&[String]>,
         load_pending: PendingEvents<'_>,
         mut check_lock: CooldownLockCheck<'_>,
         before_tx: impl FnOnce(),
@@ -555,7 +562,7 @@ impl SqliteCoordOps<'_> {
         patiently("sync_pending_cooldowns", self.patience, self.path, || {
             let tx =
                 Transaction::new_unchecked(self.conn(), rusqlite::TransactionBehavior::Immediate)?;
-            let synced = sync_pending_in_tx(&tx, load_pending, writers_active)?;
+            let synced = sync_pending_in_tx(&tx, load_pending, writers_active, runs)?;
             tx.commit()?;
             Ok(synced.inserted)
         })

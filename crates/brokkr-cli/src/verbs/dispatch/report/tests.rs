@@ -270,7 +270,7 @@ fn an_ending_names_every_reconciled_run_its_driver_did_not_reach() {
         db,
         claim,
         mut _held,
-        ..
+        dir: _dir,
     } = one_claim("{}");
     let (store, dispatcher) = &mut _held;
     // Each claim linked to its run before the next is taken, as the

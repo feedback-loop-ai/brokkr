@@ -16,15 +16,17 @@ mod body;
 mod client;
 mod endpoint;
 mod error;
+mod lock_subject;
 mod op;
 mod server;
 mod token;
 mod wire;
 
 pub use client::HttpStore;
+pub use endpoint::Endpoint;
 pub use error::HttpStoreError;
 pub use server::{Ports, Server, ServerConfig};
-pub use token::{Scope, Token};
+pub use token::{Scope, Token, TokenDigests};
 
 #[cfg(test)]
 mod tests;

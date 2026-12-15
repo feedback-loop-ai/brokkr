@@ -116,3 +116,39 @@ fn an_fs_store_is_labelled_safely_and_targeted_verbatim() {
     assert_eq!(paths.label(), "fs:/stores/a[2J");
     assert_eq!(paths.target(), "fs:/stores/a\u{1b}[2J");
 }
+
+#[test]
+fn http_targets_are_validated_before_the_token_is_resolved() {
+    use brokkr_store_http::HttpStoreError;
+
+    for url in [
+        "https://journal.example.net/",
+        "http://127.9.8.7/",
+        "http://[::1]:8431/",
+        "http://localhost/",
+    ] {
+        let StoreTarget::Http(endpoint) = StoreTarget::parse(url, None).unwrap() else {
+            panic!("expected an HTTP target")
+        };
+        assert_eq!(endpoint.base(), url.trim_end_matches('/'));
+    }
+    assert!(matches!(
+        StoreTarget::parse("http://journal.example.net/", None),
+        Err(StoreTargetError::HttpUrl(HttpStoreError::Cleartext(host))) if host == "journal.example.net"
+    ));
+    assert!(matches!(
+        StoreTarget::parse("https://", None),
+        Err(StoreTargetError::HttpUrl(HttpStoreError::NotAUrl))
+    ));
+    for url in [
+        "https://name:secret@journal.example.net/",
+        "https://@journal.example.net/",
+        "https://journal.example.net/?secret=value",
+        "https://journal.example.net/#secret",
+    ] {
+        assert!(matches!(
+            StoreTarget::parse(url, None),
+            Err(StoreTargetError::HttpUrl(HttpStoreError::UrlExtras))
+        ));
+    }
+}

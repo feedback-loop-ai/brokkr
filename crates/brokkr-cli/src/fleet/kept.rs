@@ -499,7 +499,14 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::RunIdUnnameable(_)
         | StoreError::RunIdTooLong { .. }
         | StoreError::RunExists(_)
-        | StoreError::RunNotFound(_) => false,
+        | StoreError::RunNotFound(_)
+        | StoreError::HardLinkRefused { .. }
+        | StoreError::JournalIdentityChanged(_)
+        | StoreError::SplitSessionUnsupported
+        | StoreError::RunLockHeld
+        | StoreError::MultipleRunSessions
+        | StoreError::LockLost
+        | StoreError::CommitIndeterminate(_) => false,
     }
 }
 

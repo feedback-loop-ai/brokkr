@@ -210,10 +210,7 @@ fn run_tick(
                 "dispatch: run '{}' under claim {} of entry {} is handed to its driver",
                 item.run_id, item.generation.0, item.entry
             );
-            let (worker, gen) = (dispatcher.worker.as_str(), dispatcher.generation);
-            journal
-                .coordination()
-                .queue_spawn_port(item.entry, worker, gen, &reason)?;
+            dispatcher.record_spawned(journal.coordination(), item.entry, &reason)?;
         }
     }
     Ok(report)
@@ -332,6 +329,13 @@ fn configure_driver_target(command: &mut Command, target: &PortTarget) {
     match target {
         PortTarget::Fs(_) => {
             command.arg(format!("--store={}", target.display_flag()));
+        }
+        PortTarget::Http(remote) => {
+            command.arg(format!("--store={}", remote.endpoint.base()));
+            if let Some(secrets_file) = remote.secrets_file.as_deref() {
+                command.arg("--secrets-file").arg(secrets_file);
+            }
+            command.current_dir(&remote.workspace);
         }
         PortTarget::Postgres(cfg) => {
             // Pass Postgres target and optional password via env (never argv)

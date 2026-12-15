@@ -6,10 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Slice 1 of #1463: nothing in the binary links this crate until Slice 2
-# wires `--store https://` and `brokkr serve`, which also adds it to the
-# release workflow's publish list.
-publish = false
 
 [lints]
 workspace = true
@@ -21,8 +17,10 @@ brokkr-store = { workspace = true }
 # the server parses its request head with the same parser the client's
 # stack already links (decision 0156, zero new third-party crates).
 httparse = "1.10"
+hex = { workspace = true }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }

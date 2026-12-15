@@ -235,7 +235,7 @@ fn assert_split_interleaving_b(
             Err(StoreError::FencedAppendLanded { envelope, source })
                 if envelope.run_id == run_order
                     && envelope.seq == 2
-                    && matches!(source.as_ref(), StoreError::Io(_))
+                    && matches!(source.as_ref(), StoreError::CommitIndeterminate(_))
         ),
         "expected FencedAppendLanded carrying committed seq 2, got: {old_res:?}"
     );
@@ -1089,7 +1089,7 @@ fn assert_separate_projection_deferred_until_commit(
             Ok(env)
         })
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(_)), "{err:?}");
+    assert!(matches!(err, StoreError::CommitIndeterminate(_)), "{err:?}");
     assert_eq!(
         PgEventLog::connect(verify_cfg)
             .unwrap()

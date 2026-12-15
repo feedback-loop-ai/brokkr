@@ -49,7 +49,7 @@ pub(crate) enum QueueCmd {
     /// how the operator releases an entry `judge` latched a realm-drift
     /// hold on, accepting the differences it found. Refused when the map
     /// on disk is not the one the latch found; judge the queue again.
-    Repin(QueueEntryArgs),
+    Repin(QueueRepinArgs),
     /// Take an entry out of the queue. One that started a run cannot be.
     Drop(QueueEntryArgs),
     /// Record that an entry's work merged, journaled with the reason (name
@@ -97,10 +97,25 @@ pub(crate) struct QueueAddArgs {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(crate) struct QueueStoreArg {
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to
     /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(crate) store: Option<String>,
+}
+
+/// The storage backend selector on SQLite-journal-only queue verbs (`hold`,
+/// `release`, `move`, `drop`, `merged`, `judge`; decision 0131 R5).
+#[derive(clap::Args)]
+#[group(skip)]
+pub(crate) struct QueueJournalStoreArg {
+    /// Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to
+    /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
+    #[arg(long, value_name = "TARGET", conflicts_with = "db")]
+    pub(crate) store: Option<String>,
+    /// Operator-side secrets store (accepted on every `--store` verb; SQLite-only
+    /// queue commands still refuse remote HTTP backends).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
 }
 
 /// `queue list` over the journal or a storage backend.
@@ -111,6 +126,11 @@ pub(crate) struct QueueShowArgs {
     pub(crate) list: QueueListArgs,
     #[command(flatten)]
     pub(crate) backend: QueueStoreArg,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
 }
 
 /// `queue cooldowns` over the journal or a storage backend.
@@ -121,6 +141,11 @@ pub(crate) struct QueueCooldownsArgs {
     pub(crate) journal: JournalArgs,
     #[command(flatten)]
     pub(crate) backend: QueueStoreArg,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
     /// Emit the cool-downs verbatim — this is what scripts read.
     #[arg(long)]
     pub(crate) json: bool,
@@ -166,7 +191,7 @@ pub(crate) struct QueueJudgeArgs {
     #[command(flatten)]
     pub(crate) list: QueueListArgs,
     #[command(flatten)]
-    pub(crate) backend: QueueStoreArg,
+    pub(crate) backend: QueueJournalStoreArg,
 }
 
 #[derive(clap::Args)]
@@ -183,7 +208,7 @@ pub(crate) struct QueueMoveArgs {
 
 #[derive(clap::Args)]
 #[group(skip)]
-pub(crate) struct QueueEntryArgs {
+pub(crate) struct QueueEntryCore {
     /// The entry's id, as `brokkr queue list` prints it.
     pub(crate) entry: brokkr_store::EntryId,
     /// Why, journaled with the command.
@@ -191,6 +216,27 @@ pub(crate) struct QueueEntryArgs {
     pub(crate) reason: String,
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
+}
+
+#[derive(clap::Args)]
+#[group(skip)]
+pub(crate) struct QueueEntryArgs {
+    #[command(flatten)]
+    pub(crate) core: QueueEntryCore,
+    #[command(flatten)]
+    pub(crate) backend: QueueJournalStoreArg,
+}
+
+#[derive(clap::Args)]
+#[group(skip)]
+pub(crate) struct QueueRepinArgs {
+    #[command(flatten)]
+    pub(crate) core: QueueEntryCore,
     #[command(flatten)]
     pub(crate) backend: QueueStoreArg,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
 }

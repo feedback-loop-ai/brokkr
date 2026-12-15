@@ -15,7 +15,7 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventType;
 use brokkr_store::ports::{
     ClaimCandidate, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Journal, Judgement,
-    NewEvent, ProjectionStore, RunMetadata,
+    NewEvent, PortLockOutcome, ProjectionStore, RunMetadata,
 };
 use brokkr_store::{
     Attribution, EntryId, EntryState, Generation, NewEntry, QueueRefusal, StoreError, Wait, WaitOn,
@@ -220,6 +220,7 @@ fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
     verify_live_rebuild_and_cooldowns(&cfg, &journal);
     verify_live_export_import_canonical(&base_cfg, &journal, &manifest);
     verify_live_skip_locked_and_unified(&cfg, journal.coordination());
+    verify_live_advisory_lock_liveness(&cfg, journal.coordination());
 }
 
 fn verify_concurrent_head_moved(cfg: &PgConfig, run_id: &str, head_seq: u64, head_hash: &str) {
@@ -419,6 +420,70 @@ fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgStore) {
         unified.list_run_ids().expect("list ids"),
         vec!["pg-live-run-1".to_string()]
     );
+}
+
+fn verify_live_advisory_lock_liveness(cfg: &PgConfig, coord: &dyn CoordinationStore) {
+    // Covers CHECK_ADVISORY_LOCK_SQL on real PostgreSQL for both negative
+    // (`dispatch`) and positive (`pg-live-lock-c`) 64-bit advisory keys, and
+    // confirms `PortLock::is_held` flips to `false` when the dedicated lock
+    // session terminates.
+    let PortLockOutcome::Acquired(mut dispatch_lock) = coord
+        .try_lock_dispatch()
+        .expect("acquire live dispatch lock")
+    else {
+        panic!("expected live dispatch advisory lock");
+    };
+    let PortLockOutcome::Acquired(mut run_lock) = coord
+        .try_lock_run("pg-live-lock-c")
+        .expect("acquire live run lock")
+    else {
+        panic!("expected live run advisory lock");
+    };
+    assert!(
+        dispatch_lock.is_held(),
+        "live PG dispatch lock must report held"
+    );
+    assert!(run_lock.is_held(), "live PG run lock must report held");
+    assert!(matches!(
+        coord.try_lock_dispatch().expect("contended dispatch"),
+        PortLockOutcome::Contended
+    ));
+    assert!(matches!(
+        coord.try_lock_run("pg-live-lock-c").expect("contended run"),
+        PortLockOutcome::Contended
+    ));
+
+    let disp_key = brokkr_store_pg::advisory_key("dispatch", "store").to_string();
+    let run_key = brokkr_store_pg::advisory_key("run", "pg-live-lock-c").to_string();
+    let mut observer = PgClient::connect(cfg).expect("connect observer");
+    let terminated = observer
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks              WHERE locktype = 'advisory' AND objsubid = 1 AND granted              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())              AND ((classid::bigint << 32) | objid::bigint) IN ($1::bigint, $2::bigint)              AND pid <> pg_backend_pid()",
+            &[Some(disp_key.as_str()), Some(run_key.as_str())],
+        )
+        .expect("terminate advisory lock sessions");
+    assert_eq!(
+        terminated.rows.len(),
+        2,
+        "expected exactly the two test advisory lock sessions to terminate"
+    );
+
+    assert!(
+        !dispatch_lock.is_held(),
+        "live PG dispatch lock must report lost after backend termination"
+    );
+    assert!(
+        !run_lock.is_held(),
+        "live PG run lock must report lost after backend termination"
+    );
+    assert!(matches!(
+        coord.try_lock_dispatch().expect("reacquire dispatch"),
+        PortLockOutcome::Acquired(_)
+    ));
+    assert!(matches!(
+        coord.try_lock_run("pg-live-lock-c").expect("reacquire run"),
+        PortLockOutcome::Acquired(_)
+    ));
 }
 
 fn append_live_effect_lifecycle(
@@ -1011,7 +1076,10 @@ fn live_pg_shared_tx_rolls_back_and_projection_failure_reports_rolled_back() {
             },
         )
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(_)), "{err:?}");
+    assert!(
+        matches!(err, StoreError::Io(_) | StoreError::CommitIndeterminate(_)),
+        "{err:?}"
+    );
     let verify = PgStore::connect(&cfg).expect("verify unified");
     assert_eq!(verify.head("live-shared-1").expect("head").0, 1);
 

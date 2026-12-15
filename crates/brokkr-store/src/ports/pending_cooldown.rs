@@ -218,6 +218,7 @@ pub(super) fn clear_pending_through(
 }
 
 pub(super) fn lock_cooldown_append_file(db_path: &Path) -> Result<Option<PortLock>, StoreError> {
+    crate::literal::reject_hard_linked_sqlite(db_path, db_path)?;
     let lock_path = sqlite_sidecar_path(db_path, COOLDOWN_LOCK_SUFFIX);
     let file = open_lock_exclusive(&lock_path)?;
     file.lock_shared()?;
@@ -236,6 +237,7 @@ pub(super) fn try_lock_cooldown_append_file_with(
     db_path: &Path,
     try_lock: impl FnOnce(&File) -> Result<(), TryLockError>,
 ) -> Result<PortLockOutcome, StoreError> {
+    crate::literal::reject_hard_linked_sqlite(db_path, db_path)?;
     let lock_path = sqlite_sidecar_path(db_path, COOLDOWN_LOCK_SUFFIX);
     let file = open_lock_exclusive(&lock_path)?;
     match try_lock(&file) {
@@ -251,9 +253,13 @@ pub(super) fn sync_pending_in_tx(
     tx: &Transaction<'_>,
     load_pending: PendingEvents<'_>,
     writers_active: bool,
+    runs: Option<&[String]>,
 ) -> Result<queue::PendingSync, StoreError> {
     let mut synced = queue::PendingSync::default();
     for (peer_run_id, markers) in read_pending_rows(tx)? {
+        if runs.is_some_and(|runs| !runs.contains(&peer_run_id)) {
+            continue;
+        }
         let abandoned_target = (!writers_active && markers.iter().all(|m| m.flock_writer))
             .then(|| highest_target(&markers));
         let events = load_pending(&peer_run_id, abandoned_target)?;

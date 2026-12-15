@@ -26,8 +26,8 @@ use self::port::{journal_only, route, Route};
 use self::scope::RealmScope;
 use super::delivery::{new_run, operator_name};
 use crate::cli_args::{
-    JournalArgs, LaunchArgs, QueueAddArgs, QueueCmd, QueueEntryArgs, QueueJudgeArgs, QueueListArgs,
-    QueueMoveArgs, QueueShowArgs,
+    JournalArgs, LaunchArgs, QueueAddArgs, QueueCmd, QueueEntryArgs, QueueEntryCore,
+    QueueJudgeArgs, QueueListArgs, QueueMoveArgs, QueueRepinArgs, QueueShowArgs,
 };
 use crate::render::Safe;
 use crate::store_target::StoreTarget;
@@ -86,6 +86,7 @@ fn add(
         launch.realms.as_deref(),
         backend.store.as_deref(),
         launch.db.clone(),
+        launch.delivery.secrets_file.as_deref(),
     )?;
     let workspace = std::path::absolute(workspace)?;
     let (launch, coordination) = match route {
@@ -195,9 +196,11 @@ fn change(
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     let QueueEntryArgs {
-        entry,
-        reason,
-        journal,
+        core: QueueEntryCore {
+            entry,
+            reason,
+            journal,
+        },
         backend,
     } = args;
     let named = backend.store.as_deref();
@@ -224,7 +227,11 @@ fn move_within(
     }: QueueMoveArgs,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
-    let journal = journal_only(args.journal, args.backend.store.as_deref())?;
+    let QueueEntryArgs {
+        core: args,
+        backend,
+    } = args;
+    let journal = journal_only(args.journal, backend.store.as_deref())?;
     let (journal, _, world) = invoked_target(workspace, journal)?;
     let scope = RealmScope::resolve(&scope, world.as_ref(), (workspace, &journal))?;
     let mut store = open_journal(&journal, Access::Append)?;
@@ -284,19 +291,22 @@ fn release_journal(
 /// Admission compares the entry against the map it stands for from then
 /// on. The differences are the latch's, read from the journal, so the
 /// line `stderr` is told passes through [`Safe`] as the table's cells do.
-fn repin(workspace: &Path, args: QueueEntryArgs, stderr: &mut impl Write) -> Result<ExitCode> {
-    let QueueEntryArgs {
-        entry,
-        reason,
-        journal,
+fn repin(workspace: &Path, args: QueueRepinArgs, stderr: &mut impl Write) -> Result<ExitCode> {
+    let QueueRepinArgs {
+        core: QueueEntryCore {
+            entry,
+            reason,
+            journal,
+        },
         backend,
+        secrets_file,
     } = args;
     let (realms, store, db) = (
         journal.realms.as_deref(),
         backend.store.as_deref(),
         journal.db.clone(),
     );
-    let accepted = match route(workspace, realms, store, db)? {
+    let accepted = match route(workspace, realms, store, db, secrets_file.as_deref())? {
         Route::Journal(db) => {
             let journal = JournalArgs { db, ..journal }.journal(workspace)?;
             let mut store = open_journal(&journal, Access::Append)?;
@@ -315,7 +325,11 @@ fn repin(workspace: &Path, args: QueueEntryArgs, stderr: &mut impl Write) -> Res
 /// unjudged, and `stderr` says so (decision 0131 R5).
 fn list(
     workspace: &Path,
-    QueueShowArgs { list, backend }: QueueShowArgs,
+    QueueShowArgs {
+        list,
+        backend,
+        secrets_file,
+    }: QueueShowArgs,
     out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
@@ -329,6 +343,7 @@ fn list(
         journal.realms.as_deref(),
         backend.store.as_deref(),
         journal.db.clone(),
+        secrets_file.as_deref(),
     )?;
     let coordination = match named {
         Route::Journal(db) => {

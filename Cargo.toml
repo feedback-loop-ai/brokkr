@@ -47,6 +47,7 @@ todo = "warn"
 regex = "1.13"
 brokkr-core = { path = "crates/brokkr-core", version = "0.19.0" }
 brokkr-store = { path = "crates/brokkr-store", version = "0.19.0" }
+brokkr-store-http = { path = "crates/brokkr-store-http", version = "0.19.0" }
 brokkr-store-pg = { path = "crates/brokkr-store-pg", version = "0.19.0" }
 brokkr-protocol = { path = "crates/brokkr-protocol", version = "0.19.0" }
 brokkr-hands = { path = "crates/brokkr-hands", version = "0.19.0" }

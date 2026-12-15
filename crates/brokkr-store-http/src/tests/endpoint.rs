@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::endpoint::Endpoint;
-use crate::token::Tokens;
+use crate::token::TokenDigests;
 use crate::{HttpStore, HttpStoreError, Scope, Server, ServerConfig, Token};
 
 use super::{token, Local};
@@ -93,7 +93,7 @@ fn a_token_is_visible_ascii_and_never_printed() {
 
 #[test]
 fn a_token_holds_the_widest_scope_it_was_configured_with() {
-    let tokens = Tokens::new(&[
+    let tokens = TokenDigests::new(&[
         (Scope::Read, token(Scope::Read)),
         (Scope::Admin, token(Scope::Read)),
         (Scope::Worker, token(Scope::Worker)),
@@ -109,6 +109,13 @@ fn a_token_holds_the_widest_scope_it_was_configured_with() {
     );
     assert_eq!(tokens.scope_of(b"other"), None);
     assert!(Scope::Admin.covers(Scope::Worker) && !Scope::Read.covers(Scope::Worker));
+
+    let line = token(Scope::Read).digest_line(Scope::Read);
+    assert!(TokenDigests::parse(&format!("\n{line}\n")).is_ok());
+    assert!(matches!(
+        TokenDigests::parse(&format!("{line} extra")),
+        Err(HttpStoreError::TokenLine(1))
+    ));
 }
 
 #[test]
@@ -117,7 +124,14 @@ fn a_server_without_tokens_is_refused_and_one_with_them_bounded_by_default() {
     assert!(matches!(refused, Err(HttpStoreError::NoTokens)));
     let config = ServerConfig::new(vec![(Scope::Read, token(Scope::Read))]);
     assert_eq!(
-        (config.body_max, config.connections_max, config.read_wait),
+        (config.body_max(), config.connections_max, config.read_wait),
         (64 << 20, 64, Duration::from_secs(30))
     );
+    let zero = config.clone().with_body_max(0).unwrap_err();
+    assert!(matches!(zero, HttpStoreError::ZeroBodyMax), "{zero:?}");
+    assert_eq!(
+        zero.to_string(),
+        "the store server's body_max must be at least 1 byte"
+    );
+    assert_eq!(config.with_body_max(64).unwrap().body_max(), 64);
 }

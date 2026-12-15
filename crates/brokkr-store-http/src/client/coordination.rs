@@ -18,16 +18,17 @@ use brokkr_store::{
 };
 
 use super::ports::{beside, entry, lease, port_lock, run, step, unstorable};
+use super::sync::SyncRunner;
 use super::{HttpStore, Locked};
 use crate::body::{
     AdoptReq, CommandReq, EffectReq, Empty, EndProbeReq, EnqueueReq, EnvelopesReq, FailReq,
     FenceReq, GrantReq, LockSubject, MarkReq, NewGrantReq, NowReq, PidReq, RoundReq, SettleReq,
-    SiteReq, WriterMarkReq, WriterReq,
+    SiteReq, SpawnReq, SyncPendingReq, SyncPendingScope, WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, Op};
 use crate::wire::{
-    cooldowns_from, waits_of, WireCooldownApply, WireDisposal, WireEffectLifts, WireHeld,
-    WireQueueEntry, WireRoundAppend,
+    cooldowns_from, waits_of, WireCooldownApply, WireDisposal, WireEffectLifts, WireEntryPin,
+    WireHeld, WireQueueEntry, WireRoundAppend,
 };
 use crate::HttpStoreError;
 
@@ -410,11 +411,24 @@ impl CoordinationStore for HttpStore {
         expected_lease: &str,
         reason: &str,
     ) -> Result<(), StoreError> {
+        self.queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, None)
+    }
+
+    fn queue_adopt_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        expected_lease: &str,
+        reason: &str,
+        pin: Option<&brokkr_store::ports::EntryPin>,
+    ) -> Result<(), StoreError> {
         let req = AdoptReq {
             step: step(entry, worker, generation, reason),
             expected_lease: expected_lease.to_string(),
+            pin: pin.map(WireEntryPin::from),
         };
-        self.call(Op::Claim(ClaimOp::AdoptPort), &req)
+        self.call(Op::AdoptPort, &req)
     }
 
     fn queue_spawn_port(
@@ -424,7 +438,22 @@ impl CoordinationStore for HttpStore {
         generation: Generation,
         reason: &str,
     ) -> Result<(), StoreError> {
-        self.claim_step(ClaimOp::SpawnPort, step(entry, worker, generation, reason))
+        self.queue_spawn_port_pinned(entry, worker, generation, reason, None)
+    }
+
+    fn queue_spawn_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        reason: &str,
+        pin: Option<&brokkr_store::ports::EntryPin>,
+    ) -> Result<(), StoreError> {
+        let req = SpawnReq {
+            step: step(entry, worker, generation, reason),
+            pin: pin.map(WireEntryPin::from),
+        };
+        self.call(Op::SpawnPort, &req)
     }
 
     fn queue_entry_spawned(&self, id: EntryId) -> Result<bool, StoreError> {
@@ -500,17 +529,50 @@ impl CoordinationStore for HttpStore {
 
     /// Peers' streams are read from the server's own event log, so
     /// `load_pending` is not called.
-    fn sync_pending_cooldowns(&self, _load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
-        self.call(Op::Cooldown(CooldownOp::SyncPending), &Empty {})
+    fn sync_pending_cooldowns(&self, load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
+        self.sync_pending_cooldowns_for(None, load_pending)
+    }
+
+    /// Forward a `CheckLocks` preflight upstream so a relaying server verifies
+    /// upstream lock liveness and session routing before any chunk commits.
+    fn preflight_sync_cooldowns(&self, runs: &[String]) -> Result<(), StoreError> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        SyncRunner::for_preflight(self)
+            .sync_pending_runs(runs)
+            .map(|_| ())
+    }
+
+    /// Delegate cool-down sync upstream, carrying the exact checked run set on
+    /// the wire so the upstream server syncs only those runs and checks them
+    /// against the proofs it receives (decision 0156 ruling 4). Multi-run sets
+    /// that exceed the upstream `body_max` are chunked to fit.
+    fn sync_pending_cooldowns_for(
+        &self,
+        runs: Option<&[String]>,
+        _load_pending: PendingEvents<'_>,
+    ) -> Result<u64, StoreError> {
+        match runs {
+            Some([]) => Ok(0),
+            Some(runs) => SyncRunner::new(self).sync_pending_runs(runs),
+            None => self.call(
+                Op::SyncPending,
+                &SyncPendingReq {
+                    scope: SyncPendingScope::All,
+                },
+            ),
+        }
     }
 
     fn sync_pending_cooldowns_checked(
         &self,
+        runs: Option<&[String]>,
         load_pending: PendingEvents<'_>,
         check_lock: CooldownLockCheck<'_>,
     ) -> Result<u64, StoreError> {
         with_cooldown_lock_check(self, check_lock, || {
-            self.sync_pending_cooldowns(load_pending)
+            self.sync_pending_cooldowns_for(runs, load_pending)
         })
     }
 

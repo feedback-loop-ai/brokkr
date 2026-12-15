@@ -210,6 +210,7 @@ fn sync_pending_checked_refuses_lost_lock_when_marker_is_deleted_before_tx() {
     assert_eq!(
         coord
             .sync_pending_cooldowns_checked(
+                None,
                 &mut |_, _| Ok(Vec::new()),
                 CooldownLockCheck::Callback(&mut || {
                     empty_checks += 1;
@@ -422,6 +423,7 @@ fn coordination_checked_methods_cover_defaults_sqlite_and_by_ref() {
     assert_lock_proof_lost(err);
     let err = CoordinationStore::sync_pending_cooldowns_checked(
         &mem_ref,
+        None,
         &mut |_, _| Ok(Vec::new()),
         CooldownLockCheck::Lost,
     )
@@ -445,6 +447,7 @@ fn coordination_checked_methods_cover_defaults_sqlite_and_by_ref() {
     assert_eq!(
         CoordinationStore::sync_pending_cooldowns_checked(
             &mem_ref,
+            None,
             &mut |_, _| Ok(Vec::new()),
             CooldownLockCheck::Available,
         )
@@ -471,7 +474,11 @@ fn coordination_checked_methods_cover_defaults_sqlite_and_by_ref() {
     assert!(matches!(err, StoreError::UnknownHead { seq: 54 }));
     assert_eq!(
         boxed
-            .sync_pending_cooldowns_checked(&mut |_, _| Ok(Vec::new()), CooldownLockCheck::Lost)
+            .sync_pending_cooldowns_checked(
+                None,
+                &mut |_, _| Ok(Vec::new()),
+                CooldownLockCheck::Lost
+            )
             .unwrap(),
         0
     );

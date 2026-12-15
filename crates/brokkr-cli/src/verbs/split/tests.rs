@@ -150,6 +150,7 @@ fn journal_migrate_and_reindex_end_to_end_preserve_ndjson_and_listing_parity() {
             runs: Some(runs_dir.clone()),
             index: Some(index_path.clone()),
             store: None,
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: None,
@@ -198,6 +199,7 @@ fn journal_reindex_uses_workspace_defaults_and_refuses_bad_paths() {
             runs: None,
             index: None,
             store: None,
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: Some(db),
@@ -1121,6 +1123,7 @@ fn reindex_with_runs_and_index_still_validates_explicit_realms() {
             runs: Some(runs_dir),
             index: Some(index_path.clone()),
             store: None,
+            secrets_file: None,
             journal: JournalArgs {
                 realms: Some(missing_realms),
                 db: None,

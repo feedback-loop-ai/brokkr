@@ -8,6 +8,8 @@
 //! as its own text in [`WireError::Other`] and is rebuilt as
 //! [`HttpStoreError::Remote`]: still an error, never a success.
 
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
 use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::Status;
 use brokkr_store::ports::LockProofLost;
@@ -19,11 +21,37 @@ use crate::HttpStoreError;
 mod queue;
 pub(crate) use queue::{WireClaimRefusal, WireEntryRefusal};
 
-/// A store refusal on the wire.
+/// A store refusal on the wire, serialized flat across its three sub-groups so
+/// every refusal keeps its stable top-level `snake_case` tag without nesting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum WireError {
+    Core(WireCoreRefusal),
+    Journal(WireJournalRefusal),
+    Http(WireHttpRefusal),
+}
+
+/// Core store and queue refusals serialized flat as top-level [`WireError`] tags.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
-pub(crate) enum WireError {
+pub(crate) enum WireCoreRefusal {
     RunNotFound(String),
+    Log(WireLogRefusal),
+    Entry(WireEntryRefusal),
+    Claim(WireClaimRefusal),
+    ProbeHoldUnserved,
+    LockLost,
+    SplitSessionUnsupported,
+    RunLockHeld,
+    MultipleRunSessions,
+    CommitIndeterminate(String),
+    Other { message: String },
+}
+
+/// Run-stream and journal refusals serialized flat as top-level [`WireError`] tags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(crate) enum WireJournalRefusal {
     RunExists(String),
     HeadMoved {
         expected_seq: u64,
@@ -53,15 +81,123 @@ pub(crate) enum WireError {
         source: Box<WireError>,
     },
     UnsupportedTopology(WireTopologyRefusal),
-    Log(WireLogRefusal),
-    Entry(WireEntryRefusal),
-    Claim(WireClaimRefusal),
-    ProbeHoldUnserved,
-    LockLost,
+    JournalIdentityChanged(Vec<u8>),
+}
+
+/// HTTP-layer refusals serialized flat as top-level [`WireError`] tags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub(crate) enum WireHttpRefusal {
     Port(PortRefusal),
-    Other {
-        message: String,
+    BodyTooLarge {
+        bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body_max: Option<u64>,
     },
+    PartialSync {
+        committed: u64,
+        chunks: u64,
+        source: Box<WireError>,
+    },
+}
+
+struct TagProbe<'a> {
+    tag: &'a str,
+    matched: &'a mut bool,
+}
+
+impl<'de> serde::de::MapAccess<'de> for TagProbe<'_> {
+    type Error = serde::de::value::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        seed.deserialize(serde::de::value::StrDeserializer::new(self.tag))
+            .map(Some)
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        _seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        *self.matched = true;
+        Err(serde::de::Error::custom("tag probe matched"))
+    }
+}
+
+/// Ask `T`'s derived `Deserialize` whether `tag` is one of its externally-tagged
+/// variants without restating the variant list a second time (decision 0071 ruling 5).
+fn accepts_tag<T: serde::de::DeserializeOwned>(tag: &str) -> bool {
+    let mut matched = false;
+    let probe = TagProbe {
+        tag,
+        matched: &mut matched,
+    };
+    let _ = T::deserialize(serde::de::value::MapAccessDeserializer::new(probe));
+    matched
+}
+
+struct SingleTagMapAccess<A> {
+    tag: String,
+    map: A,
+}
+
+impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for SingleTagMapAccess<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        let tag = std::mem::take(&mut self.tag);
+        seed.deserialize(serde::de::value::StringDeserializer::new(tag))
+            .map(Some)
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.map.next_value_seed(seed)
+    }
+}
+
+struct WireErrorVisitor;
+
+impl<'de> serde::de::Visitor<'de> for WireErrorVisitor {
+    type Value = WireError;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a wire store refusal")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        let de = serde::de::value::StrDeserializer::new(value);
+        WireCoreRefusal::deserialize(de).map(WireError::Core)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let Some(tag) = map.next_key::<String>()? else {
+            return Err(serde::de::Error::invalid_length(0, &self));
+        };
+        let is_journal = accepts_tag::<WireJournalRefusal>(&tag);
+        let is_http = accepts_tag::<WireHttpRefusal>(&tag);
+        let de = serde::de::value::MapAccessDeserializer::new(SingleTagMapAccess { tag, map });
+        if is_journal {
+            WireJournalRefusal::deserialize(de).map(WireError::Journal)
+        } else if is_http {
+            WireHttpRefusal::deserialize(de).map(WireError::Http)
+        } else {
+            WireCoreRefusal::deserialize(de).map(WireError::Core)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WireError {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(WireErrorVisitor)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,43 +351,68 @@ pub(crate) enum WireManifestRefusal {
 impl From<StoreError> for WireError {
     fn from(err: StoreError) -> Self {
         match err {
-            StoreError::RunNotFound(run_id) => Self::RunNotFound(run_id),
-            StoreError::RunExists(run_id) => Self::RunExists(run_id),
-            StoreError::HeadMoved {
-                expected_seq,
-                found_seq,
-            } => Self::HeadMoved {
-                expected_seq,
-                found_seq,
-            },
-            StoreError::AfterTerminal {
-                run_id,
-                status,
-                event_type,
-            } => Self::AfterTerminal {
-                run_id,
-                status: status.into(),
-                event_type,
-            },
-            StoreError::Contended { waited_ms, .. } => Self::Contended { waited_ms },
-            StoreError::Clock { now } => Self::Clock { now },
-            StoreError::ProjectionLag { run_id, source } => Self::ProjectionLag {
-                run_id,
-                source: Box::new(Self::from(*source)),
-            },
-            StoreError::FencedAppendRolledBack { run_id, source } => Self::FencedAppendRolledBack {
-                run_id,
-                source: Box::new(Self::from(*source)),
-            },
-            StoreError::FencedAppendLanded { envelope, source } => Self::FencedAppendLanded {
-                envelope: WireEnvelope(envelope),
-                source: Box::new(Self::from(*source)),
-            },
-            StoreError::UnsupportedTopology(refusal) => Self::UnsupportedTopology(refusal.into()),
+            StoreError::RunNotFound(run_id) => Self::Core(WireCoreRefusal::RunNotFound(run_id)),
             StoreError::Queue(refusal) => queue::wire_of(refusal),
-            other => log_of(other),
+            StoreError::LockLost => Self::lock_lost(),
+            StoreError::SplitSessionUnsupported => {
+                Self::Core(WireCoreRefusal::SplitSessionUnsupported)
+            }
+            StoreError::RunLockHeld => Self::Core(WireCoreRefusal::RunLockHeld),
+            StoreError::MultipleRunSessions => Self::Core(WireCoreRefusal::MultipleRunSessions),
+            StoreError::CommitIndeterminate(msg) => {
+                Self::Core(WireCoreRefusal::CommitIndeterminate(msg))
+            }
+            other => journal_of(other),
         }
     }
+}
+
+fn journal_of(err: StoreError) -> WireError {
+    let refusal = match err {
+        StoreError::RunExists(run_id) => WireJournalRefusal::RunExists(run_id),
+        StoreError::HeadMoved {
+            expected_seq,
+            found_seq,
+        } => WireJournalRefusal::HeadMoved {
+            expected_seq,
+            found_seq,
+        },
+        StoreError::AfterTerminal {
+            run_id,
+            status,
+            event_type,
+        } => WireJournalRefusal::AfterTerminal {
+            run_id,
+            status: status.into(),
+            event_type,
+        },
+        StoreError::Contended { waited_ms, .. } => WireJournalRefusal::Contended { waited_ms },
+        StoreError::Clock { now } => WireJournalRefusal::Clock { now },
+        StoreError::ProjectionLag { run_id, source } => WireJournalRefusal::ProjectionLag {
+            run_id,
+            source: Box::new(WireError::from(*source)),
+        },
+        StoreError::FencedAppendRolledBack { run_id, source } => {
+            WireJournalRefusal::FencedAppendRolledBack {
+                run_id,
+                source: Box::new(WireError::from(*source)),
+            }
+        }
+        StoreError::FencedAppendLanded { envelope, source } => {
+            WireJournalRefusal::FencedAppendLanded {
+                envelope: WireEnvelope(envelope),
+                source: Box::new(WireError::from(*source)),
+            }
+        }
+        StoreError::UnsupportedTopology(reason) => {
+            WireJournalRefusal::UnsupportedTopology(reason.into())
+        }
+        StoreError::JournalIdentityChanged(path) => {
+            WireJournalRefusal::JournalIdentityChanged(path.as_os_str().as_bytes().to_vec())
+        }
+        other => return log_of(other),
+    };
+    WireError::Journal(refusal)
 }
 
 /// The event log's refusals, and every other error as its text.
@@ -283,38 +444,92 @@ fn log_of(err: StoreError) -> WireError {
         StoreError::AlreadyAcknowledged { run_id, seq } => {
             WireLogRefusal::AlreadyAcknowledged { run_id, seq }
         }
-        other => {
-            return PortRefusal::of(&other)
-                .map(WireError::Port)
-                .or_else(|| http_wire(&other))
-                .unwrap_or_else(|| WireError::Other {
-                    message: other.to_string(),
-                });
-        }
+        other => return other_of(other),
     };
-    WireError::Log(refusal)
+    WireError::Core(WireCoreRefusal::Log(refusal))
 }
 
-fn http_wire(err: &StoreError) -> Option<WireError> {
+fn other_of(err: StoreError) -> WireError {
+    let message = err.to_string();
     let StoreError::Io(io) = err else {
-        return None;
+        return WireError::Core(WireCoreRefusal::Other { message });
     };
-    let source = io.get_ref()?;
-    if source.is::<LockProofLost>() {
-        return Some(WireError::LockLost);
+    let Some(inner) = io.into_inner() else {
+        return WireError::Core(WireCoreRefusal::Other { message });
+    };
+    if inner.is::<LockProofLost>() {
+        return WireError::lock_lost();
     }
-    match source.downcast_ref::<HttpStoreError>() {
-        Some(HttpStoreError::ProbeHoldUnserved) => Some(WireError::ProbeHoldUnserved),
-        Some(HttpStoreError::LockLost(_)) => Some(WireError::LockLost),
-        _ => None,
+    let inner = match inner.downcast::<PortRefusal>() {
+        Ok(port) => return WireError::Http(WireHttpRefusal::Port(*port)),
+        Err(inner) => inner,
+    };
+    match inner.downcast::<HttpStoreError>() {
+        Ok(http) => http_of(*http, message),
+        Err(_) => WireError::Core(WireCoreRefusal::Other { message }),
+    }
+}
+
+fn http_of(err: HttpStoreError, message: String) -> WireError {
+    match err {
+        HttpStoreError::BodyTooLarge {
+            bytes, body_max, ..
+        } => WireError::Http(WireHttpRefusal::BodyTooLarge {
+            bytes: bytes as u64,
+            body_max: body_max.map(|limit| limit as u64),
+        }),
+        HttpStoreError::PartialSync {
+            committed,
+            chunks,
+            source,
+        } => WireError::Http(WireHttpRefusal::PartialSync {
+            committed,
+            chunks: chunks as u64,
+            source: Box::new(WireError::from(*source)),
+        }),
+        HttpStoreError::LockLost(_) => WireError::lock_lost(),
+        HttpStoreError::ProbeHoldUnserved => WireError::Core(WireCoreRefusal::ProbeHoldUnserved),
+        _ => WireError::Core(WireCoreRefusal::Other { message }),
     }
 }
 
 impl WireError {
+    /// The typed lock-lost wire refusal.
+    pub(crate) fn lock_lost() -> Self {
+        Self::Core(WireCoreRefusal::LockLost)
+    }
+
     /// The store error this refusal was, as `op`'s client reads it.
     pub(crate) fn into_store(self, op: &'static str) -> StoreError {
         match self {
+            Self::Core(refusal) => refusal.into_store(op),
+            Self::Journal(refusal) => refusal.into_store(op),
+            Self::Http(refusal) => refusal.into_store(op),
+        }
+    }
+}
+
+impl WireCoreRefusal {
+    fn into_store(self, op: &'static str) -> StoreError {
+        match self {
             Self::RunNotFound(run_id) => StoreError::RunNotFound(run_id),
+            Self::Log(refusal) => refusal.into(),
+            Self::Entry(refusal) => StoreError::Queue(refusal.into()),
+            Self::Claim(refusal) => StoreError::Queue(refusal.into()),
+            Self::LockLost => HttpStoreError::LockLost(op).into(),
+            Self::SplitSessionUnsupported => StoreError::SplitSessionUnsupported,
+            Self::RunLockHeld => StoreError::RunLockHeld,
+            Self::MultipleRunSessions => StoreError::MultipleRunSessions,
+            Self::CommitIndeterminate(msg) => StoreError::CommitIndeterminate(msg),
+            Self::ProbeHoldUnserved => HttpStoreError::ProbeHoldUnserved.into(),
+            Self::Other { message } => HttpStoreError::Remote { op, message }.into(),
+        }
+    }
+}
+
+impl WireJournalRefusal {
+    fn into_store(self, op: &'static str) -> StoreError {
+        match self {
             Self::RunExists(run_id) => StoreError::RunExists(run_id),
             Self::HeadMoved {
                 expected_seq,
@@ -350,13 +565,33 @@ impl WireError {
                 source: Box::new(source.into_store(op)),
             },
             Self::UnsupportedTopology(refusal) => StoreError::UnsupportedTopology(refusal.into()),
-            Self::Log(refusal) => refusal.into(),
-            Self::Entry(refusal) => StoreError::Queue(refusal.into()),
-            Self::Claim(refusal) => StoreError::Queue(refusal.into()),
-            Self::LockLost => HttpStoreError::LockLost(op).into(),
-            Self::ProbeHoldUnserved => HttpStoreError::ProbeHoldUnserved.into(),
+            Self::JournalIdentityChanged(path) => {
+                StoreError::JournalIdentityChanged(std::ffi::OsString::from_vec(path).into())
+            }
+        }
+    }
+}
+
+impl WireHttpRefusal {
+    fn into_store(self, op: &'static str) -> StoreError {
+        match self {
             Self::Port(refusal) => refusal.into_store(),
-            Self::Other { message } => HttpStoreError::Remote { op, message }.into(),
+            Self::BodyTooLarge { bytes, body_max } => HttpStoreError::BodyTooLarge {
+                op,
+                bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+                body_max: body_max.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
+            }
+            .into(),
+            Self::PartialSync {
+                committed,
+                chunks,
+                source,
+            } => HttpStoreError::PartialSync {
+                committed,
+                chunks: usize::try_from(chunks).unwrap_or(usize::MAX),
+                source: Box::new(source.into_store(op)),
+            }
+            .into(),
         }
     }
 }

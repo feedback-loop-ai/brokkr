@@ -242,7 +242,10 @@ fn pg_dead_fence_connection_before_commit_rolls_back_event_and_cooldown() {
             },
         )
         .unwrap_err();
-    assert!(matches!(err_b, StoreError::Io(_)), "{err_b:?}");
+    assert!(
+        matches!(err_b, StoreError::CommitIndeterminate(_)),
+        "{err_b:?}"
+    );
 
     let check_b = PgStore::connect(&cfg_b).unwrap();
     assert_eq!(
@@ -597,7 +600,7 @@ fn pg_dead_fence_rolls_back_projection_and_unwind_cleans_active_tx() {
             Ok(env)
         })
         .unwrap_err();
-    assert!(matches!(err, StoreError::Io(_)), "{err:?}");
+    assert!(matches!(err, StoreError::CommitIndeterminate(_)), "{err:?}");
     let check_rb = PgStore::connect(&cfg_rb).unwrap();
     assert_eq!(check_rb.head("run-rb").unwrap().0, 1);
     assert_eq!(check_rb.list_projected_headers().unwrap()[0].1.head_seq, 1);

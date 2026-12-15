@@ -444,6 +444,18 @@ macro_rules! forward_coordination_store {
                 (**self).queue_adopt_port(entry, worker, generation, expected_lease, reason)
             }
 
+            fn queue_adopt_port_pinned(
+                &self,
+                entry: EntryId,
+                worker: &str,
+                generation: Generation,
+                expected_lease: &str,
+                reason: &str,
+                pin: Option<&super::EntryPin>,
+            ) -> Result<(), StoreError> {
+                (**self).queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, pin)
+            }
+
             fn queue_spawn_port(
                 &self,
                 entry: EntryId,
@@ -452,6 +464,17 @@ macro_rules! forward_coordination_store {
                 reason: &str,
             ) -> Result<(), StoreError> {
                 (**self).queue_spawn_port(entry, worker, generation, reason)
+            }
+
+            fn queue_spawn_port_pinned(
+                &self,
+                entry: EntryId,
+                worker: &str,
+                generation: Generation,
+                reason: &str,
+                pin: Option<&super::EntryPin>,
+            ) -> Result<(), StoreError> {
+                (**self).queue_spawn_port_pinned(entry, worker, generation, reason, pin)
             }
 
             fn queue_entry_spawned(&self, entry: EntryId) -> Result<bool, StoreError> {
@@ -501,10 +524,19 @@ macro_rules! forward_coordination_store {
 
             fn sync_pending_cooldowns_checked(
                 &self,
-                load_pending: super::PendingEvents<'_>,
+                runs: Option<&[String]>,
+        load_pending: super::PendingEvents<'_>,
                 check_lock: CooldownLockCheck<'_>,
             ) -> Result<u64, StoreError> {
-                (**self).sync_pending_cooldowns_checked(load_pending, check_lock)
+                (**self).sync_pending_cooldowns_checked(runs, load_pending, check_lock)
+            }
+
+            fn preflight_sync_cooldowns(&self, runs: &[String]) -> Result<(), StoreError> {
+                (**self).preflight_sync_cooldowns(runs)
+            }
+
+            fn sync_pending_cooldowns_for(&self, runs: Option<&[String]>, load_pending: super::PendingEvents<'_>) -> Result<u64, StoreError> {
+                (**self).sync_pending_cooldowns_for(runs, load_pending)
             }
 
             fn clear_cooldown_pending(

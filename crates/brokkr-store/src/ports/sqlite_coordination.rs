@@ -277,7 +277,7 @@ impl SqliteCoordinationStore {
         before_tx: impl FnOnce(),
     ) -> Result<u64, StoreError> {
         self.ops()
-            .sync_pending_cooldowns_checked_with(load_pending, check_lock, before_tx)
+            .sync_pending_cooldowns_checked_with(None, load_pending, check_lock, before_tx)
     }
 }
 
