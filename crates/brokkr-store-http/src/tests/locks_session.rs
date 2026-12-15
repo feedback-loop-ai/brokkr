@@ -490,7 +490,7 @@ fn split_session_ports_refuse_unguarded_writes_and_typed_faults_invalidate_proof
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<crate::wire::WireError>(&body).unwrap(),
-        crate::wire::WireError::RunNotFound("run-split".into())
+        crate::wire::WireError::from(brokkr_store::StoreError::RunNotFound("run-split".into()))
     );
     let base_ro = OwnedSqlitePorts::new(brokkr_store::Store::open_read_only(&base_path).unwrap());
     assert!(matches!(
@@ -507,8 +507,14 @@ fn assert_projection_rebuild_refuses_split_session(
     use crate::wire::WireError;
 
     for (locks, expected) in [
-        (vec![proof], WireError::SplitSessionUnsupported),
-        (vec![], WireError::RunLockHeld),
+        (
+            vec![proof],
+            WireError::from(brokkr_store::StoreError::SplitSessionUnsupported),
+        ),
+        (
+            vec![],
+            WireError::from(brokkr_store::StoreError::RunLockHeld),
+        ),
     ] {
         let (status, body) = whole(server.answer(&Request {
             path: "/v1/projection/rebuild-from".into(),
@@ -771,7 +777,9 @@ fn typed_nested_lock_lost_and_commit_indeterminate_invalidate_proofs() {
     let wire = serde_json::from_str::<WireError>(&body).unwrap();
     assert_eq!(
         wire,
-        WireError::CommitIndeterminate("timeout reading COMMIT".into())
+        WireError::from(brokkr_store::StoreError::CommitIndeterminate(
+            "timeout reading COMMIT".into()
+        ))
     );
     assert!(matches!(
         wire.into_store("create-run"),
@@ -839,7 +847,7 @@ fn proofless_dispatch_hold_is_refused_once_dispatch_guard_is_lost() {
         assert_eq!(status, Status::Conflict);
         assert_eq!(
             serde_json::from_str::<WireError>(&body).unwrap(),
-            WireError::LockLost
+            WireError::lock_lost()
         );
     }
     let base_ro = OwnedSqlitePorts::new(brokkr_store::Store::open_read_only(&base_path).unwrap());
@@ -950,7 +958,7 @@ fn adopt_port_sync_pending_and_resolve_subjects_read_errors_enforce_touch_only_s
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body).unwrap(),
-        WireError::LockLost
+        WireError::lock_lost()
     );
     let (status, _) = whole(server.answer(&Request {
         path: "/v1/queue/adopt-port".into(),
@@ -968,7 +976,7 @@ fn adopt_port_sync_pending_and_resolve_subjects_read_errors_enforce_touch_only_s
     assert_eq!(status, Status::Conflict);
     assert_ne!(
         serde_json::from_str::<WireError>(&body).unwrap(),
-        WireError::LockLost,
+        WireError::lock_lost(),
         "unknown entry should reach the backend rather than failing as LockLost"
     );
 
@@ -1016,7 +1024,7 @@ fn assert_spawn_refuses_missing_dispatch_session(
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body).unwrap(),
-        WireError::SplitSessionUnsupported
+        WireError::from(brokkr_store::StoreError::SplitSessionUnsupported)
     );
 }
 
@@ -1040,7 +1048,7 @@ fn assert_sync_pending_touch_only(
         assert_eq!(status, Status::Conflict, "must refuse lost {name}");
         assert_eq!(
             serde_json::from_str::<WireError>(&body).unwrap(),
-            WireError::LockLost
+            WireError::lock_lost()
         );
     }
     let (status, _) = whole(server.answer(&Request {
@@ -1102,8 +1110,8 @@ fn resolve_subjects_read_errors_fail_closed_with_typed_error() {
         assert_eq!(status, Status::Conflict, "read error must refuse {path}");
         assert!(
             matches!(
-                serde_json::from_str::<WireError>(&resp).unwrap(),
-                WireError::Other { ref message } if message.contains("transient read fault")
+                serde_json::from_str::<WireError>(&resp).unwrap().into_store("op"),
+                ref err if matches!(super::http_refusal(err), Some(crate::HttpStoreError::Remote { message, .. }) if message.contains("transient read fault"))
             ),
             "unexpected reply for {path}: {resp}"
         );
@@ -1141,7 +1149,7 @@ fn resolve_subjects_read_errors_fail_closed_with_typed_error() {
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&resp).unwrap(),
-        WireError::LockLost
+        WireError::lock_lost()
     );
 }
 
@@ -1359,7 +1367,7 @@ fn rebuild_and_sync_distinguish_held_run_lock_and_multiple_run_sessions() {
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body).unwrap(),
-        WireError::RunLockHeld
+        WireError::from(brokkr_store::StoreError::RunLockHeld)
     );
 
     // Two presented run sessions -> rebuild and SyncPending refuse with MultipleRunSessions.
@@ -1388,7 +1396,147 @@ fn rebuild_and_sync_distinguish_held_run_lock_and_multiple_run_sessions() {
         assert_eq!(status, Status::Conflict, "path={path} body={body}");
         assert_eq!(
             serde_json::from_str::<WireError>(&body).unwrap(),
-            WireError::MultipleRunSessions
+            WireError::from(brokkr_store::StoreError::MultipleRunSessions)
         );
     }
+}
+
+struct SyncSessionBackend {
+    ports: brokkr_store::ports::OwnedSqlitePorts,
+    db_path: std::path::PathBuf,
+}
+
+fn sync_session_ports(b: &SyncSessionBackend) -> crate::Ports<'_> {
+    crate::Ports {
+        event_log: &b.ports,
+        projections: &b.ports,
+        coordination: &b.ports,
+    }
+}
+
+fn sync_session_run_lock(
+    b: &SyncSessionBackend,
+    _run_id: &str,
+) -> Result<PortLockOutcome, StoreError> {
+    use brokkr_store::ports::{OwnedSqlitePorts, SessionPorts};
+
+    let open = || OwnedSqlitePorts::new(brokkr_store::Store::open(&b.db_path).unwrap());
+    Ok(PortLockOutcome::Acquired(PortLock::with_session(
+        || {},
+        || true,
+        SessionPorts {
+            event_log: Some(Box::new(open())),
+            projections: Some(Box::new(open())),
+            coordination: Some(Box::new(open())),
+        },
+    )))
+}
+
+#[test]
+fn sync_pending_check_locks_preflights_session_routing_before_first_chunk_commits() {
+    use brokkr_store::ports::{OwnedSqlitePorts, SessionPorts};
+
+    use crate::server::http::{Request, Status};
+    use crate::server::Server;
+    use crate::wire::WireError;
+
+    // run_a alone serializes to 59B (<= 64B); adding run_b exceeds 64B so the
+    // plan splits into [[run_a], [run_b, run_c]].
+    let run_a = format!("run-{}", "a".repeat(32));
+    let run_b = "run-b".to_string();
+    let run_c = "run-c".to_string();
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("forge.db");
+    let ports = OwnedSqlitePorts::new(brokkr_store::Store::open(&db_path).unwrap());
+    for run in [&run_a, &run_b, &run_c] {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        ports.create_run_with_events(run, &m, &[ev]).unwrap();
+        ports
+            .mark_cooldown_pending_writer(run, 1, "dead-sess")
+            .unwrap();
+    }
+
+    let bounded = config().with_body_max(64).unwrap();
+    let server = Server::with_ports(
+        SyncSessionBackend {
+            ports,
+            db_path: db_path.clone(),
+        },
+        sync_session_ports,
+        bounded,
+    )
+    .unwrap()
+    .with_run_lock_for_test(sync_session_run_lock);
+    let served = super::Served::from_server(server, db_path.clone());
+    let client = served.client(Scope::Worker);
+
+    let _lock_b = match client.try_lock_run(&run_b).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_b acquired, got {other:?}"),
+    };
+    let lock_c = match client.try_lock_run(&run_c).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_c acquired, got {other:?}"),
+    };
+
+    // Preflight catches MultipleRunSessions on chunk 2 [run_b, run_c] BEFORE
+    // chunk 1 [run_a] commits, leaving every pending marker untouched.
+    let batch = vec![run_a.clone(), run_b.clone(), run_c.clone()];
+    // Both fresh (first call) and cached-body_max (second call) refuse before chunk 1 commits.
+    for _ in 0..2 {
+        let err = client
+            .sync_pending_cooldowns_for(Some(&batch), &mut |_, _| Ok(Vec::new()))
+            .unwrap_err();
+        assert!(matches!(err, StoreError::MultipleRunSessions), "{err:?}");
+    }
+    let check = OwnedSqlitePorts::new(brokkr_store::Store::open(&db_path).unwrap());
+    let mut pending = check.pending_cooldown_runs().unwrap();
+    pending.sort();
+    assert_eq!(
+        pending,
+        vec![(run_a.clone(), 1), (run_b.clone(), 1), (run_c.clone(), 1)]
+    );
+
+    // Releasing lock_c leaves one session covering chunk 2 so both chunks pass
+    // preflight and reconcile.
+    drop(lock_c);
+    assert_eq!(
+        client
+            .sync_pending_cooldowns_for(Some(&batch), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        0
+    );
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+
+    // CheckLocks also catches a session missing its coordination port up front.
+    let split_dir = tempfile::tempdir().unwrap();
+    let split_local = OwnedSqlitePorts::new(
+        brokkr_store::Store::open(&split_dir.path().join("split.db")).unwrap(),
+    );
+    let split_srv = Server::new(split_local, config()).unwrap();
+    let (proof_no_coord, _) = split_srv.insert_lock_for_test(
+        LockSubject::Run("run-no-coord".into()),
+        PortLock::with_session(
+            || {},
+            || true,
+            SessionPorts {
+                event_log: None,
+                projections: None,
+                coordination: None,
+            },
+        ),
+    );
+    let (status, body) = whole(split_srv.answer(&Request {
+        path: "/v1/cooldown/sync-pending".into(),
+        token: Some(super::secret(Scope::Worker).into_bytes()),
+        locks: vec![proof_no_coord],
+        body: br#"{"scope":{"lock":["run-no-coord"]}}"#.to_vec(),
+    }));
+    assert_eq!(status, Status::Conflict);
+    assert_eq!(
+        serde_json::from_str::<WireError>(&body).unwrap(),
+        WireError::from(StoreError::SplitSessionUnsupported)
+    );
 }

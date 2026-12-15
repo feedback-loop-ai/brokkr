@@ -30,8 +30,9 @@ use crate::lock_subject::{LockSubject, RequestSubjects};
 use crate::op::Op;
 use crate::token::TokenDigests;
 use crate::wire::WireError;
-use crate::{HttpStoreError, Scope, Token};
+use crate::HttpStoreError;
 
+mod config;
 pub(crate) mod dispatch;
 pub(crate) mod http;
 pub(crate) mod lock;
@@ -39,39 +40,12 @@ mod session;
 pub(crate) mod shipped;
 mod transport;
 
+pub use config::ServerConfig;
 use dispatch::{DispatchReply, WorkOp};
 use http::Status;
 pub(crate) use lock::{DispatchGuard, HeldLock, Hold, Leases, Locks};
 use session::{ActiveLocks, PeerGuardReset};
 use transport::Transport;
-
-/// How a [`Server`] is admitted to and bounded.
-#[derive(Debug, Clone)]
-pub struct ServerConfig {
-    /// The tokens it admits, each with its scope.
-    pub tokens: Vec<(Scope, Token)>,
-    /// The largest request body it reads, in bytes.
-    pub body_max: usize,
-    /// The most connections it serves at once; one more is answered busy.
-    pub connections_max: usize,
-    /// How long it waits for a request's bytes before it drops the
-    /// connection.
-    pub read_wait: Duration,
-}
-
-impl ServerConfig {
-    /// A configuration admitting `tokens`, bounded as the server's
-    /// defaults bound it: 64 MiB bodies, 64 connections and 30 seconds
-    /// of waiting for a request.
-    pub fn new(tokens: Vec<(Scope, Token)>) -> ServerConfig {
-        ServerConfig {
-            tokens,
-            body_max: 64 << 20,
-            connections_max: 64,
-            read_wait: Duration::from_secs(30),
-        }
-    }
-}
 
 /// The three storage ports a served backend answers with, borrowed for
 /// one request.
@@ -526,7 +500,9 @@ impl<B: Send> Server<B> {
             || started.elapsed(),
             |buf, _left| stream.read(buf),
         );
-        let request = http::read_request(&mut reader, self.config.body_max);
+        let request = http::read_request(&mut reader, self.config.body_max(), |token| {
+            self.tokens.scope_of(token).is_some()
+        });
         match request {
             Ok(request) => {
                 let reply = self.answer(&request);
@@ -535,8 +511,13 @@ impl<B: Send> Server<B> {
             }
             Err(unread) => {
                 let (status, text) = unread.answer();
-                let advertised =
-                    matches!(unread, http::Unread::TooLarge).then_some(self.config.body_max);
+                let advertised = matches!(
+                    unread,
+                    http::Unread::TooLarge {
+                        authenticated: true
+                    }
+                )
+                .then_some(self.config.body_max());
                 refuse(stream, status, text, advertised);
             }
         }
@@ -587,6 +568,13 @@ impl<B: Send> Server<B> {
         use crate::lock_subject::DecodedOp;
 
         let mut backend = self.backend();
+        if matches!(
+            decoded,
+            DecodedOp::SyncPending(crate::body::SyncPendingScope::CheckLocks(_))
+        ) {
+            let targets = crate::lock_subject::subjects_of_decoded(&decoded, &request.body);
+            return self.preflight_sync_locks(&mut backend, &request.locks, &targets);
+        }
         let needs_subjects = !request.locks.is_empty()
             || backend.dispatch_guard.is_present()
             || matches!(
@@ -606,7 +594,7 @@ impl<B: Send> Server<B> {
             .as_ref()
             .is_some_and(|targets| !backend.verify_locks(&request.locks, targets))
         {
-            return Reply::json(Status::Conflict, &WireError::LockLost);
+            return Reply::json(Status::Conflict, &WireError::lock_lost());
         }
         let work = match decoded {
             DecodedOp::Lock(lock_op) => {
@@ -619,14 +607,11 @@ impl<B: Send> Server<B> {
             DecodedOp::SpawnPort(req) => WorkOp::SpawnPort(req),
             DecodedOp::Entry(op) => WorkOp::Entry(op),
             DecodedOp::Cooldown(op) => WorkOp::Cooldown(op),
-            DecodedOp::SyncPending(crate::body::SyncPendingScope::CheckLocks(_)) => {
-                return Reply::json(Status::Ok, &0u64);
-            }
             DecodedOp::SyncPending(_) => WorkOp::SyncPending,
             DecodedOp::Lift(op) => WorkOp::Lift(op),
         };
         if subjects.as_ref().is_some_and(|s| s.dispatch) && !backend.verify_dispatch_guard() {
-            return Reply::json(Status::Conflict, &WireError::LockLost);
+            return Reply::json(Status::Conflict, &WireError::lock_lost());
         }
         self.dispatch_work(
             &mut backend,
@@ -635,6 +620,22 @@ impl<B: Send> Server<B> {
             subjects.as_ref(),
             &request.body,
         )
+    }
+
+    fn preflight_sync_locks(
+        &self,
+        backend: &mut Backend<B>,
+        locks: &[Uuid],
+        targets: &RequestSubjects,
+    ) -> Reply {
+        if !backend.verify_locks(locks, targets) {
+            return Reply::json(Status::Conflict, &WireError::lock_lost());
+        }
+        let base_ports = (self.ports)(&backend.value);
+        match backend.ports_for(base_ports, &WorkOp::SyncPending, locks, targets) {
+            Ok(_) => Reply::json(Status::Ok, &0u64),
+            Err(err) => dispatch::refused(err),
+        }
     }
 
     fn answer_lock(&self, backend: &mut Backend<B>, op: crate::op::LockOp, body: &[u8]) -> Reply {
@@ -874,7 +875,7 @@ fn send<B: Send>(
 ) -> io::Result<()> {
     match reply {
         Reply::Whole(status, body) => {
-            let advertised = (status != Status::Unauthorized).then_some(server.config.body_max);
+            let advertised = (status != Status::Unauthorized).then_some(server.config.body_max());
             http::write_answer(stream, status, &body, advertised)?;
         }
         Reply::Held(held) => {

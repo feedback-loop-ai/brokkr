@@ -41,6 +41,9 @@ pub enum HttpStoreError {
     /// A server configured without any token.
     #[error("the store server holds no token, so it would admit no request")]
     NoTokens,
+    /// A server configured with a zero request-body bound.
+    #[error("the store server's body_max must be at least 1 byte")]
+    ZeroBodyMax,
     /// The request did not reach the store, or its answer did not arrive.
     #[error("the store at {op} could not be reached: {source}")]
     Transport {
@@ -71,6 +74,17 @@ pub enum HttpStoreError {
         op: &'static str,
         bytes: usize,
         body_max: usize,
+    },
+    /// A chunked cool-down sync failed after earlier chunks had already committed.
+    #[error(
+        "the chunked sync-pending committed {committed} event(s) across {chunks} chunk(s) before \
+         failing: {source}"
+    )]
+    PartialSync {
+        committed: u64,
+        chunks: usize,
+        #[source]
+        source: Box<StoreError>,
     },
     /// The store's answer is not the JSON the contract promises.
     #[error("the store's answer to {op} is not the JSON the contract promises: {source}")]

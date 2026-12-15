@@ -788,7 +788,7 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body).unwrap(),
-        WireError::LockLost
+        WireError::lock_lost()
     );
     assert!(disp_closed.load(Ordering::SeqCst));
     assert!(!server.has_active_proof_for_test(disp_proof));
@@ -816,7 +816,7 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body).unwrap(),
-        WireError::LockLost
+        WireError::lock_lost()
     );
 
     let live = Arc::new(AtomicBool::new(true));
@@ -843,11 +843,11 @@ fn server_answer_proof_verification_covers_unknown_unrelated_and_direct_dispatch
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body).unwrap(),
-        WireError::LockLost
+        WireError::lock_lost()
     );
     for (proof, expected) in [
-        (disp_proof, WireError::LockLost),
-        (recent_lost, WireError::RunNotFound("run-b".into())),
+        (disp_proof, WireError::lock_lost()),
+        (recent_lost, StoreError::RunNotFound("run-b".into()).into()),
     ] {
         let (status, body) = whole(server.answer(&Request {
             path: "/v1/event-log/head".into(),
@@ -987,7 +987,7 @@ fn committed_write_is_not_misreported_and_session_lock_loss_commits_nothing() {
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body).unwrap(),
-        WireError::LockLost
+        WireError::lock_lost()
     );
     assert!(sess_closed.load(Ordering::SeqCst));
     assert!(!server.has_active_proof_for_test(sess_proof));
@@ -1005,7 +1005,9 @@ fn committed_write_is_not_misreported_and_session_lock_loss_commits_nothing() {
     assert_eq!(check_status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&check_body).unwrap(),
-        WireError::RunNotFound("run-lost-session".into())
+        WireError::from(brokkr_store::StoreError::RunNotFound(
+            "run-lost-session".into()
+        ))
     );
 }
 
@@ -1114,7 +1116,7 @@ fn spawn_port_and_lift_high_water_scope_subjects_accurately_on_server() {
     assert_eq!(status_a, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&body_a).unwrap(),
-        WireError::LockLost
+        WireError::lock_lost()
     );
 
     let (bad_status, _) = whole(server.answer(&Request {
@@ -1287,7 +1289,7 @@ fn assert_dead_coord_session_refuses_writes(
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<crate::wire::WireError>(&body).unwrap(),
-        crate::wire::WireError::LockLost
+        crate::wire::WireError::lock_lost()
     );
     assert!(dead_run_closed.load(Ordering::SeqCst));
     assert!(CoordinationStore::pending_cooldown_runs(&base_ro)
@@ -1319,7 +1321,7 @@ fn assert_dead_coord_session_refuses_writes(
     assert_eq!(status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<crate::wire::WireError>(&body).unwrap(),
-        crate::wire::WireError::LockLost
+        crate::wire::WireError::lock_lost()
     );
     assert!(dead_disp_closed.load(Ordering::SeqCst));
     assert_eq!(CoordinationStore::dispatch_holder(&base_ro).unwrap(), None);

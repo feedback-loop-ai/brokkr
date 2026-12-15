@@ -461,7 +461,8 @@ fn reindex_retains_a_run_projected_by_a_peer_during_the_request() {
     let served = Served::split_after(Some((
         1,
         Box::new(move |server, mut stream| {
-            let request = crate::server::http::read_request(&mut stream, 1 << 20).unwrap();
+            let request =
+                crate::server::http::read_request(&mut stream, 1 << 20, |_| true).unwrap();
             let read = request.path == Op::Log(LogOp::ListRunIds).path();
             let answer = || server.answer(&request);
             let old_snapshot = read.then(answer);

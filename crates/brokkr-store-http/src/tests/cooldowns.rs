@@ -689,7 +689,7 @@ fn upstream_sync_pending_checks_explicit_run_set_against_proofs() {
     assert_eq!(refused_status, Status::Conflict);
     assert_eq!(
         serde_json::from_str::<WireError>(&refused_body).unwrap(),
-        WireError::LockLost
+        WireError::lock_lost()
     );
 
     let (ok_status, ok_body) = answer_worker(
@@ -989,7 +989,7 @@ fn pinned_adopt_and_spawn_return_superseded_before_drifted_runs_lost_proof() {
                 "1:w1",
                 Some(WireEntryPin::Claimed("run-a-adopt".into())),
             ),
-            &WireError::LockLost,
+            &WireError::lock_lost(),
         ),
         (
             "/v1/queue/spawn-port",
@@ -1000,7 +1000,7 @@ fn pinned_adopt_and_spawn_return_superseded_before_drifted_runs_lost_proof() {
                 gen1.0,
                 Some(WireEntryPin::Claimed("run-a-spawn".into())),
             ),
-            &WireError::LockLost,
+            &WireError::lock_lost(),
         ),
     ];
     for (path, locks, body, want) in cases {
@@ -1111,8 +1111,7 @@ fn sync_pending_runs_chunks_past_small_body_max_and_refuses_oversized_single_run
         let ev = super::started(run, &m);
         split.log.create_run_with_events(run, &m, &[ev]).unwrap();
     }
-    let mut bounded = super::config();
-    bounded.body_max = 64;
+    let bounded = super::config().with_body_max(64).unwrap();
     let upstream_srv = Server::with_ports(split, super::split_ports, bounded).unwrap();
     let upstream = super::Served::from_server(upstream_srv, path);
 
@@ -1175,7 +1174,7 @@ fn sync_pending_runs_chunks_past_small_body_max_and_refuses_oversized_single_run
     assert_eq!(upstream.requests() - before_forbidden, 1);
 }
 
-fn seed_wait_pending_ports(
+pub(super) fn seed_wait_pending_ports(
     log: &dyn brokkr_store::ports::EventLog,
     coordination: &dyn brokkr_store::ports::CoordinationStore,
     runs: &[&str],
@@ -1195,7 +1194,7 @@ fn seed_wait_pending_ports(
     }
 }
 
-fn seed_wait_pending_runs(split: &super::Split, runs: &[&str], writer: &str) {
+pub(super) fn seed_wait_pending_runs(split: &super::Split, runs: &[&str], writer: &str) {
     seed_wait_pending_ports(&split.log, &split.coordination, runs, writer);
 }
 
@@ -1216,8 +1215,7 @@ fn sync_pending_mixed_batch_refuses_up_front_and_relays_typed_error() {
         .mark_cooldown_pending_writer(&oversized, 2, "dead-mixed")
         .unwrap();
 
-    let mut bounded = super::config();
-    bounded.body_max = 64;
+    let bounded = super::config().with_body_max(64).unwrap();
     let upstream = super::Served::from_server(
         Server::with_ports(split, super::split_ports, bounded).unwrap(),
         path,
@@ -1264,8 +1262,7 @@ fn sync_pending_mixed_batch_refuses_up_front_and_relays_typed_error() {
 
     // Even when body_max is smaller than the 21-byte empty probe, an advertising
     // server's 413 surfaces the typed bound on probe as well.
-    let mut tiny = super::config();
-    tiny.body_max = 16;
+    let tiny = super::config().with_body_max(16).unwrap();
     let tiny_split = super::Split::new();
     let tiny_path = tiny_split._dir.path().join("queue.db");
     let tiny_served = super::Served::from_server(
@@ -1335,8 +1332,7 @@ fn sync_pending_runs_probes_before_huge_upload_and_handles_bare_413() {
     let last_run = huge_runs[huge_runs.len() - 1].clone();
     seed_wait_pending_runs(&split, &[&first_run, &last_run], "dead-huge");
 
-    let mut bounded = super::config();
-    bounded.body_max = 128 * 1024;
+    let bounded = super::config().with_body_max(128 * 1024).unwrap();
     let huge_served = super::Served::from_server(
         Server::with_ports(split, super::split_ports, bounded).unwrap(),
         path,
@@ -1406,8 +1402,7 @@ fn sync_pending_runs_preflights_held_locks_before_chunked_writes() {
     let path = split._dir.path().join("queue.db");
     seed_wait_pending_runs(&split, &[&run_a, &run_b], "dead-locked");
 
-    let mut small = super::config();
-    small.body_max = 64;
+    let small = super::config().with_body_max(64).unwrap();
     let srv = Server::with_ports(
         LockSplit {
             split,
@@ -1493,12 +1488,10 @@ fn sync_pending_runs_refreshes_stale_cached_body_max_after_server_restart() {
         seed_wait_pending_ports(&log, &coordination, &[run.as_str()], "dead-restart");
     }
 
-    let mut small = super::config();
-    small.body_max = 64;
+    let small = super::config().with_body_max(64).unwrap();
     let srv_small = Server::with_ports(open_ports(), ports_of, small).unwrap();
 
-    let mut larger = super::config();
-    larger.body_max = 128;
+    let larger = super::config().with_body_max(128).unwrap();
     let srv_large = Server::with_ports(open_ports(), ports_of, larger).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1585,7 +1578,7 @@ fn spawn_headerless_bounded(
                 break;
             }
             let Ok(mut stream) = incoming else { break };
-            match http::read_request(&mut stream, body_max) {
+            match http::read_request(&mut stream, body_max, |_| false) {
                 Ok(req) => match server.answer(&req) {
                     Reply::Whole(status, body) => {
                         let _ = http::write_answer(&mut stream, status, &body, None);
@@ -1631,8 +1624,7 @@ fn sync_pending_runs_adapts_against_headerless_server_past_small_body_max() {
     );
     seed_wait_pending_runs(&split, &[&run_a, &run_b], "dead-headerless-pair");
 
-    let mut cfg = super::config();
-    cfg.body_max = 64;
+    let cfg = super::config().with_body_max(64).unwrap();
     let server = Server::with_ports(split, super::split_ports, cfg).unwrap();
     let (addr, stop, handle) = spawn_headerless_bounded(server, 64);
     let url = format!("http://127.0.0.1:{}", addr.port());
