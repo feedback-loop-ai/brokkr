@@ -4,7 +4,7 @@
 use brokkr_store::{EntryId, Generation, QueueRefusal, StoreError, UnwrittenHold};
 use serde::{Deserialize, Serialize};
 
-use super::WireError;
+use super::{WireCoreRefusal, WireError};
 use crate::wire::WireLatch;
 
 /// The refusals of a command on one queue entry.
@@ -90,14 +90,15 @@ impl From<WireHold> for Box<UnwrittenHold> {
 /// text.
 pub(super) fn wire_of(refusal: QueueRefusal) -> WireError {
     if matches!(refusal, QueueRefusal::ProbeHoldUnsettled(_)) {
-        return WireError::ProbeHoldUnserved;
+        return WireError::Core(WireCoreRefusal::ProbeHoldUnserved);
     }
-    entry_of(refusal)
-        .map(WireError::Entry)
-        .or_else(|refusal| claim_of(refusal).map(WireError::Claim))
-        .unwrap_or_else(|refusal| WireError::Other {
+    let core = entry_of(refusal)
+        .map(WireCoreRefusal::Entry)
+        .or_else(|refusal| claim_of(refusal).map(WireCoreRefusal::Claim))
+        .unwrap_or_else(|refusal| WireCoreRefusal::Other {
             message: StoreError::Queue(refusal).to_string(),
-        })
+        });
+    WireError::Core(core)
 }
 
 fn entry_of(refusal: QueueRefusal) -> Result<WireEntryRefusal, QueueRefusal> {

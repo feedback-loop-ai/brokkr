@@ -32,6 +32,7 @@ use crate::{HttpStoreError, Token};
 
 mod coordination;
 mod ports;
+mod sync;
 
 /// The largest answer a client reads, in bytes.
 const ANSWER_MAX: u64 = 1 << 30;

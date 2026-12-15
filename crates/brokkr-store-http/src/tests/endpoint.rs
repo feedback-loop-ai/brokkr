@@ -124,7 +124,14 @@ fn a_server_without_tokens_is_refused_and_one_with_them_bounded_by_default() {
     assert!(matches!(refused, Err(HttpStoreError::NoTokens)));
     let config = ServerConfig::new(vec![(Scope::Read, token(Scope::Read))]);
     assert_eq!(
-        (config.body_max, config.connections_max, config.read_wait),
+        (config.body_max(), config.connections_max, config.read_wait),
         (64 << 20, 64, Duration::from_secs(30))
     );
+    let zero = config.clone().with_body_max(0).unwrap_err();
+    assert!(matches!(zero, HttpStoreError::ZeroBodyMax), "{zero:?}");
+    assert_eq!(
+        zero.to_string(),
+        "the store server's body_max must be at least 1 byte"
+    );
+    assert_eq!(config.with_body_max(64).unwrap().body_max(), 64);
 }

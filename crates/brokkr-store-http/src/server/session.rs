@@ -144,7 +144,7 @@ pub(crate) fn resolve_subjects(
     coordination: &dyn CoordinationStore,
 ) -> Result<Option<RequestSubjects>, StoreError> {
     match decoded {
-        DecodedOp::SyncPending(SyncPendingScope::Runs(_) | SyncPendingScope::CheckLocks(_)) => {
+        DecodedOp::SyncPending(SyncPendingScope::Runs(_)) => {
             return Ok(Some(lock_subject::subjects_of_decoded(decoded, body)));
         }
         DecodedOp::SyncPending(SyncPendingScope::All) if !needs_subjects => return Ok(None),
