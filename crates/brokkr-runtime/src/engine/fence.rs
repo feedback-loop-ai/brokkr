@@ -194,7 +194,14 @@ impl Engine {
             routes,
             cooling: &cooling,
         };
-        let appended = checkpoints::within_patiences(patiences, || self.store.append_fenced(&ask));
+        let mut appended =
+            checkpoints::within_patiences(patiences, || self.store.append_fenced(&ask));
+        if matches!(appended, Err(StoreError::FencedAppendRolledBack { .. })) {
+            // The fencing transaction rolled back both event and projection:
+            // nothing landed. Keep `active_sites`, `stderr`, and `fence.head`
+            // intact and retry once before surfacing any remaining error.
+            appended = checkpoints::within_patiences(patiences, || self.store.append_fenced(&ask));
+        }
         let landed = match appended {
             Ok(landed) => landed,
             Err(err) => {

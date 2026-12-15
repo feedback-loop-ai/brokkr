@@ -692,3 +692,335 @@ fn live_pg_concurrent_migrations_refuse_second_disjoint_import_under_repeatable_
         vec!["conc-live-1"]
     );
 }
+
+fn terminate_route_lock_holder(admin: &mut PgClient, provider: &str, route: &str) {
+    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
+    sha2::Digest::update(&mut hasher, b"brokkr:pg-lock:v1:route\0");
+    sha2::Digest::update(&mut hasher, provider.as_bytes());
+    sha2::Digest::update(&mut hasher, [0u8]);
+    sha2::Digest::update(&mut hasher, route.as_bytes());
+    let digest = sha2::Digest::finalize(hasher);
+    let key = i64::from_be_bytes(digest[..8].try_into().expect("sha256 has 32 bytes"));
+    let classid = ((key as u64) >> 32) as i32;
+    let objid = (key as u64) as i32;
+    let c_str = classid.to_string();
+    let o_str = objid.to_string();
+    let res = admin
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks \
+             WHERE locktype = 'advisory' AND objsubid = 1 \
+               AND classid = $1::oid AND objid = $2::oid AND granted",
+            &[Some(c_str.as_str()), Some(o_str.as_str())],
+        )
+        .expect("terminate live fence holder");
+    assert!(
+        !res.rows.is_empty(),
+        "expected a live backend holding the route advisory lock"
+    );
+}
+
+#[test]
+#[ignore = "needs a live PostgreSQL named by BROKKR_TEST_PG_URL"]
+fn live_pg_split_schema_fence_holds_after_dead_fence_connection() {
+    use brokkr_store::ports::{LockProofLost, OffsetDateTime};
+
+    let Some(base_cfg) = live_pg_config() else {
+        return;
+    };
+    let (_g1, cfg_s1) = OwnedSchemaGuard::create(&base_cfg, "fence_s1");
+    let (_g2, cfg_s2) = OwnedSchemaGuard::create(&base_cfg, "fence_s2");
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+
+    let j1 = Journal::new(
+        PgEventLog::connect(&cfg_s2).expect("s2 log 1"),
+        PgProjectionStore::connect(&cfg_s2).expect("s2 proj 1"),
+        PgCoordinationStore::connect(&cfg_s1).expect("s1 coord 1"),
+    );
+    let j2 = Journal::new(
+        PgEventLog::connect(&cfg_s2).expect("s2 log 2"),
+        PgProjectionStore::connect(&cfg_s2).expect("s2 proj 2"),
+        PgCoordinationStore::connect(&cfg_s1).expect("s1 coord 2"),
+    );
+    let mf = json!({ "engine": "0.18.0", "feature": "live-split-schema", "bundle_name": "fast" });
+    j1.start_run(
+        "live-split-1",
+        &mf,
+        NewEvent {
+            event_type: EventType::RunStarted,
+            payload: json!({ "feature": "live-split-schema", "manifest": mf }),
+            causation_id: None,
+            attempt_id: None,
+            ts: "2026-12-10T00:00:00Z",
+        },
+    )
+    .expect("start live split run");
+
+    let mut j2_slot = Some(j2);
+    let mut admin = PgClient::connect(&base_cfg).expect("admin conn");
+    let err = j1
+        .append_clear_fenced("live-split-1", &[("openai", "responses")], now, &mut || {
+            terminate_route_lock_holder(&mut admin, "openai", "responses");
+            // Holder 2 acquires the route lock and bumps s2.brokkr_fence_epochs.
+            let entered = Arc::new(Barrier::new(2));
+            let release = Arc::new(Barrier::new(2));
+            let entered_bg = Arc::clone(&entered);
+            let release_bg = Arc::clone(&release);
+            let j2 = j2_slot.take().unwrap();
+            let peer = thread::spawn(move || {
+                j2.append_clear_fenced(
+                    "live-split-peer",
+                    &[("openai", "responses")],
+                    now,
+                    &mut || {
+                        entered_bg.wait();
+                        release_bg.wait();
+                        Err(StoreError::RunNotFound("peer-noop".into()))
+                    },
+                )
+                .unwrap_err()
+            });
+            entered.wait();
+            let stale = j1.append_event(
+                "live-split-1",
+                NewEvent {
+                    event_type: EventType::PhaseEntered,
+                    payload: json!({ "phase": "stale" }),
+                    causation_id: None,
+                    attempt_id: None,
+                    ts: "2026-12-10T00:00:01Z",
+                },
+            );
+            release.wait();
+            let _ = peer.join().unwrap();
+            stale
+        })
+        .unwrap_err();
+    let StoreError::Io(io_err) = &err else {
+        panic!("stale split-schema append must refuse LockProofLost on live PG, got: {err:?}");
+    };
+    assert!(
+        io_err
+            .get_ref()
+            .and_then(|src| src.downcast_ref::<LockProofLost>())
+            .is_some(),
+        "expected LockProofLost source, got: {err:?}"
+    );
+    let verify = PgEventLog::connect(&cfg_s2).expect("verify s2 log");
+    assert_eq!(verify.head("live-split-1").expect("head").0, 1);
+}
+
+fn provision_live_role(admin: &mut PgClient, schema: &str, role: &str) {
+    for sql in [
+        format!("CREATE ROLE \"{role}\" LOGIN PASSWORD 'brokkr_test_pw' NOSUPERUSER"),
+        format!("GRANT USAGE ON SCHEMA \"{schema}\" TO \"{role}\""),
+        format!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"{schema}\" TO \"{role}\""),
+        format!("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA \"{schema}\" TO \"{role}\""),
+    ] {
+        admin.query(&sql, &[]).expect("provision live role");
+    }
+}
+
+fn drop_live_role(admin: &mut PgClient, role: &str) {
+    for sql in [
+        format!("REASSIGN OWNED BY \"{role}\" TO CURRENT_USER"),
+        format!("DROP OWNED BY \"{role}\""),
+        format!("DROP ROLE IF EXISTS \"{role}\""),
+    ] {
+        let _ = admin.query(&sql, &[]);
+    }
+}
+
+#[test]
+#[ignore = "needs a live PostgreSQL named by BROKKR_TEST_PG_URL"]
+fn live_pg_split_role_and_least_privilege_without_pg_control_system() {
+    use brokkr_store::ports::OffsetDateTime;
+
+    let Some(base_cfg) = live_pg_config() else {
+        return;
+    };
+    let (guard, cfg_schema) = OwnedSchemaGuard::create(&base_cfg, "fence_role");
+    let _init = PgStore::connect(&cfg_schema).expect("init schema");
+    let schema = guard.schema.clone();
+    let suffix = LIVE_SCHEMA_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let role_ev = format!("brokkr_ev_{suffix}");
+    let role_co = format!("brokkr_co_{suffix}");
+    let mut admin = PgClient::connect(&base_cfg).expect("admin conn");
+    for role in [&role_ev, &role_co] {
+        provision_live_role(&mut admin, &schema, role);
+    }
+
+    let mut cfg_ev = cfg_schema.clone();
+    cfg_ev.user = role_ev.clone();
+    cfg_ev.password = Some("brokkr_test_pw".into());
+    let mut cfg_co = cfg_schema.clone();
+    cfg_co.user = role_co.clone();
+    cfg_co.password = Some("brokkr_test_pw".into());
+
+    // Read-only open works with only table grants (no pg_control_system).
+    let _ro = PgStore::connect_read_only(&cfg_ev).expect("least-priv read-only connect");
+
+    let j = Journal::new(
+        PgEventLog::connect(&cfg_ev).expect("ev role log"),
+        PgProjectionStore::connect(&cfg_ev).expect("ev role proj"),
+        PgCoordinationStore::connect(&cfg_co).expect("co role coord"),
+    );
+    let mf = json!({ "engine": "0.18.0", "feature": "live-role", "bundle_name": "fast" });
+    j.start_run(
+        "live-role-1",
+        &mf,
+        NewEvent {
+            event_type: EventType::RunStarted,
+            payload: json!({ "feature": "live-role", "manifest": mf }),
+            causation_id: None,
+            attempt_id: None,
+            ts: "2026-12-10T00:00:00Z",
+        },
+    )
+    .expect("start run");
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let ok = j
+        .append_clear_fenced("live-role-1", &[("openai", "responses")], now, &mut || {
+            j.append_event(
+                "live-role-1",
+                NewEvent {
+                    event_type: EventType::PhaseEntered,
+                    payload: json!({ "phase": "role-fenced" }),
+                    causation_id: None,
+                    attempt_id: None,
+                    ts: "2026-12-10T00:00:01Z",
+                },
+            )
+        })
+        .expect("split-role fenced append succeeds");
+    assert_eq!(ok.seq, 2);
+
+    // Revoke INSERT on brokkr_events from role_ev while role_co keeps it:
+    // fenced append must refuse 42501 rather than running as role_co.
+    admin
+        .query(
+            &format!("REVOKE INSERT ON \"{schema}\".brokkr_events FROM \"{role_ev}\""),
+            &[],
+        )
+        .expect("revoke insert");
+    let acl_err = j
+        .append_clear_fenced("live-role-1", &[("openai", "responses")], now, &mut || {
+            j.append_event(
+                "live-role-1",
+                NewEvent {
+                    event_type: EventType::PhaseEntered,
+                    payload: json!({ "phase": "acl-blocked" }),
+                    causation_id: None,
+                    attempt_id: None,
+                    ts: "2026-12-10T00:00:02Z",
+                },
+            )
+        })
+        .unwrap_err();
+    assert!(matches!(acl_err, StoreError::Io(_)), "{acl_err:?}");
+    assert_eq!(j.head("live-role-1").expect("head").0, 2);
+
+    drop(j);
+    drop(_ro);
+    for role in [&role_ev, &role_co] {
+        drop_live_role(&mut admin, role);
+    }
+}
+
+#[test]
+#[ignore = "needs a live PostgreSQL named by BROKKR_TEST_PG_URL"]
+fn live_pg_shared_tx_rolls_back_and_projection_failure_reports_rolled_back() {
+    use brokkr_store::ports::OffsetDateTime;
+
+    let Some(base_cfg) = live_pg_config() else {
+        return;
+    };
+    let (guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "fence_shared");
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+
+    // 1. Unified PgStore shares the fencing tx: terminating the fence backend
+    //    rolls back both the event and its projection.
+    let j = PgStore::connect(&cfg)
+        .expect("connect unified")
+        .into_dyn_journal();
+    let mf = json!({ "engine": "0.18.0", "feature": "live-shared", "bundle_name": "fast" });
+    j.start_run(
+        "live-shared-1",
+        &mf,
+        NewEvent {
+            event_type: EventType::RunStarted,
+            payload: json!({ "feature": "live-shared", "manifest": mf }),
+            causation_id: None,
+            attempt_id: None,
+            ts: "2026-12-10T00:00:00Z",
+        },
+    )
+    .expect("start shared run");
+
+    let mut admin = PgClient::connect(&base_cfg).expect("admin conn");
+    let err = j
+        .append_clear_fenced(
+            "live-shared-1",
+            &[("openai", "responses")],
+            now,
+            &mut || {
+                let env = j.append_event(
+                    "live-shared-1",
+                    NewEvent {
+                        event_type: EventType::PhaseEntered,
+                        payload: json!({ "phase": "rolled-back" }),
+                        causation_id: None,
+                        attempt_id: None,
+                        ts: "2026-12-10T00:00:01Z",
+                    },
+                )?;
+                terminate_route_lock_holder(&mut admin, "openai", "responses");
+                Ok(env)
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Io(_)), "{err:?}");
+    let verify = PgStore::connect(&cfg).expect("verify unified");
+    assert_eq!(verify.head("live-shared-1").expect("head").0, 1);
+
+    // 2. Divergent projection inside shared fence returns FencedAppendRolledBack
+    //    (never ProjectionLag) and rolls back the event.
+    let schema = &guard.schema;
+    admin
+        .query(
+            &format!(
+                "UPDATE \"{schema}\".brokkr_projected_runs SET head_hash = 'corrupt' WHERE run_id = 'live-shared-1'"
+            ),
+            &[],
+        )
+        .expect("corrupt projection head");
+    let j2 = PgStore::connect(&cfg)
+        .expect("connect unified 2")
+        .into_dyn_journal();
+    let proj_err = j2
+        .append_clear_fenced(
+            "live-shared-1",
+            &[("openai", "responses")],
+            now,
+            &mut || {
+                j2.append_event(
+                    "live-shared-1",
+                    NewEvent {
+                        event_type: EventType::PhaseEntered,
+                        payload: json!({ "phase": "proj-rb" }),
+                        causation_id: None,
+                        attempt_id: None,
+                        ts: "2026-12-10T00:00:02Z",
+                    },
+                )
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            &proj_err,
+            StoreError::FencedAppendRolledBack { run_id, .. } if run_id == "live-shared-1"
+        ),
+        "expected FencedAppendRolledBack on live PG, got: {proj_err:?}"
+    );
+    assert_eq!(verify.head("live-shared-1").expect("head").0, 1);
+}

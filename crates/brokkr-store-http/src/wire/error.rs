@@ -44,6 +44,10 @@ pub(crate) enum WireError {
         run_id: String,
         source: Box<WireError>,
     },
+    FencedAppendRolledBack {
+        run_id: String,
+        source: Box<WireError>,
+    },
     Log(WireLogRefusal),
     Entry(WireEntryRefusal),
     Claim(WireClaimRefusal),
@@ -202,6 +206,10 @@ impl From<StoreError> for WireError {
                 run_id,
                 source: Box::new(Self::from(*source)),
             },
+            StoreError::FencedAppendRolledBack { run_id, source } => Self::FencedAppendRolledBack {
+                run_id,
+                source: Box::new(Self::from(*source)),
+            },
             StoreError::Queue(refusal) => queue::wire_of(refusal),
             other => log_of(other),
         }
@@ -292,6 +300,10 @@ impl WireError {
             },
             Self::Clock { now } => StoreError::Clock { now },
             Self::ProjectionLag { run_id, source } => StoreError::ProjectionLag {
+                run_id,
+                source: Box::new(source.into_store(op)),
+            },
+            Self::FencedAppendRolledBack { run_id, source } => StoreError::FencedAppendRolledBack {
                 run_id,
                 source: Box::new(source.into_store(op)),
             },

@@ -116,6 +116,7 @@ pub(crate) fn classified(journal: &Path, error: StoreError) -> StoreError {
         | StoreError::Worktree(_)
         | StoreError::SeatTree(_)
         | StoreError::ProjectionLag { .. }
+        | StoreError::FencedAppendRolledBack { .. }
         | StoreError::DivergentEventLog { .. }
         | StoreError::InvalidManifest { .. }
         | StoreError::Import(_)

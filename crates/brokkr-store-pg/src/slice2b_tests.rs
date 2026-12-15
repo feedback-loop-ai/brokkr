@@ -1132,9 +1132,10 @@ fn pg_schema_v3_migrates_cleanly_to_v4_and_refuses_read_only_before_upgrade() {
     let store = PgStore::connect(&srv.config()).unwrap();
     {
         let db = srv.db.lock().unwrap();
-        assert_eq!(db.schema_meta.get("event_log"), Some(&4));
-        assert_eq!(db.schema_meta.get("projection"), Some(&4));
-        assert_eq!(db.schema_meta.get("coordination"), Some(&4));
+        let expected = crate::schema::CURRENT_SCHEMA_VERSION;
+        assert_eq!(db.schema_meta.get("event_log"), Some(&expected));
+        assert_eq!(db.schema_meta.get("projection"), Some(&expected));
+        assert_eq!(db.schema_meta.get("coordination"), Some(&expected));
         assert!(db.omit_columns.is_empty());
     }
 
@@ -2007,6 +2008,7 @@ fn pg_into_dyn_journal_and_cross_db_fence_respect_route_lock_target() {
             now,
             &mut |_, _| Ok(Vec::new()),
             &mut || {
+                store.prepare_route_fence("run-cross", &[("openai", "responses")])?;
                 store
                     .append_envelopes(
                         "run-cross",

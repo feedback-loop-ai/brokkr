@@ -292,8 +292,12 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError> {
         let mut load_pending = |peer: &str, abandoned| self.load_pending(peer, abandoned);
+        let mut prepared = || {
+            self.event_log.prepare_route_fence(run_id, routes)?;
+            append()
+        };
         self.coordination
-            .append_clear_fenced(run_id, routes, now, &mut load_pending, append)
+            .append_clear_fenced(run_id, routes, now, &mut load_pending, &mut prepared)
     }
 
     /// Export `run_id`'s verified stream as canonical NDJSON after validating
@@ -462,9 +466,18 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
             }
             Err(other) => Err(other),
         };
-        final_res.map_err(|source| StoreError::ProjectionLag {
-            run_id: run_id.to_string(),
-            source: Box::new(source),
+        final_res.map_err(|source| {
+            if self.event_log.in_shared_fence_tx(run_id) {
+                StoreError::FencedAppendRolledBack {
+                    run_id: run_id.to_string(),
+                    source: Box::new(source),
+                }
+            } else {
+                StoreError::ProjectionLag {
+                    run_id: run_id.to_string(),
+                    source: Box::new(source),
+                }
+            }
         })
     }
 
