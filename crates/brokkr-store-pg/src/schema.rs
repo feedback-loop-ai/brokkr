@@ -13,7 +13,8 @@ use brokkr_store::ports::SEAT_CANDIDATE_KINDS;
 use crate::wire::PgClient;
 use crate::PgError;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 6;
+const V5_SCHEMA_VERSION: i64 = 5;
 const V4_SCHEMA_VERSION: i64 = 4;
 const PREVIOUS_SCHEMA_VERSION: i64 = 3;
 
@@ -413,6 +414,7 @@ const EVENT_LOG_TABLES: &[TableSpec] = &[
         indexes: &[],
     },
     fence::FENCE_EPOCHS_TABLE,
+    fence::EVENT_LOG_BINDINGS_TABLE,
 ];
 
 const PROJECTION_TABLES: &[TableSpec] = &[
@@ -603,6 +605,7 @@ const COORDINATION_TABLES: &[TableSpec] = &[
         indexes: &[],
     },
     fence::FENCE_EPOCHS_TABLE,
+    fence::COORDINATION_BINDING_TABLE,
 ];
 
 pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
@@ -852,7 +855,14 @@ fn migrate_v3_if_present(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgEr
         found = V4_SCHEMA_VERSION;
     }
     if found == V4_SCHEMA_VERSION {
-        bump_schema_version(tx, component, V4_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)?;
+        bump_schema_version(tx, component, V4_SCHEMA_VERSION, V5_SCHEMA_VERSION)?;
+        found = V5_SCHEMA_VERSION;
+    }
+    if found == V5_SCHEMA_VERSION {
+        for sql in fence::v5_to_v6_alters(kind) {
+            tx.query(sql, &[])?;
+        }
+        bump_schema_version(tx, component, V5_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)?;
     }
     Ok(())
 }

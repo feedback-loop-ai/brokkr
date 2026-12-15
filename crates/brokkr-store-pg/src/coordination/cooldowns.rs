@@ -184,22 +184,20 @@ pub(crate) fn lock_derived_routes_tx(
     Ok(subjects)
 }
 
-/// Collect the maximum active `cooldown_until` (or 0 for expired windows) per
-/// route epoch subject across `prepared`.
-pub(crate) fn prepared_subject_cooldowns(prepared: &[CooldownRow<'_>]) -> BTreeMap<String, i64> {
-    let mut map = BTreeMap::new();
+/// Collect the maximum valid `cooldown_until` (`None` when all waits on the
+/// route had `until <= recorded`) per route epoch subject across `prepared`.
+pub(crate) fn prepared_subject_cooldowns(
+    prepared: &[CooldownRow<'_>],
+) -> BTreeMap<String, Option<i64>> {
+    let mut map: BTreeMap<String, Option<i64>> = BTreeMap::new();
     for checked in prepared {
         let subject =
             crate::fence_epochs::route_epoch_subject(&checked.row.provider, &checked.row.route);
-        let until = if checked.until > checked.recorded {
-            checked.until
-        } else {
-            0
-        };
+        let until = (checked.until > checked.recorded).then_some(checked.until);
         map.entry(subject)
-            .and_modify(|cur: &mut i64| {
-                if until > *cur {
-                    *cur = until;
+            .and_modify(|cur| {
+                if let Some(u) = until {
+                    *cur = Some(cur.map_or(u, |prev| prev.max(u)));
                 }
             })
             .or_insert(until);
@@ -216,7 +214,7 @@ pub(crate) fn apply_derived_tx(
     let prepared = prepare_derived_rows(run_id, derived)?;
     let subjects = lock_derived_routes_tx(tx, derived)?;
     if let Some(link) = event_link {
-        if !link.colocated && !subjects.is_empty() {
+        if !link.same_epoch_table && !subjects.is_empty() {
             crate::fence_epochs::bump_fence_epochs(
                 &mut crate::lock_client(&link.client),
                 &subjects,
@@ -445,7 +443,7 @@ pub(crate) fn cooldown_rounds(
 }
 
 pub(crate) fn append_clear_fenced(
-    client: &mut PgClient,
+    coord: &crate::CoordinationClient,
     identity: &Arc<PgHandleIdentity>,
     event_link: Option<&OwnedEventLogLink>,
     run_id: &str,
@@ -453,12 +451,13 @@ pub(crate) fn append_clear_fenced(
     now: OffsetDateTime,
     append: ClearAppend<'_>,
 ) -> Result<EventEnvelope, StoreError> {
-    let Some(link) = event_link else {
-        return Err(TopologyRefusal::MixedStoreHandles.into());
-    };
     if has_active_fence_on_thread() {
         return Err(TopologyRefusal::NestedRouteFence.into());
     }
+    let Some(link) = event_link else {
+        return Err(TopologyRefusal::MixedStoreHandles.into());
+    };
+    let mut client = coord.lock()?;
     let sorted: BTreeSet<(&str, &str)> = routes.iter().copied().collect();
     let at = now.unix_timestamp();
     let mut deferred = Vec::new();

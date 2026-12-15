@@ -300,8 +300,8 @@ fn split_topology_multi_address_target_across_two_servers() {
     // identity onto coordination or routes writes onto server B. Seed run at
     // seq 2 on server A (event) and seq 1 on server B (coord); appending
     // expecting seq 1 MUST fail with HeadMoved, never succeed on server B.
-    let store_a = PgStore::connect(&short_cfg(&srv_event.url())).unwrap();
-    let store_b = PgStore::connect(&short_cfg(&srv_coord.url())).unwrap();
+    let store_a = PgEventLog::connect(&short_cfg(&srv_event.url())).unwrap();
+    let store_b = PgEventLog::connect(&short_cfg(&srv_coord.url())).unwrap();
     let mf = sample_manifest("multi-addr-head");
     let e1 = sealed_env(
         "run-ma-head",
@@ -396,8 +396,8 @@ fn split_topology_cloned_identity_different_live_server() {
     // First prove High 6: with the clone at seq 2 and the original at seq 1,
     // an append expecting seq 1 inside original's fence MUST hit the clone and
     // refuse HeadMoved rather than writing to the original.
-    let orig_store = PgStore::connect(&cfg_orig).unwrap();
-    let clone_store = PgStore::connect(&cfg_clone).unwrap();
+    let orig_store = PgEventLog::connect(&cfg_orig).unwrap();
+    let clone_store = PgEventLog::connect(&cfg_clone).unwrap();
     let mf = sample_manifest("clone-head");
     let e1 = sealed_env(
         "run-clone-head",
@@ -1447,16 +1447,22 @@ fn r16_cooldown_writer_bumps_event_log_epoch_before_coord_commit_with_prerecorde
     let j_pred = split_journal(&cfg_s2, &cfg_s1);
     start_run(&j_pred, "run-r16-cd", "r16-cd");
 
-    // Pre-record a sealed wait envelope BEFORE the takeover (never freshly appended
-    // during takeover so only the cooldown writer's in-tenure bump can invalidate).
-    let head1 = j_pred.head("run-r16-cd").unwrap();
-    let pre_wait = sealed_wait_env(
-        "run-r16-cd",
-        &head1.1,
-        "openai",
-        "responses",
-        "2027-01-16T00:00:00Z",
-    );
+    // Commit a valid wait whose window has already expired by `now` (2026-12-10T00:00:00Z)
+    // to the durable chain BEFORE predecessor preparation, so the wait is on the log
+    // while predecessor preparation still sees the route clear and enters its callback.
+    let pre_wait = j_pred
+        .append_event(
+            "run-r16-cd",
+            wait_event_for_route(
+                "openai",
+                "responses",
+                "2026-12-09T23:59:30Z",
+                1,
+                "2026-12-09T23:59:00Z",
+            ),
+        )
+        .unwrap();
+    assert_eq!(pre_wait.seq, 2);
 
     // Pause cooldown writer INSIDE its coordination transaction (after inserting
     // cooldown row, BEFORE coordination COMMIT) and resume predecessor right then.
@@ -1506,7 +1512,7 @@ fn r16_cooldown_writer_bumps_event_log_epoch_before_coord_commit_with_prerecorde
         is_lock_proof_lost(&pred_err),
         "predecessor token must already be dead before coordination COMMIT, got: {pred_err:?}"
     );
-    assert_eq!(j_pred.head("run-r16-cd").unwrap().0, 1);
+    assert_eq!(j_pred.head("run-r16-cd").unwrap().0, 2);
 
     // Same-schema single PgStore apply_cooldowns bumps brokkr_fence_epochs exactly once (Low 1).
     let srv_same = MockPgServer::start();

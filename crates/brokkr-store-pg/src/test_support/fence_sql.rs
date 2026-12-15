@@ -247,11 +247,20 @@ pub(super) fn is_bump_epoch_sql(norm: &str) -> bool {
 }
 
 pub(super) fn is_update_epoch_cooldown_sql(norm: &str) -> bool {
-    norm.starts_with("UPDATE brokkr_fence_epochs SET cooldown_until")
+    norm.starts_with("UPDATE brokkr_fence_epochs SET cooldown_until = GREATEST")
 }
 
 pub(super) fn is_lock_epoch_share_sql(norm: &str) -> bool {
-    norm == "SELECT epoch, cooldown_until FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE"
+    norm == "SELECT epoch, cooldown_until, seeded FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE"
+}
+
+fn pg_greatest(cur: Option<i64>, cand: Option<i64>) -> Option<i64> {
+    match (cur, cand) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
 }
 
 pub(super) fn apply_bump_epoch(db: &mut MockDb, schema: &str, params: &[Option<String>]) -> SqlRes {
@@ -260,21 +269,28 @@ pub(super) fn apply_bump_epoch(db: &mut MockDb, schema: &str, params: &[Option<S
     }
     let subject = pstr(params, 0).to_string();
     let key = (schema.to_string(), subject);
-    let entry = db.fence_epochs.entry(key.clone()).or_insert(0);
-    *entry += 1;
-    let new_epoch = *entry;
-    let until_entry = db.fence_cooldown_until.entry(key).or_insert(0);
-    if let Some(Some(raw)) = params.get(1) {
-        let candidate: i64 = raw.parse().expect("cooldown_until i64 param");
-        if candidate > *until_entry {
-            *until_entry = candidate;
-        }
-    }
-    let until_val = *until_entry;
+    let cand = params
+        .get(1)
+        .and_then(|p| p.as_deref())
+        .map(|raw| raw.parse::<i64>().expect("cooldown_until i64 param"));
+    let (new_epoch, until_val, seeded) = if let Some(entry) = db.fence_epochs.get_mut(&key) {
+        *entry += 1;
+        let new_epoch = *entry;
+        let seeded = *db.fence_seeded.entry(key.clone()).or_insert(false);
+        let until_entry = db.fence_cooldown_until.entry(key).or_insert(None);
+        *until_entry = pg_greatest(*until_entry, cand);
+        (new_epoch, *until_entry, seeded)
+    } else {
+        db.fence_epochs.insert(key.clone(), 1);
+        db.fence_seeded.insert(key.clone(), false);
+        db.fence_cooldown_until.insert(key, cand);
+        (1, cand, false)
+    };
     Ok((
         vec![vec![
             Some(new_epoch.to_string()),
-            Some(until_val.to_string()),
+            until_val.map(|v| v.to_string()),
+            Some(if seeded { "1" } else { "0" }.into()),
         ]],
         "INSERT 0 1".into(),
     ))
@@ -286,13 +302,15 @@ pub(super) fn apply_update_epoch_cooldown(
     params: &[Option<String>],
 ) -> SqlRes {
     let subject = pstr(params, 0).to_string();
-    let candidate: i64 = pstr(params, 1).parse().expect("cooldown_until i64 param");
+    let cand = params
+        .get(1)
+        .and_then(|p| p.as_deref())
+        .map(|raw| raw.parse::<i64>().expect("cooldown_until i64 param"));
     let key = (schema.to_string(), subject);
     if db.fence_epochs.contains_key(&key) {
-        let entry = db.fence_cooldown_until.entry(key).or_insert(0);
-        if candidate > *entry {
-            *entry = candidate;
-        }
+        let entry = db.fence_cooldown_until.entry(key.clone()).or_insert(None);
+        *entry = pg_greatest(*entry, cand);
+        db.fence_seeded.insert(key, true);
         Ok((Vec::new(), "UPDATE 1".into()))
     } else {
         Ok((Vec::new(), "UPDATE 0".into()))
@@ -310,11 +328,65 @@ pub(super) fn apply_lock_epoch_share(
         .fence_epochs
         .get(&key)
         .map(|epoch| {
-            let until = db.fence_cooldown_until.get(&key).copied().unwrap_or(0);
-            vec![vec![Some(epoch.to_string()), Some(until.to_string())]]
+            let until = db.fence_cooldown_until.get(&key).copied().flatten();
+            let seeded = db.fence_seeded.get(&key).copied().unwrap_or(false);
+            vec![vec![
+                Some(epoch.to_string()),
+                until.map(|v| v.to_string()),
+                Some(if seeded { "1" } else { "0" }.into()),
+            ]]
         })
         .unwrap_or_default();
     Ok((rows, "SELECT".into()))
+}
+
+pub(super) fn exec_binding_query(
+    db: &mut MockDb,
+    schema: &str,
+    norm: &str,
+    params: &[Option<String>],
+) -> Option<SqlRes> {
+    if norm
+        == "SELECT token, event_database, event_schema, same_live_server FROM brokkr_coordination_binding WHERE singleton = 1"
+    {
+        let rows = db
+            .coord_binding
+            .get(schema)
+            .map(|(tok, edb, esch, same)| {
+                vec![vec![
+                    Some(tok.clone()),
+                    Some(edb.clone()),
+                    Some(esch.clone()),
+                    Some(same.to_string()),
+                ]]
+            })
+            .unwrap_or_default();
+        return Some(Ok((rows, "SELECT".into())));
+    }
+    if norm.starts_with("INSERT INTO brokkr_coordination_binding ") {
+        let tok = pstr(params, 0).to_string();
+        let edb = pstr(params, 1).to_string();
+        let esch = pstr(params, 2).to_string();
+        let same: i64 = pstr(params, 3).parse().expect("same_live_server i64");
+        db.coord_binding
+            .insert(schema.to_string(), (tok, edb, esch, same));
+        return Some(Ok((Vec::new(), "INSERT 0 1".into())));
+    }
+    if norm.starts_with("INSERT INTO brokkr_event_log_bindings ") {
+        let tok = pstr(params, 0).to_string();
+        db.event_log_bindings.insert((schema.to_string(), tok));
+        return Some(Ok((Vec::new(), "INSERT 0 1".into())));
+    }
+    if norm == "SELECT 1 FROM brokkr_event_log_bindings WHERE token = $1" {
+        let tok = pstr(params, 0).to_string();
+        let rows = if db.event_log_bindings.contains(&(schema.to_string(), tok)) {
+            vec![vec![Some("1".into())]]
+        } else {
+            Vec::new()
+        };
+        return Some(Ok((rows, "SELECT".into())));
+    }
+    None
 }
 
 pub(super) fn select_wait_events(db: &MockDb) -> SqlRes {

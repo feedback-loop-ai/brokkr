@@ -241,7 +241,7 @@ impl Engine {
         Ok(envelope)
     }
 
-    fn append_fenced_with_retry(
+    pub(super) fn append_fenced_with_retry(
         store: &mut super::EngineStore,
         ask: &super::journal::FencedAppendAsk<'_>,
         patiences: u32,

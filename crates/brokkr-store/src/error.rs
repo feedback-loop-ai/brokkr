@@ -215,6 +215,13 @@ pub enum TopologyRefusal {
     /// A second route fence was opened on a thread already holding one.
     #[error("nested route fences on one thread are unsupported; nothing was written")]
     NestedRouteFence,
+    /// A coordination store is already bound to a different event log
+    /// (decision 0156, 2026-12-15 second ruling).
+    #[error(
+        "coordination store is already bound to a different event log; \
+         each coordination store serves one event log; nothing was written"
+    )]
+    EventLogMismatch,
 }
 
 impl StoreError {

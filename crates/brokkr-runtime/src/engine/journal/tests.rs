@@ -803,3 +803,169 @@ fn terminal_event_for_stop_phase_defaults_reason_without_decision() {
     assert_eq!(event_type, EventType::RunStopped);
     assert_eq!(payload["reason"], "stopped");
 }
+
+struct RouteFencedTerminalLog {
+    inner: FsEventLog,
+    runs_dir: std::path::PathBuf,
+    fenced_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    in_shared_tx: std::sync::atomic::AtomicBool,
+}
+
+impl brokkr_store::ports::EventLog for RouteFencedTerminalLog {
+    fn create_run(&self, _: &str, _: &Value) -> Result<(), StoreError> {
+        unreachable!("unused in RouteFencedTerminalLog")
+    }
+    fn create_run_with_events(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner
+            .create_run_with_events(run_id, manifest, envelopes)
+    }
+    fn append_envelopes(
+        &self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.inner
+            .append_envelopes(run_id, expected_head, envelopes)
+    }
+    fn import_run_stream(&self, _: &str, _: &Value, _: &[EventEnvelope]) -> Result<(), StoreError> {
+        unreachable!("unused in RouteFencedTerminalLog")
+    }
+    fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
+        self.inner.head(run_id)
+    }
+    fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
+        self.inner.read_stream(run_id, from_seq)
+    }
+    fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
+        self.inner.manifest(run_id)
+    }
+    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
+        unreachable!("unused in RouteFencedTerminalLog")
+    }
+    fn prepare_route_fence(
+        &self,
+        _run_id: &str,
+        routes: &[(&str, &str)],
+    ) -> Result<(), StoreError> {
+        assert!(!routes.is_empty(), "nonempty routes required");
+        self.fenced_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.in_shared_tx
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    fn in_shared_fence_tx(&self, _run_id: &str) -> bool {
+        self.in_shared_tx.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn poison_shared_fence(&self, run_id: &str) {
+        self.in_shared_tx
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let path = self.runs_dir.join(run_id).join("events.ndjson");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let cut = text.trim_end().rfind('\n').map_or(0, |i| i + 1);
+        std::fs::write(&path, &text[..cut]).unwrap();
+    }
+}
+
+struct FailingTerminalProjection {
+    inner: SqliteProjectionStore,
+    remaining_failures: std::sync::atomic::AtomicUsize,
+}
+
+impl brokkr_store::ports::ProjectionStore for FailingTerminalProjection {
+    fn apply_envelopes(
+        &self,
+        run_id: &str,
+        manifest: Option<&Value>,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        use std::sync::atomic::Ordering;
+        if envelopes
+            .iter()
+            .any(|e| e.event_type == EventType::EffectSucceeded)
+            && self.remaining_failures.load(Ordering::SeqCst) > 0
+        {
+            self.remaining_failures.fetch_sub(1, Ordering::SeqCst);
+            return Err(StoreError::Io(std::io::Error::other(
+                "injected terminal projection rollback",
+            )));
+        }
+        self.inner.apply_envelopes(run_id, manifest, envelopes)
+    }
+    fn rebuild_from(&self, _: &dyn brokkr_store::ports::EventLog) -> Result<u64, StoreError> {
+        unreachable!("unused in FailingTerminalProjection")
+    }
+    fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
+        unreachable!("unused in FailingTerminalProjection")
+    }
+}
+
+fn run_fenced_terminal_case(
+    run_id: &str,
+    failures: usize,
+) -> (Result<Landed, StoreError>, usize, Vec<EventEnvelope>) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fenced_calls = Arc::new(AtomicUsize::new(0));
+    let runs_dir = dir.path().join("runs");
+    let log = RouteFencedTerminalLog {
+        inner: FsEventLog::open(&runs_dir).unwrap(),
+        runs_dir,
+        fenced_calls: Arc::clone(&fenced_calls),
+        in_shared_tx: AtomicBool::new(false),
+    };
+    let proj = FailingTerminalProjection {
+        inner: SqliteProjectionStore::open(dir.path().join("index.db")).unwrap(),
+        remaining_failures: AtomicUsize::new(failures),
+    };
+    let coord = SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap();
+    let journal = DynJournal::new(Box::new(log), Box::new(proj), Box::new(coord)).unwrap();
+    let mut store = EngineStore::ports(journal, Some(dir.path().to_path_buf()));
+    start_port_run(&mut store, run_id, run_id);
+    let head = store.load(run_id).unwrap().pop().unwrap();
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let payload = json!({"effect_id": "fx-term", "result": {"ok": true}});
+    let ask = FencedAppendAsk {
+        run_id,
+        expected_head: Some((head.seq, &head.event_hash)),
+        event_type: EventType::EffectSucceeded,
+        payload: &payload,
+        causation_id: Some(&head.event_id),
+        attempt_id: Some("att-1"),
+        clear_at: Some(now),
+        routes: &[("openai", "responses")],
+        cooling: &[],
+    };
+    let res = crate::Engine::append_fenced_with_retry(&mut store, &ask, 1);
+    let events = store.load(run_id).unwrap();
+    (res, fenced_calls.load(Ordering::SeqCst), events)
+}
+
+#[test]
+fn route_fenced_terminal_append_retries_once_through_append_clear_fenced() {
+    let (ok_res, ok_calls, ok_events) = run_fenced_terminal_case("r-term-ok", 1);
+    let landed = ok_res.unwrap();
+    assert_eq!(landed.envelope.event_type, EventType::EffectSucceeded);
+    assert_eq!(landed.envelope.seq, 2);
+    assert_eq!(ok_calls, 2);
+    assert!(ok_events
+        .iter()
+        .any(|e| e.event_type == EventType::EffectSucceeded));
+
+    let (err_res, err_calls, err_events) = run_fenced_terminal_case("r-term-err", 5);
+    let err = err_res.unwrap_err();
+    assert!(matches!(
+        &err,
+        StoreError::FencedAppendRolledBack { run_id, .. } if run_id == "r-term-err"
+    ));
+    assert_eq!(err_calls, 2);
+    assert_eq!(err_events.len(), 1);
+}

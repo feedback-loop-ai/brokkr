@@ -1623,12 +1623,14 @@ fn served_split_pg_store_fences_and_bumps_epochs_while_refusing_mixed_handles() 
     );
     assert_eq!(client.head("run-served-split").unwrap().0, 2);
 
-    // Served ApplyCooldowns with a pre-recorded wait invalidates a dead split predecessor
-    // before coordination COMMIT (removing the in-tenure event-log bump fails this test).
+    // Served ApplyCooldowns with a durably committed pre-recorded wait (whose valid
+    // window expired before clear_at) invalidates a dead split predecessor before
+    // coordination COMMIT (removing the in-tenure event-log bump fails this test).
     let pred_store = PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1).unwrap();
     let pred_journal = super::journal(&pred_store);
-    let pred_started = super::start(&pred_journal, "run-served-cd");
-    let pre_wait = super::cooldowns::wait_after(&pred_started);
+    let _pred_started = super::start(&pred_journal, "run-served-cd");
+    let pre_wait = append_expired_openai_wait(&pred_journal, "run-served-cd");
+    assert_eq!(pre_wait.seq, 2);
     let route_key = route_advisory_key("openai", "responses");
     let pred_err = pred_journal
         .append_clear_fenced(
@@ -1667,8 +1669,43 @@ fn served_split_pg_store_fences_and_bumps_epochs_while_refusing_mixed_handles() 
         ),
         "stale split predecessor must refuse after served ApplyCooldowns, got: {pred_err:?}"
     );
-    assert_eq!(pred_journal.head("run-served-cd").unwrap().0, 1);
+    assert_eq!(pred_journal.head("run-served-cd").unwrap().0, 2);
     drop(served);
+}
+
+fn append_expired_openai_wait<E, P, C>(
+    journal: &brokkr_store::ports::Journal<E, P, C>,
+    run_id: &str,
+) -> brokkr_core::envelope::EventEnvelope
+where
+    E: EventLog,
+    P: brokkr_store::ports::ProjectionStore,
+    C: CoordinationStore,
+{
+    journal
+        .append_event(
+            run_id,
+            brokkr_store::ports::NewEvent {
+                event_type: brokkr_core::envelope::EventType::EffectFailed,
+                payload: serde_json::json!({
+                    "effect_id": "fx-pre",
+                    "error": "rate limited",
+                    "waits": [{
+                        "provider": "openai",
+                        "route": "responses",
+                        "until": "2026-12-09T23:59:30Z",
+                        "words": "limited",
+                        "retry_after_seconds": 30,
+                        "seconds": 30,
+                        "rounds": 1
+                    }]
+                }),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-12-09T23:59:00Z",
+            },
+        )
+        .unwrap()
 }
 
 #[test]
@@ -1692,4 +1729,99 @@ fn served_mixed_handle_topology_is_refused() {
         mixed_err,
         HttpStoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles)
     ));
+}
+
+#[test]
+fn http_store_refuses_nested_route_fence_before_inner_write() {
+    use brokkr_store::TopologyRefusal;
+    use brokkr_store_pg::test_support::MockPgServer;
+    use brokkr_store_pg::{PgConfig, PgStore};
+
+    let pg = MockPgServer::start();
+    let cfg = PgConfig::parse(&pg.url()).unwrap();
+    let pg_store = PgStore::connect(&cfg).unwrap();
+    let server = crate::Server::new(pg_store, config()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let runs_dir = dir.path().join("runs");
+    let served = Served::serving(server, dir, runs_dir, None);
+    let client = served.client(Scope::Worker);
+    let client2 = served.client(Scope::Worker);
+    let j = super::journal(&client);
+    let started = super::start(&j, "run-http-nest");
+    // Cool outer route X (`openai`/`responses`) while leaving inner route Y (`anthropic`/`messages`) clear.
+    let cool_x = super::cooldowns::wait_after(&started);
+    client
+        .apply_cooldowns("run-http-nest", std::slice::from_ref(&cool_x))
+        .unwrap();
+    let phase = super::next(
+        &started,
+        brokkr_core::envelope::EventType::PhaseEntered,
+        serde_json::json!({"phase": "nested-bypass"}),
+    );
+
+    let queries_before = pg.db.lock().unwrap().queries.len();
+    let outer_err = client
+        .append_clear_fenced(
+            "run-http-nest",
+            &[("openai", "responses")],
+            super::cooldowns::now(),
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                // Same client nested call on Y must refuse NestedRouteFence before any request leaves.
+                let inner_same = client
+                    .append_clear_fenced(
+                        "run-http-nest",
+                        &[("anthropic", "messages")],
+                        super::cooldowns::now(),
+                        &mut |_, _| Ok(Vec::new()),
+                        &mut || {
+                            client
+                                .append_envelopes(
+                                    "run-http-nest",
+                                    (started.seq, &started.event_hash),
+                                    std::slice::from_ref(&phase),
+                                )
+                                .map(|()| phase.clone())
+                        },
+                    )
+                    .unwrap_err();
+                assert!(
+                    matches!(
+                        inner_same,
+                        StoreError::UnsupportedTopology(TopologyRefusal::NestedRouteFence)
+                    ),
+                    "nested HttpStore fence on same client must refuse NestedRouteFence, got: {inner_same:?}"
+                );
+                // Second HttpStore handle on the same thread must also refuse NestedRouteFence.
+                let inner_other = client2
+                    .append_clear_fenced(
+                        "run-http-nest",
+                        &[("anthropic", "messages")],
+                        super::cooldowns::now(),
+                        &mut |_, _| Ok(Vec::new()),
+                        &mut || unreachable!("inner nested callback must not run"),
+                    )
+                    .unwrap_err();
+                assert!(
+                    matches!(
+                        inner_other,
+                        StoreError::UnsupportedTopology(TopologyRefusal::NestedRouteFence)
+                    ),
+                    "nested HttpStore fence across handles must refuse NestedRouteFence, got: {inner_other:?}"
+                );
+                Err(inner_same)
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        outer_err,
+        StoreError::UnsupportedTopology(TopologyRefusal::NestedRouteFence)
+    ));
+    assert_eq!(
+        pg.db.lock().unwrap().queries.len(),
+        queries_before,
+        "no HTTP request may reach the served PgStore when nesting is refused"
+    );
+    assert_eq!(client.head("run-http-nest").unwrap().0, 1);
+    drop(served);
 }

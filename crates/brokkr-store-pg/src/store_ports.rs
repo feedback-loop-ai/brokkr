@@ -501,7 +501,7 @@ macro_rules! impl_pg_coordination_store {
                 append: ClearAppend<'_>,
             ) -> Result<EventEnvelope, StoreError> {
                 coordination::append_clear_fenced(
-                    &mut *self.$field.lock()?,
+                    &self.$field,
                     &self.$id,
                     self.event_link(),
                     run_id,
