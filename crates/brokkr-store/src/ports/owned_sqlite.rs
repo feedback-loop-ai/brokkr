@@ -43,7 +43,7 @@ impl OwnedSqlitePorts {
 
     /// Borrow a [`Journal`] facade over this SQLite adapter.
     pub fn journal(&self) -> Journal<&Self, &Self, &Self> {
-        Journal::new(self, self, self)
+        Journal::new(self, self, self).expect("SQLite ports share one topology")
     }
 
     /// Seed the incremental projection cache from a folded [`Account`].

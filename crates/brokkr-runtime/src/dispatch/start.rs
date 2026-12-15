@@ -446,7 +446,8 @@ pub(crate) fn refused(error: StoreError) -> Refused {
         | StoreError::TokenCountOutOfRange(..)
         | StoreError::UnknownHead { .. }
         | StoreError::Unparsed { .. }
-        | StoreError::UnsafeRunId(_)) => Refused::Store(other),
+        | StoreError::UnsafeRunId(_)
+        | StoreError::UnsupportedTopology(_)) => Refused::Store(other),
     }
 }
 

@@ -13,10 +13,16 @@ use brokkr_store::ports::{
     checked_seq, cooldown_time_of, cooldown_until_second, extract_cooldowns, parse_clock,
     validate_cooldown_envelopes, validate_run_id, CooldownApply, CooldownBatch, VerifiedRun,
 };
-use brokkr_store::{Cooldown, Cooling, StoreError};
+use brokkr_store::{Cooldown, Cooling, StoreError, TopologyRefusal};
 
 use crate::error::PgError;
-use crate::fence::{ActiveFenceTxGuard, PgHandleIdentity};
+use crate::fence::{
+    has_active_fence_on_thread, ActiveFenceTxGuard, ExpectedRouteEpoch, OwnedEventLogLink,
+    PgHandleIdentity, PING_FENCE_SQL,
+};
+use crate::fence_epochs::{
+    bump_and_seed_fence_epochs, check_epoch_states_clear, route_epoch_subject, route_epoch_subjects,
+};
 use crate::schema::encode_pg_text;
 use crate::wire::{PgClient, PgRow};
 
@@ -113,14 +119,16 @@ pub(crate) fn cooldown_held_rounds(
 
 pub(crate) fn apply_cooldowns(
     client: &mut PgClient,
+    event_link: Option<&OwnedEventLogLink>,
     run_id: &str,
     envelopes: &[EventEnvelope],
 ) -> Result<u64, StoreError> {
-    apply_cooldowns_counted(client, run_id, envelopes).map(|a| a.inserted)
+    apply_cooldowns_counted(client, event_link, run_id, envelopes).map(|a| a.inserted)
 }
 
 pub(crate) fn apply_cooldowns_counted(
     client: &mut PgClient,
+    event_link: Option<&OwnedEventLogLink>,
     run_id: &str,
     envelopes: &[EventEnvelope],
 ) -> Result<CooldownApply, StoreError> {
@@ -128,29 +136,31 @@ pub(crate) fn apply_cooldowns_counted(
     validate_cooldown_envelopes(run_id, envelopes)?;
     let derived = extract_cooldowns(envelopes)?;
     client.in_transaction(
-        |tx| apply_derived_tx(tx, run_id, &derived),
+        |tx| apply_derived_tx(tx, event_link, run_id, &derived),
         PgError::into_store_error,
     )
 }
 
 pub(crate) fn sync_verified_cooldowns(
     client: &mut PgClient,
+    event_link: Option<&OwnedEventLogLink>,
     verified: &[VerifiedRun],
 ) -> Result<u64, StoreError> {
     client.in_transaction(
-        |tx| sync_verified_cooldowns_tx(tx, verified),
+        |tx| sync_verified_cooldowns_tx(tx, event_link, verified),
         PgError::into_store_error,
     )
 }
 
 pub(crate) fn sync_verified_cooldowns_tx(
     tx: &mut PgClient,
+    event_link: Option<&OwnedEventLogLink>,
     verified: &[VerifiedRun],
 ) -> Result<u64, StoreError> {
     let mut inserted = 0u64;
     for run in verified {
         let derived = extract_cooldowns(&run.events)?;
-        inserted += apply_derived_tx(tx, &run.run_id, &derived)?.inserted;
+        inserted += apply_derived_tx(tx, event_link, &run.run_id, &derived)?.inserted;
     }
     Ok(inserted)
 }
@@ -158,7 +168,7 @@ pub(crate) fn sync_verified_cooldowns_tx(
 pub(crate) fn lock_derived_routes_tx(
     tx: &mut PgClient,
     derived: &[CooldownBatch<'_>],
-) -> Result<(), StoreError> {
+) -> Result<BTreeSet<String>, StoreError> {
     let mut routes: BTreeSet<(&str, &str)> = BTreeSet::new();
     for (_, _, rows) in derived {
         for row in rows {
@@ -171,7 +181,7 @@ pub(crate) fn lock_derived_routes_tx(
     let routes_vec: Vec<(&str, &str)> = routes.into_iter().collect();
     let subjects = crate::fence_epochs::route_epoch_subjects(&routes_vec);
     crate::fence_epochs::bump_fence_epochs_tx(tx, &subjects)?;
-    Ok(())
+    Ok(subjects)
 }
 
 /// Collect the maximum active `cooldown_until` (or 0 for expired windows) per
@@ -199,11 +209,21 @@ pub(crate) fn prepared_subject_cooldowns(prepared: &[CooldownRow<'_>]) -> BTreeM
 
 pub(crate) fn apply_derived_tx(
     tx: &mut PgClient,
+    event_link: Option<&OwnedEventLogLink>,
     run_id: &str,
     derived: &[CooldownBatch<'_>],
 ) -> Result<CooldownApply, StoreError> {
-    lock_derived_routes_tx(tx, derived)?;
-    apply_derived_rows_tx(tx, run_id, derived)
+    let prepared = prepare_derived_rows(run_id, derived)?;
+    let subjects = lock_derived_routes_tx(tx, derived)?;
+    if let Some(link) = event_link {
+        if !link.colocated && !subjects.is_empty() {
+            crate::fence_epochs::bump_fence_epochs(
+                &mut crate::lock_client(&link.client),
+                &subjects,
+            )?;
+        }
+    }
+    apply_prepared_rows_tx(tx, &prepared)
 }
 
 pub(crate) fn prepare_derived_rows<'a>(
@@ -258,15 +278,6 @@ pub(crate) fn apply_prepared_rows_tx(
         total.newly_inserted_held += one.newly_inserted_held;
     }
     Ok(total)
-}
-
-pub(crate) fn apply_derived_rows_tx(
-    tx: &mut PgClient,
-    run_id: &str,
-    derived: &[CooldownBatch<'_>],
-) -> Result<CooldownApply, StoreError> {
-    let prepared = prepare_derived_rows(run_id, derived)?;
-    apply_prepared_rows_tx(tx, &prepared)
 }
 
 fn upsert_cooldown_row(
@@ -436,11 +447,18 @@ pub(crate) fn cooldown_rounds(
 pub(crate) fn append_clear_fenced(
     client: &mut PgClient,
     identity: &Arc<PgHandleIdentity>,
+    event_link: Option<&OwnedEventLogLink>,
     run_id: &str,
     routes: &[(&str, &str)],
     now: OffsetDateTime,
     append: ClearAppend<'_>,
 ) -> Result<EventEnvelope, StoreError> {
+    let Some(link) = event_link else {
+        return Err(TopologyRefusal::MixedStoreHandles.into());
+    };
+    if has_active_fence_on_thread() {
+        return Err(TopologyRefusal::NestedRouteFence.into());
+    }
     let sorted: BTreeSet<(&str, &str)> = routes.iter().copied().collect();
     let at = now.unix_timestamp();
     let mut deferred = Vec::new();
@@ -458,7 +476,37 @@ pub(crate) fn append_clear_fenced(
             {
                 return Err(crate::fence_epochs::start_held(run_id, provider, route));
             }
-            let guard = ActiveFenceTxGuard::enter(run_id, &sorted, at, Arc::clone(identity), tx);
+            let routes_vec: Vec<(&str, &str)> = sorted.iter().copied().collect();
+            let subjects = route_epoch_subjects(&routes_vec);
+            let states =
+                bump_and_seed_fence_epochs(&mut crate::lock_client(&link.client), &subjects)?;
+            check_epoch_states_clear(run_id, at, routes, &states)?;
+            tx.query(PING_FENCE_SQL, &[])
+                .map_err(PgError::into_store_error)?;
+            let expected_epochs: BTreeMap<String, ExpectedRouteEpoch> = sorted
+                .iter()
+                .map(|&(p, r)| {
+                    let subj = route_epoch_subject(p, r);
+                    let ep = states[&subj].epoch;
+                    (
+                        subj,
+                        ExpectedRouteEpoch {
+                            epoch: ep,
+                            provider: p.to_string(),
+                            route: r.to_string(),
+                        },
+                    )
+                })
+                .collect();
+            let guard = ActiveFenceTxGuard::enter(
+                run_id,
+                link.store_id,
+                &sorted,
+                at,
+                Arc::clone(identity),
+                expected_epochs,
+                tx,
+            );
             guard.finish_outcome(append(), &mut deferred, &mut split_committed)
         },
         PgError::into_store_error,

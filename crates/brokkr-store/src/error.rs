@@ -195,6 +195,26 @@ pub enum StoreError {
         "provider cool-down field '{field}' value {value} exceeds 64-bit integer bound; nothing was written"
     )]
     CooldownFieldOutOfRange { field: &'static str, value: u64 },
+    /// A storage composition or fenced append outside the supported real
+    /// topologies (decision 0156, 2026-12-15 ruling); nothing was written.
+    #[error(transparent)]
+    UnsupportedTopology(#[from] TopologyRefusal),
+}
+
+/// Why a storage port composition or route-fenced append was refused as an
+/// unsupported topology (decision 0156, 2026-12-15 ruling).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum TopologyRefusal {
+    /// Separately opened PostgreSQL port handles, or handles from different
+    /// `PgStore` instances, were combined in a journal or fenced append.
+    #[error(
+        "mixed PostgreSQL store handles: event log, projection, and coordination must belong \
+         to one PgStore instance; nothing was written"
+    )]
+    MixedStoreHandles,
+    /// A second route fence was opened on a thread already holding one.
+    #[error("nested route fences on one thread are unsupported; nothing was written")]
+    NestedRouteFence,
 }
 
 impl StoreError {

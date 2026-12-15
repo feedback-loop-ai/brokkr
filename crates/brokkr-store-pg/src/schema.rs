@@ -609,11 +609,7 @@ pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(),
     match client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err) {
         Ok(()) => Ok(()),
         Err(err) if err.sqlstate() == Some("42501") => {
-            if verify_schema_read_only(client, kind).is_ok() {
-                Ok(())
-            } else {
-                Err(err)
-            }
+            fence::verify_writer_schema_fallback(client, kind, err)
         }
         Err(err) => Err(err),
     }
@@ -653,28 +649,27 @@ pub(crate) fn init_schema_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), 
 /// Verify that `kind`'s PostgreSQL tables, constraints, and schema version
 /// already match [`CURRENT_SCHEMA_VERSION`] without executing any DDL,
 /// advisory lock, table lock, or write statement.
+fn verify_schema_read_only_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
+    verify_table_columns(tx, &SCHEMA_META_TABLE)?;
+    for table in kind.tables() {
+        verify_table_columns(tx, table)?;
+        verify_table_checks(tx, table)?;
+    }
+    for table in kind.additive_tables() {
+        if table_exists(tx, table.name)? {
+            verify_table_columns(tx, table)?;
+            verify_table_checks(tx, table)?;
+            verify_no_stale_worktree_branch_index(tx, table)?;
+        }
+    }
+    verify_schema_version_read_only(tx, kind.component())
+}
+
 pub(crate) fn verify_schema_read_only(
     client: &mut PgClient,
     kind: SchemaKind,
 ) -> Result<(), PgError> {
-    client.in_transaction(
-        |tx| {
-            verify_table_columns(tx, &SCHEMA_META_TABLE)?;
-            for table in kind.tables() {
-                verify_table_columns(tx, table)?;
-                verify_table_checks(tx, table)?;
-            }
-            for table in kind.additive_tables() {
-                if table_exists(tx, table.name)? {
-                    verify_table_columns(tx, table)?;
-                    verify_table_checks(tx, table)?;
-                    verify_no_stale_worktree_branch_index(tx, table)?;
-                }
-            }
-            verify_schema_version_read_only(tx, kind.component())
-        },
-        |err| err,
-    )
+    client.in_transaction(|tx| verify_schema_read_only_tx(tx, kind), |err| err)
 }
 
 pub(crate) fn table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError> {

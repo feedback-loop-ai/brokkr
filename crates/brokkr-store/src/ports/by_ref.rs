@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 
 use super::{
     ClaimLease, ClaimOutcome, ClaimRequest, CooldownApply, CoordinationStore, EventLog, Judge,
-    PortLockOutcome, ProjectionStore, RunMetadata,
+    PortLockOutcome, PortStoreIdentity, ProjectionStore, RunMetadata,
 };
 use crate::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -30,6 +30,10 @@ fn deref_port<T: ?Sized>(inner: &T) -> &T {
 macro_rules! forward_event_log {
     ($($wrapper:tt)+) => {
         impl<T: EventLog + ?Sized> EventLog for $($wrapper)+ {
+            fn store_identity(&self) -> PortStoreIdentity {
+                (**self).store_identity()
+            }
+
             fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
                 (**self).remote_log_id()
             }
@@ -126,10 +130,6 @@ macro_rules! forward_event_log {
             fn poison_shared_fence(&self, run_id: &str) {
                 (**self).poison_shared_fence(run_id)
             }
-
-            fn bump_route_epochs(&self, routes: &[(&str, &str)]) -> Result<(), StoreError> {
-                (**self).bump_route_epochs(routes)
-            }
         }
     };
 }
@@ -137,6 +137,10 @@ macro_rules! forward_event_log {
 macro_rules! forward_projection_store {
     ($($wrapper:tt)+) => {
         impl<T: ProjectionStore + ?Sized> ProjectionStore for $($wrapper)+ {
+            fn store_identity(&self) -> PortStoreIdentity {
+                (**self).store_identity()
+            }
+
             fn apply_envelopes(
                 &self,
                 run_id: &str,
@@ -168,6 +172,10 @@ macro_rules! forward_projection_store {
 macro_rules! forward_coordination_store {
     ($($wrapper:tt)+) => {
         impl<T: CoordinationStore + ?Sized> CoordinationStore for $($wrapper)+ {
+            fn store_identity(&self) -> PortStoreIdentity {
+                (**self).store_identity()
+            }
+
             fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError> {
                 (**self).enqueue(entry, now)
             }

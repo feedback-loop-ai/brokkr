@@ -622,7 +622,7 @@ fn split_projection_catches_up_lagging_suffix_and_repairs_interior_gap() {
     let proj = SqliteProjectionStore::open(&proj_path).unwrap();
     let coord = SqliteCoordinationStore::open(dir.path().join("coord.db")).unwrap();
     let failing = FailingProjectionStore::toggleable(&proj);
-    let journal = Journal::new(&log, &failing, &coord);
+    let journal = Journal::new(&log, &failing, &coord).unwrap();
     let manifest = sample_manifest("catchup");
     journal.create_run("cu-1", &manifest).unwrap();
 

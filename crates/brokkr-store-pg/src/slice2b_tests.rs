@@ -551,7 +551,7 @@ fn pg_coordination_cooldown_rounds_fenced_clear_and_fail_closed_probes() {
     .seal("run-cd", 2, "ev-cd".into(), ZERO_HASH);
 
     let mut called = 0usize;
-    let passed = coord
+    let passed = store
         .append_clear_fenced(
             "run-cd",
             &[("anthropic", "messages")],
@@ -1687,8 +1687,13 @@ fn pg_fenced_append_checked_never_checks_cooldown_append_lock() {
     }
     .seal("run-pg-fence", 1, "ev-1".into(), ZERO_HASH);
 
+    let dyn_journal = PgStore::connect(&srv.config()).unwrap().into_dyn_journal();
+    let _ = &coord;
     let mut lock_checks = 0usize;
-    for backend in [&store as &dyn CoordinationStore, &coord] {
+    for backend in [
+        &store as &dyn CoordinationStore,
+        dyn_journal.coordination().as_ref(),
+    ] {
         assert!(backend.fenced_append_handles_cooldown_lock());
         let passed = backend
             .append_clear_fenced_checked(
@@ -1922,10 +1927,10 @@ fn pg_fenced_append_on_wait_route_avoids_self_deadlock_and_distinguishes_locks()
         ]
     );
 
-    // Off-route wait append also executes inside the fencing transaction on the fencing connection.
+    // Uncovered off-route wait append inside a shared fence refuses with LockProofLost.
     let (started_off, wait_off) = seed_fenced_wait_pair(&store, "run-off", "gemini", "generate");
     srv.db.lock().unwrap().advisory_xact_locks.clear();
-    store
+    let off_err = store
         .append_clear_fenced(
             "run-off",
             &[("anthropic", "messages")],
@@ -1941,14 +1946,19 @@ fn pg_fenced_append_on_wait_route_avoids_self_deadlock_and_distinguishes_locks()
                     .map(|()| wait_off.clone())
             },
         )
-        .unwrap();
-    assert_eq!(
-        srv.db.lock().unwrap().advisory_xact_locks,
-        vec![
-            (coord_conn, route_advisory_key("anthropic", "messages")),
-            (coord_conn, route_advisory_key("gemini", "generate")),
-        ]
+        .unwrap_err();
+    assert!(
+        matches!(
+            &off_err,
+            StoreError::Io(io)
+                if io
+                    .get_ref()
+                    .and_then(|s| s.downcast_ref::<brokkr_store::ports::LockProofLost>())
+                    .is_some()
+        ),
+        "expected LockProofLost for uncovered route in shared fence, got: {off_err:?}"
     );
+    assert_eq!(store.head("run-off").unwrap().0, 1);
 }
 
 #[test]
@@ -1992,24 +2002,24 @@ fn pg_into_dyn_journal_and_cross_db_fence_respect_route_lock_target() {
         ]
     );
 
-    // A fence on another PostgreSQL server does not skip locking this server.
+    // One split PgStore across two PostgreSQL servers fences via other_srv's
+    // route lock and srv's fence epochs without sharing the transaction.
     let srv = MockPgServer::start();
-    let store = PgStore::connect(&srv.config()).unwrap();
     let other_srv = MockPgServer::start();
-    let other_coord = PgCoordinationStore::connect(&other_srv.config()).unwrap();
+    let split_store =
+        PgStore::connect_split(&srv.config(), &srv.config(), &other_srv.config()).unwrap();
     let (started_cross, wait_cross) =
-        seed_fenced_wait_pair(&store, "run-cross", "openai", "responses");
+        seed_fenced_wait_pair(&split_store, "run-cross", "openai", "responses");
     srv.db.lock().unwrap().advisory_xact_locks.clear();
     other_srv.db.lock().unwrap().advisory_xact_locks.clear();
-    other_coord
+    split_store
         .append_clear_fenced(
             "run-cross",
             &[("openai", "responses")],
             now,
             &mut |_, _| Ok(Vec::new()),
             &mut || {
-                store.prepare_route_fence("run-cross", &[("openai", "responses")])?;
-                store
+                split_store
                     .append_envelopes(
                         "run-cross",
                         (started_cross.seq, &started_cross.event_hash),
@@ -2020,8 +2030,57 @@ fn pg_into_dyn_journal_and_cross_db_fence_respect_route_lock_target() {
         )
         .unwrap();
     let key = route_advisory_key("openai", "responses");
-    assert_eq!(srv.db.lock().unwrap().advisory_xact_locks.len(), 1);
-    assert_eq!(srv.db.lock().unwrap().advisory_xact_locks[0].1, key);
+    assert!(srv.db.lock().unwrap().advisory_xact_locks.is_empty());
     assert_eq!(other_srv.db.lock().unwrap().advisory_xact_locks.len(), 1);
     assert_eq!(other_srv.db.lock().unwrap().advisory_xact_locks[0].1, key);
+    assert_eq!(split_store.head("run-cross").unwrap().0, 2);
+
+    // Mixing a standalone PgCoordinationStore on another server refuses.
+    let other_coord = PgCoordinationStore::connect(&other_srv.config()).unwrap();
+    let mixed_err = other_coord
+        .append_clear_fenced(
+            "run-cross",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || unreachable!("standalone coordination must refuse before callback"),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        mixed_err,
+        StoreError::UnsupportedTopology(brokkr_store::TopologyRefusal::MixedStoreHandles)
+    ));
+}
+
+#[test]
+fn pg_standalone_coordination_refuses_append_clear_fenced() {
+    use brokkr_core::canonical::ZERO_HASH;
+    use brokkr_core::envelope::EventType;
+    use brokkr_store::ports::{CoordinationStore, NewEvent, OffsetDateTime};
+    use brokkr_store::{StoreError, TopologyRefusal};
+    use serde_json::json;
+
+    let (_srv, _store, coord) = mock_pg_handles();
+    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let env = NewEvent {
+        event_type: EventType::PhaseEntered,
+        payload: json!({"phase": "p"}),
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-12-06T00:00:10Z",
+    }
+    .seal("run-cd", 2, "ev-cd".into(), ZERO_HASH);
+    let err = coord
+        .append_clear_fenced(
+            "run-cd",
+            &[("anthropic", "messages")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || Ok(env.clone()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles)
+    ));
 }

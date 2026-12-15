@@ -325,8 +325,8 @@ fn with_fenced_read<T>(
     f: impl FnOnce(&mut PgClient) -> Result<T, StoreError>,
 ) -> Option<Result<T, StoreError>> {
     let empty = BTreeSet::new();
+    let _ = client;
     let call = FenceCall {
-        client,
         identity,
         run_id,
         routes: &empty,
@@ -542,7 +542,11 @@ fn read_manifest_query(
     Ok(manifest)
 }
 
-fn decode_envelope(run_id: &str, seq: i64, raw: &str) -> Result<EventEnvelope, StoreError> {
+pub(crate) fn decode_envelope(
+    run_id: &str,
+    seq: i64,
+    raw: &str,
+) -> Result<EventEnvelope, StoreError> {
     serde_json::from_str(raw).map_err(|_| StoreError::Unparsed {
         run_id: run_id.to_string(),
         seq,

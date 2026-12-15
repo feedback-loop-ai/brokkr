@@ -102,7 +102,7 @@ impl Split {
     }
 
     pub(crate) fn journal(&self) -> Dyn<'_> {
-        Journal::new(&self.log, &self.projections, &self.coordination)
+        Dyn::new(&self.log, &self.projections, &self.coordination).unwrap()
     }
 }
 
@@ -218,7 +218,7 @@ pub(crate) type Dyn<'a> =
     Journal<&'a dyn EventLog, &'a dyn ProjectionStore, &'a dyn CoordinationStore>;
 
 pub(crate) fn journal<T: EventLog + ProjectionStore + CoordinationStore>(ports: &T) -> Dyn<'_> {
-    Journal::new(ports, ports, ports)
+    Dyn::new(ports, ports, ports).unwrap()
 }
 
 /// Run `scenario` over HTTP and directly, each on a fresh journal, and
