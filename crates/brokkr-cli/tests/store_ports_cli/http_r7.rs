@@ -46,6 +46,10 @@ impl StartedServer {
             handle: Some(handle),
         }
     }
+
+    fn client(&self, token: &str) -> HttpStore {
+        HttpStore::connect(&self.url, Token::new(token.to_owned()).unwrap()).unwrap()
+    }
 }
 
 impl Drop for StartedServer {
@@ -95,17 +99,18 @@ fn pg_http_adopt_and_spawn_port_refuse_when_link_port_commits_between_resolution
                 ts,
             )
             .unwrap();
-        let claimed = store
-            .claim_next(
-                &ClaimRequest {
-                    worker: "w1",
-                    generation: gen1,
-                    now: ts,
-                },
-                &mut |_| Judgement::Admit,
-            )
+        let request = ClaimRequest {
+            worker: "w1",
+            generation: gen1,
+            now: ts,
+        };
+        let outcome = store
+            .claim_next(&request, &mut |_| Judgement::Admit)
             .unwrap();
-        assert!(matches!(claimed, ClaimOutcome::Claimed(c) if c.id == entry));
+        let ClaimOutcome::Claimed(claim) = outcome else {
+            panic!("expected a launching entry for {payload}");
+        };
+        assert_eq!(claim.id, entry);
         entry
     };
     let adopt_entry = claim_launching(&pg, "pg-adopt-race", "2026-12-14T00:00:00Z");
@@ -139,8 +144,7 @@ fn pg_http_adopt_and_spawn_port_refuse_when_link_port_commits_between_resolution
     )
     .unwrap();
     let srv = StartedServer::start(server);
-    let url = srv.url.clone();
-    let worker = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let worker = srv.client(WORKER);
 
     // Acquire run-a lock and kill its PG session so the presented proof for run-a is lost.
     let PortLockOutcome::Acquired(lost_run_a) = worker.try_lock_run("run-a").unwrap() else {
@@ -239,8 +243,10 @@ fn served_fs_fenced_create_refuses_when_both_dispatch_sidecars_removed_at_create
     let gen1 = dispatcher.generation;
     let sidecars: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "lock"))
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            (path.extension()? == "lock").then_some(path)
+        })
         .collect();
     assert_eq!(sidecars.len(), 2, "expected both dispatch sidecars");
 
@@ -272,7 +278,7 @@ fn served_fs_fenced_create_refuses_when_both_dispatch_sidecars_removed_at_create
     let srv = StartedServer::start(server);
 
     let (manifest, ev) = sample_fs_start("r-fs-served");
-    let client = HttpStore::connect(&srv.url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
+    let client = srv.client(WORKER);
     let lease = ClaimLease {
         entry: brokkr_store::EntryId(1),
         worker: "r7-fs",
@@ -310,10 +316,9 @@ fn pg_http_rebuild_returns_run_lock_held_and_multiple_run_sessions() {
     let (_mock_pg, cfg, _pg_url) = start_mock_pg();
     let server = Server::new(PgStore::connect(&cfg).unwrap(), server_config()).unwrap();
     let srv = StartedServer::start(server);
-    let url = srv.url.clone();
 
-    let worker = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
-    let admin = HttpStore::connect(&url, Token::new(ADMIN.to_owned()).unwrap()).unwrap();
+    let worker = srv.client(WORKER);
+    let admin = srv.client(ADMIN);
 
     let PortLockOutcome::Acquired(run_b) = worker.try_lock_run("run-b").unwrap() else {
         panic!("expected run-b lock");

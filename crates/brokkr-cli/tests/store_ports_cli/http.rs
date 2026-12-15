@@ -7,7 +7,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use brokkr_store::ports::{CoordinationStore, EventLog, PortLockOutcome};
-use brokkr_store_http::{HttpStore, Token};
+use brokkr_store_http::{HttpStore, HttpStoreError, Token};
+use brokkr_store_pg::PgStore;
 use rustix::process::{kill_process, Pid, Signal};
 use sha2::Digest;
 
@@ -109,12 +110,21 @@ impl RunningServer {
         }
     }
 
-    fn request(&self, path: &str, token: &str, body: &str) -> TcpStream {
+    /// Leave the last byte for the caller when exercising shutdown in flight.
+    fn empty_request(&self, path: &str, token: &str, complete: bool) -> TcpStream {
         let mut stream = TcpStream::connect(self.address.unwrap()).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        write!(stream, "POST {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\n\r\n{body}").unwrap();
+        let body = br#"{"body":{}}"#;
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        let sent = if complete { body.len() } else { body.len() - 1 };
+        stream.write_all(&body[..sent]).unwrap();
         stream
     }
 }
@@ -263,11 +273,11 @@ fn server_refuses_a_read_token_on_enqueue_and_checks_token_before_path() {
     provision(&ws, READER);
     refused(&enqueue(&ws, &server.url("http")), "not scoped for enqueue");
     assert_eq!(
-        status(server.request("/v1/no-such-operation", "wrong", "{}")),
+        status(server.empty_request("/v1/no-such-operation", "wrong", true)),
         "HTTP/1.1 401 Unauthorized"
     );
     assert_eq!(
-        status(server.request("/v1/no-such-operation", READER, "{}")),
+        status(server.empty_request("/v1/no-such-operation", READER, true)),
         "HTTP/1.1 404 Not Found"
     );
 }
@@ -300,9 +310,9 @@ fn server_drains_requests_before_releasing_dispatch_lock() {
         "HTTP contention must not name postgres: {}",
         String::from_utf8_lossy(&remote_contended.stderr)
     );
-    let mut inflight = server.request("/v1/event-log/list-run-ids", WORKER, "{");
+    let mut inflight = server.empty_request("/v1/event-log/list-run-ids", WORKER, false);
     assert_eq!(
-        status(server.request("/v1/event-log/list-run-ids", WORKER, "{}")),
+        status(server.empty_request("/v1/event-log/list-run-ids", WORKER, true)),
         "HTTP/1.1 200 OK"
     );
     server.signal(Signal::TERM);
@@ -531,11 +541,7 @@ fn serve_run_locks_contend_with_local_file_locks_on_fs_and_sqlite() {
 
 #[test]
 fn serve_refuses_remote_dispatch_lease_after_pg_advisory_lock_session_drops() {
-    let (mock_pg, cfg, pg_url) = start_mock_pg();
-    let owner = Owner::new("sqlite");
-    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
-    cmd.env("PGPASSWORD", "pw");
-    let mut server = Owner::spawn(cmd);
+    let (mock_pg, cfg, _owner, mut server) = serve_mock_pg();
     let url = server.url("http");
     let client = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
 
@@ -927,13 +933,9 @@ fn downcast_http_err(err: &brokkr_store::StoreError) -> Option<&brokkr_store_htt
 fn serve_refuses_open_remote_dispatch_lease_after_pg_session_drops() {
     use brokkr_store::ports::{ClaimCandidate, ClaimRequest, Judgement};
     use brokkr_store::NewEntry;
-    use brokkr_store_http::HttpStoreError;
 
     let (mock_pg, cfg, pg_url) = start_mock_pg();
-    let owner = Owner::new("sqlite");
-    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
-    cmd.env("PGPASSWORD", "pw");
-    let mut server = Owner::spawn(cmd);
+    let (owner, mut server) = serve_pg_url(&pg_url, Some("pw"));
     let url = server.url("http");
     let worker = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
     let admin = HttpStore::connect(&url, Token::new(ADMIN.to_owned()).unwrap()).unwrap();
@@ -1021,13 +1023,7 @@ fn serve_refuses_open_remote_dispatch_lease_after_pg_session_drops() {
 
 #[test]
 fn serve_refuses_open_remote_run_lock_after_pg_session_drops() {
-    use brokkr_store_http::HttpStoreError;
-
-    let (mock_pg, cfg, pg_url) = start_mock_pg();
-    let owner = Owner::new("sqlite");
-    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
-    cmd.env("PGPASSWORD", "pw");
-    let mut server = Owner::spawn(cmd);
+    let (mock_pg, cfg, _owner, mut server) = serve_mock_pg();
     let url = server.url("http");
     let driver = HttpStore::connect(&url, Token::new(WORKER.to_owned()).unwrap()).unwrap();
     let local_pg = brokkr_store_pg::PgStore::connect(&cfg).unwrap();
@@ -1068,6 +1064,27 @@ fn serve_refuses_open_remote_run_lock_after_pg_session_drops() {
     server.joined();
 }
 
+/// Prove the next driver owns the lock before the stale write continues.
+fn replace_holder_after_check(
+    mock_pg: &brokkr_store_pg::test_support::MockPgServer,
+    cfg: &brokkr_store_pg::PgConfig,
+    namespace: &str,
+    subject: &str,
+    acquire: impl FnOnce(&brokkr_store_pg::PgCoordinationStore) -> PortLockOutcome + Send + 'static,
+) -> std::sync::Arc<std::sync::Mutex<Option<brokkr_store::ports::PortLock>>> {
+    use std::sync::{Arc, Mutex};
+    let held = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&held);
+    let peer = brokkr_store_pg::PgCoordinationStore::connect(cfg).unwrap();
+    mock_pg.kill_session_after_next_advisory_check(namespace, subject, move || {
+        let PortLockOutcome::Acquired(lock) = acquire(&peer) else {
+            panic!("local driver must acquire the lock once the remote session dies");
+        };
+        *slot.lock().unwrap() = Some(lock);
+    });
+    held
+}
+
 fn assert_pg_run_append_on_killed_session_commits_nothing(
     mock_pg: &brokkr_store_pg::test_support::MockPgServer,
     cfg: &brokkr_store_pg::PgConfig,
@@ -1076,8 +1093,6 @@ fn assert_pg_run_append_on_killed_session_commits_nothing(
 ) {
     use brokkr_core::envelope::EventType;
     use brokkr_store::ports::NewEvent;
-    use brokkr_store_http::HttpStoreError;
-    use std::sync::{Arc, Mutex};
 
     let manifest = serde_json::json!({"engine":"0.18.0","feature":"r2","bundle_name":"b"});
     let ev1 = NewEvent {
@@ -1100,14 +1115,8 @@ fn assert_pg_run_append_on_killed_session_commits_nothing(
         panic!("expected remote PG run lock");
     };
 
-    let local_held = Arc::new(Mutex::new(None));
-    let slot = Arc::clone(&local_held);
-    let peer = brokkr_store_pg::PgCoordinationStore::connect(cfg).unwrap();
-    mock_pg.kill_session_after_next_advisory_check("run", "run-r2", move || {
-        let PortLockOutcome::Acquired(lock) = peer.try_lock_run("run-r2").unwrap() else {
-            panic!("local driver must acquire run-r2 lock once remote session dies");
-        };
-        *slot.lock().unwrap() = Some(lock);
+    let local_held = replace_holder_after_check(mock_pg, cfg, "run", "run-r2", |peer| {
+        peer.try_lock_run("run-r2").unwrap()
     });
 
     let ev2 = NewEvent {
@@ -1141,8 +1150,6 @@ fn assert_pg_dispatch_link_on_killed_session_commits_nothing(
 ) {
     use brokkr_store::ports::{ClaimOutcome, ClaimRequest, Judgement};
     use brokkr_store::{EntryState, NewEntry};
-    use brokkr_store_http::HttpStoreError;
-    use std::sync::{Arc, Mutex};
 
     let entry_id = local_pg
         .enqueue(
@@ -1170,14 +1177,8 @@ fn assert_pg_dispatch_link_on_killed_session_commits_nothing(
     };
     assert_eq!(claimed.id, entry_id);
 
-    let local_held = Arc::new(Mutex::new(None));
-    let slot = Arc::clone(&local_held);
-    let peer = brokkr_store_pg::PgCoordinationStore::connect(cfg).unwrap();
-    mock_pg.kill_session_after_next_advisory_check("dispatch", "store", move || {
-        let PortLockOutcome::Acquired(lock) = peer.try_lock_dispatch().unwrap() else {
-            panic!("local dispatcher must acquire dispatch lock once serve session dies");
-        };
-        *slot.lock().unwrap() = Some(lock);
+    let local_held = replace_holder_after_check(mock_pg, cfg, "dispatch", "store", |peer| {
+        peer.try_lock_dispatch().unwrap()
     });
 
     let err = remote
@@ -1203,11 +1204,7 @@ fn assert_pg_dispatch_link_on_killed_session_commits_nothing(
 /// claim steps go through the dispatch session.
 #[test]
 fn pg_writes_go_through_lock_session_so_post_check_kill_commits_nothing() {
-    let (mock_pg, cfg, pg_url) = start_mock_pg();
-    let owner = Owner::new("sqlite");
-    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
-    cmd.env("PGPASSWORD", "pw");
-    let mut server = Owner::spawn(cmd);
+    let (mock_pg, cfg, _owner, mut server) = serve_mock_pg();
     let url = server.url("http");
     let remote = HttpStore::connect(&url, Token::new(ADMIN.to_owned()).unwrap()).unwrap();
     let local_pg = brokkr_store_pg::PgStore::connect(&cfg).unwrap();
@@ -1518,7 +1515,7 @@ fn explicit_secrets_file_works_for_queue_dispatch_and_runs_readouts() {
     ]));
     assert!(dispatched.contains("started entry 1 as "), "{dispatched}");
 
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + super::DETACHED_DRIVER_TIMEOUT;
     let run_id = loop {
         let out = ws.cli(&["runs", "--store", &url, "--secrets-file", sf, "--json"]);
         let json = parse_stdout(&out);
@@ -1613,6 +1610,13 @@ fn explicit_secrets_file_works_for_operator_stop_conclude_reindex_and_doctor() {
 
     success(&ws.cli_without_host(&["journal", "reindex", "--store", &url, "--secrets-file", sf]));
     if let Some(alone) = crate::isolated::alone() {
+        // PortWs usually keeps the bundle outside the agents directory.
+        // Doctor also compiles the discovered folder, so provide that bundle.
+        let folder = ws.path().join(".brokkr");
+        std::fs::create_dir_all(folder.join("roles")).unwrap();
+        for file in ["policy.json", "bundle.json", "roles/role.md"] {
+            std::fs::copy(ws.bundle().join(file), folder.join(file)).unwrap();
+        }
         let out = alone
             .brokkr(["doctor", "--store", &url, "--secrets-file", sf])
             .current_dir(ws.path())
@@ -1622,35 +1626,36 @@ fn explicit_secrets_file_works_for_operator_stop_conclude_reindex_and_doctor() {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        success(&out);
+        let report = success(&out);
+        assert!(
+            report.contains("HTTP store target") && report.contains(sf),
+            "{report}"
+        );
     }
 
     server.signal(Signal::TERM);
     server.joined();
 }
 
-/// High 5 (split PG `colocated=false` via `Server::with_ports`), High 6
-/// (`CreateRunWithEventsFenced` co-guarded against dispatch session loss after
-/// proof verification), and High 7 (proofless `DispatchHold` refused after
-/// PG dispatch guard loss), proved end-to-end against `MockPgServer`.
+/// Independent handles are refused before the server can grant any lease.
+/// A journal with a run-lock hook still checks the session returned by that hook.
 #[test]
-fn pg_http_split_ports_fenced_create_and_proofless_dispatch_hold_fail_closed() {
-    use brokkr_store::ports::{CoordinationStore, EventLog};
-    use brokkr_store::StoreError;
-    use brokkr_store_http::{Ports, Scope, Server, ServerConfig, Token};
+fn pg_http_split_ports_and_incomplete_lock_sessions_fail_closed() {
+    use brokkr_store::ports::PortLock;
+    use brokkr_store::{StoreError, TopologyRefusal};
+    use brokkr_store_http::{Ports, Scope, Server, ServerConfig, TokenDigests};
     use brokkr_store_pg::{PgCoordinationStore, PgEventLog, PgProjectionStore};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    // 1. High 5: standalone split PG ports (colocated=false) served via pub Server::with_ports.
     let (_mock_split, cfg_split, _) = start_mock_pg();
     let split_backend = (
         PgEventLog::connect(&cfg_split).unwrap(),
         PgProjectionStore::connect(&cfg_split).unwrap(),
         PgCoordinationStore::connect(&cfg_split).unwrap(),
     );
-    let split_server = Server::with_ports(
+    let refusal = Server::with_ports(
         split_backend,
         |(log, proj, coord)| Ports {
             event_log: log,
@@ -1661,6 +1666,32 @@ fn pg_http_split_ports_fenced_create_and_proofless_dispatch_hold_fail_closed() {
             Scope::Worker,
             Token::new(WORKER.to_owned()).unwrap(),
         )]),
+    )
+    .err()
+    .expect("unrelated PG handles must be refused at server creation");
+    assert!(matches!(
+        refusal,
+        HttpStoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles)
+    ));
+
+    let store = PgStore::connect(&cfg_split).unwrap();
+    let standalone = PgCoordinationStore::connect(&cfg_split).unwrap();
+    let digests = TokenDigests::parse(
+        &Token::new(WORKER.to_owned())
+            .unwrap()
+            .digest_line(Scope::Worker),
+    )
+    .unwrap();
+    let split_server = Server::for_journal(
+        (store, standalone),
+        |(s, _)| Ports {
+            event_log: s,
+            projections: s,
+            coordination: s,
+        },
+        digests,
+        PortLock::checked(|| {}, || true),
+        |(_, coord), run| coord.try_lock_run(run),
     )
     .unwrap();
     let split_listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1685,6 +1716,17 @@ fn pg_http_split_ports_fenced_create_and_proofless_dispatch_hold_fail_closed() {
     ));
 }
 
+fn serve_pg_url(pg_url: &str, password: Option<&str>) -> (Owner, RunningServer) {
+    let owner = Owner::new("sqlite");
+    let mut cmd = owner.command_for(pg_url, "127.0.0.1:0");
+    cmd.env_remove("PGPASSWORD");
+    if let Some(password) = password {
+        cmd.env("PGPASSWORD", password);
+    }
+    let server = Owner::spawn(cmd);
+    (owner, server)
+}
+
 fn serve_mock_pg() -> (
     brokkr_store_pg::test_support::MockPgServer,
     brokkr_store_pg::PgConfig,
@@ -1692,10 +1734,7 @@ fn serve_mock_pg() -> (
     RunningServer,
 ) {
     let (mock_pg, cfg, pg_url) = start_mock_pg();
-    let owner = Owner::new("sqlite");
-    let mut cmd = owner.command_for(&pg_url, "127.0.0.1:0");
-    cmd.env("PGPASSWORD", "pw");
-    let server = Owner::spawn(cmd);
+    let (owner, server) = serve_pg_url(&pg_url, Some("pw"));
     (mock_pg, cfg, owner, server)
 }
 
@@ -1706,8 +1745,6 @@ fn serve_mock_pg() -> (
 fn pg_http_fenced_create_co_guard_and_proofless_dispatch_hold_fail_closed() {
     use brokkr_store::ports::{ClaimLease, ClaimRequest, CoordinationStore, EventLog, Judgement};
     use brokkr_store::{NewEntry, StoreError};
-    use brokkr_store_http::{HttpStoreError, Token};
-    use brokkr_store_pg::PgStore;
 
     let manifest = serde_json::json!({"engine":"0.18.0","feature":"s","bundle_name":"b"});
     let (mock_pg, cfg, _owner, mut server) = serve_mock_pg();
@@ -1821,8 +1858,6 @@ fn pg_http_spawn_refuses_when_run_lock_dies_after_verify() {
 fn assert_queue_write_refuses_lost_peer(op: &str) {
     use brokkr_store::ports::{ClaimRequest, Judgement};
     use brokkr_store::NewEntry;
-    use brokkr_store_http::{HttpStoreError, Token};
-    use brokkr_store_pg::PgStore;
 
     let (mock_pg, cfg, _owner, mut server) = serve_mock_pg();
     let remote =
@@ -1872,8 +1907,6 @@ fn assert_queue_write_refuses_lost_peer(op: &str) {
 #[test]
 fn pg_http_rebuild_refuses_when_run_lock_dies_after_verify() {
     use brokkr_store::ports::ProjectionStore;
-    use brokkr_store_http::{HttpStoreError, Token};
-    use brokkr_store_pg::PgStore;
 
     let (mock_pg, cfg, _owner, mut server) = serve_mock_pg();
     let remote =
@@ -1905,3 +1938,5 @@ fn pg_http_rebuild_refuses_when_run_lock_dies_after_verify() {
     server.signal(Signal::TERM);
     server.joined();
 }
+
+mod pg_fence;

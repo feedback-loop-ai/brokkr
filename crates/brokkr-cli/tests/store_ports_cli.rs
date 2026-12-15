@@ -139,8 +139,12 @@ impl PortWs {
     }
 }
 
+// Detached drivers can wait behind other boxed seats on parallel builds.
+// Keep polling for the terminal state even when both seats have to wait.
+const DETACHED_DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 fn wait_until_completed(ws: &PortWs, run_id: &str, store_spec: &str) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    let deadline = std::time::Instant::now() + DETACHED_DRIVER_TIMEOUT;
     while std::time::Instant::now() < deadline {
         let insp = ws.cli(&[
             "runs", "inspect", "--run", run_id, "--store", store_spec, "--json",
@@ -950,12 +954,10 @@ fn open_cli_op_fs_journal(
     let fs_root = ws.path().join(name);
     std::fs::create_dir_all(&fs_root).unwrap();
     let fs_spec = format!("fs:{}", fs_root.display());
-    let journal: brokkr_store::ports::DynJournal = DynJournal::new(
-        Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
-        Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
-        Box::new(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap()),
-    )
-    .unwrap();
+    let log = FsEventLog::open(fs_root.join("runs")).unwrap();
+    let index = SqliteProjectionStore::open(fs_root.join("index.db")).unwrap();
+    let queue = SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap();
+    let journal = DynJournal::new(Box::new(log), Box::new(index), Box::new(queue)).unwrap();
     (fs_root, fs_spec, journal)
 }
 
@@ -1642,6 +1644,5 @@ fn delivery_handlers_refuse_conflicting_store_and_db_before_opening_either() {
     assert!(!fs_root.exists());
 }
 
-#[path = "store_ports_cli/http.rs"]
 mod http;
 mod http_r7;

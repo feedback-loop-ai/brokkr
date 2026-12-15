@@ -49,6 +49,12 @@ struct ScratchSchemaGuard {
     schema: String,
 }
 
+pub(crate) fn live_test_schema(suffix: &str) -> (impl Drop, PgConfig) {
+    let base =
+        live_pg_config().expect("set BROKKR_TEST_PG_URL to run this ignored live PostgreSQL test");
+    ScratchSchemaGuard::create(&base, suffix)
+}
+
 impl ScratchSchemaGuard {
     fn create(base_cfg: &PgConfig, suffix: &str) -> (Self, PgConfig) {
         let schema = unique_schema_name(suffix);
