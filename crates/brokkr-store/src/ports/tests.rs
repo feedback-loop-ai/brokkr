@@ -1962,6 +1962,12 @@ fn default_pending_reconciliation_clears_only_committed_targets() {
         coord.pending_cooldown_runs().unwrap(),
         [("unfinished".into(), 2)]
     );
+    let runs = ["committed".to_string()];
+    coord.preflight_sync_cooldowns(&runs).unwrap();
+    let coord_ref: &MemCoordinationStore = &coord;
+    CoordinationStore::preflight_sync_cooldowns(&coord_ref, &runs).unwrap();
+    let boxed: Box<dyn CoordinationStore> = Box::new(coord);
+    boxed.preflight_sync_cooldowns(&runs).unwrap();
 }
 
 #[test]

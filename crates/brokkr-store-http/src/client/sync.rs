@@ -2,11 +2,13 @@
 //! (decision 0156 rulings 4 and 5).
 //!
 //! [`SyncRunner`] owns the partial-commit progress of one `sync_pending_runs`
-//! call: it plans chunks against the upstream `body_max` (or discovers a
-//! headerless server's chunk boundaries via `CheckLocks` preflight before any
-//! write), recovers once from a stale cached bound, and reports partial
-//! progress via [`HttpStoreError::PartialSync`] if a later chunk fails after
-//! earlier chunks have already committed.
+//! (or upstream preflight) call: it plans chunks against the upstream
+//! `body_max` (or discovers a headerless server's or smaller proxy's chunk
+//! boundaries via `CheckLocks` preflight before any write), recovers once from
+//! a stale cached bound without trusting a contradicting origin bound over an
+//! observed refusal or resending a possibly-committed chunk, and reports
+//! partial progress via [`HttpStoreError::PartialSync`] if a later chunk fails
+//! after earlier chunks have already committed.
 
 use brokkr_store::StoreError;
 
@@ -48,12 +50,15 @@ impl SyncProgress {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SyncMode {
+    Sync,
+    Preflight,
+}
+
 enum ReprobeTrigger {
-    TooLarge {
-        err: StoreError,
-        advertised: Option<usize>,
-    },
-    Transport,
+    TooLarge { advertised: Option<usize> },
+    Transport(StoreError),
 }
 
 enum SyncStep {
@@ -61,10 +66,12 @@ enum SyncStep {
     Reprobe(ReprobeTrigger),
 }
 
-/// Stateful executor for one scoped `sync_pending_runs` call.
+/// Stateful executor for one scoped `sync_pending_runs` or upstream
+/// `CheckLocks` preflight call.
 pub(crate) struct SyncRunner<'a> {
     store: &'a HttpStore,
     progress: SyncProgress,
+    mode: SyncMode,
 }
 
 impl<'a> SyncRunner<'a> {
@@ -72,22 +79,43 @@ impl<'a> SyncRunner<'a> {
         Self {
             store,
             progress: SyncProgress::default(),
+            mode: SyncMode::Sync,
         }
     }
 
-    /// Reconcile `runs` against the upstream server, chunking within its
-    /// `body_max` and preflighting held locks before the first chunk commits.
-    pub(crate) fn run(mut self, runs: &[String]) -> Result<u64, StoreError> {
+    pub(crate) fn for_preflight(store: &'a HttpStore) -> Self {
+        Self {
+            store,
+            progress: SyncProgress::default(),
+            mode: SyncMode::Preflight,
+        }
+    }
+
+    /// Reconcile (or preflight) `runs` against the upstream server, chunking
+    /// within its `body_max` and preflighting held locks before the first chunk
+    /// commits.
+    pub(crate) fn sync_pending_runs(mut self, runs: &[String]) -> Result<u64, StoreError> {
         let Some(cached) = self.store.body_max() else {
-            return self.run_fresh(runs);
+            return self.sync_pending_runs_fresh(runs);
         };
         match plan_sync_chunks(runs, cached) {
             Ok(chunks) => self.send_chunks_with_reprobe(chunks),
             Err(_) => {
                 self.store.clear_body_max();
-                self.run_probed(runs)
+                self.sync_pending_runs_probed(runs)
             }
         }
+    }
+
+    fn step_scope(&self, runs: &[String]) -> SyncPendingScope {
+        match self.mode {
+            SyncMode::Sync => SyncPendingScope::Runs(runs.to_vec()),
+            SyncMode::Preflight => SyncPendingScope::CheckLocks(runs.to_vec()),
+        }
+    }
+
+    fn needs_preflight(&self, chunks_len: usize) -> bool {
+        matches!(self.mode, SyncMode::Preflight) || (chunks_len > 1 && self.store.has_locks())
     }
 
     fn probe_body_max(&self) -> Result<Option<usize>, StoreError> {
@@ -108,20 +136,20 @@ impl<'a> SyncRunner<'a> {
         let req = SyncPendingReq { scope };
         match self.store.call_sized::<_, u64>(Op::SyncPending, &req) {
             Ok(CallOutcome::Ok(synced, _)) => Ok(SyncStep::Done(synced)),
-            Ok(CallOutcome::TooLarge(err, advertised)) => {
-                Ok(SyncStep::Reprobe(ReprobeTrigger::TooLarge {
-                    err,
-                    advertised,
-                }))
+            Ok(CallOutcome::TooLarge(_, advertised)) => {
+                Ok(SyncStep::Reprobe(ReprobeTrigger::TooLarge { advertised }))
             }
             Err(err) if is_transport_error(&err) => {
-                Ok(SyncStep::Reprobe(ReprobeTrigger::Transport))
+                Ok(SyncStep::Reprobe(ReprobeTrigger::Transport(err)))
             }
             Err(err) => Err(err),
         }
     }
 
     fn send_writes(&mut self, chunks: Vec<Vec<String>>) -> Result<u64, StoreError> {
+        if matches!(self.mode, SyncMode::Preflight) {
+            return Ok(0);
+        }
         for chunk in chunks {
             let req = SyncPendingReq {
                 scope: SyncPendingScope::Runs(chunk),
@@ -135,8 +163,8 @@ impl<'a> SyncRunner<'a> {
         Ok(self.progress.committed)
     }
 
-    fn send_chunks(&mut self, chunks: Vec<Vec<String>>) -> Result<u64, StoreError> {
-        if chunks.len() > 1 && self.store.has_locks() {
+    fn send_sync_chunks(&mut self, chunks: Vec<Vec<String>>) -> Result<u64, StoreError> {
+        if self.needs_preflight(chunks.len()) {
             for chunk in &chunks {
                 let check = SyncPendingReq {
                     scope: SyncPendingScope::CheckLocks(chunk.clone()),
@@ -151,15 +179,18 @@ impl<'a> SyncRunner<'a> {
     }
 
     fn send_chunks_with_reprobe(&mut self, chunks: Vec<Vec<String>>) -> Result<u64, StoreError> {
-        if chunks.len() > 1 && self.store.has_locks() {
+        if self.needs_preflight(chunks.len()) {
             for chunk in &chunks {
                 if let SyncStep::Reprobe(trigger) =
                     self.try_step(SyncPendingScope::CheckLocks(chunk.clone()))?
                 {
                     let remaining = flatten_chunks(&chunks);
-                    return self.reprobe_after_fault(&remaining, chunk.len(), trigger);
+                    return self.reprobe_after_fault(&remaining, chunk, trigger);
                 }
             }
+        }
+        if matches!(self.mode, SyncMode::Preflight) {
+            return Ok(0);
         }
         for (idx, chunk) in chunks.iter().enumerate() {
             match self
@@ -169,7 +200,7 @@ impl<'a> SyncRunner<'a> {
                 SyncStep::Done(synced) => self.progress.record(synced),
                 SyncStep::Reprobe(trigger) => {
                     let remaining = flatten_chunks(&chunks[idx..]);
-                    return self.reprobe_after_fault(&remaining, chunk.len(), trigger);
+                    return self.reprobe_after_fault(&remaining, chunk, trigger);
                 }
             }
         }
@@ -179,31 +210,102 @@ impl<'a> SyncRunner<'a> {
     fn reprobe_after_fault(
         &mut self,
         remaining: &[String],
-        failed_chunk_len: usize,
+        failed_chunk: &[String],
         trigger: ReprobeTrigger,
     ) -> Result<u64, StoreError> {
-        let (singleton_err, adaptive_cap) = match trigger {
-            ReprobeTrigger::TooLarge {
-                advertised: Some(limit),
-                ..
-            } => return self.run_bounded(remaining, limit),
-            ReprobeTrigger::TooLarge {
-                err,
-                advertised: None,
-            } => (
-                Some(err),
-                sync_batch_len(&remaining[..failed_chunk_len / 2], sync_runs_wrapper_len()),
-            ),
-            ReprobeTrigger::Transport => (None, SYNC_PROBE_THRESHOLD),
-        };
+        let failed_bytes = sync_batch_len(failed_chunk, sync_runs_wrapper_len());
+        if let ReprobeTrigger::TooLarge {
+            advertised: Some(limit),
+        } = trigger
+        {
+            return self.sync_pending_runs_bounded(remaining, limit);
+        }
         self.store.clear_body_max();
         match self.probe_body_max() {
-            Ok(Some(limit)) => self.run_bounded(remaining, limit),
-            Ok(None) => match singleton_err {
-                Some(err) if failed_chunk_len == 1 => Err(self.progress.fail(err)),
-                _ => self.run_adaptive(remaining, adaptive_cap),
-            },
+            Ok(Some(limit)) if limit < failed_bytes => {
+                self.sync_pending_runs_bounded(remaining, limit)
+            }
+            Ok(_) => self.recover_unbounded_fault(remaining, failed_chunk, failed_bytes, trigger),
             Err(err) => Err(self.progress.fail(err)),
+        }
+    }
+
+    fn recover_unbounded_fault(
+        &mut self,
+        remaining: &[String],
+        failed_chunk: &[String],
+        failed_bytes: usize,
+        trigger: ReprobeTrigger,
+    ) -> Result<u64, StoreError> {
+        let half_cap = sync_batch_len(
+            &failed_chunk[..failed_chunk.len() / 2],
+            sync_runs_wrapper_len(),
+        )
+        .min(SYNC_PROBE_THRESHOLD);
+        match trigger {
+            ReprobeTrigger::TooLarge { .. } => self.recover_headerless_too_large(
+                remaining,
+                failed_chunk.len(),
+                failed_bytes,
+                half_cap,
+            ),
+            ReprobeTrigger::Transport(orig_err) => self.recover_transport_fault(
+                remaining,
+                failed_chunk,
+                failed_bytes,
+                half_cap,
+                orig_err,
+            ),
+        }
+    }
+
+    fn recover_headerless_too_large(
+        &mut self,
+        remaining: &[String],
+        failed_chunk_len: usize,
+        failed_bytes: usize,
+        half_cap: usize,
+    ) -> Result<u64, StoreError> {
+        self.store.clear_body_max();
+        if failed_chunk_len == 1 {
+            Err(self.progress.fail(body_too_large(failed_bytes, None)))
+        } else {
+            self.sync_pending_runs_adaptive(remaining, half_cap)
+        }
+    }
+
+    /// Disambiguate a transport failure after a probe that did not shrink below
+    /// `failed_bytes`: test read-only `CheckLocks` at the same payload size.
+    /// Only if the path rejects `CheckLocks` for size (413 or repeat transport
+    /// reset) can we know the write did not commit and safely adapt; otherwise
+    /// surface the transport failure honestly without resending and
+    /// under-counting a committed chunk.
+    fn recover_transport_fault(
+        &mut self,
+        remaining: &[String],
+        failed_chunk: &[String],
+        failed_bytes: usize,
+        half_cap: usize,
+        orig_err: StoreError,
+    ) -> Result<u64, StoreError> {
+        let probe = SyncPendingScope::CheckLocks(failed_chunk.to_vec());
+        match self.try_step(probe) {
+            Ok(SyncStep::Reprobe(ReprobeTrigger::TooLarge { .. })) => self
+                .recover_headerless_too_large(
+                    remaining,
+                    failed_chunk.len(),
+                    failed_bytes,
+                    half_cap,
+                ),
+            Ok(SyncStep::Reprobe(ReprobeTrigger::Transport(_))) => {
+                self.store.clear_body_max();
+                if failed_chunk.len() == 1 {
+                    Err(self.progress.fail(orig_err))
+                } else {
+                    self.sync_pending_runs_adaptive(remaining, half_cap)
+                }
+            }
+            Ok(SyncStep::Done(_)) | Err(_) => Err(self.progress.fail(orig_err)),
         }
     }
 
@@ -219,18 +321,21 @@ impl<'a> SyncRunner<'a> {
         while !runs.is_empty() {
             let count = sync_prefix_len(runs, cap);
             let chunk = &runs[..count];
-            let check = SyncPendingReq {
-                scope: SyncPendingScope::CheckLocks(chunk.to_vec()),
-            };
-            match self.store.call_sized::<_, u64>(Op::SyncPending, &check)? {
-                CallOutcome::Ok(_, _) => {
+            match self.try_step(SyncPendingScope::CheckLocks(chunk.to_vec()))? {
+                SyncStep::Done(_) => {
                     chunks.push(chunk.to_vec());
                     runs = &runs[count..];
                 }
-                CallOutcome::TooLarge(err, _) => {
-                    if count == 1 {
-                        return Err(err);
-                    }
+                SyncStep::Reprobe(ReprobeTrigger::TooLarge { .. }) if count == 1 => {
+                    return Err(body_too_large(
+                        sync_batch_len(chunk, sync_runs_wrapper_len()),
+                        None,
+                    ));
+                }
+                SyncStep::Reprobe(ReprobeTrigger::Transport(err)) if count == 1 => {
+                    return Err(err);
+                }
+                SyncStep::Reprobe(_) => {
                     cap = sync_batch_len(&chunk[..count / 2], sync_runs_wrapper_len());
                 }
             }
@@ -238,41 +343,59 @@ impl<'a> SyncRunner<'a> {
         Ok(chunks)
     }
 
-    fn run_bounded(&mut self, runs: &[String], body_max: usize) -> Result<u64, StoreError> {
+    fn sync_pending_runs_bounded(
+        &mut self,
+        runs: &[String],
+        body_max: usize,
+    ) -> Result<u64, StoreError> {
         let chunks = plan_sync_chunks(runs, body_max)
-            .map_err(|bytes| self.progress.fail(body_too_large(bytes, body_max)))?;
-        self.send_chunks(chunks)
+            .map_err(|bytes| self.progress.fail(body_too_large(bytes, Some(body_max))))?;
+        self.send_sync_chunks(chunks)
     }
 
-    fn run_adaptive(&mut self, runs: &[String], initial_cap: usize) -> Result<u64, StoreError> {
+    fn sync_pending_runs_adaptive(
+        &mut self,
+        runs: &[String],
+        initial_cap: usize,
+    ) -> Result<u64, StoreError> {
         let chunks = self
             .plan_adaptive(runs, initial_cap)
             .map_err(|err| self.progress.fail(err))?;
-        self.send_writes(chunks)
+        let outcome = self.send_writes(chunks);
+        self.store.clear_body_max();
+        outcome
     }
 
-    fn run_probed(&mut self, runs: &[String]) -> Result<u64, StoreError> {
+    fn sync_pending_runs_probed(&mut self, runs: &[String]) -> Result<u64, StoreError> {
         match self.probe_body_max()? {
-            Some(limit) => self.run_bounded(runs, limit),
-            None => self.run_adaptive(runs, SYNC_PROBE_THRESHOLD),
+            Some(limit) => {
+                let chunks = plan_sync_chunks(runs, limit)
+                    .map_err(|bytes| self.progress.fail(body_too_large(bytes, Some(limit))))?;
+                self.send_chunks_with_reprobe(chunks)
+            }
+            None => self.sync_pending_runs_adaptive(runs, SYNC_PROBE_THRESHOLD),
         }
     }
 
-    fn run_fresh(&mut self, runs: &[String]) -> Result<u64, StoreError> {
+    fn sync_pending_runs_fresh(&mut self, runs: &[String]) -> Result<u64, StoreError> {
         let full_len = sync_batch_len(runs, sync_runs_wrapper_len());
         if full_len > SYNC_PROBE_THRESHOLD {
-            return self.run_probed(runs);
+            return self.sync_pending_runs_probed(runs);
         }
-        let req = SyncPendingReq {
-            scope: SyncPendingScope::Runs(runs.to_vec()),
-        };
-        match self.store.call_sized::<_, u64>(Op::SyncPending, &req)? {
-            CallOutcome::Ok(synced, _) => Ok(synced),
-            CallOutcome::TooLarge(_, Some(limit)) => self.run_bounded(runs, limit),
-            CallOutcome::TooLarge(err, None) if runs.len() == 1 => Err(err),
-            CallOutcome::TooLarge(_, None) => {
+        match self.try_step(self.step_scope(runs))? {
+            SyncStep::Done(synced) => Ok(synced),
+            SyncStep::Reprobe(ReprobeTrigger::TooLarge {
+                advertised: Some(limit),
+            }) => self.sync_pending_runs_bounded(runs, limit),
+            SyncStep::Reprobe(ReprobeTrigger::TooLarge { advertised: None }) if runs.len() == 1 => {
+                Err(body_too_large(full_len, None))
+            }
+            SyncStep::Reprobe(ReprobeTrigger::TooLarge { advertised: None }) => {
                 let half = sync_batch_len(&runs[..runs.len() / 2], sync_runs_wrapper_len());
-                self.run_adaptive(runs, half)
+                self.sync_pending_runs_adaptive(runs, half)
+            }
+            SyncStep::Reprobe(trigger @ ReprobeTrigger::Transport(_)) => {
+                self.reprobe_after_fault(runs, runs, trigger)
             }
         }
     }
@@ -303,7 +426,7 @@ fn sync_batch_len(runs: &[String], wrapper_len: usize) -> usize {
     wrapper_len + items + runs.len().saturating_sub(1)
 }
 
-fn body_too_large(bytes: usize, body_max: usize) -> StoreError {
+fn body_too_large(bytes: usize, body_max: Option<usize>) -> StoreError {
     HttpStoreError::BodyTooLarge {
         op: Op::SyncPending.name(),
         bytes,

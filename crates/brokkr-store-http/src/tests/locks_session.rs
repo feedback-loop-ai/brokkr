@@ -1432,6 +1432,97 @@ fn sync_session_run_lock(
     )))
 }
 
+fn seed_sync_session_served(
+    body_max: usize,
+    writer: &str,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    super::Served,
+    [String; 3],
+) {
+    use brokkr_store::ports::OwnedSqlitePorts;
+
+    use crate::server::Server;
+
+    // run_a alone serializes to 59B (<= 64B); adding run_b exceeds 64B so a
+    // 64B bound splits into [[run_a], [run_b, run_c]].
+    let runs = [
+        format!("run-{}", "a".repeat(32)),
+        "run-b".to_string(),
+        "run-c".to_string(),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("forge.db");
+    let ports = OwnedSqlitePorts::new(brokkr_store::Store::open(&db_path).unwrap());
+    for run in &runs {
+        let m = super::manifest(run);
+        let ev = super::started(run, &m);
+        ports.create_run_with_events(run, &m, &[ev]).unwrap();
+        ports.mark_cooldown_pending_writer(run, 1, writer).unwrap();
+    }
+    let server = Server::with_ports(
+        SyncSessionBackend {
+            ports,
+            db_path: db_path.clone(),
+        },
+        sync_session_ports,
+        config().with_body_max(body_max).unwrap(),
+    )
+    .unwrap()
+    .with_run_lock_for_test(sync_session_run_lock);
+    let served = super::Served::from_server(server, db_path.clone());
+    (dir, db_path, served, runs)
+}
+
+fn assert_session_preflight_blocks_until_second_lock_drops(
+    client: &crate::HttpStore,
+    db_path: &std::path::Path,
+    runs: &[String; 3],
+) {
+    use brokkr_store::ports::OwnedSqlitePorts;
+
+    let _lock_b = match client.try_lock_run(&runs[1]).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_b acquired, got {other:?}"),
+    };
+    let lock_c = match client.try_lock_run(&runs[2]).unwrap() {
+        PortLockOutcome::Acquired(lock) => lock,
+        other => panic!("expected lock_c acquired, got {other:?}"),
+    };
+
+    // Both fresh (first call) and cached-body_max (second call) refuse before
+    // chunk 1 [run_a] commits, leaving every pending marker untouched.
+    for _ in 0..2 {
+        let err = client
+            .sync_pending_cooldowns_for(Some(runs), &mut |_, _| Ok(Vec::new()))
+            .unwrap_err();
+        assert!(matches!(err, StoreError::MultipleRunSessions), "{err:?}");
+    }
+    let check = OwnedSqlitePorts::new(brokkr_store::Store::open(db_path).unwrap());
+    let mut pending = check.pending_cooldown_runs().unwrap();
+    pending.sort();
+    assert_eq!(
+        pending,
+        vec![
+            (runs[0].clone(), 1),
+            (runs[1].clone(), 1),
+            (runs[2].clone(), 1),
+        ]
+    );
+
+    // Releasing lock_c leaves one session covering chunk 2 so both chunks pass
+    // preflight and reconcile.
+    drop(lock_c);
+    assert_eq!(
+        client
+            .sync_pending_cooldowns_for(Some(runs), &mut |_, _| Ok(Vec::new()))
+            .unwrap(),
+        0
+    );
+    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
+}
+
 #[test]
 fn sync_pending_check_locks_preflights_session_routing_before_first_chunk_commits() {
     use brokkr_store::ports::{OwnedSqlitePorts, SessionPorts};
@@ -1440,75 +1531,12 @@ fn sync_pending_check_locks_preflights_session_routing_before_first_chunk_commit
     use crate::server::Server;
     use crate::wire::WireError;
 
-    // run_a alone serializes to 59B (<= 64B); adding run_b exceeds 64B so the
-    // plan splits into [[run_a], [run_b, run_c]].
-    let run_a = format!("run-{}", "a".repeat(32));
-    let run_b = "run-b".to_string();
-    let run_c = "run-c".to_string();
-
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("forge.db");
-    let ports = OwnedSqlitePorts::new(brokkr_store::Store::open(&db_path).unwrap());
-    for run in [&run_a, &run_b, &run_c] {
-        let m = super::manifest(run);
-        let ev = super::started(run, &m);
-        ports.create_run_with_events(run, &m, &[ev]).unwrap();
-        ports
-            .mark_cooldown_pending_writer(run, 1, "dead-sess")
-            .unwrap();
-    }
-
-    let bounded = config().with_body_max(64).unwrap();
-    let server = Server::with_ports(
-        SyncSessionBackend {
-            ports,
-            db_path: db_path.clone(),
-        },
-        sync_session_ports,
-        bounded,
-    )
-    .unwrap()
-    .with_run_lock_for_test(sync_session_run_lock);
-    let served = super::Served::from_server(server, db_path.clone());
-    let client = served.client(Scope::Worker);
-
-    let _lock_b = match client.try_lock_run(&run_b).unwrap() {
-        PortLockOutcome::Acquired(lock) => lock,
-        other => panic!("expected lock_b acquired, got {other:?}"),
-    };
-    let lock_c = match client.try_lock_run(&run_c).unwrap() {
-        PortLockOutcome::Acquired(lock) => lock,
-        other => panic!("expected lock_c acquired, got {other:?}"),
-    };
-
-    // Preflight catches MultipleRunSessions on chunk 2 [run_b, run_c] BEFORE
-    // chunk 1 [run_a] commits, leaving every pending marker untouched.
-    let batch = vec![run_a.clone(), run_b.clone(), run_c.clone()];
-    // Both fresh (first call) and cached-body_max (second call) refuse before chunk 1 commits.
-    for _ in 0..2 {
-        let err = client
-            .sync_pending_cooldowns_for(Some(&batch), &mut |_, _| Ok(Vec::new()))
-            .unwrap_err();
-        assert!(matches!(err, StoreError::MultipleRunSessions), "{err:?}");
-    }
-    let check = OwnedSqlitePorts::new(brokkr_store::Store::open(&db_path).unwrap());
-    let mut pending = check.pending_cooldown_runs().unwrap();
-    pending.sort();
-    assert_eq!(
-        pending,
-        vec![(run_a.clone(), 1), (run_b.clone(), 1), (run_c.clone(), 1)]
+    let (_dir, db_path, served, runs) = seed_sync_session_served(64, "dead-sess");
+    assert_session_preflight_blocks_until_second_lock_drops(
+        &served.client(Scope::Worker),
+        &db_path,
+        &runs,
     );
-
-    // Releasing lock_c leaves one session covering chunk 2 so both chunks pass
-    // preflight and reconcile.
-    drop(lock_c);
-    assert_eq!(
-        client
-            .sync_pending_cooldowns_for(Some(&batch), &mut |_, _| Ok(Vec::new()))
-            .unwrap(),
-        0
-    );
-    assert_eq!(check.pending_cooldown_runs().unwrap(), Vec::new());
 
     // CheckLocks also catches a session missing its coordination port up front.
     let split_dir = tempfile::tempdir().unwrap();
@@ -1539,4 +1567,47 @@ fn sync_pending_check_locks_preflights_session_routing_before_first_chunk_commit
         serde_json::from_str::<WireError>(&body).unwrap(),
         WireError::from(StoreError::SplitSessionUnsupported)
     );
+}
+
+#[test]
+fn sync_pending_relay_preflights_upstream_session_routing_before_first_chunk_commits() {
+    use brokkr_store::ports::OwnedSqlitePorts;
+
+    use crate::server::Server;
+
+    // Upstream allows [run_b, run_c] in one request (128B); relay splits at 64B
+    // into [[run_a], [run_b, run_c]].
+    let (_dir, db_path, upstream, runs) = seed_sync_session_served(128, "dead-relay-sess");
+    let relay_srv = Server::new(
+        upstream.client(Scope::Worker),
+        config().with_body_max(64).unwrap(),
+    )
+    .unwrap();
+    let relay = super::Served::from_server(relay_srv, db_path.clone());
+    let downstream = relay.client(Scope::Worker);
+
+    downstream.preflight_sync_cooldowns(&[]).unwrap();
+    assert_session_preflight_blocks_until_second_lock_drops(&downstream, &db_path, &runs);
+
+    // When upstream enforces an even smaller body_max (32B) than the relay (64B),
+    // relay preflight chunks [run_b, run_c] upstream on 413 without writing.
+    let tight_dir = tempfile::tempdir().unwrap();
+    let tight_db = tight_dir.path().join("tight.db");
+    let tight_ports = OwnedSqlitePorts::new(brokkr_store::Store::open(&tight_db).unwrap());
+    let tight_up = super::Served::from_server(
+        Server::new(tight_ports, config().with_body_max(32).unwrap()).unwrap(),
+        tight_db.clone(),
+    );
+    let tight_relay = super::Served::from_server(
+        Server::new(
+            tight_up.client(Scope::Worker),
+            config().with_body_max(64).unwrap(),
+        )
+        .unwrap(),
+        tight_db,
+    );
+    tight_relay
+        .client(Scope::Worker)
+        .preflight_sync_cooldowns(&runs[1..])
+        .unwrap();
 }

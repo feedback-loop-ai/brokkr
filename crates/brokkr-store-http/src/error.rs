@@ -65,15 +65,13 @@ pub enum HttpStoreError {
         status: u16,
         refusal: String,
     },
-    /// A single request payload exceeded the store's advertised `body_max` bound.
-    #[error(
-        "the store refused {op} because the request body ({bytes} bytes) exceeds its body_max \
-         bound ({body_max} bytes)"
-    )]
+    /// A single request payload exceeded the store's request-body bound
+    /// (`body_max` is `None` when the refusing peer did not advertise its limit).
+    #[error("{}", body_too_large_display(op, *bytes, *body_max))]
     BodyTooLarge {
         op: &'static str,
         bytes: usize,
-        body_max: usize,
+        body_max: Option<usize>,
     },
     /// A chunked cool-down sync failed after earlier chunks had already committed.
     #[error(
@@ -124,5 +122,18 @@ impl From<HttpStoreError> for StoreError {
     /// [`HttpStoreError`] a caller may downcast to.
     fn from(err: HttpStoreError) -> Self {
         StoreError::Io(io::Error::other(err))
+    }
+}
+
+fn body_too_large_display(op: &'static str, bytes: usize, body_max: Option<usize>) -> String {
+    match body_max {
+        Some(limit) => format!(
+            "the store refused {op} because the request body ({bytes} bytes) exceeds its body_max \
+             bound ({limit} bytes)"
+        ),
+        None => format!(
+            "the store refused {op} because the request body ({bytes} bytes) exceeds its \
+             unadvertised body_max bound"
+        ),
     }
 }
