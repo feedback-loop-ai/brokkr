@@ -66,6 +66,8 @@ fn typed_refusals() -> Vec<StoreError> {
             ),
             source: Box::new(StoreError::UnknownHead { seq: 3 }),
         },
+        StoreError::UnsupportedTopology(brokkr_store::TopologyRefusal::MixedStoreHandles),
+        StoreError::UnsupportedTopology(brokkr_store::TopologyRefusal::NestedRouteFence),
         StoreError::UnknownHead { seq: 3 },
         StoreError::RowBeforeChain {
             run_id: "r".into(),

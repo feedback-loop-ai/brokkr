@@ -158,7 +158,7 @@ fn b7_item2_pending_cooldown_writer_isolation_numeric_run_id_and_crash_recovery(
     let log = FsEventLog::open(dir.path().join("runs")).unwrap();
     let proj = SqliteProjectionStore::open(dir.path().join("index.db")).unwrap();
     let coord = SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap();
-    let journal = Journal::new(log, proj, coord);
+    let journal = Journal::new(log, proj, coord).unwrap();
     let manifest = super::sample_manifest("b7-item2");
     let now = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
 
@@ -655,7 +655,8 @@ fn append_error_after_committing_wait_keeps_the_writer_marker() {
         super::MemEventLog::default(),
         super::MemProjectionStore::default(),
         SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap(),
-    );
+    )
+    .unwrap();
     let (first, wait) = started_before_a_wait(journal.event_log(), run_id);
     journal
         .event_log()

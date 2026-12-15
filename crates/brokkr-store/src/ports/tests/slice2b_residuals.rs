@@ -868,6 +868,7 @@ pub(super) fn open_cooldown_journal(
         crate::ports::SqliteProjectionStore::open(dir.join("index.db")).unwrap(),
         crate::ports::SqliteCoordinationStore::open(dir.join("queue.db")).unwrap(),
     )
+    .unwrap()
 }
 
 fn start_simple_run(
@@ -1803,7 +1804,8 @@ fn b6_item6_legacy_pending_cooldown_run_id_value_recovers_and_clears() {
         FsEventLog::open(dir.join("runs")).unwrap(),
         SqliteProjectionStore::open(dir.join("index.db")).unwrap(),
         coord,
-    );
+    )
+    .unwrap();
     let now = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
     let ok = journal
         .append_clear_fenced("r-other", &[("anthropic", "messages")], now, &mut || {

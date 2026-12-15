@@ -38,7 +38,7 @@ pub(super) fn open_split_dyn(dir: &std::path::Path) -> DynJournal {
     let log = FsEventLog::open(dir.join("runs")).unwrap();
     let proj = SqliteProjectionStore::open(dir.join("index.db")).unwrap();
     let coord = SqliteCoordinationStore::open(dir.join("queue.db")).unwrap();
-    Journal::new(Box::new(log), Box::new(proj), Box::new(coord))
+    DynJournal::new(Box::new(log), Box::new(proj), Box::new(coord)).unwrap()
 }
 
 #[test]
@@ -1124,7 +1124,7 @@ fn port_lock_now_clock_and_by_ref_coordination_coverage() {
 #[test]
 fn by_ref_batch_append_and_claim_lease_errors() {
     use crate::ports::{
-        CoordinationStore, EventLog, Journal, NewEvent, SqliteCoordinationStore, SqlitePorts,
+        CoordinationStore, EventLog, NewEvent, SqliteCoordinationStore, SqlitePorts,
     };
     use crate::Store;
 
@@ -1134,7 +1134,7 @@ fn by_ref_batch_append_and_claim_lease_errors() {
     let ports = SqlitePorts::new(&store);
     let ports_ref: &SqlitePorts<'_> = &ports;
     let coord_ref: &SqliteCoordinationStore = &coord;
-    let j = Journal::new(&ports, &ports, &ports);
+    let j = Journal::new(&ports, &ports, &ports).unwrap();
     let m = json!({"schema_version": "run-manifest/v14", "feature": "batch-test"});
     let e1 = j
         .start_run(

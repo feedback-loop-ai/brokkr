@@ -472,6 +472,7 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::InvalidPath(_)
         | StoreError::ForeignDatabase { .. }
         | StoreError::UnsafeRunId(_)
+        | StoreError::UnsupportedTopology(_)
         | StoreError::Io(_)
         | StoreError::ProviderWait(_)
         | StoreError::CooldownFieldOutOfRange { .. }

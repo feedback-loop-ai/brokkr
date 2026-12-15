@@ -15,7 +15,7 @@ use brokkr_store::ports::{
 };
 use brokkr_store::{EntryId, EntryState, Generation, NewEntry, StoreError};
 use brokkr_store_pg::{
-    PgClient, PgConfig, PgCoordinationStore, PgEventLog, PgMigrationRun, PgProjectionStore, PgStore,
+    PgClient, PgConfig, PgCoordinationStore, PgEventLog, PgMigrationRun, PgStore,
 };
 use serde_json::{json, Value};
 
@@ -184,11 +184,10 @@ fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
         return;
     };
     let (_guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "rt");
+    let (_guard_co, cfg_co) = OwnedSchemaGuard::create(&base_cfg, "rt_co");
 
-    let event_log = PgEventLog::connect(&cfg).expect("init event log");
-    let projections = PgProjectionStore::connect(&cfg).expect("init projections");
-    let coordination = PgCoordinationStore::connect(&cfg).expect("init coordination");
-    let journal = Journal::new(event_log, projections, coordination);
+    let store = PgStore::connect_split(&cfg, &cfg, &cfg_co).expect("init split pg store");
+    let journal = Journal::new(&store, &store, &store).unwrap();
 
     // 1. Journal round-trip: create_run -> append_event -> HeadMoved -> canonical JSONB
     let manifest = json!({
@@ -251,7 +250,7 @@ fn verify_concurrent_head_moved(cfg: &PgConfig, run_id: &str, head_seq: u64, hea
 
 fn verify_live_rebuild_and_cooldowns(
     cfg: &PgConfig,
-    journal: &Journal<PgEventLog, PgProjectionStore, PgCoordinationStore>,
+    journal: &Journal<&PgStore, &PgStore, &PgStore>,
 ) {
     let loaded = journal
         .load_verified("pg-live-run-1")
@@ -322,7 +321,7 @@ fn verify_live_rebuild_and_cooldowns(
 
 fn verify_live_export_import_canonical(
     base_cfg: &PgConfig,
-    journal: &Journal<PgEventLog, PgProjectionStore, PgCoordinationStore>,
+    journal: &Journal<&PgStore, &PgStore, &PgStore>,
     manifest: &Value,
 ) {
     let ndjson = journal
@@ -334,7 +333,7 @@ fn verify_live_export_import_canonical(
 
     let (_import_guard, import_cfg) = OwnedSchemaGuard::create(base_cfg, "imp");
     let store = PgStore::connect(&import_cfg).expect("reconnect unified store");
-    let imported_journal = Journal::new(&store, &store, &store);
+    let imported_journal = Journal::new(&store, &store, &store).unwrap();
     let count = imported_journal
         .import_ndjson("pg-live-run-1", manifest, &ndjson)
         .expect("import canonical ndjson");
@@ -351,7 +350,7 @@ fn verify_live_export_import_canonical(
     assert_eq!(imported_journal.reindex().expect("reindex imported"), 6);
 }
 
-fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgCoordinationStore) {
+fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgStore) {
     let coord = PgCoordinationStore::connect(cfg).expect("reconnect coord");
     let e1 = coord
         .enqueue(
@@ -417,7 +416,7 @@ fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgCoordinationSt
 }
 
 fn append_live_effect_lifecycle(
-    journal: &Journal<PgEventLog, PgProjectionStore, PgCoordinationStore>,
+    journal: &Journal<&PgStore, &PgStore, &PgStore>,
     run_id: &str,
     manifest: &Value,
 ) -> brokkr_core::envelope::EventEnvelope {
@@ -529,6 +528,10 @@ impl OwnedSchemaGuard {
             "brokkr_live_{:x}_{seq:x}_{nanos:x}_{tag}",
             std::process::id()
         );
+        Self::create_named(base_cfg, schema)
+    }
+
+    fn create_named(base_cfg: &PgConfig, schema: String) -> (Self, PgConfig) {
         let mut client = PgClient::connect(base_cfg).expect("connect to create owned schema");
         client
             .query(&format!("CREATE SCHEMA {schema}"), &[])
@@ -729,11 +732,9 @@ fn live_pg_split_schema_fence_holds_after_dead_fence_connection() {
     let (_g2, cfg_s2) = OwnedSchemaGuard::create(&base_cfg, "fence_s2");
     let mut admin = PgClient::connect(&base_cfg).expect("admin conn");
     let make = || -> brokkr_store::ports::DynJournal {
-        Journal::new(
-            Box::new(PgEventLog::connect(&cfg_s2).expect("s2 log")),
-            Box::new(PgProjectionStore::connect(&cfg_s2).expect("s2 proj")),
-            Box::new(PgCoordinationStore::connect(&cfg_s1).expect("s1 coord")),
-        )
+        PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1)
+            .expect("split schema store")
+            .into_dyn_journal()
     };
     let verify = PgEventLog::connect(&cfg_s2).expect("verify s2 log");
     assert_live_split_takeover_holds(make(), make(), &verify, &mut admin, "live-split-1");
@@ -855,11 +856,9 @@ fn live_pg_split_role_and_least_privilege_without_pg_control_system() {
 
     assert_live_least_priv_shared_fence(&cfg_ev);
 
-    let j = Journal::new(
-        PgEventLog::connect(&cfg_ev).expect("ev role log"),
-        PgProjectionStore::connect(&cfg_ev).expect("ev role proj"),
-        PgCoordinationStore::connect(&cfg_co).expect("co role coord"),
-    );
+    let j = PgStore::connect_split(&cfg_ev, &cfg_ev, &cfg_co)
+        .expect("split role store")
+        .into_dyn_journal();
     let mf = json!({ "engine": "0.18.0", "feature": "live-role", "bundle_name": "fast" });
     j.start_run(
         "live-role-1",
@@ -1105,11 +1104,9 @@ fn live_pg_split_role_takeover_holds_after_dead_fence_connection() {
     let (_guard, mut admin, role_ev, role_co, cfg_ev, cfg_co) =
         provision_split_role_pair(&base_cfg, "fence_role_tk", "brokkr_tk");
 
-    let j1: brokkr_store::ports::DynJournal = Journal::new(
-        Box::new(PgEventLog::connect(&cfg_ev).expect("ev log")),
-        Box::new(PgProjectionStore::connect(&cfg_ev).expect("ev proj")),
-        Box::new(PgCoordinationStore::connect(&cfg_co).expect("co coord")),
-    );
+    let j1: brokkr_store::ports::DynJournal = PgStore::connect_split(&cfg_ev, &cfg_ev, &cfg_co)
+        .expect("split role store")
+        .into_dyn_journal();
     // Successor is a shared single-role PgStore on the same schema.
     let j2 = PgStore::connect(&cfg_ev)
         .expect("shared successor")
@@ -1131,24 +1128,149 @@ fn live_pg_secondary_config() -> Option<PgConfig> {
     Some(PgConfig::parse(trimmed).expect("valid BROKKR_TEST_PG_URL_2"))
 }
 
+fn assert_equal_live_session_context(cfg_a: &PgConfig, cfg_b: &PgConfig) {
+    let read_ctx = |cfg: &PgConfig| -> (String, String, String) {
+        let mut c = PgClient::connect(cfg).expect("connect for session context check");
+        let res = c
+            .query(
+                "SELECT current_database(), current_schema(), current_user",
+                &[],
+            )
+            .expect("session context query");
+        let row = &res.rows[0];
+        (
+            row.get_str(0).unwrap().to_string(),
+            row.get_str(1).unwrap().to_string(),
+            row.get_str(2).unwrap().to_string(),
+        )
+    };
+    let ctx_a = read_ctx(cfg_a);
+    let ctx_b = read_ctx(cfg_b);
+    assert_eq!(
+        ctx_a, ctx_b,
+        "multi-address and cloned-cluster twins require equal (database, schema, role) across both live servers"
+    );
+}
+
+fn forward_proxy_connection(mut client: std::net::TcpStream, host: &str, port: u16) {
+    use std::io;
+    use std::net::{Shutdown, TcpStream};
+    let Ok(mut upstream) = TcpStream::connect((host, port)) else {
+        return;
+    };
+    let _ = client.set_nonblocking(false);
+    let Ok(mut c_in) = client.try_clone() else {
+        return;
+    };
+    let Ok(mut u_out) = upstream.try_clone() else {
+        return;
+    };
+    let t = thread::spawn(move || {
+        let _ = io::copy(&mut c_in, &mut u_out);
+        let _ = u_out.shutdown(Shutdown::Write);
+    });
+    let _ = io::copy(&mut upstream, &mut client);
+    let _ = client.shutdown(Shutdown::Write);
+    let _ = t.join();
+}
+
+struct LiveMultiTargetProxy {
+    port: u16,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl LiveMultiTargetProxy {
+    fn start(targets: Vec<(String, u16)>) -> Self {
+        use std::collections::VecDeque;
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind live multi-target proxy");
+        listener.set_nonblocking(true).expect("nonblocking proxy");
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let fallback = targets.last().cloned().expect("at least one target");
+        let mut queue: VecDeque<(String, u16)> = targets.into();
+        let handle = thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !stop_bg.load(Ordering::Relaxed) {
+                let Ok((client, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                let (host, tport) = queue.pop_front().unwrap_or_else(|| fallback.clone());
+                workers.push(thread::spawn(move || {
+                    forward_proxy_connection(client, &host, tport);
+                }));
+            }
+            for w in workers {
+                let _ = w.join();
+            }
+        });
+        Self {
+            port,
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for LiveMultiTargetProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs two live PostgreSQL targets named by BROKKR_TEST_PG_URL and BROKKR_TEST_PG_URL_2"]
 fn live_pg_multi_address_takeover_holds_after_dead_fence_connection() {
     let (Some(cfg_a), Some(cfg_b)) = (live_pg_config(), live_pg_secondary_config()) else {
         return;
     };
-    let (_ga, schema_a) = OwnedSchemaGuard::create(&cfg_a, "fence_ma_a");
-    let (_gb, schema_b) = OwnedSchemaGuard::create(&cfg_b, "fence_ma_b");
+    // Create the exact same schema name on both independent servers and assert
+    // identical (database, schema, role) so replacing live proof with context
+    // equality fails this twin.
+    let (ga, schema_a) = OwnedSchemaGuard::create(&cfg_a, "fence_ma");
+    let (_gb, schema_b) = OwnedSchemaGuard::create_named(&cfg_b, ga.schema.clone());
+    assert_equal_live_session_context(&schema_a, &schema_b);
+
+    let target_a = (cfg_a.host.clone(), cfg_a.port);
+    let target_b = (cfg_b.host.clone(), cfg_b.port);
+    // Route each PgStore::connect trio (event, proj, coord) -> (A, A, B) through one URL.
+    let proxy = LiveMultiTargetProxy::start(vec![
+        target_a.clone(),
+        target_a.clone(),
+        target_b.clone(),
+        target_a.clone(),
+        target_a,
+        target_b,
+    ]);
+    let proxy_url = format!(
+        "postgres://{}@127.0.0.1:{}/{}?search_path={}",
+        cfg_a.user, proxy.port, cfg_a.database, ga.schema
+    );
+    let proxy_cfg = PgConfig::parse(&proxy_url)
+        .expect("valid proxy url")
+        .with_password(cfg_a.password.clone())
+        .expect("preserve password");
     let mut admin_b = PgClient::connect(&cfg_b).expect("admin b");
-    let make = || -> brokkr_store::ports::DynJournal {
-        Journal::new(
-            Box::new(PgEventLog::connect(&schema_a).expect("log a")),
-            Box::new(PgProjectionStore::connect(&schema_a).expect("proj a")),
-            Box::new(PgCoordinationStore::connect(&schema_b).expect("coord b")),
-        )
-    };
+    let j1 = PgStore::connect(&proxy_cfg)
+        .expect("multi-address store 1")
+        .into_dyn_journal();
+    let j2 = PgStore::connect(&proxy_cfg)
+        .expect("multi-address store 2")
+        .into_dyn_journal();
     let verify = PgEventLog::connect(&schema_a).expect("verify a");
-    assert_live_split_takeover_holds(make(), make(), &verify, &mut admin_b, "live-ma-tk-1");
+    assert_live_split_takeover_holds(j1, j2, &verify, &mut admin_b, "live-ma-tk-1");
 }
 
 #[test]
@@ -1157,15 +1279,18 @@ fn live_pg_cloned_cluster_takeover_holds_after_dead_fence_connection() {
     let (Some(cfg_orig), Some(cfg_clone)) = (live_pg_config(), live_pg_secondary_config()) else {
         return;
     };
-    let (_g1, schema_orig) = OwnedSchemaGuard::create(&cfg_orig, "fence_clone_orig");
-    let (_g2, schema_clone) = OwnedSchemaGuard::create(&cfg_clone, "fence_clone_copy");
+    // Create the exact same schema name on both primary and cloned servers and
+    // assert identical (database, schema, role) so replacing live proof with
+    // context equality fails this twin.
+    let (g1, schema_orig) = OwnedSchemaGuard::create(&cfg_orig, "fence_clone");
+    let (_g2, schema_clone) = OwnedSchemaGuard::create_named(&cfg_clone, g1.schema.clone());
+    assert_equal_live_session_context(&schema_orig, &schema_clone);
+
     let mut admin_orig = PgClient::connect(&cfg_orig).expect("admin orig");
     let make = || -> brokkr_store::ports::DynJournal {
-        Journal::new(
-            Box::new(PgEventLog::connect(&schema_clone).expect("clone log")),
-            Box::new(PgProjectionStore::connect(&schema_clone).expect("clone proj")),
-            Box::new(PgCoordinationStore::connect(&schema_orig).expect("orig coord")),
-        )
+        PgStore::connect_split(&schema_clone, &schema_clone, &schema_orig)
+            .expect("cloned split store")
+            .into_dyn_journal()
     };
     let verify = PgEventLog::connect(&schema_clone).expect("verify clone");
     assert_live_split_takeover_holds(make(), make(), &verify, &mut admin_orig, "live-clone-tk-1");

@@ -27,6 +27,7 @@ pub brokkr_store_http::HttpStoreError::Transport
 pub brokkr_store_http::HttpStoreError::Transport::op: &'static str
 pub brokkr_store_http::HttpStoreError::Transport::source: ureq::error::Error
 pub brokkr_store_http::HttpStoreError::Unauthorized(&'static str)
+pub brokkr_store_http::HttpStoreError::UnsupportedTopology(brokkr_store::error::TopologyRefusal)
 pub brokkr_store_http::HttpStoreError::UrlExtras
 impl core::convert::From<brokkr_store_http::HttpStoreError> for brokkr_store::error::StoreError
 pub fn brokkr_store::error::StoreError::from(brokkr_store_http::HttpStoreError) -> Self

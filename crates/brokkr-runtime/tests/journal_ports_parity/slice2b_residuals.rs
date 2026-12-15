@@ -18,7 +18,7 @@ use brokkr_runtime::{
     CitedStore, ConcludeRefusal, EngineError, FencedCommandOutcome, Named,
 };
 use brokkr_store::ports::{
-    ClaimOutcome, ClaimRequest, DynJournal, EventLog, FsEventLog, Journal, Judgement, NewEvent,
+    ClaimOutcome, ClaimRequest, DynJournal, EventLog, FsEventLog, Judgement, NewEvent,
     SqliteCoordinationStore, SqliteProjectionStore,
 };
 use brokkr_store::{EntryState, NewEntry, QueueRefusal, Store, StoreError};
@@ -117,11 +117,12 @@ fn open_with_coord(
     let coord = configure(RemoteLockCoord::local(
         SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap(),
     ));
-    Journal::new(
+    DynJournal::new(
         Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
         Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
         Box::new(coord),
     )
+    .unwrap()
 }
 
 fn run_pass(
@@ -149,7 +150,7 @@ fn open_lagging_at(
     fail_on_seq: &Arc<AtomicUsize>,
     tripped: &Arc<AtomicBool>,
 ) -> DynJournal {
-    Journal::new(
+    DynJournal::new(
         Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
         Box::new(LaggingProjection {
             inner: SqliteProjectionStore::open(fs_root.join("index.db")).unwrap(),
@@ -158,6 +159,7 @@ fn open_lagging_at(
         }),
         Box::new(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap()),
     )
+    .unwrap()
 }
 
 fn run_contended_lock_pass(
@@ -323,14 +325,15 @@ fn item2_port_live_runs_fail_closed_and_single_census_per_pass() {
         .unwrap();
 
     let list_calls = Arc::new(AtomicUsize::new(0));
-    let counted: DynJournal = Journal::new(
+    let counted: DynJournal = DynJournal::new(
         Box::new(CountingLog {
             inner: FsEventLog::open(fs_root.join("runs")).unwrap(),
             list_calls: Arc::clone(&list_calls),
         }),
         Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
         Box::new(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap()),
-    );
+    )
+    .unwrap();
     let host = host_of(&host_file, &ws);
     let req = pass_req(Some(fs_root.clone()), Some(&host));
     let rep = run_pass(

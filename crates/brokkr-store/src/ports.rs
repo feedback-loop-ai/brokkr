@@ -576,6 +576,40 @@ pub fn has_wait_event(envelopes: &[EventEnvelope]) -> bool {
     })
 }
 
+/// Owning store instance identity carried by storage ports whose route fencing
+/// requires all three journal components to belong to one store instance
+/// (decision 0156, 2026-12-15 ruling).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortStoreIdentity {
+    /// Port imposes no single-store pairing requirement (filesystem, SQLite,
+    /// HTTP, or test doubles).
+    Any,
+    /// Port is owned by one store instance identified by its runtime UUID
+    /// (such as a `PgStore` or components split via `PgStore::into_dyn_journal`).
+    Owned(uuid::Uuid),
+    /// Standalone PostgreSQL handle opened outside a `PgStore`, refused when
+    /// composed into a [`Journal`] or used in a fenced append.
+    Standalone,
+}
+
+/// Verify that an [`EventLog`], [`ProjectionStore`], and [`CoordinationStore`]
+/// form a supported topology (decision 0156, 2026-12-15 ruling).
+pub fn check_port_topology(
+    event_log: PortStoreIdentity,
+    projections: PortStoreIdentity,
+    coordination: PortStoreIdentity,
+) -> Result<(), StoreError> {
+    match (event_log, projections, coordination) {
+        (PortStoreIdentity::Any, PortStoreIdentity::Any, PortStoreIdentity::Any) => Ok(()),
+        (PortStoreIdentity::Owned(a), PortStoreIdentity::Owned(b), PortStoreIdentity::Owned(c))
+            if a == b && b == c =>
+        {
+            Ok(())
+        }
+        _ => Err(crate::TopologyRefusal::MixedStoreHandles.into()),
+    }
+}
+
 /// Persistence seam for durable per-run manifests and append-only event
 /// streams (decision 0128 ruling 1; decision 0071 ruling 2).
 ///
@@ -583,6 +617,12 @@ pub fn has_wait_event(envelopes: &[EventEnvelope]) -> bool {
 /// optimistic `(seq, hash)` head fence and serve streams in sequence order;
 /// domain validation and hashing remain in [`Journal`].
 pub trait EventLog {
+    /// Owning store instance identity for topology checks at [`Journal::new`]
+    /// and fenced appends.
+    fn store_identity(&self) -> PortStoreIdentity {
+        PortStoreIdentity::Any
+    }
+
     /// The serving instance's identity for a remote log, used to rebuild
     /// projections inside a transaction on that instance. Local logs have none.
     fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
@@ -714,12 +754,6 @@ pub trait EventLog {
     /// Poison the active shared fencing transaction for `run_id` on this thread
     /// so `COMMIT` refuses even if the callback catches a rolled-back error.
     fn poison_shared_fence(&self, _run_id: &str) {}
-
-    /// Bump event-log route fence epochs for `routes` after a peer cooldown
-    /// writer acquired those routes on a split coordination store.
-    fn bump_route_epochs(&self, _routes: &[(&str, &str)]) -> Result<(), StoreError> {
-        Ok(())
-    }
 }
 
 /// Persistence seam for rebuildable read-model projections derived from an
@@ -728,6 +762,11 @@ pub trait EventLog {
 /// Every row managed behind this trait is disposable and can be
 /// reconstructed from an [`EventLog`] via [`ProjectionStore::rebuild_from`].
 pub trait ProjectionStore {
+    /// Owning store instance identity for topology checks at [`Journal::new`]
+    /// and fenced appends.
+    fn store_identity(&self) -> PortStoreIdentity {
+        PortStoreIdentity::Any
+    }
     /// Project committed `envelopes` for `run_id` into read models.
     ///
     /// `manifest` supplies the run's persisted/attested manifest when known so
@@ -788,6 +827,12 @@ pub type PendingEvents<'a> =
     &'a mut dyn FnMut(&str, Option<u64>) -> Result<Vec<EventEnvelope>, StoreError>;
 
 pub trait CoordinationStore {
+    /// Owning store instance identity for topology checks at [`Journal::new`]
+    /// and fenced appends.
+    fn store_identity(&self) -> PortStoreIdentity {
+        PortStoreIdentity::Any
+    }
+
     /// Enqueue a new work entry at the given RFC 3339 timestamp `now`.
     fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError>;
 

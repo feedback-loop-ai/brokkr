@@ -22,9 +22,9 @@ use brokkr_runtime::{
     EngineError, Named, Repair, Supersede,
 };
 use brokkr_store::ports::{
-    ClaimOutcome, ClaimRequest, CoordinationStore, DynJournal, EventLog, FsEventLog, Journal,
-    Judge, NewEvent, OffsetDateTime, PortLock, PortLockOutcome, ProjectionStore,
-    SqliteCoordinationStore, SqliteProjectionStore,
+    ClaimOutcome, ClaimRequest, CoordinationStore, DynJournal, EventLog, FsEventLog, Judge,
+    NewEvent, OffsetDateTime, PortLock, PortLockOutcome, ProjectionStore, SqliteCoordinationStore,
+    SqliteProjectionStore,
 };
 use brokkr_store::{
     Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe, LiftGrant,
@@ -462,7 +462,7 @@ fn open_remote_journal(
     coord.run_lock = run_lock;
     coord.dispatch_lock = dispatch_lock;
     coord.fail_lease_stands = fail_lease_stands;
-    Journal::new(Box::new(log), Box::new(proj), Box::new(coord))
+    DynJournal::new(Box::new(log), Box::new(proj), Box::new(coord)).unwrap()
 }
 
 #[test]
@@ -1365,7 +1365,7 @@ fn port_projection_lag_disarms_fence_without_duplicating_committed_event() {
 
     let fail_on_seq = Arc::new(AtomicUsize::new(2));
     let tripped = Arc::new(AtomicBool::new(false));
-    let journal: DynJournal = Journal::new(
+    let journal: DynJournal = DynJournal::new(
         Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
         Box::new(LaggingProjection {
             inner: SqliteProjectionStore::open(fs_root.join("index.db")).unwrap(),
@@ -1373,7 +1373,8 @@ fn port_projection_lag_disarms_fence_without_duplicating_committed_event() {
             tripped: Arc::clone(&tripped),
         }),
         Box::new(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap()),
-    );
+    )
+    .unwrap();
     let req = launch_req(&ws, &bundle, fs_root.clone());
     let mut noop = |_: &str| {};
     let mut engine = launch::start_in_journal(
@@ -1482,11 +1483,12 @@ fn conclude_in_journal_maps_stop_dispatch_races() {
             reads: AtomicUsize::new(0),
             injected: AtomicBool::new(false),
         };
-        let j: DynJournal = Journal::new(
+        let j: DynJournal = DynJournal::new(
             Box::new(log),
             Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
             Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
-        );
+        )
+        .unwrap();
         let m = json!({"schema_version": "run-manifest/v14", "feature": sub});
         j.start_run(
             "run-race",
@@ -1665,7 +1667,7 @@ fn port_held_cooldown_persists_and_recovers_on_terminal_lag() {
     fs::create_dir_all(&fs_lag).unwrap();
     let fail_on_seq = Arc::new(AtomicUsize::new(5));
     let tripped = Arc::new(AtomicBool::new(false));
-    let j_lag: DynJournal = Journal::new(
+    let j_lag: DynJournal = DynJournal::new(
         Box::new(FsEventLog::open(fs_lag.join("runs")).unwrap()),
         Box::new(LaggingProjection {
             inner: SqliteProjectionStore::open(fs_lag.join("index.db")).unwrap(),
@@ -1673,7 +1675,8 @@ fn port_held_cooldown_persists_and_recovers_on_terminal_lag() {
             tripped: Arc::clone(&tripped),
         }),
         Box::new(SqliteCoordinationStore::open(fs_lag.join("queue.db")).unwrap()),
-    );
+    )
+    .unwrap();
     let mut eng_lag = launch::start_in_journal(
         rl_req(fs_lag.clone()),
         new_run("rl-lag"),
@@ -1702,6 +1705,8 @@ fn port_held_cooldown_persists_and_recovers_on_terminal_lag() {
 struct RolledBackProjection {
     inner: SqliteProjectionStore,
     in_route_fence: Arc<AtomicBool>,
+    target_type: EventType,
+    target_done: Arc<AtomicBool>,
     remaining_failures: Arc<AtomicUsize>,
     attempts: Arc<AtomicUsize>,
     fs_root: std::path::PathBuf,
@@ -1714,7 +1719,8 @@ impl ProjectionStore for RolledBackProjection {
         manifest: Option<&Value>,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        if self.in_route_fence.load(Ordering::SeqCst) {
+        let matches_target = envelopes.iter().any(|e| e.event_type == self.target_type);
+        if self.in_route_fence.load(Ordering::SeqCst) && matches_target {
             self.attempts.fetch_add(1, Ordering::SeqCst);
             let rem = self.remaining_failures.load(Ordering::SeqCst);
             if rem > 0 {
@@ -1733,6 +1739,7 @@ impl ProjectionStore for RolledBackProjection {
                 )));
             }
             self.in_route_fence.store(false, Ordering::SeqCst);
+            self.target_done.store(true, Ordering::SeqCst);
         }
         self.inner.apply_envelopes(run_id, manifest, envelopes)
     }
@@ -1747,6 +1754,8 @@ impl ProjectionStore for RolledBackProjection {
 struct SharedTxMarkerLog {
     log: FsEventLog,
     in_route_fence: Arc<AtomicBool>,
+    target_type: EventType,
+    target_done: Arc<AtomicBool>,
     return_landed: Arc<AtomicBool>,
     landed_hits: Arc<AtomicUsize>,
 }
@@ -1779,9 +1788,16 @@ impl EventLog for SharedTxMarkerLog {
         expected_head: (u64, &str),
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
+        if envelopes.iter().any(|e| e.event_type == self.target_type)
+            && self.target_type != EventType::EffectStarted
+            && !self.target_done.load(Ordering::SeqCst)
+        {
+            self.in_route_fence.store(true, Ordering::SeqCst);
+        }
         self.log
             .append_envelopes(run_id, expected_head, envelopes)?;
         if self.in_route_fence.load(Ordering::SeqCst)
+            && envelopes.iter().any(|e| e.event_type == self.target_type)
             && self.return_landed.swap(false, Ordering::SeqCst)
         {
             self.landed_hits.fetch_add(1, Ordering::SeqCst);
@@ -1827,8 +1843,10 @@ impl EventLog for SharedTxMarkerLog {
         _run_id: &str,
         routes: &[(&str, &str)],
     ) -> Result<(), StoreError> {
-        self.in_route_fence
-            .store(!routes.is_empty(), Ordering::SeqCst);
+        if self.target_type == EventType::EffectStarted {
+            self.in_route_fence
+                .store(!routes.is_empty(), Ordering::SeqCst);
+        }
         Ok(())
     }
     fn in_shared_fence_tx(&self, _run_id: &str) -> bool {
@@ -1925,6 +1943,7 @@ struct RouteFencedCase {
 fn setup_route_fenced_case(
     tag: &str,
     agent: &str,
+    target_type: EventType,
     remaining_failures: usize,
     return_landed: bool,
 ) -> RouteFencedCase {
@@ -1939,22 +1958,28 @@ fn setup_route_fenced_case(
     let attempts = Arc::new(AtomicUsize::new(0));
     let landed_hits = Arc::new(AtomicUsize::new(0));
     let in_fence = Arc::new(AtomicBool::new(false));
-    let journal: DynJournal = Journal::new(
+    let target_done = Arc::new(AtomicBool::new(false));
+    let journal: DynJournal = DynJournal::new(
         Box::new(SharedTxMarkerLog {
             log: FsEventLog::open(root.join("runs")).unwrap(),
             in_route_fence: Arc::clone(&in_fence),
+            target_type,
+            target_done: Arc::clone(&target_done),
             return_landed: Arc::new(AtomicBool::new(return_landed)),
             landed_hits: Arc::clone(&landed_hits),
         }),
         Box::new(RolledBackProjection {
             inner: SqliteProjectionStore::open(root.join("index.db")).unwrap(),
             in_route_fence: Arc::clone(&in_fence),
+            target_type,
+            target_done,
             remaining_failures: Arc::new(AtomicUsize::new(remaining_failures)),
             attempts: Arc::clone(&attempts),
             fs_root: root.clone(),
         }),
         Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
-    );
+    )
+    .unwrap();
     let engine = launch::resume_in_journal(
         launch_req(&ws, &bundle, root.clone()),
         &run_id,
@@ -1976,7 +2001,8 @@ fn setup_route_fenced_case(
 fn port_fenced_append_rolled_back_retries_without_treating_as_landed() {
     // Subcase A: transient FencedAppendRolledBack on a route-fenced retry append
     // (non-empty routes -> Journal::append_clear_fenced) retries once and completes.
-    let mut ok_case = setup_route_fenced_case("rb-ok", "s2b-rb-ok", 1, false);
+    let mut ok_case =
+        setup_route_fenced_case("rb-ok", "s2b-rb-ok", EventType::EffectStarted, 1, false);
     ok_case.engine.drive().unwrap();
     assert_eq!(
         ok_case.attempts.load(Ordering::SeqCst),
@@ -1993,7 +2019,8 @@ fn port_fenced_append_rolled_back_retries_without_treating_as_landed() {
 
     // Subcase B: persistent FencedAppendRolledBack on the route-fenced retry append
     // retries once and surfaces FencedAppendRolledBack without recording seq 6.
-    let mut err_case = setup_route_fenced_case("rb-err", "s2b-rb-err", 5, false);
+    let mut err_case =
+        setup_route_fenced_case("rb-err", "s2b-rb-err", EventType::EffectStarted, 5, false);
     let err = err_case.engine.drive().unwrap_err();
     assert!(
         matches!(
@@ -2015,7 +2042,8 @@ fn port_fenced_append_rolled_back_retries_without_treating_as_landed() {
 
     // Subcase C: FencedAppendLanded on a route-fenced append is accepted as
     // landed by Engine::append_clear_of without retrying and completes cleanly.
-    let mut landed_case = setup_route_fenced_case("rb-l", "s2b-rb-l", 0, true);
+    let mut landed_case =
+        setup_route_fenced_case("rb-l", "s2b-rb-l", EventType::EffectStarted, 0, true);
     landed_case.engine.drive().unwrap();
     assert_eq!(landed_case.landed_hits.load(Ordering::SeqCst), 1);
     assert!(
@@ -2025,4 +2053,43 @@ fn port_fenced_append_rolled_back_retries_without_treating_as_landed() {
             .len()
             > 5
     );
+
+    // Subcase D: transient and persistent FencedAppendRolledBack on the terminal
+    // EffectSucceeded retry once (not gated to EffectStarted).
+    let mut term_ok =
+        setup_route_fenced_case("rb-tok", "s2b-rb-tok", EventType::EffectSucceeded, 1, false);
+    term_ok.engine.drive().unwrap();
+    assert_eq!(
+        term_ok.attempts.load(Ordering::SeqCst),
+        2,
+        "must retry once on terminal EffectSucceeded FencedAppendRolledBack"
+    );
+    assert!(open_fs_journal(&term_ok.root)
+        .load_verified(&term_ok.run_id)
+        .unwrap()
+        .iter()
+        .any(|e| e.event_type == EventType::EffectSucceeded));
+
+    let mut term_err = setup_route_fenced_case(
+        "rb-terr",
+        "s2b-rb-terr",
+        EventType::EffectSucceeded,
+        5,
+        false,
+    );
+    let err_t = term_err.engine.drive().unwrap_err();
+    assert!(
+        matches!(
+            &err_t,
+            EngineError::Store(StoreError::FencedAppendRolledBack { run_id, .. })
+                if run_id == &term_err.run_id
+        ),
+        "expected FencedAppendRolledBack on terminal append, got: {err_t:?}"
+    );
+    assert_eq!(term_err.attempts.load(Ordering::SeqCst), 2);
+    assert!(!open_fs_journal(&term_err.root)
+        .load_verified(&term_err.run_id)
+        .unwrap()
+        .iter()
+        .any(|e| e.event_type == EventType::EffectSucceeded));
 }

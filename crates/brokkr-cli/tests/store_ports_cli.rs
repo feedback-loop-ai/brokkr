@@ -944,17 +944,18 @@ fn open_cli_op_fs_journal(
     name: &str,
 ) -> (std::path::PathBuf, String, brokkr_store::ports::DynJournal) {
     use brokkr_store::ports::{
-        FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
+        DynJournal, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore,
     };
 
     let fs_root = ws.path().join(name);
     std::fs::create_dir_all(&fs_root).unwrap();
     let fs_spec = format!("fs:{}", fs_root.display());
-    let journal: brokkr_store::ports::DynJournal = Journal::new(
+    let journal: brokkr_store::ports::DynJournal = DynJournal::new(
         Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
         Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
         Box::new(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap()),
-    );
+    )
+    .unwrap();
     (fs_root, fs_spec, journal)
 }
 

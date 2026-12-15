@@ -944,7 +944,8 @@ fn memory_journal_enforces_run_creation_and_duplicate_refusal() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let manifest = sample_manifest("ports-feature");
     journal.create_run("run-alpha", &manifest).unwrap();
     assert_eq!(journal.event_log().manifest("run-alpha").unwrap(), manifest);
@@ -973,7 +974,8 @@ fn memory_journal_chains_events_verifies_and_detects_tampering() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let manifest = sample_manifest("chain-test");
     journal.create_run("run-chain", &manifest).unwrap();
 
@@ -1040,7 +1042,8 @@ fn memory_journal_append_if_head_fences_seq_and_hash() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     journal
         .create_run("run-fence", &sample_manifest("fence"))
         .unwrap();
@@ -1119,7 +1122,8 @@ fn memory_journal_validates_seat_record_checkpoints() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     journal
         .create_run("run-seat", &sample_manifest("seat-check"))
         .unwrap();
@@ -1204,7 +1208,8 @@ fn journal_append_fence_enforces_version_intersection_when_manifest_and_started_
             MemEventLog::default(),
             MemProjectionStore::default(),
             MemCoordinationStore::default(),
-        );
+        )
+        .unwrap();
         journal
             .create_run(run_id, &manifest_for(manifest_engine))
             .unwrap();
@@ -1275,7 +1280,8 @@ fn memory_journal_export_import_round_trip_and_refusals() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let manifest = sample_manifest("portable");
     source.create_run("run-port", &manifest).unwrap();
     append_valid_checkpoint_flow(&source, "run-port", "portable");
@@ -1287,7 +1293,8 @@ fn memory_journal_export_import_round_trip_and_refusals() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let with_blank = format!("{exported}\n");
     let count = dest
         .import_ndjson("run-port", &manifest, &with_blank)
@@ -1331,7 +1338,8 @@ fn memory_journal_reindex_rebuilds_projections_from_event_log() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     journal
         .create_run("run-1", &sample_manifest("feat-1"))
         .unwrap();
@@ -1400,7 +1408,8 @@ fn memory_journal_coordination_enqueue_list_and_cooldowns() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let low = NewEntry {
         payload: r#"{"feature":"low"}"#,
         priority: 1,
@@ -1529,6 +1538,7 @@ fn sqlite_journal(store: &Store) -> Journal<SqlitePorts<'_>, SqlitePorts<'_>, Sq
         SqlitePorts::new(store),
         SqlitePorts::new(store),
     )
+    .unwrap()
 }
 
 fn sqlite_table_count(path: &std::path::Path, table: &str) -> i64 {
@@ -1760,7 +1770,8 @@ fn manifest_only_feature_round_trips_and_replay_preserves_known_feature() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     source.create_run("run-mo", &manifest).unwrap();
     source
         .append_event(
@@ -1780,7 +1791,8 @@ fn manifest_only_feature_round_trips_and_replay_preserves_known_feature() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     assert_eq!(
         mem_dest
             .import_ndjson("run-mo", &blank_sidecar, &exported)
@@ -1868,7 +1880,7 @@ fn empty_top_level_feature_imports_across_store_and_journal() {
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
     );
-    let mem_dest = Journal::new(log, proj, coord);
+    let mem_dest = Journal::new(log, proj, coord).unwrap();
     let imported = mem_dest
         .import_ndjson("run-empty-feat", &attested, &ndjson)
         .unwrap();

@@ -43,7 +43,8 @@ fn manifest_validation_refuses_non_object_and_non_string_engine() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
 
     let groups = [
         (
@@ -124,7 +125,8 @@ fn journal_refuses_invalid_run_started_and_attested_manifests() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let no_engine = json!({"feature": "legacy", "bundle_name": "self"});
     mem_journal.create_run("ok-no-eng", &no_engine).unwrap();
     ports
@@ -210,7 +212,7 @@ fn import_ndjson_enforces_adoption_gates_and_attested_manifest() {
     let dir = tempdir().unwrap();
     let store = Store::open(&dir.path().join("adopt.db")).unwrap();
     let ports = SqlitePorts::new(&store);
-    let journal = Journal::new(&ports, &ports, &ports);
+    let journal = Journal::new(&ports, &ports, &ports).unwrap();
     let sidecar = sample_manifest("sidecar");
 
     for bad_id in ["", "a/b", "..", "with space", "bidi\u{202E}id"] {
@@ -360,7 +362,8 @@ fn post_terminal_refusal_on_journal() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let manifest = sample_manifest("term");
     for (run_id, terminal_type, expected_status) in [
         ("term-done", EventType::RunCompleted, Status::Completed),
@@ -549,7 +552,8 @@ fn settled_members_validation_on_effect_failed_and_indeterminate() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     journal
         .create_run("v8-panel", &sample_manifest("v8-panel"))
         .unwrap();
@@ -620,7 +624,8 @@ fn seq_overflow_and_single_head_call_in_append_event() {
         counting,
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     journal
         .create_run("cnt-1", &sample_manifest("cnt"))
         .unwrap();
@@ -691,7 +696,8 @@ fn journal_refuses_tampered_prefix_and_foreign_run_streams() {
         &mem,
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     journal
         .create_run("run-a", &sample_manifest("alpha"))
         .unwrap();
@@ -920,7 +926,8 @@ fn post_commit_projection_lag_is_not_contention_and_heals_via_reindex() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let manifest = sample_manifest("heal-feat");
     mem_src.create_run("heal-1", &manifest).unwrap();
     mem_src
@@ -951,7 +958,8 @@ fn post_commit_projection_lag_is_not_contention_and_heals_via_reindex() {
         MemEventLog::default(),
         FailingProjectionStore::fail_once(MemProjectionStore::default()),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let err = dst_journal
         .import_ndjson("heal-1", &manifest, &ndjson)
         .unwrap_err();
@@ -987,7 +995,8 @@ fn post_commit_projection_lag_is_not_contention_and_heals_via_reindex() {
         FailingImportLog,
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     assert!(matches!(
         contended_journal.import_ndjson("heal-1", &manifest, &ndjson),
         Err(ImportError::Store(StoreError::Contended {
@@ -1003,7 +1012,8 @@ fn live_projection_uses_manifest_feature_fallback_before_reindex() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let ts = "2026-11-25T12:00:00Z";
     let manifest = sample_manifest("from-manifest");
     journal.create_run("feat-fallback", &manifest).unwrap();
@@ -1075,7 +1085,7 @@ fn append_checked_performs_o1_work_per_append_without_full_stream_reads() {
         override_run_ids: None,
     };
     let counting_proj = CountingProjectionStore::new(&proj);
-    let journal = Journal::new(log, counting_proj, &coord);
+    let journal = Journal::new(log, counting_proj, &coord).unwrap();
     let manifest = sample_manifest("scale-o1");
     journal.create_run("scale-1", &manifest).unwrap();
 

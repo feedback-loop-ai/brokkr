@@ -175,7 +175,8 @@ fn projection_lag_on_a_wait_append_keeps_the_marker_without_reading_the_head() {
         },
         super::MemProjectionStore::default(),
         SqliteCoordinationStore::open(tmp.path().join("queue.db")).unwrap(),
-    );
+    )
+    .unwrap();
     let (first, wait) = started_before_a_wait(journal.event_log(), run_id);
     journal
         .event_log()
@@ -516,7 +517,6 @@ struct SharedFenceLog {
     in_fence: std::sync::atomic::AtomicBool,
     prepared: std::sync::atomic::AtomicBool,
     poisoned: std::sync::atomic::AtomicBool,
-    bumped_routes: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 impl EventLog for SharedFenceLog {
@@ -597,11 +597,6 @@ impl EventLog for SharedFenceLog {
         self.poisoned
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    fn bump_route_epochs(&self, routes: &[(&str, &str)]) -> Result<(), StoreError> {
-        let mut g = self.bumped_routes.lock().unwrap();
-        g.extend(routes.iter().map(|&(p, r)| (p.to_string(), r.to_string())));
-        Ok(())
-    }
 }
 
 struct FailingSharedProj;
@@ -633,10 +628,9 @@ fn shared_fence_journal(
         in_fence: std::sync::atomic::AtomicBool::new(in_fence),
         prepared: std::sync::atomic::AtomicBool::new(false),
         poisoned: std::sync::atomic::AtomicBool::new(false),
-        bumped_routes: std::sync::Mutex::new(Vec::new()),
     };
     let coord = SqliteCoordinationStore::open(root.join("coord.db")).unwrap();
-    Journal::new(wrapped, FailingSharedProj, coord)
+    Journal::new(wrapped, FailingSharedProj, coord).unwrap()
 }
 
 #[test]
@@ -645,22 +639,44 @@ fn fenced_append_rolled_back_display_and_event_log_fence_defaults_and_forwarders
     use brokkr_core::envelope::EventType;
 
     let dir = tempfile::tempdir().unwrap();
+    use crate::ports::{
+        CoordinationStore, PortStoreIdentity, ProjectionStore, SqliteProjectionStore,
+    };
+
     let fs_log = FsEventLog::open(dir.path().join("fs")).unwrap();
+    assert_eq!(fs_log.store_identity(), PortStoreIdentity::Any);
     fs_log.prepare_route_fence("r", &[]).unwrap();
     assert!(!fs_log.in_shared_fence_tx("r"));
     fs_log.poison_shared_fence("r");
-    fs_log.bump_route_epochs(&[("p", "r")]).unwrap();
     let ref_log: &FsEventLog = &fs_log;
+    assert_eq!(EventLog::store_identity(&ref_log), PortStoreIdentity::Any);
     EventLog::prepare_route_fence(&ref_log, "r", &[]).unwrap();
     assert!(!EventLog::in_shared_fence_tx(&ref_log, "r"));
     EventLog::poison_shared_fence(&ref_log, "r");
-    EventLog::bump_route_epochs(&ref_log, &[("p", "r")]).unwrap();
     let boxed: Box<dyn EventLog + Send> =
         Box::new(FsEventLog::open(dir.path().join("fs2")).unwrap());
+    assert_eq!(boxed.store_identity(), PortStoreIdentity::Any);
     boxed.prepare_route_fence("r", &[]).unwrap();
     assert!(!boxed.in_shared_fence_tx("r"));
     boxed.poison_shared_fence("r");
-    boxed.bump_route_epochs(&[("p", "r")]).unwrap();
+
+    let proj = SqliteProjectionStore::open(dir.path().join("p.db")).unwrap();
+    let ref_proj: &SqliteProjectionStore = &proj;
+    assert_eq!(
+        ProjectionStore::store_identity(&ref_proj),
+        PortStoreIdentity::Any
+    );
+    let boxed_proj: Box<dyn ProjectionStore + Send> = Box::new(proj);
+    assert_eq!(boxed_proj.store_identity(), PortStoreIdentity::Any);
+
+    let coord = SqliteCoordinationStore::open(dir.path().join("c.db")).unwrap();
+    let ref_coord: &SqliteCoordinationStore = &coord;
+    assert_eq!(
+        CoordinationStore::store_identity(&ref_coord),
+        PortStoreIdentity::Any
+    );
+    let boxed_coord: Box<dyn CoordinationStore + Send> = Box::new(coord);
+    assert_eq!(boxed_coord.store_identity(), PortStoreIdentity::Any);
 
     let j = shared_fence_journal(dir.path(), "shared", true);
     let mf = serde_json::json!({"engine": "0.18.0", "feature": "f", "bundle_name": "b"});
@@ -735,10 +751,6 @@ fn apply_cooldowns_bumps_event_log_route_epochs_and_landed_display() {
     let _ = j
         .apply_cooldowns("r-rb", std::slice::from_ref(&wait_env))
         .unwrap();
-    assert_eq!(
-        *j.event_log().bumped_routes.lock().unwrap(),
-        vec![("openai".to_string(), "responses".to_string())]
-    );
     let landed_err = StoreError::FencedAppendLanded {
         envelope: Box::new(wait_env),
         source: Box::new(StoreError::UnknownHead { seq: 2 }),
@@ -746,5 +758,62 @@ fn apply_cooldowns_bumps_event_log_route_epochs_and_landed_display() {
     assert_eq!(
         landed_err.to_string(),
         "fenced append for run 'r-rb' committed at seq 2, but closing the coordination fence failed (unknown head: the run holds no event 2 with the hash given)"
+    );
+}
+
+#[test]
+fn journal_topology_checks_store_identity_and_display() {
+    use crate::ports::{check_port_topology, PortStoreIdentity};
+    use crate::TopologyRefusal;
+
+    let id_a = uuid::Uuid::new_v4();
+    let id_b = uuid::Uuid::new_v4();
+    check_port_topology(
+        PortStoreIdentity::Any,
+        PortStoreIdentity::Any,
+        PortStoreIdentity::Any,
+    )
+    .unwrap();
+    check_port_topology(
+        PortStoreIdentity::Owned(id_a),
+        PortStoreIdentity::Owned(id_a),
+        PortStoreIdentity::Owned(id_a),
+    )
+    .unwrap();
+    for bad in [
+        (
+            PortStoreIdentity::Owned(id_a),
+            PortStoreIdentity::Owned(id_b),
+            PortStoreIdentity::Owned(id_a),
+        ),
+        (
+            PortStoreIdentity::Owned(id_a),
+            PortStoreIdentity::Standalone,
+            PortStoreIdentity::Standalone,
+        ),
+        (
+            PortStoreIdentity::Standalone,
+            PortStoreIdentity::Standalone,
+            PortStoreIdentity::Standalone,
+        ),
+        (
+            PortStoreIdentity::Owned(id_a),
+            PortStoreIdentity::Any,
+            PortStoreIdentity::Any,
+        ),
+    ] {
+        let err = check_port_topology(bad.0, bad.1, bad.2).unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles)
+        ));
+    }
+    assert_eq!(
+        StoreError::from(TopologyRefusal::MixedStoreHandles).to_string(),
+        "mixed PostgreSQL store handles: event log, projection, and coordination must belong to one PgStore instance; nothing was written"
+    );
+    assert_eq!(
+        StoreError::from(TopologyRefusal::NestedRouteFence).to_string(),
+        "nested route fences on one thread are unsupported; nothing was written"
     );
 }

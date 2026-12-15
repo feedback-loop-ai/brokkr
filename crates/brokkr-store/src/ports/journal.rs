@@ -79,15 +79,6 @@ pub struct Journal<E, P, C> {
 }
 
 impl<E, P, C> Journal<E, P, C> {
-    /// Compose a journal facade over concrete storage port implementations.
-    pub fn new(event_log: E, projections: P, coordination: C) -> Self {
-        Self {
-            event_log,
-            projections,
-            coordination,
-        }
-    }
-
     /// Borrow the underlying event-log port.
     pub fn event_log(&self) -> &E {
         &self.event_log
@@ -105,6 +96,21 @@ impl<E, P, C> Journal<E, P, C> {
 }
 
 impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
+    /// Compose a journal facade over concrete storage port implementations,
+    /// refusing mixed PostgreSQL store handles with
+    /// [`crate::TopologyRefusal::MixedStoreHandles`].
+    pub fn new(event_log: E, projections: P, coordination: C) -> Result<Self, StoreError> {
+        super::check_port_topology(
+            event_log.store_identity(),
+            projections.store_identity(),
+            coordination.store_identity(),
+        )?;
+        Ok(Self {
+            event_log,
+            projections,
+            coordination,
+        })
+    }
     /// Admit a new run id, validate its manifest shape, and persist it in the
     /// event log.
     pub fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
@@ -251,9 +257,7 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         run_id: &str,
         envelopes: &[EventEnvelope],
     ) -> Result<u64, StoreError> {
-        let inserted = self.coordination.apply_cooldowns(run_id, envelopes)?;
-        self.bump_cooldown_route_epochs(envelopes)?;
-        Ok(inserted)
+        self.coordination.apply_cooldowns(run_id, envelopes)
     }
 
     /// Derive and idempotently persist provider cooldowns from committed
@@ -263,24 +267,7 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         run_id: &str,
         envelopes: &[EventEnvelope],
     ) -> Result<CooldownApply, StoreError> {
-        let applied = self
-            .coordination
-            .apply_cooldowns_counted(run_id, envelopes)?;
-        self.bump_cooldown_route_epochs(envelopes)?;
-        Ok(applied)
-    }
-
-    fn bump_cooldown_route_epochs(&self, envelopes: &[EventEnvelope]) -> Result<(), StoreError> {
-        let derived = super::extract_cooldowns(envelopes)?;
-        let routes_set: std::collections::BTreeSet<(&str, &str)> = derived
-            .iter()
-            .flat_map(|(_, _, rows)| rows.iter().map(|r| (r.provider.as_str(), r.route.as_str())))
-            .collect();
-        if routes_set.is_empty() {
-            return Ok(());
-        }
-        let routes: Vec<(&str, &str)> = routes_set.into_iter().collect();
-        self.event_log.bump_route_epochs(&routes)
+        self.coordination.apply_cooldowns_counted(run_id, envelopes)
     }
 
     /// Catch up provider cooldowns and resolve pending writer markers.

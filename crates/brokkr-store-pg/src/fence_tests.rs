@@ -265,12 +265,13 @@ fn pg_fenced_append_matches_server_identity_across_two_addresses() {
     let alias_url = srv.alias_url();
     assert_ne!(srv.url(), alias_url);
 
-    let store = PgStore::connect(&short_timeout_config(&srv.url())).unwrap();
-    let coord = PgCoordinationStore::connect(&short_timeout_config(&alias_url)).unwrap();
+    let ev_cfg = short_timeout_config(&srv.url());
+    let co_cfg = short_timeout_config(&alias_url);
+    let store = PgStore::connect_split(&ev_cfg, &ev_cfg, &co_cfg).unwrap();
     let (started, wait) = seed_fenced_wait_pair(&store, "run-alias", "openai", "responses");
 
     srv.db.lock().unwrap().advisory_xact_locks.clear();
-    coord
+    store
         .append_clear_fenced(
             "run-alias",
             &[("openai", "responses")],
@@ -292,7 +293,7 @@ fn pg_fenced_append_matches_server_identity_across_two_addresses() {
         store.head("run-alias").unwrap(),
         (wait.seq, wait.event_hash)
     );
-    assert!(coord
+    assert!(store
         .active_cooldowns("2026-12-10T00:00:02Z")
         .unwrap()
         .iter()
@@ -316,22 +317,23 @@ fn pg_unprepared_split_fence_fails_closed_and_never_queries_pg_control_system() 
     let srv = MockPgServer::start();
     let cfg_s1 = short_timeout_config(&format!("{}?search_path=s1", srv.url()));
     let cfg_s2 = short_timeout_config(&format!("{}?search_path=s2", srv.url()));
-    let coord_s1 = PgCoordinationStore::connect(&cfg_s1).unwrap();
-    let log_s2 = PgEventLog::connect(&cfg_s2).unwrap();
+    let _coord_s1 = PgCoordinationStore::connect(&cfg_s1).unwrap();
+    let _log_s2 = PgEventLog::connect(&cfg_s2).unwrap();
     let _proj_s2 = PgProjectionStore::connect(&cfg_s2).unwrap();
     let _store_rw = PgStore::connect(&srv.config()).unwrap();
     let _store_ro = PgStore::connect_read_only(&srv.config()).unwrap();
+    let split = PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1).unwrap();
 
-    let (started, wait) = seed_fenced_wait_pair(&log_s2, "run-unprep", "openai", "responses");
-    // Direct standalone port with a live split fence needs no manual prepare.
-    let ok = coord_s1
+    let (started, wait) = seed_fenced_wait_pair(&split, "run-unprep", "openai", "responses");
+    // Direct split PgStore prepares route epochs automatically at acquisition.
+    let ok = split
         .append_clear_fenced(
             "run-unprep",
             &[("openai", "responses")],
             now,
             &mut |_, _| Ok(Vec::new()),
             &mut || {
-                log_s2
+                split
                     .append_envelopes(
                         "run-unprep",
                         (started.seq, &started.event_hash),
@@ -343,15 +345,19 @@ fn pg_unprepared_split_fence_fails_closed_and_never_queries_pg_control_system() 
         .unwrap();
     assert_eq!(ok.seq, 2);
     assert_eq!(
-        log_s2.head("run-unprep").unwrap(),
+        split.head("run-unprep").unwrap(),
         (wait.seq, wait.event_hash)
     );
 
-    // A dead standalone fence still fails closed without manual preparation.
+    // A dead split fence whose successor bumps epoch refuses and writes nothing.
+    let split_dead = PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1).unwrap();
     let (started_dead, wait_dead) =
-        seed_fenced_wait_pair(&log_s2, "run-unprep-dead", "anthropic", "messages");
+        seed_fenced_wait_pair(&split_dead, "run-unprep-dead", "anthropic", "messages");
     let key_dead = route_advisory_key("anthropic", "messages");
-    let err = coord_s1
+    let cfg_s1_bg = cfg_s1.clone();
+    let cfg_s2_bg = cfg_s2.clone();
+    let env_bg = started_dead.clone();
+    let err = split_dead
         .append_clear_fenced(
             "run-unprep-dead",
             &[("anthropic", "messages")],
@@ -361,7 +367,23 @@ fn pg_unprepared_split_fence_fails_closed_and_never_queries_pg_control_system() 
                 let conn = srv.advisory_lock_holder(key_dead).unwrap();
                 srv.kill_connection(conn);
                 srv.wait_for_advisory_release(key_dead);
-                log_s2
+                let cfg1 = cfg_s1_bg.clone();
+                let cfg2 = cfg_s2_bg.clone();
+                let env_c = env_bg.clone();
+                std::thread::spawn(move || {
+                    let succ = PgStore::connect_split(&cfg2, &cfg2, &cfg1).unwrap();
+                    succ.append_clear_fenced(
+                        "run-unprep-succ",
+                        &[("anthropic", "messages")],
+                        now,
+                        &mut |_, _| Ok(Vec::new()),
+                        &mut || Ok(env_c.clone()),
+                    )
+                    .unwrap();
+                })
+                .join()
+                .unwrap();
+                split_dead
                     .append_envelopes(
                         "run-unprep-dead",
                         (started_dead.seq, &started_dead.event_hash),
@@ -373,7 +395,7 @@ fn pg_unprepared_split_fence_fails_closed_and_never_queries_pg_control_system() 
         .unwrap_err();
     assert!(matches!(err, StoreError::Io(_)), "{err:?}");
     assert_eq!(
-        log_s2.head("run-unprep-dead").unwrap(),
+        split_dead.head("run-unprep-dead").unwrap(),
         (started_dead.seq, started_dead.event_hash)
     );
     // Medium 1: pg_control_system() is never queried by any connect or fence path.
@@ -501,27 +523,39 @@ fn pg_fenced_non_wait_and_standalone_event_log_share_tx() {
         json!({"phase": "done"}),
         "2026-12-10T00:00:02Z",
     );
-    raw_coord
+    // Standalone PgCoordinationStore is refused at append_clear_fenced.
+    let err_standalone = raw_coord
         .append_clear_fenced(
             "run-nw",
             &[("openai", "responses")],
             now,
             &mut |_, _| Ok(Vec::new()),
-            &mut || {
-                raw_log
-                    .append_envelopes(
-                        "run-nw",
-                        (plain.seq, &plain.event_hash),
-                        std::slice::from_ref(&plain3),
-                    )
-                    .map(|()| plain3.clone())
-            },
+            &mut || unreachable!("standalone coord must refuse"),
         )
+        .unwrap_err();
+    assert!(matches!(
+        err_standalone,
+        StoreError::UnsupportedTopology(brokkr_store::TopologyRefusal::MixedStoreHandles)
+    ));
+
+    // PgStore::into_dyn_journal runs on the fence connection and bumps brokkr_fence_epochs.
+    let dyn_j = store_nw.into_dyn_journal();
+    dyn_j
+        .append_clear_fenced("run-nw", &[("openai", "responses")], now, &mut || {
+            dyn_j
+                .event_log()
+                .append_envelopes(
+                    "run-nw",
+                    (plain.seq, &plain.event_hash),
+                    std::slice::from_ref(&plain3),
+                )
+                .map(|()| plain3.clone())
+        })
         .unwrap();
-    let (coord_raw, event_raw, _) = srv_nw.fence_lock_connections();
+    let (coord_dyn, event_dyn, _) = srv_nw.fence_lock_connections();
     assert_eq!(
-        coord_raw, event_raw,
-        "standalone event log must run on fence connection"
+        coord_dyn, event_dyn,
+        "into_dyn_journal event log must run on fence connection"
     );
     assert_eq!(
         srv_nw.db.lock().unwrap().fence_epochs.get(&(
@@ -529,7 +563,7 @@ fn pg_fenced_non_wait_and_standalone_event_log_share_tx() {
             crate::fence_epochs::route_epoch_subject("openai", "responses"),
         )),
         Some(&2),
-        "direct standalone shared fence must also bump brokkr_fence_epochs"
+        "each PgStore fence acquisition bumps brokkr_fence_epochs once"
     );
     assert_eq!(raw_log.head("run-nw").unwrap(), (3, plain3.event_hash));
 }
@@ -693,7 +727,8 @@ fn pg_db_identity_parsing_and_error_branches() {
     let derived = brokkr_store::ports::extract_cooldowns(std::slice::from_ref(&wait)).unwrap();
     let mut closed = crate::PgClient::closed_placeholder();
     let err_closed =
-        crate::coordination::apply_derived_tx(&mut closed, "run-cd-err", &derived).unwrap_err();
+        crate::coordination::apply_derived_tx(&mut closed, None, "run-cd-err", &derived)
+            .unwrap_err();
     assert!(matches!(err_closed, StoreError::Io(_)), "{err_closed:?}");
 }
 
@@ -810,133 +845,80 @@ fn pg_high1_post_insert_cooldown_failure_poisons_shared_fence() {
 #[test]
 fn pg_high2_nested_fences_isolate_runs_and_routes() {
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
-    let key_a = route_advisory_key("openai", "responses");
-
-    // Subcase A: nested fences for run A and run B on the same database.
     let srv = MockPgServer::start();
     let cfg = short_timeout_config(&srv.url());
-    let store = PgStore::connect(&cfg).unwrap();
-    let coord_a = PgCoordinationStore::connect(&cfg).unwrap();
-    let coord_b = PgCoordinationStore::connect(&cfg).unwrap();
-    let (started_a, _) = seed_fenced_wait_pair(&store, "run-nested-a", "openai", "responses");
-    let (started_b, _) = seed_fenced_wait_pair(&store, "run-nested-b", "anthropic", "messages");
-    let plain_a = sealed_env(
-        "run-nested-a",
-        2,
-        &started_a.event_hash,
-        EventType::PhaseEntered,
-        json!({"phase": "work-a"}),
-        "2026-12-10T00:00:01Z",
-    );
-    let plain_b = sealed_env(
-        "run-nested-b",
-        2,
-        &started_b.event_hash,
-        EventType::PhaseEntered,
-        json!({"phase": "work-b"}),
-        "2026-12-10T00:00:01Z",
-    );
-
-    let mut inner_a_err: Option<StoreError> = None;
-    let outer_err = coord_a
+    let store_a = PgStore::connect(&cfg).unwrap();
+    let store_b = PgStore::connect(&cfg).unwrap();
+    let (started_a, _) = seed_fenced_wait_pair(&store_a, "run-nested-a", "openai", "responses");
+    let (_started_b, _) = seed_fenced_wait_pair(&store_b, "run-nested-b", "anthropic", "messages");
+    let err = store_a
         .append_clear_fenced(
             "run-nested-a",
             &[("openai", "responses")],
             now,
             &mut |_, _| Ok(Vec::new()),
             &mut || {
-                assert_eq!(store.head("run-nested-a")?.0, 1);
-                coord_b.append_clear_fenced(
+                store_b.append_clear_fenced(
                     "run-nested-b",
                     &[("anthropic", "messages")],
                     now,
                     &mut |_, _| Ok(Vec::new()),
-                    &mut || {
-                        let conn_a = srv
-                            .advisory_lock_holder(key_a)
-                            .expect("outer fence holds route A");
-                        srv.kill_connection(conn_a);
-                        srv.wait_for_advisory_release(key_a);
-                        inner_a_err = store
-                            .append_envelopes(
-                                "run-nested-a",
-                                (started_a.seq, &started_a.event_hash),
-                                std::slice::from_ref(&plain_a),
-                            )
-                            .err();
-                        store
-                            .append_envelopes(
-                                "run-nested-b",
-                                (started_b.seq, &started_b.event_hash),
-                                std::slice::from_ref(&plain_b),
-                            )
-                            .map(|()| plain_b.clone())
-                    },
+                    &mut || unreachable!("nested fence must refuse before callback"),
                 )?;
-                Ok(plain_a.clone())
+                Ok(started_a.clone())
             },
         )
         .unwrap_err();
-    assert!(
-        matches!(inner_a_err, Some(StoreError::Io(_))),
-        "{inner_a_err:?}"
-    );
-    assert!(matches!(outer_err, StoreError::Io(_)), "{outer_err:?}");
+    assert!(matches!(
+        err,
+        StoreError::UnsupportedTopology(brokkr_store::TopologyRefusal::NestedRouteFence)
+    ));
     let check = PgStore::connect(&cfg).unwrap();
     assert_eq!(check.head("run-nested-a").unwrap().0, 1);
-    assert_eq!(check.head("run-nested-b").unwrap().0, 2);
+    assert_eq!(check.head("run-nested-b").unwrap().0, 1);
 }
 
 #[test]
 fn pg_high2_nested_fences_isolate_routes_for_same_run() {
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
-    let key_a = route_advisory_key("openai", "responses");
     let srv_r = MockPgServer::start();
     let cfg_r = short_timeout_config(&srv_r.url());
     let store_r = PgStore::connect(&cfg_r).unwrap();
-    let coord_r1 = PgCoordinationStore::connect(&cfg_r).unwrap();
-    let coord_r2 = PgCoordinationStore::connect(&cfg_r).unwrap();
-    let (started_r, wait_r) =
-        seed_fenced_wait_pair(&store_r, "run-same-routes", "openai", "responses");
-    let mut route_err: Option<StoreError> = None;
-    let outer_r_err = coord_r1
+    let store_r2 = PgStore::connect(&cfg_r).unwrap();
+    let (started_r, _) = seed_fenced_wait_pair(&store_r, "run-same-routes", "openai", "responses");
+    let key_b = route_advisory_key("anthropic", "messages");
+    let err = store_r
         .append_clear_fenced(
             "run-same-routes",
             &[("openai", "responses")],
             now,
             &mut |_, _| Ok(Vec::new()),
             &mut || {
-                assert_eq!(store_r.head("run-same-routes")?.0, 1);
-                coord_r2.append_clear_fenced(
+                store_r2.append_clear_fenced(
                     "run-same-routes",
                     &[("anthropic", "messages")],
                     now,
                     &mut |_, _| Ok(Vec::new()),
-                    &mut || {
-                        let conn_r1 = srv_r
-                            .advisory_lock_holder(key_a)
-                            .expect("outer fence holds openai/responses");
-                        srv_r.kill_connection(conn_r1);
-                        srv_r.wait_for_advisory_release(key_a);
-                        route_err = store_r
-                            .append_envelopes(
-                                "run-same-routes",
-                                (started_r.seq, &started_r.event_hash),
-                                std::slice::from_ref(&wait_r),
-                            )
-                            .err();
-                        Ok(started_r.clone())
-                    },
+                    &mut || unreachable!("nested X+Y fence must refuse before taking inner locks"),
                 )?;
-                Ok(wait_r.clone())
+                Ok(started_r.clone())
             },
         )
         .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::UnsupportedTopology(brokkr_store::TopologyRefusal::NestedRouteFence)
+    ));
     assert!(
-        matches!(route_err, Some(StoreError::Io(_))),
-        "{route_err:?}"
+        srv_r
+            .db
+            .lock()
+            .unwrap()
+            .advisory_xact_locks
+            .iter()
+            .all(|&(_, k)| k != key_b),
+        "refused nested fence must not acquire inner route advisory lock"
     );
-    assert!(matches!(outer_r_err, StoreError::Io(_)), "{outer_r_err:?}");
     assert_eq!(
         PgStore::connect(&cfg_r)
             .unwrap()
@@ -949,8 +931,8 @@ fn pg_high2_nested_fences_isolate_routes_for_same_run() {
 
 #[test]
 fn pg_high4_distinct_role_revoked_insert_is_not_bypassed_in_fence() {
-    use crate::{PgError, PgEventLog, PgProjectionStore};
-    use brokkr_store::ports::{Journal, NewEvent};
+    use crate::PgError;
+    use brokkr_store::ports::NewEvent;
 
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
     let srv = MockPgServer::start();
@@ -962,11 +944,10 @@ fn pg_high4_distinct_role_revoked_insert_is_not_bypassed_in_fence() {
         "postgres://event_ro:pw@127.0.0.1:{}/brokkr",
         srv.port
     ));
-    let journal: brokkr_store::ports::DynJournal = Journal::new(
-        Box::new(PgEventLog::connect(&cfg_event).unwrap()),
-        Box::new(PgProjectionStore::connect(&cfg_event).unwrap()),
-        Box::new(PgCoordinationStore::connect(&cfg_coord).unwrap()),
-    );
+    let journal: brokkr_store::ports::DynJournal =
+        PgStore::connect_split(&cfg_event, &cfg_event, &cfg_coord)
+            .unwrap()
+            .into_dyn_journal();
     start_journal_run(&journal, "run-acl", "acl-check");
     srv.db
         .lock()
@@ -1089,18 +1070,15 @@ fn pg_high7_fenced_projection_failure_returns_rolled_back_not_lag() {
 
 #[test]
 fn pg_high7_split_topology_projection_failure_returns_projection_lag() {
-    use crate::{PgEventLog, PgProjectionStore};
-    use brokkr_store::ports::{Journal, NewEvent};
+    use brokkr_store::ports::NewEvent;
 
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
     let srv_c = MockPgServer::start();
     let cfg_s1 = short_timeout_config(&format!("{}?search_path=s1", srv_c.url()));
     let cfg_s2 = short_timeout_config(&format!("{}?search_path=s2", srv_c.url()));
-    let j_c: brokkr_store::ports::DynJournal = Journal::new(
-        Box::new(PgEventLog::connect(&cfg_s2).unwrap()),
-        Box::new(PgProjectionStore::connect(&cfg_s2).unwrap()),
-        Box::new(PgCoordinationStore::connect(&cfg_s1).unwrap()),
-    );
+    let j_c: brokkr_store::ports::DynJournal = PgStore::connect_split(&cfg_s2, &cfg_s2, &cfg_s1)
+        .unwrap()
+        .into_dyn_journal();
     start_journal_run(&j_c, "run-h7-split", "h7-split");
     srv_c
         .db
@@ -1235,4 +1213,46 @@ fn pg_live_proof_epoch_helpers_and_v4_to_v5_migration_edges() {
         .prepare_route_fence("no-fence-run", &[("openai", "responses")])
         .unwrap();
     assert!(!raw_log.in_shared_fence_tx("no-fence-run"));
+}
+
+#[test]
+fn pg_standalone_event_log_inside_store_fence_refuses_mixed_handles() {
+    use crate::PgEventLog;
+
+    let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
+    let srv = MockPgServer::start();
+    let cfg = short_timeout_config(&srv.url());
+    let store = PgStore::connect(&cfg).unwrap();
+    let raw_log = PgEventLog::connect(&cfg).unwrap();
+    let (started, _) = seed_fenced_wait_pair(&store, "run-mix-ev", "openai", "responses");
+    let plain = sealed_env(
+        "run-mix-ev",
+        2,
+        &started.event_hash,
+        EventType::PhaseEntered,
+        json!({"phase": "refused"}),
+        "2026-12-10T00:00:01Z",
+    );
+    let err = store
+        .append_clear_fenced(
+            "run-mix-ev",
+            &[("openai", "responses")],
+            now,
+            &mut |_, _| Ok(Vec::new()),
+            &mut || {
+                raw_log
+                    .append_envelopes(
+                        "run-mix-ev",
+                        (started.seq, &started.event_hash),
+                        std::slice::from_ref(&plain),
+                    )
+                    .map(|()| plain.clone())
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::UnsupportedTopology(brokkr_store::TopologyRefusal::MixedStoreHandles)
+    ));
+    assert_eq!(raw_log.head("run-mix-ev").unwrap(), (1, started.event_hash));
 }

@@ -246,8 +246,12 @@ pub(super) fn is_bump_epoch_sql(norm: &str) -> bool {
     norm.starts_with("INSERT INTO brokkr_fence_epochs (subject, epoch")
 }
 
+pub(super) fn is_update_epoch_cooldown_sql(norm: &str) -> bool {
+    norm.starts_with("UPDATE brokkr_fence_epochs SET cooldown_until")
+}
+
 pub(super) fn is_lock_epoch_share_sql(norm: &str) -> bool {
-    norm == "SELECT epoch FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE"
+    norm == "SELECT epoch, cooldown_until FROM brokkr_fence_epochs WHERE subject = $1 FOR SHARE"
 }
 
 pub(super) fn apply_bump_epoch(db: &mut MockDb, schema: &str, params: &[Option<String>]) -> SqlRes {
@@ -276,17 +280,58 @@ pub(super) fn apply_bump_epoch(db: &mut MockDb, schema: &str, params: &[Option<S
     ))
 }
 
+pub(super) fn apply_update_epoch_cooldown(
+    db: &mut MockDb,
+    schema: &str,
+    params: &[Option<String>],
+) -> SqlRes {
+    let subject = pstr(params, 0).to_string();
+    let candidate: i64 = pstr(params, 1).parse().expect("cooldown_until i64 param");
+    let key = (schema.to_string(), subject);
+    if db.fence_epochs.contains_key(&key) {
+        let entry = db.fence_cooldown_until.entry(key).or_insert(0);
+        if candidate > *entry {
+            *entry = candidate;
+        }
+        Ok((Vec::new(), "UPDATE 1".into()))
+    } else {
+        Ok((Vec::new(), "UPDATE 0".into()))
+    }
+}
+
 pub(super) fn apply_lock_epoch_share(
     db: &MockDb,
     schema: &str,
     params: &[Option<String>],
 ) -> SqlRes {
     let subject = pstr(params, 0).to_string();
+    let key = (schema.to_string(), subject);
     let rows = db
         .fence_epochs
-        .get(&(schema.to_string(), subject))
-        .map(|epoch| vec![vec![Some(epoch.to_string())]])
+        .get(&key)
+        .map(|epoch| {
+            let until = db.fence_cooldown_until.get(&key).copied().unwrap_or(0);
+            vec![vec![Some(epoch.to_string()), Some(until.to_string())]]
+        })
         .unwrap_or_default();
+    Ok((rows, "SELECT".into()))
+}
+
+pub(super) fn select_wait_events(db: &MockDb) -> SqlRes {
+    let rows = db
+        .events
+        .iter()
+        .filter(|(_, (ev_type, _, _, _, _))| {
+            ev_type == "effect/failed" || ev_type == "effect/indeterminate"
+        })
+        .map(|((run_id, seq), (_, _, _, _, env_json))| {
+            vec![
+                Some(run_id.clone()),
+                Some(seq.to_string()),
+                Some(env_json.clone()),
+            ]
+        })
+        .collect();
     Ok((rows, "SELECT".into()))
 }
 
@@ -367,4 +412,41 @@ impl Drop for MultiTargetProxy {
         let _ = TcpStream::connect(("127.0.0.1", self.port));
         let _ = self.handle.take().expect("proxy thread").join();
     }
+}
+
+pub(super) fn exec_fence_epoch_query(
+    db_arc: &Arc<Mutex<MockDb>>,
+    locks: &(Mutex<super::LockTable>, Condvar),
+    conn_id: u64,
+    tx: &mut super::ConnTx,
+    schema: &str,
+    norm: &str,
+    params: &[Option<String>],
+) -> SqlRes {
+    let is_bump = is_bump_epoch_sql(norm);
+    let is_update = is_update_epoch_cooldown_sql(norm);
+    let exclusive = is_bump || is_update;
+    let subject = pstr(params, 0).to_string();
+    acquire_epoch_lock(
+        locks,
+        conn_id,
+        (schema.to_string(), subject),
+        exclusive,
+        super::MOCK_LOCK_TIMEOUT,
+    );
+    let mut db = db_arc.lock().unwrap();
+    super::capture_rollback_base(&mut db, tx, !exclusive);
+    let res = if is_bump {
+        apply_bump_epoch(&mut db, schema, params)
+    } else if is_update {
+        apply_update_epoch_cooldown(&mut db, schema, params)
+    } else {
+        apply_lock_epoch_share(&db, schema, params)
+    };
+    let hook = super::take_unlocked_hook(&mut db, norm);
+    drop(db);
+    if let Some(hook) = hook {
+        hook();
+    }
+    res
 }
