@@ -1303,3 +1303,23 @@ fn sync_pending_relay_preflights_upstream_session_routing_before_first_chunk_com
         .preflight_sync_cooldowns(&runs[1..])
         .unwrap();
 }
+
+#[test]
+fn the_label_of_a_live_run_lock_must_match_its_issued_subject() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = local_server(&dir);
+    let (issued, closed) =
+        server.insert_checked_lock_for_test(LockSubject::Run("original".into()), || true);
+    let mut other = issued.clone();
+    other.subject = LockSubject::Run("other".into());
+    let (status, body) = whole(server.answer_proved(&Request {
+        path: "/v1/event-log/run-metadata".into(),
+        token: Some(super::secret(Scope::Worker).into_bytes()),
+        locks: vec![&other],
+        body: br#"{"run_id":"other"}"#.to_vec(),
+    }));
+    assert_eq!(status, Status::Conflict);
+    let refusal = serde_json::from_str::<WireError>(&body).unwrap();
+    assert_eq!(refusal, WireError::lock_lost());
+    assert!(!closed.load(Ordering::SeqCst));
+}
