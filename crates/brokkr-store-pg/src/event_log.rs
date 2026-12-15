@@ -249,7 +249,7 @@ pub(crate) fn append_envelopes(
     envelopes: &[EventEnvelope],
     colocated_coordination: bool,
 ) -> Result<(), StoreError> {
-    crate::fence_epochs::append_fenced_envelopes(
+    crate::fence_epochs::append_fenced_envelopes(crate::fence_epochs::AppendEnvelopesReq {
         client,
         config,
         identity,
@@ -257,7 +257,7 @@ pub(crate) fn append_envelopes(
         expected_head,
         envelopes,
         colocated_coordination,
-    )
+    })
 }
 
 pub(crate) fn append_envelopes_tx(

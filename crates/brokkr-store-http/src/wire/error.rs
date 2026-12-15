@@ -439,21 +439,41 @@ impl From<WireManifestRefusal> for ManifestRefusal {
 #[serde(transparent)]
 pub(crate) struct WireEnvelope(pub(crate) Box<EventEnvelope>);
 
+type WireEnvelopeKey<'a> = (
+    &'a str,
+    u64,
+    &'a str,
+    u32,
+    EventType,
+    &'a serde_json::Value,
+    Option<&'a str>,
+    &'a str,
+    Option<&'a str>,
+    &'a str,
+    &'a str,
+    &'a str,
+);
+
+fn wire_envelope_key(env: &EventEnvelope) -> WireEnvelopeKey<'_> {
+    (
+        &env.run_id,
+        env.seq,
+        &env.event_id,
+        env.event_schema_version,
+        env.event_type,
+        &env.payload,
+        env.causation_id.as_deref(),
+        &env.correlation_id,
+        env.attempt_id.as_deref(),
+        &env.recorded_at,
+        &env.previous_hash,
+        &env.event_hash,
+    )
+}
+
 impl PartialEq for WireEnvelope {
     fn eq(&self, other: &Self) -> bool {
-        let (a, b) = (&*self.0, &*other.0);
-        a.run_id == b.run_id
-            && a.seq == b.seq
-            && a.event_id == b.event_id
-            && a.event_schema_version == b.event_schema_version
-            && a.event_type == b.event_type
-            && a.payload == b.payload
-            && a.causation_id == b.causation_id
-            && a.correlation_id == b.correlation_id
-            && a.attempt_id == b.attempt_id
-            && a.recorded_at == b.recorded_at
-            && a.previous_hash == b.previous_hash
-            && a.event_hash == b.event_hash
+        wire_envelope_key(&self.0) == wire_envelope_key(&other.0)
     }
 }
 

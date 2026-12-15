@@ -523,6 +523,14 @@ fn pg_fenced_non_wait_and_standalone_event_log_share_tx() {
         coord_raw, event_raw,
         "standalone event log must run on fence connection"
     );
+    assert_eq!(
+        srv_nw.db.lock().unwrap().fence_epochs.get(&(
+            "public".to_string(),
+            crate::fence_epochs::route_epoch_subject("openai", "responses"),
+        )),
+        Some(&2),
+        "direct standalone shared fence must also bump brokkr_fence_epochs"
+    );
     assert_eq!(raw_log.head("run-nw").unwrap(), (3, plain3.event_hash));
 }
 

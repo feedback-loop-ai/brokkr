@@ -13,7 +13,7 @@ use brokkr_store::ports::{
     checked_seq, cooldown_time_of, cooldown_until_second, extract_cooldowns, parse_clock,
     validate_cooldown_envelopes, validate_run_id, CooldownApply, CooldownBatch, VerifiedRun,
 };
-use brokkr_store::{Cooldown, Cooling, QueueRefusal, StoreError, UnwrittenHold};
+use brokkr_store::{Cooldown, Cooling, StoreError};
 
 use crate::error::PgError;
 use crate::fence::{ActiveFenceTxGuard, PgHandleIdentity};
@@ -456,12 +456,7 @@ pub(crate) fn append_clear_fenced(
                 .copied()
                 .find(|(p, r)| active.iter().any(|c| c.provider == *p && c.route == *r))
             {
-                return Err(QueueRefusal::StartHeld(Box::new(UnwrittenHold {
-                    run_id: run_id.to_string(),
-                    provider: provider.to_string(),
-                    route: route.to_string(),
-                }))
-                .into());
+                return Err(crate::fence_epochs::start_held(run_id, provider, route));
             }
             let guard = ActiveFenceTxGuard::enter(run_id, &sorted, at, Arc::clone(identity), tx);
             guard.finish_outcome(append(), &mut deferred, &mut split_committed)
