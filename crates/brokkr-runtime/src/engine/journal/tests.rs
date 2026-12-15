@@ -932,7 +932,7 @@ fn run_fenced_terminal_case(
     start_port_run(&mut store, run_id, run_id);
     let head = store.load(run_id).unwrap().pop().unwrap();
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
-    let payload = json!({"effect_id": "fx-term", "result": {"ok": true}});
+    let payload = json!({"effect_id": "fx-term", "result": {"result": "complete"}});
     let ask = FencedAppendAsk {
         run_id,
         expected_head: Some((head.seq, &head.event_hash)),
