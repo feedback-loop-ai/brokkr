@@ -40,16 +40,8 @@ enum Root {
     /// Resume an existing run under its exact pinned bundle.
     #[command(group(ArgGroup::new("delivery").args(["bundle", "recipe"])))]
     Resume(ResumeArgs),
-    /// Watch a run live: redraw the graph, seats, last ruling and seat
-    /// activity whenever the journal head moves; exit when the run
-    /// reaches a terminal status. Read-only, like every other readout.
-    Watch(WatchArgs),
-    /// Explore runs interactively in the terminal: the fleet as a
-    /// navigable table, one run's phase graph, seats and decision
-    /// trail, and one seat's own checkpoint and session stream.
-    /// Read-only like every other readout — it issues
-    /// no operator commands and writes nothing to the journal.
-    Tui(TuiArgs),
+    #[command(flatten)]
+    RunViews(RunViews),
     /// Verify tools, drivers, the workspace database, and optionally a
     /// bundle, without executing any agent.
     Doctor(DoctorArgs),
@@ -93,6 +85,30 @@ enum Root {
     },
     #[command(flatten)]
     Engine(EngineCmd),
+}
+
+/// Interactive views on the same live run data.
+#[derive(Subcommand)]
+enum RunViews {
+    /// Watch a run live: redraw the graph, seats, last ruling and seat
+    /// activity whenever the journal head moves; exit when the run
+    /// reaches a terminal status. Read-only, like every other readout.
+    Watch(WatchArgs),
+    /// Explore runs interactively in the terminal: the fleet as a
+    /// navigable table, one run's phase graph, seats and decision
+    /// trail, and one seat's own checkpoint and session stream.
+    /// Read-only like every other readout — it issues
+    /// no operator commands and writes nothing to the journal.
+    Tui(TuiArgs),
+}
+
+impl From<RunViews> for Cmd {
+    fn from(view: RunViews) -> Self {
+        match view {
+            RunViews::Watch(args) => Self::Watch(args),
+            RunViews::Tui(args) => Self::Tui(args),
+        }
+    }
 }
 
 // These adjacent roots share a fold so the root match stays within its ceiling.
@@ -349,8 +365,7 @@ impl From<Root> for Cmd {
             Root::Init(args) => Cmd::Init(args),
             Root::Run(args) => Cmd::Run(args),
             Root::Resume(args) => Cmd::Resume(args),
-            Root::Watch(args) => Cmd::Watch(args),
-            Root::Tui(args) => Cmd::Tui(args),
+            Root::RunViews(view) => view.into(),
             Root::Doctor(args) => Cmd::Doctor(args),
             Root::Serve(args) => Cmd::Serve(args),
             Root::Completions(args) => Cmd::Grouped(GroupedCmd::Completions(args)),

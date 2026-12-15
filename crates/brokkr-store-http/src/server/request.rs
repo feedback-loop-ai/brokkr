@@ -125,19 +125,9 @@ impl<B: Send> Server<B> {
                 return self.preflight_sync_locks(backend, locks, targets, &runs);
             }
         }
-        let work = match decoded {
-            DecodedOp::Lock(lock_op) => {
-                return self.answer_lock(backend, lock_op, body);
-            }
-            DecodedOp::Log(op) => WorkOp::Log(op),
-            DecodedOp::Projection(op) => WorkOp::Projection(op),
-            DecodedOp::Claim(op) => WorkOp::Claim(op),
-            DecodedOp::AdoptPort(req) => WorkOp::AdoptPort(req),
-            DecodedOp::SpawnPort(req) => WorkOp::SpawnPort(req),
-            DecodedOp::Entry(op) => WorkOp::Entry(op),
-            DecodedOp::Cooldown(op) => WorkOp::Cooldown(op),
-            DecodedOp::SyncPending(_) => WorkOp::SyncPending,
-            DecodedOp::Lift(op) => WorkOp::Lift(op),
+        let work = match WorkOp::try_from(decoded) {
+            Ok(work) => work,
+            Err(lock_op) => return self.answer_lock(backend, lock_op, body),
         };
         if subjects.as_ref().is_some_and(|s| s.dispatch) && !backend.verify_dispatch_guard() {
             return Reply::json(Status::Conflict, &WireError::lock_lost());
@@ -255,4 +245,25 @@ fn check_subjects(
         lost.check_run(run)?;
     }
     Ok(())
+}
+
+/// A lock operation owns its connection. Every other operation uses the
+/// ordinary request / reply dispatch path.
+impl TryFrom<DecodedOp> for WorkOp {
+    type Error = crate::op::LockOp;
+
+    fn try_from(decoded: DecodedOp) -> Result<Self, Self::Error> {
+        Ok(match decoded {
+            DecodedOp::Lock(lock_op) => return Err(lock_op),
+            DecodedOp::Log(op) => WorkOp::Log(op),
+            DecodedOp::Projection(op) => WorkOp::Projection(op),
+            DecodedOp::Claim(op) => WorkOp::Claim(op),
+            DecodedOp::AdoptPort(req) => WorkOp::AdoptPort(req),
+            DecodedOp::SpawnPort(req) => WorkOp::SpawnPort(req),
+            DecodedOp::Entry(op) => WorkOp::Entry(op),
+            DecodedOp::Cooldown(op) => WorkOp::Cooldown(op),
+            DecodedOp::SyncPending(_) => WorkOp::SyncPending,
+            DecodedOp::Lift(op) => WorkOp::Lift(op),
+        })
+    }
 }

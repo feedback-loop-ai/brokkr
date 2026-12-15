@@ -103,13 +103,13 @@ fn resolve_dispatch_port(
 fn once(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
     if let Some(target) = resolve_dispatch_port(
         workspace,
-        args.store.as_deref(),
-        args.secrets_file.as_deref(),
-        &mut args.journal,
+        args.target.store.as_deref(),
+        args.target.secrets_file.as_deref(),
+        &mut args.target.journal,
     )? {
         return ports::once(&target, out);
     }
-    let (journal, journals) = admission_target(workspace, args.journal)?;
+    let (journal, journals) = admission_target(workspace, args.target.journal)?;
     let (journal, binary, mut store, held) = taken(journal)?;
     let seams = Seams {
         stands: || binary.stands(),
@@ -166,14 +166,14 @@ fn standing(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> R
     let every = Duration::from_secs(args.every);
     if let Some(target) = resolve_dispatch_port(
         workspace,
-        args.store.as_deref(),
-        args.secrets_file.as_deref(),
-        &mut args.journal,
+        args.target.store.as_deref(),
+        args.target.secrets_file.as_deref(),
+        &mut args.target.journal,
     )? {
         return ports::standing(every, &target, out);
     }
     let stop = stopping()?;
-    let (journal, journals) = admission_target(workspace, args.journal)?;
+    let (journal, journals) = admission_target(workspace, args.target.journal)?;
     let (journal, binary, mut store, held) = taken(journal)?;
     let drivers = RefCell::new(Drivers::new());
     let mut spawn = |spawn: &Spawn| {
@@ -412,22 +412,20 @@ fn lead() -> std::io::Result<()> {
 fn drive(
     workspace: &Path,
     DriveArgs {
-        mut journal,
-        store,
-        secrets_file,
+        mut target,
         entry,
         claim,
     }: DriveArgs,
 ) -> Result<ExitCode> {
     if let Some(target) = resolve_dispatch_port(
         workspace,
-        store.as_deref(),
-        secrets_file.as_deref(),
-        &mut journal,
+        target.store.as_deref(),
+        target.secrets_file.as_deref(),
+        &mut target.journal,
     )? {
         return ports::drive(&target, entry, claim);
     }
-    let journal = journal.journal(workspace)?;
+    let journal = target.journal.journal(workspace)?;
     let (request, run) = dispatch::driven(&journal, EntryId(entry), claim, host_path())?;
     let mut engine = launch::resume(request, &run)?;
     drive_to_end(&mut engine, Engine::drive)

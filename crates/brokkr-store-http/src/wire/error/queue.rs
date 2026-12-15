@@ -90,21 +90,23 @@ impl From<WireHold> for Box<UnwrittenHold> {
 /// A queue refusal on the wire: an entry command's, a claim's, or its
 /// text.
 pub(super) fn wire_of(refusal: QueueRefusal) -> WireError {
-    if matches!(refusal, QueueRefusal::ProbeHoldUnsettled(_)) {
-        return WireError::Core(WireCoreRefusal::ProbeHoldUnserved);
-    }
-    let core = entry_of(refusal)
-        .map(WireCoreRefusal::Entry)
-        .or_else(|refusal| claim_of(refusal).map(WireCoreRefusal::Claim))
-        .unwrap_or_else(|refusal| WireCoreRefusal::Other {
-            message: StoreError::Queue(refusal).to_string(),
-        });
+    let core = match refusal {
+        QueueRefusal::ProbeHoldUnsettled(_) => WireCoreRefusal::ProbeHoldUnserved,
+        QueueRefusal::InvalidRealmName(name) => {
+            WireCoreRefusal::Entry(WireEntryRefusal::InvalidRealmName(name))
+        }
+        other => entry_of(other)
+            .map(WireCoreRefusal::Entry)
+            .or_else(|refusal| claim_of(refusal).map(WireCoreRefusal::Claim))
+            .unwrap_or_else(|refusal| WireCoreRefusal::Other {
+                message: StoreError::Queue(refusal).to_string(),
+            }),
+    };
     WireError::Core(core)
 }
 
 fn entry_of(refusal: QueueRefusal) -> Result<WireEntryRefusal, QueueRefusal> {
     Ok(match refusal {
-        QueueRefusal::InvalidRealmName(name) => WireEntryRefusal::InvalidRealmName(name),
         QueueRefusal::UnknownEntry(id) => WireEntryRefusal::UnknownEntry(id.0),
         QueueRefusal::UnknownWait(id) => WireEntryRefusal::UnknownWait(id.0),
         QueueRefusal::DuplicateWait(id) => WireEntryRefusal::DuplicateWait(id.0),

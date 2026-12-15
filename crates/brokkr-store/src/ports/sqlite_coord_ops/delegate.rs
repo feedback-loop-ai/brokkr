@@ -154,9 +154,7 @@ macro_rules! delegate_sqlite_coordination_common {
             append: super::ClearAppend<'_>,
         ) -> Result<brokkr_core::envelope::EventEnvelope, crate::StoreError> {
             self.$method().append_clear_fenced_checked(
-                run_id,
-                routes,
-                now,
+                (run_id, routes, now),
                 load_pending,
                 check_lock,
                 append,
