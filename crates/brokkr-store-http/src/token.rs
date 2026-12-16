@@ -22,7 +22,7 @@ pub enum Scope {
 
 impl Scope {
     /// The spelling used in the operator's token file.
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Read => "read",
             Self::Worker => "worker",

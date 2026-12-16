@@ -290,7 +290,7 @@ fn pg_list_runs(store: &dyn EventLog) -> Result<Vec<ListedPortRun>, StoreError> 
 /// Distinguish per-run stored-data/corruption errors (surfaced as quarantine
 /// rows in `runs`) from backend/transport/security/contention failures (which
 /// must abort the command).
-fn is_quarantinable_run_error(err: &StoreError) -> bool {
+pub(super) fn is_quarantinable_run_error(err: &StoreError) -> bool {
     match err {
         StoreError::Damaged { .. }
         | StoreError::Unparsed { .. }

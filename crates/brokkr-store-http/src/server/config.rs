@@ -35,7 +35,7 @@ impl ServerConfig {
     }
 
     /// The largest request body the server reads, in bytes.
-    pub fn body_max(&self) -> usize {
+    pub(crate) fn body_max(&self) -> usize {
         self.body_max.get()
     }
 

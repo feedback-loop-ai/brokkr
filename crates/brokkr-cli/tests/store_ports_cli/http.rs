@@ -1445,7 +1445,7 @@ fn assert_sqlite_only_and_serve_parse_secrets_file(
         "serve must parse --secrets-file: {serve_err}"
     );
     assert!(
-        serve_err.contains("serve requires a journal on this host or PostgreSQL"),
+        serve_err.contains("serve does not accept --secrets-file"),
         "{serve_err}"
     );
 }

@@ -46,7 +46,6 @@ pub brokkr_store_http::Scope::Admin
 pub brokkr_store_http::Scope::Read
 pub brokkr_store_http::Scope::Worker
 impl brokkr_store_http::Scope
-pub fn brokkr_store_http::Scope::name(self) -> &'static str
 pub fn brokkr_store_http::Scope::parse(&str) -> core::option::Option<brokkr_store_http::Scope>
 pub struct brokkr_store_http::Endpoint
 impl brokkr_store_http::Endpoint
@@ -144,7 +143,6 @@ pub brokkr_store_http::ServerConfig::connections_max: usize
 pub brokkr_store_http::ServerConfig::read_wait: core::time::Duration
 pub brokkr_store_http::ServerConfig::tokens: alloc::vec::Vec<(brokkr_store_http::Scope, brokkr_store_http::Token)>
 impl brokkr_store_http::ServerConfig
-pub fn brokkr_store_http::ServerConfig::body_max(&self) -> usize
 pub fn brokkr_store_http::ServerConfig::new(alloc::vec::Vec<(brokkr_store_http::Scope, brokkr_store_http::Token)>) -> brokkr_store_http::ServerConfig
 pub fn brokkr_store_http::ServerConfig::with_body_max(self, usize) -> core::result::Result<Self, brokkr_store_http::HttpStoreError>
 pub struct brokkr_store_http::Token(_)

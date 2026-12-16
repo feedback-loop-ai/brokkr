@@ -152,3 +152,50 @@ fn http_targets_are_validated_before_the_token_is_resolved() {
         ));
     }
 }
+
+#[test]
+fn http_connect_refuses_bad_or_empty_ca_and_unresolvable_secrets() {
+    use crate::store_target::http::{self, ClientError};
+    use crate::tests::env_guard::EnvGuard;
+    use brokkr_hands::secret::{store_set, STORE_TOKEN_NAME};
+    use brokkr_store_http::Endpoint;
+
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = dir.path().join("secrets.env");
+    assert_eq!(
+        store_set(&secrets, STORE_TOKEN_NAME, "token-0123456789").unwrap(),
+        None
+    );
+    let endpoint = Endpoint::parse("https://journal.example.net/").unwrap();
+    let bad = dir.path().join("bad.pem");
+    std::fs::write(
+        &bad,
+        "-----BEGIN CERTIFICATE-----\nnot base64!!\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    let empty = dir.path().join("empty.pem");
+    std::fs::write(&empty, "").unwrap();
+
+    let mut env = EnvGuard::lock();
+    env.set("BROKKR_STORE_CA", &bad);
+    let err = http::connect(dir.path(), &endpoint, Some(&secrets)).unwrap_err();
+    assert!(
+        matches!(&err, ClientError::Ca { path, .. } if path == &bad),
+        "expected Ca naming the bad bundle, got {err:?}"
+    );
+    env.set("BROKKR_STORE_CA", &empty);
+    let err = http::connect(dir.path(), &endpoint, Some(&secrets)).unwrap_err();
+    assert!(
+        matches!(&err, ClientError::EmptyCa(path) if path == &empty),
+        "expected EmptyCa naming the empty bundle, got {err:?}"
+    );
+    env.remove("BROKKR_STORE_CA");
+
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(workspace.path().join(".brokkr/state/secrets.env")).unwrap();
+    let err = http::connect(workspace.path(), &endpoint, None).unwrap_err();
+    assert!(
+        matches!(err, ClientError::Placement(_)),
+        "expected Placement refusal for a directory at the workspace store, got {err:?}"
+    );
+}

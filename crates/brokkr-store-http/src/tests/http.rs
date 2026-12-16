@@ -256,6 +256,13 @@ fn a_request_the_server_cannot_read_whole_is_refused_by_its_status() {
     let answer = served.raw(&post("/v1/event-log/head", Some(&admin), r#"{"body":{}}"#));
     assert_eq!(status(&answer), "400");
     assert!(answer.contains("the request body is not this operation's: missing field `run_id`"));
+    let answer = served.raw(&post(
+        "/v1/lock/run",
+        Some(&bearer(Scope::Worker)),
+        r#"{"body":{}}"#,
+    ));
+    assert_eq!(status(&answer), "400");
+    assert!(answer.contains("the request body is not this operation's: missing field `run_id`"));
 }
 
 #[test]

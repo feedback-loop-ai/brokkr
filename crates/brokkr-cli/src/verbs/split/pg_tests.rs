@@ -363,6 +363,10 @@ fn migrate_source_and_dest_parsing_and_refusals() {
         parse_migrate_source("postgres://u@h/db"),
         Err(SplitError::UnsupportedMigration(_))
     ));
+    assert!(matches!(
+        parse_migrate_source("https://journal.example.net/"),
+        Err(SplitError::UnsupportedMigration(_))
+    ));
 
     assert!(matches!(
         parse_migrate_dest("postgresql://u@h/db", None),
@@ -376,6 +380,10 @@ fn migrate_source_and_dest_parsing_and_refusals() {
     assert!(matches!(
         parse_migrate_dest("fs:/tmp/out", None),
         Ok(MigrateDest::Fs(_))
+    ));
+    assert!(matches!(
+        parse_migrate_dest("https://journal.example.net/", None),
+        Err(SplitError::UnsupportedMigration(_))
     ));
     assert!(matches!(
         parse_migrate_dest("fs:", None),

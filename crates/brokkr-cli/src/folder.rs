@@ -555,9 +555,8 @@ fn in_state(state: Option<PathBuf>, name: &str) -> PathBuf {
 pub(crate) fn workspace_secrets(workspace: &Path) -> Result<PathBuf, FolderError> {
     let layout = Layout::discover(workspace)?;
     let state = match layout.state(false) {
-        Ok(state) => state,
         Err(FolderError::Places(PlacesError::NoPlace { .. })) => None,
-        Err(refused) => return Err(refused),
+        other => other?,
     };
     if let Some(ref dir) = state {
         let candidate = dir.join(SECRETS);

@@ -25,6 +25,9 @@ mod store_sql;
 pub(crate) mod wire_frame;
 pub(crate) mod worktree_sql;
 
+#[cfg(test)]
+mod tests;
+
 use crate::PgConfig;
 use connection::accept_loop;
 use lock_table::{
@@ -202,6 +205,7 @@ pub struct MockDb {
     pub force_next_error: Option<(String, String)>,
     pub close_after_next_commit: usize,
     pub force_insert_event_error: Option<(String, String)>,
+    pub force_coord_binding_error: Option<(String, String)>,
     pub force_empty_returning: bool,
     pub force_zero_cooldown_insert: bool,
     pub default_repeatable_read: bool,
@@ -303,8 +307,7 @@ impl MockPgServer {
     }
 
     pub fn alias_url(&self) -> String {
-        let listener = TcpListener::bind("[::1]:0")
-            .or_else(|_| TcpListener::bind("127.0.0.1:0"))
+        let listener = fence_sql::bind_alias_with(|| TcpListener::bind("[::1]:0"))
             .expect("bind mock pg alias");
         listener.set_nonblocking(true).expect("nonblocking alias");
         let addr = listener.local_addr().unwrap();
@@ -501,9 +504,9 @@ impl MockPgServer {
                 .map(|(_, &(owner, _))| owner)
                 .collect();
             for owner in &owners {
-                if let Some(stream) = table.session_streams.get(owner) {
+                let _ = table.session_streams.get(owner).map(|stream| {
                     let _ = stream.shutdown(std::net::Shutdown::Both);
-                }
+                });
             }
             owners
         };
@@ -641,7 +644,7 @@ pub(super) fn exec_binding_or_ddl(
     params: &[Option<String>],
 ) -> Option<SqlRes> {
     let active_schema =
-        schema_sql::resolved_schema(db, schema_override).unwrap_or_else(|| "public".into());
+        schema_sql::resolved_schema(db, schema_override).unwrap_or("public".to_owned());
     fence_sql::exec_binding_query(db, &active_schema, norm, params)
         .or_else(|| exec_ddl_or_lock(db, schema_override, norm))
 }
@@ -727,6 +730,10 @@ fn exec_lock_sql<'a>(
         return Ok(lock_result(action(locks, conn_id, pi64(params, 0))));
     }
     if norm_eq(norm, crate::locks::BUMP_LOCK_FENCE_SQL) {
+        if db.force_empty_returning {
+            db.force_empty_returning = false;
+            return Ok(Ok((vec![], "INSERT 0 0".into())));
+        }
         drop(db);
         let epoch = bump_fence_epoch(locks, conn_id, pi64(params, 0));
         return Ok(Ok((
@@ -817,7 +824,7 @@ fn exec_sql(
     };
     if is_epoch_query(&norm) {
         let schema = schema_sql::resolved_schema(&db, tx.schema_override.as_deref())
-            .unwrap_or_else(|| "public".into());
+            .unwrap_or("public".to_owned());
         drop(db);
         return fence_sql::exec_fence_epoch_query(
             db_arc, locks, conn_id, tx, &schema, &norm, params,

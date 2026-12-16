@@ -160,7 +160,11 @@ fn random_advisory_nonce() -> i64 {
     i64::from_be_bytes(bytes)
 }
 
-fn query_bool(client: &mut PgClient, sql: &str, params: &[Option<&str>]) -> Result<bool, PgError> {
+pub(crate) fn query_bool(
+    client: &mut PgClient,
+    sql: &str,
+    params: &[Option<&str>],
+) -> Result<bool, PgError> {
     let res = client.query(sql, params)?;
     let Some(row) = res.rows.first() else {
         return Err(PgError::Protocol(format!(

@@ -812,3 +812,28 @@ fn workspace_secrets_refuses_regular_file_at_brokkr_state() {
         "expected Unreadable(NotADirectory) for regular file .brokkr/state, got {err:?}"
     );
 }
+
+#[test]
+fn workspace_secrets_returns_existing_candidate_and_bare_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join(".brokkr");
+    std::fs::create_dir_all(folder.join("state")).unwrap();
+    std::fs::write(folder.join("state/secrets.env"), "").unwrap();
+    let layout = super::Layout::discover(dir.path()).unwrap();
+    let expected = layout.state(false).unwrap().unwrap().join("secrets.env");
+    assert_eq!(super::workspace_secrets(dir.path()).unwrap(), expected);
+
+    let empty_folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(empty_folder.path().join(".brokkr")).unwrap();
+    let layout = super::Layout::discover(empty_folder.path()).unwrap();
+    assert_eq!(
+        super::workspace_secrets(empty_folder.path()).unwrap(),
+        layout.state(false).unwrap().unwrap().join("secrets.env")
+    );
+
+    let bare = tempfile::tempdir().unwrap();
+    assert_eq!(
+        super::workspace_secrets(bare.path()).unwrap(),
+        bare.path().join(".forge/secrets.env")
+    );
+}

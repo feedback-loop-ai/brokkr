@@ -225,7 +225,15 @@ fn take_remote_lock(journal: &DynJournal, run_id: &str) -> Result<RunLock, Engin
 /// holder's facts stand as the last driver wrote them (decision 0108
 /// ruling 3).
 pub(crate) fn held_at(journal: &Path, run_id: &str) -> Result<RunLock, RunLockError> {
-    let held = locked_at(journal, run_id)?;
+    held_at_with(journal, run_id, || {})
+}
+
+fn held_at_with(
+    journal: &Path,
+    run_id: &str,
+    before_flock: impl FnOnce(),
+) -> Result<RunLock, RunLockError> {
+    let held = locked_at_with(journal, run_id, before_flock)?;
     Ok(RunLock::File { _held: held })
 }
 
@@ -236,7 +244,15 @@ pub(crate) fn try_lock_run_file(
     journal: &Path,
     run_id: &str,
 ) -> Result<PortLockOutcome, brokkr_store::StoreError> {
-    match held_at(journal, run_id) {
+    try_lock_run_file_with(journal, run_id, || {})
+}
+
+pub(crate) fn try_lock_run_file_with(
+    journal: &Path,
+    run_id: &str,
+    before_flock: impl FnOnce(),
+) -> Result<PortLockOutcome, brokkr_store::StoreError> {
+    match held_at_with(journal, run_id, before_flock) {
         Ok(lock) => Ok(PortLockOutcome::Acquired(PortLock::new(move || drop(lock)))),
         Err(RunLockError::Driven { .. }) => Ok(PortLockOutcome::Contended),
         Err(RunLockError::HardLinkRefused { path, links }) => {
