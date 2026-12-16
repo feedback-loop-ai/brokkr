@@ -4,6 +4,11 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Added
 
+- **Provisional Grok Build seats** (#1679). The example adapter and
+  `brokkr driver grok` serve four pinned models in listed unboxed work and
+  review offices. The driver checks the served model and requires a
+  successful final result, and a fail-closed hook enforces terminal grants.
+
 - **OpenCode 2.5.1 sessions and transcripts** (#1654, #1704). Level 1, 2
   and 3 seats run OpenCode 2.5.1 with standalone invocations, a pinned
   model and effort, and fail-closed configuration checks (1.19.6 is

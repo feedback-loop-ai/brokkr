@@ -1,0 +1,41 @@
+{
+  "text": "Your favourite colour is teal.",
+  "stopReason": "end_turn",
+  "sessionId": "0193f5a0-0000-7000-8000-00000000b002",
+  "requestId": "3396d7e4-1afe-46b2-b0cb-d45308f60bad",
+  "cwd": "/var/tmp/probe-grok/work/l2/ws",
+  "usage": {
+    "input_tokens": 14936,
+    "cache_read_input_tokens": 1664,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 33,
+    "reasoning_tokens": 27,
+    "total_tokens": 16633,
+    "inputTokens": 14936,
+    "outputTokens": 33,
+    "cacheReadTokens": 1664,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 27
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.030902,
+  "total_cost_usd_ticks": 309020000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 14936,
+      "outputTokens": 33,
+      "cacheReadInputTokens": 1664,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.030902
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 1561,
+  "duration_api_ms": 1561,
+  "result": "Your favourite colour is teal.",
+  "session_id": "0193f5a0-0000-7000-8000-00000000b002",
+  "request_id": "3396d7e4-1afe-46b2-b0cb-d45308f60bad"
+}

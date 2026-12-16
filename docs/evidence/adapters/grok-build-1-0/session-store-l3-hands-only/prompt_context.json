@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "prompt_mode": "extend",
+  "audience": "primary",
+  "prompt_body": "You are a coding agent working for an orchestrator. Answer briefly.",
+  "agents_md_files": [],
+  "persona_summaries": [],
+  "build_timestamp_utc": "2026-12-12T11:24:49.284965467+00:00",
+  "memory_v2_enabled": false,
+  "os_name": "linux",
+  "shell_path": "/bin/bash",
+  "working_directory": "/var/tmp/probe-grok/work/l3/ws",
+  "current_date": "2026-12-12",
+  "is_non_interactive": true,
+  "system_prompt_label": "Grok 4.7"
+}

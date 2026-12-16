@@ -27,7 +27,7 @@ pub use driver_argv::{DriverDispatch, DRIVER_ESCAPE, DRIVER_VERB};
 pub use dsh_rejoin::{
     plain_dsh_session_id, DshRejoinStanding, DshStreamMode, ResumeBoundary, DSH_REJOIN_STANDINGS,
 };
-pub use kind::AdapterKind;
+pub use kind::{AdapterKind, DeclaredRootRejoin, V7RejoinPolicy};
 pub use mcp::{harness_auth, HarnessAuthError, StrictCause};
 pub use notice::{
     tool_identifier, HandsNotice, NoticeRefusal, ToolIdentifierRefusal, ACCESS,

@@ -19,6 +19,8 @@ pub enum AdapterKind {
     Exec,
     /// A provisional harness with unboxed resume and boxed hands (#1649).
     Pi,
+    /// Grok Build, a provisional level-one harness.
+    Grok,
 }
 
 impl AdapterKind {
@@ -60,6 +62,32 @@ impl AdapterKind {
         crate::native_controls::descriptor::of(self).kept_rejoin_standing
     }
 
+    /// Whether this driver serves only named provisional offices.
+    pub fn requires_provisional_office(self) -> bool {
+        crate::native_controls::descriptor::of(self).requires_provisional_office
+    }
+
+    /// Whether this driver keeps v7's open rejoin roads, binds them to
+    /// measured standings, or closes them.
+    pub const fn v7_rejoin_policy(self) -> V7RejoinPolicy {
+        crate::native_controls::descriptor::of(self).v7_rejoin_policy
+    }
+
+    /// How this driver may rejoin its adapter's declared `root_session`.
+    pub const fn declared_root_rejoin(self) -> DeclaredRootRejoin {
+        crate::native_controls::descriptor::of(self).declared_root_rejoin
+    }
+
+    /// Whether this driver's MCP carriage carries brokered server sets.
+    pub const fn carries_mcp_brokers(self) -> bool {
+        crate::native_controls::descriptor::of(self).carries_mcp_brokers
+    }
+
+    /// Whether this driver exposes a model MCP surface.
+    pub const fn has_model_mcp_surface(self) -> bool {
+        crate::native_controls::descriptor::of(self).has_model_mcp_surface
+    }
+
     /// The word `brokkr driver <word>` names this kind by.
     pub fn command_name(self) -> &'static str {
         crate::native_controls::descriptor::of(self).command_name
@@ -86,4 +114,26 @@ impl AdapterKind {
             .checkpoint_harness
             .unwrap_or(descriptor.command_name)
     }
+}
+
+/// Whether a built-in harness keeps v7's open rejoin roads, binds them to
+/// measured standings, or closes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V7RejoinPolicy {
+    Open,
+    Closed,
+    StandingBound,
+}
+
+/// How a built-in harness may rejoin its adapter's declared `root_session`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredRootRejoin {
+    /// Never offered a declared root.
+    Closed,
+    /// Offered only at the engine-kept standing declared on the descriptor.
+    KeptStandingOnly,
+    /// Offered at a standing paired in the measured standing table when no kept standing applies.
+    MeasuredStandings,
+    /// Offered for any named `supported` shape that covers the site.
+    AnyCoveringShape,
 }

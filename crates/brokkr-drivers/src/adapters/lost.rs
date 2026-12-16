@@ -91,7 +91,7 @@ pub(crate) fn exited_non_zero(exit_code: i32) -> bool {
 /// shared by `adapters::delivered_result` and `agy::concluded` so the path
 /// lookup and non-empty delivery rule have one home (decision 0071 ruling 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ResultFile {
+pub(crate) enum ResultFile {
     Absent,
     Empty,
     NonEmpty,
@@ -99,7 +99,7 @@ pub(super) enum ResultFile {
 
 impl ResultFile {
     /// Observe `input["result_path"]` once.
-    pub(super) fn observe(input: &serde_json::Value) -> Self {
+    pub(crate) fn observe(input: &serde_json::Value) -> Self {
         let Some(meta) = input
             .get("result_path")
             .and_then(serde_json::Value::as_str)
@@ -115,7 +115,7 @@ impl ResultFile {
         }
     }
 
-    pub(super) fn exists(self) -> bool {
+    pub(crate) fn exists(self) -> bool {
         !matches!(self, Self::Absent)
     }
 
@@ -128,7 +128,7 @@ impl ResultFile {
 /// `agy::invoke` (#1227 W7, Y5). `result_exists` is queried only when
 /// `exit_code == 0`, preserving the exit-code short circuit so a nonzero exit
 /// never performs a filesystem metadata lookup.
-pub(super) fn refusal_to_start(
+pub(crate) fn refusal_to_start(
     refusal: Option<crate::PreSessionRefusal>,
     began_work: bool,
     result_exists: impl FnOnce() -> bool,

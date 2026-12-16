@@ -175,3 +175,15 @@ fn opencode_override_uses_its_current_name_or_builtin() {
         );
     }
 }
+
+#[test]
+fn grok_binary_override_uses_the_current_name_and_the_grok_default() {
+    let kind = Override::of_driver(AdapterKind::Grok);
+    assert_eq!(kind, Override::GrokBin);
+    assert_eq!(read_with(kind, environment(&[])), Ok("grok".into()));
+    assert_eq!(
+        read_with(kind, environment(&[("BROKKR_GROK_BIN", "/pinned/grok")])),
+        Ok("/pinned/grok".into())
+    );
+    assert_eq!(kind.retired(), None);
+}

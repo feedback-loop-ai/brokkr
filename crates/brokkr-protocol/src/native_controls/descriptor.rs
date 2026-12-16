@@ -10,7 +10,9 @@
 //! maintaining parallel ad-hoc string switches.
 
 use crate::adapter_data::transcript_kind::Kind as TranscriptKind;
-use crate::adapter_data::{AdapterKind, ColdCommand, ServingShape};
+use crate::adapter_data::{
+    AdapterKind, ColdCommand, DeclaredRootRejoin, ServingShape, V7RejoinPolicy,
+};
 
 use super::grammar::{self, Grammar};
 
@@ -124,9 +126,14 @@ pub(crate) struct HarnessDescriptor {
     pub(crate) command_name: &'static str,
     pub(crate) driver_names: DriverNames,
     pub(crate) checkpoint_harness: Option<&'static str>,
+    pub(crate) requires_provisional_office: bool,
     pub(crate) serving_shape: Option<ServingShape>,
     pub(crate) cold_command: Option<ColdCommand>,
     pub(crate) kept_rejoin_standing: Option<((&'static str, &'static str), &'static str)>,
+    pub(crate) v7_rejoin_policy: V7RejoinPolicy,
+    pub(crate) declared_root_rejoin: DeclaredRootRejoin,
+    pub(crate) carries_mcp_brokers: bool,
+    pub(crate) has_model_mcp_surface: bool,
     pub(crate) transcript_kind: Option<TranscriptKind>,
     pub(crate) default_route: Option<&'static str>,
     pub(super) grammar: Option<&'static Grammar>,
@@ -139,14 +146,19 @@ pub(crate) struct HarnessDescriptor {
     pub(super) sandbox_flag: Option<&'static str>,
 }
 
-static CLAUDE: HarnessDescriptor = HarnessDescriptor {
+const CLAUDE_BASE: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Claude,
     command_name: "claude",
     driver_names: driver_names!("claude-code"),
     checkpoint_harness: None,
+    requires_provisional_office: false,
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Claude),
     kept_rejoin_standing: None,
+    v7_rejoin_policy: V7RejoinPolicy::Open,
+    declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
+    carries_mcp_brokers: true,
+    has_model_mcp_surface: true,
     transcript_kind: Some(TranscriptKind::ClaudeSession),
     default_route: None,
     grammar: Some(&grammar::CLAUDE_GRAMMAR),
@@ -159,6 +171,8 @@ static CLAUDE: HarnessDescriptor = HarnessDescriptor {
     sandbox_flag: None,
 };
 
+static CLAUDE: HarnessDescriptor = CLAUDE_BASE;
+
 static LANETALLY: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Lanetally,
     command_name: "lanetally",
@@ -166,17 +180,9 @@ static LANETALLY: HarnessDescriptor = HarnessDescriptor {
     checkpoint_harness: Some(CLAUDE.command_name),
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Lanetally),
-    kept_rejoin_standing: None,
-    transcript_kind: Some(TranscriptKind::ClaudeSession),
-    default_route: None,
     grammar: Some(&grammar::LANETALLY_GRAMMAR),
-    final_argv: FinalArgvShape::Flat,
     known_powers: &[],
-    composition: CompositionKind::ToolLists,
-    selection_delivery: SelectionDelivery::ListFlags,
-    mcp: McpCarrier::ClaudeDocument,
-    delivery: DeliveryCheck::ToolLists,
-    sandbox_flag: None,
+    ..CLAUDE_BASE
 };
 
 static CODEX: HarnessDescriptor = HarnessDescriptor {
@@ -184,9 +190,14 @@ static CODEX: HarnessDescriptor = HarnessDescriptor {
     command_name: "codex",
     driver_names: driver_names!("codex"),
     checkpoint_harness: None,
+    requires_provisional_office: false,
     serving_shape: Some(ServingShape::Codex),
     cold_command: Some(ColdCommand::Codex),
     kept_rejoin_standing: None,
+    v7_rejoin_policy: V7RejoinPolicy::StandingBound,
+    declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
+    carries_mcp_brokers: false,
+    has_model_mcp_surface: true,
     transcript_kind: Some(TranscriptKind::CodexThread),
     default_route: None,
     grammar: Some(&grammar::CODEX_GRAMMAR),
@@ -204,9 +215,14 @@ static DSH: HarnessDescriptor = HarnessDescriptor {
     command_name: "dsh",
     driver_names: driver_names!("deepseek-harness"),
     checkpoint_harness: Some("deepseek"),
+    requires_provisional_office: false,
     serving_shape: Some(ServingShape::Dsh),
     cold_command: Some(ColdCommand::Dsh),
     kept_rejoin_standing: None,
+    v7_rejoin_policy: V7RejoinPolicy::Open,
+    declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
+    carries_mcp_brokers: false,
+    has_model_mcp_surface: true,
     transcript_kind: Some(TranscriptKind::DshSession),
     default_route: Some(DSH_DEFAULT_ROUTE),
     grammar: Some(&grammar::DSH_GRAMMAR),
@@ -225,9 +241,14 @@ const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     command_name: "",
     driver_names: driver_names!(""),
     checkpoint_harness: None,
+    requires_provisional_office: false,
     serving_shape: None,
     cold_command: None,
     kept_rejoin_standing: None,
+    v7_rejoin_policy: V7RejoinPolicy::Closed,
+    declared_root_rejoin: DeclaredRootRejoin::Closed,
+    carries_mcp_brokers: false,
+    has_model_mcp_surface: true,
     transcript_kind: None,
     default_route: None,
     grammar: None,
@@ -254,6 +275,7 @@ static OPENCODE: HarnessDescriptor = HarnessDescriptor {
     driver_names: driver_names!("opencode-cli"),
     serving_shape: Some(ServingShape::Opencode),
     kept_rejoin_standing: Some(((brokkr_core::realms::NOT_APPLICABLE, "none"), "work-site")),
+    declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     known_powers: &["web-fetch", "web-search"],
     ..OPAQUE_BASE
 };
@@ -263,6 +285,7 @@ static AGY: HarnessDescriptor = HarnessDescriptor {
     command_name: "agy",
     driver_names: driver_names!("agy-cli"),
     serving_shape: Some(ServingShape::Agy),
+    declared_root_rejoin: DeclaredRootRejoin::MeasuredStandings,
     known_powers: &["web-search"],
     composition: CompositionKind::ArgvFree,
     selection_delivery: SelectionDelivery::OutOfBandGate,
@@ -273,6 +296,10 @@ static EXEC: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Exec,
     command_name: "exec",
     driver_names: driver_names!("exec"),
+    v7_rejoin_policy: V7RejoinPolicy::Open,
+    declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
+    carries_mcp_brokers: true,
+    has_model_mcp_surface: false,
     composition: CompositionKind::ArgvFree,
     ..OPAQUE_BASE
 };
@@ -286,12 +313,22 @@ static PI: HarnessDescriptor = HarnessDescriptor {
         (brokkr_core::realms::NOT_APPLICABLE, "none"),
         "print-work-site",
     )),
+    declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
+    ..OPAQUE_BASE
+};
+
+static GROK: HarnessDescriptor = HarnessDescriptor {
+    kind: AdapterKind::Grok,
+    command_name: "grok",
+    driver_names: driver_names!("grok-cli"),
+    requires_provisional_office: true,
+    serving_shape: Some(ServingShape::Grok),
     ..OPAQUE_BASE
 };
 
 /// Every built-in harness descriptor, in [`AdapterKind`] declaration order.
-pub(crate) static ALL: [&HarnessDescriptor; 9] = [
-    &CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &OPENCODE, &AGY, &EXEC, &PI,
+pub(crate) static ALL: [&HarnessDescriptor; 10] = [
+    &CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &OPENCODE, &AGY, &EXEC, &PI, &GROK,
 ];
 
 /// Total static lookup of the descriptor for `kind` (zero wildcards).
@@ -306,6 +343,7 @@ pub(crate) const fn of(kind: AdapterKind) -> &'static HarnessDescriptor {
         AdapterKind::Agy => &AGY,
         AdapterKind::Exec => &EXEC,
         AdapterKind::Pi => &PI,
+        AdapterKind::Grok => &GROK,
     }
 }
 

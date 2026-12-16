@@ -634,7 +634,7 @@ pub(super) struct RealmsArgs {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct DriverArgs {
-    /// The adapter to run: claude, lanetally, codex, dsh, qoder, opencode, agy, exec, or pi.
+    /// The adapter to run: claude, lanetally, codex, dsh, qoder, opencode, agy, exec, pi, or grok.
     pub(super) kind: String,
     /// Arguments after -- configure the agent CLI or form the exec command template.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

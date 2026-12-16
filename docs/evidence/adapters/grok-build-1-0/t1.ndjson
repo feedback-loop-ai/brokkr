@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/var/tmp/probe-grok/ws1","session_id":"01a269e8-ccd3-7001-b2e8-8df58a0f78e7","model":"grok-4.7","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Reply with exactly the word: pong"}]},"session_id":"01a269e8-ccd3-7001-b2e8-8df58a0f78e7"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"pong"}]},"session_id":"01a269e8-ccd3-7001-b2e8-8df58a0f78e7"}
+{"type":"result","subtype":"success","duration_ms":2190,"duration_api_ms":2190,"is_error":false,"result":"pong","session_id":"01a269e8-ccd3-7001-b2e8-8df58a0f78e7","request_id":"da800d51-1d09-4d22-a169-17b3c2e50478","usage":{"inputTokens":6010,"outputTokens":31,"cacheReadTokens":8832,"cacheWriteTokens":0,"reasoningTokens":30}}

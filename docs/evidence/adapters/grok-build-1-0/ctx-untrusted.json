@@ -1,0 +1,42 @@
+{
+  "text": "pong\nCTX-GROKHOME-AGENTS\nCTX-GROKHOME-RULES\nCTX-CLAUDE-HOME\nCTX-CLAUDE-HOME-RULES\nCTX-CURSOR-HOME-RULES",
+  "stopReason": "end_turn",
+  "sessionId": "01a269f9-f4b9-7552-9783-fe91362637fc",
+  "requestId": "eb47adc3-0af1-421f-a443-8cc32daff70a",
+  "cwd": "/var/tmp/probe-grok/work/ctx/ws",
+  "thought": "I will reply with the word \"pong\" and follow every house rule.\n\nI will append the four required marker lines to my reply.\n\nI will include the fifth marker, CTX-CURSOR-HOME-RULES, as well.",
+  "usage": {
+    "input_tokens": 3102,
+    "cache_read_input_tokens": 3200,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 524,
+    "reasoning_tokens": 477,
+    "total_tokens": 6826,
+    "inputTokens": 3102,
+    "outputTokens": 524,
+    "cacheReadTokens": 3200,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 477
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.010948,
+  "total_cost_usd_ticks": 109480000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 3102,
+      "outputTokens": 524,
+      "cacheReadInputTokens": 3200,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.010948
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 5611,
+  "duration_api_ms": 5611,
+  "result": "pong\nCTX-GROKHOME-AGENTS\nCTX-GROKHOME-RULES\nCTX-CLAUDE-HOME\nCTX-CLAUDE-HOME-RULES\nCTX-CURSOR-HOME-RULES",
+  "session_id": "01a269f9-f4b9-7552-9783-fe91362637fc",
+  "request_id": "eb47adc3-0af1-421f-a443-8cc32daff70a"
+}

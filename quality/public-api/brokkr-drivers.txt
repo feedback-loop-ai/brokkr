@@ -166,6 +166,7 @@ pub brokkr_drivers::overrides::Override::CodexBin
 pub brokkr_drivers::overrides::Override::DshBin
 pub brokkr_drivers::overrides::Override::DshRunner
 pub brokkr_drivers::overrides::Override::ExecName
+pub brokkr_drivers::overrides::Override::GrokBin
 pub brokkr_drivers::overrides::Override::LanetallyBin
 pub brokkr_drivers::overrides::Override::OpencodeBin
 pub brokkr_drivers::overrides::Override::PiBin
@@ -234,3 +235,4 @@ pub fn brokkr_drivers::probe::Report::drift_lines(&self) -> alloc::vec::Vec<allo
 pub fn brokkr_drivers::probe::Report::parse(&str) -> core::result::Result<brokkr_drivers::probe::Report, brokkr_drivers::probe::ProbeError>
 pub fn brokkr_drivers::probe::Report::with_drift_from(self, &brokkr_drivers::probe::Report) -> brokkr_drivers::probe::Report
 pub fn brokkr_drivers::probe::run(&brokkr_drivers::probe::ProbeInput<'_>) -> core::result::Result<brokkr_drivers::probe::Report, brokkr_drivers::probe::ProbeError>
+pub fn brokkr_drivers::serve_grok_gate(brokkr_protocol::adapter_data::kind::AdapterKind, &[alloc::string::String]) -> core::option::Option<core::io::error::Result<()>>

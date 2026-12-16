@@ -1,0 +1,12 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/var/tmp/probe-grok/work/l3-killed-kill9-pgrp","session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","model":"grok-4.7","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Run exactly this shell command in the foreground, unchanged, and wait for it: sleep 40 && echo slept > slept.txt"}]},"session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a"}
+{"type":"thinking","subtype":"delta","text":"Running the exact shell","session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074833765}
+{"type":"thinking","subtype":"delta","text":" command in the foreground","session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074833765}
+{"type":"thinking","subtype":"delta","text":" and waiting for it ","session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074833765}
+{"type":"thinking","subtype":"delta","text":"to finish.","session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074833765}
+{"type":"thinking","subtype":"delta","text":"\n\nSetting a 50-second","session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074835314}
+{"type":"thinking","subtype":"delta","text":" timeout to keep the","session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074835404}
+{"type":"thinking","subtype":"delta","text":" command in the foreground.","session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074835513}
+{"type":"thinking","subtype":"completed","session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074835513}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I'll run that command in the foreground and wait until it finishes."}]},"session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074836107}
+{"type":"tool_call","subtype":"started","call_id":"call-587a0427-934e-44b9-b36a-e23ebe634d05-0","tool_call":{"shellToolCall":{"args":{"command":"sleep 40 && echo slept > slept.txt","description":"Sleep 40s then write slept.txt"}},"startedAtMs":"1797074836107"},"session_id":"01a26a01-c568-7c12-b0db-28b1d0fc3f3a","timestamp_ms":1797074836107}

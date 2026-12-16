@@ -6,6 +6,7 @@
 
 pub mod adapters;
 pub(crate) mod drivers;
+pub use drivers::grok::serve_grok_gate;
 pub mod dsh_sandbox;
 pub mod fake;
 pub mod oneshot;

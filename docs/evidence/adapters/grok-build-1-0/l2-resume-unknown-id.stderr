@@ -1,0 +1,3 @@
+Session "0193f5a0-0000-7000-8000-00000000dead" not found locally, restoring conversation from remote...
+  [0.000s] 🔎 Fetching session record — Loading restore metadata from the registry
+Error: No saved copy of session 0193f5a0-0000-7000-8000-00000000dead was found remotely. Check the id, or run `grok --resume` to pick a session.

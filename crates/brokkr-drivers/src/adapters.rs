@@ -197,7 +197,7 @@ pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 /// knows what a handle is, correlates it, and decides whether to resume or
 /// decline based on its measured execution shape. Resuming model adapters
 /// declare receipt (#226).
-/// Qoder and Exec declare no `resume` receipt.
+/// Qoder and Exec and Grok declare no `resume` receipt.
 fn supports(kind: AdapterKind) -> Vec<String> {
     if Driver::of(kind).supports_resume() {
         vec!["resume".into()]
@@ -3638,7 +3638,7 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
 /// before it. Resuming drivers pass it to their launch.
-/// Qoder and Exec declare no `resume` receipt. `start::reoffered` refuses theirs.
+/// Qoder and Exec and Grok declare no `resume` receipt. `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(
     kind: AdapterKind,

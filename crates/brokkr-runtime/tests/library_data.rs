@@ -673,6 +673,7 @@ fn every_alias_is_hired_or_catalogued() {
         .providers()
         .chain(examples.adapter("pi"))
         .chain(examples.adapter("opencode"))
+        .chain(examples.adapter("grok"))
         .map(|adapter| {
             let aliases = adapter
                 .models

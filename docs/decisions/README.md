@@ -263,6 +263,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0165](0165-opencode-2-5-1.md) | opencode 2.5.1 | Standalone launches, checked configuration, and history-confirmed sessions use the measured 2.5.1 interface. | proposed | built |
 | [0166](0166-pi-google-ai-ultra.md) | Boxed pi seats on Google AI Ultra | Provisional Gemini 4 pins, private OAuth entry staging and plan allowance refusal. | proposed | built |
 | [0171](0171-agy-driver-carries-unified-login-and-refuses-empty.md) | Agy driver carries unified login and refuses empty login files | For [#1720](https://github.com/feedback-loop-ai/brokkr/issues/1720): select the operator's non-empty `antigravity-oauth-token` or fallback `antigravity-oauth-token-unified` by metadata length alone (linked at `antigravity-oauth-token`), refuse empty or missing logins as `LaunchError::SignedOut` before creating an engine HOME, and keep the signed-out refusal within `REFUSAL_TEXT_LIMIT` behind any `NAMED` status. | proposed | built |
+| [0172](0172-grok-build-provisional-driver.md) | Grok Build is a provisional level-one harness | Isolated launch, terminal grant hook and served-model confirmation. | proposed | built |
 
 ## Numbers without a decision
 

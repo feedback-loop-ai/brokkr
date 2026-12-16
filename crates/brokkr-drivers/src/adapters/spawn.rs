@@ -500,7 +500,7 @@ fn wait_then_reap_with<T>(
 struct LiveFedChild {
     child: Spawned,
     stderr: StderrCapture,
-    prompt: PromptFeed,
+    prompt: Option<PromptFeed>,
     kill_gate: ChildKillGate,
     pid: Pid,
 }
@@ -509,7 +509,7 @@ impl LiveFedChild {
     fn abort(mut self) {
         self.kill_gate.disarm();
         let _ = super::stop_harness(&mut self.child);
-        let _ = self.prompt.settle();
+        let _ = self.prompt.map(PromptFeed::settle);
         let _ = self.stderr.take(true);
     }
 
@@ -541,12 +541,14 @@ impl LiveFedChild {
         let status = match wait_result {
             Ok(status) => status,
             Err(err) => {
-                let _ = self.prompt.settle();
+                let _ = self.prompt.map(PromptFeed::settle);
                 let _ = self.stderr.take(true);
                 return Err(ConcludeError::Unconcluded(Unconcluded(err)));
             }
         };
-        let prompt_outcome = self.prompt.settle();
+        let prompt_outcome = self
+            .prompt
+            .map_or(PromptOutcome::Done(Ok(())), PromptFeed::settle);
         finish_prompt(prompt_outcome, disposition, status, self.stderr)
     }
 }
@@ -570,6 +572,24 @@ impl Drop for FedChild {
 }
 
 impl FedChild {
+    fn new(
+        child: Spawned,
+        stderr: StderrCapture,
+        prompt: Option<PromptFeed>,
+        kill_gate: ChildKillGate,
+        pid: Pid,
+    ) -> Self {
+        Self {
+            live: Some(LiveFedChild {
+                child,
+                stderr,
+                prompt,
+                kill_gate,
+                pid,
+            }),
+        }
+    }
+
     #[cfg(test)]
     fn live(&self) -> &LiveFedChild {
         self.live.as_ref().expect("live fed child")
@@ -668,6 +688,25 @@ pub(crate) fn spawn_fed_clean(
     feed_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
 }
 
+/// Run a file-fed harness with no inherited environment and stdin at /dev/null.
+pub(crate) fn spawn_null_clean(
+    command: &[String],
+    workdir: &std::path::Path,
+    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
+) -> Result<FedChild, Unstarted> {
+    let builder = harness_command_clean(command, workdir, env, &[])?;
+    let (child, stderr) =
+        spawn_draining_builder(builder, Stdio::null(), Stdio::piped(), spawn_stderr_thread)?;
+    let pid = child_pid(&child);
+    Ok(FedChild::new(
+        child,
+        stderr,
+        None,
+        ChildKillGate::new(pid),
+        pid,
+    ))
+}
+
 fn harness_command_clean(
     command: &[String],
     workdir: &std::path::Path,
@@ -711,15 +750,7 @@ fn feed_builder(
             return Err(Unstarted::Prompt(err));
         }
     };
-    Ok(FedChild {
-        live: Some(LiveFedChild {
-            child,
-            stderr,
-            prompt,
-            kill_gate,
-            pid,
-        }),
-    })
+    Ok(FedChild::new(child, stderr, Some(prompt), kill_gate, pid))
 }
 
 /// [`spawn_fed`] with `env` set for the child alone, beside its `workdir`:
@@ -784,7 +815,7 @@ pub(crate) fn spawn_fed_custom_ready(
         live: Some(LiveFedChild {
             child,
             stderr,
-            prompt,
+            prompt: Some(prompt),
             kill_gate,
             pid,
         }),

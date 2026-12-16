@@ -58,12 +58,35 @@ fn staged(kind: AdapterKind, child: &mut Command, dir: &Path, shim: &Path) -> Ve
             pinned(super::agy::tests::FLASH)
         }
         AdapterKind::Exec => vec![shim.to_string_lossy().into_owned()],
+        AdapterKind::Grok => stage_grok(child, dir, shim),
         AdapterKind::Pi => {
             use crate::drivers::pi::tests::{ready, FLASH};
             child.env("BROKKR_PI_BIN", prefixed(dir, shim, ready(), "pi"));
             pinned(FLASH)
         }
     }
+}
+
+fn stage_grok(child: &mut Command, dir: &Path, shim: &Path) -> Vec<String> {
+    std::fs::create_dir(dir.join(".grok")).unwrap();
+    std::fs::write(dir.join(".grok/auth.json"), "{}").unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+history="$HOME/.grok/sessions/work/01a269e8-ccd3-7001-b2e8-8df58a0f78e7"
+mkdir -p "$history"
+printf '%s\n' '{{"type":"assistant","content":"ok","model_id":"grok-4.7-build","model_fingerprint":"fp","reasoning_effort":"high"}}' > "$history/chat_history.jsonl"
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"01a269e8-ccd3-7001-b2e8-8df58a0f78e7","request_id":"req-1","duration_ms":1,"duration_api_ms":1,"usage":{{"inputTokens":1,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0}}}}'
+exec "{}"
+"#,
+        shim.display()
+    );
+    child
+        .env("BROKKR_GROK_BIN", executable(dir, "grok", &script))
+        .env("HOME", dir);
+    ["-m", "grok-4.7", "--reasoning-effort", "high"]
+        .map(str::to_owned)
+        .to_vec()
 }
 
 /// A Qoder CLI that prints its recorded tool-less turn's init, assistant
@@ -191,6 +214,16 @@ fn no_adapter_puts_its_harness_stderr_on_the_wire() {
                 dir.path().join("ran").exists(),
                 "{kind:?} {code}: {stdout:?}"
             );
+            // An unexplained non-zero Grok exit sends no result (parks as lost).
+            if kind == AdapterKind::Grok && code != 0 {
+                assert!(
+                    stdout.iter().all(|line| {
+                        serde_json::from_str::<Value>(line).unwrap()["type"] != "result"
+                    }),
+                    "{kind:?} {code}: {stdout:?}"
+                );
+                continue;
+            }
             // Exec's verdict is its exit; every model harness's is its
             // delivered result, and a failed exit delivers none.
             let expected = match (kind, code) {

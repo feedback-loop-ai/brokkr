@@ -1,0 +1,191 @@
+3364709 connect(24, {sa_family=AF_UNIX, sun_path="/var/run/dbus/system_bus_socket"}, 34) = 0
+3364656 sendto(26, "h\360\1\0\0\1\0\0\0\0\0\0\3api\10mixpanel\3com\0\0\1\0\1", 34, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 34
+3364656 sendto(26, "i\303\1\0\0\1\0\0\0\0\0\0\3api\10mixpanel\3com\0\0\34\0\1", 34, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 34
+3364658 sendto(26, "y9\1\0\0\1\0\0\0\0\0\0\4grok\3com\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16 <unfinished ...>
+3364657 sendto(28, "\266n\1\0\0\1\0\0\0\0\0\0\4grok\3com\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16 <unfinished ...>
+3364658 <... sendto resumed>)           = 26
+3364658 sendto(26, "z\355\1\0\0\1\0\0\0\0\0\0\4grok\3com\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16 <unfinished ...>
+3364657 <... sendto resumed>)           = 26
+3364658 <... sendto resumed>)           = 26
+3364657 sendto(28, "\2677\1\0\0\1\0\0\0\0\0\0\4grok\3com\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+3364651 connect(32, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("130.211.34.183")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364658 connect(26, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364657 connect(28, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+3364658 connect(26, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+3364657 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+3364657 connect(28, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364657 connect(28, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+3364657 connect(28, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16 <unfinished ...>
+3364658 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+3364658 connect(33, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+3364657 <... connect resumed>)          = 0
+3364658 connect(34, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16 <unfinished ...>
+3364651 connect(26, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.29.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364658 <... connect resumed>)          = 0
+3364653 connect(33, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.29.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364739 sendto(39, "\34q\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\1\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+3364739 sendto(39, "\35D\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\34\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+3364739 connect(39, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364739 connect(36, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364739 connect(36, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+3364739 connect(36, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+3364738 connect(36, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.28.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364722 sendto(35, "\358\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\1\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+3364722 sendto(35, "\36Q\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\34\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+3364722 connect(35, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364722 connect(35, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364722 connect(35, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+3364722 connect(35, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+3364721 connect(39, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.29.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364752 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+3364752 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364754, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+3364753 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364755, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364756, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364759, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364761 sendto(49, "e\275\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\1\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+3364761 sendto(49, "f\231\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\34\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+3364761 connect(49, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364761 connect(49, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364761 connect(49, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+3364761 connect(49, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+3364690 connect(49, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.29.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364757, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364762, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364767 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364772, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364765 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364766, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364765, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364776 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364781, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364774 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364775, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364774, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364786 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364791, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364783 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364785, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364783, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364794 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364797, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364792 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364793, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364792, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364798 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364799, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364798, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364801 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364802, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364801, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364804 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364805, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364804, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364807 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364808, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364807, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364810 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364811, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364810, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364813 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364814, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364813, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364816 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364817, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364816, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364819 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364820, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364819, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364822 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364823, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364822, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364825 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364826, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364825, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364828 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364829, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364828, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364833 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364835, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364833, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364838 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364840, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364838, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364862 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364863, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364862, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364865 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364866, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364865, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364868 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364869, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364868, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364871 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364872, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364871, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364874 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364875, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364874, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364877 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364878, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364877, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364881 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364882, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364881, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364884 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364885, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364884, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364889 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364890, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364889, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364892 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364893, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364892, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364895 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364896, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364895, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364898 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364899, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364898, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364901 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364903, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364901, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364905 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364906, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364905, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364908 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364909, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364908, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364911, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364912, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364913 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+3364914 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364913, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364914, si_uid=1000, si_status=0, si_utime=0, si_stime=1 /* 0.01 s */} ---
+3364915 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+3364917 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364915, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364917, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364920 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+3364922 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+3364751 sendto(60, "B\34\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\1\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+3364751 sendto(60, "C>\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\34\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+3364751 connect(60, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364751 connect(60, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364751 connect(59, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+3364751 connect(59, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16 <unfinished ...>
+3364752 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364920, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364751 <... connect resumed>)          = 0
+3364748 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364752, si_uid=1000, si_status=0, si_utime=0, si_stime=1 /* 0.01 s */} ---
+3364748 sendto(8, "\1", 1, MSG_NOSIGNAL, NULL, 0) = 1
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364922, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364753 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364928, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+3364748 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3364753, si_uid=1000, si_status=0, si_utime=0, si_stime=1 /* 0.01 s */} ---
+3364748 sendto(8, "\1", 1, MSG_NOSIGNAL, NULL, 0) = 1
+3364748 connect(61, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.28.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364750 sendto(35, "\356\366\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+3364750 sendto(35, "\357\252\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+3364751 sendto(45, "G)\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+3364751 sendto(45, "H\5\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+3364931 sendto(46, "\24\367\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+3364931 sendto(46, "\25\323\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+3364749 sendto(44, "\213/\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+3364749 sendto(44, "\214\367\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+3364749 connect(44, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1250", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+3364931 connect(45, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1250", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+3364749 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+3364751 connect(35, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1250", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+3364931 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+3364751 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+3364750 connect(46, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1250", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+3364749 connect(44, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1350", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+3364750 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+3364931 connect(35, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1350", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+3364751 connect(45, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1350", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3364750 connect(47, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1350", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+3364751 connect(45, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.19.80")}, 16) = 0
+3364751 connect(45, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.18.80")}, 16) = 0
+3364749 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+3364749 connect(44, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.19.80")}, 16) = 0
+3364749 connect(44, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.18.80")}, 16 <unfinished ...>
+3364931 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+3364750 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+3364931 connect(46, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.19.80")}, 16 <unfinished ...>
+3364750 connect(35, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.18.80")}, 16 <unfinished ...>
+3364931 <... connect resumed>)          = 0
+3364750 <... connect resumed>)          = 0
+3364931 connect(35, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.18.80")}, 16) = 0
+3364750 connect(45, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.19.80")}, 16) = 0
+3364749 <... connect resumed>)          = 0
+3364748 connect(35, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.18.80")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364748 connect(47, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.19.80")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364748 connect(48, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.19.80")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364748 connect(50, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.19.80")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3364642 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=3365199, si_uid=1000, si_status=128, si_utime=0, si_stime=1 /* 0.01 s */} ---
+3364642 sendto(8, "\1", 1, MSG_NOSIGNAL, NULL, 0) = 1

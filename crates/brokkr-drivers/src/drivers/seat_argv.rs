@@ -69,7 +69,7 @@ impl SlotGrammar {
             }),
             // Qoder admits only separate `-m <model>` and `--reasoning-effort <level>`
             // (`adapters/qoder.json`, `adapters/qoder.rs` CONTROLS).
-            AdapterKind::Qoder => Some(Self {
+            AdapterKind::Qoder | AdapterKind::Grok => Some(Self {
                 long_model: None,
                 model_form: ValueForm::SeparateOnly,
                 short_model: ShortModel::Separate("-m"),

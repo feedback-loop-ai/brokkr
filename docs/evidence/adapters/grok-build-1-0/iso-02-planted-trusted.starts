@@ -1,0 +1,6 @@
+13:21:05 start project pid=3397449 ppid=3397172 cwd=/var/tmp/probe-grok/work/mcp/ws
+13:21:05 start user pid=3397463 ppid=3397172 cwd=/var/tmp/probe-grok/work/mcp/ws
+13:21:05 start mcpjson pid=3397474 ppid=3397172 cwd=/var/tmp/probe-grok/work/mcp/ws
+13:21:05 start claudeuser pid=3397484 ppid=3397172 cwd=/var/tmp/probe-grok/work/mcp/ws
+13:21:05 start cursoruser pid=3397495 ppid=3397172 cwd=/var/tmp/probe-grok/work/mcp/ws
+13:21:05 start cursorproj pid=3397506 ppid=3397172 cwd=/var/tmp/probe-grok/work/mcp/ws
