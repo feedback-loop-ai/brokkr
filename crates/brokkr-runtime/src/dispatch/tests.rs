@@ -181,13 +181,14 @@ fn a_lock_that_is_not_this_users_own_single_file_refuses_the_dispatcher() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut store) = journal(dir.path());
     let lock = beside(&path);
+    let canonical_lock = beside(&crate::dispatch::resolve_lock_root(&path).unwrap());
     let refused = || {
         let text = format!(
             "dispatch: the lock {} is not this user's own single file, so the journal was not \
              dispatched (decision 0095)",
-            lock.display()
+            canonical_lock.display()
         );
-        (DispatcherError::Lock(lock.clone()), text)
+        (DispatcherError::Lock(canonical_lock.clone()), text)
     };
     // A link to a file that is this user's alone, so only the link refuses.
     let elsewhere = dir.path().join("elsewhere");
@@ -490,7 +491,10 @@ fn acquire_verifies_locked_inode_still_stands_at_lock_path() {
     })
     .unwrap()
     .unwrap_err();
-    assert_eq!(refused, DispatcherError::Lock(beside(&path)));
+    assert_eq!(
+        refused,
+        DispatcherError::Lock(beside(&crate::dispatch::resolve_lock_root(&path).unwrap()))
+    );
 }
 
 #[test]
@@ -620,4 +624,61 @@ fn symlink_alias_retargeted_during_port_dispatch_acquisition_refuses_holder() {
         "expected JournalIdentityChanged when port-dispatch alias retargets to B, got: {refused:?}"
     );
     assert_eq!(journal_a.coordination().dispatch_holder().unwrap(), None);
+}
+
+/// Every way a live dispatch guard's lock path can stop naming the locked
+/// inode — a directory or link in its place, a replacement file, or a removed
+/// identity lock — makes the guard report lost.
+#[test]
+fn dispatch_guard_detects_non_file_extra_link_replacement_and_identity_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    for case in ["directory", "hard-link", "replaced"] {
+        let case_dir = dir.path().join(case);
+        std::fs::create_dir(&case_dir).unwrap();
+        let (path, mut store) = journal(&case_dir);
+        let mut guard = take_dispatch(&mut store).unwrap().unwrap().into_lock();
+        assert!(guard.is_held(), "{case}");
+        let lock = beside(&path);
+        match case {
+            "directory" => {
+                std::fs::remove_file(&lock).unwrap();
+                std::fs::create_dir(&lock).unwrap();
+            }
+            "hard-link" => {
+                std::fs::hard_link(&lock, case_dir.join("second")).unwrap();
+            }
+            "replaced" => {
+                std::fs::remove_file(&lock).unwrap();
+                std::fs::write(&lock, "").unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            !guard.is_held(),
+            "{case} must invalidate the dispatch guard"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut store) = journal(dir.path());
+    let mut guard = take_dispatch(&mut store).unwrap().unwrap().into_lock();
+    assert!(guard.is_held());
+    let identity = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".brokkr-dispatch-"))
+        })
+        .expect("identity dispatch lock beside the journal");
+    std::fs::remove_file(identity).unwrap();
+    assert!(
+        !guard.is_held(),
+        "removing the identity dispatch lock must invalidate the guard"
+    );
+    assert!(
+        super::dispatched(&path),
+        "the still-held path lock keeps the journal dispatched"
+    );
 }

@@ -1255,3 +1255,317 @@ fn pg_standalone_event_log_inside_store_fence_refuses_mixed_handles() {
     ));
     assert_eq!(raw_log.head("run-mix-ev").unwrap(), (1, started.event_hash));
 }
+
+#[test]
+fn pg_handle_identity_and_live_query_helpers_cover_sharing_and_bad_rows() {
+    use crate::fence::PgSessionContext;
+    use crate::{PgClient, PgError};
+
+    let session = PgSessionContext {
+        database: "db".into(),
+        schema: "public".into(),
+        user: "brokkr".into(),
+    };
+    let standalone = crate::fence::PgHandleIdentity::standalone(session.clone());
+    assert!(!standalone.is_shared_with(&standalone));
+    let store_id = uuid::Uuid::new_v4();
+    let a = crate::fence::PgHandleIdentity::in_group_for_store(store_id, 7, session.clone());
+    let b = crate::fence::PgHandleIdentity::in_group_for_store(store_id, 7, session.clone());
+    assert!(a.is_shared_with(&b));
+    let other_store = crate::fence::PgHandleIdentity::in_group_for_store(
+        uuid::Uuid::new_v4(),
+        7,
+        session.clone(),
+    );
+    assert!(!a.is_shared_with(&other_store));
+    let other_group =
+        crate::fence::PgHandleIdentity::in_group_for_store(store_id, 8, session.clone());
+    assert!(!a.is_shared_with(&other_group));
+    let other_session = crate::fence::PgHandleIdentity::in_group_for_store(
+        store_id,
+        7,
+        PgSessionContext {
+            database: "db2".into(),
+            ..session
+        },
+    );
+    assert!(!a.is_shared_with(&other_session));
+
+    let srv = MockPgServer::start();
+    let mut client = PgClient::connect(&srv.config()).unwrap();
+    assert!(crate::fence::query_bool(
+        &mut client,
+        "SELECT pg_try_advisory_lock($1::bigint)",
+        &[Some("991")]
+    )
+    .unwrap());
+    let mut other = PgClient::connect(&srv.config()).unwrap();
+    assert!(!crate::fence::query_bool(
+        &mut other,
+        "SELECT pg_try_advisory_lock($1::bigint)",
+        &[Some("991")]
+    )
+    .unwrap());
+    assert!(crate::fence::query_bool(
+        &mut client,
+        "SELECT pg_advisory_unlock($1::bigint)",
+        &[Some("991")]
+    )
+    .unwrap());
+    let empty = crate::fence::query_bool(
+        &mut client,
+        "SELECT 1 FROM brokkr_runs WHERE run_id = $1",
+        &[Some("absent")],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(empty, PgError::Protocol(ref msg) if msg.contains("got 0 rows")),
+        "{empty:?}"
+    );
+    let bad = crate::fence::query_bool(
+        &mut client,
+        "SELECT COUNT(*) FROM brokkr_projected_events",
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(bad, PgError::Protocol(ref msg) if msg.contains("expected boolean value")),
+        "{bad:?}"
+    );
+}
+
+#[test]
+fn pg_active_fence_internal_guards_cover_poison_split_and_projection_edges() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use brokkr_store::TopologyRefusal;
+
+    use crate::fence::{
+        in_shared_fence_tx_for_handle, mark_split_event_committed, poison_shared_fence_for_handle,
+        prepare_route_fence_for_handle, try_with_active_tx, ActiveFenceTxGuard, FenceCall,
+        FenceDispatch, PgHandleIdentity, PgSessionContext, PoisonPolicy,
+    };
+
+    let session = PgSessionContext {
+        database: "db".into(),
+        schema: "public".into(),
+        user: "brokkr".into(),
+    };
+    let store_id = uuid::Uuid::new_v4();
+    let coord_identity = PgHandleIdentity::for_store(store_id, session.clone());
+    let shared_identity =
+        PgHandleIdentity::in_group_for_store(store_id, coord_identity.live_group, session.clone());
+    let split_identity = PgHandleIdentity::for_store(store_id, session.clone());
+    let other_identity = PgHandleIdentity::for_store(uuid::Uuid::new_v4(), session);
+    let routes = BTreeSet::new();
+
+    // Calls outside an active fence are inert.
+    assert!(prepare_route_fence_for_handle(&shared_identity, "run").is_ok());
+    poison_shared_fence_for_handle(&shared_identity, "run");
+    mark_split_event_committed("run");
+
+    let mut slot = crate::PgClient::closed_placeholder();
+    let guard = ActiveFenceTxGuard::enter(
+        "run",
+        store_id,
+        &routes,
+        0,
+        Arc::clone(&coord_identity),
+        BTreeMap::new(),
+        &mut slot,
+    );
+    assert!(in_shared_fence_tx_for_handle(&shared_identity, "run"));
+    assert!(!in_shared_fence_tx_for_handle(&shared_identity, "other"));
+    assert!(!in_shared_fence_tx_for_handle(&split_identity, "run"));
+    poison_shared_fence_for_handle(&shared_identity, "other");
+    poison_shared_fence_for_handle(&split_identity, "run");
+    mark_split_event_committed("other");
+    mark_split_event_committed("run");
+    assert!(!in_shared_fence_tx_for_handle(&shared_identity, "run"));
+
+    // A shared write with `PoisonPolicy::Never` can return an error without
+    // poisoning the fence.
+    let read_call = FenceCall {
+        identity: &shared_identity,
+        run_id: "run",
+        routes: &routes,
+        poison: PoisonPolicy::Never,
+    };
+    let read = try_with_active_tx(&read_call, |_| -> Result<(), StoreError> {
+        Err(StoreError::RunNotFound("missing".into()))
+    });
+    assert!(matches!(
+        read,
+        FenceDispatch::Handled(Err(StoreError::RunNotFound(_)))
+    ));
+    assert!(prepare_route_fence_for_handle(&shared_identity, "run").is_ok());
+
+    // Non-write handles of another store are outside the fence, not mixed.
+    let foreign_read = FenceCall {
+        identity: &other_identity,
+        run_id: "run",
+        routes: &routes,
+        poison: PoisonPolicy::Never,
+    };
+    assert!(matches!(
+        try_with_active_tx(&foreign_read, |_| -> Result<(), StoreError> {
+            panic!("foreign read must not run")
+        }),
+        FenceDispatch::NoFence
+    ));
+
+    // Poison the fence through a matching shared handle, then a split write
+    // must be refused as aborted.
+    poison_shared_fence_for_handle(&shared_identity, "run");
+    assert!(matches!(
+        prepare_route_fence_for_handle(&other_identity, "run"),
+        Err(StoreError::UnsupportedTopology(
+            TopologyRefusal::MixedStoreHandles
+        ))
+    ));
+    assert!(is_pg_tx_aborted(
+        &prepare_route_fence_for_handle(&shared_identity, "run").unwrap_err()
+    ));
+    let split_write = FenceCall {
+        identity: &split_identity,
+        run_id: "run",
+        routes: &routes,
+        poison: PoisonPolicy::OnAnyErr,
+    };
+    match try_with_active_tx(&split_write, |_| -> Result<(), StoreError> {
+        panic!("poisoned split write must not run")
+    }) {
+        FenceDispatch::Handled(Err(err)) => assert!(is_pg_tx_aborted(&err), "{err:?}"),
+        other => panic!(
+            "expected poisoned refusal, got {:?}",
+            matches!(other, FenceDispatch::NoFence)
+        ),
+    }
+    drop(guard);
+}
+
+#[test]
+fn pg_bump_and_seed_empty_subjects_is_a_no_op() {
+    use std::collections::BTreeSet;
+
+    let srv = MockPgServer::start();
+    let mut client = crate::PgClient::connect(&srv.config()).unwrap();
+    assert!(
+        crate::fence_epochs::bump_and_seed_fence_epochs(&mut client, &BTreeSet::new())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn pg_coord_binding_insert_failure_is_reported() {
+    use crate::{PgError, PgStore};
+
+    let srv = MockPgServer::start();
+    srv.db.lock().unwrap().force_coord_binding_error =
+        Some(("57P01".into(), "binding insert failed".into()));
+    let cfg = srv.config();
+    let err = PgStore::connect_split(&cfg, &cfg, &cfg)
+        .err()
+        .expect("binding insert failure must refuse connect");
+    assert!(
+        matches!(err, PgError::Server { ref sqlstate, .. } if sqlstate == "57P01"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn pg_split_connect_link_failure_is_reported() {
+    use crate::fence::SELECT_SESSION_CONTEXT_SQL;
+    use crate::{PgError, PgStore};
+
+    let core = MockPgServer::start();
+    let proj = MockPgServer::start();
+    proj.db.lock().unwrap().on_query = Some((
+        SELECT_SESSION_CONTEXT_SQL.into(),
+        Arc::new(|db| {
+            db.force_next_error = Some(("57P01".into(), "link probe failed".into()));
+        }),
+    ));
+    let err = PgStore::connect_split(&core.config(), &proj.config(), &core.config())
+        .err()
+        .expect("link probe failure must refuse connect");
+    assert!(
+        matches!(err, PgError::Server { ref sqlstate, .. } if sqlstate == "57P01"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn pg_derived_cooldown_bump_failure_on_event_link_is_reported() {
+    use std::sync::Mutex;
+
+    use brokkr_core::canonical::ZERO_HASH;
+    use brokkr_store::ports::extract_cooldowns;
+
+    use crate::fence::OwnedEventLogLink;
+    use crate::{PgClient, PgError};
+
+    let wait = sealed_env(
+        "run-cd-link",
+        2,
+        ZERO_HASH,
+        EventType::EffectFailed,
+        json!({
+            "effect_id": "fx-1",
+            "error": "rate limited",
+            "waits": [{
+                "provider": "openai",
+                "route": "responses",
+                "until": "2027-01-16T00:00:00Z",
+                "words": "limited",
+                "retry_after_seconds": 30,
+                "seconds": 30,
+                "rounds": 1
+            }]
+        }),
+        "2026-12-10T00:00:01Z",
+    );
+    let derived = extract_cooldowns(std::slice::from_ref(&wait)).unwrap();
+    let event_srv = MockPgServer::start();
+    let coord_srv = MockPgServer::start();
+    let event_client = PgClient::connect(&event_srv.config()).unwrap();
+    event_srv.db.lock().unwrap().force_next_error =
+        Some(("57P01".into(), "event bump failed".into()));
+    let mut tx = PgClient::connect(&coord_srv.config()).unwrap();
+    let link = OwnedEventLogLink {
+        store_id: uuid::Uuid::new_v4(),
+        client: Arc::new(Mutex::new(event_client)),
+        same_epoch_table: false,
+    };
+    let err = crate::coordination::apply_derived_tx(&mut tx, Some(&link), "run-cd-link", &derived)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            StoreError::Io(ref io)
+                if io.get_ref().and_then(|s| s.downcast_ref::<PgError>()).is_some_and(|pg| matches!(pg, PgError::Server { sqlstate, .. } if sqlstate == "57P01"))
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn pg_colocated_unfenced_wait_append_insert_error_is_reported() {
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let (started, wait) = seed_fenced_wait_pair(&store, "run-insert-err", "openai", "responses");
+    srv.db.lock().unwrap().force_insert_event_error =
+        Some(("23505".into(), "duplicate event".into()));
+    let err = store
+        .append_envelopes(
+            "run-insert-err",
+            (started.seq, &started.event_hash),
+            std::slice::from_ref(&wait),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, StoreError::AppendConflict { seq } if seq == wait.seq),
+        "{err:?}"
+    );
+}

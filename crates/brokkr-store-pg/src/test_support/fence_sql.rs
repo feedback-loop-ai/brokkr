@@ -164,14 +164,13 @@ impl EpochLockTable {
     pub(super) fn release_conn(&mut self, conn_id: u64) {
         let keys: Vec<_> = self.held.keys().cloned().collect();
         for key in keys {
-            let remove = match self.held.get_mut(&key) {
-                Some(EpochLockMode::Exclusive(owner, _)) => *owner == conn_id,
-                Some(EpochLockMode::Shared(holders)) => {
+            let remove = self.held.get_mut(&key).is_some_and(|mode| match mode {
+                EpochLockMode::Exclusive(owner, _) => *owner == conn_id,
+                EpochLockMode::Shared(holders) => {
                     holders.remove(&conn_id);
                     holders.is_empty()
                 }
-                None => false,
-            };
+            });
             if remove {
                 self.held.remove(&key);
             }
@@ -230,15 +229,11 @@ pub(super) fn wait_for_epoch_waiter(
     let deadline = Instant::now() + limit;
     while !table.epochs.has_waiter(&key) {
         let rem = deadline.saturating_duration_since(Instant::now());
-        let (guard, res) = cvar.wait_timeout(table, rem).unwrap();
-        table = guard;
-        if res.timed_out() {
-            assert!(
-                table.epochs.has_waiter(&key),
-                "timed out waiting for mock fence epoch waiter on {schema}.{subject}"
-            );
-            return;
+        if rem.is_zero() {
+            panic!("timed out waiting for mock fence epoch waiter on {schema}.{subject}");
         }
+        let (guard, _res) = cvar.wait_timeout(table, rem).unwrap();
+        table = guard;
     }
 }
 
@@ -364,6 +359,9 @@ pub(super) fn exec_binding_query(
         return Some(Ok((rows, "SELECT".into())));
     }
     if norm.starts_with("INSERT INTO brokkr_coordination_binding ") {
+        if let Some(err) = db.force_coord_binding_error.take() {
+            return Some(Err(err));
+        }
         let tok = pstr(params, 0).to_string();
         let edb = pstr(params, 1).to_string();
         let esch = pstr(params, 2).to_string();
@@ -410,6 +408,12 @@ pub(super) fn select_wait_events(db: &MockDb) -> SqlRes {
 /// Deterministic TCP forwarder that routes successive connections to a
 /// scripted list of backend ports, modeling a multi-address target whose
 /// event-log and coordination connections land on different PostgreSQL servers.
+pub(super) fn bind_alias_with(
+    first: impl FnOnce() -> io::Result<TcpListener>,
+) -> io::Result<TcpListener> {
+    first().or_else(|_| TcpListener::bind("127.0.0.1:0"))
+}
+
 pub struct MultiTargetProxy {
     pub port: u16,
     stop: Arc<AtomicBool>,
@@ -432,9 +436,7 @@ impl MultiTargetProxy {
                     thread::sleep(Duration::from_millis(2));
                     continue;
                 };
-                if stop_bg.load(Ordering::Relaxed) {
-                    break;
-                }
+                client.set_nonblocking(false).expect("blocking proxy conn");
                 let target_port = queue.pop_front().unwrap_or(fallback);
                 let target = SocketAddr::from(([127, 0, 0, 1], target_port));
                 workers.push(thread::spawn(move || proxy_pair(client, target)));
@@ -461,12 +463,8 @@ fn proxy_pair(client: TcpStream, target: SocketAddr) {
     };
     let _ = client.set_nodelay(true);
     let _ = server.set_nodelay(true);
-    let Ok(mut c_read) = client.try_clone() else {
-        return;
-    };
-    let Ok(mut s_write) = server.try_clone() else {
-        return;
-    };
+    let mut c_read = client.try_clone().expect("clone proxy client stream");
+    let mut s_write = server.try_clone().expect("clone proxy target stream");
     let mut s_read = server;
     let mut c_write = client;
     let t = thread::spawn(move || {

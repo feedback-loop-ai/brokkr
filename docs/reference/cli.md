@@ -217,7 +217,7 @@ Usage: brokkr serve [OPTIONS]
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `--store <STORE>` |  |  | Journal to serve (sqlite:&lt;path&gt;, fs:&lt;dir&gt;, or postgres://) |
-| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; `serve` still refuses remote HTTP backends) |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (refused by `serve`, which takes its journal from `--store` and its tokens from `--tokens` and also refuses remote HTTP backends) |
 | `--listen <LISTEN>` | `127.0.0.1:8431` |  | Address and port to bind. An address outside loopback requires TLS |
 | `--tokens <TOKENS>` |  |  | File of scope and SHA-256 digest pairs, one per line |
 | `--tls-cert <TLS_CERT>` |  |  | Server certificate chain in PEM format |

@@ -1308,3 +1308,15 @@ fn http_checked_rebuild_refuses_callbacks_for_served_and_shipped_runs() {
         assert_eq!(admin.list_runs().unwrap(), destination);
     }
 }
+
+#[test]
+fn a_request_carrying_the_upstream_log_id_is_served_under_that_id() {
+    let upstream = Served::split();
+    let source = upstream.client(Scope::Worker);
+    let id = EventLog::remote_log_id(&source).unwrap().unwrap();
+    start(&journal(&source), "run-carried");
+    let proxy = proxy_for(upstream.client(Scope::Read));
+    let listed =
+        crate::client::with_served_log_id(id, || proxy.client(Scope::Read).list_run_ids()).unwrap();
+    assert_eq!(listed, vec!["run-carried".to_string()]);
+}

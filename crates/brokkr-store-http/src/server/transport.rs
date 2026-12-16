@@ -12,8 +12,15 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 const POLL: Duration = Duration::from_millis(25);
 
 pub(super) fn accept(listener: &TcpListener, stop: &AtomicBool) -> io::Result<Option<TcpStream>> {
+    accept_with(|| listener.accept(), stop)
+}
+
+pub(super) fn accept_with(
+    mut accept: impl FnMut() -> io::Result<(TcpStream, std::net::SocketAddr)>,
+    stop: &AtomicBool,
+) -> io::Result<Option<TcpStream>> {
     while !stop.load(Ordering::SeqCst) {
-        match listener.accept() {
+        match accept() {
             Ok((stream, _)) => return Ok(Some(stream)),
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,

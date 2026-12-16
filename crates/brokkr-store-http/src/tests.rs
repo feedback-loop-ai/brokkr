@@ -44,7 +44,7 @@ pub(crate) fn token(scope: Scope) -> Token {
 }
 
 /// A configuration admitting one token of each scope.
-fn config() -> ServerConfig {
+pub(crate) fn config() -> ServerConfig {
     ServerConfig::new(
         [Scope::Read, Scope::Worker, Scope::Admin]
             .into_iter()

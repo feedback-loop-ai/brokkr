@@ -19,7 +19,13 @@ fn sync_with_peer(
 ) -> (Result<u64, StoreError>, Vec<String>) {
     let accepted = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let recorded = Arc::clone(&accepted);
+    let bound = Arc::new(AtomicUsize::new(0));
     let (addr, stop, handle) = spawn_tcp_loop(move |mut stream| {
+        // A regression that keeps re-sending the same refused chunk must fail
+        // promptly instead of spinning this fake peer forever.
+        if bound.fetch_add(1, Ordering::SeqCst) >= 64 {
+            return;
+        }
         let Some((_, body)) = read_http_request_raw(&mut stream) else {
             return;
         };
@@ -140,4 +146,50 @@ fn singleton_refusals_report_the_bound_when_the_peer_supplies_one() {
         );
         assert!(accepted.is_empty());
     }
+}
+
+#[test]
+fn a_singleton_refusal_ignores_a_failed_probe_and_reports_the_advertised_bound() {
+    let single = vec!["s".repeat(32)];
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&checks);
+    let (result, accepted) = sync_with_peer(&single, move |_, _, write| {
+        if write {
+            Answer::Refuse(Some(1))
+        } else if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            Answer::Ok(128)
+        } else {
+            Answer::Disconnect
+        }
+    });
+    let err = result.unwrap_err();
+    assert!(
+        matches!(
+            http_refusal(&err),
+            Some(HttpStoreError::BodyTooLarge {
+                body_max: Some(1),
+                ..
+            })
+        ),
+        "{err:?}"
+    );
+    assert!(accepted.is_empty());
+}
+
+#[test]
+fn a_multi_run_refusal_propagates_a_failed_probe_for_the_whole_suffix() {
+    let runs = pair();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&checks);
+    let (result, accepted) = sync_with_peer(&runs, move |_, _, write| {
+        if write {
+            Answer::Refuse(Some(1))
+        } else if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            Answer::Ok(128)
+        } else {
+            Answer::Disconnect
+        }
+    });
+    assert_sync_transport_err(&result.unwrap_err());
+    assert!(accepted.is_empty());
 }

@@ -32,9 +32,9 @@ pub(super) fn accept_loop(
         let locks_c = Arc::clone(&locks);
         let streams_c = Arc::clone(&streams);
         let conn_id = next_conn_id.fetch_add(1, Ordering::Relaxed);
-        if let Ok(cloned) = stream.try_clone() {
+        let _ = stream.try_clone().map(|cloned| {
             streams_c.lock().unwrap().insert(conn_id, cloned);
-        }
+        });
         conns.push(thread::spawn(move || {
             serve_conn(stream, db_c, locks_c, streams_c, conn_id)
         }));
@@ -77,14 +77,14 @@ fn serve_conn(
     streams: ConnStreams,
     conn_id: u64,
 ) {
-    if let Ok(cloned) = stream.try_clone() {
+    let _ = stream.try_clone().map(|cloned| {
         locks
             .0
             .lock()
             .unwrap()
             .session_streams
             .insert(conn_id, cloned);
-    }
+    });
     let mut tx = start_session(&mut stream, &db, conn_id);
     let mut pending_sql = String::new();
     let mut pending_params: Vec<Option<String>> = Vec::new();
@@ -131,13 +131,13 @@ fn send_rows(stream: &mut TcpStream, rows: &[Vec<Option<String>>]) -> bool {
         try_send_frame(stream, b'n', b"")
     };
     head_ok
-        && rows.iter().all(|row| {
+        & rows.iter().all(|row| {
             let refs: Vec<Option<&str>> = row.iter().map(|c| c.as_deref()).collect();
             try_send_frame(stream, b'D', &data_row_payload(&refs))
         })
 }
 
-fn send_result(
+pub(super) fn send_result(
     stream: &mut TcpStream,
     db: &Mutex<MockDb>,
     locks: &(Mutex<LockTable>, Condvar),
@@ -146,7 +146,8 @@ fn send_result(
     (sql, params): (&str, &[Option<String>]),
     res: super::SqlRes,
 ) -> bool {
-    if !try_send_frame(stream, b'1', b"") || !try_send_frame(stream, b'2', b"") {
+    let started = try_send_frame(stream, b'1', b"") & try_send_frame(stream, b'2', b"");
+    if !started {
         return false;
     }
     match res {
@@ -166,8 +167,8 @@ fn send_result(
                 return false;
             }
             rows_ok
-                && try_send_frame(stream, b'C', &ctag)
-                && try_send_frame(stream, b'Z', if active { b"T" } else { b"I" })
+                & try_send_frame(stream, b'C', &ctag)
+                & try_send_frame(stream, b'Z', if active { b"T" } else { b"I" })
         }
         Err((code, msg)) => {
             let constraint = db.lock().unwrap().error_constraint.take();
@@ -175,7 +176,7 @@ fn send_result(
                 stream,
                 b'E',
                 &error_payload(&code, &msg, constraint.as_deref()),
-            ) && try_send_frame(stream, b'Z', if active { b"E" } else { b"I" })
+            ) & try_send_frame(stream, b'Z', if active { b"E" } else { b"I" })
         }
     }
 }

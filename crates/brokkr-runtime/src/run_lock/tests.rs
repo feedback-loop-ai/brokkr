@@ -295,5 +295,8 @@ fn a_lock_directory_that_cannot_be_made_is_refused_by_name() {
         engine: ENGINE_VERSION.into(),
     };
     let refused = take_at(&path, "run", &facts).unwrap_err();
-    assert_eq!(refused, RunLockError::Directory(runs(&path)));
+    assert_eq!(
+        refused,
+        RunLockError::Directory(runs(&crate::dispatch::resolve_lock_root(&path).unwrap()))
+    );
 }

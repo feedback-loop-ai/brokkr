@@ -29,9 +29,10 @@ pub(crate) struct ServeArgs {
     /// Journal to serve (sqlite:<path>, fs:<dir>, or postgres://).
     #[arg(long)]
     store: Option<String>,
-    /// Operator-side secrets store (accepted on every `--store` verb; `serve`
-    /// still refuses remote HTTP backends).
-    #[arg(long)]
+    /// Operator-side secrets store (refused by `serve`, which takes its journal
+    /// from `--store` and its tokens from `--tokens` and also refuses remote
+    /// HTTP backends).
+    #[arg(long, value_parser = refuse_secrets_file)]
     secrets_file: Option<PathBuf>,
     /// Address and port to bind. An address outside loopback requires TLS.
     #[arg(long, default_value = "127.0.0.1:8431")]
@@ -78,10 +79,17 @@ enum ServeError {
         path: PathBuf,
         source: rustls_pki_types::pem::Error,
     },
+    #[error(
+        "serve does not accept --secrets-file: it takes its journal from --store and its tokens \
+         from --tokens"
+    )]
+    SecretsFile,
 }
 
 pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
-    let _ = &args.secrets_file;
+    if args.secrets_file.is_some() {
+        return Err(ServeError::SecretsFile.into());
+    }
     if let Some(ServeCommand::Token { scope }) = args.command {
         mint(scope)?;
         return Ok(Exit::Completed.into());
@@ -108,7 +116,8 @@ pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
         tokens,
         guard,
         ServedJournal::try_lock_run,
-    )?;
+    );
+    let server = server?;
     let listener = TcpListener::bind(args.listen)?;
     writeln!(io::stdout(), "listening on {}", listener.local_addr()?)?;
     server.serve_until(&listener, tls.as_ref(), &stop.flag)?;
@@ -117,6 +126,10 @@ pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
 
 fn parse_scope(name: &str) -> Result<Scope, ServeError> {
     Scope::parse(name).ok_or(ServeError::Scope)
+}
+
+fn refuse_secrets_file(_: &str) -> Result<PathBuf, ServeError> {
+    Err(ServeError::SecretsFile)
 }
 
 fn mint(scope: Scope) -> Result<()> {
@@ -242,3 +255,6 @@ impl Drop for Stop {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

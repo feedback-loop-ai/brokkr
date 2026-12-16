@@ -1534,3 +1534,10 @@ fn inspect_by_prefix_refuses_an_unsafe_listed_run_dir() {
         Some(PortReadError::Store(StoreError::UnsafeRunId(id))) if id == "abc\\u{005c}def"
     ));
 }
+
+#[test]
+fn an_indeterminate_commit_is_not_a_quarantinable_run_error() {
+    assert!(!super::read::is_quarantinable_run_error(
+        &StoreError::CommitIndeterminate("lost reply".into())
+    ));
+}
