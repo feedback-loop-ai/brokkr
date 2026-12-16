@@ -1,6 +1,8 @@
 //! When a spawned driver is killed (fix rounds 0106b1r6, D1, and
-//! 0106b1r9, E1): every attempt's length, counted from its watchdog's
-//! arming, or a cool-down probe's one absolute deadline. The probe takes
+//! 0106b1r9, E1): every attempt's length, resolved to one `CLOCK_MONOTONIC`
+//! target at the fork before the driver starts (so fork and setup time
+//! comes out of the timeout), or a cool-down probe's one absolute deadline.
+//! The probe takes
 //! that deadline once, as it begins, on both clocks at once: the engine's,
 //! which its hold ends after and the fork reads, and the monotonic one,
 //! which its watchdog kills at. The fork reads it once more, under the
@@ -86,7 +88,8 @@ impl ProbeDeadline {
 /// A spawn's deadline, as the dispatch door carries it to the fork.
 #[derive(Clone, Copy)]
 pub(in crate::engine) enum SpawnDeadline<'a> {
-    /// This long after the watchdog arms: every attempt's.
+    /// This long from the fork's single `CLOCK_MONOTONIC` sample: every
+    /// attempt's.
     After(Duration),
     /// A probe's, read at the fork on the engine's clock `now`.
     By {

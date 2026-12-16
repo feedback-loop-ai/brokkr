@@ -31,6 +31,13 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Changed
 
+- **Attempt deadlines use `CLOCK_MONOTONIC` end to end** (#1704).
+  Every harness's watchdog resolves one `CLOCK_MONOTONIC` target at the
+  fork, so fork, pipe and reader setup time comes out of the attempt
+  timeout, and on macOS the watchdog counts through host sleep where
+  `std::time::Instant` (`CLOCK_UPTIME_RAW`) paused. The OpenCode driver
+  reads the same absolute deadline.
+
 - **Example `agy` adapter no longer offers `agy-argon`** (#1563).
   Antigravity CLI 1.5.30 no longer lists Argon, so
   `docs/examples/adapters/agy.json` drops the `agy-argon` alias.

@@ -653,11 +653,15 @@ neither sealed measured shapes nor rejoin qualification, are exempt in
 unreadable version token still lets the launch proceed under decision
 0149 when the probe never spawned or exited normally with complete
 stderr free of configuration warnings, whereas a spawned probe that was
-halted (by a signal, deadline, stdout cap or read failure), whose stderr
-was not read whole, or whose stderr carries a configuration
-normalization warning refuses before any turn spawns so a dropped
-configuration never runs on defaults (an attempt whose deadline has
-already elapsed also refuses as timed out without spawning). The PTY sockets live
+halted (by a signal, deadline, stdout cap or read failure) or whose
+stderr was not read whole refuses before any turn spawns. The driver
+also refuses before a turn spawns when the probe's own stderr carries a
+configuration normalization warning; the record measured that warning
+from the turn's server child (`role=server`), not from `--version`, so
+whether a dropped configuration is caught before a turn runs is
+unmeasured, while a warning in the turn's own logs refuses the turn
+after it ran (an attempt whose deadline has already elapsed also refuses
+as timed out without spawning). The PTY sockets live
 under the seat's private temporary directory. The driver disables
 project and Claude configuration and passes the working directory's
 AGENTS.md as an absolute instruction path when present. A host with
@@ -695,6 +699,11 @@ unreadable export refuses the turn. The driver sums
 input, output, reasoning, and cache read and write counts across steps.
 A zero cost with token usage, as measured on the Alibaba token plan,
 is reported as unavailable. [Controller's record](../evidence/adapters/opencode-cli-2-5.md#facts)
+
+The runtime's attempt deadline is one `CLOCK_MONOTONIC` instant resolved
+once at the fork for every harness, so fork, pipe and reader setup time
+comes out of the timeout, and on macOS the watchdog counts through host
+sleep where `std::time::Instant` (`CLOCK_UPTIME_RAW`) pauses.
 
 At level 2, the example adapter keeps its OpenCode SQLite store with
 `OPENCODE_DB` in the site's own directory in the keyed seat tree outside
@@ -1598,8 +1607,12 @@ a new major stays possible. On `opencode`, that unreadable-version pass
 applies only when the probe never spawned or exited normally with complete
 stderr carrying no configuration warning; a spawned `opencode` probe that was
 halted (by a signal, deadline, stdout cap or stdout read failure) or whose
-stderr was not read whole refuses before any turn spawns so a dropped
-configuration cannot run on defaults. An adapter with no declared MCP shapes is exempt
+stderr was not read whole refuses before any turn spawns. The driver also
+refuses before a turn spawns when the probe's stderr carries a configuration
+normalization warning, but the record measured that warning from the turn's
+server child (`role=server`), not from `--version`, so whether a dropped
+configuration is caught before a turn runs is unmeasured; a warning in the
+turn's own logs refuses the turn after it ran. An adapter with no declared MCP shapes is exempt
 from the major-version guard. Other version checks, such as the exact-version
 check on `dsh` hands seats, still run. Drivers that qualify a live rejoin
 reuse the single probe. If the major-version guard admits the launch,
@@ -2196,7 +2209,12 @@ answer still launches without recording anything new. On `opencode`, that
 unreadable-version pass covers only a probe that never spawned or exited
 normally with complete stderr free of configuration warnings; a spawned
 `opencode` probe that was halted (signal, deadline, stdout cap or read
-failure) or whose stderr was not read whole refuses before any turn spawns. An adapter with no
+failure) or whose stderr was not read whole refuses before any turn spawns.
+The driver also refuses before a turn spawns when the probe's stderr carries
+a configuration normalization warning, but the record measured that warning
+from the turn's server child (`role=server`), not from `--version`, so
+whether a dropped configuration is caught before a turn runs is unmeasured;
+a warning in the turn's own logs refuses the turn after it ran. An adapter with no
 declared shapes (`legacy`, `inapplicable`, or none) seals none and is exempt
 from the major-version guard (spawning no `--version` probe for the major
 guard; `dsh` hands seats still take their own exact-version probe, and live

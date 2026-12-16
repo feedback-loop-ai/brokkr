@@ -1,8 +1,12 @@
-//! When a driver's watchdog kills it: a length counted from the moment the
-//! watchdog arms, which every attempt takes, or one absolute instant that
-//! no work before the watchdog arms can move, which a cool-down probe
-//! takes so that its kill is never later than its route's hold ends (fix
-//! rounds 0106b1r6, D1, and 0106b1r9, E1).
+//! When a driver's watchdog kills it: for every attempt, a length whose
+//! single target instant is resolved at the fork from one `CLOCK_MONOTONIC`
+//! read (so fork, pipe and reader setup time comes out of the timeout), or
+//! one absolute instant that no work before the watchdog arms can move,
+//! which a cool-down probe takes so that its kill is never later than its
+//! route's hold ends (fix rounds 0106b1r6, D1, and 0106b1r9, E1). The
+//! watchdog runs on `CLOCK_MONOTONIC` for every harness, so on macOS it
+//! counts through host sleep where `std::time::Instant`
+//! (`CLOCK_UPTIME_RAW`) pauses.
 //!
 //! A probe's instant is checked once more at the fork itself: under the
 //! registry's lock, after the read of the process table that admits the
@@ -185,7 +189,7 @@ impl Arm<'_> {
                 by.kill
                     .checked_millis()
                     .ok_or(ForkDeadlineError::Overflow {
-                        seconds: armed.as_secs(),
+                        seconds: by.kill.0.as_secs(),
                     })?;
                 Ok(Deadline {
                     kill: by.kill,

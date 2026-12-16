@@ -74,3 +74,10 @@ a measured 2.x seat on 1.19.
    is cold. Other qualification rules
    still apply. The private export and root use the existing transcript
    and launch fields. [Level 2 measurements](../evidence/adapters/opencode-cli-2-5.md#level-2-sessions-and-resume)
+6. Every harness's attempt deadline now shares one `CLOCK_MONOTONIC`
+   target resolved before the fork: an attempt's length is counted from
+   that pre-fork sample, so fork, pipe and reader setup time comes out of
+   the timeout, and on macOS the watchdog counts through host sleep where
+   `std::time::Instant` (`CLOCK_UPTIME_RAW`) paused. The OpenCode driver
+   compares that same absolute deadline directly on `CLOCK_MONOTONIC`
+   rather than converting it to `std::time::Instant`. Linux is unchanged.

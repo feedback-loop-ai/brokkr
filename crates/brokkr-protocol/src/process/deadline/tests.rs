@@ -318,7 +318,7 @@ fn overflowing_timeout_is_refused_before_any_fork() {
     };
     assert_eq!(
         Arm::By(unrepresentable_by).at_fork_on(|| base_mono),
-        Err(ForkDeadlineError::Overflow { seconds: 30 })
+        Err(ForkDeadlineError::Overflow { seconds: u64::MAX })
     );
 
     // Live spawn refuses with typed SpawnError::DeadlineOverflow and forks no child.
