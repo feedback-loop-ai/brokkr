@@ -8,8 +8,8 @@ use super::{DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTa
 use crate::{
     adapter_data::AdapterKind,
     adapters::{
-        escapes::plain_evidence, lost, refusal::bounded_wire_line, spawn::spawn_null_clean,
-        stderr::StderrEnd, step::Emitted, stream_turn::streamed_lines, Invocation, LaunchTerminal,
+        escapes::plain_evidence, lost, spawn::spawn_null_clean, stderr::StderrEnd, step::Emitted,
+        stream_turn::streamed_lines, Invocation, LaunchTerminal,
     },
     overrides::Override,
     secret, PreSessionRefusal, REFUSAL_WORDS_LIMIT,
@@ -166,7 +166,7 @@ fn mask_for_refusal(text: &str, bindings: &[secret::BoundSecret]) -> String {
 }
 
 fn bounded_observed(text: &str) -> String {
-    let normalized = bounded_wire_line(text, OBSERVED_VALUE_LIMIT + 1);
+    let normalized = bounded_quoted_line(text, OBSERVED_VALUE_LIMIT + 1);
     if normalized.chars().count() > OBSERVED_VALUE_LIMIT {
         let mut prefix: String = normalized.chars().take(OBSERVED_VALUE_LIMIT).collect();
         prefix.push_str(TRUNCATED_SUFFIX);
@@ -174,6 +174,47 @@ fn bounded_observed(text: &str) -> String {
     } else {
         normalized
     }
+}
+
+fn bounded_quoted_line(text: &str, limit: usize) -> String {
+    let mut out = String::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if out.chars().count() >= limit {
+            break;
+        }
+        let neutral = if ch.is_control() { ' ' } else { ch };
+        if in_string {
+            out.push(neutral);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if neutral == '"' {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push('"');
+            in_string = true;
+        } else if neutral.is_whitespace() {
+            pending_space = true;
+        } else {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push(neutral);
+        }
+    }
+    out.chars().take(limit).collect()
 }
 
 fn masked_words(error: &fold::Error, bindings: &[secret::BoundSecret]) -> String {
@@ -210,7 +251,7 @@ fn masked_words(error: &fold::Error, bindings: &[secret::BoundSecret]) -> String
         }
         _ => mask_for_refusal(&error.to_string(), bindings),
     };
-    bounded_wire_line(&text, REFUSAL_WORDS_LIMIT)
+    bounded_quoted_line(&text, REFUSAL_WORDS_LIMIT)
 }
 
 fn refused(error: fold::Error, exit_code: i32, bindings: &[secret::BoundSecret]) -> Invocation {

@@ -158,15 +158,15 @@ fn write_canonical_json(raw: &RawValue, out: &mut String) {
         write_canonical_object(entries, out);
         return;
     }
+    if is_json_number(text) {
+        out.push_str(text);
+        return;
+    }
     if let Ok(decoded) = serde_json::from_str::<serde_json::Value>(text) {
         out.push_str(&decoded.to_string());
         return;
     }
-    if text.bytes().all(is_json_number_byte) {
-        out.push_str(text);
-    } else {
-        out.push_str(UNDECODABLE_JSON_VALUE);
-    }
+    out.push_str(UNDECODABLE_JSON_VALUE);
 }
 
 fn write_canonical_array(items: &[&RawValue], out: &mut String) {
@@ -193,8 +193,46 @@ fn write_canonical_object(entries: BTreeMap<String, &RawValue>, out: &mut String
     out.push('}');
 }
 
-fn is_json_number_byte(byte: u8) -> bool {
-    matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+fn is_json_number(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let start = usize::from(bytes.first().copied() == Some(b'-'));
+    let Some(mut index) = json_integer_end(bytes, start) else {
+        return false;
+    };
+    if bytes.get(index).copied() == Some(b'.') {
+        index += 1;
+        let Some(end) = json_digits_end(bytes, index) else {
+            return false;
+        };
+        index = end;
+    }
+    if matches!(bytes.get(index).copied(), Some(b'e') | Some(b'E')) {
+        index += 1;
+        if matches!(bytes.get(index).copied(), Some(b'+') | Some(b'-')) {
+            index += 1;
+        }
+        let Some(end) = json_digits_end(bytes, index) else {
+            return false;
+        };
+        index = end;
+    }
+    index == bytes.len()
+}
+
+fn json_integer_end(bytes: &[u8], index: usize) -> Option<usize> {
+    match bytes.get(index).copied() {
+        Some(b'0') => Some(index + 1),
+        Some(b'1'..=b'9') => Some(json_digits_end(bytes, index + 1).unwrap_or(index + 1)),
+        _ => None,
+    }
+}
+
+fn json_digits_end(bytes: &[u8], mut index: usize) -> Option<usize> {
+    let start = index;
+    while bytes.get(index).is_some_and(|byte| byte.is_ascii_digit()) {
+        index += 1;
+    }
+    (index > start).then_some(index)
 }
 
 fn lookup(fields: &[FieldSchema], key: &str) -> Option<FieldSchema> {

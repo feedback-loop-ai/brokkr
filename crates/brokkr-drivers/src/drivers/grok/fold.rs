@@ -32,6 +32,7 @@ pub(super) struct Fold {
     session_mismatch: Option<session::Error>,
     provider_status: Option<(i64, String)>,
     error_message: Option<String>,
+    blank_error: bool,
     saw_error: bool,
     calls: BTreeMap<String, StreamCall>,
     worked: bool,
@@ -164,6 +165,7 @@ impl Fold {
             session_mismatch: None,
             provider_status: None,
             error_message: None,
+            blank_error: false,
             saw_error: false,
             calls: BTreeMap::new(),
             worked: false,
@@ -322,7 +324,9 @@ impl Fold {
                 self.last = Last::Incomplete("error".into());
                 self.saw_error = true;
                 self.record_provider_status(&text);
-                if !text.trim().is_empty() {
+                if text.trim().is_empty() {
+                    self.blank_error = true;
+                } else {
                     self.error_message.get_or_insert(text);
                 }
             }
@@ -390,7 +394,7 @@ impl Fold {
                 status: Some(*status),
             });
         }
-        if self.saw_error && self.error_message.is_none() {
+        if self.saw_error && (self.error_message.is_none() || self.blank_error) {
             return None;
         }
         if let Some((status, summary)) = stderr_provider_status_and_summary(stderr) {

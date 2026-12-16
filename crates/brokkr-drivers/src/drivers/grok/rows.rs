@@ -499,6 +499,9 @@ fn read_tool_body(
     wrappers: &Object<'_>,
 ) -> Result<Result<ToolBody, ToolObjectError>, wire::Error> {
     check_tool_timestamps(subtype, wrappers)?;
+    if let Some(raw) = wrappers.get_raw("model") {
+        return Err(wire::unexpected_key("model", raw));
+    }
     let keys: Vec<&str> = wrappers
         .keys()
         .filter(|key| !matches!(*key, "startedAtMs" | "completedAtMs"))

@@ -1721,3 +1721,179 @@ fn grok_unexpected_key_out_of_range_json_bounds_and_surrogates() {
         "{nest_words}"
     );
 }
+
+#[test]
+fn grok_round16_blank_and_nonblank_error_rows_park_as_lost_in_either_order() {
+    let blank = r#"{"type":"error","message":"   ","cwd":"/tmp"}"#;
+    let nonblank = r#"{"type":"error","message":"stream closed","cwd":"/tmp"}"#;
+    let no_credential = record("l1-err-no-credential.stderr");
+
+    for rows in [[blank, nonblank], [nonblank, blank]] {
+        let mut fold = Fold::new(default_pin());
+        for row in rows {
+            fold.read(row.as_bytes(), &mut |_| {});
+        }
+        assert!(!fold.worked(), "{rows:?}");
+
+        let exit_zero = fold_str_lines(&rows, default_pin())
+            .finish(0, b"", &[])
+            .err()
+            .unwrap();
+        assert!(
+            matches!(exit_zero, fold::Error::Unfinished(ref last) if last == "error"),
+            "{rows:?}: {exit_zero:?}"
+        );
+        assert!(!exit_zero.is_pre_session(), "{rows:?}: {exit_zero:?}");
+
+        let exit_one = fold_str_lines(&rows, default_pin())
+            .finish(1, b"", &[])
+            .err()
+            .unwrap();
+        assert!(
+            matches!(exit_one, fold::Error::Reported),
+            "{rows:?}: {exit_one:?}"
+        );
+        assert!(!exit_one.is_pre_session(), "{rows:?}: {exit_one:?}");
+        assert_eq!(
+            (exit_one.class(), exit_one.status()),
+            (crate::RefusalClass::Other, None),
+            "{rows:?}"
+        );
+
+        let recorded_stderr = fold_str_lines(&rows, default_pin())
+            .finish(1, &no_credential, &[])
+            .err()
+            .unwrap();
+        assert!(
+            matches!(recorded_stderr, fold::Error::Reported),
+            "{rows:?}: {recorded_stderr:?}"
+        );
+        assert!(
+            !recorded_stderr.is_pre_session(),
+            "{rows:?}: {recorded_stderr:?}"
+        );
+    }
+
+    // A recorded provider-status row still keeps its status beside the statusless rows.
+    let rec_403 = String::from_utf8(record("ctx-extraction-prompt-refused-403.ndjson")).unwrap();
+    let rec_403 = rec_403.trim();
+    for rows in [
+        [blank, nonblank, rec_403].as_slice(),
+        [nonblank, rec_403, blank].as_slice(),
+    ] {
+        let err = fold_str_lines(rows, default_pin())
+            .finish(1, b"", &[])
+            .err()
+            .unwrap();
+        assert!(err.is_pre_session(), "{rows:?}: {err:?}");
+        assert_eq!(
+            (err.class(), err.status()),
+            (crate::RefusalClass::Other, Some(403)),
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
+fn grok_round16_exact_number_tokens_survive_compound_and_scalar_rendering() {
+    let ok_result = last_line("t1.ndjson");
+    let tokens = ["18446744073709551617", "1e-999999", "1e999999"];
+    let array = format!("[{}]", tokens.join(","));
+    let object = format!(
+        r#"{{"a":{},"b":{},"c":{}}}"#,
+        tokens[0], tokens[1], tokens[2]
+    );
+    for raw in [
+        tokens[0].to_owned(),
+        tokens[1].to_owned(),
+        tokens[2].to_owned(),
+        array,
+        object,
+    ] {
+        let err = fold_result_with_model(&ok_result, &raw);
+        assert_unexpected_model_key(&err, "result", &raw, &raw);
+        let words = masked_words(&err, &[]);
+        assert!(
+            words.contains(&raw)
+                && words.contains(&format!("expected '{SERVED}'"))
+                && !words.contains("1.8446744073709552e+19")
+                && !words.contains("observed 0.0"),
+            "raw={raw} words={words}"
+        );
+    }
+}
+
+#[test]
+fn grok_round16_unexpected_model_keeps_significant_internal_spaces() {
+    let ok_result = last_line("t1.ndjson");
+    for (raw, expected) in [
+        (
+            r#"{"a  b":1e999999,"a b":42}"#,
+            r#"{"a  b":1e999999,"a b":42}"#,
+        ),
+        (
+            r#"{"part  label":["two  words",1e999999]}"#,
+            r#"{"part  label":["two  words",1e999999]}"#,
+        ),
+        (
+            r#"{"n":1e999999,"part  label":"two  words\nnext line"}"#,
+            r#"{"n":1e999999,"part  label":"two  words\nnext line"}"#,
+        ),
+    ] {
+        let err = fold_result_with_model(&ok_result, raw);
+        assert_unexpected_model_key(&err, "result", expected, raw);
+        let words = masked_words(&err, &[]);
+        assert!(
+            words.contains(expected)
+                && words.contains(&format!("expected '{SERVED}'"))
+                && !words.contains('\n'),
+            "raw={raw} words={words}"
+        );
+    }
+}
+
+#[test]
+fn grok_round16_tool_call_wrapper_model_reports_value_and_expected_id() {
+    let gate = String::from_utf8(record("seat-hook-gate.ndjson")).unwrap();
+    let lines: Vec<&str> = gate.lines().collect();
+    let mut row: Value = serde_json::from_str(lines[11]).unwrap();
+    row["tool_call"]["model"] = json!({"n": 42});
+    let raw = serde_json::to_vec(&row).unwrap();
+
+    let mut fold = Fold::new(default_pin());
+    for (idx, line) in lines.iter().enumerate() {
+        let bytes = if idx == 11 {
+            raw.as_slice()
+        } else {
+            line.as_bytes()
+        };
+        fold.read(bytes, &mut |_| {});
+    }
+    let refused = fold
+        .finish(0, b"", &[])
+        .err()
+        .expect("wrapper model key refuses");
+    let fold::Error::MalformedRow { line, kind, detail } = &refused else {
+        panic!("expected a malformed row, got {refused:?}");
+    };
+    assert_eq!((*line, kind.as_str()), (12, "tool_call"));
+    assert!(
+        matches!(
+            detail,
+            fold::MalformedDetail::UnexpectedModelKey {
+                key,
+                observed,
+                expected,
+            } if key == "model" && observed == r#"{"n":42}"# && *expected == SERVED
+        ),
+        "{refused:?}"
+    );
+    let err = refused;
+    let words = masked_words(&err, &[]);
+    assert!(
+        words.contains(r#"observed {"n":42}"#)
+            && words.contains(&format!("expected '{SERVED}'"))
+            && words.contains("'tool_call'"),
+        "{words}"
+    );
+}
