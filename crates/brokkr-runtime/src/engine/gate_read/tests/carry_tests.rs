@@ -907,11 +907,29 @@ fn configure_hostile_local_git(repo: &Path, root: &Path, since: &str, head: &str
     ] {
         git(repo, &["config", "--local", k, v]);
     }
-    let hostile_attr = root.join("hostile.gitattributes");
+    let hostile_attr = root.join("system.gitattributes");
     std::fs::write(&hostile_attr, "* -diff\n").unwrap();
+    let system_attrs_cfg = root.join("system-attrs.gitconfig");
+    std::fs::write(
+        &system_attrs_cfg,
+        format!(
+            "[core]\n\tattributesFile = \"{}\"\n",
+            hostile_attr.display()
+        ),
+    )
+    .unwrap();
     let positive_binary = std::process::Command::new("git")
         .current_dir(repo)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| std::ffi::OsString::from("/usr/bin")),
+        )
+        .env("LC_ALL", "C")
+        .env("HOME", "/dev/null")
+        .env("XDG_CONFIG_HOME", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "0")
+        .env("GIT_CONFIG_SYSTEM", &system_attrs_cfg)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args([
             "-c",
@@ -920,20 +938,24 @@ fn configure_hostile_local_git(repo: &Path, root: &Path, since: &str, head: &str
             "diff.default.binary=false",
             "-c",
             "core.bigFileThreshold=512m",
-            "-c",
-            &format!("core.attributesFile={}", hostile_attr.display()),
             "diff",
-            "--numstat",
+            "--stat",
+            "--patch",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--no-color",
             since,
             head,
+            "--",
         ])
         .output()
         .unwrap();
     assert!(positive_binary.status.success());
-    assert!(
-        String::from_utf8_lossy(&positive_binary.stdout).starts_with("-\t-\t"),
-        "positive control: -diff rule must turn diff binary when unpinned, got: {:?}",
-        String::from_utf8_lossy(&positive_binary.stdout)
+    assert_eq!(
+        super::super::classify_patch_bytes(&positive_binary.stdout),
+        PatchObservation::IncompleteBinary,
+        "positive control: the system-scoped -diff fixture rule must make the patch binary"
     );
     git(
         repo,
