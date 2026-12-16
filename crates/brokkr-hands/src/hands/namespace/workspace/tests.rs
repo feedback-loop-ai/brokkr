@@ -198,6 +198,38 @@ fn a_private_directory_widened_in_place_after_the_walk_refuses_the_box() {
     }
 }
 
+fn init_test_repo(root: &Path) -> (PathBuf, PathBuf) {
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    let git_dir = repo.join(".git");
+    (repo, git_dir)
+}
+
+fn expect_primary_commondir_refusal(
+    outcome: std::io::Result<Boxed>,
+    commondir: &Path,
+) -> GitArmRefusal {
+    let err = outcome.unwrap_err();
+    let refusal = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<GitArmRefusal>())
+        .cloned()
+        .unwrap_or_else(|| panic!("expected GitArmRefusal::PrimaryCommonDir, got {err}"));
+    assert_eq!(
+        refusal,
+        GitArmRefusal::PrimaryCommonDir {
+            path: commondir.to_path_buf()
+        }
+    );
+    refusal
+}
+
 fn build_lockdown_box(
     root: &Path,
     repo_path: &Path,
@@ -239,15 +271,7 @@ fn build_lockdown_box(
 fn git_lockdown_binds_direction_bearing_paths_read_only() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    assert!(Command::new("git")
-        .current_dir(&repo)
-        .args(["init", "-q"])
-        .status()
-        .unwrap()
-        .success());
-    let git_dir = repo.join(".git");
+    let (repo, git_dir) = init_test_repo(&root);
     for sub in [
         "hooks",
         "info",
@@ -302,7 +326,9 @@ fn git_lockdown_binds_direction_bearing_paths_read_only() {
         );
     }
 
-    // Non-primary common directory with `commondir` binds it read-only too.
+    // A `--separate-git-dir` primary checkout reaches its git dir through the
+    // `.git` gitfile; a `commondir` planted there refuses at arm instead of
+    // being bound read-only and later followed by unarmed engine reads.
     let sep = root.join("separate-git");
     let sep_work = root.join("sep-work");
     std::fs::create_dir_all(&sep_work).unwrap();
@@ -312,27 +338,19 @@ fn git_lockdown_binds_direction_bearing_paths_read_only() {
         .status()
         .unwrap()
         .success());
-    std::fs::write(sep.join("commondir"), ".\n").unwrap();
-    let sep_box = build_lockdown_box(&root, &sep_work, &sep, &sep).unwrap();
-    assert!(sep_box
-        .held()
-        .iter()
-        .any(|(p, _)| p == &sep.join("commondir")));
+    let sep_commondir = sep.join("commondir");
+    std::fs::write(&sep_commondir, ".\n").unwrap();
+    let _ = expect_primary_commondir_refusal(
+        build_lockdown_box(&root, &sep_work, &sep, &sep),
+        &sep_commondir,
+    );
 }
 
 #[test]
 fn git_lockdown_refuses_primary_commondir_and_worktree_config_at_arm() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    assert!(Command::new("git")
-        .current_dir(&repo)
-        .args(["init", "-q"])
-        .status()
-        .unwrap()
-        .success());
-    let git_dir = repo.join(".git");
+    let (repo, git_dir) = init_test_repo(&root);
 
     // 1. Primary `.git` carrying `commondir` (adversarial layout) refuses at arm.
     let evil = git_dir.join("evil");
@@ -343,23 +361,14 @@ fn git_lockdown_refuses_primary_commondir_and_worktree_config_at_arm() {
     let commondir_path = git_dir.join("commondir");
     std::fs::write(&commondir_path, "evil\n").unwrap();
     let evil_facts = crate::hands::git_facts(&repo);
-    let err = build_lockdown_box(
-        &root,
-        &repo,
-        evil_facts.git_dir.as_deref().unwrap(),
-        evil_facts.common_dir.as_deref().unwrap(),
-    )
-    .unwrap_err();
-    let refusal = err
-        .get_ref()
-        .and_then(|e| e.downcast_ref::<GitArmRefusal>())
-        .cloned()
-        .unwrap_or_else(|| panic!("expected GitArmRefusal::PrimaryCommonDir, got {err}"));
-    assert_eq!(
-        refusal,
-        GitArmRefusal::PrimaryCommonDir {
-            path: commondir_path.clone()
-        }
+    let refusal = expect_primary_commondir_refusal(
+        build_lockdown_box(
+            &root,
+            &repo,
+            evil_facts.git_dir.as_deref().unwrap(),
+            evil_facts.common_dir.as_deref().unwrap(),
+        ),
+        &commondir_path,
     );
     assert_eq!(
         refusal.to_string(),

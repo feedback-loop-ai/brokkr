@@ -5,12 +5,17 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use brokkr_core::{EventEnvelope, EventType};
-use brokkr_hands::hands::{git_command_for, HandsBoundary};
+use brokkr_hands::hands::{git_command_for, GitPinTrust, GitPins, HandsBoundary};
 use brokkr_view::{applied_events, result_notes, ResultNotes};
 use serde_json::Value;
 
 fn git(repo: &Path, boundary: HandsBoundary, args: &[&str]) -> Option<String> {
-    let output = git_command_for(repo, boundary).args(args).output().ok()?;
+    let trust = match boundary {
+        HandsBoundary::Namespace => GitPinTrust::Namespace,
+        HandsBoundary::Container => GitPinTrust::Container,
+    };
+    let pins = GitPins::resolve(repo, trust).ok()?;
+    let output = git_command_for(&pins, trust).args(args).output().ok()?;
     output
         .status
         .success()

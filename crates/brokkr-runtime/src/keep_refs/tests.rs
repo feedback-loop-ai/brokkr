@@ -1,7 +1,4 @@
 use super::*;
-#[path = "../../../../tests/support/git_pin_fixture.rs"]
-mod git_pin_fixture;
-
 use brokkr_core::envelope::EventType;
 use serde_json::json;
 
@@ -460,7 +457,7 @@ fn delete_surfaces_update_ref_failure_when_ref_is_locked() {
 #[test]
 fn keep_refs_refuses_poisoned_commondir_and_never_runs_gpg_program() {
     let dir = tempfile::tempdir().unwrap();
-    let fx = git_pin_fixture::plant(dir.path());
+    let fx = crate::git_pin_fixture::plant(dir.path());
     let mut journal_store = Store::open(&dir.path().join("forge.db")).unwrap();
     journal(&mut journal_store, "run-a", &[&fx.signed_commit], &[]);
     let outcome = plant(&journal_store, &fx.repo, "run-a");

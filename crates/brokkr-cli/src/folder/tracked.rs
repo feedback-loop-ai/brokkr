@@ -145,10 +145,17 @@ fn sparse(root: &Path) -> Result<bool, FolderError> {
 /// What `git -C root <verb> <args>` prints. A git that cannot be run, or
 /// that fails, refuses by name, with what it said.
 fn ask_git(root: &Path, verb: &'static str, args: &[&str]) -> Result<Vec<u8>, FolderError> {
-    let git = Path::new("git");
-    let mut asked = std::process::Command::new(git);
-    asked.arg("-C").arg(root).arg(verb).args(args);
-    let asked = asked.output().map_err(unreadable(git))?;
+    let trust = brokkr_hands::hands::GitPinTrust::Namespace;
+    let pins = brokkr_hands::hands::GitPins::resolve(root, trust).map_err(|error| {
+        FolderError::Untracked {
+            verb,
+            root: root.to_path_buf(),
+            said: error.to_string(),
+        }
+    })?;
+    let mut asked = brokkr_hands::hands::git_command_for(&pins, trust);
+    asked.arg(verb).args(args);
+    let asked = asked.output().map_err(unreadable(Path::new("git")))?;
     match asked.status.success() {
         true => Ok(asked.stdout),
         false => Err(FolderError::Untracked {

@@ -129,10 +129,9 @@ fn the_git_directories_a_box_binds_are_those_sealed() {
     assert!(text.contains(&config), "{text}");
 }
 
-/// Git is never asked where a box's Git directories are: where the
-/// worktree's `commondir` names another repository between the reach's
-/// observation and the box's mounts, and its own again before the argv is
-/// final, the box binds the common directory sealed, not Git's answer.
+/// A worktree `commondir` redirected at another repository between the
+/// reach's observation and the box's mounts is refused at arm with the
+/// typed primary-commondir refusal, never followed and never bound.
 #[test]
 fn a_box_binds_the_sealed_common_directory_whatever_git_answers_meanwhile() {
     let (dir, root, _) = fixture();
@@ -145,12 +144,27 @@ fn a_box_binds_the_sealed_common_directory_whatever_git_answers_meanwhile() {
     super::super::sealed::CONFIRMED.set(Some(Box::new(move || {
         std::fs::write(redirected.0, redirected.1).unwrap()
     })));
+    let restored = (commondir.clone(), was.clone());
     CONFIRMING.set(Some(Box::new(move || {
-        std::fs::write(commondir, was).unwrap()
+        std::fs::write(restored.0, restored.1).unwrap()
     })));
-    let text = built(&spec, &linked, &reach, dir.path()).unwrap().join(" ");
-    assert!(binds_in_place(&text, &main.join(".git")), "{text}");
-    assert!(!text.contains(&elsewhere.display().to_string()), "{text}");
+    let outcome = built(&spec, &linked, &reach, dir.path());
+    std::fs::write(&commondir, was).unwrap();
+    let error = outcome.expect_err("redirected linked commondir must refuse");
+    let refusal = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<super::super::namespace::workspace::GitArmRefusal>())
+        .cloned()
+        .unwrap_or_else(|| panic!("expected GitArmRefusal, got {error}"));
+    let expected = main
+        .canonicalize()
+        .unwrap()
+        .join(".git/worktrees/linked/commondir");
+    assert_eq!(
+        refusal,
+        super::super::namespace::workspace::GitArmRefusal::PrimaryCommonDir { path: expected }
+    );
+    let _ = &elsewhere;
 }
 
 /// A reach that does not seal each bind the box declares, or that seals

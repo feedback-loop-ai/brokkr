@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::decision::ReviewedHeads;
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_hands::hands::{git_command_for, HandsBoundary};
+use brokkr_hands::hands::{git_command_for, GitPinTrust, GitPins, HandsBoundary};
 use brokkr_store::Store;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -78,13 +78,23 @@ pub(crate) fn spawn_piped_git(
     spawn_piped_git_with_env(repo, boundary, args, &[])
 }
 
+fn pin_trust(boundary: HandsBoundary) -> GitPinTrust {
+    match boundary {
+        HandsBoundary::Namespace => GitPinTrust::Namespace,
+        HandsBoundary::Container => GitPinTrust::Container,
+    }
+}
+
 fn spawn_piped_git_with_env(
     repo: &Path,
     boundary: HandsBoundary,
     args: &[&str],
     env: &[(String, String)],
 ) -> std::io::Result<std::process::Child> {
-    git_command_for(repo, boundary)
+    let trust = pin_trust(boundary);
+    let pins =
+        GitPins::resolve(repo, trust).map_err(|err| std::io::Error::other(err.to_string()))?;
+    git_command_for(&pins, trust)
         .args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::piped())
@@ -119,7 +129,12 @@ fn git_raw(
         let child = git_io(spawn_piped_git(repo, boundary, args), "spawn")?;
         write_and_wait_piped(child, args, input)
     } else {
-        let out = git_io(git_command_for(repo, boundary).args(args).output(), "run")?;
+        let trust = pin_trust(boundary);
+        let pins = GitPins::resolve(repo, trust).map_err(|err| AnchorError::Git {
+            verb: "pin",
+            detail: err.to_string(),
+        })?;
+        let out = git_io(git_command_for(&pins, trust).args(args).output(), "run")?;
         finish_git_output(args, out)
     }
 }
@@ -168,33 +183,10 @@ fn is_explicit_bare_repo(repo: &Path, boundary: HandsBoundary) -> Option<PathBuf
         return None;
     }
     let canonical_repo = std::fs::canonicalize(repo).ok()?;
-    let git_dir_out = git_command_for(repo, boundary)
-        .args([
-            "-c",
-            "safe.bareRepository=all",
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-        ])
-        .output()
-        .ok()?;
-    if !git_dir_out.status.success() {
-        return None;
-    }
-    let reported = brokkr_hands::hands::parse_git_directory(&git_dir_out.stdout)?;
-    if std::fs::canonicalize(&reported).ok()? != canonical_repo {
-        return None;
-    }
-    let bare_out = git_command_for(repo, boundary)
-        .args([
-            "-c",
-            "safe.bareRepository=all",
-            "rev-parse",
-            "--is-bare-repository",
-        ])
-        .output()
-        .ok()?;
-    (bare_out.status.success() && bare_out.stdout.trim_ascii() == b"true").then_some(canonical_repo)
+    let trust = pin_trust(boundary);
+    let pins = GitPins::resolve_explicit_bare(repo, trust).ok().flatten()?;
+    let git_dir = pins.git_dir()?;
+    (std::fs::canonicalize(git_dir).ok()? == canonical_repo).then_some(canonical_repo)
 }
 
 fn verify_git(
@@ -203,10 +195,16 @@ fn verify_git(
     explicit_bare: Option<&Path>,
     args: &[&str],
 ) -> Result<String, AnchorError> {
-    let mut cmd = git_command_for(repo, boundary);
-    if let Some(git_dir) = explicit_bare {
-        cmd.arg("--git-dir").arg(git_dir);
-    }
+    let trust = pin_trust(boundary);
+    let pins = if let Some(git_dir) = explicit_bare {
+        GitPins::from_dirs(repo, None, git_dir, git_dir)
+    } else {
+        GitPins::resolve(repo, trust).map_err(|err| AnchorError::Git {
+            verb: "pin",
+            detail: err.to_string(),
+        })?
+    };
+    let mut cmd = git_command_for(&pins, trust);
     let out = git_io(cmd.args(args).output(), "run")?;
     finish_git_output(args, out).map(|stdout| stdout.trim().to_string())
 }
@@ -314,7 +312,15 @@ fn patch_identity(
     let mut patch = Map::new();
     for path in changed_paths_under(repo, &base, head, boundary)? {
         let mut one = PATCH_DIFF.to_vec();
-        one.extend(["-p", &base, head, "--", &path]);
+        one.extend([
+            "--no-ext-diff",
+            "--no-textconv",
+            "-p",
+            &base,
+            head,
+            "--",
+            &path,
+        ]);
         let diff = git_raw(repo, boundary, &one, None).ok()?;
         let id = git_under(repo, boundary, &["patch-id", "--verbatim"], Some(&diff)).ok()?;
         let id = id.split_whitespace().next()?.to_string();

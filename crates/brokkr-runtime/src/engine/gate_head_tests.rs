@@ -643,22 +643,22 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
     // Direct discovery and status assertions isolate the `safe.bareRepository=explicit`
     // pin independently of the active-filter preflight: removing only that pin lets
     // discovery resolve `pkg` and lets `git status` execute `filter.x.clean`.
-    let raw_discovery =
-        brokkr_hands::hands::git_command_for(&app, brokkr_hands::hands::HandsBoundary::Container)
-            .args(["rev-parse", "--path-format=absolute", "--git-dir"])
-            .output()
-            .unwrap();
+    let trust = brokkr_hands::hands::GitPinTrust::Container;
+    let pins = brokkr_hands::hands::GitPins::resolve(&app, trust).unwrap();
+    let raw_discovery = brokkr_hands::hands::git_command_for(&pins, trust)
+        .args(["rev-parse", "--path-format=absolute", "--git-dir"])
+        .output()
+        .unwrap();
     assert!(
         !raw_discovery.status.success(),
         "safe.bareRepository=explicit must refuse implicit bare discovery, stdout={:?} stderr={:?}",
         String::from_utf8_lossy(&raw_discovery.stdout),
         String::from_utf8_lossy(&raw_discovery.stderr)
     );
-    let raw_status =
-        brokkr_hands::hands::git_command_for(&app, brokkr_hands::hands::HandsBoundary::Container)
-            .args(["status", "--porcelain"])
-            .output()
-            .unwrap();
+    let raw_status = brokkr_hands::hands::git_command_for(&pins, trust)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
     assert!(
         !raw_status.status.success(),
         "safe.bareRepository=explicit must refuse direct status on planted bare repo"

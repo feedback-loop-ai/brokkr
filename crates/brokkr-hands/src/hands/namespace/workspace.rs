@@ -6,7 +6,7 @@
 //! last observation, and the box carries those handles, and no other, into
 //! bubblewrap ([`Boxed::launch`]).
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
@@ -365,20 +365,12 @@ fn path_exists(path: &Path) -> std::io::Result<bool> {
 }
 
 fn refuse_commondir_in_primary(dir: &Path) -> std::io::Result<()> {
-    if dir.file_name() != Some(OsStr::new(".git")) {
-        return Ok(());
-    }
-    let is_dir = std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir());
-    if !is_dir {
-        return Ok(());
-    }
-    let commondir = dir.join("commondir");
-    if path_exists(&commondir)? {
-        return Err(std::io::Error::other(GitArmRefusal::PrimaryCommonDir {
-            path: commondir,
-        }));
-    }
-    Ok(())
+    super::super::git::refuse_primary_commondir(dir).map_err(|err| match err {
+        super::super::git::GitPinError::PrimaryCommonDir { path } => {
+            std::io::Error::other(GitArmRefusal::PrimaryCommonDir { path })
+        }
+        other => std::io::Error::other(other),
+    })
 }
 
 fn refuse_unsafe_git_at_arm(git_dir: &Path, common: &Path) -> std::io::Result<()> {

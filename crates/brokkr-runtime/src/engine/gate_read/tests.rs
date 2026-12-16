@@ -117,9 +117,9 @@ fn gate_read_git_scopes_only_the_exact_container_checkout() {
     for boundary in [Boundary::Namespace, Boundary::Harness, Boundary::Open] {
         bundle.boundary = boundary;
         let trust = GitTrust::for_bundle(&bundle);
-        assert!(scopes(git_cmd(&alias, trust)).is_empty());
+        assert!(scopes(git_cmd(&alias, trust).unwrap()).is_empty());
         assert_eq!(
-            scopes(preflight_git(&alias, trust)),
+            scopes(preflight_git(&alias, trust).unwrap()),
             [alias.clone(), repo.clone()]
         );
     }
@@ -132,14 +132,14 @@ fn gate_read_git_scopes_only_the_exact_container_checkout() {
     std::os::unix::fs::symlink(&repo, &wildcard).unwrap();
     for build in [git_cmd, preflight_git] {
         assert_eq!(
-            scopes(build(&alias, trust)).as_slice(),
+            scopes(build(&alias, trust).unwrap()).as_slice(),
             std::slice::from_ref(&repo)
         );
         assert_eq!(
-            scopes(build(&nested, trust)).as_slice(),
+            scopes(build(&nested, trust).unwrap()).as_slice(),
             std::slice::from_ref(&repo)
         );
-        assert!(scopes(build(&wildcard, trust)).is_empty());
+        assert!(scopes(build(&wildcard, trust).unwrap()).is_empty());
     }
 }
 
@@ -152,9 +152,9 @@ fn gate_read_git_hardens_every_trust_path() {
         GitTrust::Container,
     ] {
         for command in [
-            git_cmd(&repo, trust),
-            preflight_git(&repo, trust),
-            objects::ObjectReader::new(&repo, trust).command(),
+            git_cmd(&repo, trust).unwrap(),
+            preflight_git(&repo, trust).unwrap(),
+            objects::ObjectReader::new(&repo, trust).command().unwrap(),
         ] {
             let args: Vec<&str> = command.get_args().filter_map(|arg| arg.to_str()).collect();
             for flag in [
@@ -205,6 +205,7 @@ fn gate_read_git_hardens_every_trust_path() {
                                 | b"GIT_CONFIG_GLOBAL"
                                 | b"GIT_ATTR_NOSYSTEM"
                                 | b"GIT_NO_LAZY_FETCH"
+                                | b"GIT_COMMON_DIR"
                         ),
                         "unexpected GIT_* env var {key:?} in {envs:?}"
                     );

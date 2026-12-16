@@ -74,6 +74,8 @@ pub(crate) enum SnapshotError {
     ContentFilterConfigured { key: String },
     #[error("snapshot refused because extensions.worktreeConfig is enabled")]
     WorktreeConfigEnabled,
+    #[error(transparent)]
+    Pin(#[from] brokkr_hands::hands::GitPinError),
     #[error("snapshot refused because host git config could not be read: {detail}")]
     HostConfigUnreadable { detail: String },
     #[error(
@@ -124,34 +126,21 @@ pub(crate) enum SnapshotError {
     },
 }
 
-/// Build a `git` command scoped to `repo` with `-c safe.directory=<repo>`
-/// (and its canonical path when it differs, never a wildcard), with
-/// `-c core.hooksPath=/dev/null`, `-c core.fsmonitor=false`,
-/// `-c core.useBuiltinFSMonitor=false`, and `-c core.useReplaceRefs=false` so
-/// no repository hook, fsmonitor script, or replace ref executes in the host
-/// engine process. The shared invocation clears ambient Git path overrides.
-pub(crate) fn git_in_worktree(repo: &Path) -> Command {
-    let mut cmd =
-        brokkr_hands::hands::git_command_for(repo, brokkr_hands::hands::HandsBoundary::Namespace);
-    cmd.arg("-c").arg(safe_directory_arg(repo));
-    if let Ok(canonical) = std::fs::canonicalize(repo) {
-        if canonical != repo {
-            cmd.arg("-c").arg(safe_directory_arg(&canonical));
-        }
-    }
-    cmd
+/// Build a pinned `git` command scoped to `repo` with `-c
+/// safe.directory=<repo>` (and its canonical path when it differs, never a
+/// wildcard), host hardening, and the resolved repository directories
+/// (decision 0164 ruling 4). The shared invocation clears ambient Git path
+/// overrides and refuses a primary Git directory carrying `commondir`.
+pub(crate) fn git_in_worktree(repo: &Path) -> Result<Command, SnapshotError> {
+    let trust = brokkr_hands::hands::GitPinTrust::VerifySnapshot;
+    let pins = brokkr_hands::hands::GitPins::resolve(repo, trust)?;
+    Ok(brokkr_hands::hands::git_command_for(&pins, trust))
 }
 
-fn git_with_index(repo: &Path, index: &Path) -> Command {
-    let mut cmd = git_in_worktree(repo);
+fn git_with_index(repo: &Path, index: &Path) -> Result<Command, SnapshotError> {
+    let mut cmd = git_in_worktree(repo)?;
     cmd.env("GIT_INDEX_FILE", index);
-    cmd
-}
-
-fn safe_directory_arg(path: &Path) -> OsString {
-    let mut arg = OsString::from("safe.directory=");
-    arg.push(path);
-    arg
+    Ok(cmd)
 }
 
 /// Read the opt-in `verify` snapshot configuration compiled onto `bundle`'s
@@ -179,12 +168,6 @@ fn restore_host_git_config_with(cmd: &mut Command, get: impl Fn(&str) -> Option<
     }
 }
 
-fn git_in_worktree_with_host_config(repo: &Path) -> Command {
-    let mut cmd = git_in_worktree(repo);
-    restore_host_git_config_with(&mut cmd, |key| std::env::var_os(key));
-    cmd
-}
-
 /// Validate that `repo` is a git worktree root with no active disallowed
 /// content filters and no in-progress merge, cherry-pick, revert, or rebase
 /// state (decision 0139, #1571).
@@ -193,8 +176,11 @@ fn git_in_worktree_with_host_config(repo: &Path) -> Command {
 /// the pre-attempt gate observation span so `git diff` / `git status` never
 /// execute an untrusted `clean` filter on a modified tracked file.
 pub(crate) fn preflight(repo: &Path) -> Result<PathBuf, SnapshotError> {
-    verify_repository(repo, git_in_worktree(repo))?;
-    refuse_active_content_filters(|| git_in_worktree(repo))?;
+    let trust = brokkr_hands::hands::GitPinTrust::VerifySnapshot;
+    let pins = brokkr_hands::hands::GitPins::resolve(repo, trust)?;
+    let command = || brokkr_hands::hands::git_command_for(&pins, trust);
+    verify_repository(repo, command())?;
+    refuse_active_content_filters(command)?;
     refuse_bound_host_content_filters(repo)?;
     let git_dir = git_dir_path(repo)?;
     refuse_in_progress_operation(&git_dir)?;
@@ -600,9 +586,15 @@ fn first_bound_ambient_filter(
 /// cannot decide whether preflight succeeds; when a filter IS bound and host
 /// config is unreadable, fail closed with [`SnapshotError::HostConfigUnreadable`].
 fn refuse_bound_host_content_filters(repo: &Path) -> Result<(), SnapshotError> {
+    let trust = brokkr_hands::hands::GitPinTrust::VerifySnapshot;
+    let pins = brokkr_hands::hands::GitPins::resolve(repo, trust)?;
     refuse_bound_host_content_filters_with(
-        || git_in_worktree(repo),
-        || git_in_worktree_with_host_config(repo),
+        || brokkr_hands::hands::git_command_for(&pins, trust),
+        || {
+            let mut cmd = brokkr_hands::hands::git_command_for(&pins, trust);
+            restore_host_git_config_with(&mut cmd, |key| std::env::var_os(key));
+            cmd
+        },
     )
 }
 
@@ -640,7 +632,7 @@ fn refuse_bound_host_content_filters_with(
 }
 
 fn git_dir_path(repo: &Path) -> Result<PathBuf, SnapshotError> {
-    let mut cmd = git_in_worktree(repo);
+    let mut cmd = git_in_worktree(repo)?;
     cmd.args(["rev-parse", "--git-dir"]);
     let stdout = git_stdout(cmd, "rev-parse")?;
     let raw = strip_trailing_lf(&stdout);
@@ -668,7 +660,7 @@ fn stage_excluding_scratch(
     index: &Path,
     excludes: &[String],
 ) -> Result<(), SnapshotError> {
-    let mut cmd = git_with_index(repo, index);
+    let mut cmd = git_with_index(repo, index)?;
     cmd.args(["add", "-A", "--", "."]);
     for pattern in excludes {
         cmd.arg(format!(":(exclude,top){pattern}"));
@@ -693,7 +685,7 @@ fn unstage_excluded(
     old_head: Option<&str>,
     excludes: &[String],
 ) -> Result<(), SnapshotError> {
-    let mut diff_cmd = git_with_index(repo, index);
+    let mut diff_cmd = git_with_index(repo, index)?;
     diff_cmd.args([
         "diff",
         "--cached",
@@ -716,7 +708,7 @@ fn unstage_excluded(
     if staged_excluded.is_empty() {
         return Ok(());
     }
-    let mut cmd = git_with_index(repo, index);
+    let mut cmd = git_with_index(repo, index)?;
     cmd.arg("--literal-pathspecs");
     let step = if let Some(head_oid) = old_head {
         cmd.args(["reset", "-q", head_oid, "--"]);
@@ -734,7 +726,7 @@ fn has_staged_changes(
     index: &Path,
     old_head: Option<&str>,
 ) -> Result<bool, SnapshotError> {
-    let mut cmd = git_with_index(repo, index);
+    let mut cmd = git_with_index(repo, index)?;
     cmd.args([
         "diff",
         "--cached",
@@ -758,7 +750,7 @@ fn has_staged_changes(
 }
 
 fn write_tree(repo: &Path, index: &Path) -> Result<String, SnapshotError> {
-    let mut cmd = git_with_index(repo, index);
+    let mut cmd = git_with_index(repo, index)?;
     cmd.arg("write-tree");
     let stdout = git_stdout(cmd, "write-tree")?;
     Ok(String::from_utf8_lossy(&stdout).trim().to_string())
@@ -770,7 +762,7 @@ fn commit_tree(
     parent: Option<&str>,
     config: &SnapshotConfig,
 ) -> Result<String, SnapshotError> {
-    let mut cmd = git_in_worktree(repo);
+    let mut cmd = git_in_worktree(repo)?;
     cmd.args([
         "-c",
         &format!("user.name={}", config.author_name),
@@ -802,7 +794,7 @@ fn update_head_cas(
     message: &str,
 ) -> Result<(), SnapshotError> {
     let summary = message.split('\n').next().unwrap_or("");
-    let mut cmd = git_in_worktree(repo);
+    let mut cmd = git_in_worktree(repo)?;
     cmd.args([
         "update-ref",
         "-m",

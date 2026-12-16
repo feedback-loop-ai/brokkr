@@ -13,6 +13,9 @@ use std::sync::OnceLock;
 
 use crate::process::spawned::output;
 
+mod pins;
+pub use pins::{refuse_primary_commondir, GitPinError, GitPinTrust, GitPins};
+
 /// What the host knows about the worktree's git that the box must be
 /// told, gathered OUTSIDE the box before it is built (decision 0043
 /// ruling 6): where the two git directories are, and who the seat
@@ -152,7 +155,35 @@ pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
 /// - `status.relativePaths=false`: keep status paths relative to checkout root
 /// - `status.renames=false`: never pair renames in status
 /// - `status.showUntrackedFiles=normal`: deterministic default untracked listing
-const SCRUBBED_GIT_CONFIG_ARGS: [&str; 66] = [
+/// - `core.askPass=/bin/false`, `core.editor=/bin/false`,
+///   `sequence.editor=/bin/false`, `core.sshCommand=/bin/false`: no helper,
+///   editor, or ssh command can run
+/// - `core.pager=cat`: never start a repository-configurable pager
+/// - `credential.helper=` (empty): no credential helper can run
+/// - `diff.external=` (empty): never run an external diff program
+/// - `gpg.program=/bin/false`, `gpg.openpgp.program=/bin/false`,
+///   `gpg.x509.program=/bin/false`, `gpg.ssh.program=/bin/false`: no signature
+///   verification helper can run
+/// - `log.showSignature=false`: never verify commit or tag signatures on log
+/// - `protocol.allow=never`: never open a network or extension transport
+/// - `uploadpack.packObjectsHook=/bin/false`: never run an upload-pack hook
+///
+/// Measured on Git 2.53.0 with a marker program: `log.showSignature` +
+/// `gpg.program` on a `gpgsig` commit, `diff.external` on `git diff`,
+/// `credential.helper` on `git credential fill`, and `core.fsmonitor` on
+/// `git status` each execute the marker without the pin and execute nothing
+/// with it. Tests prove `log.showSignature` with the
+/// `gpg.openpgp.program`/`gpg.program` pins (`git/tests.rs` directly and
+/// `git_pin_fixture` driven through anchor, keep_refs and ledger),
+/// `diff.external`, `credential.helper`, `protocol.allow=never` (file
+/// transport denial), and `core.fsmonitor` (`git/tests.rs`). The remaining
+/// keys are pinned from Git's documented configuration contract
+/// (`git help config`): they need a tty (`core.pager`, `core.editor`,
+/// `sequence.editor`), a credential prompt or ssh transport (`core.askPass`,
+/// `core.sshCommand`), the x509 or ssh signature format selector
+/// (`gpg.x509.program`, `gpg.ssh.program`), or a server-side upload-pack
+/// process (`uploadpack.packObjectsHook`).
+const SCRUBBED_GIT_CONFIG_ARGS: [&str; 94] = [
     "-c",
     "safe.bareRepository=explicit",
     "-c",
@@ -219,6 +250,34 @@ const SCRUBBED_GIT_CONFIG_ARGS: [&str; 66] = [
     "status.renames=false",
     "-c",
     "status.showUntrackedFiles=normal",
+    "-c",
+    "core.askPass=/bin/false",
+    "-c",
+    "core.editor=/bin/false",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "core.sshCommand=/bin/false",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "diff.external=",
+    "-c",
+    "gpg.openpgp.program=/bin/false",
+    "-c",
+    "gpg.program=/bin/false",
+    "-c",
+    "gpg.ssh.program=/bin/false",
+    "-c",
+    "gpg.x509.program=/bin/false",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "sequence.editor=/bin/false",
+    "-c",
+    "uploadpack.packObjectsHook=/bin/false",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -227,7 +286,7 @@ enum ConfigScope {
     HostGlobal,
 }
 
-fn apply_safe_directory(cmd: &mut Command, worktree: &Path) {
+pub(super) fn apply_safe_directory(cmd: &mut Command, worktree: &Path) {
     if let Some(arg) = safe_directory_arg(worktree) {
         cmd.arg("-c").arg(arg);
     }
@@ -244,18 +303,43 @@ pub(crate) fn scoped_git_command(worktree: &Path) -> Command {
     cmd
 }
 
-/// Build a `git` command rooted at `worktree`, adding strictly scoped
-/// `-c safe.directory=<exact_worktree_path>` ONLY when `boundary` is
-/// [`crate::hands::HandsBoundary::Container`]. Under `namespace` mode, plain
-/// `git` runs with full ownership verification (#1570). Both modes scrub all
-/// inherited `GIT_*` environment variables, disable system and global Git
-/// configuration, and pin discovery, diff, and status configuration
-/// (decision 0164).
-pub fn git_command_for(worktree: &Path, boundary: super::HandsBoundary) -> Command {
-    match boundary {
-        super::HandsBoundary::Container => scoped_git_command(worktree),
-        super::HandsBoundary::Namespace => base_git_command(worktree),
+/// Build the one shared engine Git invocation from resolved [`GitPins`],
+/// under `trust`. Every engine read receives the pinned `--git-dir`,
+/// `--work-tree` (when there is a work tree) and `GIT_COMMON_DIR`, so no
+/// caller can run Git unpinned or follow a seat-written `commondir`
+/// (decision 0164 ruling 4). Both modes scrub all inherited `GIT_*`
+/// environment variables, disable system and global Git configuration, and
+/// pin discovery, diff, status, and program-running configuration.
+pub fn git_command_for(pins: &GitPins, trust: GitPinTrust) -> Command {
+    let cwd = pins.cwd();
+    let mut cmd = match trust {
+        GitPinTrust::Namespace => base_git_command(cwd),
+        GitPinTrust::Container => scoped_git_command(cwd),
+        GitPinTrust::VerifySnapshot => {
+            let mut cmd = base_git_command(cwd);
+            apply_verify_safe_directories(&mut cmd, cwd);
+            cmd
+        }
+    };
+    pins.pin(&mut cmd);
+    cmd
+}
+
+/// Add exact literal `safe.directory` entries for an opt-in verify snapshot
+/// (#1571): the spelling it was given and its canonical path when distinct.
+pub(super) fn apply_verify_safe_directories(cmd: &mut Command, worktree: &Path) {
+    cmd.arg("-c").arg(safe_directory_literal_arg(worktree));
+    if let Ok(canonical) = std::fs::canonicalize(worktree) {
+        if canonical != worktree {
+            cmd.arg("-c").arg(safe_directory_literal_arg(&canonical));
+        }
     }
+}
+
+fn safe_directory_literal_arg(path: &Path) -> OsString {
+    let mut arg = OsString::from("safe.directory=");
+    arg.push(path.as_os_str());
+    arg
 }
 
 fn base_git_command(worktree: &Path) -> Command {
@@ -368,15 +452,15 @@ pub(super) fn git_dirs_for(
     workdir: &Path,
     boundary: super::HandsBoundary,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
-    let ask = |question| {
-        let out = output(git_command_for(workdir, boundary).args([
-            "rev-parse",
-            "--path-format=absolute",
-            question,
-        ]))
-        .ok()?;
+    let discovery = |question: &str| {
+        let mut cmd = match boundary {
+            super::HandsBoundary::Container => scoped_git_command(workdir),
+            super::HandsBoundary::Namespace => base_git_command(workdir),
+        };
+        let out = output(cmd.args(["rev-parse", "--path-format=absolute", question])).ok()?;
         out.status.success().then_some(out.stdout)
     };
+    let ask = |question: &str| discovery(question);
     let Some((git, common)) = ask("--git-dir").zip(ask("--git-common-dir")) else {
         return (None, None);
     };
@@ -428,6 +512,9 @@ pub(super) enum ToplevelError {
         status: std::process::ExitStatus,
         stderr: String,
     },
+    /// The repository pin was refused before Git could be asked.
+    #[error(transparent)]
+    Pin(#[from] GitPinError),
 }
 
 /// The Git worktree that contains `workdir`, as Git itself answers it
@@ -441,8 +528,9 @@ pub(super) enum ToplevelError {
 /// worktree holds it. Where one stands and Git cannot answer, its words are
 /// the refusal; nothing is guessed.
 pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, ToplevelError> {
+    let pins = GitPins::resolve(workdir, GitPinTrust::Namespace)?;
     toplevel_with(workdir, |question| {
-        git_command_for(workdir, super::HandsBoundary::Namespace)
+        git_command_for(&pins, GitPinTrust::Namespace)
             .args(["rev-parse", question])
             .output()
     })
@@ -491,30 +579,6 @@ pub(super) fn parse_git_dirs(git: &[u8], common: &[u8]) -> (Option<PathBuf>, Opt
         (Some(git), Some(common)) => (Some(git), Some(common)),
         _ => (None, None),
     }
-}
-
-/// Pin an engine Git invocation to the arm-time `worktree`, `git_dir`, and
-/// `common_dir` so a seat-written `.git/commondir` file cannot redirect
-/// config, refs, or objects (decision 0164 ruling 4).
-///
-/// Measured on Git 2.53.0: with `.git/commondir` pointing to `evil` (carrying
-/// `evil/objects -> ../objects`, `evil/refs -> ../refs`, and `evil/config`
-/// with `[core] fsmonitor`), passing `--git-dir <git_dir> --work-tree
-/// <worktree>` and `GIT_COMMON_DIR=<common_dir>` causes `git rev-parse
-/// --path-format=absolute --git-common-dir` to report `<common_dir>`, omits
-/// `evil/config` from `git config --show-scope --list`, and runs `git status
-/// --porcelain` without invoking `evil/config`'s `core.fsmonitor` even when
-/// `-c core.fsmonitor=false` is omitted.
-///
-/// Because `--git-dir` marks the repository explicit in Git (bypassing
-/// implicit discovery's `safe.directory` check), callers enforcing ownership
-/// verify repository trust before pinning.
-pub fn pin_git_dirs(cmd: &mut Command, worktree: &Path, git_dir: &Path, common_dir: &Path) {
-    cmd.arg("--git-dir")
-        .arg(git_dir)
-        .arg("--work-tree")
-        .arg(worktree)
-        .env("GIT_COMMON_DIR", common_dir);
 }
 
 fn config_record_key(record: &[u8]) -> &[u8] {

@@ -459,17 +459,20 @@ fn assert_ghost_anchor_refused(root: &Path, repo: &Path, out_n: &Path) {
         .unwrap()
         .trim()
         .to_owned();
-    git_cmd(
-        &ghost_repo_dir,
-        &[
+    // Fixture setup only: the shipped git invocation denies the file
+    // transport (`protocol.allow=never`), so this test builds its ghost
+    // repository with a bare git process.
+    let fetched = std::process::Command::new("git")
+        .current_dir(&ghost_repo_dir)
+        .args([
             "fetch",
             "--quiet",
             repo.to_str().unwrap(),
             "refs/forge/alpha:refs/forge/ghost",
-        ],
-        None,
-    )
-    .unwrap();
+        ])
+        .output()
+        .unwrap();
+    assert!(fetched.status.success(), "{:?}", fetched.stderr);
     let ghost_bundle_dir = root.join("ghost-bundle");
     copy_tree(out_n, &ghost_bundle_dir);
     let gb_path = ghost_bundle_dir.join("git/objects.bundle");

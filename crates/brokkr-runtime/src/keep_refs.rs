@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use brokkr_core::keep_refs::cited_shas;
-use brokkr_hands::hands::{git_command_for, HandsBoundary};
+use brokkr_hands::hands::{git_command_for, GitPinTrust, GitPins, HandsBoundary};
 use brokkr_store::Store;
 use thiserror::Error;
 
@@ -108,7 +108,15 @@ fn git_under(
         }
         finished
     } else {
-        git_io(git_command_for(repo, boundary).args(args).output(), "run")?
+        let trust = match boundary {
+            HandsBoundary::Namespace => GitPinTrust::Namespace,
+            HandsBoundary::Container => GitPinTrust::Container,
+        };
+        let pins = GitPins::resolve(repo, trust).map_err(|err| KeepRefsError::Git {
+            verb: "pin",
+            detail: err.to_string(),
+        })?;
+        git_io(git_command_for(&pins, trust).args(args).output(), "run")?
     };
     if !out.status.success() {
         return Err(KeepRefsError::Git {

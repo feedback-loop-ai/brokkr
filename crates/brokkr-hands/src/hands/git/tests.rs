@@ -8,6 +8,11 @@ use std::process::{ExitStatus, Output};
 
 use super::*;
 
+#[path = "../../../../../tests/support/git_signed_fixture.rs"]
+mod git_signed_fixture;
+#[path = "../../../../../tests/support/separate_git_dir.rs"]
+mod separate_git_dir;
+
 fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
     Output {
         status: ExitStatus::from_raw(code << 8),
@@ -256,7 +261,9 @@ fn host_global_scope_keeps_host_config_drops_test_owner_and_disables_system_attr
 
     // System attributes file is disabled by GIT_ATTR_NOSYSTEM=1 in real Git.
     let dir = tempfile::tempdir().unwrap();
-    let sys_attr = git_command_for(dir.path(), crate::hands::HandsBoundary::Namespace)
+    let trust = GitPinTrust::Namespace;
+    let pins = GitPins::resolve(dir.path(), trust).unwrap();
+    let sys_attr = git_command_for(&pins, trust)
         .args(["var", "GIT_ATTR_SYSTEM"])
         .output()
         .unwrap();
@@ -369,6 +376,8 @@ fn pin_git_dirs_overrides_planted_commondir_and_hardening_blocks_fsmonitor_hook(
     run(&["commit", "-q", "-m", "base"]);
 
     let dot_git = repo.join(".git");
+    // Arm-time pins are resolved BEFORE the seat plants the poisoned metadata.
+    let arm_pins = GitPins::from_dirs(&repo, Some(&repo), &dot_git, &dot_git);
     let evil = dot_git.join("evil");
     std::fs::create_dir(&evil).unwrap();
     symlink("../objects", evil.join("objects")).unwrap();
@@ -392,14 +401,8 @@ fn pin_git_dirs_overrides_planted_commondir_and_hardening_blocks_fsmonitor_hook(
     f.set_modified(SystemTime::now() + Duration::from_secs(10))
         .unwrap();
 
-    // 1. Even WITHOUT `-c core.fsmonitor=false`, `pin_git_dirs` (`--git-dir` +
-    //    `--work-tree` + `GIT_COMMON_DIR`) overrides `.git/commondir`.
-    let mut pinned = Command::new("git");
-    pinned
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
-    pin_git_dirs(&mut pinned, &repo, &dot_git, &dot_git);
-    let common_out = pinned
+    // 1. Arm-time pins in the shared invocation pin away from planted commondir.
+    let common_out = git_command_for(&arm_pins, GitPinTrust::Namespace)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .output()
         .unwrap();
@@ -409,12 +412,7 @@ fn pin_git_dirs_overrides_planted_commondir_and_hardening_blocks_fsmonitor_hook(
         dot_git.canonicalize().unwrap()
     );
 
-    let mut pinned_cfg = Command::new("git");
-    pinned_cfg
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
-    pin_git_dirs(&mut pinned_cfg, &repo, &dot_git, &dot_git);
-    let cfg_out = pinned_cfg
+    let cfg_out = git_command_for(&arm_pins, GitPinTrust::Namespace)
         .args(["config", "--show-scope", "--list"])
         .output()
         .unwrap();
@@ -422,27 +420,28 @@ fn pin_git_dirs_overrides_planted_commondir_and_hardening_blocks_fsmonitor_hook(
     let cfg_text = String::from_utf8_lossy(&cfg_out.stdout);
     assert!(!cfg_text.contains("from-evil"), "{cfg_text}");
 
-    let mut pinned_status = Command::new("git");
-    pinned_status
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
-    pin_git_dirs(&mut pinned_status, &repo, &dot_git, &dot_git);
-    let st_out = pinned_status
+    let st_out = git_command_for(&arm_pins, GitPinTrust::Namespace)
         .args(["status", "--porcelain"])
         .output()
         .unwrap();
     assert!(st_out.status.success());
-    assert!(!marker.exists(), "pin_git_dirs must prevent evil fsmonitor");
-
-    // 2. Unconditional hardening in `git_command_for` blocks fsmonitor even without pinning.
-    let status = git_command_for(&repo, crate::hands::HandsBoundary::Namespace)
-        .args(["status", "--porcelain"])
-        .output()
-        .unwrap();
-    assert!(status.status.success());
     assert!(
         !marker.exists(),
-        "unconditional core.fsmonitor=false must block evil fsmonitor"
+        "pinned status must prevent evil fsmonitor"
+    );
+
+    // 2. A caller with no arm-time pin resolves the checkout itself and refuses
+    //    a primary git directory carrying commondir, with the typed reason.
+    let err = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap_err();
+    assert_eq!(
+        err,
+        GitPinError::PrimaryCommonDir {
+            path: dot_git.canonicalize().unwrap().join("commondir")
+        }
+    );
+    assert!(
+        !marker.exists(),
+        "resolved refusal must never run evil fsmonitor"
     );
 }
 
@@ -503,4 +502,183 @@ fn worktree_config_enabled_classifies_booleans_scopes_and_config_files() {
     std::fs::write(&broken, "[broken\n").unwrap();
     let err = config_file_enables_worktree_config(&broken).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn separate_git_dir_commondir_refuses_through_gitfile_and_arm_pins_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, sep) = separate_git_dir::init_separate_git_dir(dir.path(), "repo", "sep.git");
+
+    let trust = GitPinTrust::Namespace;
+    let pins = GitPins::resolve(&repo, trust).unwrap();
+    let sep_canonical = sep.canonicalize().unwrap();
+    let repo_canonical = repo.canonicalize().unwrap();
+    assert_eq!(pins.git_dir().unwrap(), sep_canonical);
+    assert_eq!(pins.common_dir().unwrap(), sep_canonical);
+    assert_eq!(pins.toplevel().unwrap(), repo_canonical);
+
+    // An arm-time pin resolved before the seat plants `commondir` still reads
+    // the pinned git dir, never the redirected one.
+    let arm = GitPins::from_dirs(&repo, Some(&repo), &sep, &sep);
+    let commondir = sep.join("commondir");
+    std::fs::write(&commondir, "evil\n").unwrap();
+
+    let err = GitPins::resolve(&repo, trust).unwrap_err();
+    assert_eq!(
+        err,
+        GitPinError::PrimaryCommonDir {
+            path: sep_canonical.join("commondir")
+        }
+    );
+    assert_eq!(
+        refuse_primary_commondir(&repo.join(".git")).unwrap_err(),
+        GitPinError::PrimaryCommonDir {
+            path: sep_canonical.join("commondir")
+        }
+    );
+    let common = git_command_for(&arm, trust)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .unwrap();
+    assert!(common.status.success());
+    assert_eq!(parse_git_directory(&common.stdout).unwrap(), sep_canonical);
+}
+
+fn isolated_git_command(repo: &Path, args: &[&str], stdin: Option<&[u8]>) -> std::process::Output {
+    let mut command = Command::new("git");
+    command
+        .current_dir(repo)
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin".into()),
+        )
+        .env("HOME", "/dev/null")
+        .env("XDG_CONFIG_HOME", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .args(args);
+    output_with_stdin(command, stdin)
+}
+
+fn output_with_stdin(mut command: Command, stdin: Option<&[u8]>) -> std::process::Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let Some(input) = stdin else {
+        return command.output().unwrap();
+    };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn pin_script_marker(dir: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let marker = dir.join("pin-marker");
+    let script = dir.join("pwn.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (marker, script)
+}
+
+fn set_repo_config(repo: &Path, key: &str, value: &str) {
+    let out = isolated_git_command(repo, &["config", key, value], None);
+    assert!(out.status.success(), "{key}={value}: {:?}", out.stderr);
+}
+
+#[test]
+fn shared_invocation_pins_log_show_signature_and_gpg_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = git_signed_fixture::base_repo(dir.path());
+    let signed = git_signed_fixture::sign_branch(&repo);
+    let (marker, script) = pin_script_marker(dir.path());
+    set_repo_config(&repo, "log.showSignature", "true");
+    set_repo_config(&repo, "gpg.program", script.to_str().unwrap());
+
+    let _ = isolated_git_command(&repo, &["log", "-1", "--format=%B", &signed], None);
+    assert!(
+        marker.exists(),
+        "control: repository showSignature/gpg.program runs the marker"
+    );
+    std::fs::remove_file(&marker).unwrap();
+
+    let trust = GitPinTrust::Namespace;
+    let pins = GitPins::resolve(&repo, trust).unwrap();
+    let out = git_command_for(&pins, trust)
+        .args(["log", "-1", "--format=%B", &signed])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    assert!(
+        !marker.exists(),
+        "log.showSignature=false and gpg.program pins must block the marker"
+    );
+}
+
+#[test]
+fn shared_invocation_pins_diff_external() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = git_signed_fixture::base_repo(dir.path());
+    let (marker, script) = pin_script_marker(dir.path());
+    set_repo_config(&repo, "diff.external", script.to_str().unwrap());
+    std::fs::write(repo.join("tracked.txt"), "changed\n").unwrap();
+
+    let _ = isolated_git_command(&repo, &["diff"], None);
+    assert!(marker.exists(), "control: repository diff.external runs");
+    std::fs::remove_file(&marker).unwrap();
+
+    let trust = GitPinTrust::Namespace;
+    let pins = GitPins::resolve(&repo, trust).unwrap();
+    let _ = git_command_for(&pins, trust)
+        .args(["diff"])
+        .output()
+        .unwrap();
+    assert!(!marker.exists(), "diff.external= pin must block the marker");
+}
+
+#[test]
+fn shared_invocation_pins_credential_helper_and_protocol_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = git_signed_fixture::base_repo(dir.path());
+    let (marker, script) = pin_script_marker(dir.path());
+    set_repo_config(&repo, "credential.helper", script.to_str().unwrap());
+    let ask = b"protocol=https\nhost=example.invalid\n\n";
+
+    let _ = isolated_git_command(&repo, &["credential", "fill"], Some(ask));
+    assert!(
+        marker.exists(),
+        "control: repository credential.helper runs"
+    );
+    std::fs::remove_file(&marker).unwrap();
+
+    let trust = GitPinTrust::Namespace;
+    let pins = GitPins::resolve(&repo, trust).unwrap();
+    let mut cmd = git_command_for(&pins, trust);
+    cmd.args(["credential", "fill"]);
+    let _ = output_with_stdin(cmd, Some(ask));
+    assert!(
+        !marker.exists(),
+        "credential.helper= pin must block the marker"
+    );
+
+    let remote = git_command_for(&pins, trust)
+        .args(["ls-remote", repo.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!remote.status.success());
+    assert!(
+        String::from_utf8_lossy(&remote.stderr).contains("transport 'file' not allowed"),
+        "protocol.allow=never must deny the file transport: {:?}",
+        remote.stderr
+    );
 }

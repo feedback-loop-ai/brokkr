@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use brokkr_core::realms::Boundary;
+#[cfg(test)]
+use brokkr_hands::hands::parse_git_directory;
 use brokkr_hands::hands::{
-    git_command_for, parse_git_directory, pin_git_dirs, worktree_config_enabled, HandsBoundary,
-    SnapshotError, SnapshotGitScope,
+    git_command_for, refuse_primary_commondir, worktree_config_enabled, GitPinError, GitPinTrust,
+    GitPins, HandsBoundary, SnapshotError, SnapshotGitScope,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::snapshot::{git_in_worktree, is_excluded_path};
+use crate::snapshot::is_excluded_path;
 
 /// Which ownership policy applies to host-side engine Git observations
 /// (decision 0071 ruling 5; decision 0162 ruling 4).
@@ -80,7 +82,6 @@ pub(crate) struct PinnedCheckout {
     toplevel: PathBuf,
     git_dir: PathBuf,
     common_dir: PathBuf,
-    primary_dot_git: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,51 +90,49 @@ pub(super) enum CheckoutError {
     Refused,
 }
 
-fn has_any_entry(path: &Path) -> bool {
-    !matches!(
-        std::fs::symlink_metadata(path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound
-    )
-}
-
-/// Build a `git` command in `repo` under `trust` (host hardening is applied
-/// unconditionally by [`git_command_for`], decision 0164 ruling 4):
-/// - `Ownership`: plain `git` with Git's ownership check intact.
-/// - `VerifySnapshot`: literal worktree `safe.directory` scoping (#1571).
-/// - `Container`: checkout-root `safe.directory` scoping (decision 0162 ruling 4, #1570).
-pub(super) fn git_command(repo: &Path, trust: GitTrust) -> Command {
+pub(super) fn pin_trust(trust: GitTrust) -> GitPinTrust {
     match trust {
-        GitTrust::Ownership => git_command_for(repo, HandsBoundary::Namespace),
-        GitTrust::VerifySnapshot => git_in_worktree(repo),
-        GitTrust::Container => git_command_for(repo, HandsBoundary::Container),
+        GitTrust::Ownership => GitPinTrust::Namespace,
+        GitTrust::VerifySnapshot => GitPinTrust::VerifySnapshot,
+        GitTrust::Container => GitPinTrust::Container,
     }
 }
 
+/// Resolve the repository pins for `repo` under `trust`.
+pub(super) fn resolve_pins(repo: &Path, trust: GitTrust) -> Result<GitPins, GitPinError> {
+    GitPins::resolve(repo, pin_trust(trust))
+}
+
+/// Build the shared engine Git invocation from already resolved pins.
+pub(super) fn command_from_pins(pins: &GitPins, trust: GitTrust) -> Command {
+    git_command_for(pins, pin_trust(trust))
+}
+
+/// Build a pinned `git` command in `repo` under `trust` (host hardening and
+/// repository directory pins are applied unconditionally by
+/// [`git_command_for`], decision 0164 ruling 4).
+pub(super) fn git_command(repo: &Path, trust: GitTrust) -> Result<Command, GitPinError> {
+    let pins = resolve_pins(repo, trust)?;
+    Ok(command_from_pins(&pins, trust))
+}
+
 pub(super) fn pinned_git_command(repo: &Path, trust: GitTrust, pinned: &PinnedCheckout) -> Command {
-    let mut cmd = git_command(repo, trust);
-    pin_git_dirs(
-        &mut cmd,
-        &pinned.toplevel,
+    let pins = GitPins::from_dirs(
+        repo,
+        Some(&pinned.toplevel),
         &pinned.git_dir,
         &pinned.common_dir,
     );
-    cmd
+    git_command_for(&pins, pin_trust(trust))
 }
 
+#[cfg(test)]
 fn parse_abs_output(out: std::io::Result<std::process::Output>) -> Result<PathBuf, CheckoutError> {
     let out = out.map_err(|_| CheckoutError::Spawn)?;
     if !out.status.success() {
         return Err(CheckoutError::Refused);
     }
     parse_git_directory(&out.stdout).ok_or(CheckoutError::Refused)
-}
-
-fn rev_parse_abs_path(repo: &Path, flag: &str, trust: GitTrust) -> Result<PathBuf, CheckoutError> {
-    parse_abs_output(rev_parse_output(
-        repo,
-        &["--path-format=absolute", flag],
-        trust,
-    ))
 }
 
 /// Resolve and verify the checkout's canonical `(toplevel, git_dir, common_dir)`
@@ -143,27 +142,30 @@ pub(super) fn resolve_pinned_checkout(
     repo: &Path,
     trust: GitTrust,
 ) -> Result<PinnedCheckout, CheckoutError> {
-    let toplevel = rev_parse_abs_path(repo, "--show-toplevel", trust)?;
-    // Scrubbed `rev-parse --show-toplevel` only succeeds when an ancestor holds
-    // a bounding `.git` entry (pinned by `pinned_checkout_helpers_cover_error_and_edge_branches`).
-    let expected = nearest_enclosing_checkout(repo)
-        .expect("rev-parse --show-toplevel succeeds only inside a bounding .git ancestor");
-    if !same_canonical_dir(&expected, toplevel.as_os_str().as_bytes()) {
-        return Err(CheckoutError::Refused);
+    let pins = resolve_pins(repo, trust).map_err(|err| match err {
+        GitPinError::Io {
+            kind: std::io::ErrorKind::NotFound,
+            ..
+        } => CheckoutError::Spawn,
+        _ => CheckoutError::Refused,
+    })?;
+    if !pins.is_repository() {
+        return Err(if repo.exists() {
+            CheckoutError::Refused
+        } else {
+            CheckoutError::Spawn
+        });
     }
-    let dot_git = toplevel.join(".git");
-    let primary_dot_git =
-        std::fs::symlink_metadata(&dot_git).is_ok_and(|meta| meta.file_type().is_dir());
-    if primary_dot_git && has_any_entry(&dot_git.join("commondir")) {
+    let Some(toplevel) = pins.toplevel() else {
         return Err(CheckoutError::Refused);
-    }
-    let git_dir = rev_parse_abs_path(repo, "--git-dir", trust)?;
-    let common_dir = rev_parse_abs_path(repo, "--git-common-dir", trust)?;
+    };
+    let (Some(git_dir), Some(common_dir)) = (pins.git_dir(), pins.common_dir()) else {
+        return Err(CheckoutError::Refused);
+    };
     Ok(PinnedCheckout {
-        toplevel,
-        git_dir,
-        common_dir,
-        primary_dot_git,
+        toplevel: toplevel.to_path_buf(),
+        git_dir: git_dir.to_path_buf(),
+        common_dir: common_dir.to_path_buf(),
     })
 }
 
@@ -202,7 +204,7 @@ fn preflight_pinned_tree(
     trust: GitTrust,
     pinned: &PinnedCheckout,
 ) -> Result<(), CheckoutError> {
-    if pinned.primary_dot_git && has_any_entry(&pinned.git_dir.join("commondir")) {
+    if refuse_primary_commondir(&pinned.toplevel.join(".git")).is_err() {
         return Err(CheckoutError::Refused);
     }
     match crate::snapshot::refuse_active_content_filters(|| pinned_git_command(repo, trust, pinned))
@@ -229,23 +231,7 @@ fn preflight_pinned_tree(
     Ok(())
 }
 
-#[cfg(test)]
-fn status_command(repo: &Path, untracked: Untracked, excludes: &[String]) -> Command {
-    let trust = GitTrust::for_boundary_and_excludes(HandsBoundary::Namespace, excludes);
-    status_command_scoped(repo, untracked, excludes, trust, None)
-}
-
-fn status_command_scoped(
-    repo: &Path,
-    untracked: Untracked,
-    excludes: &[String],
-    trust: GitTrust,
-    pinned: Option<&PinnedCheckout>,
-) -> Command {
-    let mut status = match pinned {
-        Some(dirs) => pinned_git_command(repo, trust, dirs),
-        None => git_command(repo, trust),
-    };
+fn with_status_args(mut status: Command, untracked: Untracked, excludes: &[String]) -> Command {
     status.args(["status", "--porcelain", "--ignore-submodules=none"]);
     if !excludes.is_empty() {
         status.arg("-z");
@@ -254,6 +240,24 @@ fn status_command_scoped(
         status.arg("--untracked-files=all");
     }
     status
+}
+
+#[cfg(test)]
+fn status_command(repo: &Path, untracked: Untracked, excludes: &[String]) -> Command {
+    let trust = GitTrust::for_boundary_and_excludes(HandsBoundary::Namespace, excludes);
+    let status = git_command(repo, trust).expect("test status command resolves");
+    with_status_args(status, untracked, excludes)
+}
+
+fn status_command_scoped(
+    repo: &Path,
+    untracked: Untracked,
+    excludes: &[String],
+    trust: GitTrust,
+    pinned: &PinnedCheckout,
+) -> Command {
+    let status = pinned_git_command(repo, trust, pinned);
+    with_status_args(status, untracked, excludes)
 }
 
 #[cfg(test)]
@@ -315,7 +319,7 @@ fn read_tree_with_pinned(
         Err(CheckoutError::Spawn) => return TreeReading::Unrun,
         Err(CheckoutError::Refused) => return TreeReading::Refused,
     }
-    let mut status = status_command_scoped(repo, untracked, excludes, trust, Some(pinned));
+    let mut status = status_command_scoped(repo, untracked, excludes, trust, pinned);
     match status.output() {
         Ok(out) if excludes.is_empty() => {
             if !out.stdout.is_empty() {
@@ -491,20 +495,20 @@ fn command_stdout_bytes(mut cmd: Command) -> Option<Vec<u8>> {
 }
 
 fn git_stdout(repo: &Path, args: &[&str], trust: GitTrust) -> Option<String> {
-    let mut cmd = git_command(repo, trust);
+    let mut cmd = git_command(repo, trust).ok()?;
     cmd.args(args);
     let out = command_stdout_bytes(cmd)?;
     Some(String::from_utf8_lossy(&out).trim().to_string())
 }
 
-fn rev_parse_command(repo: &Path, specs: &[&str], trust: GitTrust) -> Command {
-    let mut cmd = git_command(repo, trust);
+fn rev_parse_command(repo: &Path, specs: &[&str], trust: GitTrust) -> Result<Command, GitPinError> {
+    let mut cmd = git_command(repo, trust)?;
     cmd.arg("rev-parse").args(specs);
-    cmd
+    Ok(cmd)
 }
 
 fn rev_parse_scoped(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<String> {
-    let out = command_stdout_bytes(rev_parse_command(repo, specs, trust))?;
+    let out = command_stdout_bytes(rev_parse_command(repo, specs, trust).ok()?)?;
     Some(String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -528,7 +532,9 @@ fn rev_parse_bounded(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<Str
     let mut full = Vec::with_capacity(specs.len() + 1);
     full.push("--show-toplevel");
     full.extend_from_slice(specs);
-    let stdout = command_stdout_bytes(rev_parse_command(repo, &full, trust));
+    let stdout = rev_parse_command(repo, &full, trust)
+        .ok()
+        .and_then(command_stdout_bytes);
     bounded_tail(&expected_top, stdout.as_deref(), specs.len())
 }
 
@@ -553,7 +559,8 @@ fn rev_parse_output(
     specs: &[&str],
     trust: GitTrust,
 ) -> std::io::Result<std::process::Output> {
-    let mut cmd = rev_parse_command(repo, specs, trust);
+    let mut cmd = rev_parse_command(repo, specs, trust)
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
     cmd.env("LC_ALL", "C");
     cmd.output()
 }
@@ -682,6 +689,13 @@ fn guard_git_error(workdir: &Path, source: std::io::Error) -> SnapshotError {
     }
 }
 
+fn guard_pin_error(error: GitPinError, path: &Path) -> SnapshotError {
+    match error {
+        GitPinError::PrimaryCommonDir { path } => SnapshotError::PrimaryCommonDir { path },
+        other => guard_git_error(path, std::io::Error::other(other.to_string())),
+    }
+}
+
 fn classify_ro_guard_git_dirs(
     workdir: &Path,
     enclosing_git: bool,
@@ -804,8 +818,8 @@ fn refuse_ro_guard_worktree_config(
     git_dir: &Path,
     common_dir: &Path,
 ) -> Result<(), SnapshotError> {
-    let mut cmd = git_command(toplevel, GitTrust::Container);
-    pin_git_dirs(&mut cmd, toplevel, git_dir, common_dir);
+    let pins = GitPins::from_dirs(toplevel, Some(toplevel), git_dir, common_dir);
+    let mut cmd = git_command_for(&pins, GitPinTrust::Container);
     cmd.args(["config", "--show-scope", "--null", "--list"]);
     classify_ro_guard_config(toplevel, common_dir, cmd.output())
 }
@@ -817,6 +831,10 @@ fn git_dirs_for_ro_guard_with(
     let scope = SnapshotGitScope::new(workdir)?;
     let workdir = scope.workdir();
     let enclosing = workdir.ancestors().find(|dir| has_local_git(dir));
+    if let Some(enclosing) = enclosing {
+        refuse_primary_commondir(&enclosing.join(".git"))
+            .map_err(|err| guard_pin_error(err, enclosing))?;
+    }
     let out = ask(workdir, &["--show-toplevel"]);
     let Some(toplevel) = classify_ro_guard_git_dirs(workdir, enclosing.is_some(), out)? else {
         return Ok(scope);
@@ -827,13 +845,9 @@ fn git_dirs_for_ro_guard_with(
             std::io::Error::other("Git discovery escaped its checkout boundary"),
         ));
     }
-    let (expected_git_dir, is_primary_dot_git) = expected_enclosing_git_dir(&toplevel)?;
-    if is_primary_dot_git {
-        let commondir = expected_git_dir.join("commondir");
-        if has_any_entry(&commondir) {
-            return Err(SnapshotError::PrimaryCommonDir { path: commondir });
-        }
-    }
+    let (expected_git_dir, _is_primary_dot_git) = expected_enclosing_git_dir(&toplevel)?;
+    refuse_primary_commondir(&toplevel.join(".git"))
+        .map_err(|err| guard_pin_error(err, &toplevel))?;
     let git_dir = read_guard_git_path(workdir, "--git-dir", &mut ask)?;
     let canonical_git_dir = guard_io(&git_dir, std::fs::canonicalize(&git_dir))?;
     if canonical_git_dir != expected_git_dir {

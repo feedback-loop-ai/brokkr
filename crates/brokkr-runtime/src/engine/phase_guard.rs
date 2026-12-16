@@ -217,7 +217,16 @@ pub(super) fn docs_class(
     head: &str,
     boundary: brokkr_hands::hands::HandsBoundary,
 ) -> Option<Vec<regex::Regex>> {
-    let out = brokkr_hands::hands::git_command_for(repo, boundary)
+    let trust = match boundary {
+        brokkr_hands::hands::HandsBoundary::Namespace => {
+            brokkr_hands::hands::GitPinTrust::Namespace
+        }
+        brokkr_hands::hands::HandsBoundary::Container => {
+            brokkr_hands::hands::GitPinTrust::Container
+        }
+    };
+    let pins = brokkr_hands::hands::GitPins::resolve(repo, trust).ok()?;
+    let out = brokkr_hands::hands::git_command_for(&pins, trust)
         .args(["cat-file", "blob", &format!("{head}:{DELIVERY_CLASSES}")])
         .output()
         .ok()?;

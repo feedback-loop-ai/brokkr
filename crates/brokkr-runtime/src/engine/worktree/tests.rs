@@ -1,6 +1,9 @@
 use super::*;
 use crate::engine::tests::git_commit;
 
+#[path = "../../../../../tests/support/separate_git_dir.rs"]
+mod separate_git_dir;
+
 #[test]
 fn the_four_readings_keep_the_ship_decision() {
     let dir = tempfile::tempdir().unwrap();
@@ -114,7 +117,7 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
         !plain_status.iter().any(|a| a.contains("safe.directory")),
         "non-opted status must not pass safe.directory: {plain_status:?}"
     );
-    let plain_rev = args_of(rev_parse_command(repo, &["HEAD"], GitTrust::Ownership));
+    let plain_rev = args_of(rev_parse_command(repo, &["HEAD"], GitTrust::Ownership).unwrap());
     assert!(
         !plain_rev.iter().any(|a| a.contains("safe.directory")),
         "non-opted rev-parse must not pass safe.directory: {plain_rev:?}"
@@ -127,7 +130,7 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
     );
     assert!(!opted_status.iter().any(|a| a == "safe.directory=*"));
 
-    let opted_rev = args_of(rev_parse_command(repo, &["HEAD"], GitTrust::VerifySnapshot));
+    let opted_rev = args_of(rev_parse_command(repo, &["HEAD"], GitTrust::VerifySnapshot).unwrap());
     assert!(opted_rev.iter().any(|a| a == &expected), "{opted_rev:?}");
     assert!(!opted_rev.iter().any(|a| a == "safe.directory=*"));
 
@@ -147,35 +150,25 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
     );
     assert_eq!(git_head_in_snapshot(repo).as_deref(), Some(head.as_str()));
 
-    // Under GIT_TEST_ASSUME_DIFFERENT_OWNER=1 (isolated from host/CI global
-    // `safe.directory = *`), unscoped rev-parse refuses while scoped rev-parse
-    // with `-c safe.directory=<exact_repo>` reads HEAD cleanly.
-    let empty_cfg = dir.path().join("empty.gitconfig");
-    std::fs::write(&empty_cfg, "").unwrap();
-    let unscoped = rev_parse_command(repo, &["HEAD"], GitTrust::Ownership)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", &empty_cfg)
-        .env_remove("GIT_CONFIG_SYSTEM")
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-        .output()
-        .unwrap();
-    assert!(
-        !unscoped.status.success(),
-        "unscoped rev-parse must fail under dubious ownership"
-    );
-    let scoped = rev_parse_command(repo, &["HEAD"], GitTrust::VerifySnapshot)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", &empty_cfg)
-        .env_remove("GIT_CONFIG_SYSTEM")
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-        .output()
-        .unwrap();
-    assert!(
-        scoped.status.success(),
-        "scoped rev-parse must succeed: {}",
-        String::from_utf8_lossy(&scoped.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&scoped.stdout).trim(), head);
+    // Every trust mode reads HEAD with the shared pinned invocation; the
+    // foreign-owner scoping itself is exercised through a wrapper PATH in
+    // `container_trust_scopes_subdirectory_to_enclosing_checkout_root`.
+    for trust in [
+        GitTrust::Ownership,
+        GitTrust::VerifySnapshot,
+        GitTrust::Container,
+    ] {
+        let out = rev_parse_command(repo, &["HEAD"], trust)
+            .unwrap()
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "trust={trust:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), head);
+    }
 }
 
 #[test]
@@ -347,6 +340,39 @@ fn git_candidate_and_head_never_walk_upward_past_corrupt_nested_git_even_with_co
 
 #[test]
 fn container_trust_scopes_subdirectory_to_enclosing_checkout_root() {
+    const CHILD_REPO: &str = "BROKKR_TEST_CONTAINER_TRUST_REPO";
+    const CHILD_HEAD: &str = "BROKKR_TEST_CONTAINER_TRUST_HEAD";
+    if let (Some(repo), Some(head)) = (std::env::var_os(CHILD_REPO), std::env::var_os(CHILD_HEAD)) {
+        let repo = PathBuf::from(repo);
+        let head = head.to_string_lossy().into_owned();
+        let sub = repo.join("nested/pkg");
+        for (trust, expect_ok) in [
+            (GitTrust::Container, true),
+            (GitTrust::VerifySnapshot, false),
+            (GitTrust::Ownership, false),
+        ] {
+            let out = rev_parse_command(&sub, &["HEAD"], trust)
+                .map(|mut command| command.output().unwrap())
+                .unwrap_or_else(|_| {
+                    let mut command = Command::new("git");
+                    command
+                        .current_dir(&sub)
+                        .args(["rev-parse", "HEAD"])
+                        .output()
+                        .unwrap()
+                });
+            assert_eq!(
+                out.status.success(),
+                expect_ok,
+                "trust={trust:?} stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if expect_ok {
+                assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), head);
+            }
+        }
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("checkout");
     let sub = repo.join("nested/pkg");
@@ -360,7 +386,7 @@ fn container_trust_scopes_subdirectory_to_enclosing_checkout_root() {
         std::fs::canonicalize(&repo).unwrap().display()
     );
 
-    let cmd = rev_parse_command(&sub, &["HEAD"], GitTrust::Container);
+    let cmd = rev_parse_command(&sub, &["HEAD"], GitTrust::Container).unwrap();
     let args: Vec<String> = cmd
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -380,31 +406,31 @@ fn container_trust_scopes_subdirectory_to_enclosing_checkout_root() {
     );
     assert_scrubbed_git_envs(&cmd, "GIT_INDEX_FILE");
 
-    // Under GIT_TEST_ASSUME_DIFFERENT_OWNER=1, Container trust scopes to the
-    // enclosing checkout root so a subdirectory --repo reads HEAD cleanly,
+    // Under a wrapper PATH injecting GIT_TEST_ASSUME_DIFFERENT_OWNER=1 into
+    // every git child (including the pin resolver), Container trust scopes to
+    // the enclosing checkout root so a subdirectory --repo reads HEAD cleanly,
     // while literal-directory VerifySnapshot and unscoped Ownership refuse.
-    for (trust, expect_ok) in [
-        (GitTrust::Container, true),
-        (GitTrust::VerifySnapshot, false),
-        (GitTrust::Ownership, false),
-    ] {
-        let mut probe = rev_parse_command(&sub, &["HEAD"], trust);
-        probe
-            .env_remove("GIT_CONFIG_SYSTEM")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &empty_cfg)
-            .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
-        let out = probe.output().unwrap();
-        assert_eq!(
-            out.status.success(),
-            expect_ok,
-            "trust={trust:?} stderr={}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        if expect_ok {
-            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), head);
-        }
-    }
+    let bin_dir = tempfile::tempdir().unwrap();
+    let foreign_path = foreign_owner_git_path(bin_dir.path());
+    let test_name = concat!(
+        module_path!(),
+        "::container_trust_scopes_subdirectory_to_enclosing_checkout_root"
+    )
+    .strip_prefix("brokkr_runtime::")
+    .unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name])
+        .env("PATH", foreign_path)
+        .env(CHILD_REPO, &repo)
+        .env(CHILD_HEAD, &head)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "foreign-owner trust child failed: {}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     assert_eq!(
         GitTrust::for_boundary_and_excludes(HandsBoundary::Container, &[]),
@@ -431,15 +457,25 @@ fn ownership_refusal_never_collapses_into_not_a_git_repo_or_no_commit() {
     let empty_cfg = dir.path().join("empty.gitconfig");
     std::fs::write(&empty_cfg, "").unwrap();
 
+    let foreign_git = |dir: &Path, args: &[&str]| {
+        Command::new("git")
+            .current_dir(dir)
+            .env_clear()
+            .env(
+                "PATH",
+                std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin".into()),
+            )
+            .env("LC_ALL", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &empty_cfg)
+            .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
     // Real Git ownership refusal from a subdirectory (and from the checkout root).
-    let mut sub_cmd = rev_parse_command(&sub, &["--git-dir"], GitTrust::Ownership);
-    sub_cmd
-        .env("LC_ALL", "C")
-        .env_remove("GIT_CONFIG_SYSTEM")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", &empty_cfg)
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
-    let sub_out = sub_cmd.output().unwrap();
+    let sub_out = foreign_git(&sub, &["rev-parse", "--git-dir"]);
     assert!(!sub_out.status.success());
     assert!(is_ownership_refusal(&sub_out.stderr));
     assert_eq!(
@@ -447,14 +483,7 @@ fn ownership_refusal_never_collapses_into_not_a_git_repo_or_no_commit() {
         Some(MissingCandidateProbe::OwnershipRefused)
     );
 
-    let mut root_cmd = rev_parse_command(&repo, &["--show-toplevel"], GitTrust::Ownership);
-    root_cmd
-        .env("LC_ALL", "C")
-        .env_remove("GIT_CONFIG_SYSTEM")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", &empty_cfg)
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
-    let root_out = root_cmd.output().unwrap();
+    let root_out = foreign_git(&repo, &["rev-parse", "--show-toplevel"]);
     assert!(!root_out.status.success());
     assert_eq!(
         classify_local_toplevel(&repo, Ok(root_out)),
@@ -519,13 +548,20 @@ fn ro_guard_git_dirs_fails_closed_on_malformed_escaped_or_unreadable_git() {
     // Ownership refusal without enclosing git still fails closed.
     let empty_cfg = dir.path().join("empty.gitconfig");
     std::fs::write(&empty_cfg, "").unwrap();
-    let mut cmd = rev_parse_command(&repo, &["--git-dir"], GitTrust::Ownership);
-    cmd.env("LC_ALL", "C")
-        .env_remove("GIT_CONFIG_SYSTEM")
+    let refused = Command::new("git")
+        .current_dir(&repo)
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin".into()),
+        )
+        .env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", &empty_cfg)
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
-    let refused = cmd.output().unwrap();
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .args(["rev-parse", "--git-dir"])
+        .output()
+        .unwrap();
     assert!(classify_ro_guard_git_dirs(&repo, false, Ok(refused)).is_err());
     let non_repo_fail = std::process::Command::new("git")
         .current_dir(dir.path())
@@ -617,7 +653,7 @@ fn missing_git_dir_named_like_ownership_message_is_not_an_ownership_refusal() {
         b"fatal: not a git repository: '/a\nfatal: detected dubious ownership in repository at /b'\n"
     ));
 
-    let cmd = git_command(dir.path(), GitTrust::Ownership);
+    let cmd = git_command(dir.path(), GitTrust::Ownership).unwrap();
     assert_scrubbed_git_envs(&cmd, "GIT_DIR");
 }
 
@@ -1053,7 +1089,7 @@ fn adversarial_worktree_config_fsmonitor_layout_refuses_and_never_runs() {
         "unexpected Display: {ro_wt_err}"
     );
     let snap_err = crate::snapshot::refuse_active_content_filters(|| {
-        git_command(&wt_repo, GitTrust::Ownership)
+        git_command(&wt_repo, GitTrust::Ownership).unwrap()
     })
     .unwrap_err();
     assert!(
@@ -1235,5 +1271,28 @@ fn pinned_checkout_helpers_cover_error_and_edge_branches() {
     assert_eq!(
         resolve_pinned_checkout(&inner, GitTrust::Container),
         Err(CheckoutError::Refused)
+    );
+}
+
+/// A `--separate-git-dir` primary checkout carries its git directory through a
+/// `.git` gitfile. A seat-planted `commondir` in that git directory must refuse
+/// through the shared resolver (`resolve_pinned_checkout`) and the read-only
+/// guard rather than being followed.
+#[test]
+fn separate_git_dir_commondir_refuses_in_pinned_checkout_and_ro_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, sep) = separate_git_dir::init_separate_git_dir(dir.path(), "repo", "sep.git");
+    assert!(resolve_pinned_checkout(&repo, GitTrust::Ownership).is_ok());
+    let commondir = sep.join("commondir");
+    std::fs::write(&commondir, "evil\n").unwrap();
+    assert_eq!(
+        resolve_pinned_checkout(&repo, GitTrust::Ownership),
+        Err(CheckoutError::Refused)
+    );
+    let err = git_dirs_for_ro_guard(&repo).unwrap_err();
+    let expected = sep.canonicalize().unwrap().join("commondir");
+    assert!(
+        matches!(err, SnapshotError::PrimaryCommonDir { ref path } if *path == expected),
+        "expected PrimaryCommonDir at {expected:?}, got {err:?}"
     );
 }
