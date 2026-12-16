@@ -118,22 +118,12 @@ fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_writt
     let path = dir.path().join("auth.json");
     std::fs::write(&path, b"VALID:initial-valid:END").unwrap();
 
-    fn parse_valid(raw: &[u8]) -> StagedRead {
-        match raw
-            .strip_prefix(b"VALID:")
-            .and_then(|rest| rest.strip_suffix(b":END"))
-        {
-            Some(secret) => StagedRead::Valid(vec![("TOKEN", secret.to_vec())]),
-            None => StagedRead::Unparseable,
-        }
-    }
-
     let secrets = AttemptSecrets::new(Vec::new());
     secrets.watch_staged(
         path.clone(),
         sha256(b"VALID:initial-valid:END"),
         Vec::new(),
-        parse_valid,
+        parse_prefixed,
     );
 
     // Mid-turn live refresh tolerates a half-written file.
@@ -167,7 +157,7 @@ fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_writt
         path.clone(),
         sha256(b"VALID:initial-tok:END"),
         vec![("TOKEN", b"initial-tok".to_vec())],
-        parse_valid,
+        parse_prefixed,
     );
     std::fs::write(&path, b"VALID:refres").unwrap();
     fresh.refresh();
@@ -195,21 +185,18 @@ fn final_refresh_refuses_invalid_content_while_live_refresh_tolerates_half_writt
 }
 
 fn parse_prefixed(raw: &[u8]) -> StagedRead {
-    if let Some(secret) = raw
-        .strip_prefix(b"VALID:")
-        .and_then(|rest| rest.strip_suffix(b":END"))
-    {
-        StagedRead::Valid(vec![("TOKEN", secret.to_vec())])
-    } else if let Some(secret) = raw
-        .strip_prefix(b"INVALID:")
-        .and_then(|rest| rest.strip_suffix(b":END"))
-    {
-        StagedRead::Invalid {
-            secrets: vec![("TOKEN", secret.to_vec())],
+    if let Some(rest) = raw.strip_prefix(b"VALID:") {
+        if let Some(secret) = rest.strip_suffix(b":END") {
+            return StagedRead::Valid(vec![("TOKEN", secret.to_vec())]);
         }
-    } else {
-        StagedRead::Unparseable
+    } else if let Some(rest) = raw.strip_prefix(b"INVALID:") {
+        if let Some(secret) = rest.strip_suffix(b":END") {
+            return StagedRead::Invalid {
+                secrets: vec![("TOKEN", secret.to_vec())],
+            };
+        }
     }
+    StagedRead::Unparseable
 }
 
 fn watch_prefixed(path: &Path, initial: &[u8]) -> AttemptSecrets {
