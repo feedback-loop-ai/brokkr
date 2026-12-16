@@ -780,7 +780,7 @@ fn the_model_tier_is_a_closed_declaration_inside_the_models_map() {
     );
     assert_eq!(
         refused(json!({"id": "fresh-1", "tier": "provisional", "since": "0075"})),
-        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier")
+        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier, measured")
     );
     assert_eq!(
         refused(json!(7)),
@@ -869,7 +869,14 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
         pi.provisional.iter().collect::<Vec<_>>(),
         pi.models.keys().collect::<Vec<_>>()
     );
-    assert_eq!(pi.models.len(), 4);
+    assert_eq!(pi.models.len(), 7);
+    for (alias, pin) in [
+        ("pi-gemini4-neon", "google-ai-ultra/gemini-4-neon"),
+        ("pi-gemini4-carbon", "google-ai-ultra/gemini-4-carbon"),
+        ("pi-gemini4-hydrogen", "google-ai-ultra/gemini-4-hydrogen"),
+    ] {
+        assert_eq!(pi.models[alias], pin);
+    }
     assert_eq!(pi.judges, Vec::<String>::new());
     assert_eq!(pi.hands, Some(Vec::new()));
     assert_eq!(
@@ -885,12 +892,8 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     let bundle = workspace
         .compile(seat("researcher", "work"), &["researcher"])
         .unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
     assert_eq!(
-        candidates[0].argv[1..],
+        pi_argv(&bundle),
         [
             "driver",
             "pi",
@@ -905,32 +908,152 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     );
 }
 
+fn pi_argv(bundle: &Bundle) -> &[String] {
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("a single seat");
+    };
+    &candidates[0].argv[1..]
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn pi_admits_cold_isolation_with_and_without_boxed_hands() {
     let workspace = provisional_workspace("pi", "pi-deepseek-flash");
     assert_eq!(chain(&si2(&workspace).unwrap()), ["pi-deepseek-flash"]);
+    let boxed = boxed_pi_office(&workspace);
+    assert_eq!(chain(&boxed), ["pi-deepseek-flash"]);
+    assert_pi_boxed_argv(&boxed, "deepseek/deepseek-flash");
+}
+
+#[cfg(target_os = "linux")]
+fn boxed_pi_office(workspace: &Workspace) -> Bundle {
     let office = workspace.path("agents/researcher.json");
     let mut body: Value = serde_json::from_slice(&std::fs::read(&office).unwrap()).unwrap();
     body["hands"] = json!("workspace");
     std::fs::write(office, body.to_string()).unwrap();
-    let boxed = si2(&workspace).unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &boxed.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
-    assert_eq!(chain(&boxed), ["pi-deepseek-flash"]);
+    si2(workspace).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn assert_pi_boxed_argv(bundle: &Bundle, pin: &str) {
     assert_eq!(
-        candidates[0].argv[1..],
+        pi_argv(bundle),
+        ["driver", "pi", "--", "--model", pin, "--thinking", "high"]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pi_ultra_office_compiles_only_with_boxed_hands() {
+    let workspace = provisional_workspace("pi", "pi-gemini4-carbon");
+    let refusal = si2(&workspace).unwrap_err();
+    assert!(matches!(refusal, CompileError::Invalid(_)), "{refusal}");
+    assert!(
+        refusal
+            .to_string()
+            .contains(brokkr_protocol::adapter_data::PI_ULTRA_BOXING),
+        "{refusal}"
+    );
+    let bundle = boxed_pi_office(&workspace);
+    assert_eq!(chain(&bundle), ["pi-gemini4-carbon"]);
+    assert_pi_boxed_argv(&bundle, "google-ai-ultra/gemini-4-carbon");
+}
+
+#[test]
+fn pi_ultra_inline_pin_refuses_unboxed_hands_at_compile_time() {
+    let workspace = provisional_workspace("pi", "pi-gemini4-neon");
+    let command = inline_on(
+        "pi",
+        "work",
+        &[
+            "--model",
+            "google-ai-ultra/gemini-4-neon",
+            "--thinking",
+            "high",
+        ],
+    );
+    let Err(CompileError::Invalid(words)) = workspace.compile(command, &[]) else {
+        panic!("expected the inline boxing refusal");
+    };
+    assert_eq!(
+        words,
+        concat!(
+            "seat 'work': pi's google-ai-ultra models require boxed hands (O1): ",
+            "unboxed tools can read the refresh token and DPoP private key"
+        )
+    );
+}
+
+#[test]
+fn pi_ultra_inline_pin_compiles_with_boxed_hands() {
+    let workspace = Workspace::new();
+    workspace.adapter(json!("fresh-1"));
+    let mut command = inline_on(
+        "pi",
+        "work",
+        &[
+            "--model",
+            "google-ai-ultra/gemini-4-neon",
+            "--thinking",
+            "high",
+        ],
+    );
+    command["hands"] = json!("workspace");
+    let bundle = workspace.compile(command, &[]).unwrap();
+    let SeatBody::Invocation(Invocation::Single { written, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("a single inline seat");
+    };
+    assert_eq!(
+        &written[1..],
         [
             "driver",
             "pi",
             "--",
             "--model",
-            "deepseek/deepseek-flash",
+            "google-ai-ultra/gemini-4-neon",
             "--thinking",
-            "high"
+            "high",
         ]
+    );
+}
+
+#[test]
+fn pi_ultra_aliases_record_the_third_party_pilot_end() {
+    let path = shipped().join("docs/examples/adapters/pi.json");
+    let adapter: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let measured = adapter["models"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|model| {
+            model["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("google-ai-ultra/"))
+        })
+        .map(|model| model["measured"].as_str().unwrap());
+    assert_eq!(
+        measured
+            .map(|evidence| evidence.rsplit(". ").next().unwrap())
+            .collect::<Vec<_>>(),
+        ["Google's third-party pilot ends 2027-01-09."; 3]
+    );
+}
+
+#[test]
+fn pi_ultra_model_evidence_requires_a_nonempty_string() {
+    let workspace = provisional_workspace("pi", "pi-gemini4-hydrogen");
+    let path = workspace.path("adapters/pi.json");
+    let mut adapter: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    adapter["models"]["pi-gemini4-hydrogen"]["measured"] = json!(5);
+    std::fs::write(&path, adapter.to_string()).unwrap();
+    assert_eq!(
+        invalid(&workspace),
+        format!(
+            "adapter 'pi' ({}) 'models.pi-gemini4-hydrogen' needs a non-empty string 'measured'",
+            path.canonicalize().unwrap().display()
+        )
     );
 }
 

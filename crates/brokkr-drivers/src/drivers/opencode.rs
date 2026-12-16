@@ -72,14 +72,16 @@ impl HarnessDriver for OpencodeDriver {
     }
 
     fn plan_launch(&self, ctx: &LaunchContext<'_>, _probe: bool) -> Result<Plan, DriverError> {
-        Plan::build(ctx, launch::managed_dir()).map_err(|error| masked(error, ctx.bindings))
+        Plan::build(ctx, launch::managed_dir())
+            .map_err(|error| masked(error, &ctx.secrets.current()))
     }
 
     fn pre_spawn_check(&self, plan: &Plan, ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
+        let bindings = ctx.secrets.current();
         plan.check_isolation()
-            .map_err(|error| masked(error, ctx.bindings))?;
-        adapters::opencode::check_bindings(ctx.bindings, &plan.env, &plan.pin.key)
-            .map_err(|error| masked(error, ctx.bindings))
+            .map_err(|error| masked(error, &bindings))?;
+        adapters::opencode::check_bindings(&bindings, &plan.env, &plan.pin.key)
+            .map_err(|error| masked(error, &bindings))
     }
 
     fn version_probe_target<'a>(
@@ -113,7 +115,7 @@ impl HarnessDriver for OpencodeDriver {
             attempt_deadline_from_input(ctx.input),
             run.emit,
         )
-        .map_err(|error| masked_turn(error, ctx.bindings))
+        .map_err(|error| masked_turn(error, &ctx.secrets.current()))
     }
 }
 

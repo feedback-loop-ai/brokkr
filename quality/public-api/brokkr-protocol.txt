@@ -55,6 +55,7 @@ pub brokkr_protocol::adapter_data::DriverDispatch::Driver::tail: &'a [alloc::str
 pub brokkr_protocol::adapter_data::DriverDispatch::Raw
 impl<'a> brokkr_protocol::adapter_data::DriverDispatch<'a>
 pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::parse(&'a [alloc::string::String]) -> brokkr_protocol::adapter_data::DriverDispatch<'a>
+pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::requires_boxed_hands(self, &str) -> bool
 pub enum brokkr_protocol::adapter_data::DshRejoinStanding
 pub brokkr_protocol::adapter_data::DshRejoinStanding::HeadlessBoxedNamespace
 pub brokkr_protocol::adapter_data::DshRejoinStanding::HeadlessWork
@@ -172,6 +173,8 @@ pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str
 pub const brokkr_protocol::adapter_data::DSH_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::DshRejoinStanding; 2]
 pub const brokkr_protocol::adapter_data::KEPT_SESSION_HOME: &str
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
+pub const brokkr_protocol::adapter_data::PI_ULTRA_BOXING: &str
+pub const brokkr_protocol::adapter_data::PI_ULTRA_ROUTE: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
 pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize

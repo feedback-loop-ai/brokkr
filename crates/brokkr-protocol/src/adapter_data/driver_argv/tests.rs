@@ -100,3 +100,21 @@ fn reads_positional_kind_slot_and_raw_for_short_or_non_driver_commands() {
         );
     }
 }
+
+#[test]
+fn only_pi_on_the_exact_ultra_route_requires_boxed_hands() {
+    let pi = words(&["brokkr", "driver", "pi", "--"]);
+    let other = words(&["brokkr", "driver", "codex", "--"]);
+    let raw = words(&["pi"]);
+    for (argv, pin, boxed) in [
+        (&pi, "google-ai-ultra/gemini-4-neon", true),
+        (&pi, "google-ai-ultra/custom", true),
+        (&pi, "google-ai-ultra-test/gemini-4-neon", false),
+        (&pi, "google-ai-ultra", false),
+        (&pi, "deepseek/deepseek-flash", false),
+        (&other, "google-ai-ultra/gemini-4-neon", false),
+        (&raw, "google-ai-ultra/gemini-4-neon", false),
+    ] {
+        assert_eq!(DriverDispatch::parse(argv).requires_boxed_hands(pin), boxed);
+    }
+}

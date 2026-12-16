@@ -181,7 +181,8 @@ impl CodexDriver {
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
         let transcript = Transcript::resolve(self.transcript_kind())?;
-        let mut echo = CodexThreadEcho::new(ctx.bindings);
+        let bindings = ctx.secrets.current();
+        let mut echo = CodexThreadEcho::new(&bindings);
         // Snapshot the pre-resume rollout baseline BEFORE spawning `codex exec
         // resume`. A cold launch — including the cold replacement after a
         // pre-work rejected rejoin — resets to `CodexUsageBaseline::Cold`.

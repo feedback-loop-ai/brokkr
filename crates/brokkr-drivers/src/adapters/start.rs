@@ -249,14 +249,18 @@ pub(super) fn run_seat_with(
     ) -> Result<super::Invocation, String>,
 ) {
     match SeatStart::read(start) {
-        Ok(start) => super::run_seat_with(kind, gate, start, send, invoke),
+        Ok(start) => {
+            super::run_seat_with(kind, gate, start, send, |prompt, start, secrets, emit| {
+                invoke(prompt, start, &secrets.current(), emit)
+            })
+        }
         Err(unstarted) => unstarted.refused(send),
     }
 }
 
 /// [`super::run_seat`] over a start not yet read, as the suites drive it.
 #[cfg(test)]
-pub(super) fn run_seat_unread(
+pub(crate) fn run_seat_unread(
     kind: AdapterKind,
     extra: &[String],
     start: &Value,
@@ -315,7 +319,7 @@ fn session(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 impl<'a> super::Pinned<'a> {

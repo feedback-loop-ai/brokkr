@@ -114,7 +114,11 @@ pub fn store_bindings(path: &Path) -> Result<Vec<BoundSecret>, StoreError> {
     read_standing(path).map(|entries| {
         let bound = entries.into_iter();
         bound
-            .map(|(name, secret)| BoundSecret { name, secret })
+            .map(|(name, secret)| BoundSecret {
+                name,
+                secret,
+                mask_only: false,
+            })
             .collect()
     })
 }
@@ -302,7 +306,11 @@ pub(super) fn bind_names(
                     path: path.to_path_buf(),
                 })?;
         let (name, secret) = entries.swap_remove(index);
-        bindings.push(BoundSecret { name, secret });
+        bindings.push(BoundSecret {
+            name,
+            secret,
+            mask_only: false,
+        });
     }
     Ok(bindings)
 }
@@ -313,5 +321,9 @@ pub(super) fn bind_optional(entries: Vec<(String, Secret)>, name: &str) -> Optio
     entries
         .into_iter()
         .find(|(entry, _)| entry == name)
-        .map(|(name, secret)| BoundSecret { name, secret })
+        .map(|(name, secret)| BoundSecret {
+            name,
+            secret,
+            mask_only: false,
+        })
 }

@@ -128,24 +128,25 @@ impl HarnessDriver for ExecDriver {
             .as_ref()
             .map(|file| file.path().to_string_lossy().into_owned())
             .unwrap_or_default();
+        let bindings = ctx.secrets.current();
         let command =
-            plan.resolve_command(ctx.workdir, &prompt_path, ctx.bindings, ctx.idempotency_key);
+            plan.resolve_command(ctx.workdir, &prompt_path, &bindings, ctx.idempotency_key);
         let stdin = prompt_file.is_none().then_some(ctx.prompt);
-        let out = run_cli(&command, stdin, ctx.workdir, ctx.bindings)
-            .map_err(DriverError::ExecCommand)?;
+        let out =
+            run_cli(&command, stdin, ctx.workdir, &bindings).map_err(DriverError::ExecCommand)?;
         // Known-plaintext masking choke point (decision 0012, layer 5), on
         // RAW captured bytes before any string conversion. stdout becomes a
         // dialect check's notes; stderr is named there by evidence over those
         // same masked bytes, re-emitted by run_seat, and its tail told to the
         // engine's own log on failure (the journal names it by evidence alone,
         // #1199) — the path that fires when a credentialed command prints it.
-        let stderr = secret::mask_bytes(&out.stderr, ctx.bindings);
-        let notes = dialect_notes(&secret::mask_bytes(&out.stdout, ctx.bindings), &stderr);
+        let stderr = secret::mask_bytes(&out.stderr, &bindings);
+        let notes = dialect_notes(&secret::mask_bytes(&out.stdout, &bindings), &stderr);
         let stderr_text = String::from_utf8_lossy(&stderr);
         let state = read_dialect_state(
             plan.state_argv.as_deref(),
             ctx.workdir,
-            ctx.bindings,
+            &bindings,
             &stderr,
             &stderr_text,
         )?;

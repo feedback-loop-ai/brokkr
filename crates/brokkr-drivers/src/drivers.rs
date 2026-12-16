@@ -34,6 +34,7 @@ pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod qoder;
 pub(crate) mod seat_argv;
+pub(crate) mod secret_mask;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod version_check;
@@ -143,6 +144,7 @@ impl From<ConcludeError> for DriverError {
 
 /// Parameter object passed to a [`HarnessDriver`] during launch planning and
 /// execution (decision 0071 ruling 10; decision 0133).
+#[derive(Clone)]
 pub(crate) struct LaunchContext<'a> {
     pub(crate) bin: &'a str,
     pub(crate) seat: &'a SeatArgv,
@@ -150,7 +152,7 @@ pub(crate) struct LaunchContext<'a> {
     pub(crate) workdir: &'a str,
     pub(crate) input: &'a Value,
     pub(crate) session: Option<&'a str>,
-    pub(crate) bindings: &'a [secret::BoundSecret],
+    pub(crate) secrets: secret_mask::AttemptSecrets,
     pub(crate) idempotency_key: Option<&'a str>,
 }
 
@@ -507,15 +509,17 @@ pub(crate) fn invoke_planned_with<D: HarnessDriver>(
 ) -> Result<Invocation, DriverError> {
     driver.pre_spawn_check(&plan, ctx)?;
     let target = driver.version_probe_target(&plan, ctx);
-    run.observed_version = version_check::check_launch_version_with(
+    let observed = version_check::check_launch_version_with_secrets(
         driver.provider_name(),
         target.as_ref(),
         ctx.input,
         run.probe.requested(),
-        ctx.bindings,
+        &ctx.secrets,
         driver.qualifies_rejoin(&plan),
         probe_clean,
-    )?;
+    );
+    ctx.secrets.verify_staged().map_err(pi::LaunchError::from)?;
+    run.observed_version = observed?;
     driver.execute(plan, ctx, run)
 }
 
@@ -581,18 +585,19 @@ pub(crate) fn run_held_on<D: HarnessDriver, S>(
     emit: &mut dyn FnMut(&Emitted),
     fold: HeldFold<S>,
 ) -> Result<Invocation, DriverError> {
+    let bindings = ctx.secrets.current();
     let mut fed = spawn_fed_in(
         &hold.plan.command,
         ctx.prompt,
         (ctx.workdir, &[]),
-        ctx.bindings,
+        &bindings,
     )?;
     let stdout = std::io::BufReader::new(fed.take_stdout());
     drive_fed(
         driver,
         FedTarget {
             hold,
-            bindings: ctx.bindings,
+            bindings: &bindings,
             probe,
             emit,
         },

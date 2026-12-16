@@ -5,13 +5,16 @@
 use std::{io, path::Path};
 
 use brokkr_core::seat::PI_TRANSCRIPT_KIND;
-use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
+use brokkr_protocol::adapter_data::{
+    split_route, AdapterKind, KEPT_SESSION_HOME, PI_ULTRA_BOXING, PI_ULTRA_ROUTE,
+};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::durable_home::DurableHome;
 use super::kept_rejoin::{checked_retraction, publish_decline, track_launch, Decline, Rule};
+use super::secret_mask::AttemptSecrets;
 use super::version_check::VersionProbeTarget;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
 use crate::adapters::mcp::{self, Edge};
@@ -23,7 +26,9 @@ use crate::hands::SERVER_NAME;
 use crate::overrides::Override;
 use crate::secret;
 
+mod auth;
 mod fold;
+mod models;
 mod retain;
 mod session;
 #[cfg(test)]
@@ -46,6 +51,12 @@ pub(crate) struct PiDriver;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LaunchError {
+    #[error("{PI_ULTRA_BOXING}")]
+    UltraUnboxed,
+    #[error(transparent)]
+    UltraEffort(#[from] models::EffortRefusal),
+    #[error(transparent)]
+    UltraCredential(#[from] auth::StageError),
     #[error("boxed pi runs without a session and cannot resume")]
     BoxedResume,
     #[error("pi's recorded session address intersects a bound secret")]
@@ -72,6 +83,10 @@ pub(crate) enum LaunchError {
     Unnamed,
     #[error("could not stage pi's private engine directory and launch configuration: {}", .0.kind())]
     Stage(#[source] io::Error),
+    #[error(transparent)]
+    StageRoot(#[from] mcp::StageRootError),
+    #[error(transparent)]
+    StagedRefresh(#[from] crate::drivers::secret_mask::StagedRefreshError),
 }
 
 enum Hands {
@@ -80,6 +95,19 @@ enum Hands {
 }
 
 impl Hands {
+    fn check_turn(&self, resume: bool, bash_grants: bool) -> Result<(), LaunchError> {
+        if matches!(self, Self::Native) {
+            return Ok(());
+        }
+        if resume {
+            return Err(LaunchError::BoxedResume);
+        }
+        if bash_grants {
+            return Err(LaunchError::BoxedBash);
+        }
+        Ok(())
+    }
+
     fn stage(&self, dir: &Path) -> io::Result<()> {
         match self {
             Self::Native => std::fs::write(dir.join(GATE_FILE), GATE),
@@ -125,6 +153,10 @@ impl Controls {
                 .to_owned(),
             grants: grants.map(str::to_owned),
         })
+    }
+
+    fn ultra(&self) -> bool {
+        split_route(&self.pin).0 == Some(PI_ULTRA_ROUTE)
     }
 
     fn command(
@@ -192,8 +224,37 @@ impl Controls {
     }
 }
 
+enum StageDir {
+    Standard(tempfile::TempDir),
+    Ultra {
+        dir: mcp::UltraStageDir,
+        secrets: Option<AttemptSecrets>,
+    },
+}
+
+impl StageDir {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Standard(dir) => dir.path(),
+            Self::Ultra { dir, .. } => dir.path(),
+        }
+    }
+}
+
+impl Drop for StageDir {
+    fn drop(&mut self) {
+        if let Self::Ultra {
+            secrets: Some(secrets),
+            ..
+        } = self
+        {
+            secrets.unwatch_staged();
+        }
+    }
+}
+
 pub(crate) struct PiPlan {
-    _engine_dir: tempfile::TempDir,
+    _engine_dir: StageDir,
     agent_dir: String,
     command: Vec<String>,
     probe_command: Vec<String>,
@@ -295,7 +356,7 @@ impl KeptTurn {
     fn early_cold(
         &self,
         header: Option<&session::Header>,
-        bindings: &[secret::BoundSecret],
+        secrets: &AttemptSecrets,
         emit: &mut dyn FnMut(&crate::adapters::step::Emitted),
     ) -> Option<retain::Published> {
         let (true, session::Start::Cold { home, .. }, Some(header)) =
@@ -304,7 +365,7 @@ impl KeptTurn {
             return None;
         };
         self.retained
-            .cold(home, header, bindings, emit)
+            .cold(home, header, secrets, emit)
             .ok()
             .flatten()
     }
@@ -385,11 +446,13 @@ impl HarnessDriver for PiDriver {
                 AdapterKind::Pi,
                 PI_TRANSCRIPT_KIND,
                 plan.turn.decline(),
-                ctx.bindings,
+                &ctx.secrets.current(),
                 &mut *run.emit,
                 LaunchError::MaskedAddress,
             )?;
         }
+        // Capture any final in-turn credential refresh before `_engine_dir` drops.
+        ctx.secrets.verify_staged().map_err(LaunchError::from)?;
         outcome
     }
 }
@@ -413,9 +476,19 @@ impl PiPlan {
     }
 
     fn run_turn(
-        &self,
+        &mut self,
         ctx: &LaunchContext<'_>,
         emit: &mut dyn FnMut(&Emitted),
+    ) -> Result<Invocation, DriverError> {
+        self.run_turn_with(ctx, emit, &mut |_| {}, &mut |_| {})
+    }
+
+    fn run_turn_with(
+        &mut self,
+        ctx: &LaunchContext<'_>,
+        emit: &mut dyn FnMut(&Emitted),
+        before_check: &mut dyn FnMut(&Path),
+        after_check: &mut dyn FnMut(&Path),
     ) -> Result<Invocation, DriverError> {
         // Both selectors name the same private directory, after seat bindings.
         let env = agent_environment(&self.agent_dir);
@@ -433,18 +506,24 @@ impl PiPlan {
                     PI_TRANSCRIPT_KIND,
                     id,
                     VERSION,
-                    ctx.bindings,
+                    &ctx.secrets.current(),
                     LaunchError::MaskedAddress,
                 )
             })
             .transpose()?;
-        let fed = spawn_fed_in(
-            &self.command,
-            ctx.prompt,
-            (&self.workdir, &env),
-            ctx.bindings,
-        )?;
-        let mut fold = fold::Fold::new(&self.controls.pin, &self.controls.effort, shape);
+        before_check(self._engine_dir.path());
+        ctx.secrets.verify_staged().map_err(LaunchError::from)?;
+        after_check(self._engine_dir.path());
+        let fed = {
+            let bindings = ctx.secrets.bindings();
+            spawn_fed_in(&self.command, ctx.prompt, (&self.workdir, &env), &bindings)?
+        };
+        let mut fold = fold::Fold::new(
+            &self.controls.pin,
+            &self.controls.effort,
+            shape,
+            &ctx.secrets,
+        );
         let mut early = None;
         let turn = streamed_lines(
             fed,
@@ -452,7 +531,7 @@ impl PiPlan {
             |fold, bytes| {
                 fold.read(bytes, &mut |header, event| {
                     if early.is_none() {
-                        early = kept.and_then(|kept| kept.early_cold(header, ctx.bindings, emit));
+                        early = kept.and_then(|kept| kept.early_cold(header, &ctx.secrets, emit));
                     }
                     emit(event);
                 })
@@ -460,7 +539,7 @@ impl PiPlan {
             fold::Fold::observed,
         )?;
         let header = fold.header.take();
-        let invocation = fold.finish(turn, ctx.bindings, || {
+        let invocation = fold.finish(turn, || {
             if let Some(early) = early.as_mut() {
                 early.invalidate(emit);
             } else if let Some(row) = retraction.as_ref() {
@@ -475,7 +554,7 @@ impl PiPlan {
             header.as_ref(),
             early,
             invocation,
-            ctx.bindings,
+            &ctx.secrets,
             emit,
         )
     }
@@ -488,15 +567,29 @@ fn plan_with(
 ) -> Result<PiPlan, DriverError> {
     let controls = Controls::read(ctx.seat)?;
     let (isolated, hands) = admit(ctx)?;
-    if matches!(hands, Hands::Boxed { .. }) {
-        if ctx.session.is_some() {
-            return Err(LaunchError::BoxedResume.into());
+    let ultra = controls.ultra();
+    if ultra {
+        if matches!(hands, Hands::Native) {
+            return Err(LaunchError::UltraUnboxed.into());
         }
-        if controls.grants.is_some() {
-            return Err(LaunchError::BoxedBash.into());
-        }
+        models::check_effort(&controls.pin, &controls.effort).map_err(LaunchError::from)?;
     }
-    let dir = stage_host(ctx, &hands)?;
+    hands.check_turn(ctx.session.is_some(), controls.grants.is_some())?;
+    let mut dir = stage_host(ctx, &hands, ultra)?;
+    if let StageDir::Ultra {
+        dir: ultra_dir,
+        secrets,
+    } = &mut dir
+    {
+        let staged = auth::stage(ultra_dir).map_err(LaunchError::from)?;
+        ctx.secrets.watch_staged(
+            staged.path,
+            staged.digest,
+            staged.secrets,
+            auth::read_refreshed_secrets,
+        );
+        *secrets = Some(ctx.secrets.clone());
+    }
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
     let workdir = launch_workdir(ctx.workdir)?;
     let turn = TurnPlan::plan(ctx, probe, &isolated, hands, &workdir, new_id)?;
@@ -551,7 +644,9 @@ fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError>
     let edge = Edge::new(ctx.input);
     let isolated = mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), ctx.session.is_some())?;
     let composed = crate::adapters::composed_launch(PROVIDER, ctx.seat.raw(), ctx.input).map_err(
-        |reason| DriverError::LaunchComposition(secret::mask_projected(&reason, ctx.bindings)),
+        |reason| {
+            DriverError::LaunchComposition(secret::mask_projected(&reason, &ctx.secrets.current()))
+        },
     )?;
     // Opaque composition preserves the authored and managed input
     // arguments in order, as unadmitted_hands_or_extra_native_flags_cannot_reach_pi
@@ -584,9 +679,19 @@ fn agent_environment(agent_dir: &str) -> [(&str, &str); 1] {
     [(AGENT_DIR_ENV, agent_dir)]
 }
 
-fn stage_host(ctx: &LaunchContext<'_>, hands: &Hands) -> Result<tempfile::TempDir, LaunchError> {
-    let root = mcp::host_config_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?;
-    stage(&root, hands)
+fn stage_host(
+    ctx: &LaunchContext<'_>,
+    hands: &Hands,
+    ultra: bool,
+) -> Result<StageDir, LaunchError> {
+    if ultra {
+        let dir = mcp::create_ultra_stage_dir(ctx.workdir, ctx.input, "brokkr-pi-")?;
+        hands.stage(dir.path()).map_err(LaunchError::Stage)?;
+        Ok(StageDir::Ultra { dir, secrets: None })
+    } else {
+        let root = mcp::host_config_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?;
+        stage(&root, hands).map(StageDir::Standard)
+    }
 }
 
 fn stage(root: &Path, hands: &Hands) -> Result<tempfile::TempDir, LaunchError> {

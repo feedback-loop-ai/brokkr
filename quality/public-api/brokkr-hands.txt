@@ -795,6 +795,7 @@ pub fn brokkr_hands::hands::validate_container_hands(&brokkr_protocol::hands_dat
 pub fn brokkr_hands::hands::validate_container_store(&std::path::Path, bool) -> core::result::Result<(), brokkr_hands::hands::ContainerHandsError>
 pub fn brokkr_hands::hands::validate_linked_scope(&brokkr_hands::hands::GitScope) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_hands::hands::ScopeRefusal>
 pub fn brokkr_hands::hands::within(&std::path::Path, &std::path::Path) -> bool
+pub fn brokkr_hands::hands::workspace_host_mounts(&brokkr_protocol::hands_data::sealed::Sealed) -> alloc::vec::Vec<&std::path::Path>
 pub type brokkr_hands::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub mod brokkr_hands::protected
 pub enum brokkr_hands::protected::Unprotected
@@ -855,6 +856,7 @@ pub struct brokkr_hands::secret::BoundSecret
 impl brokkr_hands::secret::BoundSecret
 pub fn brokkr_hands::secret::BoundSecret::mask_ansi_evidence(&[u8], &[Self]) -> alloc::string::String
 impl brokkr_hands::secret::BoundSecret
+pub fn brokkr_hands::secret::BoundSecret::mask_only(alloc::string::String, brokkr_hands::secret::Secret) -> Self
 pub fn brokkr_hands::secret::BoundSecret::name(&self) -> &str
 pub fn brokkr_hands::secret::BoundSecret::secret(&self) -> &brokkr_hands::secret::Secret
 pub struct brokkr_hands::secret::Guard<'b>

@@ -29,7 +29,7 @@ fn with_context<T>(
         workdir: root.to_str().unwrap(),
         input: &input,
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     })
 }
@@ -134,8 +134,8 @@ fn cold_decline_with_secret(secret: &str) -> (Result<Invocation, TurnError>, Vec
         let bindings = [binding("REFUSAL", secret)];
         let ctx = LaunchContext {
             session: Some(SESSION),
-            bindings: &bindings,
-            ..ctx
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),
+            ..ctx.clone()
         };
         let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
         invoke_collecting(plan, &ctx)
@@ -329,9 +329,9 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
         let extra = ["-m", QWEN, "--variant", "unverified"].map(str::to_string);
         let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
         let unverified = LaunchContext {
-            bindings: &bindings,
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),
             seat: &seat,
-            ..ctx
+            ..ctx.clone()
         };
         assert!(matches!(
             OpencodeDriver.plan_launch(&unverified, false),
@@ -339,10 +339,12 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
                 if words == "opencode model '[secret:REDACT]' does not offer effort 'unverified'"
         ));
 
-        let bindings = [binding("REDACT", "unreadable")];
         let ctx = LaunchContext {
-            bindings: &bindings,
-            ..ctx
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
+                "REDACT",
+                "unreadable",
+            )]),
+            ..ctx.clone()
         };
         let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
         assert!(matches!(

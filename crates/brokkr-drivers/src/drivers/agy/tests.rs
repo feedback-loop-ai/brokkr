@@ -87,7 +87,7 @@ fn agy_driver_masks_bound_secrets_in_launch_errors_and_executes_clean_turn() {
     let seat = SeatArgv::parse_for(AdapterKind::Agy, &strings(&["--model", FLASH]));
     let input = json!({"workdir": workdir, "result_path": work.join("result.json")});
     let refused_ctx = LaunchContext {
-        bindings: &home_binding,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(home_binding.into()),
         ..launch_ctx("agy", &seat, workdir, &input)
     };
     let err = AgyDriver.plan_launch(&refused_ctx, false).err().unwrap();
@@ -109,7 +109,7 @@ fn agy_driver_masks_bound_secrets_in_launch_errors_and_executes_clean_turn() {
     );
     let ok_ctx = LaunchContext {
         bin: &bin,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         ..refused_ctx
     };
     let (invocation, _) = invoke_kind(AdapterKind::Agy, &ok_ctx, false).unwrap();
@@ -138,7 +138,7 @@ fn agy_driver_execute_masks_bound_secrets_in_turn_error_text() {
     let seat = SeatArgv::parse_for(AdapterKind::Agy, &strings(&["--model", FLASH]));
     let input = json!({"workdir": workdir, "result_path": work.join("result.json")});
     let ctx = LaunchContext {
-        bindings: &secret,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(secret.into()),
         ..launch_ctx("agy", &seat, workdir, &input)
     };
     let err = invoke_kind(AdapterKind::Agy, &ctx, false)

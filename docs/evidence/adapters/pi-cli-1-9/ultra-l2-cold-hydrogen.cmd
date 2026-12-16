@@ -1,0 +1,4 @@
+# turn: ultra-l2-cold-hydrogen  home: /var/tmp/probe-pi/homes/ultra-l2-cold-hydrogen  cwd: /var/tmp/probe-pi/work/ultra-l2-ws  stdin: /var/tmp/probe-pi/ctl/ultra/prompt-l2-cold.txt  timeout: 180  date: 2026-12-12T17:16:36Z
+# env names: HOME PATH TMPDIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME PI_CODING_AGENT_DIR (= the agent dir); no key variable
+# PATH: /var/tmp/probe-pi/inst/node_modules/.bin:<volta node 22.23.2 bin>:/usr/bin:/bin
+pi -p --mode json --session-dir /var/tmp/probe-pi/engine/ultra-sessions-L2 --session-id 6a1f0c3e-0000-4000-8000-00000000a001 --agent-dir /var/tmp/probe-pi/engine/ultra-agent-snapshot --no-approve --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --offline --model google-ai-ultra/gemini-4-hydrogen --thinking medium --tools read\,bash\,edit\,write -e /var/tmp/probe-pi/engine/ultra-agent-snapshot/allow-gate.js --allow-bash ''

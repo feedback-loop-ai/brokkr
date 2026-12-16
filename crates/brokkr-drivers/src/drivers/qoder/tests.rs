@@ -32,10 +32,10 @@ impl QoderDriver {
                 fed,
                 stdout,
                 ctx.input,
-                ctx.bindings,
+                &ctx.secrets.current(),
                 &mut emit,
             ),
-            ctx.bindings,
+            &ctx.secrets.current(),
         )
     }
 }
@@ -114,7 +114,7 @@ fn qoder_driver_refuses_resume_masks_errors_and_classifies_provider_refusals() {
     let masked_ctx = LaunchContext {
         seat: &bad_seat,
         session: None,
-        bindings: &secret,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(secret.into()),
         ..resumed_ctx
     };
     let masked_err = QoderDriver.plan_launch(&masked_ctx, false).err().unwrap();
@@ -304,7 +304,7 @@ fn qoder_driver_execute_masks_bound_secrets_in_refusal_words_and_turn_errors() {
         "#!/bin/sh\ncat >/dev/null\nexit 0\n",
     );
     let ctx = LaunchContext {
-        bindings: &secret,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(secret.into()),
         ..launch_ctx(&silent, &seat, workdir, &input)
     };
     let (inv, _) = invoke_kind(AdapterKind::Qoder, &ctx, false).unwrap();

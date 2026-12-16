@@ -185,7 +185,12 @@ impl TurnProof {
                     }
                     WarmExport::Declined(mismatch) => {
                         let decline = Decline::instance_changed(mismatch.error());
-                        decline_after_turn(&rejoin.retraction, &decline, ctx.bindings, emit)?;
+                        decline_after_turn(
+                            &rejoin.retraction,
+                            &decline,
+                            &ctx.secrets.current(),
+                            emit,
+                        )?;
                         Err(post_turn_result_error(result_path(ctx.input), mismatch))
                     }
                 }
@@ -209,19 +214,20 @@ fn prepare_warm(
     before: Export,
 ) -> Result<TurnMode, TurnError> {
     let decline_probe = Decline::instance_changed(TurnError::ExportHistory);
+    let bindings = ctx.secrets.current();
     let retraction = checked_retraction(
         AdapterKind::Opencode,
         OPENCODE_TRANSCRIPT_KIND,
         id,
         &version,
-        ctx.bindings,
+        &bindings,
         TurnError::MaskedAddress,
     );
     let decline_ok = checked_decline(
         AdapterKind::Opencode,
         OPENCODE_TRANSCRIPT_KIND,
         &decline_probe,
-        ctx.bindings,
+        &bindings,
         TurnError::MaskedAddress,
     );
     match (retraction, decline_ok) {
@@ -323,7 +329,7 @@ impl ConfirmedTurn {
         }
         let resumed = plan.offered.is_some();
         let launch = hold.build_launch_row(resumed, root.as_ref(), address.as_ref());
-        check_address(&launch, &transcript, ctx.bindings)?;
+        check_address(&launch, &transcript, &ctx.secrets.current())?;
         hold.confirm_deferred(&Ident::from_offered(&id));
         hold.publish_settled(root, address, &mut |row| emit(row));
         transcript.finish(&mut invocation.session_meta, &mut |row| emit(row));
@@ -376,7 +382,7 @@ fn export_bytes_with(
         command: &argv,
         workdir: &plan.directory,
         env: &plan.env,
-        bindings: ctx.bindings,
+        bindings: &ctx.secrets.current(),
     })?;
     let mut stdout = child.stdout.take().expect("piped");
     let read = read_bounded_pipe(&mut stdout, deadline, limits.output_cap);
