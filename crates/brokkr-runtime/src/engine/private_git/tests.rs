@@ -407,6 +407,10 @@ fn apply_to_single_refuses_concurrent_move_and_unsettled_cleanup() {
     assert!(report.stderr.is_empty());
 }
 
+/// The engine's startup deadline, which admission gets in full so a loaded
+/// host cannot expire these direct admissions before they seal.
+const ADMISSION_BOUND: Duration = Duration::from_secs(30);
+
 fn admit_fixture_work(engine: &mut Engine, ids: [&str; 3]) -> bool {
     let body = engine.bundle.seats["work"].body.clone();
     let (execution, _) = body.selected(None).unwrap();
@@ -415,7 +419,7 @@ fn admit_fixture_work(engine: &mut Engine, ids: [&str; 3]) -> bool {
             ids,
             (execution, false),
             &Selection::default(),
-            (Instant::now(), Duration::from_secs(5)),
+            (Instant::now(), ADMISSION_BOUND),
             &observed(),
         )
         .unwrap()
@@ -1534,7 +1538,7 @@ fn cased_select_seat_on_detached_head_admits_gate_case_and_refuses_work_case() {
     let obs = observed();
     let sel = Selection::default();
     let now = Instant::now();
-    let bound = Duration::from_secs(5);
+    let bound = ADMISSION_BOUND;
 
     let (feat_exec, feat_case) = review_seat.body.selected(Some("feature")).unwrap();
     let feat_gate = review_seat
