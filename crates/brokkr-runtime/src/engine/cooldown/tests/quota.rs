@@ -166,12 +166,6 @@ pub(super) fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Decision 0065 at the one site this case serves through the REAL codex
-/// adapter: dispatch hands its driver a native plan and the charter text
-/// only where the site's capability outcome was computed. Bind an empty
-/// charter to the bundle's layer and the outcome the SHIPPED codex
-/// declaration resolves to in a realm that grants nothing, exactly as the
-/// compile writes them.
 /// Bind an empty charter, resolved no-grant capability outcome and inline
 /// driver command onto seat `label` of `bundle`, returning the loaded adapter
 /// and resolved `(asks, outcome)` for any further SI2 or hands pinning.
@@ -235,6 +229,12 @@ pub(super) fn bind_served_seat(
     (adapter, asks, outcome)
 }
 
+/// Decision 0065 at the one site this case serves through the REAL codex
+/// adapter: dispatch hands its driver a native plan and the charter text
+/// only where the site's capability outcome was computed. Bind an empty
+/// charter to the bundle's layer and the outcome the SHIPPED codex
+/// declaration resolves to in a realm that grants nothing, exactly as the
+/// compile writes them.
 #[cfg(unix)]
 fn codex_served(bundle: &mut crate::bundle::Bundle, label: &str, link: &Candidate) {
     let (_adapter, asks, outcome) = bind_served_seat(bundle, label, "adapters", "codex", link);

@@ -7,6 +7,10 @@
 //! regular file within [`MAX_STAGED_REFRESH_BYTES`], and monotonically adds any
 //! newly observed secret strings so in-turn credential refreshes are redacted
 //! too. A missing, symlinked, non-regular or oversize file latches a refusal.
+//! While a stale window is open, every unparseable snapshot seen is kept as a
+//! byte prefix of the version that may recover it; a recovery must extend
+//! every such snapshot or it latches a refusal instead of releasing held rows
+//! under the old mask.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashSet;
@@ -28,7 +32,9 @@ pub(crate) const MAX_STAGED_REFRESH_BYTES: usize = 1024 * 1024;
 /// Outcome of parsing a watched staged credential file.
 pub(crate) enum StagedRead {
     /// Bytes did not parse as a credential entry (for example half-written JSON
-    /// or a missing entry). Mid-turn this enters a stale window; on the
+    /// or depth past the parser's limit). Mid-turn this enters a stale window
+    /// and records the snapshot; the stale window can end only when a later
+    /// valid version byte-extends every snapshot seen in it. On the
     /// authoritative final check it refuses.
     Unparseable,
     /// Bytes parsed cleanly and satisfied every staging rule.
@@ -104,6 +110,10 @@ struct StagedCredential {
     last_digest: [u8; 32],
     parsed_digests: HashSet<[u8; 32]>,
     seen: HashSet<[u8; 32]>,
+    /// Longest unparseable snapshot seen since the last accepted version when
+    /// every snapshot in the window is a byte prefix of it; `None` outside a
+    /// stale window. Bounded by [`MAX_STAGED_REFRESH_BYTES`].
+    stale_prefix: Option<Vec<u8>>,
     reader: SecretReader,
 }
 
@@ -163,6 +173,7 @@ impl AttemptSecrets {
             last_digest,
             parsed_digests: HashSet::from([last_digest]),
             seen,
+            stale_prefix: None,
             reader,
         });
         state.stale = false;
@@ -172,8 +183,10 @@ impl AttemptSecrets {
     /// Re-read the watched staged credential file while a child runs if its
     /// bytes changed since the last successful read, adding any newly observed
     /// secret strings. A mid-turn half-written regular file adds nothing and
-    /// removes nothing. A missing file, symlink, non-regular file, oversize
-    /// file or I/O error latches a [`StagedRefreshError`] without blocking.
+    /// removes nothing, opening a stale window in which held rows wait for a
+    /// valid version that byte-extends every unparseable snapshot seen. A
+    /// missing file, symlink, non-regular file, oversize file or I/O error
+    /// latches a [`StagedRefreshError`] without blocking.
     pub(crate) fn refresh(&self) {
         self.refresh_mode(RefreshMode::Live);
     }
@@ -210,9 +223,21 @@ impl AttemptSecrets {
         match (staged.reader)(&raw) {
             StagedRead::Valid(entries) => {
                 append_unseen(bindings, &mut staged.seen, entries);
+                if staged
+                    .stale_prefix
+                    .as_deref()
+                    .is_some_and(|prefix| !raw.starts_with(prefix))
+                {
+                    *stale = true;
+                    violation.get_or_insert(StagedRefreshError::InvalidContent {
+                        path: staged.path.clone(),
+                    });
+                    return;
+                }
                 staged.parsed_digests.insert(digest);
                 staged.last_digest = digest;
                 *stale = false;
+                staged.stale_prefix = None;
             }
             StagedRead::Invalid { secrets } => {
                 append_unseen(bindings, &mut staged.seen, secrets);
@@ -227,6 +252,8 @@ impl AttemptSecrets {
                     violation.get_or_insert(StagedRefreshError::InvalidContent {
                         path: staged.path.clone(),
                     });
+                } else {
+                    record_unparseable(staged, raw, violation);
                 }
             }
         }
@@ -261,8 +288,10 @@ impl AttemptSecrets {
     }
 
     /// Refresh any watched staged credential and report whether live
-    /// checkpoints may be masked and published now, must be held while the
-    /// staged file is half-written, or are blocked by a latched violation.
+    /// checkpoints may be masked and published now (the file is valid and, if
+    /// a stale window was open, the valid version byte-extended every
+    /// unparseable snapshot seen in it), must be held while the staged file
+    /// is half-written, or are blocked by a latched violation.
     pub(crate) fn live_mask(&self) -> LiveMaskState<'_> {
         self.refresh();
         let state = self.inner.state.borrow();
@@ -296,6 +325,31 @@ impl AttemptSecrets {
     pub(crate) fn current(&self) -> Ref<'_, [BoundSecret]> {
         self.refresh();
         Ref::map(self.inner.state.borrow(), |state| state.bindings.as_slice())
+    }
+}
+
+/// Track one unparseable mid-turn snapshot as a candidate prefix of the
+/// recovering valid version. Snapshots that extend the recorded one replace
+/// it; a snapshot already prefixing it changes nothing. Two incompatible
+/// snapshots cannot both prefix any later version, so that latches a refusal.
+fn record_unparseable(
+    staged: &mut StagedCredential,
+    raw: Vec<u8>,
+    violation: &mut Option<StagedRefreshError>,
+) {
+    let replace = match staged.stale_prefix.as_deref() {
+        None => true,
+        Some(prefix) if raw.starts_with(prefix) => true,
+        Some(prefix) if prefix.starts_with(&raw) => false,
+        Some(_) => {
+            violation.get_or_insert(StagedRefreshError::InvalidContent {
+                path: staged.path.clone(),
+            });
+            return;
+        }
+    };
+    if replace {
+        staged.stale_prefix = Some(raw);
     }
 }
 

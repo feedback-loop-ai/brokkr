@@ -1183,15 +1183,18 @@ fn ultra_half_written_refresh_keeps_prior_secrets_and_recovers_on_next_valid_wri
         "fixture-access-token fixture-refresh-token",
     );
     let result_file = fx.dir.path().join("partial-result.json");
-    // Truncate auth.json mid-turn before emitting tool rows, then complete the
-    // rewrite before exit so live refreshes tolerate a half-written file
-    // while the authoritative post-exit check sees a complete entry.
+    // Write a torn byte prefix of auth.json mid-turn before emitting tool rows,
+    // then complete the rewrite before exit so live refreshes tolerate a
+    // genuinely half-written file while the authoritative post-exit check sees
+    // a complete entry.
     let valid_after = format!(r#"{{"google-ai-ultra":{ULTRA_ENTRY}}}"#);
+    let torn_file = fx.dir.path().join("partial-auth-torn.json");
+    fs::write(&torn_file, &valid_after.as_bytes()[..valid_after.len() / 2]).unwrap();
     let bin = executable(
         fx.dir.path(),
         "fake-pi-partial-refresh",
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\nprintf '{{\"google-ai-ultra\":{{\"access\":\"half' > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '{{\"result\":\"pass\",\"notes\":\"fixture-access-token fixture-refresh-token\"}}' > '{}'\ncat <<'EOF_MID'\n{session}\n{declared_row}\n{partial_tool}\n{partial_end}\nEOF_MID\nprintf '%s' '{valid_after}' > \"$PI_CODING_AGENT_DIR/auth.json\"\ncat <<'EOF_END'\n{partial_answer}\n{settled}\nEOF_END\nprintf 'stderr fixture-refresh-token\n' >&2\n",
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '1.9.0\n'; exit 0; fi\ncat >/dev/null\ndir=\"${{0%/*}}\"\ncat \"$dir/partial-auth-torn.json\" > \"$PI_CODING_AGENT_DIR/auth.json\"\nprintf '{{\"result\":\"pass\",\"notes\":\"fixture-access-token fixture-refresh-token\"}}' > '{}'\ncat <<'EOF_MID'\n{session}\n{declared_row}\n{partial_tool}\n{partial_end}\nEOF_MID\nprintf '%s' '{valid_after}' > \"$PI_CODING_AGENT_DIR/auth.json\"\ncat <<'EOF_END'\n{partial_answer}\n{settled}\nEOF_END\nprintf 'stderr fixture-refresh-token\n' >&2\n",
             result_file.display()
         ),
     );

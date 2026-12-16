@@ -6,8 +6,10 @@
 //!    advertise the one-turn probe, the engine parks for the operator with no
 //!    automatic retry and no probe attempt.
 //! 2. The same 429 after the turn has emitted work is a lost attempt (decision
-//!    0103: typed refusals are pre-session only), so it does not enter the
-//!    cooldown/probe-park path and instead retries directly on the next attempt.
+//!    0103: typed refusals are pre-session only): no typed refusal or cooldown
+//!    wait is sent, the cooldown/probe-park path is not entered, and the engine
+//!    parks the attempt as indeterminate with only the first attempt having
+//!    reached Pi (`pi.count == 1`, no automatic retry).
 
 use super::quota::{bind_served_seat, executable, HARNESS_LINE};
 use super::*;

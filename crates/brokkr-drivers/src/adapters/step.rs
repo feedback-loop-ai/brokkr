@@ -161,7 +161,9 @@ impl<'a> LiveCheckpoints<'a> {
     /// non-stale, valid staged credential so a row cannot reveal an unobserved
     /// refresh: while the staged file has changed and does not parse, rows are
     /// held in order up to [`MAX_HELD_CHECKPOINT_ROWS`] and published only
-    /// after a later refresh parses.
+    /// after a later refresh parses a version that byte-extends every
+    /// unparseable snapshot seen in the window. A latched violation drops the
+    /// held rows.
     pub(super) fn live_checkpoint(
         &mut self,
         data: &Emitted,
@@ -196,6 +198,8 @@ impl<'a> LiveCheckpoints<'a> {
 
     /// Refresh any watched staged credential once; if the mask is ready
     /// (decision 0166), publish held rows masked in order, otherwise drop them.
+    /// A non-extending or invalid recovery latches a violation, so the mask
+    /// is not ready and no held row is published.
     pub(super) fn flush_held(&mut self, secrets: &AttemptSecrets, send: &mut impl FnMut(Body)) {
         match secrets.live_mask() {
             LiveMaskState::Ready(bindings) => self.publish_held(&bindings, send),

@@ -4,7 +4,10 @@ use super::*;
 use crate::drivers::secret_mask::{sha256, StagedRead, StagedRefreshError};
 
 fn parse_valid(raw: &[u8]) -> StagedRead {
-    match raw.strip_prefix(b"VALID:") {
+    match raw
+        .strip_prefix(b"VALID:")
+        .and_then(|rest| rest.strip_suffix(b":END"))
+    {
         Some(secret) => StagedRead::Valid(vec![("STAGED_TOKEN", secret.to_vec())]),
         None => StagedRead::Unparseable,
     }
@@ -18,7 +21,7 @@ fn watched_gate() -> (
 ) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let initial = b"VALID:initial-secret-tok";
+    let initial = b"VALID:initial-secret-tok:END";
     std::fs::write(&path, initial).unwrap();
     let secrets = AttemptSecrets::new(Vec::new());
     secrets.watch_staged(
@@ -56,7 +59,7 @@ fn live_checkpoints_hold_during_stale_window_and_flush_masked_in_order() {
     let mut sent = Vec::new();
 
     // Truncated file enters stale window: rows up to MAX_HELD_CHECKPOINT_ROWS are held.
-    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    std::fs::write(&path, b"VALID:refres").unwrap();
     for index in 0..MAX_HELD_CHECKPOINT_ROWS {
         let row = Emitted::new(
             Step::ItemStarted,
@@ -72,7 +75,7 @@ fn live_checkpoints_hold_during_stale_window_and_flush_masked_in_order() {
     assert_eq!(secrets.violation(), None);
 
     // Valid refresh makes the mask ready; next live row flushes all held rows in order first.
-    std::fs::write(&path, b"VALID:refreshed-secret-tok").unwrap();
+    std::fs::write(&path, b"VALID:refreshed-secret-tok:END").unwrap();
     let after = Emitted::new(
         Step::ItemCompleted,
         json!({"tool_use_id": "call-after-refreshed-secret-tok"}),
@@ -104,7 +107,7 @@ fn live_checkpoints_passing_hold_limit_latches_refusal_and_drops_held_rows() {
     let (_dir, path, secrets, mut gate) = watched_gate();
     let mut sent = Vec::new();
 
-    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    std::fs::write(&path, b"VALID:unseen").unwrap();
     for index in 0..=MAX_HELD_CHECKPOINT_ROWS {
         let row = Emitted::new(
             Step::ItemStarted,
@@ -126,7 +129,7 @@ fn live_checkpoints_passing_hold_limit_latches_refusal_and_drops_held_rows() {
     );
 
     // Even after a valid rewrite, the latched violation keeps checkpoints suppressed.
-    std::fs::write(&path, b"VALID:unseen-token").unwrap();
+    std::fs::write(&path, b"VALID:unseen-token:END").unwrap();
     let later = Emitted::new(Step::ItemCompleted, json!({"tool_use_id": "call-later"}));
     gate.live_checkpoint(&later, &secrets, &mut |body| sent.push(body));
     assert!(sent.is_empty());
@@ -137,7 +140,7 @@ fn live_checkpoints_passing_hold_limit_latches_refusal_and_drops_held_rows() {
 fn flush_held_refreshes_once_and_publishes_only_when_new_version_ends_stale_window() {
     let (_dir, path, secrets, mut gate) = watched_gate();
     let mut sent = Vec::new();
-    std::fs::write(&path, b"HALF-WRITTEN").unwrap();
+    std::fs::write(&path, b"VALID:rec").unwrap();
     let held_row = Emitted::new(
         Step::ItemStarted,
         json!({"tool_use_id": "call-recovered-tok"}),
@@ -146,7 +149,7 @@ fn flush_held_refreshes_once_and_publishes_only_when_new_version_ends_stale_wind
     assert!(sent.is_empty());
 
     // A new valid version written before flush_held ends the stale window and publishes masked.
-    std::fs::write(&path, b"VALID:recovered-tok").unwrap();
+    std::fs::write(&path, b"VALID:recovered-tok:END").unwrap();
     gate.flush_held(&secrets, &mut |body| sent.push(body));
     assert_eq!(sent.len(), 2);
     assert!(matches!(sent[0], Body::Accepted { .. }));
@@ -158,7 +161,7 @@ fn flush_held_refreshes_once_and_publishes_only_when_new_version_ends_stale_wind
     // If still stale on flush_held, held rows are dropped without publishing.
     let (_dir2, path2, secrets2, mut gate2) = watched_gate();
     let mut sent2 = Vec::new();
-    std::fs::write(&path2, b"HALF-WRITTEN").unwrap();
+    std::fs::write(&path2, b"VALID:rec").unwrap();
     gate2.live_checkpoint(&held_row, &secrets2, &mut |body| sent2.push(body));
     gate2.flush_held(&secrets2, &mut |body| sent2.push(body));
     assert!(sent2.is_empty());
@@ -166,9 +169,9 @@ fn flush_held_refreshes_once_and_publishes_only_when_new_version_ends_stale_wind
     // Reverting to the original digest refuses and drops held rows on flush_held.
     let (_dir3, path3, secrets3, mut gate3) = watched_gate();
     let mut sent3 = Vec::new();
-    std::fs::write(&path3, b"HALF-WRITTEN").unwrap();
+    std::fs::write(&path3, b"VALID:rec").unwrap();
     gate3.live_checkpoint(&held_row, &secrets3, &mut |body| sent3.push(body));
-    std::fs::write(&path3, b"VALID:initial-secret-tok").unwrap();
+    std::fs::write(&path3, b"VALID:initial-secret-tok:END").unwrap();
     gate3.flush_held(&secrets3, &mut |body| sent3.push(body));
     assert!(sent3.is_empty());
     assert_eq!(

@@ -189,6 +189,31 @@ fn write_refreshed_ultra_auth(path: &Path, access: &str) {
     fs::write(path, payload.to_string()).unwrap();
 }
 
+/// Write a torn byte prefix shared by every valid `sources` file, so a
+/// mid-turn unparseable read is a genuine half-written version that its
+/// completion can extend.
+fn write_torn_prefix(dest: &Path, sources: &[&Path]) {
+    let bytes: Vec<Vec<u8>> = sources.iter().map(|path| fs::read(path).unwrap()).collect();
+    let mut common = bytes.iter().map(Vec::len).min().unwrap();
+    for index in 0..common {
+        if bytes.iter().any(|source| source[index] != bytes[0][index]) {
+            common = index;
+            break;
+        }
+    }
+    let len = common / 2;
+    assert!(len > 0, "torn prefix must be non-empty");
+    let prefix = &bytes[0][..len];
+    assert!(
+        matches!(
+            auth::read_refreshed_secrets(prefix),
+            crate::drivers::secret_mask::StagedRead::Unparseable
+        ),
+        "torn prefix must not parse"
+    );
+    fs::write(dest, prefix).unwrap();
+}
+
 /// Write >128 KiB of ignored informational NDJSON lines so a shell fake that
 /// prints this file blocks on stdout until the parent driver has drained the
 /// preceding stream rows through `live_checkpoint`.
@@ -228,9 +253,9 @@ fn stage_mid_turn_half_written_fake(
     let valid_first = fx.dir.path().join("valid-auth-1.json");
     let valid_second = fx.dir.path().join("valid-auth-2.json");
     let barrier = fx.dir.path().join("pipe-barrier.ndjson");
-    fs::write(&half_file, r#"{"google-ai-ultra":{"access":"half"#).unwrap();
     write_refreshed_ultra_auth(&valid_first, recovered_first);
     write_refreshed_ultra_auth(&valid_second, recovered_second);
+    write_torn_prefix(&half_file, &[&valid_first, &valid_second]);
     write_pipe_barrier(&barrier);
     let result_name = result_file.file_name().unwrap().to_str().unwrap();
     let result_payload = json!({
@@ -337,19 +362,45 @@ fn assert_recovered_half_written_wire(bodies: &[crate::Body]) {
     );
 }
 
+fn assert_half_written_recovery_recovers(
+    env: &mut EnvGuard,
+    fx: &UltraFixture,
+    recovered_first: &str,
+    recovered_second: &str,
+    result_name: &str,
+) {
+    let result_file = fx.dir.path().join(result_name);
+    let bin = stage_mid_turn_half_written_fake(fx, recovered_first, recovered_second, &result_file);
+    let start = boxed_result_start(fx, &result_file);
+    let bodies = drive_seat(env, &bin, &fx.args, &start);
+    assert_wire_hides_secrets(&bodies, &[recovered_first, recovered_second]);
+    assert_recovered_half_written_wire(&bodies);
+}
+
 #[test]
 fn ultra_mid_turn_half_written_auth_still_succeeds_after_refresh() {
     let mut env = EnvGuard::lock();
     let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
-    let recovered_first = "mid-turn-recovered-first";
-    let recovered_second = "mid-turn-recovered-second";
-    let result_file = fx.dir.path().join("half-result.json");
-    let bin =
-        stage_mid_turn_half_written_fake(&fx, recovered_first, recovered_second, &result_file);
-    let start = boxed_result_start(&fx, &result_file);
-    let bodies = drive_seat(&mut env, &bin, &fx.args, &start);
-    assert_wire_hides_secrets(&bodies, &[recovered_first, recovered_second]);
-    assert_recovered_half_written_wire(&bodies);
+    assert_half_written_recovery_recovers(
+        &mut env,
+        &fx,
+        "mid-turn-recovered-first",
+        "mid-turn-recovered-second",
+        "half-result.json",
+    );
+}
+
+#[test]
+fn ultra_true_torn_prefix_completion_recovers_cleanly() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    assert_half_written_recovery_recovers(
+        &mut env,
+        &fx,
+        "torn-prefix-recovered-first",
+        "torn-prefix-recovered-second",
+        "torn-prefix-result.json",
+    );
 }
 
 #[test]
@@ -408,8 +459,8 @@ fn ultra_stale_checkpoint_hold_limit_refuses_even_after_later_valid_refresh() {
     let flood_file = fx.dir.path().join("limit-flood.ndjson");
     let barrier = fx.dir.path().join("limit-barrier.ndjson");
     let result_file = fx.dir.path().join("limit-result.json");
-    fs::write(&half_file, r#"{"google-ai-ultra":{"access":"half"#).unwrap();
     write_refreshed_ultra_auth(&valid_file, unseen_token);
+    write_torn_prefix(&half_file, &[&valid_file]);
     write_pipe_barrier(&barrier);
     let mut flood = String::new();
     let pairs = (crate::adapters::step::MAX_HELD_CHECKPOINT_ROWS / 2) + 2;
@@ -796,8 +847,8 @@ fn ultra_late_429_after_recovered_refresh_publishes_held_rows_masked() {
     let valid_file = fx.dir.path().join("late-429-valid.json");
     let barrier = fx.dir.path().join("late-429-barrier.ndjson");
     let result_file = fx.dir.path().join("late-429-result.json");
-    fs::write(&half_file, r#"{"google-ai-ultra":{"access":"half"#).unwrap();
     write_refreshed_ultra_auth(&valid_file, recovered_token);
+    write_torn_prefix(&half_file, &[&valid_file]);
     write_pipe_barrier(&barrier);
     let bin = executable(
         fx.dir.path(),
@@ -1065,6 +1116,108 @@ fn ultra_invalid_refresh_still_learns_secrets_and_refuses_even_after_later_valid
     );
 }
 
+fn assert_stale_recovery_payload_refuses(
+    env: &mut EnvGuard,
+    fx: &UltraFixture,
+    label: &str,
+    version_b_payload: &str,
+    token_b: &str,
+    nonce_b: &str,
+    token_c: &str,
+) {
+    let result_file = fx.dir.path().join(format!("{label}-result.json"));
+    let (bin, trace_file) = stage_invalid_then_valid_fake(
+        fx,
+        version_b_payload,
+        token_b,
+        nonce_b,
+        token_c,
+        &result_file,
+    );
+    assert_refused_without_checkpoints(env, fx, &bin, &result_file, &[token_b, nonce_b, token_c]);
+    assert_trace(
+        &trace_file,
+        "truncated\nversion-b\nversion-c\ndone\n",
+        label,
+    );
+    assert!(
+        result_file.exists(),
+        "{label}: fixture must complete every transition"
+    );
+}
+
+#[test]
+fn ultra_missing_key_object_then_valid_version_refuses_without_leaking() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let token_b = "missing-key-token-b";
+    let nonce_b = "missing-key-nonce-b";
+    let payload =
+        format!(r#"{{"google-ai-ultra-old":{{"access":"{token_b}","refresh":"{nonce_b}"}}}}"#);
+    assert_stale_recovery_payload_refuses(
+        &mut env,
+        &fx,
+        "missing-key",
+        &payload,
+        token_b,
+        nonce_b,
+        "missing-key-token-c",
+    );
+}
+
+#[test]
+fn ultra_non_object_root_then_valid_version_refuses_without_leaking() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let token_b = "non-object-root-token-b";
+    let payload = format!(r#"["{token_b}"]"#);
+    assert_stale_recovery_payload_refuses(
+        &mut env,
+        &fx,
+        "non-object-root",
+        &payload,
+        token_b,
+        token_b,
+        "non-object-root-token-c",
+    );
+}
+
+#[test]
+fn ultra_deep_json_then_valid_version_refuses_without_leaking() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let token_b = "deep-json-observed-token-b";
+    let depth = 256;
+    let payload = format!("{}[\"{token_b}\"]{}", "[".repeat(depth), "]".repeat(depth));
+    assert_stale_recovery_payload_refuses(
+        &mut env,
+        &fx,
+        "deep-json",
+        &payload,
+        token_b,
+        token_b,
+        "deep-json-token-c",
+    );
+}
+
+#[test]
+fn ultra_torn_prefix_then_unrelated_valid_version_refuses_without_leaking() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let token_b = "torn-prefix-observed-token-b";
+    let payload =
+        format!(r#"{{"google-ai-ultra":{{"type":"oauth","access":"{token_b}","refresh":"#);
+    assert_stale_recovery_payload_refuses(
+        &mut env,
+        &fx,
+        "torn-prefix",
+        &payload,
+        token_b,
+        token_b,
+        "torn-prefix-unrelated-token-c",
+    );
+}
+
 #[test]
 fn ultra_final_auth_with_short_string_expires_refuses_and_still_masks_collected_secrets() {
     let mut env = EnvGuard::lock();
@@ -1190,7 +1343,9 @@ fn assert_dup_stage_refuses_cleanly(
 ) {
     fs::write(op_agent.join("auth.json"), payload).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let err = auth::stage(&test_ultra_stage_dir(dir.path()))
+    let stage = test_ultra_stage_dir(dir.path());
+    let staged_auth = stage.path().join("auth.json");
+    let err = auth::stage(&stage)
         .err()
         .unwrap_or_else(|| panic!("{label}: stage must refuse duplicate JSON member"));
     assert!(
@@ -1201,7 +1356,15 @@ fn assert_dup_stage_refuses_cleanly(
     for needle in forbidden {
         assert!(!text.contains(needle), "{label}: leaked {needle} in {text}");
     }
-    assert!(!dir.path().join("auth.json").exists(), "{label}");
+    assert!(
+        !staged_auth.exists(),
+        "{label}: refusing stage must not write auth.json into its stage directory"
+    );
+    drop(stage);
+    assert!(
+        fs::read_dir(dir.path()).unwrap().next().is_none(),
+        "{label}: refusing stage must not leave a brokkr-pi-* child"
+    );
 }
 
 #[test]
@@ -1388,22 +1551,38 @@ fn ultra_initial_validation_errors_hide_raw_sensitive_field_names_and_values() {
 fn ultra_raw_json_visitor_covers_scalar_shapes_and_non_object_entries() {
     let mut env = EnvGuard::lock();
     let fx = UltraFixture::open_with_prefix(&mut env, ULTRA_ENTRY, "ultra'raw-");
-    assert!(matches!(
-        auth::read_refreshed_secrets(br#"["root-array"]"#),
-        crate::drivers::secret_mask::StagedRead::Unparseable
-    ));
+    for (payload, expected_secret) in [
+        (
+            br#"["root-array-token"]"#.as_slice(),
+            b"root-array-token".as_slice(),
+        ),
+        (
+            br#"{"google-ai-ultra-old":{"access":"missing-key-token"}}"#.as_slice(),
+            b"missing-key-token".as_slice(),
+        ),
+        (
+            br#"{"google-ai-ultra":"non-object-refresh-secret"}"#.as_slice(),
+            b"non-object-refresh-secret".as_slice(),
+        ),
+        (
+            br#"{"google-ai-ultra":{"access":"valid-access-token"},"google-ai-ultra-old":{"access":"extra-member-token"}}"#.as_slice(),
+            b"extra-member-token".as_slice(),
+        ),
+    ] {
+        match auth::read_refreshed_secrets(payload) {
+            crate::drivers::secret_mask::StagedRead::Invalid { secrets } => {
+                assert!(
+                    secrets.iter().any(|(_, v)| v == expected_secret),
+                    "parseable document must collect {expected_secret:?}: {secrets:?}"
+                );
+            }
+            _ => panic!("parseable document must return Invalid, not Unparseable"),
+        }
+    }
     assert!(matches!(
         auth::read_refreshed_secrets(br#"["truncated"#),
         crate::drivers::secret_mask::StagedRead::Unparseable
     ));
-    match auth::read_refreshed_secrets(br#"{"google-ai-ultra":"non-object-refresh-secret"}"#) {
-        crate::drivers::secret_mask::StagedRead::Invalid { secrets } => {
-            assert!(secrets
-                .iter()
-                .any(|(_, v)| v == b"non-object-refresh-secret"));
-        }
-        _ => panic!("non-object google-ai-ultra entry must return Invalid with collected string"),
-    }
     for (num_case, num_literal) in [("neg-int", "-42"), ("float", "1.5")] {
         let payload = format!(
             r#"{{"google-ai-ultra":{{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":{num_literal}}}}}}}"#

@@ -118,7 +118,6 @@ impl<'de> Deserialize<'de> for RawJson {
 }
 
 enum AuthDoc {
-    Missing,
     SingleValid {
         entry: Vec<(String, RawJson)>,
         secrets: Vec<(&'static str, Vec<u8>)>,
@@ -174,9 +173,8 @@ pub(super) fn operator_file() -> Result<PathBuf, StageError> {
 pub(super) fn stage(dir: &UltraStageDir) -> Result<StagedAuth, StageError> {
     let source = File::open(operator_file()?).map_err(|_| StageError::SignIn)?;
     let root: RawJson = serde_json::from_reader(source).map_err(|_| StageError::SignIn)?;
-    let (entry, secrets) = match inspect_document(root) {
+    let (entry, secrets) = match inspect_document(root, false) {
         AuthDoc::SingleValid { entry, secrets } => (entry, secrets),
-        AuthDoc::Missing => return Err(StageError::SignIn),
         AuthDoc::Invalid { error, .. } => return Err(error),
     };
     let body = format!(
@@ -203,10 +201,9 @@ pub(super) fn read_refreshed_secrets(raw: &[u8]) -> StagedRead {
     let Ok(root) = serde_json::from_slice::<RawJson>(raw) else {
         return StagedRead::Unparseable;
     };
-    match inspect_document(root) {
+    match inspect_document(root, true) {
         AuthDoc::SingleValid { secrets, .. } => StagedRead::Valid(secrets),
         AuthDoc::Invalid { secrets, .. } => StagedRead::Invalid { secrets },
-        AuthDoc::Missing => StagedRead::Unparseable,
     }
 }
 
@@ -229,43 +226,48 @@ fn repeated_keys(entries: &[(String, RawJson)]) -> HashSet<&str> {
     repeated
 }
 
-fn has_repeated_key(entries: &[(String, RawJson)]) -> bool {
-    let mut seen = HashSet::with_capacity(entries.len());
-    entries.iter().any(|(key, _)| !seen.insert(key.as_str()))
-}
-
-fn inspect_document(root: RawJson) -> AuthDoc {
-    let RawJson::Object(members) = root else {
-        return AuthDoc::Missing;
+/// Collect every string leaf reachable from the document. For an operator's
+/// `auth.json` (`walk_extras` false) only the Ultra entries matter; for a
+/// staged refresh (`walk_extras` true) every non-Ultra member is walked too
+/// so a secret anywhere in a parseable document is either masked or refused,
+/// never dropped or returned as unparseable.
+fn inspect_document(root: RawJson, walk_extras: bool) -> AuthDoc {
+    let members = match root {
+        RawJson::Object(members) => members,
+        other => {
+            let mut secrets = Vec::new();
+            let mut violation = None;
+            walk_value(PI_ULTRA_ROUTE, false, &other, &mut secrets, &mut violation);
+            return AuthDoc::Invalid {
+                error: StageError::SignIn,
+                secrets,
+            };
+        }
     };
-    let has_top_dup = has_repeated_key(&members);
+    let has_top_dup = !repeated_keys(&members).is_empty();
     let mut ultra_entries = Vec::new();
+    let mut extras = Vec::new();
     for (key, value) in members {
         if key == PI_ULTRA_ROUTE {
             ultra_entries.push(value);
+        } else if walk_extras {
+            extras.push((key, value));
         }
     }
     if has_top_dup {
         let mut secrets = Vec::new();
         let mut violation = Some(StageError::DuplicateMember);
-        for entry in ultra_entries {
-            match entry {
-                RawJson::Object(fields) => walk_entry(&fields, false, &mut secrets, &mut violation),
-                other => walk_value(PI_ULTRA_ROUTE, false, &other, &mut secrets, &mut violation),
-            }
-        }
+        collect_entries(ultra_entries, &mut secrets, &mut violation);
+        collect_extras(extras, &mut secrets, &mut violation);
         return AuthDoc::Invalid {
             error: StageError::DuplicateMember,
             secrets,
         };
     }
     let Some(only) = ultra_entries.pop() else {
-        return AuthDoc::Missing;
-    };
-    let RawJson::Object(entry) = only else {
         let mut secrets = Vec::new();
         let mut violation = None;
-        walk_value(PI_ULTRA_ROUTE, false, &only, &mut secrets, &mut violation);
+        collect_extras(extras, &mut secrets, &mut violation);
         return AuthDoc::Invalid {
             error: StageError::SignIn,
             secrets,
@@ -273,10 +275,53 @@ fn inspect_document(root: RawJson) -> AuthDoc {
     };
     let mut secrets = Vec::new();
     let mut violation = None;
-    walk_entry(&entry, true, &mut secrets, &mut violation);
+    let entry = match only {
+        RawJson::Object(entry) => {
+            walk_entry(&entry, true, &mut secrets, &mut violation);
+            Some(entry)
+        }
+        other => {
+            walk_value(PI_ULTRA_ROUTE, false, &other, &mut secrets, &mut violation);
+            None
+        }
+    };
+    let has_extras = !extras.is_empty();
+    collect_extras(extras, &mut secrets, &mut violation);
+    if has_extras {
+        violation.get_or_insert(StageError::SignIn);
+    }
+    let Some(entry) = entry else {
+        return AuthDoc::Invalid {
+            error: StageError::SignIn,
+            secrets,
+        };
+    };
     match violation {
         Some(error) => AuthDoc::Invalid { error, secrets },
         None => AuthDoc::SingleValid { entry, secrets },
+    }
+}
+
+fn collect_entries(
+    entries: Vec<RawJson>,
+    secrets: &mut Vec<(&'static str, Vec<u8>)>,
+    violation: &mut Option<StageError>,
+) {
+    for entry in entries {
+        match entry {
+            RawJson::Object(fields) => walk_entry(&fields, false, secrets, violation),
+            other => walk_value(PI_ULTRA_ROUTE, false, &other, secrets, violation),
+        }
+    }
+}
+
+fn collect_extras(
+    extras: Vec<(String, RawJson)>,
+    secrets: &mut Vec<(&'static str, Vec<u8>)>,
+    violation: &mut Option<StageError>,
+) {
+    for (key, value) in extras {
+        walk_value(safe_field_segment(&key), false, &value, secrets, violation);
     }
 }
 

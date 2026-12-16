@@ -781,11 +781,15 @@ resolves symbolic links and cannot detect aliases created by operator bind
 mounts. Pi can refresh the copy in place and retains the refresh token, so the operator's file
 needs no write-back. While the staged credential file has changed and does not parse, live
 checkpoints are held in order up to a 64-row bound rather than published under a stale mask;
-exceeding 64 held rows drops them and refuses the turn with `HoldLimitExceeded`. A stale window
-ends only when a refresh parses a version never seen before in that turn, adding its secrets
-before publishing held rows (including before a lost attempt when a final refresh recovers it);
-returning to any earlier parsed version, including the staged original, refuses the turn
-without publishing held rows.
+exceeding 64 held rows drops them and refuses the turn with `HoldLimitExceeded`. Every unparseable snapshot seen in a stale window is kept as a byte prefix
+of the version that may recover it; a stale window ends only when a refresh parses a version
+never seen before in that turn and that byte-extends every unparseable snapshot seen in the
+window, adding its secrets before publishing held rows (including before a lost attempt when a
+final refresh recovers it); returning to any earlier parsed version, including the staged
+original, or recovering with a version that does not extend the torn snapshot refuses the turn
+without publishing held rows. Every parseable staged document walks and collects every secret
+string leaf it reaches, even when it also latches a violation, and a parseable document that is
+not the single valid entry is refused rather than treated as unparseable.
 
 An unboxed seat needs a later, explicit operator grant. Pi's native read
 tool can reach the refresh token and the DPoP private key in its agent
