@@ -566,7 +566,7 @@ fn stage_home_writes_through_validated_descriptor_ignoring_replaced_scratch_syml
     fs::write(&auth, r#"{"access_token":"tok"}"#).unwrap();
 
     let input = json!({"workdir": &workspace, "scratch_dir": &scratch});
-    let (_, home) = open_stage_home(&workspace, &input).unwrap();
+    let (_, mut home) = open_stage_home(&workspace, &input).unwrap();
     let stage_name = home.path().file_name().unwrap().to_owned();
 
     // Simulate a concurrent writer moving the scratch dir and planting a symlink
@@ -579,8 +579,7 @@ fn stage_home_writes_through_validated_descriptor_ignoring_replaced_scratch_syml
     symlink(&outside, &scratch).unwrap();
 
     let (prompt, _) = stage_home(
-        home.fd(),
-        home.path(),
+        &mut home,
         &auth,
         Path::new("/engine/brokkr"),
         &[],

@@ -9,7 +9,7 @@
 //! [`assess_harness_versions`] rule answers
 //! [`VersionCompatibility::Incompatible`].
 
-use std::{collections::BTreeMap, ffi::OsString, path::Path};
+use std::{collections::BTreeMap, ffi::OsString, os::fd::BorrowedFd, path::Path};
 
 use serde_json::Value;
 
@@ -32,6 +32,7 @@ pub(crate) enum VersionProbeTarget<'a> {
         workdir: &'a Path,
         env: &'a BTreeMap<String, OsString>,
         hints: spawn::Hints,
+        inherit: Option<BorrowedFd<'a>>,
     },
 }
 
@@ -67,9 +68,10 @@ impl<'a> VersionProbeTarget<'a> {
                 workdir,
                 env,
                 hints,
+                inherit,
             } => {
                 let command = [bin.to_string(), "--version".to_owned()];
-                spawn::observed_version_clean(&command, workdir, env, bindings, *hints)
+                spawn::observed_version_clean(&command, workdir, env, bindings, *hints, *inherit)
             }
         }
     }

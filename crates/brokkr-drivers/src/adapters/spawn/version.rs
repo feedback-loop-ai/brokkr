@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -179,9 +179,14 @@ pub(crate) fn observed_version_clean(
     env: &BTreeMap<String, OsString>,
     bindings: &[secret::BoundSecret],
     hints: super::Hints,
+    inherit: Option<BorrowedFd<'_>>,
 ) -> Option<String> {
     probe_version_with(
-        || harness_command_clean(command, workdir, env, bindings),
+        || {
+            let mut builder = harness_command_clean(command, workdir, env, bindings)?;
+            super::attach_inherit(&mut builder, inherit);
+            Ok(builder)
+        },
         VersionProbeLimits::DEFAULT,
         |builder| {
             run_with_cpu_budget(

@@ -155,6 +155,7 @@ fn execute_with(
         workdir: &plan.workdir,
         env: &plan.env,
         hints: Hints::Omit,
+        inherit: Some(login.as_fd()),
     };
     super::version_check::check_launch_version(
         "muse",
@@ -163,8 +164,7 @@ fn execute_with(
         run.probe.requested(),
         ctx.bindings,
         false,
-    )
-    .map_err(|error| masked(error, ctx.bindings))?;
+    )?;
     verify_stage(plan, ctx.bindings)?;
     turn(plan, run, ctx.bindings, login.as_fd()).map_err(|error| masked(error, ctx.bindings))
 }

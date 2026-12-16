@@ -656,12 +656,7 @@ pub(crate) fn spawn_fed_clean(
     inherit: Option<std::os::fd::BorrowedFd<'_>>,
 ) -> Result<FedChild, Unstarted> {
     let mut builder = harness_command_clean(command, workdir, env, bindings)?;
-    if let Some(fd) = inherit {
-        let raw = fd.as_raw_fd();
-        // SAFETY: `inherit_fd` runs between fork and exec and invokes only
-        // async-signal-safe `fcntl(F_SETFD, 0)` on `raw`, kept live across spawn.
-        unsafe { std::os::unix::process::CommandExt::pre_exec(&mut builder, inherit_fd(raw)) };
-    }
+    attach_inherit(&mut builder, inherit);
     feed_builder(
         builder,
         prompt,
@@ -669,6 +664,17 @@ pub(crate) fn spawn_fed_clean(
         spawn_prompt_thread,
         hints,
     )
+}
+
+/// Clear `FD_CLOEXEC` on `inherit` for the child built from `builder` alone,
+/// keeping the descriptor live across its spawn.
+pub(super) fn attach_inherit(builder: &mut Command, inherit: Option<std::os::fd::BorrowedFd<'_>>) {
+    if let Some(fd) = inherit {
+        let raw = fd.as_raw_fd();
+        // SAFETY: `inherit_fd` runs between fork and exec and invokes only
+        // async-signal-safe `fcntl(F_SETFD, 0)` on `raw`, kept live across spawn.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(builder, inherit_fd(raw)) };
+    }
 }
 
 fn inherit_fd(

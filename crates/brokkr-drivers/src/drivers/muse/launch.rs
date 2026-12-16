@@ -24,6 +24,8 @@ use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::native_controls::SealedServers;
 use crate::overrides::{self, Override, OverrideError};
 
+mod cleanup;
+
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
     #[error("muse needs a pinned model")]
@@ -106,21 +108,18 @@ pub(super) struct StagedHome {
     stage_name: OsString,
     stage_fd: OwnedFd,
     stage_stat: Stat,
+    managed: cleanup::ManagedStage,
 }
 
 impl StagedHome {
     pub(super) fn path(&self) -> &Path {
         &self.path
     }
-
-    fn fd(&self) -> BorrowedFd<'_> {
-        self.stage_fd.as_fd()
-    }
 }
 
 impl Drop for StagedHome {
     fn drop(&mut self) {
-        let _ = clear_dir_at(self.stage_fd.as_fd());
+        cleanup::clear_owned_tree(&self.managed, self.stage_fd.as_fd(), &self.stage_stat);
         if statat(
             &self.scratch_fd,
             &self.stage_name,
@@ -181,16 +180,9 @@ impl Plan {
         read_env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, Error> {
         let (canonical_auth, lock) = resolve_credential(operator)?;
-        let (workdir, home) = open_stage_home(Path::new(ctx.workdir), ctx.input)?;
+        let (workdir, mut home) = open_stage_home(Path::new(ctx.workdir), ctx.input)?;
         let env = environment(home.path(), read_env);
-        let (prompt, staged) = stage_home(
-            home.fd(),
-            home.path(),
-            &canonical_auth,
-            brokkr,
-            &grants,
-            ctx.prompt,
-        )?;
+        let (prompt, staged) = stage_home(&mut home, &canonical_auth, brokkr, &grants, ctx.prompt)?;
         let argv = exec_argv(ctx.bin, &pin, path_text(&prompt)?);
         Ok(Self {
             pin,
@@ -330,28 +322,39 @@ fn create_stage_file(parent: BorrowedFd<'_>, name: &str, body: &[u8]) -> std::io
 }
 
 fn stage_home(
-    stage_fd: BorrowedFd<'_>,
-    home: &Path,
+    home: &mut StagedHome,
     canonical_auth: &Path,
     brokkr: &Path,
     grants: &[Grant],
     prompt_body: &str,
 ) -> std::io::Result<(PathBuf, StagedFiles)> {
-    let (dot_config_fd, dot_config) = create_stage_dir(stage_fd, ".config", Mode::RWXU)?;
+    let home_path = home.path().to_path_buf();
+    let stage_fd = home.stage_fd.as_fd().try_clone_to_owned()?;
+    let (dot_config_fd, dot_config) = create_stage_dir(stage_fd.as_fd(), ".config", Mode::RWXU)?;
+    home.managed
+        .record_dir(&[".config"], dot_config_fd.as_fd(), dot_config)?;
     let (muse_cfg_fd, muse_cfg) = create_stage_dir(dot_config_fd.as_fd(), "muse", Mode::RWXU)?;
-    let xdg = stage_xdg_dirs(stage_fd)?;
+    home.managed
+        .record_dir(&[".config", "muse"], muse_cfg_fd.as_fd(), muse_cfg)?;
+    let xdg = stage_xdg_dirs(stage_fd.as_fd(), home)?;
     symlinkat(canonical_auth, &muse_cfg_fd, "auth.json")?;
     let auth_link = statat(&muse_cfg_fd, "auth.json", AtFlags::SYMLINK_NOFOLLOW)?;
-    let decisions = create_stage_file(stage_fd, "decisions.jsonl", b"")?;
-    let log = home.join("decisions.jsonl");
+    home.managed
+        .record_file(&[".config", "muse"], "auth.json", auth_link);
+    let decisions = create_stage_file(stage_fd.as_fd(), "decisions.jsonl", b"")?;
+    home.managed.record_file(&[], "decisions.jsonl", decisions);
+    let log = home_path.join("decisions.jsonl");
     let settings_bytes = gate::settings(path_text(brokkr)?, path_text(&log)?, grants)
         .to_string()
         .into_bytes();
     let settings = create_stage_file(muse_cfg_fd.as_fd(), "settings.json", &settings_bytes)?;
+    home.managed
+        .record_file(&[".config", "muse"], "settings.json", settings);
     let prompt_bytes = prompt_body.as_bytes().to_vec();
-    let prompt = create_stage_file(stage_fd, "prompt", &prompt_bytes)?;
+    let prompt = create_stage_file(stage_fd.as_fd(), "prompt", &prompt_bytes)?;
+    home.managed.record_file(&[], "prompt", prompt);
     Ok((
-        home.join("prompt"),
+        home_path.join("prompt"),
         StagedFiles {
             dot_config,
             muse_cfg,
@@ -366,13 +369,24 @@ fn stage_home(
     ))
 }
 
-fn stage_xdg_dirs(stage_fd: BorrowedFd<'_>) -> std::io::Result<StagedXdg> {
+fn stage_xdg_dirs(stage_fd: BorrowedFd<'_>, home: &mut StagedHome) -> std::io::Result<StagedXdg> {
     let (dot_local_fd, dot_local) = create_stage_dir(stage_fd, ".local", Mode::RWXU)?;
-    let (_xdg_data_fd, xdg_data) = create_stage_dir(dot_local_fd.as_fd(), "share", Mode::RWXU)?;
-    let (_xdg_state_fd, xdg_state) = create_stage_dir(dot_local_fd.as_fd(), "state", Mode::RWXU)?;
-    let (_xdg_cache_fd, xdg_cache) = create_stage_dir(stage_fd, ".cache", Mode::RWXU)?;
-    let (_tmp_fd, tmp) = create_stage_dir(stage_fd, "tmp", Mode::RWXU)?;
-    let (_runtime_fd, runtime) = create_stage_dir(stage_fd, "runtime", Mode::RWXU)?;
+    home.managed
+        .record_dir(&[".local"], dot_local_fd.as_fd(), dot_local)?;
+    let (xdg_data_fd, xdg_data) = create_stage_dir(dot_local_fd.as_fd(), "share", Mode::RWXU)?;
+    home.managed
+        .record_dir(&[".local", "share"], xdg_data_fd.as_fd(), xdg_data)?;
+    let (xdg_state_fd, xdg_state) = create_stage_dir(dot_local_fd.as_fd(), "state", Mode::RWXU)?;
+    home.managed
+        .record_dir(&[".local", "state"], xdg_state_fd.as_fd(), xdg_state)?;
+    let (xdg_cache_fd, xdg_cache) = create_stage_dir(stage_fd, ".cache", Mode::RWXU)?;
+    home.managed
+        .record_dir(&[".cache"], xdg_cache_fd.as_fd(), xdg_cache)?;
+    let (tmp_fd, tmp) = create_stage_dir(stage_fd, "tmp", Mode::RWXU)?;
+    home.managed.record_dir(&["tmp"], tmp_fd.as_fd(), tmp)?;
+    let (runtime_fd, runtime) = create_stage_dir(stage_fd, "runtime", Mode::RWXU)?;
+    home.managed
+        .record_dir(&["runtime"], runtime_fd.as_fd(), runtime)?;
     Ok(StagedXdg {
         dot_local,
         xdg_data,
@@ -389,31 +403,15 @@ fn verify_xdg_dirs(stage_fd: BorrowedFd<'_>, xdg: &StagedXdg) -> Result<(), Erro
     let _xdg_state = verify_stage_dir(dot_local.as_fd(), "state", &xdg.xdg_state, &[])?;
     let _xdg_cache = verify_stage_dir(stage_fd, ".cache", &xdg.xdg_cache, &[])?;
     let _tmp = verify_stage_dir(stage_fd, "tmp", &xdg.tmp, &[])?;
-    let _runtime = verify_stage_dir(stage_fd, "runtime", &xdg.runtime, &[])?;
+    let runtime = verify_stage_dir(stage_fd, "runtime", &xdg.runtime, &[])?;
+    verify_mode(runtime.as_fd(), 0o700)?;
     Ok(())
 }
 
-fn clear_dir_at(dir_fd: BorrowedFd<'_>) -> std::io::Result<()> {
-    let scan_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let scan_fd = openat(dir_fd, ".", scan_flags, Mode::empty())?;
-    let mut dir = Dir::read_from(scan_fd)?;
-    for entry in &mut dir {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == c"." || name == c".." {
-            continue;
-        }
-        if let Ok(child_fd) = openat(
-            dir_fd,
-            name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            clear_dir_at(child_fd.as_fd())?;
-            let _ = unlinkat(dir_fd, name, AtFlags::REMOVEDIR);
-        } else {
-            let _ = unlinkat(dir_fd, name, AtFlags::empty());
-        }
+fn verify_mode(fd: BorrowedFd<'_>, expected: u32) -> Result<(), Error> {
+    let actual = fstat(fd).ok().ok_or(Error::ScratchEscape)?;
+    if Mode::from_raw_mode(actual.st_mode).bits() & 0o777 != expected {
+        return Err(Error::ScratchEscape);
     }
     Ok(())
 }
@@ -614,6 +612,7 @@ fn open_stage_home(
             stage_name,
             stage_fd,
             stage_stat,
+            managed: cleanup::ManagedStage::default(),
         },
     ))
 }

@@ -475,6 +475,83 @@ fn observed_running_tools_in_corpus() -> BTreeSet<String> {
     ran
 }
 
+fn recorded_ran_commands(stream_rows: &[Value]) -> Result<BTreeMap<String, String>, String> {
+    let mut ran = BTreeMap::new();
+    for row in stream_rows
+        .iter()
+        .filter(|row| row["payload_type"] == "tool.result")
+    {
+        let text = row["payload"]["text"].as_str().unwrap_or("");
+        if row["payload"]["correlation_facts"]["outcome"] != "success" || !is_ran_tool_text(text) {
+            continue;
+        }
+        let call_id = row["payload"]["call_id"]
+            .as_str()
+            .ok_or_else(|| "successful tool.result has no call_id".to_owned())?;
+        let parsed: Value = serde_json::from_str(text)
+            .map_err(|_| format!("successful tool.result {call_id} is not JSON"))?;
+        let command = parsed["command"]
+            .as_str()
+            .ok_or_else(|| format!("successful tool.result {call_id} names no command"))?;
+        ran.insert(call_id.to_owned(), command.to_owned());
+    }
+    if ran.is_empty() {
+        return Err("recorded stream has no successful ran tool call".to_owned());
+    }
+    Ok(ran)
+}
+
+pub(super) fn bind_witness_aliases(
+    stream_rows: &[Value],
+    witness: &Value,
+) -> Result<BTreeSet<String>, String> {
+    let ran_commands = recorded_ran_commands(stream_rows)?;
+    let inputs = witness["body"]["input"]
+        .as_array()
+        .ok_or_else(|| "RequestWitness body.input must be an array".to_owned())?;
+    let ran_outputs: BTreeSet<&str> = inputs
+        .iter()
+        .filter(|item| {
+            item["type"] == "function_call_output"
+                && is_ran_tool_text(item["output"].as_str().unwrap_or(""))
+        })
+        .filter_map(|item| item["call_id"].as_str())
+        .collect();
+    let mut aliases = BTreeSet::new();
+    for item in inputs {
+        if item["type"] != "function_call" {
+            continue;
+        }
+        let Some(call_id) = item["call_id"].as_str() else {
+            continue;
+        };
+        let Some(wire_name) = item["name"].as_str() else {
+            continue;
+        };
+        let Some(stream_command) = ran_commands.get(call_id) else {
+            continue;
+        };
+        if !ran_outputs.contains(call_id) {
+            continue;
+        }
+        let arguments = item["arguments"]
+            .as_str()
+            .ok_or_else(|| format!("witness call {call_id} has no arguments string"))?;
+        let parsed: Value = serde_json::from_str(arguments)
+            .map_err(|_| format!("witness call {call_id} arguments are not JSON"))?;
+        let command = parsed["command"]
+            .as_str()
+            .ok_or_else(|| format!("witness call {call_id} arguments name no command"))?;
+        if command != stream_command {
+            return Err(format!(
+                "witness call {call_id} arguments command {command:?} differs from recorded stream command {stream_command:?}"
+            ));
+        }
+        aliases.insert(wire_name.to_owned());
+    }
+    Ok(aliases)
+}
+
 pub(super) fn observed_running_wire_aliases_in_corpus() -> BTreeSet<String> {
     let mut aliases = BTreeSet::new();
     let witnesses: Vec<_> = EQUALITY_CORPUS
@@ -507,45 +584,15 @@ pub(super) fn observed_running_wire_aliases_in_corpus() -> BTreeSet<String> {
             witness.file
         );
         let stream_rows = iter_ndjson_rows(&recording(&stream_file));
-        let ran_calls: BTreeSet<String> = stream_rows
-            .iter()
-            .filter(|row| row["payload_type"] == "tool.result")
-            .filter(|row| {
-                row["payload"]["correlation_facts"]["outcome"] == "success"
-                    && is_ran_tool_text(row["payload"]["text"].as_str().unwrap_or(""))
-            })
-            .filter_map(|row| row["payload"]["call_id"].as_str().map(str::to_owned))
-            .collect();
-        assert!(
-            !ran_calls.is_empty(),
-            "{stream_file} must record at least one successful ran tool call"
-        );
         let doc: Value = serde_json::from_str(&recording(witness.file)).unwrap();
-        let inputs = doc["body"]["input"]
-            .as_array()
-            .expect("RequestWitness body.input must be an array");
-        let ran_outputs: BTreeSet<&str> = inputs
-            .iter()
-            .filter(|item| {
-                item["type"] == "function_call_output"
-                    && is_ran_tool_text(item["output"].as_str().unwrap_or(""))
-            })
-            .filter_map(|item| item["call_id"].as_str())
-            .collect();
-        for item in inputs {
-            if item["type"] != "function_call" {
-                continue;
-            }
-            let Some(call_id) = item["call_id"].as_str() else {
-                continue;
-            };
-            let Some(wire_name) = item["name"].as_str() else {
-                continue;
-            };
-            if ran_calls.contains(call_id) && ran_outputs.contains(call_id) {
-                aliases.insert(wire_name.into());
-            }
-        }
+        let bound = bind_witness_aliases(&stream_rows, &doc)
+            .unwrap_or_else(|error| panic!("{}: {error}", witness.file));
+        assert!(
+            !bound.is_empty(),
+            "{} must bind at least one recorded wire alias",
+            witness.file
+        );
+        aliases.extend(bound);
     }
     aliases
 }

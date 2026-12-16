@@ -259,6 +259,97 @@ fn b1_step_count_refuses_duplicate_or_missing_step_identities() {
 }
 
 #[test]
+fn e2_v2_assistant_message_response_id_must_match_its_step_in_every_source() {
+    let updated_id: Uuid = UPDATED_SESSION.parse().unwrap();
+    let updated: Value =
+        serde_json::from_str(&recording("seat-hook-gate-updated.export.json")).unwrap();
+    let assistant_indices: Vec<usize> = updated["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| {
+            event["envelope"]["payload_type"] == "runtime.session"
+                && event["envelope"]["payload"]["event"]["kind"] == "assistant_message_committed"
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(assistant_indices.len(), 7);
+    let first_id = updated["events"][assistant_indices[0]]["envelope"]["payload"]["event"]
+        ["response_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let second_id = updated["events"][assistant_indices[1]]["envelope"]["payload"]["event"]
+        ["response_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(first_id, second_id);
+
+    // Mutating only step 2's assistant_message_committed to reuse step 1's
+    // response ID refuses in the export.
+    let mut reused_export = updated.clone();
+    reused_export["events"][assistant_indices[1]]["envelope"]["payload"]["event"]["response_id"] =
+        json!(first_id);
+    let export_bytes = serde_json::to_vec(&reused_export).unwrap();
+    assert!(matches!(
+        proof::verify_export(&mut export_bytes.as_slice(), updated_id, PIN, 7),
+        Err(Error::Export)
+    ));
+
+    // The same reuse in the session log refuses there too.
+    let session_raw = recording("seat-hook-gate-updated.session.jsonl");
+    let mut seen = 0usize;
+    let mutated_session = session_raw
+        .lines()
+        .map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if row["payload_type"] == "runtime.session"
+                && row["payload"]["event"]["kind"] == "assistant_message_committed"
+            {
+                if seen == 1 {
+                    row["payload"]["event"]["response_id"] = json!(first_id);
+                    seen += 1;
+                    return row.to_string();
+                }
+                seen += 1;
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(seen, 7);
+    assert!(matches!(
+        proof::read_session_log(
+            &mut std::io::Cursor::new(&mutated_session.as_bytes()),
+            updated_id,
+            PIN,
+        ),
+        Err(Error::SessionLog)
+    ));
+
+    // An assistant_message_committed with no open response refuses as well.
+    let orphan = serde_json::from_str(&envelope(
+        updated_id,
+        "runtime.session",
+        json!({
+            "kind": "run",
+            "run_id": UPDATED_SESSION,
+            "source_run_record_id": "s1",
+            "source_run_record_sequence": 1,
+            "event": {"kind": "assistant_message_committed", "response_id": first_id}
+        }),
+    ))
+    .unwrap();
+    let mut steps = super::super::steps::Steps::default();
+    assert!(matches!(
+        steps.observe(&orphan, PIN, super::super::wire::JsonSource::SessionLog),
+        Err(Error::SessionLog)
+    ));
+}
+
+#[test]
 fn b2_write_file_command_mismatch_and_export_divergence_refuse() {
     let grants = [gate::Grant::parse("ls").unwrap()];
     let id: Uuid = UPDATED_SESSION.parse().unwrap();

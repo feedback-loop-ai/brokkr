@@ -698,7 +698,7 @@ it on exit.
 | `--approval-judge off` | Suppress the LLM approval reviewer, whose calls are absent from usage. |
 | `--disable-reminders` | Suppress the goal reminder, whose calls are also absent from usage. |
 | `--contributor-mode off` | Use the pinned account model without the contributor terms. |
-| `-c telemetry.enabled=false` | Turn off telemetry. The record still saw the login refresh connection. |
+| `-c telemetry.enabled=false` | Turn off telemetry. The record still measured one TLS connection from `cap-telemetry-off-strace-2` to `api.meta.ai`; it coincided in timing with the per-run credential refresh, but the TLS contents are not visible, so what the connection carries is not measured. |
 | `--no-foreign-personal-context` | Exclude personal Claude Code context. |
 | `--model` and `--reasoning-effort` | Pin the catalog model and its requested effort. |
 | `--prompt-file` | Supply the rendered prompt without the per-argument size limit. Muse does not read prompt text on stdin. |
@@ -1707,7 +1707,9 @@ measured shape refuses the launch before any session spawns (naming the
 harness, installed version and incompatible measured versions, masked through
 the seat's secret bindings); a same-major unmeasured version or an unreadable
 `--version` answer lets the launch proceed without recording anything new
-(`brokkr doctor` is where it is reported today), and a probe start
+(for harnesses with a `brokkr doctor` row, doctor reports it there; `brokkr
+doctor` has no Muse row at level 1, so Muse's same-major unmeasured or unreadable
+version answers are not reported there), and a probe start
 (`EngineMessage::Start` with `probe` set) bypasses the guard so re-measuring
 a new major stays possible. An adapter with no declared MCP shapes is exempt
 from the major-version guard. Other version checks, such as the exact-version

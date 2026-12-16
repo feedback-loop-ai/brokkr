@@ -57,6 +57,7 @@ impl HarnessDriver for OpencodeDriver {
             workdir: &plan.directory,
             env: &plan.env,
             hints: adapters::spawn::Hints::Apply,
+            inherit: None,
         })
     }
 

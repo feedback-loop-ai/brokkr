@@ -44,12 +44,22 @@ impl Steps {
         let event = &payload["event"];
         match event["kind"].as_str() {
             Some("model_response_created") => self.open(event, payload, pin, source),
+            Some("assistant_message_committed") => self.observe_assistant(event, source),
             Some("status") if event["details"]["phase"] == "stream_succeeded" => {
                 self.observe_producer(event, pin, source)
             }
             Some("model_completed") => self.finish(row, payload, event, pin, source),
             _ => Ok(()),
         }
+    }
+
+    fn observe_assistant(&mut self, event: &Value, source: JsonSource) -> Result<(), Error> {
+        let id = nonempty(&event["response_id"], source)?;
+        let pending = self.pending.as_ref().ok_or(source.error())?;
+        if pending.id != id {
+            return Err(source.error());
+        }
+        Ok(())
     }
 
     fn open(

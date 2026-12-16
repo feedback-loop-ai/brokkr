@@ -1215,7 +1215,11 @@ fn turn_and_driver_refuse_launch_version_spawn_stream_conclude_and_late_400() {
     );
     assert!(matches!(
         with_driver_run(|run| MuseDriver.execute(Launch::Ready(Box::new(plan_v2)), &ctx_v2, run)),
-        Err(DriverError::MaskedMuse(msg)) if msg.contains("2.0.0") && msg.contains("1.4.28")
+        Err(DriverError::IncompatibleHarnessVersion {
+            harness: "muse",
+            observed,
+            measured,
+        }) if observed == "2.0.0" && measured == "1.4.28"
     ));
 }
 

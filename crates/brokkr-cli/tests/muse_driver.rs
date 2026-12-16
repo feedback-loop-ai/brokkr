@@ -115,6 +115,14 @@ set -eu
 [ -z "${BROKKR_EFFECTIVE_CPUS+x}${CARGO_BUILD_JOBS+x}${RUST_TEST_THREADS+x}" ]
 [ "$MUSE_NO_AUTO_UPDATE" = 1 ]
 [ -L "$HOME/.config/muse/auth.json" ]
+if [ "$1" = --version ]; then
+    if [ -f slow-version ]; then
+        echo $$ > version.pid
+        exec sleep 20
+    fi
+    printf 'muse 1.4.28\n'
+    exit 0
+fi
 session="$(cat session-id)"
 if [ "$1" = export ]; then
     [ "$2" = --session ] && [ "$3" = "$session" ] && [ "$4" = --out ]
@@ -492,6 +500,69 @@ fn muse_driver_export_child_holds_login_lock_after_driver_kill() {
         return;
     }
     assert_lock_outlives_killed_driver("hold-export-lock");
+}
+
+#[test]
+fn muse_driver_slow_version_probe_holds_login_lock_after_driver_kill() {
+    use brokkr_protocol::native_controls::{
+        SealedAssessment, SealedIsolation, SealedServers, SealedServing, SERVING_INPUTS,
+    };
+    let name = "muse_driver::muse_driver_slow_version_probe_holds_login_lock_after_driver_kill";
+    if !process::in_its_own_engine(name) {
+        return;
+    }
+    let fake = Fake::new();
+    let [home_a, home_b] = shared_login_homes(&fake);
+    fs::write(fake.root.join("slow-version"), "").unwrap();
+    let sealed = SealedServing {
+        pins: Vec::new(),
+        spec: None,
+        isolation: SealedIsolation {
+            servers: SealedServers::Empty,
+            cold: SealedAssessment::Measured,
+            replacement: SealedAssessment::Measured,
+            measured_versions: vec!["1.4.28".into()],
+            ..SealedIsolation::default()
+        },
+        ..SealedServing::default()
+    };
+    let mut start = direct_start_msg(&fake, "scratch-slow-version", false);
+    start["input"][SERVING_INPUTS] = sealed.value();
+    let mut driver1 = spawn_direct_driver(&fake, &home_a);
+    {
+        let mut stdin1 = driver1.stdin.take().unwrap();
+        writeln!(stdin1, "{start}").unwrap();
+        stdin1.flush().unwrap();
+    }
+    let pid_file = fake.root.join("version.pid");
+    let wait_end = std::time::Instant::now() + Duration::from_secs(5);
+    while !fs::metadata(&pid_file).is_ok_and(|info| info.len() > 0) {
+        assert!(
+            std::time::Instant::now() < wait_end,
+            "slow --version child did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let version_pid = rustix::process::Pid::from_raw(
+        fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_lock_busy(&fake, &home_b);
+    driver1.kill().unwrap();
+    let _ = driver1.wait();
+    // The driver is dead, but its --version child inherited the login lock.
+    assert_lock_busy(&fake, &home_b);
+    kill_and_wait_pid(version_pid, "slow-version-probe");
+    fs::remove_file(fake.root.join("slow-version")).unwrap();
+    let ok = fake.run(fake.driver_with_home(Duration::from_secs(8), &home_b));
+    assert!(
+        matches!(ok.outcome, AttemptOutcome::Succeeded { .. }),
+        "{ok:?}"
+    );
 }
 
 #[test]

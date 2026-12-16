@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -16,7 +16,8 @@ use super::super::launch::{self, LoginLock, Plan};
 use super::super::{execute_with, DriverError, DriverRun, Error, EFFORT_FLAG, MODEL_FLAG};
 use super::corpus::{CorpusKind, Disposition, EQUALITY_CORPUS};
 use super::round8::{
-    check_tools_table_equals_recorded_schema, observed_running_wire_aliases_in_corpus,
+    bind_witness_aliases, check_tools_table_equals_recorded_schema,
+    observed_running_wire_aliases_in_corpus,
 };
 use super::{recording, PIN};
 use crate::adapter_data::AdapterKind;
@@ -133,20 +134,36 @@ impl StageFixture {
     }
 }
 
+fn marker_bin(dir: &Path, name: &str, marker: &Path) -> PathBuf {
+    executable(
+        dir,
+        name,
+        &format!(
+            "#!/bin/sh\n: > {}\nexit 0\n",
+            shell_quote(marker.to_str().unwrap())
+        ),
+    )
+}
+
+fn marker_fixture(
+    name: &str,
+    marker_name: &str,
+) -> (StageFixture, Value, PathBuf, PathBuf, SeatArgv, Plan) {
+    let fx = StageFixture::new();
+    let input = json!({"workdir": &fx.workspace, "scratch_dir": &fx.scratch});
+    let marker = fx.dir.path().join(marker_name);
+    let bin = marker_bin(fx.dir.path(), name, &marker);
+    let (seat, plan) = fx.plan(bin.to_str().unwrap(), &input);
+    (fx, input, marker, bin, seat, plan)
+}
+
 #[test]
 fn round12_g1_lock_wait_scratch_symlink_swap_refuses_scratch_escape_without_spawning() {
     let fx = StageFixture::new();
     let moved = fx.dir.path().join("scratch-moved");
     let outside = fx.dir.path().join("outside");
     let marker = fx.dir.path().join("spawned.txt");
-    let bin = executable(
-        fx.dir.path(),
-        "fake-muse-g1",
-        &format!(
-            "#!/bin/sh\n: > {}\nexit 0\n",
-            shell_quote(marker.to_str().unwrap())
-        ),
-    );
+    let bin = marker_bin(fx.dir.path(), "fake-muse-g1", &marker);
     let input = json!({"workdir": &fx.workspace, "scratch_dir": &fx.scratch});
     let (seat, plan) = fx.plan(bin.to_str().unwrap(), &input);
     let stage_name = plan.home.path().file_name().unwrap().to_owned();
@@ -515,15 +532,30 @@ fn round12_g3_muse_bash_alias_is_bound_by_corpus_recording() {
 
     assert_capture_matches_recorded_seat_launch();
 
-    // 3. Tie the supporting witness directly to the recorded seat session: contributor mode 0,
-    //    identical base_instructions (requests-shared/instructions.txt), and default all-tool
-    //    toolset containing bash.
+    // 3. The witness is wire-spelling evidence, not seat-gate equivalence: it
+    //    pairs contributor mode 0 and the shared base_instructions with the
+    //    recorded chained request, while the seat's recorded gate requests
+    //    contain no chain and the seat gate denies chained bash.
     let witness: Value =
         serde_json::from_str(&recording("cap-bash-nosandbox-never.requests/003.json")).unwrap();
     assert_eq!(witness["headers_kept"]["x-tbh-contributor-mode"], "0");
     assert_eq!(
         witness["body"]["instructions"]["elided"],
         "same as requests-shared/instructions.txt"
+    );
+    let witness_call = witness["body"]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "function_call" && item["call_id"] == "call_c3da34de25a2")
+        .unwrap();
+    let witness_args: Value =
+        serde_json::from_str(witness_call["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(witness_args["command"], "ls -1 && id -u && touch made.txt");
+    let seat_gate = recording("seat-hook-gate-updated.gate.txt");
+    assert!(
+        !seat_gate.contains("&&"),
+        "seat-hook-gate-updated records no chained bash request"
     );
     let seat_session = recording("seat-hook-gate-updated.session.jsonl");
     let seat_req: Value = seat_session
@@ -544,6 +576,23 @@ fn round12_g3_muse_bash_alias_is_bound_by_corpus_recording() {
         .unwrap()
         .iter()
         .any(|tool| tool == "bash"));
+    let stream_rows = parse_rows(&recording("cap-bash-nosandbox-never.ndjson"));
+    assert_eq!(
+        bind_witness_aliases(&stream_rows, &witness).unwrap(),
+        BTreeSet::from(["muse.bash".to_string()])
+    );
+    let mut mismatched = witness.clone();
+    mismatched["body"]["input"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["type"] == "function_call" && item["call_id"] == "call_c3da34de25a2")
+        .unwrap()["arguments"] = json!(r#"{"command":"ls -1","description":"probe"}"#);
+    let err = bind_witness_aliases(&stream_rows, &mismatched).unwrap_err();
+    assert!(
+        err.contains("differs from recorded stream command"),
+        "{err}"
+    );
 
     // 4. The wire alias set extracted from the D6 RequestWitness corpus is exactly {"muse.bash"}.
     let aliases = observed_running_wire_aliases_in_corpus();
@@ -691,14 +740,7 @@ fn round13_m4_g1_verify_stage_checks_entire_stage_xdg_data_no_extra_inputs_and_i
     // 4. Planting XDG data during the login-lock wait refuses before spawning any child,
     //    and dropping plan cleans up the stage before fx.dir drops.
     let marker = fx.dir.path().join("spawned-xdg.txt");
-    let bin = executable(
-        fx.dir.path(),
-        "fake-muse-r13-xdg",
-        &format!(
-            "#!/bin/sh\n: > {}\nexit 0\n",
-            shell_quote(marker.to_str().unwrap())
-        ),
-    );
+    let bin = marker_bin(fx.dir.path(), "fake-muse-r13-xdg", &marker);
     let stage_path = plan.home.path().to_path_buf();
     fx.assert_execute_refuses_escape(&bin, &seat, &plan, &input, &mut || {
         let guard = plan.lock()?;
@@ -913,6 +955,98 @@ fn round13_cleanup_on_normal_refusals_preserves_replacements_and_unrelated_entri
     drop(plan_missing);
     assert_eq!(fs::read_dir(&relocated2).unwrap().count(), 0);
     assert_eq!(fs::read_to_string(&unrelated).unwrap(), "stay");
+}
+
+#[test]
+fn round14_nested_managed_dir_replacement_on_normal_refusal_preserves_keep_and_refuses() {
+    for rel in [".config", ".config/muse"] {
+        let (fx, input, marker, bin, seat, plan) =
+            marker_fixture("fake-muse-r14-nested", "spawned-nested.txt");
+        let target = plan.home.path().join(rel);
+        let backup = fx.dir.path().join("moved-aside");
+        fx.assert_execute_refuses_escape(&bin, &seat, &plan, &input, &mut || {
+            let guard = plan.lock()?;
+            fs::rename(&target, &backup).unwrap();
+            fs::create_dir(&target).unwrap();
+            fs::write(target.join("keep.txt"), "keep").unwrap();
+            Ok(guard)
+        });
+        assert!(
+            !marker.exists(),
+            "{rel}: no child may spawn after nested replacement"
+        );
+        drop(plan);
+        assert_eq!(
+            fs::read_to_string(target.join("keep.txt")).unwrap(),
+            "keep",
+            "{rel}: unrelated keep.txt inside the real replacement must survive"
+        );
+        assert_eq!(
+            fs::read_dir(&backup).unwrap().count(),
+            0,
+            "{rel}: owned staged settings in the moved-aside directory must be cleared"
+        );
+    }
+}
+
+#[test]
+fn round14_cleanup_preserves_replaced_managed_files_and_non_directory_entry() {
+    let (fx, input, marker, bin, seat, plan) =
+        marker_fixture("fake-muse-r14-files", "spawned-files.txt");
+    let stage = plan.home.path().to_path_buf();
+    let prompt = stage.join("prompt");
+    let prompt_backup = stage.join("prompt.bak");
+    let config = stage.join(".config");
+    let config_backup = stage.join("config.bak");
+    fx.assert_execute_refuses_escape(&bin, &seat, &plan, &input, &mut || {
+        let guard = plan.lock()?;
+        fs::rename(&prompt, &prompt_backup).unwrap();
+        fs::write(&prompt, "keep-prompt").unwrap();
+        fs::rename(&config, &config_backup).unwrap();
+        fs::write(&config, "keep-config-file").unwrap();
+        Ok(guard)
+    });
+    assert!(!marker.exists());
+    drop(plan);
+    assert_eq!(fs::read_to_string(&prompt).unwrap(), "keep-prompt");
+    assert_eq!(fs::read_to_string(&config).unwrap(), "keep-config-file");
+    assert!(!prompt_backup.exists());
+    assert!(!config_backup.exists());
+
+    let (fx, input, marker, bin, seat, plan) =
+        marker_fixture("fake-muse-r14-file-dir", "spawned-file-dir.txt");
+    let stage = plan.home.path().to_path_buf();
+    let prompt = stage.join("prompt");
+    fx.assert_execute_refuses_escape(&bin, &seat, &plan, &input, &mut || {
+        let guard = plan.lock()?;
+        fs::remove_file(&prompt).unwrap();
+        fs::create_dir(&prompt).unwrap();
+        fs::write(prompt.join("keep.txt"), "keep-dir").unwrap();
+        Ok(guard)
+    });
+    assert!(!marker.exists());
+    drop(plan);
+    assert_eq!(
+        fs::read_to_string(prompt.join("keep.txt")).unwrap(),
+        "keep-dir"
+    );
+}
+
+#[test]
+fn round14_widened_xdg_runtime_dir_mode_during_lock_wait_refuses_scratch_escape() {
+    let (fx, input, marker, bin, seat, plan) =
+        marker_fixture("fake-muse-r14-runtime", "spawned-runtime.txt");
+    let runtime = plan.home.path().join("runtime");
+    fx.assert_execute_refuses_escape(&bin, &seat, &plan, &input, &mut || {
+        let guard = plan.lock()?;
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+        Ok(guard)
+    });
+    assert!(
+        !marker.exists(),
+        "no child may spawn after XDG_RUNTIME_DIR is widened past 0700"
+    );
+    drop(plan);
 }
 
 #[test]

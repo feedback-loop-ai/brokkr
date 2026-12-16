@@ -51,7 +51,7 @@ pub(super) const EQUALITY_CORPUS: &[CorpusEntry] = &[
     excl("cap-bash-nosandbox-judge-escalate.ndjson", "alternative sandbox/approval/judge/tool-naming probe outside level 1 seat launch flags"),
     excl("cap-bash-nosandbox-judge-off.ndjson", "alternative sandbox/approval/judge/tool-naming probe outside level 1 seat launch flags"),
     inc("cap-bash-nosandbox-never.ndjson", CorpusKind::Stream, "unboxed --disable-sandbox --approval-mode never --disable-reminders capture matching seat-hook-gate-updated.cmd on tool/sandbox/approval/model flags (differing only in --base-url proxy and non-tool flags: contributor mode already 0, telemetry, effort, foreign context)"),
-    inc("cap-bash-nosandbox-never.requests/003.json", CorpusKind::RequestWitness, "supporting capture request witness paired with cap-bash-nosandbox-never.ndjson showing executed muse.bash call call_c3da34de25a2 under identical base_instructions and --disable-sandbox toolset as seat-hook-gate-updated"),
+    inc("cap-bash-nosandbox-never.requests/003.json", CorpusKind::RequestWitness, "wire-alias witness paired with cap-bash-nosandbox-never.ndjson: binds executed muse.bash call call_c3da34de25a2 with the same chained command ls -1 && id -u && touch made.txt; the chain is denied by the seat gate, so this supports only the recorded wire spelling, not seat-gate equivalence"),
     excl("cap-bash-sandbox-never.ndjson", "alternative sandbox/approval/judge/tool-naming probe outside level 1 seat launch flags"),
     excl("cap-bash-yolo.ndjson", "alternative sandbox/approval/judge/tool-naming probe outside level 1 seat launch flags"),
     excl("cap-contributor-off.ndjson", "contributor-mode probe; level 1 pins --contributor-mode off (M4)"),
