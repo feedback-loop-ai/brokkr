@@ -1821,6 +1821,12 @@ fn grok_round16_exact_number_tokens_survive_compound_and_scalar_rendering() {
             "raw={raw} words={words}"
         );
     }
+    for valid in ["0", "-0", "42", "-1.5E+999999", "1e-999999"] {
+        assert!(wire::is_json_number(valid), "{valid}");
+    }
+    for invalid in ["", "-", "01", "1.", "1e", "1e+", "1..2", "1x", "\"1\""] {
+        assert!(!wire::is_json_number(invalid), "{invalid}");
+    }
 }
 
 #[test]
@@ -1850,6 +1856,18 @@ fn grok_round16_unexpected_model_keeps_significant_internal_spaces() {
             "raw={raw} words={words}"
         );
     }
+    let control = fold::Error::Session(session::Error::Model {
+        observed: "two\nlines\there".into(),
+        expected: SERVED,
+    });
+    let words = masked_words(&control, &[]);
+    assert!(
+        !words.contains('\n')
+            && !words.contains('\t')
+            && words.contains("two lines here")
+            && words.contains(&format!("expected '{SERVED}'")),
+        "{words}"
+    );
 }
 
 #[test]

@@ -193,7 +193,7 @@ fn write_canonical_object(entries: BTreeMap<String, &RawValue>, out: &mut String
     out.push('}');
 }
 
-fn is_json_number(text: &str) -> bool {
+pub(super) fn is_json_number(text: &str) -> bool {
     let bytes = text.as_bytes();
     let start = usize::from(bytes.first().copied() == Some(b'-'));
     let Some(mut index) = json_integer_end(bytes, start) else {
