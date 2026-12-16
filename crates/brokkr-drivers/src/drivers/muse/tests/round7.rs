@@ -767,14 +767,14 @@ fn round7_unclosed_response_in_session_log_fails_stream_step_match() {
         .strip_suffix(&format!("{end_line}\n"))
         .unwrap();
     let pending_log = format!("{body}{open_row}\n{end_line}\n");
-    let fold = folded(&pending.stdout, PIN);
+    let mut fold = folded(&pending.stdout, PIN);
     let grants = [gate::Grant::parse("ls").unwrap()];
     assert!(matches!(
         audit_rows(
             &mut Cursor::new(&pending_log),
             &mut Cursor::new(&pending.decisions),
             session,
-            &fold,
+            &mut fold,
             &grants,
         ),
         Err(Error::SessionLog)

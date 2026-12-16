@@ -9,11 +9,13 @@ mod corpus;
 mod round10;
 mod round11;
 mod round12;
+mod round16;
 mod round5;
 mod round6;
 mod round7;
 mod round8;
 mod round9;
+mod synth;
 
 use super::*;
 use crate::adapter_data::AdapterKind;
@@ -21,6 +23,7 @@ use crate::adapters::probe::ProbeAnswer;
 use crate::adapters::tests::{binding, executable};
 use crate::drivers::tests::helpers::{adapter_recording, launch_ctx, strings};
 use crate::drivers::SeatArgv;
+use synth::synth_committed;
 
 pub(crate) const PIN: &str = "muse-spark-1.3";
 const LIVE_SESSION: &str = "0199bbbb-0000-7000-8000-000000000001";
@@ -96,20 +99,51 @@ fn recorded_decisions(hooks: &str, allow_bash: &[&str]) -> String {
         .join("\n")
 }
 
+fn updated_seat_fixture() -> (Uuid, String, String, Fold) {
+    let fold = folded(&recording("seat-hook-gate-updated.stdout"), PIN);
+    let id = fold.session.unwrap();
+    let log = recording("seat-hook-gate-updated.session.jsonl");
+    let decisions = recorded_decisions(&recording("seat-hook-gate-updated.gate.txt"), &["ls -1"]);
+    (id, log, decisions, fold)
+}
+
 fn audit_rows(
     log: &mut dyn std::io::BufRead,
     decisions: &mut dyn std::io::BufRead,
     session: Uuid,
-    fold: &Fold,
+    fold: &mut Fold,
     grants: &[gate::Grant],
 ) -> Result<(), Error> {
+    let mut raw = String::new();
+    loop {
+        let mut line = String::new();
+        let read = log.read_line(&mut line).map_err(|_| Error::SessionLog)?;
+        if read == 0 {
+            break;
+        }
+        raw.push_str(&line);
+    }
+    fold.stream_responses = raw
+        .lines()
+        .filter_map(|line| {
+            let row: Value = serde_json::from_str(line).ok()?;
+            (row["payload_type"] == "runtime.session"
+                && row["payload"]["event"]["kind"] == "model_response_created")
+                .then(|| {
+                    row["payload"]["event"]["response_id"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+                .flatten()
+        })
+        .collect();
     let turn = proof::TurnAudit {
         session,
         pin: PIN,
-        fold,
+        fold: &*fold,
         grants,
     };
-    let loaded = proof::read_session_log(log, session, PIN)?;
+    let loaded = proof::read_session_log(&mut Cursor::new(raw.as_bytes()), session, PIN)?;
     proof::audit_session_log(&loaded, decisions, &turn, None)
 }
 
@@ -610,16 +644,12 @@ fn audit_over_recorded_session_logs_and_unadmitted_tools() {
     let grants = [gate::Grant::parse("ls").unwrap()];
 
     // Accept fixture: recorded seat-hook-gate-updated.session.jsonl with its decisions.
-    let updated_fold = folded(&recording("seat-hook-gate-updated.stdout"), PIN);
-    let updated_id = updated_fold.session.unwrap();
-    let updated_log = recording("seat-hook-gate-updated.session.jsonl");
-    let updated_decisions =
-        recorded_decisions(&recording("seat-hook-gate-updated.gate.txt"), &["ls -1"]);
+    let (updated_id, updated_log, updated_decisions, mut updated_fold) = updated_seat_fixture();
     audit_rows(
         &mut Cursor::new(&updated_log),
         &mut Cursor::new(&updated_decisions),
         updated_id,
-        &updated_fold,
+        &mut updated_fold,
         &grants,
     )
     .unwrap();
@@ -635,7 +665,7 @@ fn audit_over_recorded_session_logs_and_unadmitted_tools() {
             &mut Cursor::new(&updated_log),
             &mut Cursor::new(&without_first_allow),
             updated_id,
-            &updated_fold,
+            &mut updated_fold,
             &grants,
         ),
         Err(Error::Unaudited(label))
@@ -656,7 +686,7 @@ fn audit_over_recorded_session_logs_and_unadmitted_tools() {
             &mut Cursor::new(&updated_log),
             &mut Cursor::new(&without_write_allow),
             updated_id,
-            &updated_fold,
+            &mut updated_fold,
             &grants,
         ),
         Err(Error::Unaudited(label))
@@ -664,7 +694,7 @@ fn audit_over_recorded_session_logs_and_unadmitted_tools() {
     ));
 
     // Refuse: recorded seat-hook-gate.session.jsonl (bare allows, hooks failed) even with decisions.
-    let bare_fold = folded(&recording("seat-hook-gate.ndjson"), PIN);
+    let mut bare_fold = folded(&recording("seat-hook-gate.ndjson"), PIN);
     let bare_id = bare_fold.session.unwrap();
     let bare_log = recording("seat-hook-gate.session.jsonl");
     let bare_decisions = recorded_decisions(&recording("seat-hook-gate.gate.txt"), &["ls -1"]);
@@ -673,7 +703,7 @@ fn audit_over_recorded_session_logs_and_unadmitted_tools() {
             &mut Cursor::new(&bare_log),
             &mut Cursor::new(&bare_decisions),
             bare_id,
-            &bare_fold,
+            &mut bare_fold,
             &grants,
         ),
         Err(Error::HookFailed(call))
@@ -681,7 +711,7 @@ fn audit_over_recorded_session_logs_and_unadmitted_tools() {
     ));
 
     // Refuse: recorded seat-hook-missing.session.jsonl (missing hook binary).
-    let missing_fold = folded(&recording("seat-hook-missing.ndjson"), PIN);
+    let mut missing_fold = folded(&recording("seat-hook-missing.ndjson"), PIN);
     let missing_id = missing_fold.session.unwrap();
     let missing_log = recording("seat-hook-missing.session.jsonl");
     assert!(matches!(
@@ -689,7 +719,7 @@ fn audit_over_recorded_session_logs_and_unadmitted_tools() {
             &mut Cursor::new(&missing_log),
             &mut (&b""[..]),
             missing_id,
-            &missing_fold,
+            &mut missing_fold,
             &grants,
         ),
         Err(Error::HookFailed(call))
@@ -702,7 +732,7 @@ fn audit_over_recorded_session_logs_and_unadmitted_tools() {
             &mut (&b"{"[..]),
             &mut Cursor::new(&updated_decisions),
             updated_id,
-            &updated_fold,
+            &mut updated_fold,
             &grants,
         ),
         Err(Error::SessionLog)
@@ -712,11 +742,7 @@ fn audit_over_recorded_session_logs_and_unadmitted_tools() {
 #[test]
 fn audit_cross_check_refuses_mismatched_tool_name_between_stdout_and_session_log() {
     let grants = [gate::Grant::parse("ls").unwrap()];
-    let updated_fold = folded(&recording("seat-hook-gate-updated.stdout"), PIN);
-    let updated_id = updated_fold.session.unwrap();
-    let updated_log = recording("seat-hook-gate-updated.session.jsonl");
-    let updated_decisions =
-        recorded_decisions(&recording("seat-hook-gate-updated.gate.txt"), &["ls -1"]);
+    let (updated_id, updated_log, updated_decisions, mut updated_fold) = updated_seat_fixture();
     let write_call = "call_01a26cb1867b71a1bb0622e43bb938d6";
     let forged_log = updated_log.replace("\"write_file\"", "\"read_file\"");
     let forged_decisions = updated_decisions.replace("\"write_file\"", "\"read_file\"");
@@ -725,7 +751,7 @@ fn audit_cross_check_refuses_mismatched_tool_name_between_stdout_and_session_log
             &mut Cursor::new(&forged_log),
             &mut Cursor::new(&forged_decisions),
             updated_id,
-            &updated_fold,
+            &mut updated_fold,
             &grants,
         ),
         Err(Error::Unaudited(call_id)) if call_id == write_call
@@ -737,7 +763,7 @@ fn audit_cross_check_refuses_mismatched_tool_name_between_stdout_and_session_log
             &mut Cursor::new(&forged_log),
             &mut Cursor::new(&forged_decisions),
             updated_id,
-            &monitor_fold,
+            &mut monitor_fold,
             &grants,
         ),
         Err(Error::Unaudited(call_id)) if call_id == write_call
@@ -747,7 +773,7 @@ fn audit_cross_check_refuses_mismatched_tool_name_between_stdout_and_session_log
 #[test]
 fn audit_refuses_monitor_and_workflow_calls_even_without_bash() {
     let grants = [gate::Grant::parse("ls").unwrap()];
-    let base_fold = folded(
+    let mut base_fold = folded(
         &recording("live-04-model-muse-spark-1.2-low.ndjson"),
         "muse-spark-1.2",
     );
@@ -768,7 +794,7 @@ fn audit_refuses_monitor_and_workflow_calls_even_without_bash() {
                 &mut Cursor::new(&log),
                 &mut (&b""[..]),
                 base_id,
-                &base_fold,
+                &mut base_fold,
                 &grants,
             ),
             Err(Error::UnauditedTool(name)) if name == expected_tool
@@ -1412,17 +1438,6 @@ fn synth_hook_end(
     )
 }
 
-fn synth_committed(id: Uuid, call_id: &str, name: &str, args: Value) -> String {
-    let encoded = match args {
-        Value::String(raw) => Value::String(raw),
-        other => Value::String(other.to_string()),
-    };
-    durable_run_env(
-        id,
-        json!({"kind": "assistant_tool_calls_committed", "message_id": "m1", "response_id": "r1", "tool_calls": [{"id": "t1", "call_id": call_id, "name": name, "args": encoded}]}),
-    )
-}
-
 fn synth_result(id: Uuid, call_id: &str, text: &str) -> String {
     durable_run_env(
         id,
@@ -1488,12 +1503,12 @@ fn audit_locate_and_decision_log_defects_refuse() {
     ]
     .join("\n");
     let valid_dec = synth_decision(UPDATED_SESSION, "c1", "bash", Some("ls -1"), "allow");
-    let valid_fold = ran_fold("c1", "bash", "ls -1");
+    let mut valid_fold = ran_fold("c1", "bash", "ls -1");
     audit_rows(
         &mut Cursor::new(&valid_log),
         &mut Cursor::new(&valid_dec),
         id,
-        &valid_fold,
+        &mut valid_fold,
         &grants,
     )
     .unwrap();
@@ -1502,7 +1517,7 @@ fn audit_locate_and_decision_log_defects_refuse() {
     ghost_fold
         .ran
         .extend(ran_fold("c_ghost", "bash", "ls -1").ran);
-    for (fold, expected_id) in [
+    for (mut fold, expected_id) in [
         (ghost_fold, "c_ghost"),
         (ran_fold("c1", "bash", "date"), "c1"),
     ] {
@@ -1511,7 +1526,7 @@ fn audit_locate_and_decision_log_defects_refuse() {
                 &mut Cursor::new(&valid_log),
                 &mut Cursor::new(&valid_dec),
                 id,
-                &fold,
+                &mut fold,
                 &grants,
             ),
             Err(Error::Unaudited(cid)) if cid == expected_id
@@ -1527,7 +1542,7 @@ fn audit_locate_and_decision_log_defects_refuse() {
                 &mut Cursor::new(&valid_log),
                 &mut Cursor::new(bad_dec),
                 id,
-                &valid_fold,
+                &mut valid_fold,
                 &grants,
             ),
             Err(Error::DecisionLog)
@@ -1541,7 +1556,7 @@ fn audit_locate_and_decision_log_defects_refuse() {
         let mut log = Cursor::new(&valid_log);
         let mut dec = Cursor::new(wrong_dec);
         assert!(matches!(
-            audit_rows(&mut log, &mut dec, id, &valid_fold, &grants),
+            audit_rows(&mut log, &mut dec, id, &mut valid_fold, &grants),
             Err(Error::Unaudited(_))
         ));
     }
@@ -1611,7 +1626,7 @@ fn audit_refuses_sneaky_commands_and_non_plain_shells() {
                 text: synth_shell_result(cmd),
             },
         );
-        assert_unaudited(&log, &decision, id, &ran, &grants, expected);
+        assert_unaudited(&log, &decision, id, &mut ran, &grants, expected);
     }
 }
 
@@ -1619,7 +1634,7 @@ fn assert_unaudited(
     log: &str,
     decision: &str,
     id: Uuid,
-    fold: &Fold,
+    fold: &mut Fold,
     grants: &[gate::Grant],
     expected: &str,
 ) {
@@ -1664,8 +1679,8 @@ fn audit_refuses_blocked_call_mismatches() {
             .insert("c3".into(), "tool blocked by hook: denied".into());
         fold
     };
-    let blocked_fold = make_blocked_fold();
-    for (log, fold) in [
+    let mut blocked_fold = make_blocked_fold();
+    for (log, mut fold) in [
         (
             blocked_with_result(&synth_shell_result("date")),
             make_blocked_fold(),
@@ -1684,7 +1699,7 @@ fn audit_refuses_blocked_call_mismatches() {
                     "deny"
                 )),
                 id,
-                &fold,
+                &mut fold,
                 &grants,
             ),
             Err(Error::HookFailed(_))
@@ -1719,7 +1734,7 @@ fn audit_refuses_blocked_call_mismatches() {
             &blocked_log,
             &bad_blocked_dec,
             id,
-            &blocked_fold,
+            &mut blocked_fold,
             &grants,
             "bash (c3)",
         );
@@ -1755,7 +1770,7 @@ fn audit_refuses_malformed_hook_outcomes_and_session_log_duplicates() {
                 &mut Cursor::new(&log),
                 &mut Cursor::new(&valid_dec),
                 id,
-                &Fold::default(),
+                &mut Fold::default(),
                 &grants,
             ),
             Err(Error::HookFailed(_))
@@ -1833,7 +1848,7 @@ fn audit_refuses_session_log_schema_mismatch_and_hook_duplicates() {
                 &mut Cursor::new(&bad_log),
                 &mut (&b""[..]),
                 id,
-                &Fold::default(),
+                &mut Fold::default(),
                 &grants,
             ),
             Err(Error::SessionLog)
@@ -1954,13 +1969,13 @@ fn audit_matches_both_ways_and_refuses_duplicate_stdout_call_ids() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let fold_missing_ran = folded(&missing_ran, PIN);
+    let mut fold_missing_ran = folded(&missing_ran, PIN);
     assert!(matches!(
         audit_rows(
             &mut Cursor::new(&updated_log),
             &mut Cursor::new(&updated_decisions),
             id,
-            &fold_missing_ran,
+            &mut fold_missing_ran,
             &grants,
         ),
         Err(Error::Unaudited(label))
@@ -1978,7 +1993,7 @@ fn audit_matches_both_ways_and_refuses_duplicate_stdout_call_ids() {
             &mut Cursor::new(&updated_log),
             &mut Cursor::new(&updated_decisions),
             id,
-            &ghost_blocked,
+            &mut ghost_blocked,
             &grants,
         ),
         Err(Error::Unaudited(cid)) if cid == "call_ghost_blocked"
@@ -2007,7 +2022,7 @@ fn audit_admits_blocked_call_with_unparseable_shell_args() {
     // T6: Q7 blocked `{"command":"ls -1","login":"yes"}` call in an otherwise good turn answers.
     let grants = [gate::Grant::parse("ls").unwrap()];
     let id: Uuid = UPDATED_SESSION.parse().unwrap();
-    let fold = folded(&recording("seat-hook-gate-updated.stdout"), PIN);
+    let mut fold = folded(&recording("seat-hook-gate-updated.stdout"), PIN);
     let blocked_id = "call_01a26cb146f975bd863c04e6b72251e9";
     let log = recording("seat-hook-gate-updated.session.jsonl")
         .lines()
@@ -2046,7 +2061,7 @@ fn audit_admits_blocked_call_with_unparseable_shell_args() {
         &mut Cursor::new(&log),
         &mut Cursor::new(&decisions),
         id,
-        &fold,
+        &mut fold,
         &grants,
     )
     .unwrap();
@@ -2083,7 +2098,7 @@ fn audit_admits_blocked_call_with_unparseable_shell_args() {
                 "allow"
             )),
             id,
-            &ran_fold("c_bad", "bash", "ls -1"),
+            &mut ran_fold("c_bad", "bash", "ls -1"),
             &grants,
         ),
         Err(Error::ShellResult)

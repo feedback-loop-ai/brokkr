@@ -119,7 +119,7 @@ impl StagedHome {
 
 impl Drop for StagedHome {
     fn drop(&mut self) {
-        cleanup::clear_owned_tree(&self.managed, self.stage_fd.as_fd(), &self.stage_stat);
+        cleanup::clear_owned_tree(&self.managed, self.stage_fd.as_fd());
         if statat(
             &self.scratch_fd,
             &self.stage_name,

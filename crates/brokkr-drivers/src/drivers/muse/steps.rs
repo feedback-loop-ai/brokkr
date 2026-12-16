@@ -44,22 +44,31 @@ impl Steps {
         let event = &payload["event"];
         match event["kind"].as_str() {
             Some("model_response_created") => self.open(event, payload, pin, source),
-            Some("assistant_message_committed") => self.observe_assistant(event, source),
-            Some("status") if event["details"]["phase"] == "stream_succeeded" => {
-                self.observe_producer(event, pin, source)
-            }
+            Some(
+                "assistant_message_committed"
+                | "assistant_tool_calls_committed"
+                | "reasoning_committed"
+                | "reasoning_summary_committed",
+            ) => self.observe_response(event, source),
+            Some("status") => self.observe_status(event, pin, source),
             Some("model_completed") => self.finish(row, payload, event, pin, source),
             _ => Ok(()),
         }
     }
 
-    fn observe_assistant(&mut self, event: &Value, source: JsonSource) -> Result<(), Error> {
+    fn observe_response(&mut self, event: &Value, source: JsonSource) -> Result<(), Error> {
         let id = nonempty(&event["response_id"], source)?;
-        let pending = self.pending.as_ref().ok_or(source.error())?;
-        if pending.id != id {
+        if self.active_response(source)? != id {
             return Err(source.error());
         }
         Ok(())
+    }
+
+    fn active_response(&self, source: JsonSource) -> Result<&str, Error> {
+        match self.pending.as_ref() {
+            Some(pending) => Ok(pending.id.as_str()),
+            None => self.order.last().map(String::as_str).ok_or(source.error()),
+        }
     }
 
     fn open(
@@ -81,22 +90,35 @@ impl Steps {
         Ok(())
     }
 
-    fn observe_producer(
+    fn observe_status(
         &mut self,
         event: &Value,
         pin: &str,
         source: JsonSource,
     ) -> Result<(), Error> {
-        let pending = self.pending.as_mut().ok_or(source.error())?;
+        let succeeded = event["details"]["phase"] == "stream_succeeded";
         let facets = event["details"]["facets"]
             .as_array()
             .ok_or(source.error())?;
+        if succeeded {
+            let pending = self.pending.as_mut().ok_or(source.error())?;
+            for facet in facets.iter().filter(|facet| facet["kind"] == "producer") {
+                if nonempty(&facet["detail"]["response_id"], source)? != pending.id {
+                    return Err(source.error());
+                }
+            }
+            pending.model |= wire::verify_value_models(event, pin)?;
+            return Ok(());
+        }
         for facet in facets.iter().filter(|facet| facet["kind"] == "producer") {
-            if nonempty(&facet["detail"]["response_id"], source)? != pending.id {
+            let Some(value) = facet["detail"].get("response_id") else {
+                continue;
+            };
+            let id = nonempty(value, source)?;
+            if self.active_response(source)? != id {
                 return Err(source.error());
             }
         }
-        pending.model |= wire::verify_value_models(event, pin)?;
         Ok(())
     }
 

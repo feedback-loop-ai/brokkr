@@ -369,7 +369,7 @@ fn b2_write_file_command_mismatch_and_export_divergence_refuse() {
             "correlation_facts": {"outcome": "success", "tool_name": "write_file"}
         }),
     );
-    let wf_fold = folded(&write_stdout, PIN);
+    let mut wf_fold = folded(&write_stdout, PIN);
     assert_eq!(
         wf_fold.ran["c_wf"].command.as_deref(),
         Some("date"),
@@ -391,7 +391,7 @@ fn b2_write_file_command_mismatch_and_export_divergence_refuse() {
         "allow",
     );
     assert!(matches!(
-        audit_rows(&mut Cursor::new(&wf_log), &mut Cursor::new(&wf_dec), id, &wf_fold, &grants),
+        audit_rows(&mut Cursor::new(&wf_log), &mut Cursor::new(&wf_dec), id, &mut wf_fold, &grants),
         Err(Error::Unaudited(cid)) if cid == "c_wf"
     ));
 
@@ -431,7 +431,7 @@ fn b2_duplicate_durable_result_refuses_in_session_and_export() {
     let updated_log = recording("seat-hook-gate-updated.session.jsonl");
     let updated_decisions =
         recorded_decisions(&recording("seat-hook-gate-updated.gate.txt"), &["ls -1"]);
-    let updated_fold = folded(&recording("seat-hook-gate-updated.stdout"), PIN);
+    let mut updated_fold = folded(&recording("seat-hook-gate-updated.stdout"), PIN);
     let blocked_call = "call_01a26cb146f975bd863c04e6b72251e9";
     let prior_success = synth_result(id, blocked_call, "ran date before block");
     let mut poisoned_lines: Vec<String> = Vec::new();
@@ -451,7 +451,7 @@ fn b2_duplicate_durable_result_refuses_in_session_and_export() {
             &mut Cursor::new(&poisoned_log),
             &mut Cursor::new(&updated_decisions),
             id,
-            &updated_fold,
+            &mut updated_fold,
             &grants,
         ),
         Err(Error::SessionLog)
@@ -502,7 +502,7 @@ fn b2_edit_facts_missing_result_and_rejected_conflicts_refuse() {
 
     // edit_facts.path differing from committed args.path refuses.
     let wrong_path_stdout = write_result("c_path", "write_file", "other.txt");
-    let wrong_path_fold = folded(&wrong_path_stdout, PIN);
+    let mut wrong_path_fold = folded(&wrong_path_stdout, PIN);
     let path_log = synth_allowed_log(
         id,
         "c_path",
@@ -517,7 +517,7 @@ fn b2_edit_facts_missing_result_and_rejected_conflicts_refuse() {
             &mut Cursor::new(&path_log),
             &mut Cursor::new(&path_dec),
             id,
-            &wrong_path_fold,
+            &mut wrong_path_fold,
             &grants,
         ),
         Err(Error::Unaudited(cid)) if cid == "c_path"
@@ -532,7 +532,7 @@ fn b2_edit_facts_missing_result_and_rejected_conflicts_refuse() {
             &mut Cursor::new(&no_result_log),
             &mut Cursor::new(&dec),
             id,
-            &ran_fold("c1", "bash", "ls -1"),
+            &mut ran_fold("c1", "bash", "ls -1"),
             &grants,
         ),
         Err(Error::Unaudited(_))
@@ -550,7 +550,7 @@ fn b2_edit_facts_missing_result_and_rejected_conflicts_refuse() {
             &mut Cursor::new(&rejected_ran_log),
             &mut Cursor::new(&dec),
             id,
-            &ran_fold("c1", "bash", "ls -1"),
+            &mut ran_fold("c1", "bash", "ls -1"),
             &grants,
         ),
         Err(Error::Unaudited(cid)) if cid == "c1"
@@ -588,7 +588,7 @@ fn b6_muse_prefixed_file_tools_refuse_in_audit() {
                 &mut Cursor::new(&log),
                 &mut Cursor::new(&dec),
                 id,
-                &ran_fold("c_ns", tool, "ls -1"),
+                &mut ran_fold("c_ns", tool, "ls -1"),
                 &grants,
             ),
             Err(Error::UnauditedTool(name)) if name == tool
@@ -689,7 +689,7 @@ fn b2_blocked_text_and_decision_mismatches_refuse() {
             &mut Cursor::new(&blocked_log),
             &mut Cursor::new(&good_blocked_dec),
             id,
-            &mismatch_blocked_fold,
+            &mut mismatch_blocked_fold,
             &grants,
         ),
         Err(Error::HookFailed(_))
@@ -719,7 +719,7 @@ fn b2_blocked_text_and_decision_mismatches_refuse() {
                 &mut Cursor::new(&blocked_log),
                 &mut Cursor::new(&bad_dec),
                 id,
-                &matching_blocked_fold,
+                &mut matching_blocked_fold,
                 &grants,
             ),
             Err(Error::Unaudited(_))
@@ -757,7 +757,7 @@ fn b2_ran_text_path_and_orphan_mismatches_refuse() {
             &mut Cursor::new(&ran_log),
             &mut Cursor::new(&ok_dec),
             id,
-            &make_wf_fold("wrote 3 bytes to note.txt"),
+            &mut make_wf_fold("wrote 3 bytes to note.txt"),
             &grants,
         ),
         Err(Error::Unaudited(cid)) if cid == "c_txt"
@@ -769,7 +769,7 @@ fn b2_ran_text_path_and_orphan_mismatches_refuse() {
             &mut Cursor::new(&ran_log),
             &mut Cursor::new(&wrong_path_dec),
             id,
-            &make_wf_fold("wrote 2 bytes to note.txt"),
+            &mut make_wf_fold("wrote 2 bytes to note.txt"),
             &grants,
         ),
         Err(Error::Unaudited(_))
@@ -784,7 +784,7 @@ fn b2_ran_text_path_and_orphan_mismatches_refuse() {
             &mut Cursor::new(&orphan_log),
             &mut (&b""[..]),
             id,
-            &Fold::default(),
+            &mut Fold::default(),
             &grants,
         ),
         Err(Error::Unaudited(cid)) if cid == "c_orphan"

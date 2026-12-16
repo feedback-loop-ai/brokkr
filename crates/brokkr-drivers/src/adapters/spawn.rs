@@ -668,7 +668,7 @@ pub(crate) fn spawn_fed_clean(
 
 /// Clear `FD_CLOEXEC` on `inherit` for the child built from `builder` alone,
 /// keeping the descriptor live across its spawn.
-pub(super) fn attach_inherit(builder: &mut Command, inherit: Option<std::os::fd::BorrowedFd<'_>>) {
+fn attach_inherit(builder: &mut Command, inherit: Option<std::os::fd::BorrowedFd<'_>>) {
     if let Some(fd) = inherit {
         let raw = fd.as_raw_fd();
         // SAFETY: `inherit_fd` runs between fork and exec and invokes only

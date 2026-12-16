@@ -1,10 +1,10 @@
 //! Identity-checked cleanup of Muse's managed stage tree on normal refusal.
 //!
 //! Staging records the identity and an open descriptor of every managed nested
-//! directory before it creates anything below it. Drop verifies each recorded
-//! directory descriptor before clearing entries within it, and walks entries
-//! relative to those descriptors so a real replacement directory at a managed
-//! pathname is neither traversed nor removed.
+//! directory before it creates anything below it. Cleanup walks entries
+//! relative to those held descriptors, and `clear_entry` matches each entry
+//! against its recorded identity before removing it, so a real replacement
+//! directory at a managed pathname is neither traversed nor removed.
 
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -59,36 +59,19 @@ impl ManagedStage {
     }
 }
 
-/// Clear every managed directory through its recorded descriptor, deepest
-/// first, then the held stage root. Replacement directories at managed paths
-/// are skipped; an owned directory moved aside is still cleared through its
-/// held descriptor.
-pub(super) fn clear_owned_tree(stage: &ManagedStage, stage_fd: BorrowedFd<'_>, stage_stat: &Stat) {
+/// Clear every managed directory through its held descriptor, deepest first,
+/// then the held stage root. Each walk is relative to the held descriptor and
+/// `clear_entry` matches entries against recorded identities, so replacement
+/// directories at managed paths are skipped while an owned directory moved
+/// aside is still cleared through its held descriptor.
+pub(super) fn clear_owned_tree(stage: &ManagedStage, stage_fd: BorrowedFd<'_>) {
     let mut order: Vec<usize> = (0..stage.dirs.len()).collect();
     order.sort_by_key(|&index| std::cmp::Reverse(stage.dirs[index].rel.len()));
     for index in order {
         let dir = &stage.dirs[index];
-        let _ = clear_verified_dir(dir, stage);
+        let _ = clear_managed_dir(dir.fd.as_fd(), &dir.rel, stage);
     }
-    let _ = clear_verified_stage(stage_fd, stage_stat, stage);
-}
-
-fn clear_verified_dir(dir: &ManagedDir, stage: &ManagedStage) -> Option<()> {
-    let actual = fstat(dir.fd.as_fd()).ok()?;
-    same_identity(&actual, &dir.stat).ok()?;
-    let _ = clear_managed_dir(dir.fd.as_fd(), &dir.rel, stage);
-    Some(())
-}
-
-fn clear_verified_stage(
-    stage_fd: BorrowedFd<'_>,
-    stage_stat: &Stat,
-    stage: &ManagedStage,
-) -> Option<()> {
-    let actual = fstat(stage_fd).ok()?;
-    same_identity(&actual, stage_stat).ok()?;
     let _ = clear_managed_dir(stage_fd, &[], stage);
-    Some(())
 }
 
 fn clear_managed_dir(

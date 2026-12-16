@@ -19,7 +19,11 @@ static ASSISTANT_MESSAGE: Shape = Shape {
         ign_req!("message_id", Types::STR, "assistant message UUID"),
         ign_opt!("phase", Types::STR, "assistant message phase"),
         ign_req!("provider_item_id", Types::STR, "provider item ID"),
-        ign_req!("response_id", Types::STR, "provider response ID"),
+        ign_req!(
+            "response_id",
+            Types::STR,
+            "provider response ID checked by steps"
+        ),
         ign_req!("text", Types::STR, "assistant text body"),
     ],
 };
@@ -276,7 +280,11 @@ static REASONING_COMMITTED: Shape = Shape {
         ign_req!("message_id", Types::STR, "reasoning message UUID"),
         req!("producer", Object(&REASONING_PRODUCER), Types::OBJECT),
         ign_req!("provider_item_id", Types::STR, "provider item ID"),
-        ign_req!("response_id", Types::STR, "provider response ID"),
+        ign_req!(
+            "response_id",
+            Types::STR,
+            "provider response ID checked by steps"
+        ),
         ign_req!("text", Types::STR, "reasoning text"),
     ],
 };
@@ -286,7 +294,11 @@ static REASONING_SUMMARY_COMMITTED: Shape = Shape {
         ign_req!("kind", Types::STR, "event discriminator"),
         ign_req!("message_id", Types::STR, "reasoning summary UUID"),
         ign_req!("provider_item_id", Types::STR, "provider item ID"),
-        ign_req!("response_id", Types::STR, "provider response ID"),
+        ign_req!(
+            "response_id",
+            Types::STR,
+            "provider response ID checked by steps"
+        ),
         ign_req!("text", Types::STR, "reasoning summary text"),
     ],
 };

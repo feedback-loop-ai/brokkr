@@ -45,10 +45,17 @@ pub(crate) fn binary(
     kind: AdapterKind,
     extra: &[String],
 ) -> Result<String, crate::overrides::OverrideError> {
-    if kind == AdapterKind::Muse {
-        muse::binary(extra)
-    } else {
-        crate::overrides::read(Override::of_driver(kind))
+    match kind {
+        AdapterKind::Muse => muse::binary(extra),
+        AdapterKind::Claude
+        | AdapterKind::Lanetally
+        | AdapterKind::Codex
+        | AdapterKind::Dsh
+        | AdapterKind::Qoder
+        | AdapterKind::Opencode
+        | AdapterKind::Agy
+        | AdapterKind::Exec
+        | AdapterKind::Pi => crate::overrides::read(Override::of_driver(kind)),
     }
 }
 pub(crate) use version_check::VersionProbeTarget;

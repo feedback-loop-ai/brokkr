@@ -500,7 +500,11 @@ pub(super) static COMMITTED: Shape = Shape {
     members: &[
         ign_req!("kind", Types::STR, "event discriminator"),
         ign_req!("message_id", Types::STR, "provider message linkage"),
-        ign_req!("response_id", Types::STR, "model response linkage"),
+        ign_req!(
+            "response_id",
+            Types::STR,
+            "model response ID checked by steps"
+        ),
         req!("tool_calls", List(&COMMITTED_CALL), Types::ARRAY),
     ],
 };
