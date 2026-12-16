@@ -1,4 +1,6 @@
 use super::*;
+#[path = "../../../../tests/support/git_pin_fixture.rs"]
+mod git_pin_fixture;
 use serde_json::json;
 
 /// git's well-known empty tree, used to forge malformed legacy anchors.
@@ -775,4 +777,32 @@ fn anchor_commit_tree_uses_global_identity_and_falls_back_when_absent() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+/// Commission 1088b13 finding 1: `anchor`'s `verify_git` reader must never
+/// take direction from a seat-written `.git/commondir`. With the chief's
+/// adversarial layout, `log -1 --format=%B` on a `gpgsig` commit must refuse
+/// with a typed reason (the primary git dir carries `commondir`) and never
+/// invoke the redirected `gpg.program`, whose marker script must stay absent.
+#[test]
+fn verify_git_refuses_poisoned_commondir_and_never_runs_gpg_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = git_pin_fixture::plant(dir.path());
+    let outcome = verify_git(
+        &fx.repo,
+        HandsBoundary::Namespace,
+        None,
+        &["log", "-1", "--format=%B", &fx.signed_commit],
+    );
+    assert!(
+        !fx.marker.exists(),
+        "verify_git must never run the redirected gpg.program"
+    );
+    assert!(
+        matches!(
+            &outcome,
+            Err(AnchorError::Git { detail, .. }) if detail.contains("commondir")
+        ),
+        "expected typed commondir pin refusal, got {outcome:?}"
+    );
 }
