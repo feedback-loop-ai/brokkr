@@ -96,10 +96,13 @@ fn unreadable_index(fixture: &Fixture) {
 /// The detail a failed check-ignore refusal carries, kept in one place:
 /// git's status and its own stderr, through the house's `git_refusal`.
 fn check_ignore_failure(bundle: &Path) -> String {
+    let index = bundle.canonicalize().unwrap().join(".git/index");
     git_unreadable(
         bundle,
-        "git check-ignore answered exit status: 128: fatal: .git/index: index file smaller \
-         than expected",
+        &format!(
+            "git check-ignore answered exit status: 128: fatal: {}: index file smaller than expected",
+            index.display()
+        ),
     )
 }
 

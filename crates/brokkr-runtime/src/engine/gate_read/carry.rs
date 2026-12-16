@@ -18,7 +18,7 @@ pub(super) fn place(
     plan: GateReadPlan,
     changed: &[String],
     threshold: Option<Severity>,
-    objects: &mut ObjectReader<'_>,
+    objects: &mut ObjectReader,
 ) -> GateReadPlan {
     let GateReadPlan::Delta {
         since_head,
@@ -42,7 +42,7 @@ pub(super) fn place(
     placed
 }
 
-fn object_read_refusal(since: String, head: String, objects: &ObjectReader<'_>) -> GateReadPlan {
+fn object_read_refusal(since: String, head: String, objects: &ObjectReader) -> GateReadPlan {
     let trigger = if objects.exceeded() {
         WholeReadTrigger::DeltaBytesGt
     } else {
@@ -57,7 +57,7 @@ fn object_read_refusal(since: String, head: String, objects: &ObjectReader<'_>) 
 }
 
 fn locate(
-    objects: &mut ObjectReader<'_>,
+    objects: &mut ObjectReader,
     since: &str,
     head: &str,
     changed: &[String],
@@ -78,7 +78,8 @@ fn locate(
         .is_ok();
     let mut translation = line;
     if touched {
-        let patch = path_patch(&mut objects.command(), since, head, path)?;
+        let mut command = objects.command()?;
+        let patch = path_patch(&mut command, since, head, path)?;
         match hunk_placement(patch.as_bytes(), line)? {
             HunkPlacement::Inside => return Some(FindingPlacement::Inside),
             HunkPlacement::Outside(translated_line) => translation = Some(translated_line.get()),
@@ -93,7 +94,7 @@ fn locate(
         .map(|translated_line| FindingPlacement::Outside { translated_line })
 }
 
-fn blob_lines(objects: &mut ObjectReader<'_>, commit: &str, path: &str) -> Option<u64> {
+fn blob_lines(objects: &mut ObjectReader, commit: &str, path: &str) -> Option<u64> {
     let blob = objects.commit_blob(commit, path)?;
     let lines = blob.iter().filter(|&&byte| byte == b'\n').count();
     let partial = blob.last().is_some_and(|&last| last != b'\n');
@@ -128,12 +129,8 @@ impl<'a> PatchCoverage<'a> {
 
     fn placement(&self, finding: &Finding) -> Option<HunkPlacement> {
         let path = finding.file().to_string();
-        let file_patch = path_patch(
-            &mut git_cmd(self.repo, self.trust),
-            self.since,
-            self.head,
-            &path,
-        )?;
+        let mut command = git_cmd(self.repo, self.trust).ok()?;
+        let file_patch = path_patch(&mut command, self.since, self.head, &path)?;
         // A literal pathspec can select a removed file and its replacement
         // directory's descendants, interleaved in the full patch.
         if !patch_sections(&file_patch).all(|section| self.sections.contains(section)) {

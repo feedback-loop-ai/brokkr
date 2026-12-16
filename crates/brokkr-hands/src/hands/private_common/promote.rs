@@ -376,6 +376,12 @@ fn fetch_to_temp_refs<'a>(
     let mut fetch_args: Vec<&str> = vec![
         "--git-dir",
         common,
+        // The shared invocation denies every transport by default; the
+        // promotion fetch reads this run's own engine-created private store
+        // over the local file transport only, never a repository-configured
+        // remote.
+        "-c",
+        "protocol.file.allow=always",
         "-c",
         "fetch.fsckObjects=true",
         "-c",

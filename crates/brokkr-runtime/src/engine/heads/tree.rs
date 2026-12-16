@@ -11,7 +11,7 @@ use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_moved_head;
 use serde::Serialize;
 
-use super::super::worktree::{git_command, GitTrust};
+use super::super::worktree::{command_from_pins, resolve_pins, GitTrust};
 
 pub(crate) const PATH_LIMIT: usize = 50;
 
@@ -63,7 +63,8 @@ pub(super) struct PrivateTreeContext<'a> {
 }
 
 pub(super) fn read(repo: &Path, trust: GitTrust) -> Option<Snapshot> {
-    let make = || git(repo, trust);
+    let pins = resolve_pins(repo, trust).ok()?;
+    let make = || git_from_pins(&pins, trust);
     read_with(&make, repo, "HEAD")
 }
 
@@ -90,7 +91,13 @@ pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, trust: GitTrust) -> Opt
     file.write_all(ctx.index_bytes).ok()?;
     file.flush().ok()?;
     drop(file);
-    let make = || git_in_private(ctx, &index_path, trust);
+    let pins = brokkr_hands::hands::GitPins::from_dirs(
+        ctx.work_tree,
+        Some(ctx.work_tree),
+        ctx.git_dir,
+        ctx.common_dir,
+    );
+    let make = || git_in_private(ctx, &index_path, trust, &pins);
     read_with(&make, ctx.work_tree, ctx.head_oid)
 }
 
@@ -102,14 +109,19 @@ fn read_with(make: &dyn Fn() -> Command, repo: &Path, rev: &str) -> Option<Snaps
     })
 }
 
-fn git(repo: &Path, trust: GitTrust) -> Command {
-    let mut command = git_command(repo, trust);
+fn git_from_pins(pins: &brokkr_hands::hands::GitPins, trust: GitTrust) -> Command {
+    let mut command = command_from_pins(pins, trust);
     apply_tree_flags(&mut command);
     command
 }
 
-fn git_in_private(ctx: &PrivateTreeContext<'_>, index_path: &Path, trust: GitTrust) -> Command {
-    let mut command = git(ctx.work_tree, trust);
+fn git_in_private(
+    ctx: &PrivateTreeContext<'_>,
+    index_path: &Path,
+    trust: GitTrust,
+    pins: &brokkr_hands::hands::GitPins,
+) -> Command {
+    let mut command = git_from_pins(pins, trust);
     command
         .arg("-c")
         .arg("core.commitGraph=false")

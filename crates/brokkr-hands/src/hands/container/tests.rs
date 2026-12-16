@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use brokkr_protocol::hands_data::{
@@ -247,38 +247,21 @@ fn container_timeout_kills_entire_process_group_including_grandchildren() {
     );
 }
 
-#[test]
-fn git_safe_directory_is_scoped_strictly_to_container_mode_under_different_owner() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    let sibling = dir.path().join("sibling");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(&sibling).unwrap();
-    for path in [&repo, &sibling] {
-        let status = Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(path)
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
+const SAFE_DIR_CHILD_REPO: &str = "BROKKR_TEST_SAFE_DIR_REPO";
+const SAFE_DIR_CHILD_SIBLING: &str = "BROKKR_TEST_SAFE_DIR_SIBLING";
 
-    // Isolate from any host/CI global or system `safe.directory = *`.
-    let empty_cfg = dir.path().join("empty.gitconfig");
-    std::fs::write(&empty_cfg, "").unwrap();
-    let run_isolated = |boundary: HandsBoundary, args: &[&str]| {
-        crate::hands::git::git_command_for(&repo, boundary)
-            .args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &empty_cfg)
-            .env_remove("GIT_CONFIG_SYSTEM")
-            .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-            .output()
-            .unwrap()
-    };
+fn assert_foreign_owner_scoping(repo: &Path, sibling: &Path) {
+    use crate::hands::{GitPinTrust, GitPins};
 
-    // Namespace mode MUST NOT bypass git ownership checks.
-    let ns_out = run_isolated(HandsBoundary::Namespace, &["rev-parse", "--show-toplevel"]);
+    let pins = GitPins::resolve(repo, GitPinTrust::Namespace).unwrap();
+    assert!(
+        !pins.is_repository(),
+        "namespace discovery must not bypass dubious ownership"
+    );
+    let ns_out = crate::hands::git_command_for(&pins, GitPinTrust::Namespace)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .unwrap();
     assert!(
         !ns_out.status.success(),
         "namespace git command must refuse dubious ownership"
@@ -289,28 +272,123 @@ fn git_safe_directory_is_scoped_strictly_to_container_mode_under_different_owner
         "expected dubious ownership refusal, got: {ns_err}"
     );
 
-    // Container mode succeeds for the exact bound worktree...
-    let ct_out = run_isolated(HandsBoundary::Container, &["rev-parse", "--show-toplevel"]);
+    let pins = GitPins::resolve(repo, GitPinTrust::Container).unwrap();
+    assert!(pins.is_repository());
+    let ct_out = crate::hands::git_command_for(&pins, GitPinTrust::Container)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .unwrap();
     assert!(
         ct_out.status.success(),
         "container git command must trust exact worktree: {}",
         String::from_utf8_lossy(&ct_out.stderr)
     );
+    assert_eq!(
+        String::from_utf8_lossy(&ct_out.stdout).trim(),
+        repo.canonicalize().unwrap().display().to_string()
+    );
 
-    // ...and still refuses a sibling repository (never safe.directory=*).
-    let sib_out = run_isolated(
-        HandsBoundary::Container,
-        &[
+    // A command pinned to `repo` never reads the sibling repository even
+    // with `-C sibling`: either it refuses or it reads the pinned repo's
+    // own git dir, never the sibling's.
+    let sib_out = crate::hands::git_command_for(&pins, GitPinTrust::Container)
+        .args([
             "-C",
             sibling.to_str().unwrap(),
             "rev-parse",
-            "--show-toplevel",
-        ],
-    );
+            "--path-format=absolute",
+            "--git-dir",
+        ])
+        .output()
+        .unwrap();
+    if sib_out.status.success() {
+        let reported = String::from_utf8_lossy(&sib_out.stdout).trim().to_string();
+        assert_ne!(
+            reported,
+            sibling
+                .join(".git")
+                .canonicalize()
+                .unwrap()
+                .display()
+                .to_string(),
+            "scoped container command must NOT read sibling repository metadata"
+        );
+    }
+}
+
+fn spawn_foreign_owner_child(repo: &Path, sibling: &Path) {
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+
+    // A wrapper `git` injects GIT_TEST_ASSUME_DIFFERENT_OWNER=1 into every
+    // git process (including the pin resolver) without interpolating a path
+    // into shell source; the real binary comes from a non-GIT_ variable that
+    // the scrubbed environment keeps.
+    let real_git = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let wrapper = bin_dir.path().join("git");
+    std::fs::write(
+        &wrapper,
+        "#!/bin/sh\nexport GIT_TEST_ASSUME_DIFFERENT_OWNER=1\nexec \"$REAL_GIT\" \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = OsString::from(bin_dir.path());
+    if let Some(existing) = std::env::var_os("PATH") {
+        path.push(":");
+        path.push(existing);
+    }
+    let test_name = concat!(
+        module_path!(),
+        "::git_safe_directory_is_scoped_strictly_to_container_mode_under_different_owner"
+    )
+    .strip_prefix("brokkr_hands::")
+    .unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name])
+        .env("PATH", path)
+        .env("REAL_GIT", real_git.trim())
+        .env(SAFE_DIR_CHILD_REPO, repo)
+        .env(SAFE_DIR_CHILD_SIBLING, sibling)
+        .output()
+        .unwrap();
     assert!(
-        !sib_out.status.success(),
-        "container scoped safe.directory must NOT trust sibling repositories"
+        out.status.success(),
+        "foreign-owner child failed: {}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn git_safe_directory_is_scoped_strictly_to_container_mode_under_different_owner() {
+    if let (Some(repo), Some(sibling)) = (
+        std::env::var_os(SAFE_DIR_CHILD_REPO),
+        std::env::var_os(SAFE_DIR_CHILD_SIBLING),
+    ) {
+        assert_foreign_owner_scoping(&PathBuf::from(repo), &PathBuf::from(sibling));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let sibling = dir.path().join("sibling");
+    for path in [&repo, &sibling] {
+        std::fs::create_dir_all(path).unwrap();
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    spawn_foreign_owner_child(&repo, &sibling);
 }
 
 #[test]
@@ -779,7 +857,9 @@ fn safe_directory_value_anchors_a_direct_subdirectory_alias() {
 
     let empty_config = dir.path().join("empty.gitconfig");
     fs::write(&empty_config, "").unwrap();
-    let out = crate::hands::git_command_for(&alias, HandsBoundary::Container)
+    let pins = crate::hands::GitPins::resolve(&alias, crate::hands::GitPinTrust::Container)
+        .expect("container checkout resolves");
+    let out = crate::hands::git_command_for(&pins, crate::hands::GitPinTrust::Container)
         .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", empty_config)

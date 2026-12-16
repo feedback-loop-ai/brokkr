@@ -907,18 +907,23 @@ fn configure_hostile_local_git(repo: &Path, root: &Path, since: &str, head: &str
     ] {
         git(repo, &["config", "--local", k, v]);
     }
-    let hostile_attr = root.join("system.gitattributes");
-    std::fs::write(&hostile_attr, "* -diff\n").unwrap();
-    let system_attrs_cfg = root.join("system-attrs.gitconfig");
+    // This positive control exercises a real `-diff` rule supplied through
+    // `core.attributesFile` read from a system-scoped config with
+    // `GIT_CONFIG_NOSYSTEM=0`. It binds the `GIT_CONFIG_NOSYSTEM` and
+    // `core.attributesFile=/dev/null` pins, NOT `GIT_ATTR_NOSYSTEM`: it does
+    // not create a compile-time `$(prefix)/etc/gitattributes` file.
+    let attributes_config_value = root.join("core-attributes-file.gitattributes");
+    std::fs::write(&attributes_config_value, "* -diff\n").unwrap();
+    let attributes_system_config = root.join("system-attributes-config.gitconfig");
     std::fs::write(
-        &system_attrs_cfg,
+        &attributes_system_config,
         format!(
             "[core]\n\tattributesFile = \"{}\"\n",
-            hostile_attr.display()
+            attributes_config_value.display()
         ),
     )
     .unwrap();
-    let positive_binary = std::process::Command::new("git")
+    let attributes_positive_control = std::process::Command::new("git")
         .current_dir(repo)
         .env_clear()
         .env(
@@ -929,7 +934,7 @@ fn configure_hostile_local_git(repo: &Path, root: &Path, since: &str, head: &str
         .env("HOME", "/dev/null")
         .env("XDG_CONFIG_HOME", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "0")
-        .env("GIT_CONFIG_SYSTEM", &system_attrs_cfg)
+        .env("GIT_CONFIG_SYSTEM", &attributes_system_config)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args([
             "-c",
@@ -951,11 +956,11 @@ fn configure_hostile_local_git(repo: &Path, root: &Path, since: &str, head: &str
         ])
         .output()
         .unwrap();
-    assert!(positive_binary.status.success());
+    assert!(attributes_positive_control.status.success());
     assert_eq!(
-        super::super::classify_patch_bytes(&positive_binary.stdout),
+        super::super::classify_patch_bytes(&attributes_positive_control.stdout),
         PatchObservation::IncompleteBinary,
-        "positive control: the system-scoped -diff fixture rule must make the patch binary"
+        "positive control: the system-scoped core.attributesFile -diff rule must make the patch binary"
     );
     git(
         repo,
@@ -963,7 +968,7 @@ fn configure_hostile_local_git(repo: &Path, root: &Path, since: &str, head: &str
             "config",
             "--local",
             "core.attributesFile",
-            hostile_attr.to_str().unwrap(),
+            attributes_config_value.to_str().unwrap(),
         ],
     );
 }
@@ -1109,6 +1114,37 @@ fn spawn_hostile_env_child(fx: &HostileReadFixture) {
     );
 }
 
+/// `GIT_ATTR_NOSYSTEM` is proven only through `git var GIT_ATTR_SYSTEM`'s exit
+/// status (with a positive control that this Git supports the variable): this
+/// Git version gives no fixture seam to compile in a `$(prefix)/etc/gitattributes`
+/// file, so a Git lacking that variable would make this check vacuous. The
+/// `core.attributesFile` and `GIT_CONFIG_NOSYSTEM` pins are proven separately by
+/// the real `-diff` positive control in `configure_hostile_local_git`.
+fn assert_system_attributes_disabled(app: &Path) {
+    let sys_attr_enabled = std::process::Command::new("git")
+        .current_dir(app)
+        .env_remove("GIT_ATTR_NOSYSTEM")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["var", "GIT_ATTR_SYSTEM"])
+        .output()
+        .unwrap();
+    assert!(
+        sys_attr_enabled.status.success() && !sys_attr_enabled.stdout.is_empty(),
+        "positive control: git var GIT_ATTR_SYSTEM must succeed without GIT_ATTR_NOSYSTEM"
+    );
+    let trust = brokkr_hands::hands::GitPinTrust::Namespace;
+    let pins = brokkr_hands::hands::GitPins::resolve(app, trust).unwrap();
+    let sys_attr = brokkr_hands::hands::git_command_for(&pins, trust)
+        .args(["var", "GIT_ATTR_SYSTEM"])
+        .output()
+        .unwrap();
+    assert!(
+        !sys_attr.status.success(),
+        "system attributes must be disabled by GIT_ATTR_NOSYSTEM=1"
+    );
+}
+
 #[test]
 fn gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env() {
     if std::env::var_os(HOSTILE_ENV_REPO).is_none() {
@@ -1157,29 +1193,10 @@ fn gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env() {
         }
     );
 
-    // 3. System attributes file is disabled by GIT_ATTR_NOSYSTEM=1 (with a positive
-    //    control proving this Git version actually supports `git var GIT_ATTR_SYSTEM`).
-    let sys_attr_enabled = std::process::Command::new("git")
-        .current_dir(&app)
-        .env_remove("GIT_ATTR_NOSYSTEM")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args(["var", "GIT_ATTR_SYSTEM"])
-        .output()
-        .unwrap();
-    assert!(
-        sys_attr_enabled.status.success() && !sys_attr_enabled.stdout.is_empty(),
-        "positive control: git var GIT_ATTR_SYSTEM must succeed without GIT_ATTR_NOSYSTEM"
-    );
-    let sys_attr =
-        brokkr_hands::hands::git_command_for(&app, brokkr_hands::hands::HandsBoundary::Namespace)
-            .args(["var", "GIT_ATTR_SYSTEM"])
-            .output()
-            .unwrap();
-    assert!(
-        !sys_attr.status.success(),
-        "system attributes must be disabled by GIT_ATTR_NOSYSTEM=1"
-    );
+    // 3. GIT_ATTR_NOSYSTEM and the core.attributesFile / GIT_CONFIG_NOSYSTEM
+    //    pins; the system-attributes seam and its limitation live in the one
+    //    helper below.
+    assert_system_attributes_disabled(&app);
 
     assert!(check_content_filters(&filter_repo, GitTrust::Container).is_err());
     assert!(!is_worktree_clean(&filter_repo, GitTrust::Container));

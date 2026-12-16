@@ -1,6 +1,4 @@
 use super::*;
-#[path = "../../../../tests/support/git_pin_fixture.rs"]
-mod git_pin_fixture;
 use serde_json::json;
 
 /// git's well-known empty tree, used to forge malformed legacy anchors.
@@ -787,7 +785,7 @@ fn anchor_commit_tree_uses_global_identity_and_falls_back_when_absent() {
 #[test]
 fn verify_git_refuses_poisoned_commondir_and_never_runs_gpg_program() {
     let dir = tempfile::tempdir().unwrap();
-    let fx = git_pin_fixture::plant(dir.path());
+    let fx = crate::git_pin_fixture::plant(dir.path());
     let outcome = verify_git(
         &fx.repo,
         HandsBoundary::Namespace,

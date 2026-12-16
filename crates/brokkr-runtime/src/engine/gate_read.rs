@@ -258,15 +258,18 @@ pub(super) use super::worktree::GitTrust;
 
 /// Disable repo hooks, fsmonitor, replace refs, and lazy fetches on all
 /// gate-read paths.
-fn git_cmd(repo: &Path, trust: GitTrust) -> Command {
-    let mut cmd = super::worktree::git_command(repo, trust);
+fn git_cmd(repo: &Path, trust: GitTrust) -> Result<Command, brokkr_hands::hands::GitPinError> {
+    let mut cmd = super::worktree::git_command(repo, trust)?;
     cmd.env("GIT_NO_LAZY_FETCH", "1");
-    cmd
+    Ok(cmd)
 }
 
 /// Gate-read preflights share the snapshot checks and keep their original
 /// command outside container. Under container, every read uses exact trust.
-fn preflight_git(repo: &Path, trust: GitTrust) -> Command {
+fn preflight_git(
+    repo: &Path,
+    trust: GitTrust,
+) -> Result<Command, brokkr_hands::hands::GitPinError> {
     match trust {
         GitTrust::Container => git_cmd(repo, trust),
         GitTrust::Ownership | GitTrust::VerifySnapshot => git_cmd(repo, GitTrust::VerifySnapshot),
@@ -277,7 +280,16 @@ pub(super) fn check_content_filters(
     repo: &Path,
     trust: GitTrust,
 ) -> Result<(), crate::snapshot::SnapshotError> {
-    refuse_active_content_filters(|| preflight_git(repo, trust))
+    let trust = match trust {
+        GitTrust::Container => GitTrust::Container,
+        GitTrust::Ownership | GitTrust::VerifySnapshot => GitTrust::VerifySnapshot,
+    };
+    let pins = super::worktree::resolve_pins(repo, trust)?;
+    refuse_active_content_filters(|| {
+        let mut cmd = super::worktree::command_from_pins(&pins, trust);
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        cmd
+    })
 }
 
 /// Observe repository HEAD, worktree cleanliness (on every visit including
@@ -287,15 +299,23 @@ fn observe_git_diff(
     repo: &Path,
     prior_head: Option<&str>,
     trust: GitTrust,
-    objects: &mut objects::ObjectReader<'_>,
+    objects: &mut objects::ObjectReader,
 ) -> GitDiffObservation {
-    let run_git = |args: &[&str]| git_cmd(repo, trust).args(args).output().ok();
+    let Ok(pins) = super::worktree::resolve_pins(repo, trust) else {
+        return GitDiffObservation::Unreadable;
+    };
+    let make = || {
+        let mut cmd = super::worktree::command_from_pins(&pins, trust);
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        cmd
+    };
+    let run_git = |args: &[&str]| make().args(args).output().ok();
     observe_git_diff_with(
         prior_head,
         observe_worktree(repo, trust, true),
         run_git,
         |since, head| is_ancestor(since, head, objects),
-        |args| read_bounded_patch(git_cmd(repo, trust).args(args)).ok(),
+        |args| read_bounded_patch(make().args(args)).ok(),
     )
 }
 
@@ -364,7 +384,10 @@ fn observe_submodules(
             Ok(None) => continue,
             Err(()) => return WorktreeState::Unreadable,
         };
-        if verify_repository(&submodule, preflight_git(&submodule, trust)).is_err() {
+        let Ok(command) = preflight_git(&submodule, trust) else {
+            return WorktreeState::Unreadable;
+        };
+        if verify_repository(&submodule, command).is_err() {
             return WorktreeState::Unreadable;
         }
         let state = observe_worktree(&submodule, trust, false);
@@ -464,7 +487,7 @@ enum Ancestry {
     BudgetExceeded,
 }
 
-fn is_ancestor(since: &str, head: &str, objects: &mut objects::ObjectReader<'_>) -> Ancestry {
+fn is_ancestor(since: &str, head: &str, objects: &mut objects::ObjectReader) -> Ancestry {
     if objects::proves_ancestry(since, head, |id| objects.read("commit", id)) {
         Ancestry::Proven
     } else if objects.exceeded() {
@@ -840,13 +863,19 @@ fn render_patch_summary(
             "# Empty delta: no changed files between {since_head} and {current_head}\n"
         ));
     }
+    let mut cmd = git_cmd(repo, trust).map_err(|err| GateReadPatchError::GitDiff {
+        since_head: since_head.to_string(),
+        current_head: current_head.to_string(),
+        detail: err.to_string(),
+    })?;
     let bytes =
-        read_bounded_patch(git_cmd(repo, trust).args(diff_patch_args(since_head, current_head)))
-            .map_err(|err| GateReadPatchError::GitDiff {
+        read_bounded_patch(cmd.args(diff_patch_args(since_head, current_head))).map_err(|err| {
+            GateReadPatchError::GitDiff {
                 since_head: since_head.to_string(),
                 current_head: current_head.to_string(),
                 detail: err.to_string(),
-            })?;
+            }
+        })?;
     match classify_patch_bytes(&bytes) {
         PatchObservation::Complete => {
             Ok(String::from_utf8(bytes).expect("classify_patch_bytes verified valid UTF-8"))

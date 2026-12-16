@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use brokkr_hands::hands::{git_command_for, HandsBoundary};
+use brokkr_hands::hands::{git_command_for, GitPinTrust, GitPins, HandsBoundary};
 
 use super::{SkipError, GIT};
 
@@ -58,11 +58,20 @@ pub(crate) fn git_ignored_under(
     if dir.is_dir() && !stands_in_git(dir) {
         return Ok(false);
     }
-    // Run git in the bundle, as the house's other git calls do. A bundle
-    // whose directory cannot be entered is a spawn failure, refused by
-    // name rather than read as "nothing is ignored".
+    // Run git in the bundle, as the house's other git calls do, with the
+    // shared pinned invocation. A bundle whose directory cannot be entered is
+    // a spawn failure, refused by name rather than read as "nothing is
+    // ignored"; a refused repository pin refuses the same way.
+    let trust = match boundary {
+        HandsBoundary::Namespace => GitPinTrust::Namespace,
+        HandsBoundary::Container => GitPinTrust::Container,
+    };
+    let pins = GitPins::resolve(dir, trust).map_err(|error| SkipError::Git {
+        bundle: dir.to_path_buf(),
+        detail: error.to_string(),
+    })?;
     let run = |args: &[&str]| -> Result<std::process::Output, SkipError> {
-        git_command_for(dir, boundary)
+        git_command_for(&pins, trust)
             .args(args)
             .output()
             .map_err(|error| SkipError::Git {

@@ -65,10 +65,12 @@ pub(super) struct GitOutput {
 }
 
 fn run_git(repo: &Path, args: &[&str]) -> io::Result<GitOutput> {
-    let output =
-        brokkr_hands::hands::git_command_for(repo, brokkr_hands::hands::HandsBoundary::Namespace)
-            .args(args)
-            .output()?;
+    let trust = brokkr_hands::hands::GitPinTrust::Namespace;
+    let pins = brokkr_hands::hands::GitPins::resolve(repo, trust)
+        .map_err(|err| io::Error::new(io::ErrorKind::PermissionDenied, err))?;
+    let output = brokkr_hands::hands::git_command_for(&pins, trust)
+        .args(args)
+        .output()?;
     Ok(GitOutput {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),

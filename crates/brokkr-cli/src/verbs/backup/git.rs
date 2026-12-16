@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use brokkr_runtime::anchor::parse_message;
 
@@ -297,8 +297,24 @@ pub(crate) fn git_cmd_os(
     args: &[&OsStr],
     stdin: Option<&str>,
 ) -> Result<Vec<u8>, BundleError> {
-    let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(cwd);
+    let trust = brokkr_hands::hands::GitPinTrust::Namespace;
+    let pins =
+        brokkr_hands::hands::GitPins::resolve(cwd, trust).map_err(|err| BundleError::Git {
+            verb: "pin",
+            detail: err.to_string(),
+        })?;
+    let pins = if pins.is_repository() {
+        pins
+    } else {
+        brokkr_hands::hands::GitPins::resolve_explicit_bare(cwd, trust)
+            .map_err(|err| BundleError::Git {
+                verb: "pin",
+                detail: err.to_string(),
+            })?
+            .unwrap_or(pins)
+    };
+    let mut cmd = brokkr_hands::hands::git_command_for(&pins, trust);
+    cmd.args(args);
     let output = if let Some(input) = stdin {
         let mut child = git_io(
             cmd.stdin(Stdio::piped())
