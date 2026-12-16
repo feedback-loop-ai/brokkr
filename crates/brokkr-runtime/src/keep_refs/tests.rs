@@ -1,4 +1,6 @@
 use super::*;
+#[path = "../../../../tests/support/git_pin_fixture.rs"]
+mod git_pin_fixture;
 
 use brokkr_core::envelope::EventType;
 use serde_json::json;
@@ -448,5 +450,29 @@ fn delete_surfaces_update_ref_failure_when_ref_is_locked() {
             })
         ),
         "{outcome:?}"
+    );
+}
+
+/// Commission 1088b13 finding 1: `keep_refs` is a real engine reader that used
+/// the unpinned shared invocation. Against the chief's poisoned `.git/commondir`
+/// it must refuse with the typed pin failure naming `commondir` and never run
+/// the redirected `gpg.program`.
+#[test]
+fn keep_refs_refuses_poisoned_commondir_and_never_runs_gpg_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = git_pin_fixture::plant(dir.path());
+    let mut journal_store = Store::open(&dir.path().join("forge.db")).unwrap();
+    journal(&mut journal_store, "run-a", &[&fx.signed_commit], &[]);
+    let outcome = plant(&journal_store, &fx.repo, "run-a");
+    assert!(
+        !fx.marker.exists(),
+        "keep_refs must never run the redirected gpg.program"
+    );
+    assert!(
+        matches!(
+            &outcome,
+            Err(KeepRefsError::Git { detail, .. }) if detail.contains("commondir")
+        ),
+        "expected typed commondir pin refusal, got {outcome:?}"
     );
 }

@@ -1,6 +1,8 @@
 use std::process::Command;
 
 use super::*;
+#[path = "../../../../tests/support/git_pin_fixture.rs"]
+mod git_pin_fixture;
 use crate::tests::envelope_builder::EnvelopeBuilder;
 use brokkr_store::Store;
 use serde_json::json;
@@ -584,5 +586,34 @@ fn ledger_run_boundary_scopes_safe_directory_only_to_container_runs() {
     assert_eq!(
         brokkr_runtime::container::manifest_boundary(&ct_events),
         HandsBoundary::Container
+    );
+}
+
+/// Commission 1088b13 finding 1: the ledger readout (`log --format=%H --since`
+/// and `show -s`) must never execute the redirected `gpg.program` from a
+/// seat-written `.git/commondir`; it refuses the repository and renders the
+/// unavailable head with no commits.
+#[test]
+fn ledger_refuses_poisoned_commondir_and_never_runs_gpg_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = git_pin_fixture::plant(dir.path());
+    assert_eq!(fx.signed_commit.len(), 40);
+    let events = vec![event(
+        1,
+        EventType::RunStarted,
+        json!({"feature": "poisoned repository"}),
+    )];
+    let rendered = render("known-run", events, &fx.repo).unwrap();
+    assert!(
+        !fx.marker.exists(),
+        "ledger readout must never run the redirected gpg.program"
+    );
+    assert!(
+        rendered.contains("Repository head: `unavailable`"),
+        "expected pinned refusal to render unavailable head, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("Git records no commits since the run began"),
+        "expected no commits from the refused readout, got:\n{rendered}"
     );
 }
