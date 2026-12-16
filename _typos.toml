@@ -43,6 +43,13 @@ extend-exclude = [
   # never prose (#1652).
   "docs/evidence/adapters/*/*requests/*.headers.txt",
   "docs/evidence/adapters/*/*export*.json",
+  # A capture endpoint's request bodies, the system prompt they share, and
+  # a session export: the vendor's own words and encrypted reasoning, cut
+  # anywhere ("ba", "OT"), never prose (#1682).
+  "docs/evidence/adapters/*/*.requests/*.json",
+  "docs/evidence/adapters/*/requests-shared/*",
+  "docs/evidence/adapters/*/*-export.json",
+  "docs/evidence/adapters/*/*.export.json",
 ]
 
 [default]

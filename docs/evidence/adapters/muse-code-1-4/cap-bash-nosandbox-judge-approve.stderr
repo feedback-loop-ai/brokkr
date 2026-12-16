@@ -1,0 +1,4 @@
+muse: workspace root: /var/tmp/probe-muse/work/cap-bash-nosandbox-judge-approve (cwd default)
+muse: Agent delegation: auto unavailable: workspace is untrusted.
+muse: warning: project MCP servers from .mcp.json, if any, are not loaded because the workspace is untrusted; restart with --trust-workspace to load them
+muse: subscription allowance unavailable: the server sent no usage data (this can happen before your first use in a new window)

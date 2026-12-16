@@ -21,6 +21,8 @@ pub enum AdapterKind {
     Pi,
     /// Grok Build, a provisional level-one harness.
     Grok,
+    /// Muse Code, a provisional level-one harness (#1682).
+    Muse,
 }
 
 impl AdapterKind {
@@ -62,7 +64,7 @@ impl AdapterKind {
         crate::native_controls::descriptor::of(self).kept_rejoin_standing
     }
 
-    /// Whether this driver serves only named provisional offices.
+    /// Whether this harness serves only offices admitted to the provisional tier.
     pub fn requires_provisional_office(self) -> bool {
         crate::native_controls::descriptor::of(self).requires_provisional_office
     }
@@ -86,6 +88,16 @@ impl AdapterKind {
     /// Whether this driver exposes a model MCP surface.
     pub const fn has_model_mcp_surface(self) -> bool {
         crate::native_controls::descriptor::of(self).has_model_mcp_surface
+    }
+
+    /// Driver argument flag that carries the adapter's declared binary, if any.
+    pub fn binary_flag(self) -> Option<&'static str> {
+        crate::native_controls::descriptor::of(self).binary_flag
+    }
+
+    /// Driver input key carrying the login-lock deadline in Unix milliseconds, if any.
+    pub fn lock_deadline_key(self) -> Option<&'static str> {
+        crate::native_controls::descriptor::of(self).lock_deadline_key
     }
 
     /// The word `brokkr driver <word>` names this kind by.

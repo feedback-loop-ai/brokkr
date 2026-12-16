@@ -1847,6 +1847,15 @@ const DISPATCH_CASES: &[DispatchCase] = &[
         false,
         (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
     ),
+    (
+        AdapterKind::Muse,
+        Override::MuseBin,
+        "muse-code",
+        "muse",
+        false,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
 ];
 
 #[test]

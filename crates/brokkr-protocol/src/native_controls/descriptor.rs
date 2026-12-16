@@ -11,7 +11,8 @@
 
 use crate::adapter_data::transcript_kind::Kind as TranscriptKind;
 use crate::adapter_data::{
-    AdapterKind, ColdCommand, DeclaredRootRejoin, ServingShape, V7RejoinPolicy,
+    AdapterKind, ColdCommand, DeclaredRootRejoin, ServingShape, V7RejoinPolicy, MUSE_BINARY_FLAG,
+    MUSE_LOCK_DEADLINE,
 };
 
 use super::grammar::{self, Grammar};
@@ -144,6 +145,8 @@ pub(crate) struct HarnessDescriptor {
     pub(super) mcp: McpCarrier,
     pub(super) delivery: DeliveryCheck,
     pub(super) sandbox_flag: Option<&'static str>,
+    pub(crate) binary_flag: Option<&'static str>,
+    pub(crate) lock_deadline_key: Option<&'static str>,
 }
 
 const CLAUDE_BASE: HarnessDescriptor = HarnessDescriptor {
@@ -169,6 +172,8 @@ const CLAUDE_BASE: HarnessDescriptor = HarnessDescriptor {
     mcp: McpCarrier::ClaudeDocument,
     delivery: DeliveryCheck::ToolLists,
     sandbox_flag: None,
+    binary_flag: None,
+    lock_deadline_key: None,
 };
 
 static CLAUDE: HarnessDescriptor = CLAUDE_BASE;
@@ -208,6 +213,8 @@ static CODEX: HarnessDescriptor = HarnessDescriptor {
     mcp: McpCarrier::CodexConfig,
     delivery: DeliveryCheck::MeasuredOff,
     sandbox_flag: Some("--sandbox"),
+    binary_flag: None,
+    lock_deadline_key: None,
 };
 
 static DSH: HarnessDescriptor = HarnessDescriptor {
@@ -233,6 +240,8 @@ static DSH: HarnessDescriptor = HarnessDescriptor {
     mcp: McpCarrier::DshOverlay,
     delivery: DeliveryCheck::None,
     sandbox_flag: None,
+    binary_flag: None,
+    lock_deadline_key: None,
 };
 
 /// Shared defaults for harnesses without a modelled native-control grammar.
@@ -259,6 +268,8 @@ const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     mcp: McpCarrier::OutOfBand,
     delivery: DeliveryCheck::None,
     sandbox_flag: None,
+    binary_flag: None,
+    lock_deadline_key: None,
 };
 
 static QODER: HarnessDescriptor = HarnessDescriptor {
@@ -326,9 +337,20 @@ static GROK: HarnessDescriptor = HarnessDescriptor {
     ..OPAQUE_BASE
 };
 
+static MUSE: HarnessDescriptor = HarnessDescriptor {
+    kind: AdapterKind::Muse,
+    command_name: "muse",
+    driver_names: driver_names!("muse-code"),
+    serving_shape: Some(ServingShape::Muse),
+    requires_provisional_office: true,
+    binary_flag: Some(MUSE_BINARY_FLAG),
+    lock_deadline_key: Some(MUSE_LOCK_DEADLINE),
+    ..OPAQUE_BASE
+};
+
 /// Every built-in harness descriptor, in [`AdapterKind`] declaration order.
-pub(crate) static ALL: [&HarnessDescriptor; 10] = [
-    &CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &OPENCODE, &AGY, &EXEC, &PI, &GROK,
+pub(crate) static ALL: [&HarnessDescriptor; 11] = [
+    &CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &OPENCODE, &AGY, &EXEC, &PI, &GROK, &MUSE,
 ];
 
 /// Total static lookup of the descriptor for `kind` (zero wildcards).
@@ -344,6 +366,7 @@ pub(crate) const fn of(kind: AdapterKind) -> &'static HarnessDescriptor {
         AdapterKind::Exec => &EXEC,
         AdapterKind::Pi => &PI,
         AdapterKind::Grok => &GROK,
+        AdapterKind::Muse => &MUSE,
     }
 }
 

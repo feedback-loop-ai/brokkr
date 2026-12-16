@@ -9,6 +9,11 @@ Changes merged since v0.19.0 that the next release's notes carry.
   review offices. The driver checks the served model and requires a
   successful final result, and a fail-closed hook enforces terminal grants.
 
+- **Provisional Muse Code seats** (#1682). `brokkr driver muse` serves five
+  explicitly pinned models in listed unboxed offices. It uses the host login
+  one seat at a time and requires a verified served model and shell audit
+  before accepting a completed turn.
+
 - **OpenCode 2.5.1 sessions and transcripts** (#1654, #1704). Level 1, 2
   and 3 seats run OpenCode 2.5.1 with standalone invocations, a pinned
   model and effort, and fail-closed configuration checks (1.19.6 is

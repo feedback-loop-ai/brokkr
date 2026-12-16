@@ -350,5 +350,5 @@ fn masked(error: impl std::fmt::Display, ctx: &LaunchContext<'_>) -> DriverError
         None => error.to_string(),
     };
     let words = adapters::escapes::without_ansi(&message);
-    DriverError::MaskedGrok(secret::mask_projected(&words, ctx.bindings))
+    DriverError::MaskedGrok(secret::mask_projected(&words, &ctx.secrets.current()))
 }

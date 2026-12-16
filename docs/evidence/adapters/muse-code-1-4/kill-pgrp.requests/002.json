@@ -1,0 +1,103 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-root-session-id",
+  "x-tbh-session-id",
+  "x-tbh-thread-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "main",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "developer",
+    "content": {
+     "elided": "unified diff against requests-shared/developer-message.txt (patch it to get this text)",
+     "chars": 33151,
+     "sha256": "830a9ca77a7ada388bacce917f63f9944381a70d0c08141674f37f44a8eb6108",
+     "diff": [
+      "--- requests-shared/developer-message.txt\n",
+      "+++ this text\n",
+      "@@ -1,3 +1,3 @@\n",
+      " <system-reminder source=\"workspace-identity\">\n",
+      "-Workspace root: /var/tmp/probe-muse/work/cap-tl\n",
+      "+Workspace root: /var/tmp/probe-muse/work/cap-kill\n",
+      " Workspace-relative tool paths resolve against this root.\n",
+      "@@ -6,4 +6,4 @@\n",
+      " Session permission mode (as of session start):\n",
+      "-- Approval: on (launch policy: on-request) \u2014 risky tool commands may ask the user before running; the user can change the approval policy during the session.\n",
+      "-- Shell sandbox: on.\n",
+      "+- Approval: prompts are off by launch policy (--approval-mode never) \u2014 tool calls will not ask the user; the user can change the approval policy during the session.\n",
+      "+- Shell sandbox: off \u2014 shell commands run unsandboxed. A command can change any file this user can write, anywhere on this host. Run downloaded or generated code (dataset tests, scraped scripts) as an unprivileged user (for example `nobody`) or inside a full sandbox: a temporary HOME, working directory or TMPDIR does not contain it, because absolute paths still reach the rest of the host.\n",
+      " - Workspace trust: untrusted \u2014 project-local instructions, skills, and hooks are not loaded.\n",
+      "@@ -146,4 +146,4 @@\n",
+      " <system-reminder source=\"session-identity\">\n",
+      "-Current session id: 01a269f1-4a4f-7e42-a80f-c3a4d019a171\n",
+      "-Current session log: /var/tmp/probe-muse/homes/cap/.local/share/muse/sessions/2026/12/12/01a269f1-4a4f-7e42-a80f-c3a4d019a171/session.jsonl\n",
+      "+Current session id: 01a26a00-0ec1-7652-ae77-2d3970c24f8e\n",
+      "+Current session log: /var/tmp/probe-muse/homes/cap/.local/share/muse/sessions/2026/12/12/01a26a00-0ec1-7652-ae77-2d3970c24f8e/session.jsonl\n",
+      " Usual session log pattern: ${XDG_DATA_HOME:-$HOME/.local/share}/muse/sessions/YYYY/MM/DD/SESSION_ID/session.jsonl\n",
+      "@@ -151,11 +151,2 @@\n",
+      " </system-reminder>\n",
+      "-\n",
+      "-Sandbox is enabled for shell tools (bash, bash_input). The filesystem is readable. Writes are allowed under:\n",
+      "-- workspace root: /var/tmp/probe-muse/work/cap-tl\n",
+      "-- runtime temp root: /var/tmp/probe-muse/homes/cap/tmp/muse-shell-sandbox-9c7fc1e0-4207-4c06-b872-7de34dc4f440, and the per-session POSIX shm dir (/dev/shm, Linux only)\n",
+      "-- /tmp: full subtree is readable and writable\n",
+      "-- current TMPDIR: /var/tmp/probe-muse/homes/cap/tmp (full subtree is readable and writable)\n",
+      "-The resolved active-repository Git storage is also writable. Writes outside those exact roots are denied. Nested or unrelated .git paths and .muse, .agents, .sl, .hg, .eden, .aws, .husky, .vscode, .cursor, .mcp.json, .envrc, .claude/settings.json, .claude/settings.local.json, and .gemini/settings.json stay read-only; system temp roots remain full read/write except sandbox-owned enforcer files.\n",
+      "-\n",
+      "-Linux proxy-only sessions run each command in a private network namespace: ports a background command binds are reachable only inside its own launch, never from the host browser or a later tool call; re-run with `--sandbox-network enabled` to serve the host.\n",
+      " \n"
+     ]
+    }
+   },
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Sleep."
+   }
+  ],
+  "instructions": {
+   "elided": "same as requests-shared/instructions.txt",
+   "chars": 64435,
+   "sha256": "c58f7e2fd6983764cb12ddc2e275b2bebfe1ec91880fe48689f95c557c62fa4b"
+  },
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": {
+   "elided": "same as cap-bash-disable-sandbox.requests/002.json.body.tools (as json.dumps(indent=1))",
+   "chars": 52387,
+   "sha256": "650d9ecef805655e8b4049b19e1390f0b656c3770915f5e0f082f588aec44122"
+  },
+  "reasoning": {
+   "effort": "high",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:main:01a26a00-0ec1-7652-ae77-2d3970c24f8e",
+  "stream": true
+ }
+}

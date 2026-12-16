@@ -82,6 +82,12 @@ pub const KEPT_SESSION_HOME: &str = "kept_session_home";
 /// exact kill instant the watchdog armed with.
 pub const ATTEMPT_DEADLINE_MONO_MS: &str = "attempt_deadline_mono_ms";
 
+/// Private driver argument carrying the executable declared by a Muse adapter.
+pub const MUSE_BINARY_FLAG: &str = "--brokkr-muse-bin";
+
+/// Private input carrying the latest time to acquire Muse’s login lock, in Unix milliseconds.
+pub const MUSE_LOCK_DEADLINE: &str = "muse_lock_deadline";
+
 /// The four site standings recognized for a `claude` rejoin through the driver
 /// (#226; decision 0056 addendum; decision 0075 rule R6).
 ///

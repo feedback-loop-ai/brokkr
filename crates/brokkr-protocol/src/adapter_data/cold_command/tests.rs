@@ -19,6 +19,7 @@ fn the_four_launched_kinds_alone_have_a_cold_command_reading() {
             (AdapterKind::Exec, None),
             (AdapterKind::Pi, None),
             (AdapterKind::Grok, None),
+            (AdapterKind::Muse, None),
         ]
     );
 }

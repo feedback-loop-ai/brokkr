@@ -80,6 +80,7 @@ fn adapter_variant_name(kind: AdapterKind) -> &'static str {
         AdapterKind::Exec => "Exec",
         AdapterKind::Pi => "Pi",
         AdapterKind::Grok => "Grok",
+        AdapterKind::Muse => "Muse",
     }
 }
 

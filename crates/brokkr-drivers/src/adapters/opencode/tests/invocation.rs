@@ -247,6 +247,10 @@ fn opencode_launch_and_export_failures_cannot_answer() {
 fi
 cat stream.ndjson"#;
     assert!(matches!(run_stream(stream(), body), Err(TurnError::Export)));
+    assert!(matches!(
+        run_stream(stream(), r#"cat stream.ndjson; rm -f "$0""#),
+        Err(TurnError::Spawn(Unstarted::Spawn(error))) if error.kind() == io::ErrorKind::NotFound
+    ));
     let answered = run_stream(stream(), &body.replace("exit 7", "exit 0")).unwrap();
     assert_eq!(answered.answer, Some(json!("READY")));
     let noted = run_stream(
@@ -314,7 +318,15 @@ fn opencode_bindings_cannot_replace_configuration() {
 fn the_clean_spawn_path_requires_an_executable() {
     let dir = tempfile::tempdir().unwrap();
     assert!(matches!(
-        spawn_fed_clean(&[], "", dir.path(), &BTreeMap::new(), &[]),
+        spawn_fed_clean(
+            &[],
+            "",
+            dir.path(),
+            &BTreeMap::new(),
+            &[],
+            crate::adapters::spawn::Hints::Apply,
+            None,
+        ),
         Err(Unstarted::Command(HarnessCommandRefusal::Empty))
     ));
 }
@@ -360,8 +372,8 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
         fs::write(&state, "{}").unwrap();
         let state_bindings = [binding("REDACT", "service.json")];
         let masked_ctx = LaunchContext {
-            bindings: &state_bindings,
-            ..ctx
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(state_bindings.into()),
+            ..ctx.clone()
         };
         assert!(matches!(
             OpencodeDriver.pre_spawn_check(&plan, &masked_ctx),
@@ -373,7 +385,7 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
         fs::remove_file(&state).unwrap();
         let bad_bindings = [binding("OPENCODE_DB", "secret")];
         let bad_ctx = LaunchContext {
-            bindings: &bad_bindings,
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(bad_bindings.into()),
             ..ctx
         };
         assert!(matches!(
@@ -568,7 +580,7 @@ fn opencode_refuses_preexisting_result_files_before_spawning() {
         input: &input,
         prompt: "Reply READY",
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     };
     let plan = Plan::build(&ctx, &root.join("managed")).unwrap();
@@ -843,7 +855,8 @@ esac
         executable(root, "fake-opencode", &script)
     }
 
-    fn context<'a>(&'a self, bindings: &'a [secret::BoundSecret]) -> LaunchContext<'a> {
+    fn context<'a>(&'a self, bindings: &[(&str, &str)]) -> LaunchContext<'a> {
+        let bound = bindings.iter().map(|&(k, v)| binding(k, v)).collect();
         LaunchContext {
             bin: self.bin.to_str().unwrap(),
             seat: &self.seat,
@@ -851,12 +864,12 @@ esac
             workdir: self.root.to_str().unwrap(),
             input: &self.input,
             session: None,
-            bindings,
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(bound),
             idempotency_key: None,
         }
     }
 
-    fn stage_warm(&self, bindings: &[secret::BoundSecret]) -> Plan {
+    fn stage_warm(&self, bindings: &[(&str, &str)]) -> Plan {
         let _ = fs::remove_file(&self.run_log);
         let ctx = self.context(bindings);
         let mut plan = Plan::build(&ctx, &self.root.join("managed")).unwrap();
@@ -940,7 +953,7 @@ fn opencode_post_turn_decline_refuses_masked_retraction_or_decline_token() {
     // A secret binding masking either the retraction row (offered id) or the
     // post-turn decline token starts cold before spawn and records why.
     for (name, value) in [("OFFERED", RESUME_ID), ("TOKEN", "instance-changed")] {
-        let bindings = [binding(name, value)];
+        let bindings = [(name, value)];
         let mut plan = fixture.stage_warm(&bindings);
         let masked_ctx = fixture.context(&bindings);
         let mut rows = Vec::new();
@@ -1016,7 +1029,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
         target.as_ref(),
         ctx.input,
         false,
-        ctx.bindings,
+        &ctx.secrets.current(),
         true,
     )
     .unwrap_err();
@@ -1091,7 +1104,7 @@ fn opencode_incomplete_version_stderr_refuses_before_launch() {
         target.as_ref(),
         ctx.input,
         false,
-        ctx.bindings,
+        &ctx.secrets.current(),
         true,
     );
     let error = result.unwrap_err();
@@ -1108,7 +1121,7 @@ fn opencode_cold_config_warning_survives_a_masked_preflight_decline() {
     let fixture = PostTurnDeclineFixture::new();
     fs::write(fixture.root.join("pre-export-missing"), "").unwrap();
     fs::write(fixture.root.join("cold-run-warn"), "").unwrap();
-    for bindings in [vec![], vec![binding("TOKEN", "instance-changed")]] {
+    for bindings in [vec![], vec![("TOKEN", "instance-changed")]] {
         let plan = fixture.stage_warm(&bindings);
         let ctx = fixture.context(&bindings);
         let mut launches = Vec::new();
@@ -1189,7 +1202,7 @@ impl PostTurnDeclineFixture {
             target.as_ref(),
             ctx.input,
             false,
-            ctx.bindings,
+            &ctx.secrets.current(),
             true,
         )
     }

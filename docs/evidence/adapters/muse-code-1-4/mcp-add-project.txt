@@ -1,0 +1,2 @@
+Added MCP server `sentinel-project` to /var/tmp/probe-muse/work/mcp-user/.mcp.json.
+The change takes effect in new sessions.

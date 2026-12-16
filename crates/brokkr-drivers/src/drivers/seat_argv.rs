@@ -85,6 +85,14 @@ impl SlotGrammar {
                 effort_form: ValueForm::SeparateOnly,
                 extra: ExtraSlot::None,
             }),
+            AdapterKind::Muse => Some(Self {
+                long_model: Some(super::muse::MODEL_FLAG),
+                model_form: ValueForm::SeparateOnly,
+                short_model: ShortModel::None,
+                effort_flag: super::muse::EFFORT_FLAG,
+                effort_form: ValueForm::SeparateOnly,
+                extra: ExtraSlot::None,
+            }),
             AdapterKind::Pi => Some(Self {
                 long_model: Some(super::pi::MODEL_FLAG),
                 model_form: ValueForm::SeparateOnly,

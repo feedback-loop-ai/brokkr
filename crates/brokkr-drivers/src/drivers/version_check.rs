@@ -9,7 +9,7 @@
 //! [`assess_harness_versions`] rule answers
 //! [`VersionCompatibility::Incompatible`].
 
-use std::{collections::BTreeMap, ffi::OsString, path::Path};
+use std::{collections::BTreeMap, ffi::OsString, os::fd::BorrowedFd, path::Path};
 
 use brokkr_protocol::process::MonoInstant;
 
@@ -36,6 +36,13 @@ pub(crate) enum VersionProbeTarget<'a> {
         env: &'a BTreeMap<String, OsString>,
         args: &'a [&'a str],
         attempt_deadline: Option<MonoInstant>,
+    },
+    Isolated {
+        bin: &'a str,
+        workdir: &'a Path,
+        env: &'a BTreeMap<String, OsString>,
+        hints: spawn::Hints,
+        inherit: Option<BorrowedFd<'a>>,
     },
 }
 
@@ -103,6 +110,18 @@ impl<'a> VersionProbeTarget<'a> {
                     *attempt_deadline,
                 ))
             }
+            Self::Isolated {
+                bin,
+                workdir,
+                env,
+                hints,
+                inherit,
+            } => {
+                let command = [bin.to_string(), "--version".to_owned()];
+                ProbeOutcome::Inherited(spawn::observed_version_isolated(
+                    &command, workdir, env, bindings, *hints, *inherit,
+                ))
+            }
         }
     }
 }
@@ -139,6 +158,47 @@ pub(crate) fn check_launch_version(
     )
 }
 
+enum MaskSource<'a> {
+    Static(&'a [secret::BoundSecret]),
+    Live(&'a AttemptSecrets),
+}
+
+impl MaskSource<'_> {
+    fn probe(
+        &self,
+        target: &VersionProbeTarget<'_>,
+        probe_clean: spawn::CleanVersionProbeFn,
+    ) -> ProbeOutcome {
+        match self {
+            Self::Static(bindings) => target.probe_with(bindings, probe_clean),
+            Self::Live(secrets) => target.probe_with(&secrets.current(), probe_clean),
+        }
+    }
+
+    fn mask_text(&self, text: &str) -> String {
+        match self {
+            Self::Static(bindings) => secret::mask_projected(text, bindings),
+            Self::Live(secrets) => secret::mask_projected(text, &secrets.current()),
+        }
+    }
+
+    fn mask_opencode(&self, err: crate::adapters::opencode::TurnError) -> DriverError {
+        match self {
+            Self::Static(bindings) => super::opencode::masked_turn(err, bindings),
+            Self::Live(secrets) => super::opencode::masked_turn(err, &secrets.current()),
+        }
+    }
+}
+
+struct LaunchVersionRequest<'a> {
+    harness: &'static str,
+    target: Option<&'a VersionProbeTarget<'a>>,
+    input: &'a Value,
+    probe: bool,
+    qualifies_rejoin: bool,
+    probe_clean: spawn::CleanVersionProbeFn,
+}
+
 pub(crate) fn check_launch_version_with(
     harness: &'static str,
     target: Option<&VersionProbeTarget<'_>>,
@@ -149,13 +209,15 @@ pub(crate) fn check_launch_version_with(
     probe_clean: spawn::CleanVersionProbeFn,
 ) -> Result<Option<String>, DriverError> {
     check_launch_version_core(
-        harness,
-        target,
-        input,
-        probe,
-        qualifies_rejoin,
-        || bindings.to_vec(),
-        probe_clean,
+        &LaunchVersionRequest {
+            harness,
+            target,
+            input,
+            probe,
+            qualifies_rejoin,
+            probe_clean,
+        },
+        MaskSource::Static(bindings),
     )
 }
 
@@ -172,45 +234,41 @@ pub(crate) fn check_launch_version_with_secrets(
     probe_clean: spawn::CleanVersionProbeFn,
 ) -> Result<Option<String>, DriverError> {
     check_launch_version_core(
-        harness,
-        target,
-        input,
-        probe,
-        qualifies_rejoin,
-        || secrets.current(),
-        probe_clean,
+        &LaunchVersionRequest {
+            harness,
+            target,
+            input,
+            probe,
+            qualifies_rejoin,
+            probe_clean,
+        },
+        MaskSource::Live(secrets),
     )
 }
 
 fn check_launch_version_core(
-    harness: &'static str,
-    target: Option<&VersionProbeTarget<'_>>,
-    input: &Value,
-    probe: bool,
-    qualifies_rejoin: bool,
-    current_bindings: impl Fn() -> Vec<secret::BoundSecret>,
-    probe_clean: spawn::CleanVersionProbeFn,
+    req: &LaunchVersionRequest<'_>,
+    source: MaskSource<'_>,
 ) -> Result<Option<String>, DriverError> {
-    if probe {
+    if req.probe {
         // Probe starts (`EngineMessage::Start { probe: Some(_), .. }`, as
         // `brokkr probe harness` uses) are never refused by this check so
         // re-measuring a new major version stays possible.
         return Ok(None);
     }
-    let Some(target) = target else {
+    let Some(target) = req.target else {
         return Ok(None);
     };
-    let edge = mcp::Edge::new(input);
+    let edge = mcp::Edge::new(req.input);
     let measured = edge
         .sealed()
         .and_then(|res| res.as_ref().ok())
         .map(|sealed| sealed.isolation.measured_versions.as_slice())
         .unwrap_or_default();
-    if measured.is_empty() && !qualifies_rejoin {
+    if measured.is_empty() && !req.qualifies_rejoin {
         return Ok(None);
     }
-    let bindings = current_bindings();
-    let observed = match target.probe_with(&bindings, probe_clean) {
+    let observed = match source.probe(target, req.probe_clean) {
         ProbeOutcome::Inherited(version) => version,
         ProbeOutcome::Clean(spawn::CleanVersionProbe::NotSpawned) => None,
         ProbeOutcome::Clean(spawn::CleanVersionProbe::StderrCaptureFailed(err)) => {
@@ -221,7 +279,7 @@ fn check_launch_version_core(
         }
         ProbeOutcome::Clean(spawn::CleanVersionProbe::Spawned { version, stderr }) => {
             crate::adapters::opencode::check_logs(stderr.bytes(), false)
-                .map_err(|error| super::opencode::masked_turn(error, &current_bindings()))?;
+                .map_err(|err| source.mask_opencode(err))?;
             if !matches!(stderr.end(), StderrEnd::Eof) {
                 return Err(DriverError::OpencodeVersionStderr);
             }
@@ -234,11 +292,10 @@ fn check_launch_version_core(
     let (verdict, incompatible) =
         assess_harness_versions(&observed, measured.iter().map(String::as_str));
     if verdict == VersionCompatibility::Incompatible {
-        let mask_bindings = current_bindings();
         return Err(DriverError::IncompatibleHarnessVersion {
-            harness,
-            observed: secret::mask_projected(&observed, &mask_bindings),
-            measured: secret::mask_projected(&incompatible.join(", "), &mask_bindings),
+            harness: req.harness,
+            observed: source.mask_text(&observed),
+            measured: source.mask_text(&incompatible.join(", ")),
         });
     }
     Ok(Some(observed))

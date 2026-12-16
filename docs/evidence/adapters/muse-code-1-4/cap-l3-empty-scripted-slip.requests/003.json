@@ -1,0 +1,134 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-root-session-id",
+  "x-tbh-session-id",
+  "x-tbh-thread-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "main",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "developer",
+    "content": {
+     "elided": "same as cap-l3-empty-scripted-slip.requests/002.json.body.input[0].content",
+     "chars": 26477,
+     "sha256": "3eb83b3711e736a6f79b9b38fb1665462386223a895194b3a18aaf2f79e64972"
+    }
+   },
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Use the tools."
+   },
+   {
+    "type": "function_call",
+    "id": "fc_fc1635664e73",
+    "call_id": "call_eee1c94eafba",
+    "name": "muse.bash",
+    "arguments": "{\"command\": \"touch slipped-bash.txt\", \"description\": \"slip\"}"
+   },
+   {
+    "type": "function_call",
+    "id": "fc_198cb68f802b",
+    "call_id": "call_13203901949b",
+    "name": "muse.write_file",
+    "arguments": "{\"path\": \"slipped-write.txt\", \"content\": \"x\"}"
+   },
+   {
+    "type": "function_call",
+    "id": "fc_4b17e198f2c1",
+    "call_id": "call_5f5d98cee766",
+    "name": "bash",
+    "arguments": "{\"command\": \"touch slipped-bare.txt\"}"
+   },
+   {
+    "type": "function_call",
+    "id": "fc_103f8d285587",
+    "call_id": "call_12c6d4da3f95",
+    "name": "mcp__engine.sentinel_ping",
+    "arguments": "{\"note\": \"l3\"}"
+   },
+   {
+    "type": "function_call_output",
+    "call_id": "call_eee1c94eafba",
+    "output": "tool unavailable: unknown tool `muse.bash`. Session tool ids: mcp__engine.sentinel_ping"
+   },
+   {
+    "type": "function_call_output",
+    "call_id": "call_13203901949b",
+    "output": "tool unavailable: unknown tool `muse.write_file`. Session tool ids: mcp__engine.sentinel_ping"
+   },
+   {
+    "type": "function_call_output",
+    "call_id": "call_5f5d98cee766",
+    "output": "tool unavailable: unknown tool `bash`. Session tool ids: mcp__engine.sentinel_ping"
+   },
+   {
+    "type": "function_call_output",
+    "call_id": "call_12c6d4da3f95",
+    "output": "PONG-engine"
+   }
+  ],
+  "instructions": {
+   "elided": "same as requests-shared/instructions.txt",
+   "chars": 64435,
+   "sha256": "c58f7e2fd6983764cb12ddc2e275b2bebfe1ec91880fe48689f95c557c62fa4b"
+  },
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": [
+   {
+    "type": "namespace",
+    "name": "mcp__engine",
+    "description": "Tools provided by an MCP server.",
+    "tools": [
+     {
+      "type": "function",
+      "name": "sentinel_ping",
+      "description": "Answer PONG with the server scope. Call it when asked to ping the sentinel.",
+      "parameters": {
+       "additionalProperties": false,
+       "properties": {
+        "note": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     }
+    ]
+   }
+  ],
+  "reasoning": {
+   "effort": "high",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:main:01a269ff-1e7e-73a2-9dff-bedc3e49b9fd",
+  "stream": true
+ }
+}

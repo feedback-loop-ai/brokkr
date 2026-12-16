@@ -1,0 +1,4 @@
+error: unexpected argument '--no-such-flag' found
+
+  tip: to pass '--no-such-flag' as a value, use '-- --no-such-flag'
+usage: muse exec [OPTIONS] [PROMPT] (run `muse exec --help` for options)

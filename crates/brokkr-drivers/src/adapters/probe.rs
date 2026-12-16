@@ -150,39 +150,58 @@ pub(crate) fn model_flag(kind: AdapterKind) -> Option<&'static str> {
         .next()
 }
 
+/// One probe invocation's settled outcome for [`report_answer`].
+pub(super) struct ProbeReport {
+    pub(super) effect_id: String,
+    pub(super) attempt_id: String,
+    pub(super) answer: Option<Value>,
+    pub(super) refusal: Option<crate::PreSessionRefusal>,
+    pub(super) began_work: bool,
+    pub(super) exit_code: i32,
+    pub(super) launch: super::LaunchTerminal,
+}
+
 /// Report a probe's one answer, or its typed refusal, or say it has
 /// neither. The answer is the checkpoint the model-output event emitted;
 /// `accepted` alone is never one (decision 0103 ruling 4(a)). A refusal
-/// before any answer travels exactly as an ordinary attempt's does, so a
-/// rate-limited probe is not erased into "no answer" (decision 0103
-/// ruling 1(a)).
+/// before any answer travels through the same refusal-to-start check as an
+/// ordinary attempt (decision 0103 ruling 1(a)), so a child ended by a
+/// signal without an answer parks as lost rather than returning a typed
+/// refusal.
 pub(super) fn report_answer(
     send: &mut impl FnMut(crate::Body),
     kind: AdapterKind,
     bindings: &[crate::secret::BoundSecret],
-    effect_id: String,
-    attempt_id: String,
-    answer: Option<Value>,
-    refusal: Option<crate::PreSessionRefusal>,
+    report: ProbeReport,
 ) {
-    match answer {
+    if report.answer.is_none() && super::lost::by_signal(report.exit_code) {
+        return;
+    }
+    let refusal = super::lost::refusal_to_start(
+        report.refusal,
+        report.began_work,
+        || false,
+        report.exit_code,
+        report.launch,
+    );
+    match report.answer {
         Some(answer) => {
             let row = seat_row(kind, bindings, &answer);
             send(crate::Body::Accepted {
-                effect_id: effect_id.clone(),
-                attempt_id: attempt_id.clone(),
+                effect_id: report.effect_id.clone(),
+                attempt_id: report.attempt_id.clone(),
                 session_ref: None,
                 idempotency_key: None,
             });
             send(crate::Body::Checkpoint {
-                effect_id: effect_id.clone(),
-                attempt_id: attempt_id.clone(),
+                effect_id: report.effect_id.clone(),
+                attempt_id: report.attempt_id.clone(),
                 data: row.clone(),
             });
             send(crate::Body::Result {
                 refusal: None,
-                effect_id,
-                attempt_id,
+                effect_id: report.effect_id,
+                attempt_id: report.attempt_id,
                 status: crate::ResultStatus::Succeeded,
                 result: Some(row),
                 error: None,
@@ -190,8 +209,8 @@ pub(super) fn report_answer(
         }
         None => send(crate::Body::Result {
             refusal,
-            effect_id,
-            attempt_id,
+            effect_id: report.effect_id,
+            attempt_id: report.attempt_id,
             status: crate::ResultStatus::Failed,
             result: None,
             error: Some("probe ended without an answer".into()),

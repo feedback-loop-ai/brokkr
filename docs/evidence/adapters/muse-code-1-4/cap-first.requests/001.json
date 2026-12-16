@@ -1,0 +1,14 @@
+{
+ "method": "GET",
+ "path": "/muse-code/models",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "host",
+  "user-agent",
+  "x-client-id"
+ ],
+ "content_type": null,
+ "body": null
+}

@@ -886,6 +886,7 @@ pub(super) fn spawn_site_by(
     door: Option<Door<'_>>,
 ) -> Result<(DriverProcess, Value), Unspawned> {
     let mut input = checked_input(bundle, spawn, input, door)?;
+    deadline.seal_lock(&spawn.argv, &mut input);
     let process = spawned(spawn, workdir, deadline, door)?;
     if kill::receives_attempt_deadline(spawn) {
         kill::attach_attempt_deadline(&mut input, process.deadline_mono_ms());

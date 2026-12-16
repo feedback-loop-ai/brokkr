@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -260,6 +260,37 @@ pub(crate) fn observed_version_clean(
     )
 }
 
+/// Probe a clean-environment binary with explicit CPU-hint policy and an
+/// optional inherited descriptor (used by Muse so the login lock stays held
+/// across `--version`).
+pub(crate) fn observed_version_isolated(
+    command: &[String],
+    workdir: &Path,
+    env: &BTreeMap<String, OsString>,
+    bindings: &[secret::BoundSecret],
+    hints: super::Hints,
+    inherit: Option<BorrowedFd<'_>>,
+) -> Option<String> {
+    probe_version_with(
+        || {
+            let mut builder = harness_command_clean(command, workdir, env, bindings)?;
+            super::attach_inherit(&mut builder, inherit);
+            Ok(builder)
+        },
+        VersionProbeLimits::DEFAULT,
+        |builder| {
+            run_with_cpu_budget(
+                builder,
+                hints,
+                CpuBudget::detect,
+                budget_with_affinity,
+                crate::process::spawned::spawn,
+            )
+            .ok()
+        },
+    )
+}
+
 pub(crate) type CleanVersionProbeFn = fn(
     &[String],
     &Path,
@@ -293,6 +324,7 @@ pub(crate) fn observed_version_clean_with(
             Stdio::null(),
             Stdio::piped(),
             spawn_stderr,
+            super::Hints::Apply,
         ) {
             Ok(pair) => pair,
             Err(Unstarted::Stderr(err)) => return CleanVersionProbe::StderrCaptureFailed(err),
@@ -340,6 +372,7 @@ pub(crate) fn observed_version_with(
         |builder| {
             run_with_cpu_budget(
                 builder,
+                super::Hints::Apply,
                 detect,
                 with_affinity,
                 crate::process::spawned::spawn,

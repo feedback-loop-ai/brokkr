@@ -181,6 +181,24 @@ fn opencode_refuses_to_emit_a_masked_decline() {
     assert_eq!(rows[0]["resume_refusal"], "unsupported-resume");
 }
 
+fn empty_ctx<'a>(
+    bin: &'a str,
+    seat: &'a crate::drivers::SeatArgv,
+    workdir: &'a str,
+    input: &'a serde_json::Value,
+) -> LaunchContext<'a> {
+    LaunchContext {
+        bin,
+        seat,
+        prompt: "p",
+        workdir,
+        input,
+        session: None,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+        idempotency_key: None,
+    }
+}
+
 fn emit_decline(
     bindings: &[secret::BoundSecret],
     rows: &mut Vec<serde_json::Value>,
@@ -231,16 +249,7 @@ fn export_bytes_with_bounds_stdout_size_and_time() {
 printf '0123456789abcdef'
 ",
     );
-    let ctx = LaunchContext {
-        bin: &big,
-        seat: &seat,
-        prompt: "p",
-        workdir: root.to_str().unwrap(),
-        input: &input,
-        session: None,
-        bindings: &[],
-        idempotency_key: None,
-    };
+    let ctx = empty_ctx(&big, &seat, root.to_str().unwrap(), &input);
     let err = export_bytes_with(
         &plan,
         &ctx,
@@ -635,7 +644,7 @@ fn verify_post_turn_retracts_even_if_decline_row_fails_to_publish() {
         workdir: root.to_str().unwrap(),
         input: &input,
         session: None,
-        bindings: &bindings,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),
         idempotency_key: None,
     };
     let fold = Fold {
@@ -682,16 +691,7 @@ fn export_deadline_clears_recorded_exports_and_clamps_to_attempt_budget() {
 exec sleep 30
 ",
     );
-    let ctx = LaunchContext {
-        bin: &hung,
-        seat: &seat,
-        prompt: "p",
-        workdir: root.to_str().unwrap(),
-        input: &input,
-        session: None,
-        bindings: &[],
-        idempotency_key: None,
-    };
+    let ctx = empty_ctx(&hung, &seat, root.to_str().unwrap(), &input);
     let started = MonoInstant::now();
     let attempt_end = started.saturating_add(Duration::from_millis(200));
     let err = export_bytes(&plan, &ctx, "ses_1", Some(attempt_end)).unwrap_err();
@@ -733,16 +733,7 @@ fn ten_second_attempt_spawns_export_within_remaining_budget_minus_reserve() {
         ),
     );
     let input = json!({});
-    let ctx = LaunchContext {
-        bin: &fast_export,
-        seat: &seat,
-        prompt: "p",
-        workdir: root.to_str().unwrap(),
-        input: &input,
-        session: None,
-        bindings: &[],
-        idempotency_key: None,
-    };
+    let ctx = empty_ctx(&fast_export, &seat, root.to_str().unwrap(), &input);
 
     // Simulate a 10 s attempt with 8.8 s already spent in the turn (1.2 s left
     // before the watchdog). With the fixed 500 ms reserve (not a 2 s reserve),

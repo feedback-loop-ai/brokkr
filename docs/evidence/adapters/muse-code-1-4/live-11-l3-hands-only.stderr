@@ -1,0 +1,2 @@
+muse: workspace root: /var/tmp/probe-muse/work/live-l3 (cwd default)
+muse: workspace trust: trusted source=run-flag

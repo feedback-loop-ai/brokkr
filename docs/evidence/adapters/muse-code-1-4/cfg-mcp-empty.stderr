@@ -1,0 +1,2 @@
+muse: -c mcpServers: refusing run: address one server (`mcpServers.<name>`) or field, never the whole map (see `--help` for the -c/--config shape)
+usage: muse exec [OPTIONS] [PROMPT] (run `muse exec --help` for options)

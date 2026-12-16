@@ -862,3 +862,20 @@ fn a_row_that_cannot_be_read_after_the_open_is_returned() {
     let error = signal_with(positive(7), &id, proc.path(), open_null(), |_, _| Ok(())).unwrap_err();
     assert_eq!(error.raw_os_error(), Some(libc::EISDIR));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn own_tree_settled_requires_a_clean_walk_with_no_descendants() {
+    let empty = tree_proc(500, &[], 0);
+    assert!(own_tree_settled_in(empty.path(), 500));
+
+    let with_child = tree_proc(500, &[(501, 500)], 0);
+    assert!(!own_tree_settled_in(with_child.path(), 500));
+
+    // A vanished child leaves only the root row, but doubt makes it unsettled.
+    std::fs::remove_dir_all(with_child.path().join("501")).unwrap();
+    assert!(!own_tree_settled_in(with_child.path(), 500));
+
+    let missing = tempfile::tempdir().unwrap();
+    assert!(!own_tree_settled_in(missing.path(), 500));
+}

@@ -1,0 +1,2 @@
+--permission-profile cannot be used with --approval-mode.
+usage: muse exec [OPTIONS] [PROMPT] (run `muse exec --help` for options)

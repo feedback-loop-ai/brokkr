@@ -211,8 +211,8 @@ What a driver has to do to participate:
   what a handle is, will correlate it, and will decide it — including
   deciding to decline it and say why. Claude, Lanetally, Codex, Dsh, OpenCode,
   Agy and pi advertise receipt. Actual rejoin requires a supported shape.
-  Exec, Qoder and Grok Build have no resume receipt and refuse an offer
-  before start.
+  Exec, Qoder, Grok Build and Muse Code have no resume receipt and refuse an
+  offer before start.
 - **Rejoin that session itself.** What you resume is your provider's own
   session, by the id you captured — never a fork, a copy, or a new
   session seeded with the old transcript. A session belongs to the

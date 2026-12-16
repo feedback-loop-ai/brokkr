@@ -56,5 +56,6 @@ pub(crate) fn serving_command(
         ServingShape::Agy => Err(RebuildRefusal::UnmodelledAgy),
         ServingShape::Pi => Err(RebuildRefusal::UnmodelledPi),
         ServingShape::Grok => Err(RebuildRefusal::UnmodelledGrok),
+        ServingShape::Muse => Err(RebuildRefusal::UnmodelledMuse),
     }
 }

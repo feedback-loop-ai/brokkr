@@ -257,6 +257,9 @@ pub enum RebuildRefusal {
     /// Pi composes its whole command in the driver.
     #[error("a pi command, which no modelled grammar reads back")]
     UnmodelledPi,
+    /// Muse composes its whole command in the driver.
+    #[error("a muse command, which no modelled grammar reads back")]
+    UnmodelledMuse,
 }
 
 #[cfg(test)]

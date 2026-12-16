@@ -94,9 +94,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"a
             .to_string()
         }
         AdapterKind::Dsh => dsh_probe_answer_script(),
-        AdapterKind::Lanetally | AdapterKind::Qoder | AdapterKind::Opencode | AdapterKind::Pi | AdapterKind::Grok | AdapterKind::Agy | AdapterKind::Exec => {
-            unreachable!("the probe answers on claude, codex and dsh")
-        }
+        other => unreachable!("the probe answers on claude, codex and dsh, got {other:?}"),
     };
     format!(
         "{head}while [ ! -f '{}' ]; do sleep 0.02; done\n",
@@ -172,6 +170,7 @@ fn a_probe_that_answers_then_hangs_reports_its_answer() {
             | AdapterKind::Opencode
             | AdapterKind::Pi
             | AdapterKind::Grok
+            | AdapterKind::Muse
             | AdapterKind::Agy
             | AdapterKind::Exec => {
                 unreachable!("the probe answers on claude, codex and dsh")
@@ -236,6 +235,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"a
             | AdapterKind::Opencode
             | AdapterKind::Pi
             | AdapterKind::Grok
+            | AdapterKind::Muse
             | AdapterKind::Agy
             | AdapterKind::Exec => {
                 unreachable!("the stop's stderr is proven on claude and codex")
@@ -1272,4 +1272,33 @@ fn claude_refusal_attribution_reads_only_the_long_model_flag() {
             (RefusalClass::RateLimit, "claude", route)
         );
     }
+}
+
+#[test]
+fn probe_report_answer_parks_as_lost_when_signalled_without_answer() {
+    let mut messages = Vec::new();
+    let refusal = crate::PreSessionRefusal::from_parts(
+        RefusalClass::Other,
+        "provider refused".into(),
+        Some(400),
+        None,
+    );
+    probe::report_answer(
+        &mut |body| messages.push(body),
+        AdapterKind::Muse,
+        &[],
+        probe::ProbeReport {
+            effect_id: "e1".into(),
+            attempt_id: "a1".into(),
+            answer: None,
+            refusal: Some(refusal),
+            began_work: false,
+            exit_code: -1,
+            launch: LaunchTerminal::Cold,
+        },
+    );
+    assert!(
+        messages.is_empty(),
+        "signalled probe without an answer must send no result: {messages:?}"
+    );
 }

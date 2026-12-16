@@ -264,6 +264,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0166](0166-pi-google-ai-ultra.md) | Boxed pi seats on Google AI Ultra | Provisional Gemini 4 pins, private OAuth entry staging and plan allowance refusal. | proposed | built |
 | [0171](0171-agy-driver-carries-unified-login-and-refuses-empty.md) | Agy driver carries unified login and refuses empty login files | For [#1720](https://github.com/feedback-loop-ai/brokkr/issues/1720): select the operator's non-empty `antigravity-oauth-token` or fallback `antigravity-oauth-token-unified` by metadata length alone (linked at `antigravity-oauth-token`), refuse empty or missing logins as `LaunchError::SignedOut` before creating an engine HOME, and keep the signed-out refusal within `REFUSAL_TEXT_LIMIT` behind any `NAMED` status. | proposed | built |
 | [0172](0172-grok-build-provisional-driver.md) | Grok Build is a provisional level-one harness | Isolated launch, terminal grant hook and served-model confirmation. | proposed | built |
+| [0173](0173-muse-provisional-driver.md) | Muse Code is a provisional level-one harness | Adds an unboxed driver, login interlock and post-turn shell and served-model checks. | proposed | built |
 
 ## Numbers without a decision
 
@@ -272,12 +273,8 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0024 | Reserved on 2026-09-01 for an OSS-core scope decision that was never written. Decision 0029 was renumbered off it, as its erratum records, and 0025 ruling 7 cites that unwritten ruling. |
 | 0097 | Claimed by the open PR #899 for "What ships is what verification passed and review judged", which has not landed on this branch. This story's decision was renumbered to 0098; this row goes when #899 lands. |
 | 0156 | Allocated to the open #1463 work (brokkr-server and an HTTPS store target), which has not landed on this branch. This row goes when #1463's decision lands. |
-| 0163 | Allocated to the open #1682 work (Muse), which has not landed on this branch. This row goes when #1682's decision lands. |
-| 0164 | Allocated to the open #1703 work (Pi Gemini), which has not landed on this branch. This row goes when #1703's decision lands. |
-| 0166 | Unused on this branch; this row goes when a decision holds 0166. |
 | 0163 | Claimed by the open #1088 branch (`0163-bind-gate-delta-carries-to-the-read.md`), which has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when #1088 lands. |
 | 0164 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
-| 0165 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
 | 0167 | Unused on this branch; this row goes when a decision holds 0167. |
 | 0168 | Unused on this branch; this row goes when a decision holds 0168. |
 | 0169 | Unused on this branch; this row goes when a decision holds 0169. |

@@ -1,0 +1,5 @@
+muse: workspace root: /var/tmp/probe-muse/work/ctx/ws (cwd default)
+muse: workspace trust: trusted source=run-flag
+muse: warning: rules file at /var/tmp/probe-muse/work/ctx/ws/CLAUDE.md is ignored this session because AGENTS.md takes precedence in that directory; merge still-applicable guidance into AGENTS.md or remove one of the two files
+muse: warning: rules file at /var/tmp/probe-muse/work/ctx/ws/.claude/CLAUDE.md is ignored this session because AGENTS.md takes precedence in that directory; merge still-applicable guidance into AGENTS.md or remove one of the two files
+muse: subscription allowance unavailable: the server sent no usage data (this can happen before your first use in a new window)

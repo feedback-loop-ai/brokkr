@@ -55,7 +55,7 @@ const OPAQUE_EXPECTED: Expected = Expected {
     sandbox: None,
 };
 
-const EXPECTED: [Expected; 10] = [
+const EXPECTED: [Expected; 11] = [
     Expected {
         kind: AdapterKind::Claude,
         name: "claude",
@@ -163,6 +163,12 @@ const EXPECTED: [Expected; 10] = [
         shape: Some(ServingShape::Grok),
         ..OPAQUE_EXPECTED
     },
+    Expected {
+        kind: AdapterKind::Muse,
+        name: "muse",
+        shape: Some(ServingShape::Muse),
+        ..OPAQUE_EXPECTED
+    },
 ];
 
 #[test]
@@ -181,6 +187,10 @@ fn descriptor_table_matches_every_adapter_kind_uniquely_and_in_order() {
             entry.command_name
         );
         assert_eq!(kind.command_name(), entry.command_name);
+        assert_eq!(
+            kind.requires_provisional_office(),
+            matches!(kind, AdapterKind::Grok | AdapterKind::Muse)
+        );
         assert_eq!(AdapterKind::parse(entry.command_name), Some(kind));
         assert_eq!(by_name(entry.command_name).map(|d| d.kind), Some(kind));
     }
@@ -283,11 +293,24 @@ fn unknown_harness_name_falls_back_to_opaque_defaults() {
 }
 
 #[test]
-fn grok_requires_an_office_even_before_adapter_data_is_loaded() {
+fn descriptor_provisional_binary_and_lock_fields_match_each_kind() {
     for &kind in AdapterKind::ALL {
+        let is_muse = kind == AdapterKind::Muse;
+        let is_provisional = matches!(kind, AdapterKind::Grok | AdapterKind::Muse);
         assert_eq!(
             kind.requires_provisional_office(),
-            kind == AdapterKind::Grok
+            is_provisional,
+            "{kind:?}"
+        );
+        assert_eq!(
+            kind.binary_flag(),
+            is_muse.then_some(crate::adapter_data::MUSE_BINARY_FLAG),
+            "{kind:?}"
+        );
+        assert_eq!(
+            kind.lock_deadline_key(),
+            is_muse.then_some(crate::adapter_data::MUSE_LOCK_DEADLINE),
+            "{kind:?}"
         );
     }
 }

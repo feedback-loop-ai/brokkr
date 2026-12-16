@@ -49,6 +49,8 @@ pub enum LibraryError {
     Invalid(String),
     #[error("{0}")]
     Charter(super::charter_data::CharterRefusal),
+    #[error(transparent)]
+    Provisional(#[from] crate::bundle::ProvisionalRefusal),
     #[error("{what} 'hands': {problem}")]
     Hands {
         what: String,

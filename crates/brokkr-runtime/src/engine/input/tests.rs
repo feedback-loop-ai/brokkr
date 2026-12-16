@@ -374,3 +374,60 @@ fn assert_kept_home(
         .join(crate::engine::SEAT_SCRATCH)
         .exists());
 }
+
+#[test]
+fn workspace_scratch_supplies_scratch_dir_and_default_profile_never_falls_back() {
+    use crate::bundle::{Invocation, SeatBody};
+    use brokkr_hands::hands::ContainerProfile;
+    use brokkr_protocol::adapter_data::AdapterKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let mut engine = engine_in(dir.path(), None, &repo);
+    let seat = engine.bundle.seats.get_mut("work").unwrap();
+    if let SeatBody::Invocation(Invocation::Single { command, .. }) = &mut seat.body {
+        *command = vec![
+            "/bin/brokkr".into(),
+            "driver".into(),
+            AdapterKind::Muse.command_name().into(),
+            "--".into(),
+        ];
+    } else {
+        panic!("expected single invocation work seat");
+    }
+    let without_scratch = engine
+        .seat_input(
+            &state(Some("work"), Cursor::RequestEffect),
+            "work",
+            "effect",
+        )
+        .unwrap();
+    assert_eq!(
+        without_scratch.get("scratch_dir"),
+        None,
+        "{without_scratch}"
+    );
+    assert!(!engine
+        .run_local()
+        .join(crate::engine::SEAT_SCRATCH)
+        .exists());
+
+    engine.set_container_profile(ContainerProfile {
+        workspace_scratch: Some(true),
+        ..ContainerProfile::default()
+    });
+    let with_scratch = engine
+        .seat_input(
+            &state(Some("work"), Cursor::RequestEffect),
+            "work",
+            "effect",
+        )
+        .unwrap();
+    let expected = crate::places::workspace_work_dir(&repo).join(crate::engine::SEAT_SCRATCH);
+    assert_eq!(
+        with_scratch["scratch_dir"].as_str(),
+        expected.to_str(),
+        "{with_scratch}"
+    );
+}

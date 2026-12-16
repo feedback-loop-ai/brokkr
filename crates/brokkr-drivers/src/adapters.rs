@@ -197,7 +197,7 @@ pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 /// knows what a handle is, correlates it, and decides whether to resume or
 /// decline based on its measured execution shape. Resuming model adapters
 /// declare receipt (#226).
-/// Qoder and Exec and Grok declare no `resume` receipt.
+/// Qoder and Exec and Grok and Muse declare no `resume` receipt.
 fn supports(kind: AdapterKind) -> Vec<String> {
     if Driver::of(kind).supports_resume() {
         vec!["resume".into()]
@@ -3638,7 +3638,7 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
 /// before it. Resuming drivers pass it to their launch.
-/// Qoder and Exec and Grok declare no `resume` receipt. `start::reoffered` refuses theirs.
+/// Qoder and Exec and Grok and Muse declare no `resume` receipt. `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(
     kind: AdapterKind,
@@ -3651,7 +3651,7 @@ fn run_seat(
     // was read. A refused read never reaches the closure: `run_seat_with`
     // fails the start before it invokes anything, so the empty default is
     // never launched (`a_current_override_that_is_not_unicode_runs_nothing`).
-    let pin = crate::overrides::read(Override::of_driver(kind));
+    let pin = crate::drivers::binary(kind, extra);
     let gate = pin.clone().map(drop);
     let binary = pin.unwrap_or_default();
     lost::answered(send, |mut send| {
@@ -3798,18 +3798,18 @@ fn run_seat_with(
     // rulings 1(a) and 4(a)).
     if probe {
         let bindings = secrets.current();
-        let Invocation {
-            answer, refusal, ..
-        } = invocation;
-        probe::report_answer(
-            send,
-            kind,
-            &bindings,
+        let began_work = checkpoints.began_work();
+        let refusal = masked_refusal(invocation.refusal, &bindings);
+        let report = probe::ProbeReport {
             effect_id,
             attempt_id,
-            answer,
-            masked_refusal(refusal, &bindings),
-        );
+            answer: invocation.answer,
+            refusal,
+            began_work,
+            exit_code: invocation.exit_code,
+            launch: invocation.launch,
+        };
+        probe::report_answer(send, kind, &bindings, report);
         return;
     }
     checkpoints.flush_held(&secrets, send);
@@ -4169,9 +4169,9 @@ fn serve_with(
 /// The adapter main loop over the process's stdio. On Linux the driver is its
 /// harness tree's subreaper, and its reaper starts first (#1133).
 pub fn serve(kind: AdapterKind, extra: Vec<String>, confine: Confine) -> std::io::Result<()> {
-    // The agy driver's gate mode answers one hook call and serves nothing.
-    if let Some(listed) = agy::gate_listed(kind, &extra) {
-        return agy::gate(listed, std::io::stdin().lock(), std::io::stdout());
+    // A hook invocation answers one call and serves no driver protocol.
+    if let Some(result) = start::hook(kind, &extra) {
+        return result;
     }
     #[cfg(target_os = "linux")]
     crate::process::reaper::start();

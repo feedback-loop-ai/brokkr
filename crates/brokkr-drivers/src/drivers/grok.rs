@@ -57,11 +57,12 @@ impl HarnessDriver for GrokDriver {
         plan: &'a Self::Plan,
         _ctx: &'a LaunchContext<'_>,
     ) -> Option<VersionProbeTarget<'a>> {
-        Some(VersionProbeTarget::Clean {
+        Some(VersionProbeTarget::Isolated {
             bin: &plan.argv[0],
             workdir: &plan.directory,
             env: &plan.env,
-            bindings: &[],
+            hints: crate::adapters::spawn::Hints::Apply,
+            inherit: None,
         })
     }
 
@@ -76,7 +77,14 @@ impl HarnessDriver for GrokDriver {
         let emit = &mut *run.emit;
         let read = |state: &mut fold::Fold, line: &[u8]| state.read(line, emit);
         let turn = streamed_lines(child, &mut fold, read, fold::Fold::observed_result)?;
-        settle(fold, &plan, &turn, ctx.input, ctx.bindings, run.emit)
+        settle(
+            fold,
+            &plan,
+            &turn,
+            ctx.input,
+            &ctx.secrets.current(),
+            run.emit,
+        )
     }
 }
 

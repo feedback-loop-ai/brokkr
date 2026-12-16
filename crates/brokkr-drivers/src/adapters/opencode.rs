@@ -325,6 +325,8 @@ fn run_turn(
         &plan.directory,
         &plan.env,
         &ctx.secrets.current(),
+        super::spawn::Hints::Apply,
+        None,
     )?;
     let mut fold = Fold {
         offered: Some(plan.session.clone()),
