@@ -73,10 +73,10 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
         &pad,
         &layer,
         &config,
+        &linked.join(".git"),
         &info,
         &wt_commondir,
         &wt_gitdir,
-        &linked.join(".git"),
         &home,
         &tmp,
     ];

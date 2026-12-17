@@ -48,7 +48,7 @@ pub fn refuse_active_content_filters(
         Err(SnapshotError::WorktreeConfigEnabled) => Err(ContentFilterError::WorktreeConfigEnabled),
         Err(SnapshotError::Pin(error)) => Err(ContentFilterError::Pin(error)),
         Err(
-            SnapshotError::NotRepository { .. }
+            error @ (SnapshotError::NotRepository { .. }
             | SnapshotError::NotRepositoryRoot { .. }
             | SnapshotError::HostConfigUnreadable { .. }
             | SnapshotError::InProgressOperation { .. }
@@ -58,9 +58,9 @@ pub fn refuse_active_content_filters(
             | SnapshotError::TempIndex { .. }
             | SnapshotError::IndexLocked { .. }
             | SnapshotError::IndexModified { .. }
-            | SnapshotError::HeadMoved { .. },
+            | SnapshotError::HeadMoved { .. }),
         ) => Err(ContentFilterError::Unreadable {
-            detail: "content-filter preflight could not read repository config".into(),
+            detail: error.to_string(),
         }),
     }
 }

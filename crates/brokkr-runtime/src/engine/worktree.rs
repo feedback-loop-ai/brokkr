@@ -68,8 +68,25 @@ pub(super) fn read_tree(repo: &Path) -> TreeReading {
     read_tree_under(repo, HandsBoundary::Namespace)
 }
 
+#[cfg(test)]
 pub(super) fn read_tree_under(repo: &Path, boundary: HandsBoundary) -> TreeReading {
     read_tree_with_excludes_under(repo, Untracked::AsConfigured, &[], boundary)
+}
+
+/// [`read_tree_under`] through an arm-time checkout pin: a replaced `.git`
+/// entry refuses with [`TreeReading::Refused`] before any status read.
+pub(super) fn read_tree_under_pinned(
+    repo: &Path,
+    boundary: HandsBoundary,
+    pinned: Option<&PinnedCheckout>,
+) -> TreeReading {
+    read_tree_with_pinned(
+        repo,
+        Untracked::AsConfigured,
+        &[],
+        GitTrust::for_boundary_and_excludes(boundary, &[]),
+        pinned,
+    )
 }
 
 /// Arm-time repository coordinates pinned onto subsequent engine Git commands
@@ -87,9 +104,15 @@ impl PinnedCheckout {
     }
 
     /// Refuse a close-time read when the checkout's `.git` entry is no longer
-    /// the arm-time entry (device, inode, and gitfile bytes).
-    pub(in crate::engine) fn verify_entry(&self) -> Result<(), CheckoutError> {
-        self.pins.verify_entry().map_err(|_| CheckoutError::Refused)
+    /// the arm-time entry (device, inode, and gitfile bytes), keeping the
+    /// typed [`GitPinError::EntryChanged`] reason for the park evidence.
+    pub(in crate::engine) fn verify_entry(&self) -> Result<(), GitPinError> {
+        self.pins.verify_entry()
+    }
+
+    /// The arm-time pins this close-time reader invokes.
+    pub(in crate::engine) fn pins(&self) -> &GitPins {
+        &self.pins
     }
 }
 
@@ -224,7 +247,7 @@ fn preflight_pinned_tree(
     trust: GitTrust,
     pinned: &PinnedCheckout,
 ) -> Result<(), CheckoutError> {
-    pinned.verify_entry()?;
+    pinned.verify_entry().map_err(|_| CheckoutError::Refused)?;
     let Some(toplevel) = pinned.toplevel() else {
         return Err(CheckoutError::Refused);
     };
@@ -314,8 +337,20 @@ pub(super) fn read_tree_with_excludes_under(
     excludes: &[String],
     boundary: HandsBoundary,
 ) -> TreeReading {
+    read_tree_with_excludes_under_pinned(repo, untracked, excludes, boundary, None)
+}
+
+/// [`read_tree_with_excludes_under`] through an arm-time checkout pin, so a
+/// close-time reader refuses a replaced `.git` entry through the one check.
+pub(super) fn read_tree_with_excludes_under_pinned(
+    repo: &Path,
+    untracked: Untracked,
+    excludes: &[String],
+    boundary: HandsBoundary,
+    pinned: Option<&PinnedCheckout>,
+) -> TreeReading {
     let trust = GitTrust::for_boundary_and_excludes(boundary, excludes);
-    read_tree_with_pinned(repo, untracked, excludes, trust, None)
+    read_tree_with_pinned(repo, untracked, excludes, trust, pinned)
 }
 
 fn read_tree_with_pinned(

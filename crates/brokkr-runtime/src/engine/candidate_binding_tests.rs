@@ -6,7 +6,9 @@ use super::*;
 use crate::engine::git_head;
 use crate::engine::tests::{engine, git_commit, single_body, state, CLASSES, DOCS_CLASS};
 use crate::engine::verdict::covered_tests::reviewing_on;
-use crate::engine::worktree::{git_candidate, git_dirty, GitCandidate};
+use crate::engine::worktree::{
+    git_candidate, git_dirty, read_tree_with_excludes_under, GitCandidate, Untracked,
+};
 use brokkr_core::decision::PhaseResult;
 use brokkr_core::fold::Cursor;
 use brokkr_core::policy::Machine;
@@ -557,7 +559,7 @@ fn verified_witness_check_refuses_aliased_subdir_of_corrupt_checkout() {
     std::os::unix::fs::symlink(&sub, &alias).unwrap();
 
     let no_witness = after_verify(&json!({"inputs": {}}));
-    let reading = candidate_reading(&alias, &[], HandsBoundary::Container);
+    let reading = candidate_reading(&alias, &[], HandsBoundary::Container, None);
     assert_eq!(reading, CandidateReading::Unreadable);
     assert_eq!(
         engine.check_verified_witness("ship", &no_witness, || reading),

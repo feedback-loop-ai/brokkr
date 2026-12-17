@@ -20,8 +20,8 @@ use serde_json::{json, Map, Value};
 use brokkr_hands::hands::HandsBoundary;
 
 use super::worktree::{
-    git_candidate_scoped, git_dirty_with_excludes_under, read_tree_with_excludes_under,
-    GitCandidate, GitTrust, TreeReading, Untracked,
+    git_candidate_scoped, git_dirty_with_excludes_under, read_tree_with_excludes_under_pinned,
+    GitCandidate, GitTrust, PinnedCheckout, TreeReading, Untracked,
 };
 use super::{artifact_failures, artifact_problem, phase_of, Engine, EngineError};
 use crate::bundle::{ExecutableBody, Invocation, Seat, SeatClass, REALM_FACTS};
@@ -173,7 +173,12 @@ impl Engine {
         let excludes = self.verified_scratch_excludes();
         match self.candidate_duty(phase, payload) {
             CandidateDuty::Bind => apply_bind_reading(
-                candidate_reading(&self.repo, excludes, self.hands_boundary()),
+                candidate_reading(
+                    &self.repo,
+                    excludes,
+                    self.hands_boundary(),
+                    self.span_pinned(),
+                ),
                 payload,
             ),
             CandidateDuty::Hold => self.hold_to_verified_candidate(phase, state, payload),
@@ -306,7 +311,12 @@ impl Engine {
     fn hold_to_verified_candidate(&self, phase: &str, state: &RunState, payload: &mut Value) {
         let check = self.check_verified_witness(phase, state, || {
             let excludes = self.verified_scratch_excludes();
-            candidate_reading(&self.repo, excludes, self.hands_boundary())
+            candidate_reading(
+                &self.repo,
+                excludes,
+                self.hands_boundary(),
+                self.span_pinned(),
+            )
         });
         apply_witness_check(check, payload);
     }
@@ -649,11 +659,15 @@ pub(super) fn candidate_reading(
     repo: &Path,
     excludes: &[String],
     boundary: HandsBoundary,
+    pinned: Option<&PinnedCheckout>,
 ) -> CandidateReading {
     let trust = GitTrust::for_boundary_and_excludes(boundary, excludes);
     candidate_reading_with(
-        || git_candidate_scoped(repo, trust),
-        || read_tree_with_excludes_under(repo, Untracked::All, excludes, boundary),
+        || match pinned {
+            Some(pinned) if pinned.verify_entry().is_err() => GitCandidate::UnreadableTree,
+            _ => git_candidate_scoped(repo, trust),
+        },
+        || read_tree_with_excludes_under_pinned(repo, Untracked::All, excludes, boundary, pinned),
     )
 }
 

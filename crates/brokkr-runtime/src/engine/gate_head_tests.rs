@@ -569,9 +569,13 @@ fn container_read_only_span_refuses_enclosing_linked_gitfile_mode_change() {
     let mut pointer = std::fs::read(&gitfile).unwrap();
     pointer.push(b'\n');
     std::fs::write(&gitfile, pointer).unwrap();
+    let changed = Some(format!(
+        "GATE-CHANGED-TREE {}",
+        json!({"entry_changed": gitfile.canonicalize().unwrap().display().to_string()})
+    ));
     assert_eq!(
         engine.check_gate_span(heads::Span::Effect, "linked-gitfile-content"),
-        refusal
+        changed
     );
 }
 
@@ -707,10 +711,11 @@ fn gate_span_refuses_content_filter_on_the_same_dot_git() {
 fn gate_span_refuses_replaced_dot_git_even_without_a_content_filter() {
     let (_dir, mut engine) =
         start_gate("mv .git .git-moved\ncp -r .git-moved .git\ntouch -d '+1 hour' base.txt");
+    let entry = engine.repo.canonicalize().unwrap().join(".git");
     let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
     assert_eq!(
         parked["evidence"],
-        json!({"end_unreadable": true, "start_unreadable": false}),
+        json!({"entry_changed": entry.display().to_string()}),
         "a replaced .git entry must refuse the close-time read"
     );
 }
@@ -725,14 +730,22 @@ fn gate_span_refuses_replaced_dot_git_and_never_runs_content_filter() {
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("marker");
     let commands = format!(
-        "mv .git .git-moved\n         cp -r .git-moved .git\n         cat >> .git/config <<'CFG'\n         [filter \"z\"]\n         \tclean = \"sh -c 'touch {marker}; cat'\"\n         CFG\n         printf '* filter=z\\n' > .git/info/attributes\n         touch -d '+1 hour' base.txt\n",
+        "mv .git .git-moved\n\
+         cp -r .git-moved .git\n\
+         cat >> .git/config <<'CFG'\n\
+         [filter \"z\"]\n\
+         \tclean = \"sh -c 'touch {marker}; cat'\"\n\
+         CFG\n\
+         printf '* filter=z\\n' > .git/info/attributes\n\
+         touch -d '+1 hour' base.txt\n",
         marker = marker.display()
     );
     let (dir, mut engine) = start_gate(&commands);
+    let entry = engine.repo.canonicalize().unwrap().join(".git");
     let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
     assert_eq!(
         parked["evidence"],
-        json!({"end_unreadable": true, "start_unreadable": false}),
+        json!({"entry_changed": entry.display().to_string()}),
         "a replaced .git entry must refuse the close-time read"
     );
     assert!(
@@ -740,6 +753,29 @@ fn gate_span_refuses_replaced_dot_git_and_never_runs_content_filter() {
         "the replaced .git config clean filter must never execute"
     );
     let _ = dir;
+}
+
+/// Commission 1088b16 item 2: a work span of an unboxed `ContainsWork` seat
+/// arms the `.git` entry identity too, so replacing `.git` and committing in
+/// the copy is a typed refusal, never `Completed`.
+#[test]
+fn contains_work_seat_cannot_replace_dot_git_and_commit() {
+    let (_dir, mut engine) = start(
+        single_body(editing(
+            "mv .git .git-moved\ncp -r .git-moved .git\n\
+             git commit -q --allow-empty -m moved",
+            "complete",
+        )),
+        GateAssessment::ContainsWork(crate::bundle::WorkSite::seat()),
+        true,
+    );
+    let entry = engine.repo.canonicalize().unwrap().join(".git");
+    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+    assert_eq!(
+        parked["evidence"],
+        json!({"entry_changed": entry.display().to_string()}),
+        "the replaced .git entry must refuse the work span's close"
+    );
 }
 
 #[test]

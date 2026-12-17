@@ -7,7 +7,7 @@ use brokkr_core::{EventEnvelope, EventType};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::super::worktree::{read_tree_under, TreeReading};
+use super::super::worktree::{read_tree_under_pinned, TreeReading};
 use super::super::{site_kinds, site_label};
 use super::record::{CarriedEntry, Head, PanelRecord, RetryArgs, Tag};
 use super::{CarryRefusal, Engine, ExecutableBody, Invocation, RecordId, Refusal, StepBody};
@@ -350,7 +350,7 @@ impl Engine {
             shape,
             attempts,
             head: Head::observe_under(&self.repo, self.hands_boundary()),
-            tree: read_tree_under(&self.repo, self.hands_boundary()),
+            tree: read_tree_under_pinned(&self.repo, self.hands_boundary(), self.span_pinned()),
             visit: state.visits.get(&phase).copied().unwrap_or_default(),
             phase,
             steps,

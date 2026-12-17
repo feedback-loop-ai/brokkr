@@ -14,10 +14,40 @@ use tempfile::{tempdir, tempdir_in, TempDir};
 use super::git::{local_branch_exists_with, resolve_base_commit_with, GitOutput};
 use super::{
     check_branch_available, check_branch_available_with, default_worktree_base,
-    default_worktree_root, probe_fs_kind, resolve_base_commit, resolve_worktree_root,
-    resolve_worktree_root_with, validate_worktree_root, validate_worktree_root_with,
-    worktree_path_for, BaseCommitError, FsKind, WorktreeBranchError, WorktreeRootRefusal,
+    default_worktree_root, probe_fs_kind, refuse_active_content_filters, resolve_base_commit,
+    resolve_worktree_root, resolve_worktree_root_with, validate_worktree_root,
+    validate_worktree_root_with, worktree_path_for, BaseCommitError, ContentFilterError, FsKind,
+    WorktreeBranchError, WorktreeRootRefusal,
 };
+use brokkr_hands::hands::HandsBoundary;
+
+/// Commission 1088b16 item 3: when the preflight cannot read repository
+/// config, ContentFilterError::Unreadable keeps Git's own words naming the
+/// file and line instead of a fixed sentence.
+#[test]
+fn content_filter_preflight_keeps_gits_config_error_words() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("bad-config");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    let mut config = std::fs::read_to_string(repo.join(".git/config")).unwrap();
+    config.push_str("\n[broken\n");
+    std::fs::write(repo.join(".git/config"), config).unwrap();
+
+    let error = refuse_active_content_filters(&repo, HandsBoundary::Namespace).unwrap_err();
+    let ContentFilterError::Unreadable { detail } = error else {
+        panic!("expected Unreadable, got {error:?}");
+    };
+    assert!(
+        detail.contains("bad config line") && detail.contains("config"),
+        "Git's own config error words must survive: {detail}"
+    );
+}
 
 fn persistent_tempdir() -> TempDir {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

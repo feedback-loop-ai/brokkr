@@ -1676,7 +1676,7 @@ fn served_outside(workdir: &Path, state: &Path, work: &Path, dir: &Path) {
 /// worktree is Git's own answer (#1091 ar7, B2), at the question that
 /// names it (commission 1088b15 item 3).
 #[test]
-fn a_run_state_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
+fn a_run_state_in_a_worktree_git_cannot_read_refuses_with_pin_words() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let work = dir.join("work");

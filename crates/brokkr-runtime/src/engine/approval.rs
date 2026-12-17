@@ -263,7 +263,12 @@ impl Engine {
             hook(&self.repo);
         }
         let excludes = self.verified_scratch_excludes();
-        let observed = candidate_reading(&self.repo, excludes, self.hands_boundary());
+        let observed = candidate_reading(
+            &self.repo,
+            excludes,
+            self.hands_boundary(),
+            self.span_pinned(),
+        );
         let matched = matches!(
             &observed,
             CandidateReading::Verified(live)
@@ -311,7 +316,12 @@ impl Engine {
         state: &RunState,
     ) -> Result<VerifiedCandidate, GateProblem<'a>> {
         let excludes = self.verified_scratch_excludes();
-        let live = candidate_reading(&self.repo, excludes, self.hands_boundary());
+        let live = candidate_reading(
+            &self.repo,
+            excludes,
+            self.hands_boundary(),
+            self.span_pinned(),
+        );
         let found = match &live {
             CandidateReading::Verified(candidate) => candidate.clone(),
             CandidateReading::Unclean

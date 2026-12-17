@@ -841,7 +841,7 @@ fn operated_bare_repository_refuses_candidate_and_ro_guard_never_no_commit() {
         GitCandidate::UnreadableTree
     );
     assert_eq!(
-        crate::engine::decide::candidate_reading(&bare, &[], HandsBoundary::Namespace),
+        crate::engine::decide::candidate_reading(&bare, &[], HandsBoundary::Namespace, None),
         crate::engine::decide::CandidateReading::Unreadable
     );
     // Read-only guard must refuse rather than taking an unscoped snapshot.
@@ -878,7 +878,7 @@ fn unborn_outer_repo_with_corrupt_inner_dot_git_through_alias_is_unreadable() {
         GitCandidate::UnreadableTree
     );
     assert_eq!(
-        crate::engine::decide::candidate_reading(&alias, &[], HandsBoundary::Namespace),
+        crate::engine::decide::candidate_reading(&alias, &[], HandsBoundary::Namespace, None),
         crate::engine::decide::CandidateReading::Unreadable
     );
 
@@ -1041,6 +1041,97 @@ fn adversarial_commondir_fsmonitor_layout_refuses_and_never_runs() {
     assert!(
         !cd_marker.exists(),
         "commondir fsmonitor hook must never run"
+    );
+}
+
+/// Commission 1088b16 item 2: an armed PanelSpan refuses at close when the
+/// checkout's `.git` entry was replaced, before reading either tree or head.
+/// Removing either `preflight_pinned_tree`'s or `git_head_pinned`'s entry
+/// check makes this assertion fail.
+#[test]
+fn panel_span_close_refuses_a_replaced_dot_git_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("panel-replaced-dot-git");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
+    let _head = git_commit(&repo, "base");
+    let mut span =
+        crate::engine::carry::record::PanelSpan::open_under(&repo, HandsBoundary::Namespace);
+    assert_eq!(span.tree.at_start, TreeReading::Clean);
+    assert!(span.head.at_start.is_some());
+
+    let moved = repo.join(".git-moved");
+    std::fs::rename(repo.join(".git"), &moved).unwrap();
+    assert!(Command::new("cp")
+        .arg("-a")
+        .arg(&moved)
+        .arg(repo.join(".git"))
+        .status()
+        .unwrap()
+        .success());
+
+    span.close_under(&repo, HandsBoundary::Namespace);
+    assert_eq!(
+        span.tree.at_end,
+        TreeReading::Refused,
+        "a replaced .git entry must refuse the close-time tree read"
+    );
+    assert_eq!(
+        span.head.at_end, None,
+        "a replaced .git entry must refuse the close-time head read"
+    );
+}
+
+/// Commission 1088b16 item 2: `read_private` runs the shared content-filter
+/// preflight before its private-index diff read; the configured clean filter
+/// never runs.
+#[test]
+fn read_private_preflights_content_filters_before_private_diff() {
+    use crate::engine::heads::tree::{read_private, PrivateTreeContext};
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("private-filter");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
+    let _head = git_commit(&repo, "base");
+    let marker = dir.path().join("private-filter-marker");
+    let clean = format!("sh -c 'touch \"{}\"; cat'", marker.display());
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["config", "filter.z.clean", &clean])
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(repo.join(".git/info/attributes"), "* filter=z\n").unwrap();
+    let tracked = std::fs::OpenOptions::new()
+        .write(true)
+        .open(repo.join("tracked.txt"))
+        .unwrap();
+    tracked
+        .set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+
+    let repo = repo.canonicalize().unwrap();
+    let git_dir = repo.join(".git");
+    let index_bytes = std::fs::read(git_dir.join("index")).unwrap();
+    let objects_dir = git_dir.join("objects");
+    let head = git_head(&repo).unwrap();
+    let ctx = PrivateTreeContext {
+        git_dir: &git_dir,
+        common_dir: &git_dir,
+        work_tree: &repo,
+        index_bytes: &index_bytes,
+        objects_dir: &objects_dir,
+        head_oid: &head,
+    };
+    assert!(
+        read_private(&ctx, GitTrust::Ownership).is_none(),
+        "read_private must refuse an active content filter"
+    );
+    assert!(
+        !marker.exists(),
+        "read_private's preflight must prevent the clean filter from running"
     );
 }
 
