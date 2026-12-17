@@ -56,12 +56,21 @@ pub struct GitPins {
     cwd: PathBuf,
     worktree: Option<PathBuf>,
     dirs: Option<(PathBuf, PathBuf)>,
+    /// For an unresolved pin, the directory `GIT_CEILING_DIRECTORIES` stops
+    /// Git before entering; `None` when the pin resolved the repository.
+    ceiling: Option<PathBuf>,
 }
 
 struct ExpectedCheckout {
     toplevel: PathBuf,
-    git_dir: PathBuf,
-    common_dir: PathBuf,
+    dirs: Option<(PathBuf, PathBuf)>,
+}
+
+/// What a physical `.git` entry names: usable directories, or a regular
+/// gitfile whose content Git itself will refuse.
+enum ClassifiedGitDirs {
+    Dirs(PathBuf, PathBuf),
+    UnusableGitFile(&'static str),
 }
 
 impl GitPins {
@@ -73,15 +82,27 @@ impl GitPins {
         let Some(expected) = expected_checkout(repo)? else {
             return Ok(Self::unresolved(repo));
         };
+        // Discover up to the enclosing checkout so Git can report its own
+        // refusal (for example dubious ownership), but never past it into an
+        // enclosing repository.
+        let ceiling = expected.toplevel.parent().map(Path::to_path_buf);
+        let Some((expected_git_dir, expected_common_dir)) = expected.dirs else {
+            // A regular `.git` file that names no usable directory is a
+            // gitfile Git itself treats as fatal (`invalid gitfile format` or
+            // `not a git repository`), never skipping upward past it. Left
+            // unresolved, the caller gets Git's own words; the ceiling still
+            // fences discovery at the enclosing checkout boundary.
+            return Ok(Self::unresolved_with_ceiling(repo, ceiling));
+        };
         let trust_repo = repo;
         let ask = |question: &str| ask_absolute(trust_repo, trust, question);
         let git_dir = ask("--git-dir")?;
         let common_dir = ask("--git-common-dir")?;
         let (Some(git_dir), Some(common_dir)) = (git_dir, common_dir) else {
-            return Ok(Self::unresolved(repo));
+            return Ok(Self::unresolved_with_ceiling(repo, ceiling));
         };
-        if !same_canonical(&git_dir, &expected.git_dir)
-            || !same_canonical(&common_dir, &expected.common_dir)
+        if !same_canonical(&git_dir, &expected_git_dir)
+            || !same_canonical(&common_dir, &expected_common_dir)
         {
             return Err(GitPinError::Refused {
                 path: repo.to_path_buf(),
@@ -102,6 +123,7 @@ impl GitPins {
             cwd: repo.to_path_buf(),
             worktree,
             dirs: Some((canonical_or(&git_dir), canonical_or(&common_dir))),
+            ceiling: None,
         })
     }
 
@@ -129,14 +151,20 @@ impl GitPins {
             cwd: cwd.to_path_buf(),
             worktree: worktree.map(Path::to_path_buf),
             dirs: Some((git_dir.to_path_buf(), common_dir.to_path_buf())),
+            ceiling: None,
         }
     }
 
     fn unresolved(repo: &Path) -> Self {
+        Self::unresolved_with_ceiling(repo, unresolved_ceiling(repo))
+    }
+
+    fn unresolved_with_ceiling(repo: &Path, ceiling: Option<PathBuf>) -> Self {
         Self {
             cwd: repo.to_path_buf(),
             worktree: None,
             dirs: None,
+            ceiling,
         }
     }
 
@@ -163,23 +191,27 @@ impl GitPins {
     pub(super) fn pin(&self, cmd: &mut Command) {
         if let Some((git_dir, common_dir)) = &self.dirs {
             pin_git_dirs(cmd, self.worktree.as_deref(), git_dir, common_dir);
-        } else {
-            pin_unresolved_ceiling(cmd, &self.cwd);
+        } else if let Some(ceiling) = &self.ceiling {
+            pin_unresolved_ceiling(cmd, ceiling);
         }
     }
 }
 
-/// Fence a genuinely unresolved invocation (outside any repository at
-/// resolution time) so Git cannot discover upward past the cwd if a `.git`
-/// entry appears after resolution. `GIT_CEILING_DIRECTORIES` splits on ':',
-/// so a parent path containing one cannot be spelled losslessly; there the
-/// resolver's own ancestor scan found no bounding `.git` at or above cwd and
-/// the ceiling is omitted rather than truncated.
-fn pin_unresolved_ceiling(cmd: &mut Command, cwd: &Path) {
-    let absolute = std::path::absolute(cwd).unwrap_or(cwd.to_path_buf());
-    let parent = absolute.parent().unwrap_or(&absolute);
-    if !parent.as_os_str().as_encoded_bytes().contains(&b':') {
-        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+/// The parent of `cwd` that an unresolved invocation may not ascend into.
+fn unresolved_ceiling(cwd: &Path) -> Option<PathBuf> {
+    let absolute = std::fs::canonicalize(cwd)
+        .or_else(|_| std::path::absolute(cwd))
+        .unwrap_or_else(|_| cwd.to_path_buf());
+    absolute.parent().map(Path::to_path_buf)
+}
+
+/// Fence an unresolved invocation so Git cannot discover upward past its
+/// boundary if the layout changes after resolution. `GIT_CEILING_DIRECTORIES`
+/// splits on ':', so a path containing one cannot be spelled losslessly; no
+/// truncated ceiling is set there.
+fn pin_unresolved_ceiling(cmd: &mut Command, ceiling: &Path) {
+    if !ceiling.as_os_str().as_encoded_bytes().contains(&b':') {
+        cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
     }
 }
 
@@ -268,6 +300,7 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
         cwd: repo.to_path_buf(),
         worktree: None,
         dirs: Some((canonical_repo.clone(), canonical_repo)),
+        ceiling: None,
     }))
 }
 
@@ -282,26 +315,36 @@ fn expected_checkout(repo: &Path) -> Result<Option<ExpectedCheckout>, GitPinErro
     else {
         return Ok(None);
     };
-    let (git_dir, common_dir) = expected_git_dirs(&toplevel)?;
-    Ok(Some(ExpectedCheckout {
-        toplevel,
-        git_dir,
-        common_dir,
-    }))
+    let dirs = match classify_git_dirs(&toplevel)? {
+        ClassifiedGitDirs::Dirs(git_dir, common_dir) => Some((git_dir, common_dir)),
+        ClassifiedGitDirs::UnusableGitFile(_) => None,
+    };
+    Ok(Some(ExpectedCheckout { toplevel, dirs }))
 }
 
 /// The canonical `(git_dir, common_dir)` named by the physical `.git` entry
 /// at `toplevel`, without asking Git: the one `.git` directory/gitfile
 /// classifier shared by [`GitPins::resolve`] and the read-only guard's
 /// expected-directory check. Refuses an entry it cannot classify (dangling
-/// symlink, FIFO, socket, other non-regular file, malformed gitfile) and a
-/// primary git directory that carries a `commondir` file.
+/// symlink, FIFO, socket, other non-regular file) and a primary git directory
+/// that carries a `commondir` file.
 pub fn expected_git_dirs(toplevel: &Path) -> Result<(PathBuf, PathBuf), GitPinError> {
+    match classify_git_dirs(toplevel)? {
+        ClassifiedGitDirs::Dirs(git_dir, common_dir) => Ok((git_dir, common_dir)),
+        ClassifiedGitDirs::UnusableGitFile(detail) => Err(GitPinError::Refused {
+            path: toplevel.join(".git"),
+            detail: detail.into(),
+        }),
+    }
+}
+
+fn classify_git_dirs(toplevel: &Path) -> Result<ClassifiedGitDirs, GitPinError> {
     let entry = toplevel.join(".git");
-    // `has_local_git` already bounded discovery at this entry. Any entry it
-    // bounds that cannot be classified must refuse here: falling through to
-    // an unpinned command would let Git skip it and discover upward into an
-    // enclosing repository (commission 1088b14 finding 2).
+    // `has_local_git` already bounded discovery at this entry. An entry it
+    // bounds that Git would skip and discover past (FIFO, socket, dangling
+    // symlink, any other non-regular file) must refuse here: falling through
+    // to an unpinned command would let Git discover upward into an enclosing
+    // repository (commission 1088b14 finding 2).
     let meta = match std::fs::metadata(&entry) {
         Ok(meta) => meta,
         Err(error) => {
@@ -314,7 +357,7 @@ pub fn expected_git_dirs(toplevel: &Path) -> Result<(PathBuf, PathBuf), GitPinEr
     if meta.is_dir() {
         let dir = canonical_dir(&entry)?;
         refuse_commondir_entry(&dir)?;
-        return Ok((dir.clone(), dir));
+        return Ok(ClassifiedGitDirs::Dirs(dir.clone(), dir));
     }
     if !meta.is_file() {
         return Err(GitPinError::Refused {
@@ -323,22 +366,20 @@ pub fn expected_git_dirs(toplevel: &Path) -> Result<(PathBuf, PathBuf), GitPinEr
         });
     }
     let Some(target_dir) = gitfile_target_dir(&entry) else {
-        return Err(GitPinError::Refused {
-            path: entry,
-            detail: "malformed or unreadable .git gitfile".into(),
-        });
+        return Ok(ClassifiedGitDirs::UnusableGitFile(
+            "malformed or unreadable .git gitfile",
+        ));
     };
     if !target_dir.is_dir() {
-        return Err(GitPinError::Refused {
-            path: entry,
-            detail: "gitfile target is not a directory".into(),
-        });
+        return Ok(ClassifiedGitDirs::UnusableGitFile(
+            "gitfile target is not a directory",
+        ));
     }
     if let Some(common) = linked_worktree_common(&target_dir, &entry)? {
-        return Ok((target_dir, common));
+        return Ok(ClassifiedGitDirs::Dirs(target_dir, common));
     }
     refuse_commondir_entry(&target_dir)?;
-    Ok((target_dir.clone(), target_dir))
+    Ok(ClassifiedGitDirs::Dirs(target_dir.clone(), target_dir))
 }
 
 fn canonical_dir(path: &Path) -> Result<PathBuf, GitPinError> {

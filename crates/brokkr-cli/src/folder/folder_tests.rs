@@ -663,18 +663,41 @@ fn a_repository_git_cannot_list_refuses_the_moves() {
     assert!(!out.status.success() && !said.is_empty(), "{out:?}");
     let refusal = refused(root);
     assert!(
+        matches!(refusal, FolderError::Untracked { verb: "ls-files", root: ref at, said: ref git } if at == root && *git == said)
+    );
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "git ls-files in {} failed, so the moves cannot tell what git tracks (decision 0083); \
+             nothing was opened: {said}",
+            root.display()
+        )
+    );
+}
+
+/// A repository whose pin is refused refuses the moves by name, never read
+/// as one that tracks nothing.
+#[test]
+fn a_repository_pin_refusal_refuses_the_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/commondir"), "evil\n").unwrap();
+    std::fs::create_dir(root.join(".forge")).unwrap();
+    let refusal = refused(&root);
+    assert!(
         matches!(
             refusal,
-            FolderError::Pin(brokkr_hands::hands::GitPinError::Refused { ref path, .. })
-                if *path == root.join(".git")
+            FolderError::Pin(brokkr_hands::hands::GitPinError::PrimaryCommonDir { ref path })
+                if *path == root.join(".git/commondir")
         ),
         "{refusal:?}"
     );
     assert_eq!(
         refusal.to_string(),
         format!(
-            "git repository pin refused at '{}': malformed or unreadable .git gitfile",
-            root.join(".git").display()
+            "primary git directory carries a commondir file at '{}'",
+            root.join(".git/commondir").display()
         )
     );
 }
