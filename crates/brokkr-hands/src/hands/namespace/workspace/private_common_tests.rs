@@ -201,10 +201,29 @@ fn workspace_box_mounts_private_common_dir_and_shared_objects_read_only() {
     // writable worktree is a read-only self bind, so the seat cannot replace
     // or re-point it.
     let gitfile = fx.wt_a.join(".git");
+    let gitfile_at = mounts
+        .iter()
+        .position(|(f, h, t)| f == "--ro-bind-fd" && h == &gitfile && t == &gitfile)
+        .unwrap_or_else(|| panic!("missing .git gitfile self bind: {mounts:?}"));
+    // Commission 1088b17 item 1: the scoped linked-worktree branch's git entry
+    // self bind precedes the private common store's mounts, and no later mount
+    // at or above the gitfile shadows it.
+    let store_at = mounts
+        .iter()
+        .position(|(f, h, t)| {
+            f == "--bind-fd" && h == &store.to_path_buf() && t == &store.to_path_buf()
+        })
+        .unwrap_or_else(|| panic!("missing private store bind: {mounts:?}"));
     assert!(
-        has("--ro-bind-fd", gitfile.clone(), gitfile),
-        "the worktree .git gitfile must be a read-only self bind: {mounts:?}"
+        gitfile_at < store_at,
+        "gitfile self bind must precede private store mounts: {mounts:?}"
     );
+    for (at, (flag, _, target)) in mounts.iter().enumerate().skip(gitfile_at + 1) {
+        assert!(
+            flag == "--tmpfs" || !(*target == gitfile || gitfile.starts_with(target.as_path())),
+            "mount {at} at or above the gitfile shadows mount {gitfile_at}: {mounts:?}"
+        );
+    }
 }
 
 #[test]

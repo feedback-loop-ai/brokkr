@@ -63,16 +63,6 @@ pub(super) enum Untracked {
     All,
 }
 
-#[cfg(test)]
-pub(super) fn read_tree(repo: &Path) -> TreeReading {
-    read_tree_under(repo, HandsBoundary::Namespace)
-}
-
-#[cfg(test)]
-pub(super) fn read_tree_under(repo: &Path, boundary: HandsBoundary) -> TreeReading {
-    read_tree_with_excludes_under(repo, Untracked::AsConfigured, &[], boundary)
-}
-
 /// [`read_tree_under`] through an arm-time checkout pin: a replaced `.git`
 /// entry refuses with [`TreeReading::Refused`] before any status read.
 pub(super) fn read_tree_under_pinned(
@@ -200,12 +190,30 @@ pub(super) fn resolve_checkout_pin(
         _ => CheckoutError::Refused,
     })?;
     if !pins.is_repository() {
+        // A local `.git` entry that exists while Git resolves no repository
+        // (for example a seat removed HEAD before the next span armed) arms
+        // as refused, never unchecked; only a path with no `.git` entry
+        // between it and the filesystem root arms unchecked.
+        if repo.exists() && has_dot_git_entry(repo) {
+            return Err(CheckoutError::Refused);
+        }
         return Ok(None);
     }
     if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none() {
         return Err(CheckoutError::Refused);
     }
     Ok(Some(PinnedCheckout { pins }))
+}
+
+/// Whether a physical `.git` entry stands at `repo` or any ancestor up to the
+/// filesystem root, whether or not Git can read it as a repository.
+fn has_dot_git_entry(repo: &Path) -> bool {
+    let absolute = std::fs::canonicalize(repo)
+        .or_else(|_| std::path::absolute(repo))
+        .unwrap_or_else(|_| repo.to_path_buf());
+    absolute
+        .ancestors()
+        .any(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
 }
 
 /// Resolve and verify the checkout's canonical `(toplevel, git_dir, common_dir)`
@@ -341,6 +349,7 @@ pub(super) fn read_tree_pinned(
 /// [`HandsBoundary::Container`] (#1570) or non-empty snapshot `excludes`. Any
 /// tracked modification, staged change, or non-excluded untracked file still
 /// reports [`TreeReading::Dirty`].
+#[cfg(test)]
 pub(super) fn read_tree_with_excludes_under(
     repo: &Path,
     untracked: Untracked,
@@ -566,13 +575,6 @@ fn command_stdout_bytes(mut cmd: Command) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-fn git_stdout(repo: &Path, args: &[&str], trust: GitTrust) -> Option<String> {
-    let mut cmd = git_command(repo, trust).ok()?;
-    cmd.args(args);
-    let out = command_stdout_bytes(cmd)?;
-    Some(String::from_utf8_lossy(&out).trim().to_string())
-}
-
 fn rev_parse_command(repo: &Path, specs: &[&str], trust: GitTrust) -> Result<Command, GitPinError> {
     let mut cmd = git_command(repo, trust)?;
     cmd.arg("rev-parse").args(specs);
@@ -626,17 +628,29 @@ fn is_not_a_git_repo(stderr: &[u8]) -> bool {
     fatal_line(stderr).is_some_and(|line| line.starts_with(b"fatal: not a git repository"))
 }
 
-fn rev_parse_output(
+fn rev_parse_output_full(
     repo: &Path,
-    specs: &[&str],
+    args: &[&str],
     trust: GitTrust,
 ) -> std::io::Result<std::process::Output> {
     // A std::io::Result is unavoidable for the spawn boundary; keep the
     // typed pin refusal inside the io::Error so callers can reach it by
     // source/downcast.
-    let mut cmd = rev_parse_command(repo, specs, trust).map_err(std::io::Error::other)?;
+    let mut cmd = git_command(repo, trust).map_err(std::io::Error::other)?;
+    cmd.args(args);
     cmd.env("LC_ALL", "C");
     cmd.output()
+}
+
+fn rev_parse_output(
+    repo: &Path,
+    specs: &[&str],
+    trust: GitTrust,
+) -> std::io::Result<std::process::Output> {
+    let mut args = Vec::with_capacity(specs.len() + 1);
+    args.push("rev-parse");
+    args.extend_from_slice(specs);
+    rev_parse_output_full(repo, &args, trust)
 }
 
 fn classify_local_toplevel(
@@ -675,28 +689,42 @@ fn classify_missing_git_dir(
     }
 }
 
-fn probe_git_presence(repo: &Path, trust: GitTrust) -> Option<MissingCandidateProbe> {
-    if let Some(expected_top) = nearest_enclosing_checkout(repo) {
-        classify_local_toplevel(
-            &expected_top,
-            rev_parse_output(repo, &["--show-toplevel"], trust),
-        )
-    } else {
-        classify_missing_git_dir(rev_parse_output(repo, &["--git-dir"], trust), false)
+fn probe_presence_with(
+    expected_top: Option<&Path>,
+    mut ask: impl FnMut(&[&str]) -> std::io::Result<std::process::Output>,
+) -> Option<MissingCandidateProbe> {
+    if let Some(expected_top) = expected_top {
+        return classify_local_toplevel(expected_top, ask(&["rev-parse", "--show-toplevel"]));
     }
+    classify_missing_git_dir(ask(&["rev-parse", "--git-dir"]), false)
 }
 
-fn probe_missing_candidate(repo: &Path, trust: GitTrust) -> MissingCandidateProbe {
-    if let Some(early) = probe_git_presence(repo, trust) {
-        return early;
-    }
-    let head_missing = rev_parse_scoped(repo, &["--verify", "HEAD"], trust).is_none();
-    let symref = git_stdout(repo, &["symbolic-ref", "-q", "HEAD"], trust);
+fn probe_missing_candidate_with(
+    mut ask: impl FnMut(&[&str]) -> std::io::Result<std::process::Output>,
+) -> MissingCandidateProbe {
+    let head_missing = !matches!(
+        ask(&["rev-parse", "--verify", "HEAD"]),
+        Ok(out) if out.status.success()
+    );
+    let symref = ask(&["symbolic-ref", "-q", "HEAD"])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
     if head_missing && is_unborn_symref(symref.as_deref()) {
         MissingCandidateProbe::UnbornHead
     } else {
         MissingCandidateProbe::Unreadable
     }
+}
+
+fn probe_missing_candidate(repo: &Path, trust: GitTrust) -> MissingCandidateProbe {
+    let expected = nearest_enclosing_checkout(repo);
+    if let Some(early) = probe_presence_with(expected.as_deref(), |args| {
+        rev_parse_output_full(repo, args, trust)
+    }) {
+        return early;
+    }
+    probe_missing_candidate_with(|args| rev_parse_output_full(repo, args, trust))
 }
 
 /// HEAD and the tree it identifies, read in one answer: the commit that
@@ -752,42 +780,17 @@ fn pinned_output(
     cmd.output()
 }
 
-fn probe_pinned_presence(
-    repo: &Path,
-    trust: GitTrust,
-    pinned: &PinnedCheckout,
-) -> Option<MissingCandidateProbe> {
-    if let Some(expected) = pinned.toplevel() {
-        return classify_local_toplevel(
-            expected,
-            pinned_output(repo, trust, pinned, &["rev-parse", "--show-toplevel"]),
-        );
-    }
-    classify_missing_git_dir(
-        pinned_output(repo, trust, pinned, &["rev-parse", "--git-dir"]),
-        false,
-    )
-}
-
 fn probe_missing_candidate_pinned(
     repo: &Path,
     trust: GitTrust,
     pinned: &PinnedCheckout,
 ) -> MissingCandidateProbe {
-    if let Some(early) = probe_pinned_presence(repo, trust, pinned) {
+    if let Some(early) = probe_presence_with(pinned.toplevel(), |args| {
+        pinned_output(repo, trust, pinned, args)
+    }) {
         return early;
     }
-    let head_missing = !matches!(pinned_output(repo, trust, pinned, &["rev-parse", "--verify", "HEAD"]),
-            Ok(out) if out.status.success());
-    let symref = pinned_output(repo, trust, pinned, &["symbolic-ref", "-q", "HEAD"])
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-    if head_missing && is_unborn_symref(symref.as_deref()) {
-        MissingCandidateProbe::UnbornHead
-    } else {
-        MissingCandidateProbe::Unreadable
-    }
+    probe_missing_candidate_with(|args| pinned_output(repo, trust, pinned, args))
 }
 
 #[cfg(test)]
@@ -800,6 +803,7 @@ pub(super) fn git_dirty_with_excludes(repo: &Path, excludes: &[String]) -> bool 
     git_dirty_with_excludes_under(repo, excludes, HandsBoundary::Namespace)
 }
 
+#[cfg(test)]
 pub(super) fn git_dirty_with_excludes_under(
     repo: &Path,
     excludes: &[String],

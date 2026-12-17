@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 use crate::process::spawned::output;
 
+mod direction;
 mod filter;
 mod pins;
 pub use filter::{classify_content_filters, ContentFilterCheck};

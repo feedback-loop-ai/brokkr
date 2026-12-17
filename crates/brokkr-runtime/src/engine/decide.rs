@@ -21,9 +21,8 @@ use brokkr_hands::hands::HandsBoundary;
 
 use super::heads::SpanPinRef;
 use super::worktree::{
-    git_candidate_pinned, git_candidate_scoped, git_dirty_with_excludes_under,
-    read_tree_with_excludes_under_pinned, GitCandidate, GitTrust, PinnedCheckout, TreeReading,
-    Untracked,
+    git_candidate_pinned, git_candidate_scoped, read_tree_with_excludes_under_pinned, GitCandidate,
+    GitTrust, PinnedCheckout, TreeReading, Untracked,
 };
 use super::{artifact_failures, artifact_problem, phase_of, Engine, EngineError};
 use crate::bundle::{ExecutableBody, Invocation, Seat, SeatClass, REALM_FACTS};
@@ -404,25 +403,51 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|decision| self.bundle.is_protected_phase(&decision.from));
         if returned_from_review {
-            if let Some(head) = self.heads.read(repo) {
+            if let Some(head) = self.host_head() {
                 if let Some(docs_only) = self.fixes_docs_only(repo, phase, &head) {
                     inputs.insert("fixes_docs_only".into(), Value::Bool(docs_only));
                 }
             }
         }
         if local_phase == phase_name::SHIP {
-            let head = self.heads.read(repo);
+            let head = self.host_head();
             let excludes = self.verified_scratch_excludes();
-            ship_inputs(
-                state,
-                (repo, head),
-                realm.as_deref(),
-                excludes,
-                self.hands_boundary(),
-                inputs,
-            );
+            let dirty = self.ship_dirty(excludes);
+            ship_inputs(state, (head, dirty), realm.as_deref(), inputs);
         }
         Ok(())
+    }
+
+    /// Whether the operated worktree is dirty, read through the active
+    /// span's arm-time pin; a refused pin or unreadable tree counts as dirty
+    /// rather than clean, so a nearer planted `.git` cannot hide an edit.
+    fn ship_dirty(&self, excludes: &[String]) -> bool {
+        let untracked = if excludes.is_empty() {
+            Untracked::AsConfigured
+        } else {
+            Untracked::All
+        };
+        let reading = match self.span_pin() {
+            SpanPinRef::Refused => TreeReading::Refused,
+            SpanPinRef::Pinned(pinned) => read_tree_with_excludes_under_pinned(
+                &self.repo,
+                untracked,
+                excludes,
+                self.hands_boundary(),
+                Some(pinned),
+            ),
+            SpanPinRef::Unchecked => read_tree_with_excludes_under_pinned(
+                &self.repo,
+                untracked,
+                excludes,
+                self.hands_boundary(),
+                None,
+            ),
+        };
+        matches!(
+            reading,
+            TreeReading::Dirty | TreeReading::Unrun | TreeReading::Refused
+        )
     }
 
     /// Configured scratch exclusions when the `verify` seat explicitly opts into
@@ -573,16 +598,13 @@ fn binds_its_word(phase: &str, seat: &Seat, state: &RunState) -> bool {
 
 /// A ship's facts: whether its worktrees are dirty, and whether the head
 /// drifted from the one the protected phase recorded, keyed by realm in
-/// a mapped world. `head` is the ship's own read of `repo`'s HEAD.
+/// a mapped world. `head` is the ship's own pinned read of `repo`'s HEAD.
 fn ship_inputs(
     state: &RunState,
-    (repo, head): (&Path, Option<String>),
+    (head, dirty): (Option<String>, bool),
     realm: Option<&str>,
-    excludes: &[String],
-    boundary: HandsBoundary,
     inputs: &mut Map<String, Value>,
 ) {
-    let dirty = git_dirty_with_excludes_under(repo, excludes, boundary);
     inputs.insert("dirty_worktrees".into(), Value::Bool(dirty));
     // Fail-closed: when the protected phase RECORDED heads,
     // ship always answers the drift question. A repo that

@@ -565,6 +565,105 @@ fn git_lockdown_self_bind_precedes_read_only_direction_mounts() {
     nested_bare_worktree_gitfile_mounts_after_common_bind();
     separate_git_dir_self_bind_is_a_read_only_self_bind();
     in_worktree_git_dir_self_bind_precedes_direction();
+    direction_parent_chains_are_self_bound_before_leaves();
+}
+
+/// Commission 1088b17 item 1: each read-only direction bind's parent chain is
+/// self-bound before the leaf, so a rename of `.git/worktrees`,
+/// `.git/worktrees/<name>`, `.git/modules/<name>`, or the `meta` parent of a
+/// nested in-worktree git dir returns `EBUSY` in the box rather than moving
+/// the read-only leaf's mountpoint away.
+fn direction_parent_chains_are_self_bound_before_leaves() {
+    use super::private_common_tests::describe_mounts;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (repo, git_dir) = init_test_repo(&root.join("chains"));
+    let git_dir = git_dir.canonicalize().unwrap();
+    for rel in [
+        "worktrees/wt1/commondir",
+        "modules/sub/config",
+        "modules/vendor/lib/config",
+    ] {
+        let path = git_dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "x\n").unwrap();
+    }
+    let boxed = build_lockdown_box(&root, &repo, &git_dir, &git_dir).unwrap();
+    let mounts = describe_mounts(&boxed);
+    let index_of = |flag: &str, host: &Path, target: &Path| {
+        mounts
+            .iter()
+            .position(|(f, h, t)| f == flag && h == host && t == target)
+            .unwrap_or_else(|| panic!("missing {flag} {host:?} -> {target:?}: {mounts:?}"))
+    };
+    for parent in [
+        "worktrees",
+        "worktrees/wt1",
+        "modules",
+        "modules/sub",
+        "modules/vendor",
+        "modules/vendor/lib",
+    ] {
+        let path = git_dir.join(parent);
+        index_of("--bind-fd", &path, &path);
+        assert_bind_not_shadowed(parent, &mounts, &path);
+    }
+    for leaf in [
+        "worktrees/wt1/commondir",
+        "modules/sub/config",
+        "modules/vendor/lib/config",
+    ] {
+        let path = git_dir.join(leaf);
+        let leaf_at = index_of("--ro-bind-fd", &path, &path);
+        let parent_at = index_of("--bind-fd", path.parent().unwrap(), path.parent().unwrap());
+        assert!(
+            parent_at < leaf_at,
+            "{leaf}: parent chain must precede its leaf: {mounts:?}"
+        );
+        assert_bind_not_shadowed(leaf, &mounts, &path);
+    }
+
+    // A nested in-worktree git dir: `meta` (the parent of `gitdir`) is
+    // self-bound before the git dir bind.
+    let nested_root = tempfile::tempdir().unwrap();
+    let nested_root = nested_root.path().canonicalize().unwrap();
+    let work = nested_root.join("nested-work");
+    let inside_git = work.join("meta/gitdir");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(work.join("meta")).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&work)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&inside_git)
+        .status()
+        .unwrap()
+        .success());
+    let facts = crate::hands::git_facts(&work);
+    let boxed = build_lockdown_box(
+        &nested_root,
+        &work,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let mounts = describe_mounts(&boxed);
+    let work = work.canonicalize().unwrap();
+    let inside_git = inside_git.canonicalize().unwrap();
+    let meta = work.join("meta");
+    let position = |host: &Path| {
+        mounts
+            .iter()
+            .position(|(flag, h, target)| flag == "--bind-fd" && h == host && target == host)
+            .unwrap_or_else(|| panic!("missing bind for {host:?}: {mounts:?}"))
+    };
+    let meta_at = position(&meta);
+    let git_at = position(&inside_git);
+    assert!(
+        meta_at < git_at,
+        "meta must precede its nested git dir: {mounts:?}"
+    );
+    assert_bind_not_shadowed("nested meta", &mounts, &meta);
+    assert_bind_not_shadowed("nested git dir", &mounts, &inside_git);
 }
 
 fn primary_self_bind_precedes_direction() {
@@ -1064,9 +1163,10 @@ fn a_box_git_add_and_commit_work_through_dot_git_self_bind() {
 
 /// Commission 1088b16 item 1: the adversarial replacement sequence gets its
 /// own fresh repository and never runs `rm -rf .git` first. The mountpoint
-/// refuses `mv` and `cp -r` replacement with `EBUSY`, the config and info
-/// bindings refuse writes with `EROFS`, hooks stay in the tmpfs, and the
-/// configured clean filter never runs or writes its marker.
+/// refuses `mv .git .git-moved` with `EBUSY`; the follow-up `cp -r` then
+/// fails `ENOENT` because the refused move left no `.git-moved`. The config
+/// and info bindings refuse writes with `EROFS`, hooks stay in the tmpfs,
+/// and the configured clean filter never runs or writes its marker.
 #[test]
 fn a_box_refuses_replaced_dot_git_and_never_runs_content_filter() {
     use std::os::unix::fs::MetadataExt;
@@ -1119,6 +1219,82 @@ show("hooks-write", lambda: open(".git/hooks/box-hook", "w").write("#!/bin/sh\ne
         (after.dev(), after.ino()),
         "the .git mountpoint must remain the same entry"
     );
+}
+
+/// Commission 1088b17 item 1: every read-only direction bind's parent chain
+/// is a self bind, so in the box a rename of `.git/worktrees`,
+/// `.git/worktrees/<name>`, `.git/modules` or `.git/modules/<name>` returns
+/// `EBUSY`, and the direction leaves stay read-only (`EROFS`). A nested
+/// in-worktree git dir has its `meta` parent self-bound the same way.
+#[test]
+fn a_box_cannot_rename_direction_parent_chains() {
+    if !box_available() {
+        return;
+    }
+    let spec = HandsSpec::default();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (dir, work, artifacts, home) = box_repo_setup(&root, "direction-parents");
+    for (rel, body) in [
+        ("worktrees/wt1/commondir", "../..\n"),
+        ("modules/sub/config", "[core]\n\tbare = false\n"),
+    ] {
+        let path = work.join(".git").join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+    }
+    let script = box_script(
+        r##"show("rename-worktrees", lambda: os.rename(".git/worktrees", ".git/w2"))
+show("rename-worktree", lambda: os.rename(".git/worktrees/wt1", ".git/wt1m"))
+show("rename-modules", lambda: os.rename(".git/modules", ".git/m2"))
+show("rename-module", lambda: os.rename(".git/modules/sub", ".git/subm"))
+show("write-commondir", lambda: open(".git/worktrees/wt1/commondir", "w").write("evil\n"))
+show("write-config", lambda: open(".git/modules/sub/config", "w").write("evil\n"))
+"##,
+    );
+    let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert_errno(&ran, "rename-worktrees", "EBUSY");
+    assert_errno(&ran, "rename-worktree", "EBUSY");
+    assert_errno(&ran, "rename-modules", "EBUSY");
+    assert_errno(&ran, "rename-module", "EBUSY");
+    assert_errno(&ran, "write-commondir", "EROFS");
+    assert_errno(&ran, "write-config", "EROFS");
+    assert_eq!(
+        std::fs::read_to_string(work.join(".git/worktrees/wt1/commondir")).unwrap(),
+        "../..\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join(".git/modules/sub/config")).unwrap(),
+        "[core]\n\tbare = false\n"
+    );
+
+    // Nested in-worktree git dir: its `meta` parent is self-bound too.
+    let temp2 = tempfile::tempdir().unwrap();
+    let root2 = temp2.path().canonicalize().unwrap();
+    let dir2 = root2.join("nested");
+    let (work2, artifacts2, home2) = (dir2.join("work"), dir2.join("artifacts"), dir2.join("home"));
+    for made in [&work2, &artifacts2, &home2] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    std::fs::create_dir_all(work2.join("meta")).unwrap();
+    let inside_git = work2.join("meta/gitdir");
+    assert!(Command::new("git")
+        .current_dir(&work2)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&inside_git)
+        .status()
+        .unwrap()
+        .success());
+    let script2 = box_script(
+        r##"show("rename-meta", lambda: os.rename("meta", "meta-moved"))
+show("write-gitdir-config", lambda: open("meta/gitdir/config", "a").write("x\n"))
+"##,
+    );
+    let ran2 = box_run(&spec, &dir2, &work2, &artifacts2, &home2, &script2);
+    assert_eq!(ran2.exit_code, 0, "{}", ran2.render());
+    assert_errno(&ran2, "rename-meta", "EBUSY");
+    assert_errno(&ran2, "write-gitdir-config", "EROFS");
 }
 
 /// Commission 1088b15 item 1: a `.git` gitfile is a read-only mountpoint:

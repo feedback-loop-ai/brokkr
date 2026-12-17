@@ -235,6 +235,10 @@ const CHILD_ENV_FLAG: &str = "BROKKR_SNAPSHOT_ENV_CHILD_1571";
 const CHILD_ENV_DIR: &str = "BROKKR_SNAPSHOT_ENV_DIR_1571";
 
 fn run_test_in_subprocess(test_name: &str, dir: &Path, envs: &[(&str, &OsStr)]) {
+    // Hold the process environment stable while the child is spawned: a
+    // sibling test's guarded PATH or Git config write must not leak into the
+    // child's inherited environment.
+    let _env = EnvGuard::lock();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
         .env_remove("GIT_TEST_ASSUME_DIFFERENT_OWNER")
