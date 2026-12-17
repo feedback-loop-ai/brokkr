@@ -1663,20 +1663,12 @@ fn uncommitted(repo: &Repo, listed: &str) -> String {
     )
 }
 
-/// The refusal git's own words for `git -C <root> ls-files` give.
+/// The refusal a malformed `.git` gitfile gives: the pin refuses before Git
+/// runs, never read as one that tracks nothing (commission 1088b15 item 3).
 fn unlisted(repo: &Repo) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(&repo.root)
-        .args(["ls-files", "-s", "-v", "-z", "--", ".forge"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success(), "{out:?}");
     format!(
-        "error: git ls-files in {} failed, so the moves cannot tell what git tracks (decision \
-         0083); nothing was opened: {}\n",
-        repo.root.display(),
-        String::from_utf8_lossy(&out.stderr).trim_end()
+        "error: git repository pin refused at '{}': malformed or unreadable .git gitfile\n",
+        repo.path(".git").display()
     )
 }
 

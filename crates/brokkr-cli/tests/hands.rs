@@ -1671,9 +1671,10 @@ fn served_outside(workdir: &Path, state: &Path, work: &Path, dir: &Path) {
 }
 
 /// #1091 ar3, G4: a run state inside a worktree whose repository Git
-/// cannot read (its `.git` names a directory that is not there) refuses in
-/// Git's own words, with nothing made: since the worktree is Git's own
-/// answer (#1091 ar7, B2), at the question that names it.
+/// cannot read (its `.git` names a directory that is not there) refuses
+/// with the typed pin refusal by name, with nothing made: since the
+/// worktree is Git's own answer (#1091 ar7, B2), at the question that
+/// names it (commission 1088b15 item 3).
 #[test]
 fn a_run_state_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
     let dir = tempfile::tempdir().unwrap();
@@ -1686,8 +1687,9 @@ fn a_run_state_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
     let said = String::from_utf8_lossy(&served.stderr);
     let head = format!(
         "error: hands workdir '{}' stands in a Git checkout, and Git could not name its \
-         worktree: git rev-parse answered exit status: 128: ",
-        work.display()
+         worktree: git repository pin refused at '{}': malformed or unreadable .git gitfile",
+        work.display(),
+        work.join(".git").display()
     );
     assert!(said.starts_with(&head), "{said}");
     assert!(!state.join("hands").exists(), "nothing is made");
