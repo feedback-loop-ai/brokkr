@@ -404,13 +404,15 @@ fn verify_xdg_dirs(stage_fd: BorrowedFd<'_>, xdg: &StagedXdg) -> Result<(), Erro
     let _xdg_cache = verify_stage_dir(stage_fd, ".cache", &xdg.xdg_cache, &[])?;
     let _tmp = verify_stage_dir(stage_fd, "tmp", &xdg.tmp, &[])?;
     let runtime = verify_stage_dir(stage_fd, "runtime", &xdg.runtime, &[])?;
-    verify_mode(runtime.as_fd(), 0o700)?;
+    verify_mode(runtime.as_fd(), Mode::RWXU)?;
     Ok(())
 }
 
-fn verify_mode(fd: BorrowedFd<'_>, expected: u32) -> Result<(), Error> {
+fn verify_mode(fd: BorrowedFd<'_>, expected: Mode) -> Result<(), Error> {
     let actual = fstat(fd).ok().ok_or(Error::ScratchEscape)?;
-    if Mode::from_raw_mode(actual.st_mode).bits() & 0o777 != expected {
+    let perms =
+        Mode::from_raw_mode(actual.st_mode).intersection(Mode::RWXU | Mode::RWXG | Mode::RWXO);
+    if perms != expected {
         return Err(Error::ScratchEscape);
     }
     Ok(())
@@ -638,11 +640,10 @@ fn fd_path(fd: BorrowedFd<'_>, _expected: &Path) -> std::io::Result<PathBuf> {
 
 #[cfg(not(target_os = "linux"))]
 fn fd_path(fd: BorrowedFd<'_>, expected: &Path) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
     let canonical = expected.canonicalize()?;
     let opened = rustix::fs::fstat(fd).map_err(std::io::Error::from)?;
-    let meta = fs::symlink_metadata(&canonical)?;
-    if (opened.st_dev, opened.st_ino) != (meta.dev(), meta.ino()) {
+    let meta = rustix::fs::lstat(&canonical).map_err(std::io::Error::from)?;
+    if (opened.st_dev, opened.st_ino) != (meta.st_dev, meta.st_ino) {
         return Err(std::io::Error::other("staged directory moved"));
     }
     Ok(canonical)
