@@ -155,9 +155,11 @@ pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
 /// - `status.relativePaths=false`: keep status paths relative to checkout root
 /// - `status.renames=false`: never pair renames in status
 /// - `status.showUntrackedFiles=normal`: deterministic default untracked listing
+/// - `core.alternateRefsCommand=/bin/false`: never run an alternate-refs program
 /// - `core.askPass=/bin/false`, `core.editor=/bin/false`,
 ///   `sequence.editor=/bin/false`, `core.sshCommand=/bin/false`: no helper,
 ///   editor, or ssh command can run
+/// - `core.gitProxy=/bin/false`: never run a repository-configured git:// proxy
 /// - `core.pager=cat`: never start a repository-configurable pager
 /// - `credential.helper=` (empty): no credential helper can run
 /// - `diff.external=` (empty): never run an external diff program
@@ -165,25 +167,57 @@ pub(crate) fn safe_directory_arg(worktree: &Path) -> Option<OsString> {
 ///   `gpg.x509.program=/bin/false`, `gpg.ssh.program=/bin/false`: no signature
 ///   verification helper can run
 /// - `log.showSignature=false`: never verify commit or tag signatures on log
-/// - `protocol.allow=never`: never open a network or extension transport
+/// - `protocol.allow=never`: belt-and-braces denial of transports whose
+///   `protocol.<name>.allow` does not override it; repository config can set
+///   `protocol.<name>.allow=always`, so the transport guarantee is the
+///   environment pin `GIT_ALLOW_PROTOCOL=` (empty) beside `GIT_NO_LAZY_FETCH=1`
+///   in [`scrubbed_git_command_with_env`], which outranks repository config
 /// - `uploadpack.packObjectsHook=/bin/false`: never run an upload-pack hook
+///
+/// Every invocation also sets `GIT_NO_LAZY_FETCH=1` (a read never fetches a
+/// missing promised object) and `GIT_ALLOW_PROTOCOL=` (empty: no protocol is
+/// allowed, including per-protocol repository config and remote-helper
+/// aliases). It clears the inherited environment and keeps only the host-global
+/// config keys, so `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND`,
+/// `GIT_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_DIR`, `GIT_CONFIG_COUNT` and the
+/// other `GIT_*` variables are dropped; `SSH_ASKPASS` is not prefixed `GIT_`,
+/// but the dropped `GIT_ASKPASS` and `core.askPass=/bin/false` keep Git from
+/// selecting it (documented askpass precedence, `git help config`).
 ///
 /// Measured on Git 2.53.0 with a marker program: `log.showSignature` +
 /// `gpg.program` on a `gpgsig` commit, `diff.external` on `git diff`,
 /// `credential.helper` on `git credential fill`, and `core.fsmonitor` on
 /// `git status` each execute the marker without the pin and execute nothing
-/// with it. Tests prove `log.showSignature` with the
-/// `gpg.openpgp.program`/`gpg.program` pins (`git/tests.rs` directly and
-/// `git_pin_fixture` driven through anchor, keep_refs and ledger),
-/// `diff.external`, `credential.helper`, `protocol.allow=never` (file
-/// transport denial), and `core.fsmonitor` (`git/tests.rs`). The remaining
-/// keys are pinned from Git's documented configuration contract
-/// (`git help config`): they need a tty (`core.pager`, `core.editor`,
-/// `sequence.editor`), a credential prompt or ssh transport (`core.askPass`,
-/// `core.sshCommand`), the x509 or ssh signature format selector
-/// (`gpg.x509.program`, `gpg.ssh.program`), or a server-side upload-pack
-/// process (`uploadpack.packObjectsHook`).
-const SCRUBBED_GIT_CONFIG_ARGS: [&str; 94] = [
+/// with it. A partial clone with `extensions.partialClone=o`,
+/// `remote.o.promisor=true` and a missing promised commit ran `ext::sh -c
+/// touch% <marker>` with `protocol.ext.allow=always` and, with
+/// `remote.o.vcs=zz`, `protocol.zz.allow=always` and
+/// `alias.remote-zz='!touch <marker>'`, on `log`, `show`, `cat-file -t` and
+/// `cat-file --batch-check`; `protocol.allow=never` did not stop either.
+/// With `GIT_ALLOW_PROTOCOL=` (empty) or `GIT_ALLOW_PROTOCOL=none` and
+/// `protocol.allow=never`, neither wrote the marker on any of those reads;
+/// `GIT_NO_LAZY_FETCH=1` likewise wrote nothing and failed the read with
+/// `fatal: bad object` / `could not get object info`. Tests prove
+/// `log.showSignature` with the `gpg.openpgp.program`/`gpg.program` pins
+/// (`git/tests.rs` directly and `git_pin_fixture` driven through anchor,
+/// keep_refs and ledger), `diff.external`, `credential.helper`, the lazy-fetch
+/// `ext::` and remote-helper alias repositories (`git_lazy_fetch_fixture`
+/// driven through anchor, keep_refs, ledger and backup collection),
+/// `GIT_NO_LAZY_FETCH`/`GIT_ALLOW_PROTOCOL` directly, and `core.fsmonitor`
+/// (`git/tests.rs`). `protocol.allow=never` alone is not sufficient and is
+/// only test-proven to deny the `file` transport when no
+/// `protocol.<name>.allow` overrides it. The remaining keys are pinned from
+/// Git's documented configuration contract (`git help config`): they need a
+/// tty (`core.pager`, `core.editor`, `sequence.editor`), a credential prompt
+/// or ssh transport (`core.askPass`, `core.sshCommand`), the x509 or ssh
+/// signature format selector (`gpg.x509.program`, `gpg.ssh.program`), a
+/// server-side upload-pack process (`uploadpack.packObjectsHook`), an
+/// alternate object store (`core.alternateRefsCommand`), or a git:// daemon
+/// (`core.gitProxy`). `remote.<name>.uploadpack` and `fetch.*` have no
+/// wildcard pin; they require a transport, which `GIT_ALLOW_PROTOCOL` and
+/// `GIT_NO_LAZY_FETCH` deny. Promisor settings (`extensions.partialClone`,
+/// `remote.<name>.promisor`) are proved by the lazy-fetch fixture.
+const SCRUBBED_GIT_CONFIG_ARGS: [&str; 98] = [
     "-c",
     "safe.bareRepository=explicit",
     "-c",
@@ -251,9 +285,13 @@ const SCRUBBED_GIT_CONFIG_ARGS: [&str; 94] = [
     "-c",
     "status.showUntrackedFiles=normal",
     "-c",
+    "core.alternateRefsCommand=/bin/false",
+    "-c",
     "core.askPass=/bin/false",
     "-c",
     "core.editor=/bin/false",
+    "-c",
+    "core.gitProxy=/bin/false",
     "-c",
     "core.pager=cat",
     "-c",
@@ -427,6 +465,13 @@ fn scrubbed_git_command_with_env(
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
     }
     cmd.env("GIT_ATTR_NOSYSTEM", "1");
+    // Environment variables outrank repository config: no engine read ever
+    // lazily fetches a missing promised object, and no transport protocol is
+    // allowed even when repository config sets `protocol.<name>.allow=always`
+    // or a remote-helper alias. Measured on Git 2.53.0 (see
+    // `SCRUBBED_GIT_CONFIG_ARGS`).
+    cmd.env("GIT_NO_LAZY_FETCH", "1");
+    cmd.env("GIT_ALLOW_PROTOCOL", "");
     cmd.args(SCRUBBED_GIT_CONFIG_ARGS);
     cmd
 }
