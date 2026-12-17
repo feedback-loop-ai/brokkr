@@ -663,14 +663,18 @@ fn a_repository_git_cannot_list_refuses_the_moves() {
     assert!(!out.status.success() && !said.is_empty(), "{out:?}");
     let refusal = refused(root);
     assert!(
-        matches!(refusal, FolderError::Untracked { verb: "ls-files", root: ref at, said: ref git } if at == root && *git == said)
+        matches!(
+            refusal,
+            FolderError::Pin(brokkr_hands::hands::GitPinError::Refused { ref path, .. })
+                if *path == root.join(".git")
+        ),
+        "{refusal:?}"
     );
     assert_eq!(
         refusal.to_string(),
         format!(
-            "git ls-files in {} failed, so the moves cannot tell what git tracks (decision 0083); \
-             nothing was opened: {said}",
-            root.display()
+            "git repository pin refused at '{}': malformed or unreadable .git gitfile",
+            root.join(".git").display()
         )
     );
 }

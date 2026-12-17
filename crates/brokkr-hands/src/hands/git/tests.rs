@@ -8,12 +8,8 @@ use std::process::{ExitStatus, Output};
 
 use super::*;
 
-#[path = "../../../../../tests/support/git_signed_fixture.rs"]
-mod git_signed_fixture;
 #[path = "../../../../../tests/support/separate_git_dir.rs"]
 mod separate_git_dir;
-#[path = "../../../../../tests/support/git_lazy_fetch_fixture.rs"]
-mod lazy_fetch_fixture;
 
 fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
     Output {
@@ -120,55 +116,38 @@ fn has_local_git_treats_unreadable_dir_as_bounding_and_empty_dir_as_non_bounding
     assert!(has_local_git(&sub));
 }
 
+fn ambient_git_env() -> Vec<(OsString, OsString)> {
+    [
+        ("PATH", "/usr/bin"),
+        ("HOME", "/tmp/host-home"),
+        ("XDG_CONFIG_HOME", "/tmp/host-xdg"),
+        ("GIT_CONFIG", "/dev/null"),
+        ("GIT_CONFIG_PARAMETERS", "'diff.relative'='true'"),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "diff.orderFile"),
+        ("GIT_CONFIG_VALUE_0", "/nonexistent"),
+        ("GIT_DIFF_OPTS", "--unified=40"),
+        ("GIT_EXTERNAL_DIFF", "false"),
+        ("GIT_SSH", "/bin/false"),
+        ("GIT_SSH_COMMAND", "/bin/false"),
+        ("GIT_ASKPASS", "/bin/false"),
+        ("GIT_PROXY_COMMAND", "/bin/false"),
+        ("GIT_NO_LAZY_FETCH", "0"),
+        ("GIT_ALLOW_PROTOCOL", "ext"),
+        ("GIT_DIR", "/nonexistent"),
+        ("GIT_CONFIG_GLOBAL", "/tmp/host.gitconfig"),
+        ("GIT_CONFIG_SYSTEM", "/tmp/sys.gitconfig"),
+        ("GIT_CONFIG_NOSYSTEM", "0"),
+        ("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (OsString::from(key), OsString::from(value)))
+    .collect()
+}
+
 #[test]
 fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
-    let inherited = [
-        (OsString::from("PATH"), OsString::from("/usr/bin")),
-        (OsString::from("HOME"), OsString::from("/tmp/host-home")),
-        (
-            OsString::from("XDG_CONFIG_HOME"),
-            OsString::from("/tmp/host-xdg"),
-        ),
-        (OsString::from("GIT_CONFIG"), OsString::from("/dev/null")),
-        (
-            OsString::from("GIT_CONFIG_PARAMETERS"),
-            OsString::from("'diff.relative'='true'"),
-        ),
-        (OsString::from("GIT_CONFIG_COUNT"), OsString::from("1")),
-        (
-            OsString::from("GIT_CONFIG_KEY_0"),
-            OsString::from("diff.orderFile"),
-        ),
-        (
-            OsString::from("GIT_CONFIG_VALUE_0"),
-            OsString::from("/nonexistent"),
-        ),
-        (
-            OsString::from("GIT_DIFF_OPTS"),
-            OsString::from("--unified=40"),
-        ),
-        (OsString::from("GIT_EXTERNAL_DIFF"), OsString::from("false")),
-        (OsString::from("GIT_SSH"), OsString::from("/bin/false")),
-        (OsString::from("GIT_SSH_COMMAND"), OsString::from("/bin/false")),
-        (OsString::from("GIT_ASKPASS"), OsString::from("/bin/false")),
-        (OsString::from("GIT_PROXY_COMMAND"), OsString::from("/bin/false")),
-        (OsString::from("GIT_NO_LAZY_FETCH"), OsString::from("0")),
-        (OsString::from("GIT_ALLOW_PROTOCOL"), OsString::from("ext")),
-        (OsString::from("GIT_DIR"), OsString::from("/nonexistent")),
-        (
-            OsString::from("GIT_CONFIG_GLOBAL"),
-            OsString::from("/tmp/host.gitconfig"),
-        ),
-        (
-            OsString::from("GIT_CONFIG_SYSTEM"),
-            OsString::from("/tmp/sys.gitconfig"),
-        ),
-        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("0")),
-        (
-            OsString::from("GIT_TEST_ASSUME_DIFFERENT_OWNER"),
-            OsString::from("1"),
-        ),
-    ];
+    let inherited = ambient_git_env();
 
     let isolated = scrubbed_git_command_with_env("git", inherited, ConfigScope::Isolated);
     let iso_envs: Vec<_> = isolated.get_envs().collect();
@@ -615,8 +594,8 @@ fn set_repo_config(repo: &Path, key: &str, value: &str) {
 #[test]
 fn shared_invocation_pins_log_show_signature_and_gpg_program() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = git_signed_fixture::base_repo(dir.path());
-    let signed = git_signed_fixture::sign_branch(&repo);
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let signed = crate::git_signed_fixture::sign_branch(&repo);
     let (marker, script) = pin_script_marker(dir.path());
     set_repo_config(&repo, "log.showSignature", "true");
     set_repo_config(&repo, "gpg.program", script.to_str().unwrap());
@@ -644,7 +623,7 @@ fn shared_invocation_pins_log_show_signature_and_gpg_program() {
 #[test]
 fn shared_invocation_pins_diff_external() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = git_signed_fixture::base_repo(dir.path());
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
     let (marker, script) = pin_script_marker(dir.path());
     set_repo_config(&repo, "diff.external", script.to_str().unwrap());
     std::fs::write(repo.join("tracked.txt"), "changed\n").unwrap();
@@ -665,7 +644,7 @@ fn shared_invocation_pins_diff_external() {
 #[test]
 fn shared_invocation_pins_credential_helper_and_protocol_transport() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = git_signed_fixture::base_repo(dir.path());
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
     let (marker, script) = pin_script_marker(dir.path());
     set_repo_config(&repo, "credential.helper", script.to_str().unwrap());
     let ask = b"protocol=https\nhost=example.invalid\n\n";
@@ -702,14 +681,14 @@ fn shared_invocation_pins_credential_helper_and_protocol_transport() {
 #[test]
 fn shared_invocation_pins_no_lazy_fetch_and_no_transport_protocol() {
     for (name, variant) in [
-        ("ext", lazy_fetch_fixture::LazyFetchVariant::Ext),
+        ("ext", crate::git_lazy_fetch_fixture::LazyFetchVariant::Ext),
         (
             "helper",
-            lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+            crate::git_lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let fx = lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let fx = crate::git_lazy_fetch_fixture::plant(dir.path(), name, variant);
         let trust = GitPinTrust::Namespace;
         let pins = GitPins::resolve(&fx.repo, trust).unwrap();
         let out = git_command_for(&pins, trust)
@@ -816,5 +795,59 @@ fn resolve_refuses_unclassifiable_git_entry_below_enclosing_checkout() {
             path: bad_entry,
             detail: "malformed or unreadable .git gitfile".into(),
         })
+    );
+}
+
+#[test]
+fn unresolved_git_command_fences_upward_discovery_at_cwd_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let plain = root.join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let trust = GitPinTrust::Namespace;
+    let pins = GitPins::resolve(&plain, trust).unwrap();
+    assert!(!pins.is_repository());
+    let mut cmd = git_command_for(&pins, trust);
+    let envs: Vec<_> = cmd.get_envs().collect();
+    assert!(
+        envs.contains(&(
+            OsStr::new("GIT_CEILING_DIRECTORIES"),
+            Some(root.as_os_str())
+        )),
+        "unresolved command must fence discovery at the cwd's parent: {envs:?}"
+    );
+
+    // Plant an enclosing repository after resolution: the ceiling keeps the
+    // unpinned command from discovering upward into it.
+    let init = Command::new("git")
+        .current_dir(&root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let out = cmd
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "fenced unresolved command must not discover the enclosing repository: {out:?}"
+    );
+
+    // A parent path with ':' cannot be spelled in GIT_CEILING_DIRECTORIES, so
+    // no truncated ceiling is set.
+    let colon_dir = tempfile::tempdir().unwrap();
+    let colon_parent = colon_dir.path().canonicalize().unwrap().join("has:colon");
+    let nested = colon_parent.join("plain");
+    std::fs::create_dir_all(&nested).unwrap();
+    let pins = GitPins::resolve(&nested, trust).unwrap();
+    assert!(!pins.is_repository());
+    let cmd = git_command_for(&pins, trust);
+    assert!(
+        !cmd.get_envs()
+            .any(|(key, _)| key == OsStr::new("GIT_CEILING_DIRECTORIES")),
+        "a colon path must not set a truncated ceiling"
     );
 }

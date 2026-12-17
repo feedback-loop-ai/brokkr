@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use brokkr_core::canonical::sha256_bytes;
+use brokkr_hands::hands::{GitPinTrust, GitPins};
 use thiserror::Error;
 
 use crate::bundle::Bundle;
@@ -131,16 +132,21 @@ pub(crate) enum SnapshotError {
 /// wildcard), host hardening, and the resolved repository directories
 /// (decision 0164 ruling 4). The shared invocation clears ambient Git path
 /// overrides and refuses a primary Git directory carrying `commondir`.
+#[cfg(test)]
 pub(crate) fn git_in_worktree(repo: &Path) -> Result<Command, SnapshotError> {
-    let trust = brokkr_hands::hands::GitPinTrust::VerifySnapshot;
-    let pins = brokkr_hands::hands::GitPins::resolve(repo, trust)?;
-    Ok(brokkr_hands::hands::git_command_for(&pins, trust))
+    let trust = GitPinTrust::VerifySnapshot;
+    let pins = GitPins::resolve(repo, trust)?;
+    Ok(git_in_worktree_pinned(&pins, trust))
 }
 
-fn git_with_index(repo: &Path, index: &Path) -> Result<Command, SnapshotError> {
-    let mut cmd = git_in_worktree(repo)?;
+fn git_in_worktree_pinned(pins: &GitPins, trust: GitPinTrust) -> Command {
+    brokkr_hands::hands::git_command_for(pins, trust)
+}
+
+fn git_with_index(pins: &GitPins, trust: GitPinTrust, index: &Path) -> Command {
+    let mut cmd = git_in_worktree_pinned(pins, trust);
     cmd.env("GIT_INDEX_FILE", index);
-    Ok(cmd)
+    cmd
 }
 
 /// Read the opt-in `verify` snapshot configuration compiled onto `bundle`'s
@@ -176,15 +182,19 @@ fn restore_host_git_config_with(cmd: &mut Command, get: impl Fn(&str) -> Option<
 /// the pre-attempt gate observation span so `git diff` / `git status` never
 /// execute an untrusted `clean` filter on a modified tracked file.
 pub(crate) fn preflight(repo: &Path) -> Result<PathBuf, SnapshotError> {
-    let trust = brokkr_hands::hands::GitPinTrust::VerifySnapshot;
-    let pins = brokkr_hands::hands::GitPins::resolve(repo, trust)?;
-    let command = || brokkr_hands::hands::git_command_for(&pins, trust);
+    preflight_pinned(repo).map(|(git_dir, _)| git_dir)
+}
+
+fn preflight_pinned(repo: &Path) -> Result<(PathBuf, GitPins), SnapshotError> {
+    let trust = GitPinTrust::VerifySnapshot;
+    let pins = GitPins::resolve(repo, trust)?;
+    let command = || git_in_worktree_pinned(&pins, trust);
     verify_repository(repo, command())?;
     refuse_active_content_filters(command)?;
-    refuse_bound_host_content_filters(repo)?;
-    let git_dir = git_dir_path(repo)?;
+    refuse_bound_host_content_filters(&pins, trust)?;
+    let git_dir = git_dir_path(repo, &pins, trust)?;
     refuse_in_progress_operation(&git_dir)?;
-    Ok(git_dir)
+    Ok((git_dir, pins))
 }
 
 /// Stage and commit non-excluded working-tree changes in `repo` using `config`'s
@@ -215,19 +225,26 @@ fn run_after_stage(
     config: &SnapshotConfig,
     after_stage: &mut dyn FnMut(),
 ) -> Result<SnapshotOutcome, SnapshotError> {
-    let git_dir = preflight(repo)?;
+    let (git_dir, pins) = preflight_pinned(repo)?;
+    let trust = GitPinTrust::VerifySnapshot;
     let real_index = git_dir.join("index");
-    let old_head = crate::engine::worktree::git_head_in_snapshot(repo);
+    let old_head = head_in_snapshot(&pins, trust);
     let temp_index = TempIndex::from_existing(repo, &real_index)?;
-    stage_excluding_scratch(repo, temp_index.path(), &config.ignore)?;
+    stage_excluding_scratch(&pins, trust, temp_index.path(), &config.ignore)?;
     after_stage();
-    unstage_excluded(repo, temp_index.path(), old_head.as_deref(), &config.ignore)?;
-    if !has_staged_changes(repo, temp_index.path(), old_head.as_deref())? {
+    unstage_excluded(
+        &pins,
+        trust,
+        temp_index.path(),
+        old_head.as_deref(),
+        &config.ignore,
+    )?;
+    if !has_staged_changes(&pins, trust, temp_index.path(), old_head.as_deref())? {
         ensure_index_unlocked(&real_index)?;
         let head = old_head.ok_or_else(|| SnapshotError::UnbornHead {
             path: repo.to_path_buf(),
         })?;
-        let current_head = crate::engine::worktree::git_head_in_snapshot(repo);
+        let current_head = head_in_snapshot(&pins, trust);
         if current_head.as_deref() != Some(head.as_str()) {
             return Err(SnapshotError::HeadMoved {
                 before: head,
@@ -236,9 +253,10 @@ fn run_after_stage(
         }
         return Ok(SnapshotOutcome::Clean { head });
     }
-    let tree = write_tree(repo, temp_index.path())?;
+    let tree = write_tree(&pins, trust, temp_index.path())?;
     let new_head = commit_index_and_head(
-        repo,
+        &pins,
+        trust,
         &git_dir,
         &temp_index,
         &tree,
@@ -249,6 +267,16 @@ fn run_after_stage(
         head: new_head,
         tree,
     })
+}
+
+fn head_in_snapshot(pins: &GitPins, trust: GitPinTrust) -> Option<String> {
+    let out = git_in_worktree_pinned(pins, trust)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn temp_index_err(source: io::Error) -> SnapshotError {
@@ -391,7 +419,8 @@ fn write_index_preserving_mtime(
 }
 
 fn commit_index_and_head(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     git_dir: &Path,
     temp_index: &TempIndex,
     tree: &str,
@@ -409,8 +438,8 @@ fn commit_index_and_head(
     let current_perms = current.as_ref().map(|snap| &snap.permissions);
     write_index_preserving_mtime(temp_index.path(), lock_file, current_perms)
         .map_err(temp_index_err)?;
-    let new_head = commit_tree(repo, tree, old_head, config)?;
-    update_head_cas(repo, &new_head, old_head, &config.message)?;
+    let new_head = commit_tree(pins, trust, tree, old_head, config)?;
+    update_head_cas(pins, trust, &new_head, old_head, &config.message)?;
     lock.commit(&real_index).map_err(temp_index_err)?;
     Ok(new_head)
 }
@@ -585,13 +614,14 @@ fn first_bound_ambient_filter(
 /// `filter` attribute never read host config, so an invalid host config file
 /// cannot decide whether preflight succeeds; when a filter IS bound and host
 /// config is unreadable, fail closed with [`SnapshotError::HostConfigUnreadable`].
-fn refuse_bound_host_content_filters(repo: &Path) -> Result<(), SnapshotError> {
-    let trust = brokkr_hands::hands::GitPinTrust::VerifySnapshot;
-    let pins = brokkr_hands::hands::GitPins::resolve(repo, trust)?;
+fn refuse_bound_host_content_filters(
+    pins: &GitPins,
+    trust: GitPinTrust,
+) -> Result<(), SnapshotError> {
     refuse_bound_host_content_filters_with(
-        || brokkr_hands::hands::git_command_for(&pins, trust),
+        || git_in_worktree_pinned(pins, trust),
         || {
-            let mut cmd = brokkr_hands::hands::git_command_for(&pins, trust);
+            let mut cmd = git_in_worktree_pinned(pins, trust);
             restore_host_git_config_with(&mut cmd, |key| std::env::var_os(key));
             cmd
         },
@@ -631,8 +661,8 @@ fn refuse_bound_host_content_filters_with(
     }
 }
 
-fn git_dir_path(repo: &Path) -> Result<PathBuf, SnapshotError> {
-    let mut cmd = git_in_worktree(repo)?;
+fn git_dir_path(repo: &Path, pins: &GitPins, trust: GitPinTrust) -> Result<PathBuf, SnapshotError> {
+    let mut cmd = git_in_worktree_pinned(pins, trust);
     cmd.args(["rev-parse", "--git-dir"]);
     let stdout = git_stdout(cmd, "rev-parse")?;
     let raw = strip_trailing_lf(&stdout);
@@ -656,11 +686,12 @@ fn strip_trailing_lf(bytes: &[u8]) -> &[u8] {
 }
 
 fn stage_excluding_scratch(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     index: &Path,
     excludes: &[String],
 ) -> Result<(), SnapshotError> {
-    let mut cmd = git_with_index(repo, index)?;
+    let mut cmd = git_with_index(pins, trust, index);
     cmd.args(["add", "-A", "--", "."]);
     for pattern in excludes {
         cmd.arg(format!(":(exclude,top){pattern}"));
@@ -680,12 +711,13 @@ fn stage_excluding_scratch(
 /// unborn `HEAD` so staged-then-edited scratch files unstage from the private
 /// index without touching working-tree files.
 fn unstage_excluded(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     index: &Path,
     old_head: Option<&str>,
     excludes: &[String],
 ) -> Result<(), SnapshotError> {
-    let mut diff_cmd = git_with_index(repo, index)?;
+    let mut diff_cmd = git_with_index(pins, trust, index);
     diff_cmd.args([
         "diff",
         "--cached",
@@ -708,7 +740,7 @@ fn unstage_excluded(
     if staged_excluded.is_empty() {
         return Ok(());
     }
-    let mut cmd = git_with_index(repo, index)?;
+    let mut cmd = git_with_index(pins, trust, index);
     cmd.arg("--literal-pathspecs");
     let step = if let Some(head_oid) = old_head {
         cmd.args(["reset", "-q", head_oid, "--"]);
@@ -722,11 +754,12 @@ fn unstage_excluded(
 }
 
 fn has_staged_changes(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     index: &Path,
     old_head: Option<&str>,
 ) -> Result<bool, SnapshotError> {
-    let mut cmd = git_with_index(repo, index)?;
+    let mut cmd = git_with_index(pins, trust, index);
     cmd.args([
         "diff",
         "--cached",
@@ -749,20 +782,21 @@ fn has_staged_changes(
     }
 }
 
-fn write_tree(repo: &Path, index: &Path) -> Result<String, SnapshotError> {
-    let mut cmd = git_with_index(repo, index)?;
+fn write_tree(pins: &GitPins, trust: GitPinTrust, index: &Path) -> Result<String, SnapshotError> {
+    let mut cmd = git_with_index(pins, trust, index);
     cmd.arg("write-tree");
     let stdout = git_stdout(cmd, "write-tree")?;
     Ok(String::from_utf8_lossy(&stdout).trim().to_string())
 }
 
 fn commit_tree(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     tree: &str,
     parent: Option<&str>,
     config: &SnapshotConfig,
 ) -> Result<String, SnapshotError> {
-    let mut cmd = git_in_worktree(repo)?;
+    let mut cmd = git_in_worktree_pinned(pins, trust);
     cmd.args([
         "-c",
         &format!("user.name={}", config.author_name),
@@ -788,13 +822,14 @@ fn commit_tree(
 }
 
 fn update_head_cas(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     new_head: &str,
     old_head: Option<&str>,
     message: &str,
 ) -> Result<(), SnapshotError> {
     let summary = message.split('\n').next().unwrap_or("");
-    let mut cmd = git_in_worktree(repo)?;
+    let mut cmd = git_in_worktree_pinned(pins, trust);
     cmd.args([
         "update-ref",
         "-m",

@@ -163,7 +163,23 @@ impl GitPins {
     pub(super) fn pin(&self, cmd: &mut Command) {
         if let Some((git_dir, common_dir)) = &self.dirs {
             pin_git_dirs(cmd, self.worktree.as_deref(), git_dir, common_dir);
+        } else {
+            pin_unresolved_ceiling(cmd, &self.cwd);
         }
+    }
+}
+
+/// Fence a genuinely unresolved invocation (outside any repository at
+/// resolution time) so Git cannot discover upward past the cwd if a `.git`
+/// entry appears after resolution. `GIT_CEILING_DIRECTORIES` splits on ':',
+/// so a parent path containing one cannot be spelled losslessly; there the
+/// resolver's own ancestor scan found no bounding `.git` at or above cwd and
+/// the ceiling is omitted rather than truncated.
+fn pin_unresolved_ceiling(cmd: &mut Command, cwd: &Path) {
+    let absolute = std::path::absolute(cwd).unwrap_or(cwd.to_path_buf());
+    let parent = absolute.parent().unwrap_or(&absolute);
+    if !parent.as_os_str().as_encoded_bytes().contains(&b':') {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
     }
 }
 
@@ -266,38 +282,63 @@ fn expected_checkout(repo: &Path) -> Result<Option<ExpectedCheckout>, GitPinErro
     else {
         return Ok(None);
     };
+    let (git_dir, common_dir) = expected_git_dirs(&toplevel)?;
+    Ok(Some(ExpectedCheckout {
+        toplevel,
+        git_dir,
+        common_dir,
+    }))
+}
+
+/// The canonical `(git_dir, common_dir)` named by the physical `.git` entry
+/// at `toplevel`, without asking Git: the one `.git` directory/gitfile
+/// classifier shared by [`GitPins::resolve`] and the read-only guard's
+/// expected-directory check. Refuses an entry it cannot classify (dangling
+/// symlink, FIFO, socket, other non-regular file, malformed gitfile) and a
+/// primary git directory that carries a `commondir` file.
+pub fn expected_git_dirs(toplevel: &Path) -> Result<(PathBuf, PathBuf), GitPinError> {
     let entry = toplevel.join(".git");
-    let Ok(meta) = std::fs::metadata(&entry) else {
-        return Ok(None);
+    // `has_local_git` already bounded discovery at this entry. Any entry it
+    // bounds that cannot be classified must refuse here: falling through to
+    // an unpinned command would let Git skip it and discover upward into an
+    // enclosing repository (commission 1088b14 finding 2).
+    let meta = match std::fs::metadata(&entry) {
+        Ok(meta) => meta,
+        Err(error) => {
+            return Err(GitPinError::Refused {
+                path: entry,
+                detail: format!("cannot classify .git entry: {error}"),
+            })
+        }
     };
     if meta.is_dir() {
         let dir = canonical_dir(&entry)?;
         refuse_commondir_entry(&dir)?;
-        return Ok(Some(ExpectedCheckout {
-            toplevel,
-            git_dir: dir.clone(),
-            common_dir: dir,
-        }));
+        return Ok((dir.clone(), dir));
     }
     if !meta.is_file() {
-        return Ok(None);
+        return Err(GitPinError::Refused {
+            path: entry,
+            detail: "'.git' entry is neither a directory nor a regular gitfile".into(),
+        });
     }
     let Some(target_dir) = gitfile_target_dir(&entry) else {
-        return Ok(None);
+        return Err(GitPinError::Refused {
+            path: entry,
+            detail: "malformed or unreadable .git gitfile".into(),
+        });
     };
+    if !target_dir.is_dir() {
+        return Err(GitPinError::Refused {
+            path: entry,
+            detail: "gitfile target is not a directory".into(),
+        });
+    }
     if let Some(common) = linked_worktree_common(&target_dir, &entry)? {
-        return Ok(Some(ExpectedCheckout {
-            toplevel,
-            git_dir: target_dir,
-            common_dir: common,
-        }));
+        return Ok((target_dir, common));
     }
     refuse_commondir_entry(&target_dir)?;
-    Ok(Some(ExpectedCheckout {
-        toplevel,
-        git_dir: target_dir.clone(),
-        common_dir: target_dir,
-    }))
+    Ok((target_dir.clone(), target_dir))
 }
 
 fn canonical_dir(path: &Path) -> Result<PathBuf, GitPinError> {

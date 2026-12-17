@@ -471,7 +471,10 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
 /// Ask Git through `places::git_ignored`, extracting its detail string on
 /// failure for `Placement::of`.
 fn git_ignored_detail(dir: &Path, rel: &str) -> Result<bool, String> {
-    brokkr_runtime::places::git_ignored(dir, rel).map_err(|SkipError::Git { detail, .. }| detail)
+    brokkr_runtime::places::git_ignored(dir, rel).map_err(|error| match error {
+        SkipError::Git { detail, .. } => detail,
+        other => other.to_string(),
+    })
 }
 
 /// The run state whose root is `keyed` placed for a box over `workdir` by

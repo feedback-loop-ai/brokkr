@@ -298,20 +298,11 @@ pub(crate) fn git_cmd_os(
     stdin: Option<&str>,
 ) -> Result<Vec<u8>, BundleError> {
     let trust = brokkr_hands::hands::GitPinTrust::Namespace;
-    let pins =
-        brokkr_hands::hands::GitPins::resolve(cwd, trust).map_err(|err| BundleError::Git {
-            verb: "pin",
-            detail: err.to_string(),
-        })?;
+    let pins = brokkr_hands::hands::GitPins::resolve(cwd, trust)?;
     let pins = if pins.is_repository() {
         pins
     } else {
-        brokkr_hands::hands::GitPins::resolve_explicit_bare(cwd, trust)
-            .map_err(|err| BundleError::Git {
-                verb: "pin",
-                detail: err.to_string(),
-            })?
-            .unwrap_or(pins)
+        brokkr_hands::hands::GitPins::resolve_explicit_bare(cwd, trust)?.unwrap_or(pins)
     };
     let mut cmd = brokkr_hands::hands::git_command_for(&pins, trust);
     cmd.args(args);

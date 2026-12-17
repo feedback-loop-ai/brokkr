@@ -651,6 +651,7 @@ pub brokkr_runtime::anchor::AnchorError::Git::detail: alloc::string::String
 pub brokkr_runtime::anchor::AnchorError::Git::verb: &'static str
 pub brokkr_runtime::anchor::AnchorError::Mismatch(alloc::string::String)
 pub brokkr_runtime::anchor::AnchorError::NoAnchor(alloc::string::String)
+pub brokkr_runtime::anchor::AnchorError::Pin(brokkr_hands::hands::GitPinError)
 pub brokkr_runtime::anchor::AnchorError::Store(brokkr_store::error::StoreError)
 pub struct brokkr_runtime::anchor::AnchorMessage
 pub brokkr_runtime::anchor::AnchorMessage::journal_head_hash: alloc::string::String
@@ -2604,6 +2605,7 @@ pub enum brokkr_runtime::keep_refs::KeepRefsError
 pub brokkr_runtime::keep_refs::KeepRefsError::Git
 pub brokkr_runtime::keep_refs::KeepRefsError::Git::detail: alloc::string::String
 pub brokkr_runtime::keep_refs::KeepRefsError::Git::verb: &'static str
+pub brokkr_runtime::keep_refs::KeepRefsError::Pin(brokkr_hands::hands::GitPinError)
 pub brokkr_runtime::keep_refs::KeepRefsError::Store(brokkr_store::error::StoreError)
 pub brokkr_runtime::keep_refs::KeepRefsError::UnusableRunId(alloc::string::String)
 pub struct brokkr_runtime::keep_refs::Planted
@@ -3110,6 +3112,7 @@ pub brokkr_runtime::AnchorError::Git::detail: alloc::string::String
 pub brokkr_runtime::AnchorError::Git::verb: &'static str
 pub brokkr_runtime::AnchorError::Mismatch(alloc::string::String)
 pub brokkr_runtime::AnchorError::NoAnchor(alloc::string::String)
+pub brokkr_runtime::AnchorError::Pin(brokkr_hands::hands::GitPinError)
 pub brokkr_runtime::AnchorError::Store(brokkr_store::error::StoreError)
 pub enum brokkr_runtime::ApprovalCompileError
 pub brokkr_runtime::ApprovalCompileError::InvalidRule
@@ -3299,6 +3302,7 @@ pub enum brokkr_runtime::KeepRefsError
 pub brokkr_runtime::KeepRefsError::Git
 pub brokkr_runtime::KeepRefsError::Git::detail: alloc::string::String
 pub brokkr_runtime::KeepRefsError::Git::verb: &'static str
+pub brokkr_runtime::KeepRefsError::Pin(brokkr_hands::hands::GitPinError)
 pub brokkr_runtime::KeepRefsError::Store(brokkr_store::error::StoreError)
 pub brokkr_runtime::KeepRefsError::UnusableRunId(alloc::string::String)
 pub enum brokkr_runtime::LibraryError

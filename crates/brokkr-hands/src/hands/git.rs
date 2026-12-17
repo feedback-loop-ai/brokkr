@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use crate::process::spawned::output;
 
 mod pins;
-pub use pins::{refuse_primary_commondir, GitPinError, GitPinTrust, GitPins};
+pub use pins::{expected_git_dirs, refuse_primary_commondir, GitPinError, GitPinTrust, GitPins};
 
 /// What the host knows about the worktree's git that the box must be
 /// told, gathered OUTSIDE the box before it is built (decision 0043
@@ -505,8 +505,7 @@ pub(super) fn git_dirs_for(
         let out = output(cmd.args(["rev-parse", "--path-format=absolute", question])).ok()?;
         out.status.success().then_some(out.stdout)
     };
-    let ask = |question: &str| discovery(question);
-    let Some((git, common)) = ask("--git-dir").zip(ask("--git-common-dir")) else {
+    let Some((git, common)) = discovery("--git-dir").zip(discovery("--git-common-dir")) else {
         return (None, None);
     };
     parse_git_dirs(&git, &common)
@@ -574,6 +573,12 @@ pub(super) enum ToplevelError {
 /// the refusal; nothing is guessed.
 pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, ToplevelError> {
     let pins = GitPins::resolve(workdir, GitPinTrust::Namespace)?;
+    // `resolve` already asked Git for `--show-toplevel` and verified it
+    // against the enclosing checkout boundary, so a resolved worktree needs
+    // no second invocation.
+    if let Some(toplevel) = pins.toplevel() {
+        return Ok(Some(toplevel.to_path_buf()));
+    }
     toplevel_with(workdir, |question| {
         git_command_for(&pins, GitPinTrust::Namespace)
             .args(["rev-parse", question])

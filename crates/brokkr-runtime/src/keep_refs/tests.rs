@@ -1,8 +1,5 @@
 use super::*;
 use brokkr_core::envelope::EventType;
-
-#[path = "../../../../tests/support/git_lazy_fetch_fixture.rs"]
-mod lazy_fetch_fixture;
 use serde_json::json;
 
 /// A repository with an identity, exactly like `anchor`'s tests build.
@@ -468,10 +465,13 @@ fn keep_refs_refuses_poisoned_commondir_and_never_runs_gpg_program() {
         !fx.marker.exists(),
         "keep_refs must never run the redirected gpg.program"
     );
+    let expected = fx.repo.canonicalize().unwrap().join(".git/commondir");
     assert!(
         matches!(
             &outcome,
-            Err(KeepRefsError::Git { detail, .. }) if detail.contains("commondir")
+            Err(KeepRefsError::Pin(
+                brokkr_hands::hands::GitPinError::PrimaryCommonDir { path }
+            )) if *path == expected
         ),
         "expected typed commondir pin refusal, got {outcome:?}"
     );
@@ -484,14 +484,14 @@ fn keep_refs_refuses_poisoned_commondir_and_never_runs_gpg_program() {
 #[test]
 fn keep_refs_never_lazy_fetches_through_repository_transport() {
     for (name, variant) in [
-        ("ext", lazy_fetch_fixture::LazyFetchVariant::Ext),
+        ("ext", crate::git_lazy_fetch_fixture::LazyFetchVariant::Ext),
         (
             "helper",
-            lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+            crate::git_lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let fx = lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let fx = crate::git_lazy_fetch_fixture::plant(dir.path(), name, variant);
         let mut journal_store = Store::open(&dir.path().join("forge.db")).unwrap();
         journal(&mut journal_store, "run-a", &[&fx.deleted_commit], &[]);
         let outcome = plant(&journal_store, &fx.repo, "run-a");

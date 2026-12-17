@@ -1,11 +1,8 @@
 use std::process::Command;
 
 use super::*;
-#[path = "../../../../tests/support/git_pin_fixture.rs"]
-mod git_pin_fixture;
-#[path = "../../../../tests/support/git_lazy_fetch_fixture.rs"]
-mod lazy_fetch_fixture;
 use crate::tests::envelope_builder::EnvelopeBuilder;
+use brokkr_hands::hands::HandsBoundary;
 use brokkr_store::Store;
 use serde_json::json;
 
@@ -598,7 +595,7 @@ fn ledger_run_boundary_scopes_safe_directory_only_to_container_runs() {
 #[test]
 fn ledger_refuses_poisoned_commondir_and_never_runs_gpg_program() {
     let dir = tempfile::tempdir().unwrap();
-    let fx = git_pin_fixture::plant(dir.path());
+    let fx = crate::git_pin_fixture::plant(dir.path());
     assert_eq!(fx.signed_commit.len(), 40);
     let events = vec![event(
         1,
@@ -614,9 +611,18 @@ fn ledger_refuses_poisoned_commondir_and_never_runs_gpg_program() {
         rendered.contains("Repository head: `unavailable`"),
         "expected pinned refusal to render unavailable head, got:\n{rendered}"
     );
+    let expected = fx.repo.canonicalize().unwrap().join(".git/commondir");
+    let refusal = format!(
+        "Git readout refused: primary git directory carries a commondir file at '{}'",
+        expected.display()
+    );
     assert!(
-        rendered.contains("Git records no commits since the run began"),
-        "expected no commits from the refused readout, got:\n{rendered}"
+        rendered.contains(&refusal),
+        "expected the pin refusal by name, got:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("Git records no commits since the run began"),
+        "a refused readout must not claim no commits, got:\n{rendered}"
     );
 }
 
@@ -627,16 +633,20 @@ fn ledger_refuses_poisoned_commondir_and_never_runs_gpg_program() {
 #[test]
 fn ledger_never_lazy_fetches_through_repository_transport() {
     for (name, variant) in [
-        ("ext", lazy_fetch_fixture::LazyFetchVariant::Ext),
+        ("ext", crate::git_lazy_fetch_fixture::LazyFetchVariant::Ext),
         (
             "helper",
-            lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+            crate::git_lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let fx = lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let fx = crate::git_lazy_fetch_fixture::plant(dir.path(), name, variant);
         let events = vec![
-            event(1, EventType::RunStarted, json!({"feature": "partial clone"})),
+            event(
+                1,
+                EventType::RunStarted,
+                json!({"feature": "partial clone"}),
+            ),
             event(
                 2,
                 EventType::EffectSucceeded,

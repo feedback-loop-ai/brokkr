@@ -7,9 +7,6 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-#[path = "git_signed_fixture.rs"]
-mod signed;
-
 /// A poisoned checkout and the marker its redirected `gpg.program` writes.
 pub(crate) struct CommondirGpgFixture {
     pub(crate) repo: PathBuf,
@@ -19,8 +16,8 @@ pub(crate) struct CommondirGpgFixture {
 
 /// Plant the adversarial layout under `root` and return its coordinates.
 pub(crate) fn plant(root: &Path) -> CommondirGpgFixture {
-    let repo = signed::base_repo(root);
-    let signed_commit = signed::sign_branch(&repo);
+    let repo = crate::git_signed_fixture::base_repo(root);
+    let signed_commit = crate::git_signed_fixture::sign_branch(&repo);
 
     let dot_git = repo.join(".git");
     let evil = dot_git.join("evil");

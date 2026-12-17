@@ -6,11 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use brokkr_core::realms::Boundary;
-#[cfg(test)]
-use brokkr_hands::hands::parse_git_directory;
 use brokkr_hands::hands::{
-    git_command_for, refuse_primary_commondir, worktree_config_enabled, GitPinError, GitPinTrust,
-    GitPins, HandsBoundary, SnapshotError, SnapshotGitScope,
+    expected_git_dirs, git_command_for, refuse_primary_commondir, worktree_config_enabled,
+    GitPinError, GitPinTrust, GitPins, HandsBoundary, SnapshotError, SnapshotGitScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -124,15 +122,6 @@ pub(super) fn pinned_git_command(repo: &Path, trust: GitTrust, pinned: &PinnedCh
         &pinned.common_dir,
     );
     git_command_for(&pins, pin_trust(trust))
-}
-
-#[cfg(test)]
-fn parse_abs_output(out: std::io::Result<std::process::Output>) -> Result<PathBuf, CheckoutError> {
-    let out = out.map_err(|_| CheckoutError::Spawn)?;
-    if !out.status.success() {
-        return Err(CheckoutError::Refused);
-    }
-    parse_git_directory(&out.stdout).ok_or(CheckoutError::Refused)
 }
 
 /// Resolve and verify the checkout's canonical `(toplevel, git_dir, common_dir)`
@@ -399,6 +388,7 @@ pub(super) fn git_head_scoped(repo: &Path, trust: GitTrust) -> Option<String> {
 
 /// Read `HEAD` inside an opted-in deterministic snapshot operation, where
 /// `-c safe.directory=<repo>` is scoped strictly to `repo` (#1571).
+#[cfg(test)]
 pub(crate) fn git_head_in_snapshot(repo: &Path) -> Option<String> {
     git_head_scoped(repo, GitTrust::VerifySnapshot)
 }
@@ -559,8 +549,10 @@ fn rev_parse_output(
     specs: &[&str],
     trust: GitTrust,
 ) -> std::io::Result<std::process::Output> {
-    let mut cmd = rev_parse_command(repo, specs, trust)
-        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    // A std::io::Result is unavoidable for the spawn boundary; keep the
+    // typed pin refusal inside the io::Error so callers can reach it by
+    // source/downcast.
+    let mut cmd = rev_parse_command(repo, specs, trust).map_err(std::io::Error::other)?;
     cmd.env("LC_ALL", "C");
     cmd.output()
 }
@@ -689,10 +681,10 @@ fn guard_git_error(workdir: &Path, source: std::io::Error) -> SnapshotError {
     }
 }
 
-fn guard_pin_error(error: GitPinError, path: &Path) -> SnapshotError {
+fn guard_pin_error(error: GitPinError, _path: &Path) -> SnapshotError {
     match error {
         GitPinError::PrimaryCommonDir { path } => SnapshotError::PrimaryCommonDir { path },
-        other => guard_git_error(path, std::io::Error::other(other.to_string())),
+        other => SnapshotError::Pin(other),
     }
 }
 
@@ -742,55 +734,19 @@ fn guard_io<T>(path: &Path, result: std::io::Result<T>) -> Result<T, SnapshotErr
     result.map_err(|source| guard_git_error(path, source))
 }
 
-fn expected_enclosing_git_dir(enclosing: &Path) -> Result<(PathBuf, bool), SnapshotError> {
+fn expected_enclosing_git_dir(enclosing: &Path) -> Result<(PathBuf, PathBuf), SnapshotError> {
     let dot_git = enclosing.join(".git");
-    let fd = guard_io(
-        &dot_git,
-        rustix::fs::open(
-            &dot_git,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::NONBLOCK,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(std::io::Error::from),
-    )?;
-    let mut file = std::fs::File::from(fd);
-    let kind = guard_io(&dot_git, file.metadata())?.file_type();
-    if kind.is_dir() {
-        return Ok((guard_io(&dot_git, std::fs::canonicalize(&dot_git))?, true));
-    }
-    if !kind.is_file() {
+    let meta = guard_io(&dot_git, std::fs::symlink_metadata(&dot_git))?;
+    if meta.file_type().is_symlink() {
         return Err(guard_git_error(
             &dot_git,
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                "enclosing .git must be a directory or regular gitfile",
+                "enclosing .git must not be a symbolic link",
             ),
         ));
     }
-    let mut raw = Vec::new();
-    guard_io(&dot_git, std::io::Read::read_to_end(&mut file, &mut raw))?;
-    let Some(target) = brokkr_hands::hands::parse_gitfile_target(enclosing, &raw) else {
-        return Err(guard_git_error(
-            &dot_git,
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "malformed enclosing gitfile",
-            ),
-        ));
-    };
-    let canonical = guard_io(&dot_git, std::fs::canonicalize(&target))?;
-    if !canonical.is_dir() {
-        return Err(guard_git_error(
-            &dot_git,
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "enclosing gitfile target must be a directory",
-            ),
-        ));
-    }
-    Ok((canonical, false))
+    expected_git_dirs(enclosing).map_err(|error| guard_pin_error(error, enclosing))
 }
 
 fn classify_ro_guard_config(
@@ -845,9 +801,7 @@ fn git_dirs_for_ro_guard_with(
             std::io::Error::other("Git discovery escaped its checkout boundary"),
         ));
     }
-    let (expected_git_dir, _is_primary_dot_git) = expected_enclosing_git_dir(&toplevel)?;
-    refuse_primary_commondir(&toplevel.join(".git"))
-        .map_err(|err| guard_pin_error(err, &toplevel))?;
+    let (expected_git_dir, expected_common_dir) = expected_enclosing_git_dir(&toplevel)?;
     let git_dir = read_guard_git_path(workdir, "--git-dir", &mut ask)?;
     let canonical_git_dir = guard_io(&git_dir, std::fs::canonicalize(&git_dir))?;
     if canonical_git_dir != expected_git_dir {
@@ -861,6 +815,15 @@ fn git_dirs_for_ro_guard_with(
     }
     let common_dir = read_guard_git_path(workdir, "--git-common-dir", &mut ask)?;
     let canonical_common_dir = guard_io(&common_dir, std::fs::canonicalize(&common_dir))?;
+    if canonical_common_dir != expected_common_dir {
+        return Err(guard_git_error(
+            workdir,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Git common directory does not match enclosing .git",
+            ),
+        ));
+    }
     refuse_ro_guard_worktree_config(&toplevel, &canonical_git_dir, &canonical_common_dir)?;
     scope.with_checkout(&toplevel, &canonical_git_dir, &canonical_common_dir)
 }

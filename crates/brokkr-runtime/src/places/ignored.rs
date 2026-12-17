@@ -62,14 +62,8 @@ pub(crate) fn git_ignored_under(
     // shared pinned invocation. A bundle whose directory cannot be entered is
     // a spawn failure, refused by name rather than read as "nothing is
     // ignored"; a refused repository pin refuses the same way.
-    let trust = match boundary {
-        HandsBoundary::Namespace => GitPinTrust::Namespace,
-        HandsBoundary::Container => GitPinTrust::Container,
-    };
-    let pins = GitPins::resolve(dir, trust).map_err(|error| SkipError::Git {
-        bundle: dir.to_path_buf(),
-        detail: error.to_string(),
-    })?;
+    let trust = GitPinTrust::from(boundary);
+    let pins = GitPins::resolve(dir, trust)?;
     let run = |args: &[&str]| -> Result<std::process::Output, SkipError> {
         git_command_for(&pins, trust)
             .args(args)
