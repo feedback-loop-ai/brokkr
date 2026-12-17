@@ -74,12 +74,23 @@ pub(super) fn read_tree_under(repo: &Path, boundary: HandsBoundary) -> TreeReadi
 
 /// Arm-time repository coordinates pinned onto subsequent engine Git commands
 /// so a seat-written `commondir` cannot redirect config, refs, or objects
-/// (decision 0164 ruling 4).
+/// (decision 0164 ruling 4). The arm-time [`GitPins`] also carries the
+/// physical `.git` entry identity checked at close (commission 1088b15).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PinnedCheckout {
-    toplevel: PathBuf,
-    git_dir: PathBuf,
-    common_dir: PathBuf,
+    pins: GitPins,
+}
+
+impl PinnedCheckout {
+    fn toplevel(&self) -> Option<&Path> {
+        self.pins.toplevel()
+    }
+
+    /// Refuse a close-time read when the checkout's `.git` entry is no longer
+    /// the arm-time entry (device, inode, and gitfile bytes).
+    pub(in crate::engine) fn verify_entry(&self) -> Result<(), CheckoutError> {
+        self.pins.verify_entry().map_err(|_| CheckoutError::Refused)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,13 +126,40 @@ pub(super) fn git_command(repo: &Path, trust: GitTrust) -> Result<Command, GitPi
 }
 
 pub(super) fn pinned_git_command(repo: &Path, trust: GitTrust, pinned: &PinnedCheckout) -> Command {
-    let pins = GitPins::from_dirs(
-        repo,
-        Some(&pinned.toplevel),
-        &pinned.git_dir,
-        &pinned.common_dir,
-    );
+    let pins = pinned.pins.with_cwd(repo);
     git_command_for(&pins, pin_trust(trust))
+}
+
+/// Refuse active content filters before any worktree-reading Git command
+/// (decision 0139 ruling 1; commission 1088b15 item 2). One shared preflight
+/// for every engine reader: tree diff reads, status, folder readouts and
+/// gate reads.
+///
+/// Measured on Git 2.53.0 with a marker-writing `filter.z.clean` and
+/// `* filter=z` in `.git/info/attributes`: `git diff --raw --binary` and
+/// `git status --porcelain` on a stat-dirty tracked file run the clean
+/// filter, and `--no-textconv`, `GIT_ATTR_NOSYSTEM=1`,
+/// `core.attributesFile=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` +
+/// `GIT_CONFIG_GLOBAL=/dev/null`, and `-c core.bigFileThreshold=0` do not
+/// stop it (the in-tree/info attributes stay active and a clean filter is
+/// not a textconv or big-file decision). Git 2.53 has no global switch that
+/// disables every `filter.<name>.clean` program, and a `filter.<name>.clean=`
+/// pin cannot enumerate unknown names. The class closes by refusing every
+/// active `filter.<name>.clean`/`.process` entry in the checked config before
+/// the read, so no filter command exists to bind through any attributes
+/// file, with `core.attributesFile=/dev/null` and `GIT_ATTR_NOSYSTEM=1`
+/// pinned; `--no-ext-diff`/`--no-textconv` on every diff/patch read block
+/// diff drivers and textconv, and `core.fsmonitor`/`core.hooksPath`/
+/// `core.sshCommand` are pinned in the shared invocation.
+pub(super) fn preflight_content_filters(
+    pins: &GitPins,
+    trust: GitTrust,
+) -> Result<(), crate::snapshot::SnapshotError> {
+    crate::snapshot::refuse_active_content_filters(|| {
+        let mut cmd = command_from_pins(pins, trust);
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        cmd
+    })
 }
 
 /// Resolve and verify the checkout's canonical `(toplevel, git_dir, common_dir)`
@@ -145,17 +183,10 @@ pub(super) fn resolve_pinned_checkout(
             CheckoutError::Spawn
         });
     }
-    let Some(toplevel) = pins.toplevel() else {
+    if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none() {
         return Err(CheckoutError::Refused);
-    };
-    let (Some(git_dir), Some(common_dir)) = (pins.git_dir(), pins.common_dir()) else {
-        return Err(CheckoutError::Refused);
-    };
-    Ok(PinnedCheckout {
-        toplevel: toplevel.to_path_buf(),
-        git_dir: git_dir.to_path_buf(),
-        common_dir: common_dir.to_path_buf(),
-    })
+    }
+    Ok(PinnedCheckout { pins })
 }
 
 /// Pin the checkout's directories at span arm time when `repo` is a valid
@@ -193,11 +224,14 @@ fn preflight_pinned_tree(
     trust: GitTrust,
     pinned: &PinnedCheckout,
 ) -> Result<(), CheckoutError> {
-    if refuse_primary_commondir(&pinned.toplevel.join(".git")).is_err() {
+    pinned.verify_entry()?;
+    let Some(toplevel) = pinned.toplevel() else {
+        return Err(CheckoutError::Refused);
+    };
+    if refuse_primary_commondir(&toplevel.join(".git")).is_err() {
         return Err(CheckoutError::Refused);
     }
-    match crate::snapshot::refuse_active_content_filters(|| pinned_git_command(repo, trust, pinned))
-    {
+    match preflight_content_filters(&pinned.pins, trust) {
         Ok(()) => {}
         Err(crate::snapshot::SnapshotError::Spawn { .. }) => return Err(CheckoutError::Spawn),
         Err(_) => return Err(CheckoutError::Refused),
@@ -210,7 +244,7 @@ fn preflight_pinned_tree(
     }
     for rel in stage_gitlink_paths(&out.stdout) {
         let Some(submodule) =
-            populated_submodule(&pinned.toplevel, rel).map_err(|()| CheckoutError::Refused)?
+            populated_submodule(toplevel, rel).map_err(|()| CheckoutError::Refused)?
         else {
             continue;
         };
@@ -373,6 +407,7 @@ pub(super) fn git_head_pinned(
     let Some(dirs) = pinned else {
         return git_head_under(repo, boundary);
     };
+    dirs.verify_entry().ok()?;
     let trust = GitTrust::for_boundary_and_excludes(boundary, &[]);
     let mut cmd = pinned_git_command(repo, trust, dirs);
     cmd.args(["rev-parse", "HEAD"]);
@@ -384,13 +419,6 @@ pub(super) fn git_head_pinned(
 /// (even when a parent directory contains `:`).
 pub(super) fn git_head_scoped(repo: &Path, trust: GitTrust) -> Option<String> {
     rev_parse_bounded(repo, &["HEAD"], trust)
-}
-
-/// Read `HEAD` inside an opted-in deterministic snapshot operation, where
-/// `-c safe.directory=<repo>` is scoped strictly to `repo` (#1571).
-#[cfg(test)]
-pub(crate) fn git_head_in_snapshot(repo: &Path) -> Option<String> {
-    git_head_scoped(repo, GitTrust::VerifySnapshot)
 }
 
 /// What Git answers when asked for the repository's candidate commit and its
@@ -681,11 +709,8 @@ fn guard_git_error(workdir: &Path, source: std::io::Error) -> SnapshotError {
     }
 }
 
-fn guard_pin_error(error: GitPinError, _path: &Path) -> SnapshotError {
-    match error {
-        GitPinError::PrimaryCommonDir { path } => SnapshotError::PrimaryCommonDir { path },
-        other => SnapshotError::Pin(other),
-    }
+fn guard_pin_error(error: GitPinError) -> SnapshotError {
+    SnapshotError::Pin(error)
 }
 
 fn classify_ro_guard_git_dirs(
@@ -746,7 +771,7 @@ fn expected_enclosing_git_dir(enclosing: &Path) -> Result<(PathBuf, PathBuf), Sn
             ),
         ));
     }
-    expected_git_dirs(enclosing).map_err(|error| guard_pin_error(error, enclosing))
+    expected_git_dirs(enclosing).map_err(guard_pin_error)
 }
 
 fn classify_ro_guard_config(
@@ -788,8 +813,7 @@ fn git_dirs_for_ro_guard_with(
     let workdir = scope.workdir();
     let enclosing = workdir.ancestors().find(|dir| has_local_git(dir));
     if let Some(enclosing) = enclosing {
-        refuse_primary_commondir(&enclosing.join(".git"))
-            .map_err(|err| guard_pin_error(err, enclosing))?;
+        refuse_primary_commondir(&enclosing.join(".git")).map_err(guard_pin_error)?;
     }
     let out = ask(workdir, &["--show-toplevel"]);
     let Some(toplevel) = classify_ro_guard_git_dirs(workdir, enclosing.is_some(), out)? else {

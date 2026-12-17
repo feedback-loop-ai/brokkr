@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use super::{
@@ -190,6 +190,16 @@ fn snapshot_local_dot_git_pointer(
         EntryDigest::GitMarkerDirectory {
             mode: meta.permissions().mode() & PERM_MODE_MASK,
             bounds_discovery: crate::hands::has_local_git(workdir),
+            device: meta.dev(),
+            inode: meta.ino(),
+        }
+    } else if meta.file_type().is_file() {
+        let (bytes, mode) = read_regular_file_with_mode(&dot_git)?;
+        EntryDigest::GitMarkerFile {
+            sha256: sha256_slice(&bytes),
+            mode,
+            device: meta.dev(),
+            inode: meta.ino(),
         }
     } else {
         hash_entry(&dot_git, &meta)?

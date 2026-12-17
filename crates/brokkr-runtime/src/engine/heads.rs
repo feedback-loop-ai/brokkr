@@ -23,7 +23,7 @@ use brokkr_hands::hands::{GitScope, SeatGitStore, SnapshotError};
 
 use crate::container::ReadOnlyStart;
 
-use super::worktree::{git_head_scoped, GitTrust};
+use super::worktree::{git_head_scoped, resolve_pinned_checkout, GitTrust, PinnedCheckout};
 use super::{Engine, EngineError};
 
 pub(crate) mod tree;
@@ -179,6 +179,9 @@ struct GateStart {
     /// unboxed gate step or member) never writes, since it runs against
     /// the host `.git`.
     host: Option<HostReading>,
+    /// The checkout and `.git` entry identity captured when this span
+    /// armed; close refuses before reading if the entry changed.
+    pinned: Option<PinnedCheckout>,
 }
 
 /// The host repository's `HEAD` and tracked tree at a span's start.
@@ -303,12 +306,6 @@ impl Engine {
     /// scripts), read against the private store's index and objects so files
     /// added and committed by earlier work steps are tracked by gate checks.
     fn current_tree(&self, head_oid: &str) -> Option<tree::Snapshot> {
-        // A delta gate read refuses active content filters (#1088), so a
-        // filtered tree never passes as unchanged.
-        if self.active_gate_read.is_some() {
-            super::gate_read::check_content_filters(&self.repo, GitTrust::for_bundle(&self.bundle))
-                .ok()?;
-        }
         if let (TreeReads::Git { trust }, Some((scope, store))) = (&self.trees, &self.private_git) {
             let index_bytes = store.read_worktree_index()?;
             let objects_dir = store.verified_objects_dir()?;
@@ -326,10 +323,20 @@ impl Engine {
     }
 
     fn read_gate_start(&self) -> GateStart {
+        let pinned = match &self.trees {
+            TreeReads::Git { trust } => resolve_pinned_checkout(&self.repo, *trust).ok(),
+            #[cfg(test)]
+            TreeReads::Scripted(_) => None,
+        };
         let head = self.current_head();
         let tree = head.as_deref().and_then(|oid| self.current_tree(oid));
         let host = self.read_host_beside_private();
-        GateStart { head, tree, host }
+        GateStart {
+            head,
+            tree,
+            host,
+            pinned,
+        }
     }
 
     /// Re-read the armed effect span's start tree once admission has staged
@@ -352,6 +359,7 @@ impl Engine {
             head: Some(head),
             tree: armed,
             host,
+            pinned,
         }) = gate
         else {
             self.spans.effect.gate = gate;
@@ -367,6 +375,7 @@ impl Engine {
             head: Some(head),
             tree,
             host,
+            pinned,
         });
     }
 
@@ -447,7 +456,14 @@ impl Engine {
                 head: start,
                 tree,
                 host,
+                pinned,
             }) => {
+                if pinned
+                    .as_ref()
+                    .is_some_and(|pinned| pinned.verify_entry().is_err())
+                {
+                    return Some(tree::encode_tree_unreadable(tree::Unreadable::End));
+                }
                 let end = self.current_head();
                 if let Some(reason) = self.gate_defect(start, &end, tree) {
                     return Some(reason);

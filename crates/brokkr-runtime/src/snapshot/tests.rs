@@ -11,6 +11,15 @@ use super::*;
 use crate::bundle::CompileError;
 use crate::engine::SiteSpawn;
 
+/// Test-only construction of the production snapshot Git command: resolve
+/// the pin under verify-snapshot trust, then build the one shared
+/// invocation in `git_in_worktree_pinned`.
+fn git_in_worktree(repo: &Path) -> Result<Command, SnapshotError> {
+    let trust = GitPinTrust::VerifySnapshot;
+    let pins = GitPins::resolve(repo, trust)?;
+    Ok(git_in_worktree_pinned(&pins, trust))
+}
+
 fn test_tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in("/tmp").unwrap()
 }

@@ -51,11 +51,6 @@ pub enum SnapshotError {
     #[error("workspace snapshot entry {} ceased to be a regular file before read", path.display())]
     NotRegularFile { path: PathBuf },
     #[error(
-        "read-only guard refused because primary git directory carries a commondir file at {}",
-        path.display()
-    )]
-    PrimaryCommonDir { path: PathBuf },
-    #[error(
         "read-only guard refused because extensions.worktreeConfig is enabled at {}",
         path.display()
     )]
@@ -190,6 +185,14 @@ pub(crate) enum EntryDigest {
     GitMarkerDirectory {
         mode: u32,
         bounds_discovery: bool,
+        device: u64,
+        inode: u64,
+    },
+    GitMarkerFile {
+        sha256: String,
+        mode: u32,
+        device: u64,
+        inode: u64,
     },
     Symlink {
         target_sha256: String,
@@ -208,6 +211,7 @@ impl EntryDigest {
             EntryDigest::Directory { .. } => "dir",
             EntryDigest::GitDirectory { .. } => "git-dir",
             EntryDigest::GitMarkerDirectory { .. } => "git-marker-dir",
+            EntryDigest::GitMarkerFile { .. } => "git-marker-file",
             EntryDigest::Symlink { .. } => "link",
             EntryDigest::Special { kind, .. } => kind.tag(),
         }
@@ -227,8 +231,18 @@ impl EntryDigest {
             EntryDigest::GitMarkerDirectory {
                 mode,
                 bounds_discovery,
+                device,
+                inode,
             } => {
-                hasher.update(format!("{mode:04o}:{bounds_discovery}").as_bytes());
+                hasher.update(format!("{mode:04o}:{bounds_discovery}:{device}:{inode}").as_bytes());
+            }
+            EntryDigest::GitMarkerFile {
+                sha256,
+                mode,
+                device,
+                inode,
+            } => {
+                hasher.update(format!("{mode:04o}:{sha256}:{device}:{inode}").as_bytes());
             }
             EntryDigest::Symlink { target_sha256 } => hasher.update(target_sha256.as_bytes()),
             EntryDigest::Special { mode, rdev, .. } => {

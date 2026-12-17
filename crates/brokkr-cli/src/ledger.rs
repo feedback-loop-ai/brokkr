@@ -170,20 +170,24 @@ pub(crate) fn render(run_id: &str, events: Vec<EventEnvelope>, repo: &Path) -> R
         "# Delivery ledger — {run_id}\n\n## Delivered\n\n{feature}\n\n\
          Repository head: `{head}`\n\n## Commits\n\n"
     );
+    if let Err(refusal) = &pins {
+        ledger.push_str(&format!("Git readout refused: {refusal}\n"));
+    }
     if commits.is_empty() {
-        match &pins {
-            Err(refusal) => ledger.push_str(&format!("Git readout refused: {refusal}\n")),
-            Ok(_) => ledger.push_str(
+        if pins.is_ok() {
+            ledger.push_str(
                 "Git records no commits since the run began, and the journal records no explicit implementation commit IDs.\n",
-            ),
+            );
         }
     } else {
         for commit in commits {
-            let summary = if is_commit_id(&commit) {
+            let summary = if !is_commit_id(&commit) {
+                format!("{commit} (not a valid commit id)")
+            } else if pins.is_err() {
+                format!("{commit} (presence unverified: repository readout refused)")
+            } else {
                 git(&["show", "-s", "--format=%h %s", "--end-of-options", &commit])
                     .unwrap_or_else(|| format!("{commit} (not present in this repository)"))
-            } else {
-                format!("{commit} (not a valid commit id)")
             };
             ledger.push_str(&format!("- {summary}\n"));
         }
@@ -222,13 +226,6 @@ pub(crate) fn write(
         .with_context(|| format!("creating ledger directory for {}", path.display()))?;
     std::fs::write(&path, ledger).with_context(|| format!("writing ledger {}", path.display()))?;
     Ok(path)
-}
-
-#[cfg(test)]
-fn git(repo: &Path, boundary: brokkr_hands::hands::HandsBoundary, args: &[&str]) -> Option<String> {
-    let trust = GitPinTrust::from(boundary);
-    let pins = GitPins::resolve(repo, trust).ok()?;
-    git_with_pins(&pins, trust, args)
 }
 
 #[cfg(test)]

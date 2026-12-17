@@ -85,7 +85,7 @@ impl BoxFixture {
     }
 }
 
-fn describe_mounts(boxed: &Boxed) -> Vec<(String, PathBuf, PathBuf)> {
+pub(super) fn describe_mounts(boxed: &Boxed) -> Vec<(String, PathBuf, PathBuf)> {
     let mut out = Vec::new();
     let argv = boxed.argv();
     let mut i = 0;
@@ -197,6 +197,14 @@ fn workspace_box_mounts_private_common_dir_and_shared_objects_read_only() {
         git_dir.join("config.worktree")
     ));
     assert!(has("--tmpfs", PathBuf::new(), git_dir.join("hooks")));
+    // Commission 1088b15 item 1: the linked worktree's `.git` gitfile in the
+    // writable worktree is a read-only self bind, so the seat cannot replace
+    // or re-point it.
+    let gitfile = fx.wt_a.join(".git");
+    assert!(
+        has("--ro-bind-fd", gitfile.clone(), gitfile),
+        "the worktree .git gitfile must be a read-only self bind: {mounts:?}"
+    );
 }
 
 #[test]

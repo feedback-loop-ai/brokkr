@@ -2,9 +2,15 @@ use std::process::Command;
 
 use super::*;
 use crate::tests::envelope_builder::EnvelopeBuilder;
-use brokkr_hands::hands::HandsBoundary;
+use brokkr_hands::hands::{GitPinTrust, GitPins, HandsBoundary};
 use brokkr_store::Store;
 use serde_json::json;
+
+fn git_at(repo: &Path, boundary: HandsBoundary, args: &[&str]) -> Option<String> {
+    let trust = GitPinTrust::from(boundary);
+    let pins = GitPins::resolve(repo, trust).ok()?;
+    super::git_with_pins(&pins, trust, args)
+}
 
 fn event(seq: u64, event_type: EventType, payload: Value) -> EventEnvelope {
     EnvelopeBuilder::new(event_type, payload)
@@ -279,7 +285,7 @@ fn init_committed_repo(dir: &Path) -> String {
             .unwrap()
             .success());
     }
-    git(dir, HandsBoundary::Namespace, &["rev-parse", "HEAD"]).unwrap()
+    git_at(dir, HandsBoundary::Namespace, &["rev-parse", "HEAD"]).unwrap()
 }
 
 #[test]
@@ -345,7 +351,7 @@ fn commits_absent_evidence_and_the_file_writer_are_all_literal() {
 
     let ordinary_directory = tempfile::tempdir().unwrap();
     assert_eq!(
-        git(
+        git_at(
             ordinary_directory.path(),
             HandsBoundary::Namespace,
             &["rev-parse", "HEAD"]
@@ -623,6 +629,55 @@ fn ledger_refuses_poisoned_commondir_and_never_runs_gpg_program() {
     assert!(
         !rendered.contains("Git records no commits since the run began"),
         "a refused readout must not claim no commits, got:\n{rendered}"
+    );
+}
+
+/// Commission 1088b15 item 4: when the repository readout is refused, the
+/// refusal is printed even when the journal cites a commit, and a cited
+/// commit is never falsely called absent from a repository never read.
+#[test]
+fn ledger_prints_pin_refusal_when_journal_cites_a_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = crate::git_pin_fixture::plant(dir.path());
+    let events = vec![
+        event(
+            1,
+            EventType::RunStarted,
+            json!({"feature": "poisoned repository"}),
+        ),
+        event(
+            2,
+            EventType::EffectSucceeded,
+            json!({"result": {
+                "result": "complete",
+                "inputs": {"commit": fx.signed_commit}
+            }}),
+        ),
+    ];
+    let rendered = render("known-run", events, &fx.repo).unwrap();
+    assert!(
+        !fx.marker.exists(),
+        "ledger readout must never run the redirected gpg.program"
+    );
+    let expected = fx.repo.canonicalize().unwrap().join(".git/commondir");
+    let refusal = format!(
+        "Git readout refused: primary git directory carries a commondir file at '{}'",
+        expected.display()
+    );
+    assert!(
+        rendered.contains(&refusal),
+        "expected the pin refusal by name, got:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("not present in this repository"),
+        "a refused readout must not call a cited commit absent, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "{} (presence unverified: repository readout refused)",
+            fx.signed_commit
+        )),
+        "expected the cited commit marked unverified, got:\n{rendered}"
     );
 }
 

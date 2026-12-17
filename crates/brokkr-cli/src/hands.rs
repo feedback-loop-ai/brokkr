@@ -473,7 +473,7 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
 fn git_ignored_detail(dir: &Path, rel: &str) -> Result<bool, String> {
     brokkr_runtime::places::git_ignored(dir, rel).map_err(|error| match error {
         SkipError::Git { detail, .. } => detail,
-        other => other.to_string(),
+        SkipError::Pin(refused) => refused.to_string(),
     })
 }
 

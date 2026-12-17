@@ -671,6 +671,77 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
     assert_eq!(reading, worktree::TreeReading::Refused);
 }
 
+/// Commission 1088b15 item 2: a gate seat that writes an active clean
+/// filter and attributes into the unchanged repository makes the close-time
+/// tree preflight refuse; the marker is never written.
+#[test]
+fn gate_span_refuses_content_filter_on_the_same_dot_git() {
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("marker");
+    let commands = format!(
+        "cat >> .git/config <<'CFG'\n\
+         [filter \"z\"]\n\
+         \tclean = \"sh -c 'touch {marker}; cat'\"\n\
+         CFG\n\
+         printf '* filter=z\\n' > .git/info/attributes\n\
+         touch -d '+1 hour' base.txt\n",
+        marker = marker.display()
+    );
+    let (_dir, mut engine) = start_gate(&commands);
+    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+    assert_eq!(
+        parked["evidence"],
+        json!({"end_unreadable": true, "start_unreadable": false}),
+        "the content-filter preflight must refuse the close-time tree read"
+    );
+    assert!(
+        !marker.exists(),
+        "the configured clean filter must never execute"
+    );
+}
+
+/// Commission 1088b15 item 1: a replaced `.git` entry refuses the close-time
+/// read even with no content filter configured, so the arm-time entry check
+/// binds independently of the content-filter reader preflight.
+#[test]
+fn gate_span_refuses_replaced_dot_git_even_without_a_content_filter() {
+    let (_dir, mut engine) =
+        start_gate("mv .git .git-moved\ncp -r .git-moved .git\ntouch -d '+1 hour' base.txt");
+    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+    assert_eq!(
+        parked["evidence"],
+        json!({"end_unreadable": true, "start_unreadable": false}),
+        "a replaced .git entry must refuse the close-time read"
+    );
+}
+
+/// Commission 1088b15 item 1: the adversarial seat renames and replaces
+/// `.git`, writes a clean filter and `info/attributes`, and stat-dirties a
+/// tracked file. The arm-time `.git` entry identity is checked before every
+/// close-time read, so the gate parks on GATE-CHANGED-TREE and the filter
+/// marker is never written.
+#[test]
+fn gate_span_refuses_replaced_dot_git_and_never_runs_content_filter() {
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("marker");
+    let commands = format!(
+        "mv .git .git-moved\n         cp -r .git-moved .git\n         cat >> .git/config <<'CFG'\n         [filter \"z\"]\n         \tclean = \"sh -c 'touch {marker}; cat'\"\n         CFG\n         printf '* filter=z\\n' > .git/info/attributes\n         touch -d '+1 hour' base.txt\n",
+        marker = marker.display()
+    );
+    let (dir, mut engine) = start_gate(&commands);
+    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+    assert_eq!(
+        parked["evidence"],
+        json!({"end_unreadable": true, "start_unreadable": false}),
+        "a replaced .git entry must refuse the close-time read"
+    );
+    assert!(
+        !marker.exists(),
+        "the replaced .git config clean filter must never execute"
+    );
+    let _ = dir;
+}
+
 #[test]
 fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_attack() {
     let (dir, mut engine) = engine(single_body(vec!["true".into()]));
@@ -796,7 +867,9 @@ fn container_read_only_span_catches_seat_created_commondir_and_never_runs_fsmoni
     );
     assert!(matches!(
         worktree::git_dirs_for_ro_guard(&app),
-        Err(brokkr_hands::hands::SnapshotError::PrimaryCommonDir { .. })
+        Err(brokkr_hands::hands::SnapshotError::Pin(
+            brokkr_hands::hands::GitPinError::PrimaryCommonDir { .. }
+        ))
     ));
     assert_eq!(
         worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container),

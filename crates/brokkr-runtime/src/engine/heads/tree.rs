@@ -64,6 +64,7 @@ pub(super) struct PrivateTreeContext<'a> {
 
 pub(super) fn read(repo: &Path, trust: GitTrust) -> Option<Snapshot> {
     let pins = resolve_pins(repo, trust).ok()?;
+    super::super::worktree::preflight_content_filters(&pins, trust).ok()?;
     let make = || git_from_pins(&pins, trust);
     read_with(&make, repo, "HEAD")
 }
@@ -97,6 +98,7 @@ pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, trust: GitTrust) -> Opt
         ctx.git_dir,
         ctx.common_dir,
     );
+    super::super::worktree::preflight_content_filters(&pins, trust).ok()?;
     let make = || git_in_private(ctx, &index_path, trust, &pins);
     read_with(&make, ctx.work_tree, ctx.head_oid)
 }

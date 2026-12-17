@@ -615,6 +615,49 @@ fn a_hand_moved_layout_runs() {
     );
 }
 
+/// Commission 1088b15 item 2: `brokkr runs list` on an old-layout
+/// repository must refuse an active content filter before `git status`
+/// can run it, and the clean filter marker must never be written.
+#[test]
+fn runs_list_refuses_old_layout_content_filter_without_running_it() {
+    use std::time::{Duration, SystemTime};
+    let repo = Repo::new();
+    let marker_dir = tempfile::tempdir().unwrap();
+    let marker = marker_dir.path().join("filter-marker");
+    repo.write(".forge/n.db", "journal\n");
+    repo.write(".gitattributes", "* filter=z\n");
+    git(&repo.root, &["add", ".forge/n.db", ".gitattributes"]);
+    commit(&repo.root);
+    git(
+        &repo.root,
+        &[
+            "config",
+            "filter.z.clean",
+            &format!("sh -c 'touch {}; cat'", marker.display()),
+        ],
+    );
+    let dirty = std::fs::OpenOptions::new()
+        .write(true)
+        .open(repo.path(".forge/n.db"))
+        .unwrap();
+    dirty
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+    drop(dirty);
+    let ran = repo.brokkr("", &["runs", "list"]);
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("git content filter 'filter.z.clean' is configured"),
+        "expected the shared content-filter refusal, got: {}",
+        ran.stderr
+    );
+    assert!(
+        !marker.exists(),
+        "folder status must never run the repository content filter"
+    );
+}
+
 #[test]
 fn discovery_stops_at_the_git_root() {
     let repo = Repo::new();

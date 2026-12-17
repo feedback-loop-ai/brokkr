@@ -5,8 +5,8 @@ mod git;
 mod roots;
 
 pub use git::{
-    check_branch_available, check_branch_available_with, resolve_base_commit, BaseCommitError,
-    WorktreeBranchError,
+    check_branch_available, check_branch_available_with, refuse_active_content_filters,
+    resolve_base_commit, BaseCommitError, ContentFilterError, WorktreeBranchError,
 };
 #[cfg(test)]
 pub(crate) use roots::{default_worktree_base, resolve_worktree_root_with};

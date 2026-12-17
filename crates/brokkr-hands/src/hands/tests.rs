@@ -486,14 +486,19 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
     assert!(scratch.join("etc/passwd").is_file());
     assert!(scratch.join("home").is_dir());
 
-    // A primary checkout: the git dir sits inside the worktree, so it is
-    // not bound again, but its hooks are hidden and its config read-only.
+    // A primary checkout: `.git` is a read-write self bind (so the seat
+    // cannot rename or replace it), its hooks are hidden and its config
+    // read-only.
     let primary = dir.path().join("main");
     committed(&primary);
     let identity = [("GIT_AUTHOR_NAME".to_string(), "Seat".to_string())];
     let argv = build(&spec, &primary, &scratch, &identity, None).unwrap();
     let text = argv.join(" ");
-    assert!(!text.contains(&format!("{g} {g}", g = primary.join(".git").display())));
+    assert!(text.contains(&format!(
+        "--bind-fd {} {}",
+        real(&primary).join(".git").display(),
+        primary.join(".git").display()
+    )));
     assert!(text.contains(&format!("--tmpfs {}", primary.join(".git/hooks").display())));
     assert!(text.contains(&format!(
         "--ro-bind-fd {s} {c}",
@@ -687,7 +692,7 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
                  --ro-bind-fd <fd> /etc/nsswitch.conf \
                  --bind-fd <fd> {SANDBOX_HOME} --bind-fd <fd> /tmp --bind-fd <fd> {w} \
                  {bundle} --bind-fd <fd> {c} --tmpfs {c}/hooks \
-                 --ro-bind-fd <fd> {c}/config --ro-bind-fd <fd> {c}/info                  --ro-bind-fd <fd> {c}/worktrees/work/commondir                  --ro-bind-fd <fd> {c}/worktrees/work/gitdir                  --bind-fd <fd> {w}/.forge {overlay} \
+                 --ro-bind-fd <fd> {c}/config --ro-bind-fd <fd> {c}/info                  --ro-bind-fd <fd> {c}/worktrees/work/commondir                  --ro-bind-fd <fd> {c}/worktrees/work/gitdir --ro-bind-fd <fd> {w}/.git                  --bind-fd <fd> {w}/.forge {overlay} \
                  --ro-bind /dev/null {k}/credentials.toml --ro-bind-fd <fd> {h}/tools \
                  --bind-fd <fd> {h}/pad {exec} \
                  --ro-bind-fd <fd> {w}/.forge/artifacts --setenv HOME {SANDBOX_HOME} \
