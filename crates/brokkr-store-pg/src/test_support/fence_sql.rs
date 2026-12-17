@@ -142,13 +142,14 @@ impl EpochLockTable {
     pub(super) fn grant(&mut self, key: (String, String), conn_id: u64, exclusive: bool) {
         match self.held.get_mut(&key) {
             Some(EpochLockMode::Exclusive(owner, count)) if *owner == conn_id => *count += 1,
-            Some(EpochLockMode::Shared(holders)) if !exclusive => {
-                *holders.entry(conn_id).or_insert(0) += 1;
-            }
-            Some(EpochLockMode::Shared(holders)) if exclusive => {
-                let prev = holders.remove(&conn_id).unwrap_or(0);
-                self.held
-                    .insert(key, EpochLockMode::Exclusive(conn_id, prev + 1));
+            Some(EpochLockMode::Shared(holders)) => {
+                if exclusive {
+                    let prev = holders.remove(&conn_id).unwrap_or(0);
+                    self.held
+                        .insert(key, EpochLockMode::Exclusive(conn_id, prev + 1));
+                } else {
+                    *holders.entry(conn_id).or_insert(0) += 1;
+                }
             }
             _ if exclusive => {
                 self.held.insert(key, EpochLockMode::Exclusive(conn_id, 1));
