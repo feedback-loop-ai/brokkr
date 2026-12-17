@@ -9,6 +9,10 @@ use brokkr_core::envelope::EventType;
 use serde_json::json;
 
 use super::*;
+use crate::store_target::http::ClientError;
+use brokkr_hands::secret::{store_set, STORE_TOKEN_NAME};
+use brokkr_runtime::places::{SecretsStore, SecretsStoreSource};
+use brokkr_store_http::Endpoint;
 
 /// A temporary directory under the canonical temporary root: macOS's
 /// `/var` is a link to `/private/var`, and R5 keeps every tree under a
@@ -415,11 +419,6 @@ fn a_kept_attempt_tree_is_warned_with_its_reason_after_the_database_line() {
     );
     assert!(tree.is_dir(), "doctor removes nothing");
 }
-
-use crate::store_target::http::ClientError;
-use brokkr_hands::secret::{store_set, STORE_TOKEN_NAME};
-use brokkr_runtime::places::{SecretsStore, SecretsStoreSource};
-use brokkr_store_http::Endpoint;
 
 #[test]
 fn doctor_reports_http_target_and_sealed_token_without_its_value() {

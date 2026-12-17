@@ -504,9 +504,8 @@ impl MockPgServer {
                 .map(|(_, &(owner, _))| owner)
                 .collect();
             for owner in &owners {
-                let _ = table.session_streams.get(owner).map(|stream| {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                });
+                let stream = table.session_streams.get(owner).expect("stream registered");
+                let _ = stream.shutdown(Shutdown::Both);
             }
             owners
         };

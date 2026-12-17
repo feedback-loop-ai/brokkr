@@ -700,6 +700,8 @@ fn a_driver_leads_a_session_of_its_own() {
 
 #[test]
 fn bad_store_targets_fail_standing_and_drive_before_any_journal_work() {
+    use crate::store_target::StoreTargetError;
+
     let dir = tempfile::tempdir().unwrap();
     let standing = dispatch(
         dir.path(),
@@ -707,6 +709,10 @@ fn bad_store_targets_fail_standing_and_drive_before_any_journal_work() {
         &mut Vec::new(),
     )
     .unwrap_err();
+    assert!(matches!(
+        standing.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::UnsupportedScheme)
+    ));
     let honest = standing.to_string();
     assert!(
         honest.contains("unsupported store target scheme") && !honest.contains("secret"),
@@ -727,9 +733,17 @@ fn bad_store_targets_fail_standing_and_drive_before_any_journal_work() {
         &mut Vec::new(),
     )
     .unwrap_err();
+    assert!(matches!(
+        drive.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::UnsupportedScheme)
+    ));
     let honest = drive.to_string();
     assert!(
         honest.contains("unsupported store target scheme") && !honest.contains("secret"),
         "{honest}"
+    );
+    assert!(
+        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+        "a refused store target must fail before creating a journal or sidecar"
     );
 }

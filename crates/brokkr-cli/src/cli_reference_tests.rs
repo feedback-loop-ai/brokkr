@@ -1796,30 +1796,59 @@ fn a_documented_command_that_clap_refuses_is_named() {
 }
 
 #[test]
-fn every_cli_verb_with_store_accepts_secrets_file() {
+fn every_store_verb_declares_secrets_file_and_serve_refuses_it_at_parse() {
     use clap::CommandFactory;
 
-    fn visit(cmd: &clap::Command, path: &str, missing: &mut Vec<String>) {
+    // `serve` takes its journal from --store and its tokens from --tokens,
+    // and declares --secrets-file only to refuse it at parse (see
+    // `verbs::serve::tests::serve_refuses_secrets_file_at_parse`).
+    fn visit(
+        cmd: &clap::Command,
+        path: &str,
+        missing: &mut Vec<String>,
+        serve_declares_secrets: &mut bool,
+    ) {
         let has_store = cmd
             .get_arguments()
             .any(|arg| arg.get_long() == Some("store"));
         let has_secrets = cmd
             .get_arguments()
             .any(|arg| arg.get_long() == Some("secrets-file"));
-        if has_store && !has_secrets {
+        if path == "brokkr serve" {
+            *serve_declares_secrets = has_secrets;
+        } else if has_store && !has_secrets {
             missing.push(path.to_owned());
         }
         for sub in cmd.get_subcommands() {
             let next = format!("{path} {}", sub.get_name());
-            visit(sub, &next, missing);
+            visit(sub, &next, missing, serve_declares_secrets);
         }
     }
 
     let root = Cli::command();
     let mut missing = Vec::new();
-    visit(&root, "brokkr", &mut missing);
+    let mut serve_declares_secrets = false;
+    visit(&root, "brokkr", &mut missing, &mut serve_declares_secrets);
     assert!(
         missing.is_empty(),
-        "every --store verb must accept --secrets-file, missing on: {missing:?}"
+        "every --store verb except serve must accept --secrets-file, missing on: {missing:?}"
     );
+    assert!(
+        serve_declares_secrets,
+        "serve must declare --secrets-file so parse can refuse it with a typed reason"
+    );
+
+    let refused = Cli::try_parse_from([
+        "brokkr",
+        "serve",
+        "--store",
+        "sqlite:/tmp/never.db",
+        "--tokens",
+        "/tmp/never.tokens",
+        "--secrets-file",
+        "/tmp/never.secrets.env",
+    ])
+    .err()
+    .expect("serve refuses --secrets-file at parse");
+    assert_eq!(refused.kind(), clap::error::ErrorKind::ValueValidation);
 }
