@@ -191,13 +191,15 @@ const PURE: [(&str, &[&str]); 2] = [
 /// build edge between these pairs. The engine reads the view in its tests
 /// alone: it admits nothing by a display crate (decision 0071 ruling 7;
 /// #351). Nor does it run a driver: no driver execution code is in its
-/// normal dependency tree (decision 0132 ruling 8).
-const DEV_ONLY: [(&str, &str); 5] = [
+/// normal dependency tree (decision 0132 ruling 8). The HTTP tests
+/// exercise the PostgreSQL route fence through its mock (decision 0156 ruling 4).
+const DEV_ONLY: [(&str, &str); 6] = [
     ("brokkr-runtime", "brokkr-drivers"),
     ("brokkr-runtime", "brokkr-view"),
     ("brokkr-runtime", "rusqlite"),
     ("brokkr-bridge", "rusqlite"),
     ("brokkr-cli", "rusqlite"),
+    ("brokkr-store-http", "brokkr-store-pg"),
 ];
 
 /// The workspace crates `deny.toml` does not place in the graph: the

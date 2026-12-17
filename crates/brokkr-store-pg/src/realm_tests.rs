@@ -87,7 +87,10 @@ fn a_version_4_coordination_store_gains_its_realms_and_refuses_read_only_first()
     let store = PgStore::connect(&srv.config()).unwrap();
     {
         let db = srv.db.lock().unwrap();
-        assert_eq!(db.schema_meta.get("coordination"), Some(&5));
+        assert_eq!(
+            db.schema_meta.get("coordination"),
+            Some(&crate::schema::CURRENT_SCHEMA_VERSION)
+        );
         assert!(db.omit_columns.is_empty());
         let filled: Vec<_> = db.queue_realms.iter().collect();
         assert_eq!(filled, [(&1, &"alpha".to_string())]);

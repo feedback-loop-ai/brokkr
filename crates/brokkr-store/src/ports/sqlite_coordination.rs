@@ -23,7 +23,7 @@ use super::sqlite_coord_ops::{
 use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 use super::{
     extract_cooldowns, normalize_storage_path, open_standalone_store, parse_clock, read_only_store,
-    read_verified_log, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Judge,
+    read_verified_log, CoordinationStore, EventLog,
 };
 
 const META_DDL: &str = "CREATE TABLE IF NOT EXISTS meta (
@@ -268,6 +268,17 @@ impl SqliteCoordinationStore {
             path: &self.path,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn sync_pending_cooldowns_checked_with(
+        &self,
+        load_pending: super::PendingEvents<'_>,
+        check_lock: super::CooldownLockCheck<'_>,
+        before_tx: impl FnOnce(),
+    ) -> Result<u64, StoreError> {
+        self.ops()
+            .sync_pending_cooldowns_checked_with(None, load_pending, check_lock, before_tx)
+    }
 }
 
 impl CoordinationStore for SqliteCoordinationStore {
@@ -281,16 +292,6 @@ impl CoordinationStore for SqliteCoordinationStore {
         let parsed = parse_clock(now)?;
         patiently("cooldowns_in_force", self.patience, &self.path, || {
             queue::cooldowns_in_force_coordination(self, parsed)
-        })
-    }
-
-    fn claim_next(
-        &self,
-        ask: &ClaimRequest<'_>,
-        judge: Judge<'_>,
-    ) -> Result<ClaimOutcome, StoreError> {
-        patiently("queue_claim", self.patience, &self.path, || {
-            queue::claim_next_at_coordination(self, ask, &mut *judge)
         })
     }
 

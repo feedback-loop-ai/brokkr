@@ -109,8 +109,11 @@ impl Drop for TxPoisonGuard<'_> {
 pub struct PgClient {
     stream: Option<TcpStream>,
     tx_status: u8,
+    backend_pid: Option<i32>,
     in_tx: bool,
     tx_compromised: bool,
+    advisory_lock_guard: Option<String>,
+    peer_advisory_guard: Option<brokkr_store::ports::LivenessProbe>,
 }
 
 impl PgClient {
@@ -139,14 +142,90 @@ impl PgClient {
         let mut client = Self {
             stream: Some(stream),
             tx_status: b'I',
+            backend_pid: None,
             in_tx: false,
             tx_compromised: false,
+            advisory_lock_guard: None,
+            peer_advisory_guard: None,
         };
         if let Err(err) = client.startup(config) {
             client.close();
             return Err(err);
         }
         Ok(client)
+    }
+
+    pub(crate) fn closed_placeholder() -> Self {
+        Self {
+            stream: None,
+            backend_pid: None,
+            advisory_lock_guard: None,
+            peer_advisory_guard: None,
+            tx_status: b'I',
+            in_tx: false,
+            tx_compromised: false,
+        }
+    }
+
+    /// Bind this connection to the session advisory lock `key`: every
+    /// transaction checks `CHECK_ADVISORY_LOCK_SQL` inside the transaction and
+    /// maps session-loss errors to [`PgError::LockLost`].
+    pub(crate) fn set_advisory_lock_guard(&mut self, key: String) {
+        self.advisory_lock_guard = Some(key);
+    }
+
+    /// Bind or clear a peer-lock liveness check verified inside guarded
+    /// transactions immediately before `COMMIT` (decision 0156 ruling 4).
+    pub(crate) fn set_peer_guard(&mut self, guard: Option<brokkr_store::ports::LivenessProbe>) {
+        self.peer_advisory_guard = guard;
+    }
+
+    pub(crate) fn backend_pid(&self) -> Result<i32, PgError> {
+        self.backend_pid
+            .ok_or_else(|| proto("missing PostgreSQL backend key data"))
+    }
+
+    fn check_peer_guard(&mut self) -> Result<(), PgError> {
+        let Some(peer) = self.peer_advisory_guard.as_ref() else {
+            return Ok(());
+        };
+        let held = match peer.postgres_advisory_lock() {
+            Some((pid, key, epoch)) => {
+                let key = key.to_string();
+                let pid = pid.to_string();
+                let fence = self.query(crate::locks::CHECK_PEER_FENCE_SQL, &[Some(&key)])?;
+                let current_epoch = fence.rows.first().and_then(|row| row.get_i64(0).ok());
+                if current_epoch != Some(epoch) {
+                    return Err(PgError::LockLost);
+                }
+                let result =
+                    self.query(crate::locks::CHECK_PEER_LOCK_SQL, &[Some(&key), Some(&pid)])?;
+                crate::locks::pg_bool(&result)
+            }
+            None => peer.is_held(),
+        };
+        held.then_some(()).ok_or(PgError::LockLost)
+    }
+
+    /// Run a single-statement write inside a guarded transaction when this
+    /// connection carries an advisory lock guard, or directly otherwise.
+    pub(crate) fn in_guarded_write<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, brokkr_store::StoreError>,
+    ) -> Result<T, brokkr_store::StoreError> {
+        if self.advisory_lock_guard.is_some() {
+            self.in_transaction(f, PgError::into_store_error)
+        } else {
+            f(self)
+        }
+    }
+
+    fn map_session_err(&mut self, err: PgError) -> PgError {
+        if self.advisory_lock_guard.is_some() && err.is_session_lost() {
+            self.close();
+            return PgError::LockLost;
+        }
+        err
     }
 
     /// Execute a parameterized SQL statement using the Extended Query protocol
@@ -156,10 +235,7 @@ impl PgClient {
         self.query_raw(sql, params).map(|(res, _)| res)
     }
 
-    fn query_raw(&mut self, sql: &str, params: &[Option<&str>]) -> Result<RawQuery, PgError> {
-        if self.stream.is_none() {
-            return Err(PgError::ConnectionClosed);
-        }
+    fn encode_extended_query(sql: &str, params: &[Option<&str>]) -> Result<Vec<u8>, PgError> {
         let param_count =
             i16::try_from(params.len()).map_err(|_| proto("too many query parameters"))?;
         let mut wire = Vec::with_capacity(sql.len() + 64);
@@ -168,6 +244,14 @@ impl PgClient {
         write_frame(&mut wire, b'D', b"P\0")?;
         write_frame(&mut wire, b'E', b"\0\0\0\0\0")?;
         write_frame(&mut wire, b'S', b"")?;
+        Ok(wire)
+    }
+
+    fn query_raw(&mut self, sql: &str, params: &[Option<&str>]) -> Result<RawQuery, PgError> {
+        if self.stream.is_none() {
+            return Err(self.map_session_err(PgError::ConnectionClosed));
+        }
+        let wire = Self::encode_extended_query(sql, params)?;
         match self.send_and_read_query(&wire) {
             Ok(res) => {
                 if self.in_tx
@@ -176,11 +260,11 @@ impl PgClient {
                 {
                     self.tx_compromised = true;
                 }
-                res
+                res.map_err(|err| self.map_session_err(err))
             }
             Err(err) => {
                 self.close();
-                Err(err)
+                Err(self.map_session_err(err))
             }
         }
     }
@@ -229,7 +313,7 @@ impl PgClient {
 
     fn begin_transaction(&mut self, begin_sql: &str) -> Result<(), PgError> {
         if self.stream.is_none() {
-            return Err(PgError::ConnectionClosed);
+            return Err(self.map_session_err(PgError::ConnectionClosed));
         }
         if self.in_tx || self.tx_status != b'I' {
             return Err(PgError::TransactionAborted);
@@ -237,6 +321,15 @@ impl PgClient {
         let (_, tag) = self.query_raw(begin_sql, &[])?;
         if tag.as_deref() == Some("BEGIN") && self.tx_status == b'T' {
             self.in_tx = true;
+            if let Some(key) = self.advisory_lock_guard.clone() {
+                let res =
+                    self.query(crate::locks::CHECK_ADVISORY_LOCK_SQL, &[Some(key.as_str())])?;
+                if !crate::locks::pg_bool(&res) {
+                    self.in_tx = false;
+                    self.rollback_transaction();
+                    return Err(PgError::LockLost);
+                }
+            }
             return Ok(());
         }
         self.close();
@@ -246,6 +339,14 @@ impl PgClient {
         )))
     }
 
+    fn finish_commit_transport_err(&mut self, err: PgError) -> PgError {
+        self.close();
+        match err {
+            PgError::Io(io_err) => PgError::CommitIndeterminate(io_err.to_string()),
+            other => other,
+        }
+    }
+
     fn commit_transaction(&mut self, compromised: bool) -> Result<(), PgError> {
         if compromised || self.tx_status != b'T' {
             if self.tx_status != b'I' {
@@ -253,27 +354,35 @@ impl PgClient {
             }
             return Err(PgError::TransactionAborted);
         }
-        match self.query_raw("COMMIT", &[]) {
-            Ok((_, tag)) if tag.as_deref() == Some("COMMIT") && self.tx_status == b'I' => Ok(()),
-            Ok((_, tag)) if tag.as_deref() == Some("ROLLBACK") && self.tx_status == b'I' => {
+        if let Err(err) = self.check_peer_guard() {
+            self.rollback_transaction();
+            return Err(err);
+        }
+        let wire = Self::encode_extended_query("COMMIT", &[])?;
+        match self.send_and_read_query(&wire) {
+            Ok(Ok((_, tag))) if tag.as_deref() == Some("COMMIT") && self.tx_status == b'I' => {
+                Ok(())
+            }
+            Ok(Ok((_, tag))) if tag.as_deref() == Some("ROLLBACK") && self.tx_status == b'I' => {
                 Err(PgError::TransactionAborted)
             }
-            Ok((_, tag)) => {
+            Ok(Ok((_, tag))) => {
                 self.close();
                 Err(proto(format!(
                     "unexpected COMMIT outcome (tag={tag:?}, status=0x{:02x})",
                     self.tx_status
                 )))
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 self.close();
-                Err(err)
+                Err(self.map_session_err(err))
             }
+            Err(err) => Err(self.finish_commit_transport_err(err)),
         }
     }
 
     fn abort_transaction(&mut self, compromised: bool) -> Result<(), PgError> {
-        if self.tx_status != b'I' {
+        if self.stream.is_some() && self.tx_status != b'I' {
             self.rollback_transaction();
         }
         (!compromised)
@@ -339,7 +448,8 @@ impl PgClient {
             let (tag, body) = self.read_frame()?;
             match tag {
                 b'R' => state = self.handle_auth_frame(&body, config, state)?,
-                b'S' | b'K' | b'N' => {}
+                b'K' => self.backend_pid = Some(read_i32(&body, 0)?),
+                b'S' | b'N' => {}
                 b'E' => return Err(parse_error_response(&body)),
                 b'Z' => {
                     let status = parse_ready_for_query(&body)?;

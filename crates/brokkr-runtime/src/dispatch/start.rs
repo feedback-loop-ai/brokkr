@@ -168,12 +168,14 @@ where
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };
     run.claim = Some((claim, generation));
-    let engine = match (shared.launch)(
-        request,
-        run,
-        &mut silent,
-        Ok(shared.host_secrets.to_path_buf()),
-    ) {
+    let engine = match dispatcher.guarded(|| {
+        (shared.launch)(
+            request,
+            run,
+            &mut silent,
+            Ok(shared.host_secrets.to_path_buf()),
+        )
+    }) {
         Ok(engine) => engine,
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };
@@ -430,6 +432,8 @@ pub(crate) fn refused(error: StoreError) -> Refused {
         | StoreError::Orders(_)
         | StoreError::Worktree(_)
         | StoreError::ProjectionLag { .. }
+        | StoreError::FencedAppendRolledBack { .. }
+        | StoreError::FencedAppendLanded { .. }
         | StoreError::ProviderWait(_)
         | StoreError::RowBeforeChain { .. }
         | StoreError::RunExists(_)
@@ -444,7 +448,15 @@ pub(crate) fn refused(error: StoreError) -> Refused {
         | StoreError::TokenCountOutOfRange(..)
         | StoreError::UnknownHead { .. }
         | StoreError::Unparsed { .. }
-        | StoreError::UnsafeRunId(_)) => Refused::Store(other),
+        | StoreError::UnsafeRunId(_)
+        | StoreError::UnsupportedTopology(_)
+        | StoreError::HardLinkRefused { .. }
+        | StoreError::JournalIdentityChanged(_)
+        | StoreError::SplitSessionUnsupported
+        | StoreError::RunLockHeld
+        | StoreError::MultipleRunSessions
+        | StoreError::LockLost
+        | StoreError::CommitIndeterminate(_)) => Refused::Store(other),
     }
 }
 

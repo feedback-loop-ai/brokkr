@@ -20,7 +20,7 @@ use brokkr_runtime::{
     EngineError, Named,
 };
 use brokkr_store::ports::{
-    ClaimLease, ClaimOutcome, ClaimRequest, DynJournal, FsEventLog, Journal, Judgement, NewEvent,
+    ClaimLease, ClaimOutcome, ClaimRequest, DynJournal, FsEventLog, Judgement, NewEvent,
     SqliteCoordinationStore, SqliteProjectionStore,
 };
 use brokkr_store::{Attribution, EntryId, NewEntry, QueueRefusal, StoreError};
@@ -36,6 +36,12 @@ use super::slice2b_edges::{
     RemoteLockCoord,
 };
 use super::{launch_req, new_run, open_fs_journal, write_parity_bundle};
+
+fn journal_with_coord(root: &Path, coord: RemoteLockCoord) -> DynJournal {
+    let log = FsEventLog::open(root.join("runs")).unwrap();
+    let index = SqliteProjectionStore::open(root.join("index.db")).unwrap();
+    DynJournal::new(Box::new(log), Box::new(index), Box::new(coord)).unwrap()
+}
 
 fn write_realms_map(ws: &Path, boundary: &str) -> std::path::PathBuf {
     let map_path = ws.join("realms.json");
@@ -232,11 +238,7 @@ fn b5_item2_append_clear_fenced_rechecks_pending_peer_after_external_scan() {
                 inject_pending_peer_wait(&fs_for_hook, &b3.event_id, &b3_hash);
             });
 
-    let journal_a: DynJournal = Journal::new(
-        Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
-        Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
-        Box::new(coord),
-    );
+    let journal_a: DynJournal = journal_with_coord(&fs_root, coord);
     assert_eq!(journal_a.sync_pending_cooldowns().unwrap(), 0);
     let now = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
     let err = journal_a
@@ -290,11 +292,7 @@ fn b5_item5_port_pass_persists_realm_drift_observed_during_claim_judge() {
             .with_before_claim(move || {
                 write_realms_map(&ws_for_hook, "open");
             });
-    let journal: DynJournal = Journal::new(
-        Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
-        Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
-        Box::new(coord),
-    );
+    let journal: DynJournal = journal_with_coord(&fs_root, coord);
     let dispatcher = take_port_dispatch(&journal, Some(&fs_root))
         .unwrap()
         .unwrap();
@@ -607,7 +605,7 @@ fn b5_item9_lift_grants_recover_across_projection_lag_and_crash_before_grant_wri
     let accept_seq = events_a.len() + 2;
     let eff_a = failed_effect_id(&events_a);
     let tripped = Arc::new(AtomicBool::new(false));
-    let lag_j: DynJournal = Journal::new(
+    let lag_j: DynJournal = DynJournal::new(
         Box::new(FsEventLog::open(root_a.join("runs")).unwrap()),
         Box::new(LaggingProjection {
             inner: SqliteProjectionStore::open(root_a.join("index.db")).unwrap(),
@@ -615,7 +613,8 @@ fn b5_item9_lift_grants_recover_across_projection_lag_and_crash_before_grant_wri
             tripped: Arc::clone(&tripped),
         }),
         Box::new(SqliteCoordinationStore::open(root_a.join("queue.db")).unwrap()),
-    );
+    )
+    .unwrap();
     let err = operator_command_in_journal(
         &lag_j,
         Some(&root_a),
@@ -860,11 +859,12 @@ fn assert_item9_nolift_refusal(base: &Path, ws: &Path, bundle: &Path, root_b: &P
     conn.execute("UPDATE meta SET value = '7' WHERE key = 'queue_schema'", [])
         .unwrap();
     drop(conn);
-    let nolift_j: DynJournal = Journal::new(
+    let nolift_j: DynJournal = DynJournal::new(
         Box::new(FsEventLog::open(root_bad.join("runs")).unwrap()),
         Box::new(SqliteProjectionStore::open(root_bad.join("index.db")).unwrap()),
         Box::new(bad_coord),
-    );
+    )
+    .unwrap();
     let mut bad_resumed = launch::resume_in_journal(
         launch_req(ws, bundle, root_bad.join("runs")),
         run_b,
@@ -949,11 +949,12 @@ fn assert_b6_item2_deferred_drift_persists(ws: &Path, bundle: &Path, map_path: &
             .with_before_claim(move || {
                 write_realms_map(&ws_a, "open");
             });
-    let j_a: DynJournal = Journal::new(
+    let j_a: DynJournal = DynJournal::new(
         Box::new(FsEventLog::open(root_a.join("runs")).unwrap()),
         Box::new(SqliteProjectionStore::open(root_a.join("index.db")).unwrap()),
         Box::new(coord_a),
-    );
+    )
+    .unwrap();
     let disp_a = take_port_dispatch(&j_a, Some(&root_a)).unwrap().unwrap();
     let rep_a = run_pass_at(&j_a, &disp_a, &root_a);
     assert!(rep_a.started.is_empty());
@@ -1057,11 +1058,12 @@ fn assert_b6_item2_repin_race_refuses_stale_latch(ws: &Path, bundle: &Path, map_
                 )
                 .unwrap();
             });
-    let j_b: DynJournal = Journal::new(
+    let j_b: DynJournal = DynJournal::new(
         Box::new(FsEventLog::open(root_b.join("runs")).unwrap()),
         Box::new(SqliteProjectionStore::open(root_b.join("index.db")).unwrap()),
         Box::new(coord_b),
-    );
+    )
+    .unwrap();
     let disp_b = take_port_dispatch(&j_b, Some(&root_b)).unwrap().unwrap();
     let rep_b = run_pass_at(&j_b, &disp_b, &root_b);
     assert!(rep_b.started.is_empty());
@@ -1140,11 +1142,12 @@ fn assert_b6_item2_benign_latch_refusal_settles_claimed(ws: &Path, bundle: &Path
                 )
                 .unwrap();
             });
-    let j_c: DynJournal = Journal::new(
+    let j_c: DynJournal = DynJournal::new(
         Box::new(FsEventLog::open(root_c.join("runs")).unwrap()),
         Box::new(SqliteProjectionStore::open(root_c.join("index.db")).unwrap()),
         Box::new(coord_c),
-    );
+    )
+    .unwrap();
     let disp_c = take_port_dispatch(&j_c, Some(&root_c)).unwrap().unwrap();
     let rep_c = run_pass_at(&j_c, &disp_c, &root_c);
     assert!(

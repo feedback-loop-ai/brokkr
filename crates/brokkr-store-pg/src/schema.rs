@@ -18,13 +18,6 @@ use std::collections::BTreeMap;
 use crate::wire::PgClient;
 use crate::PgError;
 
-/// Version 5 adds each queue entry's realm and claim mark (decision 0152).
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
-/// v0.17.0's schema, before version 4's additive columns.
-const SCHEMA_VERSION_V3: i64 = 3;
-/// The schema before decision 0152's per-realm queues.
-const SCHEMA_VERSION_V4: i64 = 4;
-
 /// Fixed 64-bit PostgreSQL transaction advisory lock key (`"brokschm"`)
 /// serializing concurrent first-open schema initialization.
 const SCHEMA_INIT_LOCK_KEY: i64 = 0x6272_6f6b_7363_686d;
@@ -39,13 +32,6 @@ const SELECT_TABLE_CHECKS_SQL: &str = "SELECT c.conname, pg_get_constraintdef(c.
     WHERE n.nspname = current_schema()
       AND t.relname = $1
       AND c.contype = 'c'";
-const UPSERT_SCHEMA_META_SQL: &str = "INSERT INTO brokkr_pg_schema_meta (component, version)
-    VALUES ($1, $2::integer)
-    ON CONFLICT (component) DO NOTHING";
-const SELECT_SCHEMA_META_SQL: &str =
-    "SELECT version FROM brokkr_pg_schema_meta WHERE component = $1";
-const BUMP_SCHEMA_META_SQL: &str =
-    "UPDATE brokkr_pg_schema_meta SET version = $2::integer WHERE component = $1 AND version = $3::integer";
 const SELECT_CURRENT_SCHEMA_SQL: &str = "SELECT current_schema()";
 macro_rules! index_lookup_sql {
     ($select:literal) => {
@@ -248,17 +234,6 @@ impl SchemaKind {
     }
 }
 
-pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
-    name: "brokkr_pg_schema_meta",
-    columns: &[
-        col!("component", Text, false, "PRIMARY KEY"),
-        col!("version", Integer, false, ""),
-    ],
-    checks: &[],
-    table_constraints: &[],
-    indexes: &[],
-};
-
 pub(crate) const QUEUE_AUDIT_COLUMNS: [ColumnSpec; 5] = [
     col!("seq", BigSerial, false, "PRIMARY KEY"),
     col!(
@@ -299,6 +274,13 @@ mod merges;
 use merges::verify_queue_merges_columns;
 pub(crate) use merges::{queue_merges_table_exists, QUEUE_MERGES_TABLE};
 
+mod fence;
+mod lock_fences;
+mod version;
+#[cfg(test)]
+pub(crate) use version::CURRENT_SCHEMA_VERSION;
+pub(crate) use version::SCHEMA_META_TABLE;
+use version::{migrate_older_if_present, verify_schema_version, verify_schema_version_read_only};
 mod worktrees;
 use worktrees::{verify_no_stale_worktree_branch_index, WORKTREES_TABLE};
 pub(crate) use worktrees::{
@@ -337,6 +319,8 @@ const EVENT_LOG_TABLES: &[TableSpec] = &[
         table_constraints: &["PRIMARY KEY (run_id, seq)"],
         indexes: &[],
     },
+    fence::FENCE_EPOCHS_TABLE,
+    fence::EVENT_LOG_BINDINGS_TABLE,
 ];
 
 const PROJECTION_TABLES: &[TableSpec] = &[
@@ -512,12 +496,21 @@ const COORDINATION_TABLES: &[TableSpec] = &[
         indexes: &[],
     },
     queue_audit_table("brokkr_queue_repins", &QUEUE_REPIN_COLUMNS, &[]),
+    fence::FENCE_EPOCHS_TABLE,
+    fence::COORDINATION_BINDING_TABLE,
+    lock_fences::LOCK_FENCES_TABLE,
 ];
 
 const ADDITIVE_COORDINATION_TABLES: &[TableSpec] = &[WORKTREES_TABLE, merges::QUEUE_MERGES_SPEC];
 
 pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
-    client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err)
+    match client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err) {
+        Ok(()) => Ok(()),
+        Err(err) if err.sqlstate() == Some("42501") => {
+            fence::verify_writer_schema_fallback(client, kind, err)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(crate) fn init_all_schemas_tx(tx: &mut PgClient) -> Result<(), PgError> {
@@ -554,28 +547,27 @@ pub(crate) fn init_schema_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), 
 /// Verify that `kind`'s PostgreSQL tables, constraints, and schema version
 /// already match [`CURRENT_SCHEMA_VERSION`] without executing any DDL,
 /// advisory lock, table lock, or write statement.
+fn verify_schema_read_only_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
+    verify_table_columns(tx, &SCHEMA_META_TABLE)?;
+    for table in kind.tables() {
+        verify_table_columns(tx, table)?;
+        verify_table_checks(tx, table)?;
+    }
+    for table in kind.additive_tables() {
+        if additive_table_exists(tx, table.name)? {
+            verify_additive_table_columns_read_only(tx, table)?;
+            verify_table_checks(tx, table)?;
+            verify_no_stale_worktree_branch_index(tx, table)?;
+        }
+    }
+    verify_schema_version_read_only(tx, kind.component())
+}
+
 pub(crate) fn verify_schema_read_only(
     client: &mut PgClient,
     kind: SchemaKind,
 ) -> Result<(), PgError> {
-    client.in_transaction(
-        |tx| {
-            verify_table_columns(tx, &SCHEMA_META_TABLE)?;
-            for table in kind.tables() {
-                verify_table_columns(tx, table)?;
-                verify_table_checks(tx, table)?;
-            }
-            for table in kind.additive_tables() {
-                if additive_table_exists(tx, table.name)? {
-                    verify_additive_table_columns_read_only(tx, table)?;
-                    verify_table_checks(tx, table)?;
-                    verify_no_stale_worktree_branch_index(tx, table)?;
-                }
-            }
-            verify_schema_version_read_only(tx, kind.component())
-        },
-        |err| err,
-    )
+    client.in_transaction(|tx| verify_schema_read_only_tx(tx, kind), |err| err)
 }
 
 fn additive_table_exists(tx: &mut PgClient, table: &str) -> Result<bool, PgError> {
@@ -700,23 +692,6 @@ fn normalize_check_expr(expr: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn index_key_order_holds(name: &str, def: &str) -> bool {
-    let key_part = def.split(" where ").next().unwrap_or(def);
-    let ordered: &[&str] = if name == "brokkr_events_checkpoint_attempt_idx" {
-        &["run_id", "md5(", "seq"]
-    } else {
-        &["run_id", "seq"]
-    };
-    let mut cursor = 0usize;
-    for tok in ordered {
-        let Some(rel) = key_part[cursor..].find(tok) else {
-            return false;
-        };
-        cursor += rel + tok.len();
-    }
-    true
-}
-
 fn ensure_extra_indexes(
     tx: &mut PgClient,
     extra_indexes: &[ExtraIndexSpec],
@@ -730,13 +705,7 @@ fn ensure_extra_indexes(
         let params = [Some(schema.as_str()), Some(EVENT_TABLE), Some(spec.name)];
         if let Some(row) = tx.query(SELECT_INDEX_DEF_SQL, &params)?.rows.first() {
             let def = row.get_str(0)?.to_ascii_lowercase();
-            let valid = spec
-                .required_tokens
-                .iter()
-                .all(|tok| def.contains(tok.as_str()))
-                && !def.contains("envelope_json")
-                && index_key_order_holds(spec.name, &def);
-            if valid {
+            if fence::extra_index_def_valid(spec, &def) {
                 continue;
             }
             let drop_sql = format!(
@@ -799,47 +768,4 @@ pub(crate) fn current_schema(tx: &mut PgClient) -> Result<String, PgError> {
 
 fn quote_pg_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
-}
-
-/// Bring a version 3 or 4 component to [`CURRENT_SCHEMA_VERSION`], each
-/// step additive and idempotent; any other version is left for the version
-/// check to refuse.
-fn migrate_older_if_present(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
-    let component = kind.component();
-    let res = tx.query(SELECT_SCHEMA_META_SQL, &[Some(component)])?;
-    let Some(found) = res.rows.first().map(|row| row.get_i64(0)).transpose()? else {
-        return Ok(());
-    };
-    if found != SCHEMA_VERSION_V3 && found != SCHEMA_VERSION_V4 {
-        return Ok(());
-    }
-    if found == SCHEMA_VERSION_V3 {
-        for sql in kind.v3_to_v4_alters() {
-            tx.query(sql, &[])?;
-        }
-    }
-    realms::v4_to_v5(tx, kind)?;
-    let target = CURRENT_SCHEMA_VERSION.to_string();
-    let prev = found.to_string();
-    let params = [Some(component), Some(target.as_str()), Some(prev.as_str())];
-    tx.query(BUMP_SCHEMA_META_SQL, &params)?;
-    Ok(())
-}
-
-fn verify_schema_version(tx: &mut PgClient, component: &str) -> Result<(), PgError> {
-    let version = CURRENT_SCHEMA_VERSION.to_string();
-    let params = [Some(component), Some(version.as_str())];
-    tx.query(UPSERT_SCHEMA_META_SQL, &params)?;
-    verify_schema_version_read_only(tx, component)
-}
-
-fn verify_schema_version_read_only(tx: &mut PgClient, component: &str) -> Result<(), PgError> {
-    let res = tx.query(SELECT_SCHEMA_META_SQL, &[Some(component)])?;
-    let found = res.rows.first().map(|row| row.get_i64(0)).transpose()?;
-    if found != Some(CURRENT_SCHEMA_VERSION) {
-        return Err(PgError::IncompatibleSchema(format!(
-            "component '{component}' schema version {found:?} does not match expected {CURRENT_SCHEMA_VERSION}"
-        )));
-    }
-    Ok(())
 }

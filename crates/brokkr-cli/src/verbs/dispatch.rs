@@ -75,10 +75,18 @@ fn as_workspace(
 }
 
 fn resolve_dispatch_port(
+    workspace: &Path,
     store: Option<&str>,
+    secrets_file: Option<&Path>,
     journal: &mut crate::cli_args::JournalArgs,
 ) -> Result<Option<crate::store_target::journal::PortTarget>> {
-    match resolve_run_backend(store, journal.db.clone(), journal.realms.is_some())? {
+    match resolve_run_backend(
+        workspace,
+        store,
+        journal.db.clone(),
+        journal.realms.is_some(),
+        secrets_file,
+    )? {
         RunBackend::Port(target) => Ok(Some(target)),
         RunBackend::Sqlite(db) => {
             if let Some(db) = db {
@@ -93,10 +101,15 @@ fn resolve_dispatch_port(
 /// seams are this binary's identity and its driver's spawn, and paint the
 /// pass's report. An ending exits non-zero.
 fn once(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
-    if let Some(target) = resolve_dispatch_port(args.store.as_deref(), &mut args.journal)? {
+    if let Some(target) = resolve_dispatch_port(
+        workspace,
+        args.target.store.as_deref(),
+        args.target.secrets_file.as_deref(),
+        &mut args.target.journal,
+    )? {
         return ports::once(&target, out);
     }
-    let (journal, journals) = admission_target(workspace, args.journal)?;
+    let (journal, journals) = admission_target(workspace, args.target.journal)?;
     let (journal, binary, mut store, held) = taken(journal)?;
     let seams = Seams {
         stands: || binary.stands(),
@@ -128,7 +141,7 @@ fn once(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Resul
 /// this binary's identity, recorded before anything else is read; and the
 /// journal's store with its dispatch lock taken.
 fn taken(journal: PathBuf) -> Result<(PathBuf, Binary, Store, Dispatcher)> {
-    let journal = std::path::absolute(journal)?;
+    let journal = dispatch::resolve_lock_root(&journal)?;
     let binary = Binary::started(&Executable::current())?;
     let mut store = open_journal(&journal, Access::Append)?;
     match dispatch::take_dispatch(&mut store)? {
@@ -151,11 +164,16 @@ type Drivers = BTreeMap<u32, (String, Claim, Child)>;
 /// ending, and the last lines' is the verb's error.
 fn standing(workspace: &Path, mut args: DispatchArgs, out: &mut impl Write) -> Result<ExitCode> {
     let every = Duration::from_secs(args.every);
-    if let Some(target) = resolve_dispatch_port(args.store.as_deref(), &mut args.journal)? {
+    if let Some(target) = resolve_dispatch_port(
+        workspace,
+        args.target.store.as_deref(),
+        args.target.secrets_file.as_deref(),
+        &mut args.target.journal,
+    )? {
         return ports::standing(every, &target, out);
     }
     let stop = stopping()?;
-    let (journal, journals) = admission_target(workspace, args.journal)?;
+    let (journal, journals) = admission_target(workspace, args.target.journal)?;
     let (journal, binary, mut store, held) = taken(journal)?;
     let drivers = RefCell::new(Drivers::new());
     let mut spawn = |spawn: &Spawn| {
@@ -394,16 +412,20 @@ fn lead() -> std::io::Result<()> {
 fn drive(
     workspace: &Path,
     DriveArgs {
-        mut journal,
-        store,
+        mut target,
         entry,
         claim,
     }: DriveArgs,
 ) -> Result<ExitCode> {
-    if let Some(target) = resolve_dispatch_port(store.as_deref(), &mut journal)? {
+    if let Some(target) = resolve_dispatch_port(
+        workspace,
+        target.store.as_deref(),
+        target.secrets_file.as_deref(),
+        &mut target.journal,
+    )? {
         return ports::drive(&target, entry, claim);
     }
-    let journal = journal.journal(workspace)?;
+    let journal = target.journal.journal(workspace)?;
     let (request, run) = dispatch::driven(&journal, EntryId(entry), claim, host_path())?;
     let mut engine = launch::resume(request, &run)?;
     drive_to_end(&mut engine, Engine::drive)

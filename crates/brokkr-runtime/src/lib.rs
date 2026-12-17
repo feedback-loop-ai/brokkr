@@ -19,6 +19,7 @@ pub mod engine;
 pub mod keep_refs;
 pub mod launch;
 mod lock_file;
+mod lock_identity;
 mod phase_name;
 pub mod places;
 pub mod realms;
@@ -80,6 +81,9 @@ mod envelope_builder;
 #[cfg(test)]
 #[path = "bundle/gate_read/invocation_tests.rs"]
 mod gate_read_invocation_fixture;
+#[cfg(test)]
+#[path = "../../../tests/support/journal_alias.rs"]
+mod journal_alias;
 #[cfg(test)]
 #[path = "../../../tests/support/late.rs"]
 mod late;

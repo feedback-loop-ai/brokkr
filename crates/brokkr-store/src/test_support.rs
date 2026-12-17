@@ -38,6 +38,26 @@ pub use older::{unindex, unmigrate, unname, unseat};
 #[cfg(feature = "test-support")]
 pub use statement::before_statement;
 
+/// Open a rollback-mode journal with one table so a live immediate write
+/// transaction takes SQLite's POSIX record lock rather than WAL's.
+pub fn rollback_journal(path: &Path) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode = DELETE; CREATE TABLE t(x INT);")
+        .unwrap();
+    conn
+}
+
+/// Whether this process's immediate write transaction on `path` is refused as
+/// SQLite busy because another process holds the POSIX record lock.
+pub fn write_refused_busy(path: &Path) -> bool {
+    let mut conn = Connection::open(path).unwrap();
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .err()
+        .and_then(|error| error.sqlite_error_code())
+        .is_some_and(|code| code == rusqlite::ErrorCode::DatabaseBusy)
+}
+
 /// The folded columns at the head a row names, so a planted row is not
 /// `behind`: the caller names the hash, and every stamped part stands at
 /// seq 0. The one statement both stale-set tests make.

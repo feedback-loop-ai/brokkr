@@ -16,12 +16,7 @@
 //! [`Journal`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, OsString};
-use std::fmt;
-use std::fs::{File, Metadata};
-use std::io;
 use std::num::NonZeroU32;
-use std::path::{Component, Path, PathBuf};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{verify_chain_after, ChainError, EventEnvelope, EventType};
@@ -46,9 +41,12 @@ mod claim_next;
 mod fs_log;
 #[cfg(unix)]
 mod fs_openat;
+mod fs_paths;
 #[cfg(unix)]
 pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
+mod lock;
+pub use lock::{EntryPin, LivenessProbe, PortLock, PortLockOutcome, SessionPorts};
 mod open_sqlite;
 use open_sqlite::{open_standalone_store, read_only_store};
 mod owned_sqlite;
@@ -67,10 +65,15 @@ pub use append_ops::{
     verify_decoded_head, verify_stored_head, BoundedAppendChecks, FirstStarted, StoredHeadRow,
 };
 pub use claim_next::{
-    screen, validate_claim_request, After, Awaited, ClaimCandidate, ClaimOutcome, ClaimRequest,
-    Claimed, Judge, Judgement, Pending, Screened,
+    screen, validate_claim_request, After, Awaited, ClaimCandidate, ClaimCheck, ClaimOutcome,
+    ClaimRequest, Claimed, Judge, Judgement, Pending, Screened,
 };
 pub use fs_log::FsEventLog;
+#[cfg(test)]
+pub(crate) use fs_paths::{lexically_normalize, sync_dir_result};
+pub use fs_paths::{
+    normalize_storage_path, reject_symlink, reject_symlink_path, sqlite_sidecar_path, sync_dir,
+};
 pub use journal::{DynJournal, Journal, NewEvent};
 pub use owned_sqlite::OwnedSqlitePorts;
 #[doc(hidden)]
@@ -223,99 +226,6 @@ pub fn validate_import_stream(
     Ok(())
 }
 
-/// Lexically normalize an already-absolute path by dropping `.` and trailing
-/// separators and resolving `..` segments without touching the filesystem.
-pub(crate) fn lexically_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-/// Validate that `path` is non-empty and free of NUL bytes, make it absolute
-/// against the current directory, and lexically normalize it before any
-/// symlink check, sidecar check, or filesystem mutation.
-pub fn normalize_storage_path(path: &Path) -> Result<PathBuf, StoreError> {
-    if path.as_os_str().is_empty() || CString::new(path.as_os_str().as_encoded_bytes()).is_err() {
-        return Err(StoreError::InvalidPath(path.to_path_buf()));
-    }
-    let abs = std::path::absolute(path)?;
-    Ok(lexically_normalize(&abs))
-}
-
-/// Inspect `path` without following symlinks, refusing any symlink with
-/// [`StoreError::SymlinkRefused`] and returning `Ok(None)` when absent.
-pub fn reject_symlink(path: &Path) -> Result<Option<Metadata>, StoreError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            Err(StoreError::SymlinkRefused(path.to_path_buf()))
-        }
-        Ok(meta) => Ok(Some(meta)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(StoreError::Io(err)),
-    }
-}
-
-/// Walk every existing prefix of a normalized `path` from root to leaf,
-/// refusing any symlink ancestor or leaf with [`StoreError::SymlinkRefused`].
-pub fn reject_symlink_path(path: &Path) -> Result<Option<Metadata>, StoreError> {
-    let mut ancestors: Vec<&Path> = path.ancestors().collect();
-    ancestors.reverse();
-    let mut leaf = None;
-    for ancestor in ancestors {
-        if ancestor.as_os_str().is_empty() {
-            continue;
-        }
-        let is_leaf = ancestor == path;
-        if !is_leaf && ancestor == Path::new("/") {
-            continue;
-        }
-        #[cfg(target_os = "macos")]
-        if !is_leaf && matches!(ancestor.to_str(), Some("/tmp" | "/var" | "/etc")) {
-            continue;
-        }
-        match reject_symlink(ancestor)? {
-            Some(meta) => {
-                if is_leaf {
-                    leaf = Some(meta);
-                }
-            }
-            None => break,
-        }
-    }
-    Ok(leaf)
-}
-
-/// Append a SQLite sidecar suffix (`"-wal"`, `"-shm"`) to `path`.
-pub fn sqlite_sidecar_path(path: &Path, suffix: &str) -> PathBuf {
-    let mut raw = OsString::from(path.as_os_str());
-    raw.push(suffix);
-    PathBuf::from(raw)
-}
-
-/// fsync a directory so published directory entries survive power loss.
-/// macOS answers `EINVAL` for directory fsync; on Linux `EINVAL` is never
-/// suppressed.
-pub(crate) fn sync_dir_result(res: io::Result<()>) -> io::Result<()> {
-    match res {
-        Ok(()) => Ok(()),
-        #[cfg(target_os = "macos")]
-        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    sync_dir_result(File::open(dir).and_then(|file| file.sync_all()))
-}
-
 #[doc(hidden)]
 pub fn validate_append_batch(
     run_id: &str,
@@ -400,6 +310,16 @@ pub struct VerifiedRun {
 /// [`StoreError::InvalidManifest`], and broken chains with [`StoreError::Chain`].
 #[doc(hidden)]
 pub fn read_verified_log(log: &dyn EventLog) -> Result<Vec<VerifiedRun>, StoreError> {
+    read_verified_log_checked(log, &mut RebuildCheck::LostRuns(&BTreeSet::new()))
+}
+
+/// Like [`read_verified_log`], invoking `check` for each listed `run_id`
+/// before reading its manifest and stream.
+#[doc(hidden)]
+pub fn read_verified_log_checked(
+    log: &dyn EventLog,
+    check: &mut RebuildCheck<'_>,
+) -> Result<Vec<VerifiedRun>, StoreError> {
     let run_ids = log.list_run_ids()?;
     let mut seen = BTreeSet::new();
     let mut verified = Vec::with_capacity(run_ids.len());
@@ -407,6 +327,7 @@ pub fn read_verified_log(log: &dyn EventLog) -> Result<Vec<VerifiedRun>, StoreEr
         if !seen.insert(run_id.clone()) {
             return Err(divergent(&run_id));
         }
+        check.run(&run_id)?;
         let manifest = log.manifest(&run_id)?;
         validate_manifest(&run_id, &manifest)?;
         let metadata = log.run_metadata(&run_id)?;
@@ -579,47 +500,6 @@ pub fn lease_text(worker: &str, generation: Generation) -> String {
     format!("{}:{worker}", generation.0)
 }
 
-/// Owned backend lock guard (such as a PostgreSQL session advisory lock held on
-/// a dedicated connection) released automatically when dropped (decision 0071
-/// ruling 2 closure seam).
-pub struct PortLock {
-    release: Option<Box<dyn FnOnce() + Send>>,
-}
-
-impl PortLock {
-    /// Wrap a release closure invoked once on drop.
-    pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
-        Self {
-            release: Some(Box::new(release)),
-        }
-    }
-}
-
-impl Drop for PortLock {
-    fn drop(&mut self) {
-        self.release.take().expect("PortLock dropped once")();
-    }
-}
-
-impl fmt::Debug for PortLock {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PortLock").finish_non_exhaustive()
-    }
-}
-
-/// Outcome of attempting to acquire a backend-level run or dispatch lock
-/// through [`CoordinationStore`] (decision 0071 ruling 3).
-#[derive(Debug)]
-pub enum PortLockOutcome {
-    /// This caller acquired the lock and holds it until the guard drops.
-    Acquired(PortLock),
-    /// Another active process or session holds the lock.
-    Contended,
-    /// This backend relies on local filesystem locks (`flock`) beside its
-    /// configured local path rather than remote session locks.
-    LocalFilesystem,
-}
-
 /// Queue claim lease fenced atomically with [`EventLog::create_run_with_events_fenced`]
 /// on co-located backends such as PostgreSQL and SQLite (decision 0148).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -663,6 +543,18 @@ pub fn has_wait_event(envelopes: &[EventEnvelope]) -> bool {
 /// optimistic `(seq, hash)` head fence and serve streams in sequence order;
 /// domain validation and hashing remain in [`Journal`].
 pub trait EventLog {
+    /// Owning store instance identity for topology checks at [`Journal::new`]
+    /// and fenced appends.
+    fn store_identity(&self) -> PortStoreIdentity {
+        PortStoreIdentity::Any
+    }
+
+    /// The serving instance's identity for a remote log, used to rebuild
+    /// projections inside a transaction on that instance. Local logs have none.
+    fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
+        Ok(None)
+    }
+
     /// Persist a new run record with its immutable manifest, refusing a
     /// duplicate `run_id` with [`StoreError::RunExists`] and an invalid
     /// manifest (see [`ManifestRefusal`]) with [`StoreError::InvalidManifest`].
@@ -765,6 +657,29 @@ pub trait EventLog {
 
     /// List every run id held by this event log.
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError>;
+
+    /// Prepare route fencing on this event log immediately after the
+    /// coordination store acquires the route fence and before the holder acts.
+    /// Backends that fence split topologies via event-log epoch tokens bump
+    /// those epochs here and verify the coordination fence is still live.
+    fn prepare_route_fence(
+        &self,
+        _run_id: &str,
+        _routes: &[(&str, &str)],
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Whether appends for `run_id` on this thread currently execute inside an
+    /// uncommitted shared fencing transaction (so a subsequent callback failure
+    /// rolls the event write back rather than leaving it durable).
+    fn in_shared_fence_tx(&self, _run_id: &str) -> bool {
+        false
+    }
+
+    /// Poison the active shared fencing transaction for `run_id` on this thread
+    /// so `COMMIT` refuses even if the callback catches a rolled-back error.
+    fn poison_shared_fence(&self, _run_id: &str) {}
 }
 
 /// Persistence seam for rebuildable read-model projections derived from an
@@ -773,6 +688,11 @@ pub trait EventLog {
 /// Every row managed behind this trait is disposable and can be
 /// reconstructed from an [`EventLog`] via [`ProjectionStore::rebuild_from`].
 pub trait ProjectionStore {
+    /// Owning store instance identity for topology checks at [`Journal::new`]
+    /// and fenced appends.
+    fn store_identity(&self) -> PortStoreIdentity {
+        PortStoreIdentity::Any
+    }
     /// Project committed `envelopes` for `run_id` into read models.
     ///
     /// `manifest` supplies the run's persisted/attested manifest when known so
@@ -797,7 +717,29 @@ pub trait ProjectionStore {
     /// Rebuild projections from `log`, returning the total number of events
     /// projected across all runs.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError>;
+
+    /// Rebuild with a check inside the write transaction for every run the
+    /// rebuild reads or deletes, before deleting or writing anything.
+    /// Adapters implementing only the original port can rebuild with no lost
+    /// proofs. A check they cannot perform refuses before any writes.
+    fn rebuild_from_checked(
+        &self,
+        log: &dyn EventLog,
+        check: RebuildCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        match check {
+            RebuildCheck::LostRuns(runs) if runs.is_empty() => self.rebuild_from(log),
+            RebuildCheck::LostRuns(_) => Err(LockProofLost.into()),
+            RebuildCheck::Callback(_) => Err(CallbackCheckUnsupported.into()),
+        }
+    }
 }
+
+mod checks;
+pub use checks::{
+    check_port_topology, CallbackCheckUnsupported, CooldownLockCheck, LockProofLost,
+    PortStoreIdentity, RebuildCheck,
+};
 
 /// Persistence seam for mutable operational coordination state — the
 /// dispatcher queue and active provider cooldowns (decision 0128 rulings 1
@@ -814,6 +756,12 @@ pub type PendingEvents<'a> =
     &'a mut dyn FnMut(&str, Option<u64>) -> Result<Vec<EventEnvelope>, StoreError>;
 
 pub trait CoordinationStore {
+    /// Owning store instance identity for topology checks at [`Journal::new`]
+    /// and fenced appends.
+    fn store_identity(&self) -> PortStoreIdentity {
+        PortStoreIdentity::Any
+    }
+
     /// Enqueue a new work entry at the given RFC 3339 timestamp `now`.
     fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError>;
 
@@ -849,6 +797,17 @@ pub trait CoordinationStore {
         ask: &ClaimRequest<'_>,
         judge: Judge<'_>,
     ) -> Result<ClaimOutcome, StoreError>;
+
+    /// Like [`Self::claim_next`], with a final check on the screened queue
+    /// inside the same transaction. A refusal from `check` writes nothing.
+    fn claim_next_checked(
+        &self,
+        _ask: &ClaimRequest<'_>,
+        _judge: Judge<'_>,
+        _check: ClaimCheck<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
 
     /// Derive and idempotently persist provider cooldowns from committed
     /// `envelopes` belonging to `run_id`, returning newly inserted row count.
@@ -980,6 +939,16 @@ pub trait CoordinationStore {
         now: OffsetDateTime,
     ) -> Result<(), StoreError>;
 
+    /// Refuse if any of the named attempts still holds a probe, without
+    /// ending it. Backends unable to check refuse instead of clearing a hold.
+    fn check_probe_holds(&self, _run_id: &str, settled: &[String]) -> Result<(), StoreError> {
+        if settled.is_empty() {
+            Ok(())
+        } else {
+            Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+        }
+    }
+
     /// Reap standing probe holds for settled attempts of `run_id`.
     fn settle_probe_holds(
         &self,
@@ -999,6 +968,34 @@ pub trait CoordinationStore {
         load_pending: PendingEvents<'_>,
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError>;
+
+    /// Like [`Self::append_clear_fenced`], invoking `check_lock` right before
+    /// the backend try-locks its cool-down append lock. Backends that never
+    /// try-lock a cool-down append lock (such as PostgreSQL) do not invoke
+    /// `check_lock`. The default checks before calling the original port.
+    fn append_clear_fenced_checked(
+        &self,
+        run_id: &str,
+        routes: &[(&str, &str)],
+        now: OffsetDateTime,
+        load_pending: PendingEvents<'_>,
+        mut check_lock: CooldownLockCheck<'_>,
+        append: ClearAppend<'_>,
+    ) -> Result<EventEnvelope, StoreError> {
+        check_lock.check()?;
+        self.append_clear_fenced(run_id, routes, now, load_pending, append)
+    }
+
+    /// Whether [`Self::append_clear_fenced_checked`] guarantees that a lost
+    /// cool-down append proof is handled before `append` runs — either by
+    /// checking [`CooldownLockCheck`] before invoking `append` or because this
+    /// backend never takes a cool-down append lock.
+    ///
+    /// Defaults to `false` so servers keep the outer refusal for adapters
+    /// whose fence invokes `append` before reaching the locking store.
+    fn fenced_append_handles_cooldown_lock(&self) -> bool {
+        false
+    }
 
     /// Durably latch a realm-drift finding on waiting `entry` over `seen`
     /// (decision 0068; `#430`).
@@ -1043,6 +1040,20 @@ pub trait CoordinationStore {
         generation: Generation,
         expected_lease: &str,
         reason: &str,
+    ) -> Result<(), StoreError> {
+        self.queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, None)
+    }
+
+    /// [`Self::queue_adopt_port`], pinning the pre-resolved queue-entry state
+    /// inside the committing transaction when supplied (decision 0156 ruling 4).
+    fn queue_adopt_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        expected_lease: &str,
+        reason: &str,
+        pin: Option<&EntryPin>,
     ) -> Result<(), StoreError>;
 
     /// Record that a driver has been spawned for linked `entry` under
@@ -1054,6 +1065,19 @@ pub trait CoordinationStore {
         worker: &str,
         generation: Generation,
         reason: &str,
+    ) -> Result<(), StoreError> {
+        self.queue_spawn_port_pinned(entry, worker, generation, reason, None)
+    }
+
+    /// [`Self::queue_spawn_port`], pinning the pre-resolved queue-entry state
+    /// inside the committing transaction when supplied (decision 0156 ruling 4).
+    fn queue_spawn_port_pinned(
+        &self,
+        entry: EntryId,
+        worker: &str,
+        generation: Generation,
+        reason: &str,
+        pin: Option<&EntryPin>,
     ) -> Result<(), StoreError>;
 
     /// Return whether `entry`'s latest claim already has a recorded `spawn`
@@ -1104,8 +1128,28 @@ pub trait CoordinationStore {
 
     /// Reconcile pending writers and return the number of cooldowns inserted.
     fn sync_pending_cooldowns(&self, load_pending: PendingEvents<'_>) -> Result<u64, StoreError> {
+        self.sync_pending_cooldowns_for(None, load_pending)
+    }
+
+    /// Preflight lock liveness and session routing for a scoped cooldown sync
+    /// without mutating state. Local stores accept by default; remote backends
+    /// forward the check upstream.
+    fn preflight_sync_cooldowns(&self, _runs: &[String]) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Reconcile pending writers for the verified run subjects, or all runs
+    /// when no subject check was needed.
+    fn sync_pending_cooldowns_for(
+        &self,
+        runs: Option<&[String]>,
+        load_pending: PendingEvents<'_>,
+    ) -> Result<u64, StoreError> {
         let mut inserted = 0;
         for (run_id, target_seq) in self.pending_cooldown_runs()? {
+            if runs.is_some_and(|runs| !runs.contains(&run_id)) {
+                continue;
+            }
             let events = load_pending(&run_id, None)?;
             inserted += self.apply_cooldowns(&run_id, &events)?;
             let head_seq = events.last().map_or(0, |e| e.seq);
@@ -1114,6 +1158,20 @@ pub trait CoordinationStore {
             }
         }
         Ok(inserted)
+    }
+
+    /// Like [`Self::sync_pending_cooldowns_for`], invoking `check_lock` right
+    /// before the backend try-locks its cool-down append lock. Backends that
+    /// never try-lock a cool-down append lock do not invoke `check_lock`.
+    /// The default checks before calling the original port.
+    fn sync_pending_cooldowns_checked(
+        &self,
+        runs: Option<&[String]>,
+        load_pending: PendingEvents<'_>,
+        mut check_lock: CooldownLockCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        check_lock.check()?;
+        self.sync_pending_cooldowns_for(runs, load_pending)
     }
 
     /// Conditionally clear `run_id`'s pending-cooldown marker only if its

@@ -381,6 +381,7 @@ dependencies = [
  "brokkr-protocol",
  "brokkr-runtime",
  "brokkr-store",
+ "brokkr-store-http",
  "brokkr-store-pg",
  "brokkr-view",
  "clap",
@@ -395,6 +396,8 @@ dependencies = [
  "ring",
  "rusqlite",
  "rustix",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",
@@ -515,12 +518,34 @@ dependencies = [
  "hex",
  "jsonschema",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
  "time",
+ "uuid",
+]
+
+[[package]]
+name = "brokkr-store-http"
+version = "0.19.0"
+dependencies = [
+ "brokkr-core",
+ "brokkr-store",
+ "brokkr-store-pg",
+ "hex",
+ "httparse",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "time",
+ "ureq",
+ "url",
  "uuid",
 ]
 

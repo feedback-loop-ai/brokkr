@@ -388,7 +388,11 @@ fn write_store(path: &Path, entries: &[(String, Secret)]) -> Result<(), String> 
 /// `brokkr system secrets set`: validate, then read-modify-write atomically.
 /// Returns an optional warning (short value) on success.
 pub fn store_set(path: &Path, name: &str, value: &str) -> Result<Option<String>, String> {
-    validate_name(name)?;
+    // The operator may provision the storage credential. It remains
+    // reserved for seat, route and spawn bindings.
+    if name != STORE_TOKEN_NAME {
+        validate_name(name)?;
+    }
     let warning = validate_value(value)?;
     let mut entries = if path.exists() {
         read_store(path)?
@@ -459,6 +463,19 @@ pub fn resolve_optional_binding(
         }
     }
     open_store(path).map(|entries| store::bind_optional(entries, name))
+}
+
+/// The operator's dedicated HTTP storage credential.
+pub const STORE_TOKEN_NAME: &str = "BROKKR_STORE_TOKEN";
+
+/// Resolve the storage credential through the sealed store. The callback
+/// hands its bytes to the HTTP client's protected token type.
+pub fn with_store_token<T>(
+    path: &Path,
+    authorize: impl FnOnce(&[u8]) -> T,
+) -> Result<Option<T>, StoreError> {
+    Ok(resolve_optional_binding(path, STORE_TOKEN_NAME)?
+        .map(|binding| authorize(&binding.secret.bytes)))
 }
 
 // ---------------------------------------------------------------------

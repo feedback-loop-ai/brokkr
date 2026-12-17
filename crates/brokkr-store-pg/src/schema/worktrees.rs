@@ -53,7 +53,7 @@ pub(super) const WORKTREES_TABLE: TableSpec = TableSpec {
     ],
     checks: &[CheckSpec {
         name: "brokkr_worktrees_state_chk",
-        expr: "state = 'active' OR state = 'removed'",
+        expr: "state = 'active'::text OR state = 'removed'::text",
     }],
     table_constraints: &[
         "CONSTRAINT brokkr_worktrees_pkey PRIMARY KEY (realm, tree_key)",

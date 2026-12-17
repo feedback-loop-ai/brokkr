@@ -1,7 +1,7 @@
 //! Forwarding impls of the three storage ports for `&T` and `Box<T>`, so
 //! borrowed and boxed backends are themselves ports (decision 0128 ruling 1).
 
-use super::{ClearAppend, PendingEvents};
+use super::{ClaimCheck, ClearAppend, CooldownLockCheck, PendingEvents, RebuildCheck};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 
 use super::{
     ClaimLease, ClaimOutcome, ClaimRequest, CooldownApply, CoordinationStore, EventLog, Judge,
-    PortLockOutcome, ProjectionStore, RunMetadata,
+    PortLockOutcome, PortStoreIdentity, ProjectionStore, RunMetadata,
 };
 use crate::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -30,6 +30,14 @@ fn deref_port<T: ?Sized>(inner: &T) -> &T {
 macro_rules! forward_event_log {
     ($($wrapper:tt)+) => {
         impl<T: EventLog + ?Sized> EventLog for $($wrapper)+ {
+            fn store_identity(&self) -> PortStoreIdentity {
+                (**self).store_identity()
+            }
+
+            fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
+                (**self).remote_log_id()
+            }
+
             fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
                 (**self).create_run(run_id, manifest)
             }
@@ -106,6 +114,22 @@ macro_rules! forward_event_log {
             fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
                 (**self).list_run_ids()
             }
+
+            fn prepare_route_fence(
+                &self,
+                run_id: &str,
+                routes: &[(&str, &str)],
+            ) -> Result<(), StoreError> {
+                (**self).prepare_route_fence(run_id, routes)
+            }
+
+            fn in_shared_fence_tx(&self, run_id: &str) -> bool {
+                (**self).in_shared_fence_tx(run_id)
+            }
+
+            fn poison_shared_fence(&self, run_id: &str) {
+                (**self).poison_shared_fence(run_id)
+            }
         }
     };
 }
@@ -113,6 +137,10 @@ macro_rules! forward_event_log {
 macro_rules! forward_projection_store {
     ($($wrapper:tt)+) => {
         impl<T: ProjectionStore + ?Sized> ProjectionStore for $($wrapper)+ {
+            fn store_identity(&self) -> PortStoreIdentity {
+                (**self).store_identity()
+            }
+
             fn apply_envelopes(
                 &self,
                 run_id: &str,
@@ -129,6 +157,14 @@ macro_rules! forward_projection_store {
             fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
                 (**self).rebuild_from(log)
             }
+
+            fn rebuild_from_checked(
+                &self,
+                log: &dyn EventLog,
+                check: RebuildCheck<'_>,
+            ) -> Result<u64, StoreError> {
+                (**self).rebuild_from_checked(log, check)
+            }
         }
     };
 }
@@ -136,6 +172,10 @@ macro_rules! forward_projection_store {
 macro_rules! forward_coordination_store {
     ($($wrapper:tt)+) => {
         impl<T: CoordinationStore + ?Sized> CoordinationStore for $($wrapper)+ {
+            fn store_identity(&self) -> PortStoreIdentity {
+                (**self).store_identity()
+            }
+
             fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError> {
                 (**self).enqueue(entry, now)
             }
@@ -154,6 +194,15 @@ macro_rules! forward_coordination_store {
                 judge: Judge<'_>,
             ) -> Result<ClaimOutcome, StoreError> {
                 (**self).claim_next(ask, judge)
+            }
+
+            fn claim_next_checked(
+                &self,
+                ask: &ClaimRequest<'_>,
+                judge: Judge<'_>,
+                check: ClaimCheck<'_>,
+            ) -> Result<ClaimOutcome, StoreError> {
+                (**self).claim_next_checked(ask, judge, check)
             }
 
             fn apply_cooldowns(
@@ -303,6 +352,10 @@ macro_rules! forward_coordination_store {
                 (**self).end_probe(held, answered, now)
             }
 
+            fn check_probe_holds(&self, run_id: &str, settled: &[String]) -> Result<(), StoreError> {
+                (**self).check_probe_holds(run_id, settled)
+            }
+
             fn settle_probe_holds(
                 &self,
                 run_id: &str,
@@ -321,6 +374,29 @@ macro_rules! forward_coordination_store {
                 append: ClearAppend<'_>,
             ) -> Result<EventEnvelope, StoreError> {
                 (**self).append_clear_fenced(run_id, routes, now, load_pending, append)
+            }
+
+            fn append_clear_fenced_checked(
+                &self,
+                run_id: &str,
+                routes: &[(&str, &str)],
+                now: OffsetDateTime,
+                load_pending: PendingEvents<'_>,
+                check_lock: CooldownLockCheck<'_>,
+                append: ClearAppend<'_>,
+            ) -> Result<EventEnvelope, StoreError> {
+                (**self).append_clear_fenced_checked(
+                    run_id,
+                    routes,
+                    now,
+                    load_pending,
+                    check_lock,
+                    append,
+                )
+            }
+
+            fn fenced_append_handles_cooldown_lock(&self) -> bool {
+                (**self).fenced_append_handles_cooldown_lock()
             }
 
             fn queue_latch(
@@ -368,6 +444,18 @@ macro_rules! forward_coordination_store {
                 (**self).queue_adopt_port(entry, worker, generation, expected_lease, reason)
             }
 
+            fn queue_adopt_port_pinned(
+                &self,
+                entry: EntryId,
+                worker: &str,
+                generation: Generation,
+                expected_lease: &str,
+                reason: &str,
+                pin: Option<&super::EntryPin>,
+            ) -> Result<(), StoreError> {
+                (**self).queue_adopt_port_pinned(entry, worker, generation, expected_lease, reason, pin)
+            }
+
             fn queue_spawn_port(
                 &self,
                 entry: EntryId,
@@ -376,6 +464,17 @@ macro_rules! forward_coordination_store {
                 reason: &str,
             ) -> Result<(), StoreError> {
                 (**self).queue_spawn_port(entry, worker, generation, reason)
+            }
+
+            fn queue_spawn_port_pinned(
+                &self,
+                entry: EntryId,
+                worker: &str,
+                generation: Generation,
+                reason: &str,
+                pin: Option<&super::EntryPin>,
+            ) -> Result<(), StoreError> {
+                (**self).queue_spawn_port_pinned(entry, worker, generation, reason, pin)
             }
 
             fn queue_entry_spawned(&self, entry: EntryId) -> Result<bool, StoreError> {
@@ -421,6 +520,23 @@ macro_rules! forward_coordination_store {
 
             fn sync_pending_cooldowns(&self, load_pending: super::PendingEvents<'_>) -> Result<u64, StoreError> {
                 (**self).sync_pending_cooldowns(load_pending)
+            }
+
+            fn sync_pending_cooldowns_checked(
+                &self,
+                runs: Option<&[String]>,
+        load_pending: super::PendingEvents<'_>,
+                check_lock: CooldownLockCheck<'_>,
+            ) -> Result<u64, StoreError> {
+                (**self).sync_pending_cooldowns_checked(runs, load_pending, check_lock)
+            }
+
+            fn preflight_sync_cooldowns(&self, runs: &[String]) -> Result<(), StoreError> {
+                (**self).preflight_sync_cooldowns(runs)
+            }
+
+            fn sync_pending_cooldowns_for(&self, runs: Option<&[String]>, load_pending: super::PendingEvents<'_>) -> Result<u64, StoreError> {
+                (**self).sync_pending_cooldowns_for(runs, load_pending)
             }
 
             fn clear_cooldown_pending(

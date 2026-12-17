@@ -264,6 +264,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: Some(pg3.url()),
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: None,
@@ -280,6 +281,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: Some(format!("fs:{}", split_dir.display())),
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: None,
@@ -297,6 +299,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: Some(format!("sqlite:{}", db_path.display())),
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: None,
@@ -317,6 +320,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: Some(format!("fs:{}", split_dir.display())),
+            secrets_file: None,
             journal: JournalArgs {
                 realms: Some(bad_realms.clone()),
                 db: None,
@@ -334,6 +338,7 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             runs: None,
             index: None,
             store: None,
+            secrets_file: None,
             journal: JournalArgs {
                 realms: None,
                 db: Some(db_in_split),
@@ -358,6 +363,10 @@ fn migrate_source_and_dest_parsing_and_refusals() {
         parse_migrate_source("postgres://u@h/db"),
         Err(SplitError::UnsupportedMigration(_))
     ));
+    assert!(matches!(
+        parse_migrate_source("https://journal.example.net/"),
+        Err(SplitError::UnsupportedMigration(_))
+    ));
 
     assert!(matches!(
         parse_migrate_dest("postgresql://u@h/db", None),
@@ -371,6 +380,10 @@ fn migrate_source_and_dest_parsing_and_refusals() {
     assert!(matches!(
         parse_migrate_dest("fs:/tmp/out", None),
         Ok(MigrateDest::Fs(_))
+    ));
+    assert!(matches!(
+        parse_migrate_dest("https://journal.example.net/", None),
+        Err(SplitError::UnsupportedMigration(_))
     ));
     assert!(matches!(
         parse_migrate_dest("fs:", None),

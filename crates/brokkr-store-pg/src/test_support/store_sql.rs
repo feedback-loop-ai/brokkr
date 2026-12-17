@@ -390,6 +390,12 @@ fn exec_proj_writes(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> S
         );
         return Ok((vec![], "INSERT 0 1".into()));
     }
+    if norm == "SELECT run_id FROM brokkr_projected_runs UNION SELECT run_id FROM brokkr_projected_events" {
+        let ids: std::collections::BTreeSet<_> = db.proj_runs.keys()
+            .chain(db.proj_events.keys().map(|(run_id, _)| run_id))
+            .collect();
+        return Ok((ids.into_iter().map(|id| vec![Some(id.clone())]).collect(), "SELECT".into()));
+    }
     if norm == "SELECT run_id, feature, created_at FROM brokkr_projected_runs" {
         let rows = db
             .proj_runs
