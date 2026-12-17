@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
 use brokkr_core::EventEnvelope;
-use brokkr_hands::hands::{GitScope, SeatGitStore, SnapshotError};
+use brokkr_hands::hands::{GitPinError, GitScope, SeatGitStore, SnapshotError};
 
 use crate::container::ReadOnlyStart;
 
@@ -160,6 +160,9 @@ pub(super) struct Spans {
     /// Whether the effect is the protected phase's, whose results
     /// journal the effect's observation.
     pub(super) protected: bool,
+    /// The checkout and `.git` entry identity captured when the latest span
+    /// armed, for every span including work spans and unboxed seats.
+    pinned: Option<PinnedCheckout>,
 }
 
 /// Which span a head check closes.
@@ -179,9 +182,6 @@ struct GateStart {
     /// unboxed gate step or member) never writes, since it runs against
     /// the host `.git`.
     host: Option<HostReading>,
-    /// The checkout and `.git` entry identity captured when this span
-    /// armed; close refuses before reading if the entry changed.
-    pinned: Option<PinnedCheckout>,
 }
 
 /// The host repository's `HEAD` and tracked tree at a span's start.
@@ -207,6 +207,7 @@ impl Spans {
     pub(super) fn abandon(&mut self) {
         self.effect = SpanStart::default();
         self.step = SpanStart::default();
+        self.pinned = None;
     }
 
     /// Abandon only the current sequence step span (e.g., when a dialect step
@@ -284,7 +285,10 @@ impl Engine {
     /// The host repository's tracked tree, whatever store is staged.
     fn host_tree(&self) -> Option<tree::Snapshot> {
         match &self.trees {
-            TreeReads::Git { trust } => tree::read(&self.repo, *trust),
+            TreeReads::Git { trust } => match self.spans.pinned.as_ref() {
+                Some(pinned) => tree::read_pinned(&self.repo, *trust, pinned),
+                None => tree::read(&self.repo, *trust),
+            },
             #[cfg(test)]
             TreeReads::Scripted(read) => read(&self.repo),
         }
@@ -322,21 +326,26 @@ impl Engine {
         self.host_tree()
     }
 
-    fn read_gate_start(&self) -> GateStart {
-        let pinned = match &self.trees {
+    /// The arm-time checkout pin for the span about to start, armed for
+    /// every span so a close-time reader can refuse a replaced `.git`.
+    fn arm_span_checkout(&self) -> Option<PinnedCheckout> {
+        match &self.trees {
             TreeReads::Git { trust } => resolve_pinned_checkout(&self.repo, *trust).ok(),
             #[cfg(test)]
             TreeReads::Scripted(_) => None,
-        };
+        }
+    }
+
+    /// The checkout pin the current or latest span armed.
+    pub(in crate::engine) fn span_pinned(&self) -> Option<&PinnedCheckout> {
+        self.spans.pinned.as_ref()
+    }
+
+    fn read_gate_start(&self) -> GateStart {
         let head = self.current_head();
         let tree = head.as_deref().and_then(|oid| self.current_tree(oid));
         let host = self.read_host_beside_private();
-        GateStart {
-            head,
-            tree,
-            host,
-            pinned,
-        }
+        GateStart { head, tree, host }
     }
 
     /// Re-read the armed effect span's start tree once admission has staged
@@ -359,7 +368,6 @@ impl Engine {
             head: Some(head),
             tree: armed,
             host,
-            pinned,
         }) = gate
         else {
             self.spans.effect.gate = gate;
@@ -375,7 +383,6 @@ impl Engine {
             head: Some(head),
             tree,
             host,
-            pinned,
         });
     }
 
@@ -407,12 +414,14 @@ impl Engine {
     /// read-only hashing when `container_ro`, and `protected` says whether
     /// its results journal the effect's observation.
     pub(super) fn begin_effect_span(&mut self, armed: bool, protected: bool, container_ro: bool) {
+        let pinned = self.arm_span_checkout();
+        self.spans.pinned = pinned.clone();
+        let gate = armed.then(|| self.read_gate_start());
+        let container_ro = container_ro.then(|| self.read_container_ro_start());
         self.spans = Spans {
-            effect: SpanStart {
-                gate: armed.then(|| self.read_gate_start()),
-                container_ro: container_ro.then(|| self.read_container_ro_start()),
-            },
+            effect: SpanStart { gate, container_ro },
             protected,
+            pinned,
             ..Spans::default()
         };
     }
@@ -423,6 +432,7 @@ impl Engine {
     /// read-only hashing.
     pub(super) fn begin_step_span(&mut self, gate: bool, container_ro: bool) {
         self.spans.observed = None;
+        self.spans.pinned = self.arm_span_checkout();
         self.spans.step = SpanStart {
             gate: gate.then(|| self.read_gate_start()),
             container_ro: container_ro.then(|| self.read_container_ro_start()),
@@ -451,19 +461,20 @@ impl Engine {
             Span::Effect => std::mem::take(&mut self.spans.effect),
             Span::Step => std::mem::take(&mut self.spans.step),
         };
+        if let Some(pinned) = &self.spans.pinned {
+            if let Err(error) = pinned.verify_entry() {
+                return Some(match error {
+                    GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
+                    _ => tree::encode_tree_unreadable(tree::Unreadable::End),
+                });
+            }
+        }
         let observation = match armed.gate {
             Some(GateStart {
                 head: start,
                 tree,
                 host,
-                pinned,
             }) => {
-                if pinned
-                    .as_ref()
-                    .is_some_and(|pinned| pinned.verify_entry().is_err())
-                {
-                    return Some(tree::encode_tree_unreadable(tree::Unreadable::End));
-                }
                 let end = self.current_head();
                 if let Some(reason) = self.gate_defect(start, &end, tree) {
                     return Some(reason);

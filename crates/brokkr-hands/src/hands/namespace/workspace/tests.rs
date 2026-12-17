@@ -500,6 +500,262 @@ fn git_lockdown_makes_dot_git_entry_a_mountpoint() {
     );
 }
 
+/// Commission 1088b16 item 1: a later mount shadows an earlier one, so no
+/// bind at `root` or above it may follow any mount below it. That would cover
+/// the hooks tmpfs, read-only config, read-only info and direction binds.
+fn assert_nothing_shadows_under(label: &str, mounts: &[(String, PathBuf, PathBuf)], root: &Path) {
+    let protected = mounts
+        .iter()
+        .position(|(_, _, target)| target != root && target.starts_with(root));
+    let Some(first_protected) = protected else {
+        panic!(
+            "{label}: no protected mount under {}: {mounts:?}",
+            root.display()
+        );
+    };
+    let shadowing = mounts
+        .iter()
+        .enumerate()
+        .filter(|(_, (flag, _, target))| {
+            flag != "--tmpfs" && (target == root || root.starts_with(target))
+        })
+        .map(|(at, _)| at)
+        .max();
+    if let Some(shadowing) = shadowing {
+        assert!(
+            shadowing < first_protected,
+            "{label}: mount {shadowing} at or above {} shadows mount {first_protected}: \
+             {mounts:?}",
+            root.display()
+        );
+    }
+}
+
+/// Commission 1088b16 item 1: the `.git` self bind (and an in-worktree git
+/// dir's self bind) precedes hooks, config, info and direction mounts in the
+/// argv for every checkout layout. Needs no namespace, so it runs in a seat.
+#[test]
+fn git_lockdown_self_bind_precedes_read_only_direction_mounts() {
+    primary_self_bind_precedes_direction();
+    linked_self_bind_is_a_read_only_self_bind();
+    separate_git_dir_self_bind_is_a_read_only_self_bind();
+    in_worktree_git_dir_self_bind_precedes_direction();
+}
+
+fn primary_self_bind_precedes_direction() {
+    use super::private_common_tests::describe_mounts;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (repo, git_dir) = init_test_repo(&root);
+    let git_dir = git_dir.canonicalize().unwrap();
+    let boxed = build_lockdown_box(&root, &repo, &git_dir, &git_dir).unwrap();
+    let mounts = describe_mounts(&boxed);
+    assert_nothing_shadows_under(
+        "primary",
+        &mounts,
+        &repo.canonicalize().unwrap().join(".git"),
+    );
+}
+
+fn linked_self_bind_is_a_read_only_self_bind() {
+    use super::private_common_tests::describe_mounts;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (main, _) = init_test_repo(&root.join("main"));
+    std::fs::write(main.join("base.txt"), "base\n").unwrap();
+    assert!(Command::new("git")
+        .current_dir(&main)
+        .args(["add", "base.txt"])
+        .status()
+        .unwrap()
+        .success());
+    box_commit(&main, "base");
+    let linked = root.join("linked");
+    assert!(Command::new("git")
+        .current_dir(&main)
+        .args(["worktree", "add", "-q", "--detach"])
+        .arg(&linked)
+        .status()
+        .unwrap()
+        .success());
+    let facts = crate::hands::git_facts(&linked);
+    let linked_box = build_lockdown_box(
+        &root,
+        &linked,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let linked_mounts = describe_mounts(&linked_box);
+    let linked = linked.canonicalize().unwrap();
+    assert!(
+        linked_mounts
+            .iter()
+            .any(|(flag, host, target)| flag == "--ro-bind-fd"
+                && *target == linked.join(".git")
+                && host == &linked.join(".git")),
+        "linked worktree .git must be a read-only self bind: {linked_mounts:?}"
+    );
+}
+
+fn separate_git_dir_self_bind_is_a_read_only_self_bind() {
+    use super::private_common_tests::describe_mounts;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (repo, _) = init_test_repo(&root.join("sep-work"));
+    let sep = root.join("separate-git");
+    std::fs::remove_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&sep)
+        .status()
+        .unwrap()
+        .success());
+    let facts = crate::hands::git_facts(&repo);
+    let sep_box = build_lockdown_box(
+        &root,
+        &repo,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let sep_mounts = describe_mounts(&sep_box);
+    let repo = repo.canonicalize().unwrap();
+    assert!(
+        sep_mounts
+            .iter()
+            .any(|(flag, host, target)| flag == "--ro-bind-fd"
+                && *target == repo.join(".git")
+                && host == &repo.join(".git")),
+        "separate-git-dir gitfile must be a read-only self bind: {sep_mounts:?}"
+    );
+}
+
+fn in_worktree_git_dir_self_bind_precedes_direction() {
+    use super::private_common_tests::describe_mounts;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let inside_work = root.join("inside-work");
+    let inside_git = inside_work.join(".gitdir");
+    std::fs::create_dir_all(&inside_work).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&inside_work)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&inside_git)
+        .status()
+        .unwrap()
+        .success());
+    let facts = crate::hands::git_facts(&inside_work);
+    let inside_box = build_lockdown_box(
+        &root,
+        &inside_work,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let inside_mounts = describe_mounts(&inside_box);
+    let inside_work = inside_work.canonicalize().unwrap();
+    let inside_git = inside_git.canonicalize().unwrap();
+    assert_nothing_shadows_under("in-worktree git dir", &inside_mounts, &inside_git);
+    assert!(
+        inside_mounts
+            .iter()
+            .any(|(flag, host, target)| flag == "--bind-fd"
+                && *target == inside_git
+                && host == &inside_git),
+        "in-worktree git dir self bind: {inside_mounts:?}"
+    );
+    assert!(
+        inside_mounts
+            .iter()
+            .any(|(flag, host, target)| flag == "--ro-bind-fd"
+                && *target == inside_work.join(".git")
+                && host == &inside_work.join(".git")),
+        "in-worktree gitfile self bind: {inside_mounts:?}"
+    );
+}
+
+/// Commission 1088b16 item 2: the self bind lands at the workdir as the box
+/// mounts it (symlinks kept), not at the canonical sealed worktree path.
+#[test]
+fn git_lockdown_self_bind_targets_a_symlinked_workdir() {
+    use super::private_common_tests::describe_mounts;
+    use std::os::unix::fs::symlink;
+
+    // `.git` directory reached through a symlinked workdir.
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (real, git_dir) = init_test_repo(&root.join("real"));
+    let real = real.canonicalize().unwrap();
+    let git_dir = git_dir.canonicalize().unwrap();
+    let link = root.join("link");
+    symlink(&real, &link).unwrap();
+    let facts = crate::hands::git_facts(&real);
+    let boxed = build_lockdown_box(
+        &root,
+        &link,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let mounts = describe_mounts(&boxed);
+    assert!(
+        mounts.iter().any(|(flag, host, target)| flag == "--bind-fd"
+            && *host == git_dir
+            && *target == link.join(".git")),
+        "the .git self bind must target the symlinked workdir: {mounts:?}"
+    );
+    assert!(
+        !mounts.iter().any(|(flag, host, target)| flag == "--bind-fd"
+            && *host == git_dir
+            && *target == git_dir),
+        "the .git self bind must not target the canonical worktree path: {mounts:?}"
+    );
+
+    // `.git` gitfile naming a git dir inside a symlinked workdir.
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let real = root.join("gitfile-real");
+    let real_git = real.join(".gitdir");
+    std::fs::create_dir_all(&real).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&real)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&real_git)
+        .status()
+        .unwrap()
+        .success());
+    let real = real.canonicalize().unwrap();
+    let real_git = real_git.canonicalize().unwrap();
+    let link = root.join("gitfile-link");
+    symlink(&real, &link).unwrap();
+    let facts = crate::hands::git_facts(&real);
+    let boxed = build_lockdown_box(
+        &root,
+        &link,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let mounts = describe_mounts(&boxed);
+    assert!(
+        mounts
+            .iter()
+            .any(|(flag, host, target)| flag == "--ro-bind-fd"
+                && *host == real.join(".git")
+                && *target == link.join(".git")),
+        "the gitfile self bind must target the symlinked workdir: {mounts:?}"
+    );
+    assert!(
+        mounts.iter().any(|(flag, host, target)| flag == "--bind-fd"
+            && *host == real_git
+            && *target == link.join(".gitdir")),
+        "the in-worktree git dir self bind must target the symlinked workdir: {mounts:?}"
+    );
+}
+
 fn box_commit(repo: &Path, message: &str) {
     assert!(Command::new("git")
         .current_dir(repo)
@@ -557,10 +813,10 @@ fn box_run(
     .unwrap()
 }
 
-/// Linux mount semantics return `EBUSY` (16) for rename/unlink/rmdir of a
-/// mountpoint and `EROFS` (30) for writing a read-only mountpoint file; this
-/// environment cannot create nested namespaces, so the in-box tests assert
-/// the refusal and CI records the errno.
+/// Whether a box can create the namespace these proofs need. Linux mount
+/// semantics return `EBUSY` (16) for rename/rmdir/unlink of a mountpoint and
+/// `EROFS` (30) for writing a read-only mountpoint; this seat cannot create
+/// nested namespaces, so CI's box asserts those errnos in the scripts below.
 fn box_available() -> bool {
     if !require_bwrap().is_ok_and(crate::namespace::namespace_probe) {
         let reason = "this environment cannot create a bubblewrap namespace";
@@ -570,11 +826,35 @@ fn box_available() -> bool {
     true
 }
 
-/// Commission 1088b15 item 1, measured in a real namespace box: `mv .git x`,
-/// `rm -rf .git`, `rmdir .git` and the adversarial replacement fail, the
-/// content filter never runs, and the `.git` entry keeps its device and inode.
+/// The Python snippet's error names in `sh`, one per refused operation.
+const ERRNO_PROBE: &str = r#"import errno, os
+def show(label, fn):
+    try:
+        fn()
+        print(label, "OK")
+    except OSError as e:
+        print(label, errno.errorcode.get(e.errno, str(e.errno)))
+"#;
+
+fn box_script(probe: &str) -> String {
+    format!("python3 - <<'PY'\n{ERRNO_PROBE}{probe}PY\n")
+}
+
+fn assert_errno(ran: &crate::hands::Executed, label: &str, expected: &str) {
+    let wanted = format!("{label} {expected}");
+    assert!(
+        ran.stdout.lines().any(|line| line.trim() == wanted),
+        "expected `{wanted}` in box output:\n{}",
+        ran.render()
+    );
+}
+
+/// Commission 1088b15 item 1 / 1088b16 item 1, fresh repository per sequence:
+/// the `.git` directory is a mountpoint (`rename` and `rmdir` return `EBUSY`),
+/// the read-only config and info binds return `EROFS`, and hooks land in the
+/// throwaway tmpfs, never the host `.git`.
 #[test]
-fn a_box_cannot_rename_or_remove_dot_git_directory() {
+fn a_box_cannot_rename_or_rmdir_dot_git_directory() {
     use std::os::unix::fs::MetadataExt;
     if !box_available() {
         return;
@@ -582,35 +862,24 @@ fn a_box_cannot_rename_or_remove_dot_git_directory() {
     let spec = HandsSpec::default();
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let (dir, work, artifacts, home) = box_repo_setup(&root, "primary");
+    let (dir, work, artifacts, home) = box_repo_setup(&root, "rename-rmdir");
     let before = std::fs::metadata(work.join(".git")).unwrap();
     let config_before = std::fs::read(work.join(".git/config")).unwrap();
-    let ran = box_run(
-        &spec,
-        &dir,
-        &work,
-        &artifacts,
-        &home,
-        "if mv .git .git-moved 2>/dev/null; then echo MOVED; fi; \
-         if rm -rf .git 2>/dev/null; then echo REMOVED; fi; \
-         if rmdir .git 2>/dev/null; then echo RMDIRED; fi; \
-         mv .git .git-moved 2>/dev/null || true; \
-         cp -r .git-moved .git 2>/dev/null || true; \
-         printf \"\\n[filter \\\"z\\\"]\\n\\tclean = \\\"sh -c 'touch filter-marker; cat'\\\"\\n\" \
-             >> .git/config 2>/dev/null || true; \
-         printf '* filter=z\\n' > .git/info/attributes 2>/dev/null || true; \
-         touch -d '+1 hour' base.txt; \
-         git diff --raw --binary HEAD -- >/dev/null 2>&1 || true; \
-         echo ok",
+    let script = box_script(
+        r##"show("rename", lambda: os.rename(".git", ".git-moved"))
+show("rmdir", lambda: os.rmdir(".git"))
+show("config-write", lambda: open(".git/config", "a").write("x\n"))
+show("info-write", lambda: open(".git/info/attributes", "w").write("* filter=z\n"))
+show("hooks-write", lambda: open(".git/hooks/box-hook", "w").write("#!/bin/sh\necho hooked\n"))
+"##,
     );
+    let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
     assert_eq!(ran.exit_code, 0, "{}", ran.render());
-    assert!(!ran.stdout.contains("MOVED"), "{}", ran.render());
-    assert!(!ran.stdout.contains("REMOVED"), "{}", ran.render());
-    assert!(!ran.stdout.contains("RMDIRED"), "{}", ran.render());
-    assert!(
-        !work.join("filter-marker").exists(),
-        "the replaced .git filter must never run"
-    );
+    assert_errno(&ran, "rename", "EBUSY");
+    assert_errno(&ran, "rmdir", "EBUSY");
+    assert_errno(&ran, "config-write", "EROFS");
+    assert_errno(&ran, "info-write", "EROFS");
+    assert_errno(&ran, "hooks-write", "OK");
     assert_eq!(
         std::fs::read(work.join(".git/config")).unwrap(),
         config_before,
@@ -620,6 +889,48 @@ fn a_box_cannot_rename_or_remove_dot_git_directory() {
         !work.join(".git/info/attributes").exists(),
         "info/ must stay read-only and unchanged"
     );
+    assert!(
+        !work.join(".git/hooks/box-hook").exists(),
+        "a hook written in the seat must stay in the throwaway tmpfs"
+    );
+    let after = std::fs::metadata(work.join(".git")).unwrap();
+    assert_eq!(
+        (before.dev(), before.ino()),
+        (after.dev(), after.ino()),
+        "the .git mountpoint must remain the same entry"
+    );
+}
+
+/// Commission 1088b15 item 1 / 1088b16 item 1: `rm -rf .git` in its own fresh
+/// repository cannot remove the mountpoint; `rmdir` returns `EBUSY`.
+#[test]
+fn a_box_cannot_remove_dot_git_directory() {
+    use std::os::unix::fs::MetadataExt;
+    if !box_available() {
+        return;
+    }
+    let spec = HandsSpec::default();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (dir, work, artifacts, home) = box_repo_setup(&root, "remove");
+    let before = std::fs::metadata(work.join(".git")).unwrap();
+    let script = box_script(
+        r#"import shutil
+def remove():
+    try:
+        shutil.rmtree(".git")
+    except OSError as e:
+        print("rmtree", errno.errorcode.get(e.errno, str(e.errno)))
+        return
+    print("rmtree", "OK")
+show("rmdir", lambda: os.rmdir(".git"))
+remove()
+"#,
+    );
+    let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert_errno(&ran, "rmdir", "EBUSY");
+    assert_errno(&ran, "rmtree", "EBUSY");
     let after = std::fs::metadata(work.join(".git")).unwrap();
     assert_eq!(
         (before.dev(), before.ino()),
@@ -658,8 +969,68 @@ fn a_box_git_add_and_commit_work_through_dot_git_self_bind() {
     );
 }
 
-/// Commission 1088b15 item 1: a `.git` gitfile cannot be rewritten, removed
-/// or renamed, and `git add`/`git commit` still work through it.
+/// Commission 1088b16 item 1: the adversarial replacement sequence gets its
+/// own fresh repository and never runs `rm -rf .git` first. The mountpoint
+/// refuses `mv` and `cp -r` replacement with `EBUSY`, the config and info
+/// bindings refuse writes with `EROFS`, hooks stay in the tmpfs, and the
+/// configured clean filter never runs or writes its marker.
+#[test]
+fn a_box_refuses_replaced_dot_git_and_never_runs_content_filter() {
+    use std::os::unix::fs::MetadataExt;
+    if !box_available() {
+        return;
+    }
+    let spec = HandsSpec::default();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (dir, work, artifacts, home) = box_repo_setup(&root, "replace");
+    let before = std::fs::metadata(work.join(".git")).unwrap();
+    let config_before = std::fs::read(work.join(".git/config")).unwrap();
+    let script = box_script(
+        r##"import shutil
+show("move", lambda: os.rename(".git", ".git-moved"))
+show("copy", lambda: shutil.copytree(".git-moved", ".git"))
+show("config-write", lambda: open(".git/config", "a").write("\n[filter \"z\"]\n\tclean = \"sh -c 'touch filter-marker; cat'\"\n"))
+show("info-write", lambda: open(".git/info/attributes", "w").write("* filter=z\n"))
+show("hooks-write", lambda: open(".git/hooks/box-hook", "w").write("#!/bin/sh\necho hooked\n"))
+"##,
+    )
+        + "touch -d '+1 hour' base.txt\ngit diff --raw --binary HEAD -- >/dev/null 2>&1 || true\n";
+    let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert_errno(&ran, "move", "EBUSY");
+    assert_errno(&ran, "copy", "ENOENT");
+    assert_errno(&ran, "config-write", "EROFS");
+    assert_errno(&ran, "info-write", "EROFS");
+    assert_errno(&ran, "hooks-write", "OK");
+    assert!(
+        !work.join("filter-marker").exists(),
+        "the configured clean filter must never run"
+    );
+    assert_eq!(
+        std::fs::read(work.join(".git/config")).unwrap(),
+        config_before,
+        "the read-only config bind must stay unchanged"
+    );
+    assert!(
+        !work.join(".git/info/attributes").exists(),
+        "info/ must stay read-only and unchanged"
+    );
+    assert!(
+        !work.join(".git/hooks/box-hook").exists(),
+        "a hook written in the seat must stay in the throwaway tmpfs"
+    );
+    let after = std::fs::metadata(work.join(".git")).unwrap();
+    assert_eq!(
+        (before.dev(), before.ino()),
+        (after.dev(), after.ino()),
+        "the .git mountpoint must remain the same entry"
+    );
+}
+
+/// Commission 1088b15 item 1: a `.git` gitfile is a read-only mountpoint:
+/// writing returns `EROFS`, removing or renaming returns `EBUSY`, and
+/// `git add`/`git commit` still work through it.
 #[test]
 fn a_box_cannot_rewrite_or_replace_dot_git_gitfile() {
     if !box_available() {
@@ -690,24 +1061,19 @@ fn a_box_cannot_rewrite_or_replace_dot_git_gitfile() {
         .success());
     box_commit(&work, "base");
     let gitfile_before = std::fs::read(work.join(".git")).unwrap();
-    let ran = box_run(
-        &spec,
-        &dir,
-        &work,
-        &artifacts,
-        &home,
-        "if echo forge > .git 2>/dev/null; then echo WROTE; fi; \
-         if rm -f .git 2>/dev/null; then echo REMOVED; fi; \
-         if mv .git .git-moved 2>/dev/null; then echo MOVED; fi; \
-         echo seat > seat.txt; git add seat.txt; \
-         git -c user.name=Seat -c user.email=seat@example.invalid \
-             -c commit.gpgsign=false commit -q -m seat-gitfile-commit; \
-         git log -1 --format=%s",
-    );
+    let script = box_script(
+        r#"show("write", lambda: open(".git", "w").write("forge\n"))
+show("unlink", lambda: os.unlink(".git"))
+show("rename", lambda: os.rename(".git", ".git-moved"))
+"#,
+    ) + "echo seat > seat.txt\ngit add seat.txt\n\
+git -c user.name=Seat -c user.email=seat@example.invalid \\\n    -c commit.gpgsign=false commit -q -m seat-gitfile-commit\n\
+git log -1 --format=%s\n";
+    let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
     assert_eq!(ran.exit_code, 0, "{}", ran.render());
-    assert!(!ran.stdout.contains("WROTE"), "{}", ran.render());
-    assert!(!ran.stdout.contains("REMOVED"), "{}", ran.render());
-    assert!(!ran.stdout.contains("MOVED"), "{}", ran.render());
+    assert_errno(&ran, "write", "EROFS");
+    assert_errno(&ran, "unlink", "EBUSY");
+    assert_errno(&ran, "rename", "EBUSY");
     assert!(
         ran.stdout.contains("seat-gitfile-commit"),
         "{}",

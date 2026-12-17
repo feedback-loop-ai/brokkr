@@ -678,7 +678,6 @@ fn a_repository_git_cannot_list_refuses_the_moves() {
             root.join(".git").display()
         )
     );
-    let _ = said;
 }
 
 /// A repository whose pin is refused refuses the moves by name, never read

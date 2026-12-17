@@ -282,15 +282,6 @@ fn preflight_git(
     git_cmd(repo, preflight_trust(trust))
 }
 
-pub(super) fn check_content_filters(
-    repo: &Path,
-    trust: GitTrust,
-) -> Result<(), crate::snapshot::SnapshotError> {
-    let trust = preflight_trust(trust);
-    let pins = super::worktree::resolve_pins(repo, trust)?;
-    super::worktree::preflight_content_filters(&pins, trust)
-}
-
 /// Observe repository HEAD, worktree cleanliness (on every visit including
 /// `first_visit`), ancestry from `prior_head`, exact commit-to-commit changed
 /// file list (`prior_head..HEAD`), and complete bounded patch status.
@@ -303,9 +294,6 @@ fn observe_git_diff(
     let Ok(pins) = super::worktree::resolve_pins(repo, trust) else {
         return GitDiffObservation::Unreadable;
     };
-    if check_content_filters(repo, trust).is_err() {
-        return GitDiffObservation::Unreadable;
-    }
     let make = || {
         let mut cmd = super::worktree::command_from_pins(&pins, trust);
         cmd.env("GIT_NO_LAZY_FETCH", "1");

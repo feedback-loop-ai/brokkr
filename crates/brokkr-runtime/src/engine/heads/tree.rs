@@ -53,20 +53,41 @@ impl Snapshot {
 
 /// Parameters for reading the tracked tree against a boxed seat's private Git
 /// store without ever letting `git` load box-writable config or `commondir`.
-pub(super) struct PrivateTreeContext<'a> {
-    pub(super) git_dir: &'a Path,
-    pub(super) common_dir: &'a Path,
-    pub(super) work_tree: &'a Path,
-    pub(super) index_bytes: &'a [u8],
-    pub(super) objects_dir: &'a Path,
-    pub(super) head_oid: &'a str,
+pub(in crate::engine) struct PrivateTreeContext<'a> {
+    pub(in crate::engine) git_dir: &'a Path,
+    pub(in crate::engine) common_dir: &'a Path,
+    pub(in crate::engine) work_tree: &'a Path,
+    pub(in crate::engine) index_bytes: &'a [u8],
+    pub(in crate::engine) objects_dir: &'a Path,
+    pub(in crate::engine) head_oid: &'a str,
 }
 
 pub(super) fn read(repo: &Path, trust: GitTrust) -> Option<Snapshot> {
     let pins = resolve_pins(repo, trust).ok()?;
-    super::super::worktree::preflight_content_filters(&pins, trust).ok()?;
-    let make = || git_from_pins(&pins, trust);
-    read_with(&make, repo, "HEAD")
+    read_with_pins(&pins, trust, repo, "HEAD")
+}
+
+/// Read the host tree through an arm-time checkout pin: a replaced `.git`
+/// entry refuses through the one check before any content-filter preflight
+/// or diff read.
+pub(super) fn read_pinned(
+    repo: &Path,
+    trust: GitTrust,
+    pinned: &super::PinnedCheckout,
+) -> Option<Snapshot> {
+    pinned.verify_entry().ok()?;
+    read_with_pins(pinned.pins(), trust, repo, "HEAD")
+}
+
+fn read_with_pins(
+    pins: &brokkr_hands::hands::GitPins,
+    trust: GitTrust,
+    repo: &Path,
+    rev: &str,
+) -> Option<Snapshot> {
+    super::super::worktree::preflight_content_filters(pins, trust).ok()?;
+    let make = || git_from_pins(pins, trust);
+    read_with(&make, repo, rev)
 }
 
 struct TempIndexFile(PathBuf);
@@ -80,7 +101,10 @@ impl Drop for TempIndexFile {
 /// Read the tracked tree using the private store's index (copied into a
 /// trusted temporary file) and private objects as a read-only alternate while
 /// anchoring `GIT_DIR` / `GIT_COMMON_DIR` on the trusted host repository.
-pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, trust: GitTrust) -> Option<Snapshot> {
+pub(in crate::engine) fn read_private(
+    ctx: &PrivateTreeContext<'_>,
+    trust: GitTrust,
+) -> Option<Snapshot> {
     let index_path =
         std::env::temp_dir().join(format!("brokkr-gate-index-{}.idx", uuid::Uuid::new_v4()));
     let mut file = fs::OpenOptions::new()
@@ -364,12 +388,23 @@ pub(crate) enum TreeEvidence<'a> {
         end_unreadable: bool,
         start_unreadable: bool,
     },
+    EntryChanged {
+        entry_changed: String,
+    },
 }
 
 pub(crate) fn encode_tree_unreadable(unreadable: Unreadable) -> String {
     encode(&TreeEvidence::Unreadable {
         end_unreadable: matches!(unreadable, Unreadable::End | Unreadable::Both),
         start_unreadable: matches!(unreadable, Unreadable::Start | Unreadable::Both),
+    })
+}
+
+/// The typed evidence for a checkout whose physical `.git` entry changed
+/// since it was pinned, kept distinct from an unreadable tree.
+pub(crate) fn encode_entry_changed(path: &Path) -> String {
+    encode(&TreeEvidence::EntryChanged {
+        entry_changed: show(path.as_os_str().as_encoded_bytes()),
     })
 }
 

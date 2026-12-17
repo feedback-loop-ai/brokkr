@@ -118,6 +118,36 @@ fn a_git_gone_at_the_ref_transaction_refuses_with_its_step() {
     );
 }
 
+/// Commission 1088b16 item 2: promotion's `update-index --refresh` never
+/// runs a repository-configured clean filter against the live worktree.
+#[test]
+fn promotion_index_refresh_never_runs_a_configured_content_filter() {
+    let pair = LinkedPair::new();
+    let staged = pair.stage(None);
+    let wt_store = staged.store_path().join("worktrees/wt-a");
+    std::fs::write(pair.wt_a.join(".gitattributes"), "asset.bin filter=z\n").unwrap();
+    commit_in_private_wt(&pair.wt_a, &wt_store, "asset.bin", "seat-asset");
+    let tip = git_ok(staged.store_path(), &["rev-parse", "refs/heads/branch-a"]);
+    let marker = pair.root.join("promotion-filter-marker");
+    let clean = format!("sh -c 'touch \"{}\"; cat'", marker.display());
+    git_ok(&pair.main, &["config", "filter.z.clean", &clean]);
+
+    let promoted = promote_seat_commits_with("git", staged, &pair.scope)
+        .unwrap()
+        .expect("the seat commit must promote");
+    assert_eq!(promoted.to, tip);
+    assert!(
+        !marker.exists(),
+        "promotion index refresh must not run the configured clean filter"
+    );
+    assert!(
+        git_ok(&pair.wt_a, &["ls-files"])
+            .lines()
+            .any(|path| path == "asset.bin"),
+        "the promoted host index must still contain the seat's file"
+    );
+}
+
 #[test]
 fn an_anchor_after_an_unchanged_one_promotes_without_a_branch_move() {
     let pair = LinkedPair::new();

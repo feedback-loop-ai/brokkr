@@ -196,11 +196,15 @@ fn promote(
     let branch = planned.iter().find(|update| update.is_branch);
     validate_branch_owner(program, scope, branch)?;
     validate_planned_updates(program, scope, &common, &planned)?;
+    let refresh = match branch {
+        Some(_) if store.refresh_index => !content_filter_configured(program, &common)?,
+        _ => false,
+    };
     let guard = fetch_to_temp_refs(program, &private, &common, &planned)?;
     let prepared_index = match branch {
-        Some(update) if store.refresh_index => {
-            Some(prepare_merged_index(program, scope, &common, update)?)
-        }
+        Some(update) if store.refresh_index => Some(prepare_merged_index(
+            program, scope, &common, update, refresh,
+        )?),
         _ => None,
     };
     validate_branch_owner(program, scope, branch)?;
@@ -502,6 +506,26 @@ impl PreparedIndex {
     }
 }
 
+/// Whether the shared repository config defines any active content filter
+/// (`filter.<name>.clean` or `.process` with a non-empty value). `git` here
+/// uses the scrubbed invocation, so only the repository-local config the
+/// promotion refresh would read is considered.
+fn content_filter_configured(program: &str, common: &str) -> Result<bool, StoreError> {
+    let listed = git(
+        program,
+        &["--git-dir", common, "config", "--null", "--list"],
+    )?;
+    Ok(listed.split('\0').any(|record| {
+        let Some((key, value)) = record.split_once('\n') else {
+            return false;
+        };
+        let filter = key
+            .strip_prefix("filter.")
+            .is_some_and(|rest| rest.ends_with(".clean") || rest.ends_with(".process"));
+        filter && !value.is_empty()
+    }))
+}
+
 /// Stage the merged host worktree index into a temporary copy of the host
 /// index using `git read-tree -i -m <from> <to>` BEFORE committing the ref
 /// transaction.
@@ -516,6 +540,7 @@ fn prepare_merged_index(
     scope: &GitScope,
     common: &str,
     update: &PlannedUpdate,
+    refresh: bool,
 ) -> Result<PreparedIndex, StoreError> {
     let git_dir = scope.git_dir.to_string_lossy().into_owned();
     let work_tree = scope.workspace.to_string_lossy().into_owned();
@@ -567,20 +592,24 @@ fn prepare_merged_index(
     // Refresh stat cache for worktree files matching the updated index;
     // exit status 1 merely indicates dirty worktree entries (expected when
     // the host has unrelated unstaged changes), while preserving unrelated
-    // host-staged index entries.
-    let _ = run_git_with_env(
-        program,
-        &[
-            "--git-dir",
-            &git_dir,
-            "--work-tree",
-            &work_tree,
-            "update-index",
-            "--refresh",
-            "-q",
-        ],
-        &index_env,
-    )?;
+    // host-staged index entries. Never refresh through an active content
+    // filter: `update-index --refresh` compares worktree content and runs a
+    // configured clean filter on the host (commission 1088b16 item 2).
+    if refresh {
+        let _ = run_git_with_env(
+            program,
+            &[
+                "--git-dir",
+                &git_dir,
+                "--work-tree",
+                &work_tree,
+                "update-index",
+                "--refresh",
+                "-q",
+            ],
+            &index_env,
+        )?;
+    }
     Ok(PreparedIndex {
         _lock: lock,
         _temp_dir: temp_dir,

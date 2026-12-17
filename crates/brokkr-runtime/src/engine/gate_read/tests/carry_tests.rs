@@ -1178,6 +1178,7 @@ fn gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env() {
             &untracked_repo,
             &[],
             brokkr_hands::hands::HandsBoundary::Namespace,
+            None,
         ),
         crate::engine::decide::CandidateReading::Unclean
     );
@@ -1198,7 +1199,12 @@ fn gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env() {
     //    helper below.
     assert_system_attributes_disabled(&app);
 
-    assert!(check_content_filters(&filter_repo, GitTrust::Container).is_err());
+    let filter_pins =
+        crate::engine::worktree::resolve_pins(&filter_repo, GitTrust::Container).unwrap();
+    assert!(
+        crate::engine::worktree::preflight_content_filters(&filter_pins, GitTrust::Container)
+            .is_err()
+    );
     assert!(!is_worktree_clean(&filter_repo, GitTrust::Container));
     assert!(
         !marker.exists(),

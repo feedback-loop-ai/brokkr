@@ -312,15 +312,19 @@ fn git(
     sealed: &Sealed,
     workdir: &Path,
 ) -> std::io::Result<Vec<sealed::Beneath>> {
+    let mut extra = Vec::new();
+    // The `.git` self bind and an in-worktree git dir's self bind are the
+    // base the read-only directions sit on: a later mount shadows an earlier
+    // one, so they must be emitted BEFORE the hooks tmpfs, config, info and
+    // git_direction_mounts below (commission 1088b16 item 1).
+    git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
     if let Some(private) = sealed.private_common() {
         git_private(namespace, protected, sealed, private)?;
-        let mut extra = Vec::new();
-        git_entry_mounts(namespace, sealed, &mut extra)?;
         return Ok(extra);
     }
     refuse_commondir_in_primary(&sealed.worktree_path().join(".git"))?;
     let Some(git) = sealed.git() else {
-        return Ok(Vec::new());
+        return Ok(extra);
     };
     let common = git.common().path();
     refuse_unsafe_git_at_arm(git.dir().path(), common)?;
@@ -339,8 +343,7 @@ fn git(
     namespace.tmpfs(&namespace_join(&namespace_path(&seen), Path::new("hooks")));
     let config = namespace_path(&seen.join("config"));
     namespace.mount(Mount::RoBind, &common.join("config"), &config);
-    let mut extra = git_direction_mounts(namespace, common, &seen)?;
-    git_entry_mounts(namespace, sealed, &mut extra)?;
+    git_direction_mounts(namespace, common, &seen, &mut extra)?;
     Ok(extra)
 }
 
@@ -356,14 +359,21 @@ fn git(
 ///   inside the seat-writable worktree is likewise bound onto itself so it
 ///   cannot be renamed or replaced.
 ///
-/// The in-box test `a_box_cannot_rename_or_replace_dot_git` measures the
-/// refusals (`EBUSY` for a directory mountpoint, `EROFS`/`EBUSY` for a
-/// read-only gitfile mountpoint); this box cannot create nested namespaces
-/// to measure here, so the errno is recorded from Linux mount semantics and
-/// asserted by that test in CI.
+/// The in-box tests
+/// `a_box_cannot_rename_or_rmdir_dot_git_directory` and
+/// `a_box_cannot_rewrite_or_replace_dot_git_gitfile` measure `EBUSY` for
+/// rename/rmdir of a mountpoint and `EROFS` for a read-only bind; this seat
+/// cannot create nested namespaces to measure here, so the errnos are
+/// recorded from Linux mount semantics and asserted by those tests in CI.
+///
+/// The targets use `workdir`, the path the box mounts the worktree at, while
+/// the sources and [`sealed::Beneath`] rest paths use the canonical sealed
+/// worktree: a workdir reached through a symlink is still the box's worktree
+/// (commission 1088b16 item 2).
 fn git_entry_mounts(
     namespace: &mut Namespace,
     sealed: &Sealed,
+    workdir: &Path,
     extra: &mut Vec<sealed::Beneath>,
 ) -> std::io::Result<()> {
     let worktree = sealed.worktree_path();
@@ -374,13 +384,21 @@ fn git_entry_mounts(
         Err(err) => return Err(err),
     };
     if meta.file_type().is_dir() {
-        namespace.mount_in_place(Mount::Bind, &dot_git);
+        namespace.mount(
+            Mount::Bind,
+            &dot_git,
+            &namespace_path(&workdir.join(".git")),
+        );
         return Ok(());
     }
     if !meta.file_type().is_file() {
         return Ok(());
     }
-    namespace.mount_in_place(Mount::RoBind, &dot_git);
+    namespace.mount(
+        Mount::RoBind,
+        &dot_git,
+        &namespace_path(&workdir.join(".git")),
+    );
     extra.push(sealed::Beneath {
         host: dot_git.clone(),
         within: worktree.to_path_buf(),
@@ -399,15 +417,16 @@ fn git_entry_mounts(
         {
             continue;
         }
-        namespace.mount_in_place(Mount::Bind, dir);
-        if let Ok(rest) = dir.strip_prefix(worktree) {
-            extra.push(sealed::Beneath {
-                host: dir.to_path_buf(),
-                within: worktree.to_path_buf(),
-                rest: rest.to_path_buf(),
-                expected: sealed::Expected::Dir,
-            });
-        }
+        let Ok(rest) = dir.strip_prefix(worktree) else {
+            continue;
+        };
+        namespace.mount(Mount::Bind, dir, &namespace_path(&workdir.join(rest)));
+        extra.push(sealed::Beneath {
+            host: dir.to_path_buf(),
+            within: worktree.to_path_buf(),
+            rest: rest.to_path_buf(),
+            expected: sealed::Expected::Dir,
+        });
     }
     Ok(())
 }
@@ -536,8 +555,8 @@ fn git_direction_mounts(
     namespace: &mut Namespace,
     common: &Path,
     seen: &Path,
-) -> std::io::Result<Vec<sealed::Beneath>> {
-    let mut extra = Vec::new();
+    extra: &mut Vec<sealed::Beneath>,
+) -> std::io::Result<()> {
     let dirs = (common, seen);
     for (name, expected) in [
         ("commondir", sealed::Expected::File),
@@ -545,11 +564,11 @@ fn git_direction_mounts(
         ("info", sealed::Expected::Dir),
         ("gitdir", sealed::Expected::File),
     ] {
-        ro_bind_if_exists(namespace, dirs, Path::new(name), expected, &mut extra)?;
+        ro_bind_if_exists(namespace, dirs, Path::new(name), expected, extra)?;
     }
-    ro_bind_worktree_entries(namespace, dirs, &mut extra)?;
-    ro_bind_module_configs(namespace, dirs, Path::new("modules"), &mut extra)?;
-    Ok(extra)
+    ro_bind_worktree_entries(namespace, dirs, extra)?;
+    ro_bind_module_configs(namespace, dirs, Path::new("modules"), extra)?;
+    Ok(())
 }
 
 /// Decision 0138 ruling 7: bind a linked worktree's Git metadata through a

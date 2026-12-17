@@ -932,6 +932,25 @@ fn verify_entry_refuses_replaced_dot_git_directory_and_gitfile() {
         git_pins.verify_entry(),
         Err(GitPinError::EntryChanged { path: gitfile })
     );
+
+    // Swapping the git directory the gitfile names, with the gitfile bytes
+    // and inode unchanged, refuses at close too (commission 1088b16 item 3).
+    let git_pins = GitPins::resolve(&sep_work, GitPinTrust::Namespace).unwrap();
+    git_pins.verify_entry().unwrap();
+    let sep = sep.canonicalize().unwrap();
+    let sep_old = root.path().join("sep-old");
+    std::fs::rename(&sep, &sep_old).unwrap();
+    assert!(Command::new("cp")
+        .args(["-a"])
+        .arg(&sep_old)
+        .arg(&sep)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        git_pins.verify_entry(),
+        Err(GitPinError::EntryChanged { path: sep })
+    );
 }
 
 mod reporter {
