@@ -638,6 +638,13 @@ fn muse_pre_spawn_refuses_seat_secret_bindings_that_replace_engine_configuration
         "MUSE_PERMISSION_PROFILE_FAIL_OPEN",
         "TBH_MANAGED_HOOKS_PATH",
         "XDG_CONFIG_HOME",
+        "META_API_KEY",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
     ] {
         let bad = LaunchContext {
             secrets: crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(

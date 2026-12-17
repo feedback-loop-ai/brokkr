@@ -1261,7 +1261,22 @@ fn grok_pre_spawn_refuses_seat_secret_bindings_that_replace_engine_configuration
         fixture.workdir.to_str().unwrap(),
         &input,
     );
-    for name in ["HOME", "GROK_CLAUDE_HOOKS_ENABLED", "XDG_CONFIG_HOME"] {
+    // `GROK_HOME` is not staged in `plan.env`, so only the `GROK_` prefix rule
+    // refuses it; `XAI_API_KEY` and the measured provider credentials bind the
+    // displacing-name table.
+    for name in [
+        "HOME",
+        "GROK_HOME",
+        "GROK_CLAUDE_HOOKS_ENABLED",
+        "XDG_CONFIG_HOME",
+        "XAI_API_KEY",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+    ] {
         let bad = LaunchContext {
             secrets: crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
                 name,

@@ -314,6 +314,21 @@ fn opencode_bindings_cannot_replace_configuration() {
         key,
     )
     .unwrap();
+    // A measured provider credential name is refused unless it is the
+    // driver's own declared auth name for the pinned model.
+    assert_eq!(
+        check_bindings(&[binding("OPENAI_API_KEY", "value")], &env, key)
+            .unwrap_err()
+            .to_string(),
+        "opencode cannot bind the configuration variable OPENAI_API_KEY"
+    );
+    let openai = BTreeMap::from([("OPENAI_API_KEY".into(), "inherited".into())]);
+    check_bindings(
+        &[binding("OPENAI_API_KEY", "value")],
+        &openai,
+        "OPENAI_API_KEY",
+    )
+    .unwrap();
 }
 
 #[test]

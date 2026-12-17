@@ -125,7 +125,6 @@ impl SpawnDeadline<'_> {
     /// Leave time to send a lock refusal before the engine's watchdog
     /// signals the attempt. The watchdog still bounds the entire tree.
     pub(super) fn seal_lock(self, spawn: &SiteSpawn, input: &mut serde_json::Value) {
-        use brokkr_protocol::adapter_data::AdapterKind;
         let key = crate::argv::driver_dispatch(spawn.driver_launch())
             .and_then(|(name, _)| AdapterKind::parse(name))
             .and_then(AdapterKind::lock_deadline_key);
