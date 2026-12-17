@@ -15,6 +15,9 @@ use super::{backup, restore, BackupArgs, RestoreArgs};
 use crate::cli_args::{InspectArgs, JournalArgs};
 use crate::verbs::readouts;
 
+#[path = "../../../../../tests/support/git_lazy_fetch_fixture.rs"]
+mod lazy_fetch_fixture;
+
 fn at(db: &Path) -> JournalArgs {
     JournalArgs {
         realms: None,
@@ -1255,6 +1258,47 @@ mod bundle_tests {
             ),
             "got {bad_fmt:?}"
         );
+    }
+
+    /// Commission 1088b14 finding 1: recovery-bundle collection asks
+    /// `cat-file -t` for each cited object; a partial clone whose missing
+    /// object is promised by a repository-configured transport must leave the
+    /// marker absent and record the object unavailable.
+    #[test]
+    fn bundle_collect_never_lazy_fetches_through_repository_transport() {
+        for (name, variant) in [
+            ("ext", super::lazy_fetch_fixture::LazyFetchVariant::Ext),
+            (
+                "helper",
+                super::lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let fx = super::lazy_fetch_fixture::plant(dir.path(), name, variant);
+            let db = dir.path().join("forge.db");
+            plant_cited_run(&db, "run-a", &[], &[&fx.deleted_commit]);
+            let store = Store::open_read_only(&db).unwrap();
+            let out = dir.path().join("bundle");
+            let manifest = take_bundle_at(
+                &store,
+                &out,
+                "2026-12-01T10:00:00Z",
+                None,
+                Some(&fx.repo),
+            );
+            assert!(
+                !fx.marker.exists(),
+                "{variant:?}: bundle collection must never run the promised transport"
+            );
+            assert!(
+                manifest.unavailable_references.iter().any(|entry| {
+                    entry.reference == fx.deleted_commit
+                        && entry.reason == UnavailableReason::MissingInRepository
+                }),
+                "{variant:?}: expected MissingInRepository, got {:?}",
+                manifest.unavailable_references
+            );
+        }
     }
 
     pub(super) fn advance_run_and_anchor(
