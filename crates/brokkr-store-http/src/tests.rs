@@ -220,6 +220,56 @@ impl Served {
     }
 }
 
+/// Read one HTTP request whole: its head through `\r\n\r\n`, then its
+/// `Content-Length` body, until EOF or a bounded wait. A one-shot test
+/// server must consume the request before replying: closing a socket with
+/// unread request bytes makes the kernel send RST, which on macOS can discard
+/// the reply the client already received.
+fn read_request_whole(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .ok()?;
+    let mut request = Vec::new();
+    let mut buf = [0u8; 4096];
+    let head_end = loop {
+        let n = match stream.read(&mut buf) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => n,
+        };
+        request.extend_from_slice(&buf[..n]);
+        if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let end = head_end.saturating_add(length);
+    while request.len() < end {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => request.extend_from_slice(&buf[..n]),
+        }
+    }
+    Some(request)
+}
+
+/// Read one request whole and answer it with a bare 413 refusal.
+pub(crate) fn serve_bare_413(mut stream: TcpStream, refusal: &str) {
+    let _ = read_request_whole(&mut stream);
+    let body = format!(r#"{{"refusal":"{refusal}"}}"#);
+    let head = format!(
+        "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+}
+
 impl Drop for Served {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);

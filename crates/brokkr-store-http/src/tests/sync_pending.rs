@@ -133,19 +133,6 @@ pub(super) fn serve_headerless<B: Send>(
     }
 }
 
-fn serve_bare_probe_413(mut stream: TcpStream) {
-    let mut sink = [0u8; 512];
-    let _ = stream.read(&mut sink);
-    let body = br#"{"refusal":"bare probe 413"}"#;
-    let head = format!(
-        "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body);
-}
-
 struct SwitchingSyncHarness {
     dir: tempfile::TempDir,
     addr: SocketAddr,
@@ -199,7 +186,7 @@ impl SwitchingSyncHarness {
             match (current, servers.get(current)) {
                 (4, Some(srv)) => serve_headerless(srv, stream, 64),
                 (_, Some(srv)) => srv.connection(stream),
-                (_, None) => serve_bare_probe_413(stream),
+                (_, None) => super::serve_bare_413(stream, "bare probe 413"),
             }
         });
         Self {
@@ -233,6 +220,48 @@ impl Drop for SwitchingSyncHarness {
             let _ = handle.join();
         }
     }
+}
+
+#[test]
+fn a_bare_413_server_consumes_the_whole_request_before_replying() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        super::serve_bare_413(stream, "bare 413");
+    });
+    let mut client = TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(std::time::Duration::from_millis(100)))
+        .unwrap();
+    let body = "x".repeat(1024);
+    let head = format!(
+        "POST /v1/cooldown/sync-pending HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    client.write_all(head.as_bytes()).unwrap();
+    client.write_all(&body.as_bytes()[..512]).unwrap();
+    let mut buf = [0u8; 64];
+    let early = client.read(&mut buf).unwrap_err();
+    assert!(
+        matches!(
+            early.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+        "the 413 server replied before consuming the whole request: {early:?}"
+    );
+    client.write_all(&body.as_bytes()[512..]).unwrap();
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    assert!(
+        response.starts_with(b"HTTP/1.1 413 "),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    serving.join().unwrap();
 }
 
 #[test]

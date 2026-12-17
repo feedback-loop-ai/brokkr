@@ -38,9 +38,6 @@ pub use older::{unindex, unmigrate, unname, unseat};
 #[cfg(feature = "test-support")]
 pub use statement::before_statement;
 
-/// The folded columns at the head a row names, so a planted row is not
-/// `behind`: the caller names the hash, and every stamped part stands at
-/// seq 0. The one statement both stale-set tests make.
 /// Open a rollback-mode journal with one table so a live immediate write
 /// transaction takes SQLite's POSIX record lock rather than WAL's.
 pub fn rollback_journal(path: &Path) -> Connection {
@@ -61,6 +58,9 @@ pub fn write_refused_busy(path: &Path) -> bool {
         .is_some_and(|code| code == rusqlite::ErrorCode::DatabaseBusy)
 }
 
+/// The folded columns at the head a row names, so a planted row is not
+/// `behind`: the caller names the hash, and every stamped part stands at
+/// seq 0. The one statement both stale-set tests make.
 pub fn settle_summary(conn: &Connection, run_id: &str, hash: &str) {
     conn.execute(
         "UPDATE run_summary

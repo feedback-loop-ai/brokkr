@@ -1268,23 +1268,13 @@ fn sync_pending_mixed_batch_refuses_up_front_and_relays_typed_error() {
 }
 
 fn spawn_bare_413_once(refusal: &'static str) -> (u16, std::thread::JoinHandle<()>) {
-    use std::io::{Read, Write};
     use std::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 512];
-        let _ = stream.read(&mut buf);
-        let body = format!(r#"{{"refusal":"{refusal}"}}"#);
-        let head = format!(
-            "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(head.as_bytes()).unwrap();
-        stream.write_all(body.as_bytes()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        super::serve_bare_413(stream, refusal);
     });
     (port, handle)
 }
