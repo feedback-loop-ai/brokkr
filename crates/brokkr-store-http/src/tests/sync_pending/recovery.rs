@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::body::{RequestBody, SyncPendingReq, SyncPendingScope};
-use crate::tests::{http_refusal, token};
+use crate::tests::{http_refusal, read_request, token};
 use http::Status;
 
 enum Answer {
@@ -26,7 +26,7 @@ fn sync_with_peer(
         if bound.fetch_add(1, Ordering::SeqCst) >= 64 {
             return;
         }
-        let Some((_, body)) = read_http_request_raw(&mut stream) else {
+        let Some((_, body)) = read_request(&mut stream) else {
             return;
         };
         let request: RequestBody<SyncPendingReq> = serde_json::from_slice(&body).unwrap();

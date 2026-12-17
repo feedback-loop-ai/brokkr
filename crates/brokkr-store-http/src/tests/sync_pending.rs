@@ -34,22 +34,6 @@ fn always_lock(_: &SharedSplit, _: &str) -> Result<PortLockOutcome, StoreError> 
     Ok(PortLockOutcome::Acquired(PortLock::checked(|| {}, || true)))
 }
 
-fn read_response_head(reader: &mut impl Read) -> Option<(Vec<u8>, Vec<u8>)> {
-    let mut head = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let n = reader.read(&mut buf).ok()?;
-        if n == 0 {
-            return None;
-        }
-        head.extend_from_slice(&buf[..n]);
-        if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
-            let rest = head.split_off(pos + 4);
-            return Some((head, rest));
-        }
-    }
-}
-
 fn strip_body_max_header(head: &[u8]) -> String {
     let mut filtered = String::new();
     for line in String::from_utf8_lossy(head).split_inclusive("\r\n") {
@@ -70,7 +54,7 @@ fn proxy_one_connection(client: TcpStream, upstream: SocketAddr) {
         let _ = std::io::copy(&mut c_r, &mut u_w);
         let _ = u_w.shutdown(Shutdown::Write);
     });
-    if let Some((head, rest)) = read_response_head(&mut u_r) {
+    if let Some((head, rest)) = super::read_head(&mut u_r) {
         let _ = c_w.write_all(strip_body_max_header(&head).as_bytes());
         let _ = c_w.write_all(&rest);
         let _ = std::io::copy(&mut u_r, &mut c_w);
@@ -115,7 +99,13 @@ pub(super) fn serve_headerless<B: Send>(
     mut stream: TcpStream,
     body_max: usize,
 ) {
-    match http::read_request(&mut stream, body_max, |_| false) {
+    let Some((head, body)) = super::read_request(&mut stream) else {
+        return;
+    };
+    let mut whole = head;
+    whole.extend_from_slice(&body);
+    let mut bytes = whole.as_slice();
+    match http::read_request(&mut bytes, body_max, |_| false) {
         Ok(req) => match server.answer(&req, uuid::Uuid::new_v4()) {
             Reply::Whole(status, body) => {
                 let _ = http::write_answer(&mut stream, status, &body, None);
@@ -222,13 +212,14 @@ impl Drop for SwitchingSyncHarness {
     }
 }
 
-#[test]
-fn a_bare_413_server_consumes_the_whole_request_before_replying() {
+/// Drive a one-shot server with a request whose body arrives in two writes,
+/// proving it consumes the whole request before it replies.
+fn assert_consumes_whole_request_before_reply(serve: impl FnOnce(TcpStream) + Send + 'static) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let serving = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        super::serve_bare_413(stream, "bare 413");
+        serve(stream);
     });
     let mut client = TcpStream::connect(addr).unwrap();
     client
@@ -248,7 +239,7 @@ fn a_bare_413_server_consumes_the_whole_request_before_replying() {
             early.kind(),
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
         ),
-        "the 413 server replied before consuming the whole request: {early:?}"
+        "the server replied before consuming the whole request: {early:?}"
     );
     client.write_all(&body.as_bytes()[512..]).unwrap();
     client
@@ -258,6 +249,46 @@ fn a_bare_413_server_consumes_the_whole_request_before_replying() {
     client.read_to_end(&mut response).unwrap();
     assert!(
         response.starts_with(b"HTTP/1.1 413 "),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    serving.join().unwrap();
+}
+
+#[test]
+fn a_bare_413_server_consumes_the_whole_request_before_replying() {
+    assert_consumes_whole_request_before_reply(|stream| super::serve_bare_413(stream, "bare 413"));
+}
+
+#[test]
+fn a_headerless_413_server_consumes_the_whole_request_before_replying() {
+    let local = super::Local::new();
+    let server = Server::new(local.ports, super::config().with_body_max(64).unwrap()).unwrap();
+    assert_consumes_whole_request_before_reply(move |stream| serve_headerless(&server, stream, 64));
+}
+
+#[test]
+fn a_bare_413_server_leaves_a_truncated_request_unanswered() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        super::serve_bare_413(stream, "bare 413");
+    });
+    let mut client = TcpStream::connect(addr).unwrap();
+    client
+        .write_all(
+            b"POST /v1/cooldown/sync-pending HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\n\r\nshort",
+        )
+        .unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    assert!(
+        response.is_empty(),
         "{}",
         String::from_utf8_lossy(&response)
     );
@@ -651,51 +682,18 @@ fn sync_pending_runs_reports_partial_commit_when_later_chunk_fails_and_relays_it
     assert_partial_lock_lost(&relayed_err);
 }
 
-fn parse_content_length(head: &[u8]) -> usize {
-    for line in String::from_utf8_lossy(head).split("\r\n") {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                return value.trim().parse().unwrap_or(0);
-            }
-        }
-    }
-    0
-}
-
-fn read_http_request_raw(stream: &mut TcpStream) -> Option<(Vec<u8>, Vec<u8>)> {
-    let (head, mut rest) = read_response_head(stream)?;
-    let len = parse_content_length(&head);
-    while rest.len() < len {
-        let mut buf = [0u8; 256];
-        let n = stream.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        rest.extend_from_slice(&buf[..n]);
-    }
-    rest.truncate(len);
-    Some((head, rest))
-}
-
 fn proxy_bounded_connection(
     mut client: TcpStream,
     upstream: SocketAddr,
     limit: usize,
     reset: bool,
 ) {
-    let Some((head, body)) = read_http_request_raw(&mut client) else {
+    let Some((head, body)) = super::read_request(&mut client) else {
         return;
     };
     if body.len() > limit {
         if !reset {
-            let msg = br#"{"refusal":"proxy body too large"}"#;
-            let resp = format!(
-                "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n",
-                msg.len()
-            );
-            let _ = client.write_all(resp.as_bytes());
-            let _ = client.write_all(msg);
+            super::write_bare_413(client, "proxy body too large");
         }
         return;
     }
@@ -851,7 +849,7 @@ fn proxy_drop_after_commit(
     kill_lock: &AtomicBool,
     alive: &AtomicBool,
 ) {
-    let Some((head, body)) = read_http_request_raw(&mut client) else {
+    let Some((head, body)) = super::read_request(&mut client) else {
         return;
     };
     let is_non_empty_runs = matches!(
