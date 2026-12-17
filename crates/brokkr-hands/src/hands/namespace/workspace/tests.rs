@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::hands::sealed::BindRefused;
-use crate::hands::{seal, GitFacts};
+use crate::hands::{
+    boundary_evidence_required, execute, git_facts, require_bwrap, seal, skip_boundary_proof,
+    GitFacts, Session,
+};
 
 /// A fresh temporary directory made outside `/tmp` wherever the suite runs
 /// (#1091 ar7, B7): in the first of the engine's temporary directory, the
@@ -405,5 +408,314 @@ fn git_lockdown_refuses_primary_commondir_and_worktree_config_at_arm() {
             "workspace box refused because extensions.worktreeConfig is enabled in '{}'",
             cfg_path.display()
         )
+    );
+}
+
+/// Commission 1088b15 item 1: the workspace box makes the checkout's `.git`
+/// directory a read-write self bind and a `.git` gitfile a read-only self
+/// bind (linked worktree is covered in `private_common_tests`).
+#[test]
+fn git_lockdown_makes_dot_git_entry_a_mountpoint() {
+    use super::private_common_tests::describe_mounts;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let has = |mounts: &[(String, PathBuf, PathBuf)], flag: &str, host: &Path, target: &Path| {
+        mounts
+            .iter()
+            .any(|(f, h, t)| f == flag && h == host && t == target)
+    };
+
+    // 1. Primary checkout `.git` directory: read-write self bind.
+    let (repo, git_dir) = init_test_repo(&root.join("primary"));
+    let git_dir = git_dir.canonicalize().unwrap();
+    let boxed = build_lockdown_box(&root, &repo, &git_dir, &git_dir).unwrap();
+    let mounts = describe_mounts(&boxed);
+    assert!(
+        has(&mounts, "--bind-fd", &git_dir, &git_dir),
+        "primary .git must be a read-write self bind: {mounts:?}"
+    );
+
+    // 2. `--separate-git-dir` outside the worktree: `.git` gitfile is a
+    //    read-only self bind.
+    let sep_work = root.join("sep-work");
+    let sep = root.join("separate-git");
+    std::fs::create_dir_all(&sep_work).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&sep_work)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&sep)
+        .status()
+        .unwrap()
+        .success());
+    let facts = crate::hands::git_facts(&sep_work);
+    let sep_box = build_lockdown_box(
+        &root,
+        &sep_work,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let sep_mounts = describe_mounts(&sep_box);
+    let sep_gitfile = sep_work.canonicalize().unwrap().join(".git");
+    assert!(
+        has(&sep_mounts, "--ro-bind-fd", &sep_gitfile, &sep_gitfile),
+        "separate-git-dir .git gitfile must be a read-only self bind: {sep_mounts:?}"
+    );
+
+    // 3. A separate git dir inside the worktree: both the gitfile and the
+    //    git dir it names are mountpoints.
+    let inside_work = root.join("inside-work");
+    let inside_git = inside_work.join(".gitdir");
+    std::fs::create_dir_all(&inside_work).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&inside_work)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&inside_git)
+        .status()
+        .unwrap()
+        .success());
+    let facts = crate::hands::git_facts(&inside_work);
+    let inside_box = build_lockdown_box(
+        &root,
+        &inside_work,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let inside_mounts = describe_mounts(&inside_box);
+    let inside_work = inside_work.canonicalize().unwrap();
+    let inside_git = inside_git.canonicalize().unwrap();
+    assert!(
+        has(
+            &inside_mounts,
+            "--ro-bind-fd",
+            &inside_work.join(".git"),
+            &inside_work.join(".git")
+        ),
+        "inside-wt gitfile must be a read-only self bind: {inside_mounts:?}"
+    );
+    assert!(
+        has(&inside_mounts, "--bind-fd", &inside_git, &inside_git),
+        "inside-wt git dir named by the gitfile must be a self bind: {inside_mounts:?}"
+    );
+}
+
+fn box_commit(repo: &Path, message: &str) {
+    assert!(Command::new("git")
+        .current_dir(repo)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(["-c", "commit.gpgsign=false", "commit", "-q", "-m", message])
+        .status()
+        .unwrap()
+        .success());
+}
+
+/// A fresh repository under `root/name` with one commit, its artifact and
+/// home directories: `(repo parent, work, artifacts, home)`.
+fn box_repo_setup(root: &Path, name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let dir = root.join(name);
+    let (work, artifacts, home) = (dir.join("work"), dir.join("artifacts"), dir.join("home"));
+    for made in [&work, &artifacts, &home] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    assert!(Command::new("git")
+        .current_dir(&work)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(work.join("base.txt"), "base\n").unwrap();
+    assert!(Command::new("git")
+        .current_dir(&work)
+        .args(["add", "base.txt"])
+        .status()
+        .unwrap()
+        .success());
+    box_commit(&work, "base");
+    (dir, work, artifacts, home)
+}
+
+fn box_run(
+    spec: &HandsSpec,
+    dir: &Path,
+    work: &Path,
+    artifacts: &Path,
+    home: &Path,
+    script: &str,
+) -> crate::hands::Executed {
+    let reach = seal(spec, home, work, &git_facts(work), None);
+    let session = Session::placed_under(dir, work, "seat");
+    execute(
+        spec,
+        work,
+        artifacts,
+        &reach,
+        &session,
+        script,
+        std::time::Duration::from_secs(30),
+    )
+    .unwrap()
+}
+
+/// Linux mount semantics return `EBUSY` (16) for rename/unlink/rmdir of a
+/// mountpoint and `EROFS` (30) for writing a read-only mountpoint file; this
+/// environment cannot create nested namespaces, so the in-box tests assert
+/// the refusal and CI records the errno.
+fn box_available() -> bool {
+    if !require_bwrap().is_ok_and(crate::namespace::namespace_probe) {
+        let reason = "this environment cannot create a bubblewrap namespace";
+        skip_boundary_proof(boundary_evidence_required(), reason);
+        return false;
+    }
+    true
+}
+
+/// Commission 1088b15 item 1, measured in a real namespace box: `mv .git x`,
+/// `rm -rf .git`, `rmdir .git` and the adversarial replacement fail, the
+/// content filter never runs, and the `.git` entry keeps its device and inode.
+#[test]
+fn a_box_cannot_rename_or_remove_dot_git_directory() {
+    use std::os::unix::fs::MetadataExt;
+    if !box_available() {
+        return;
+    }
+    let spec = HandsSpec::default();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (dir, work, artifacts, home) = box_repo_setup(&root, "primary");
+    let before = std::fs::metadata(work.join(".git")).unwrap();
+    let config_before = std::fs::read(work.join(".git/config")).unwrap();
+    let ran = box_run(
+        &spec,
+        &dir,
+        &work,
+        &artifacts,
+        &home,
+        "if mv .git .git-moved 2>/dev/null; then echo MOVED; fi; \
+         if rm -rf .git 2>/dev/null; then echo REMOVED; fi; \
+         if rmdir .git 2>/dev/null; then echo RMDIRED; fi; \
+         mv .git .git-moved 2>/dev/null || true; \
+         cp -r .git-moved .git 2>/dev/null || true; \
+         printf \"\\n[filter \\\"z\\\"]\\n\\tclean = \\\"sh -c 'touch filter-marker; cat'\\\"\\n\" \
+             >> .git/config 2>/dev/null || true; \
+         printf '* filter=z\\n' > .git/info/attributes 2>/dev/null || true; \
+         touch -d '+1 hour' base.txt; \
+         git diff --raw --binary HEAD -- >/dev/null 2>&1 || true; \
+         echo ok",
+    );
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert!(!ran.stdout.contains("MOVED"), "{}", ran.render());
+    assert!(!ran.stdout.contains("REMOVED"), "{}", ran.render());
+    assert!(!ran.stdout.contains("RMDIRED"), "{}", ran.render());
+    assert!(
+        !work.join("filter-marker").exists(),
+        "the replaced .git filter must never run"
+    );
+    assert_eq!(
+        std::fs::read(work.join(".git/config")).unwrap(),
+        config_before,
+        "the read-only config bind must stay unchanged"
+    );
+    assert!(
+        !work.join(".git/info/attributes").exists(),
+        "info/ must stay read-only and unchanged"
+    );
+    let after = std::fs::metadata(work.join(".git")).unwrap();
+    assert_eq!(
+        (before.dev(), before.ino()),
+        (after.dev(), after.ino()),
+        "the .git mountpoint must remain the same entry"
+    );
+}
+
+/// Commission 1088b15 item 1: `git add`/`git commit` in the seat still work
+/// through the read-write self bind on `.git`.
+#[test]
+fn a_box_git_add_and_commit_work_through_dot_git_self_bind() {
+    if !box_available() {
+        return;
+    }
+    let spec = HandsSpec::default();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (dir, work, artifacts, home) = box_repo_setup(&root, "commit");
+    let ran = box_run(
+        &spec,
+        &dir,
+        &work,
+        &artifacts,
+        &home,
+        "echo seat > seat.txt; git add seat.txt; \
+         git -c user.name=Seat -c user.email=seat@example.invalid \
+             -c commit.gpgsign=false commit -q -m seat-commit; \
+         git log -1 --format=%s",
+    );
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert!(
+        ran.stdout.contains("seat-commit"),
+        "the seat's git commit must land: {}",
+        ran.render()
+    );
+}
+
+/// Commission 1088b15 item 1: a `.git` gitfile cannot be rewritten, removed
+/// or renamed, and `git add`/`git commit` still work through it.
+#[test]
+fn a_box_cannot_rewrite_or_replace_dot_git_gitfile() {
+    if !box_available() {
+        return;
+    }
+    let spec = HandsSpec::default();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let dir = root.join("gitfile");
+    let (work, artifacts, home) = (dir.join("work"), dir.join("artifacts"), dir.join("home"));
+    for made in [&work, &artifacts, &home] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    let sep = root.join("gitfile-store");
+    assert!(Command::new("git")
+        .current_dir(&work)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&sep)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(work.join("base.txt"), "base\n").unwrap();
+    assert!(Command::new("git")
+        .current_dir(&work)
+        .args(["add", "base.txt"])
+        .status()
+        .unwrap()
+        .success());
+    box_commit(&work, "base");
+    let gitfile_before = std::fs::read(work.join(".git")).unwrap();
+    let ran = box_run(
+        &spec,
+        &dir,
+        &work,
+        &artifacts,
+        &home,
+        "if echo forge > .git 2>/dev/null; then echo WROTE; fi; \
+         if rm -f .git 2>/dev/null; then echo REMOVED; fi; \
+         if mv .git .git-moved 2>/dev/null; then echo MOVED; fi; \
+         echo seat > seat.txt; git add seat.txt; \
+         git -c user.name=Seat -c user.email=seat@example.invalid \
+             -c commit.gpgsign=false commit -q -m seat-gitfile-commit; \
+         git log -1 --format=%s",
+    );
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert!(!ran.stdout.contains("WROTE"), "{}", ran.render());
+    assert!(!ran.stdout.contains("REMOVED"), "{}", ran.render());
+    assert!(!ran.stdout.contains("MOVED"), "{}", ran.render());
+    assert!(
+        ran.stdout.contains("seat-gitfile-commit"),
+        "{}",
+        ran.render()
+    );
+    assert_eq!(
+        std::fs::read(work.join(".git")).unwrap(),
+        gitfile_before,
+        "the gitfile bytes must be unchanged"
     );
 }

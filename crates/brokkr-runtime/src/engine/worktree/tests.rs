@@ -148,7 +148,6 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
         git_head_scoped(repo, GitTrust::Container).as_deref(),
         Some(head.as_str())
     );
-    assert_eq!(git_head_in_snapshot(repo).as_deref(), Some(head.as_str()));
 
     // Every trust mode reads HEAD with the shared pinned invocation; the
     // foreign-owner scoping itself is exercised through a wrapper PATH in
@@ -1030,7 +1029,7 @@ fn adversarial_commondir_fsmonitor_layout_refuses_and_never_runs() {
     );
     let ro_err = git_dirs_for_ro_guard(&repo).unwrap_err();
     assert!(
-        matches!(ro_err, SnapshotError::PrimaryCommonDir { ref path } if path == &dot_git.canonicalize().unwrap().join("commondir")),
+        matches!(ro_err, SnapshotError::Pin(GitPinError::PrimaryCommonDir { ref path }) if path == &dot_git.canonicalize().unwrap().join("commondir")),
         "expected PrimaryCommonDir, got {ro_err:?}"
     );
     assert!(
@@ -1285,13 +1284,10 @@ fn guard_pin_refusals_stay_typed_through_io_and_snapshot_errors() {
 
     // Non-primary pin refusals stay the typed SnapshotError::Pin variant.
     assert!(matches!(
-        guard_pin_error(
-            GitPinError::Refused {
-                path: repo.join(".git"),
-                detail: "x".into(),
-            },
-            &repo
-        ),
+        guard_pin_error(GitPinError::Refused {
+            path: repo.join(".git"),
+            detail: "x".into(),
+        }),
         SnapshotError::Pin(GitPinError::Refused { .. })
     ));
 }
@@ -1314,7 +1310,7 @@ fn separate_git_dir_commondir_refuses_in_pinned_checkout_and_ro_guard() {
     let err = git_dirs_for_ro_guard(&repo).unwrap_err();
     let expected = sep.canonicalize().unwrap().join("commondir");
     assert!(
-        matches!(err, SnapshotError::PrimaryCommonDir { ref path } if *path == expected),
-        "expected PrimaryCommonDir at {expected:?}, got {err:?}"
+        matches!(err, SnapshotError::Pin(GitPinError::PrimaryCommonDir { ref path }) if *path == expected),
+        "expected PrimaryCommonDir pin at {expected:?}, got {err:?}"
     );
 }

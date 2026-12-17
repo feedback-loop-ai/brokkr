@@ -45,16 +45,10 @@ pub enum AnchorError {
 }
 
 fn git_io<T>(result: std::io::Result<T>, verb: &'static str) -> Result<T, AnchorError> {
-    match result {
-        Ok(value) => Ok(value),
-        Err(error) => Err(match error.downcast::<GitPinError>() {
-            Ok(pin) => AnchorError::Pin(pin),
-            Err(error) => AnchorError::Git {
-                verb,
-                detail: error.to_string(),
-            },
-        }),
-    }
+    result.map_err(|error| AnchorError::Git {
+        verb,
+        detail: error.to_string(),
+    })
 }
 
 /// Run git and return its stdout trimmed: a sha, a ref name, a message.
@@ -192,22 +186,6 @@ fn verify_git_pinned(
     let mut cmd = git_command_for(pins, trust);
     let out = git_io(cmd.args(args).output(), "run")?;
     finish_git_output(args, out).map(|stdout| stdout.trim().to_string())
-}
-
-#[cfg(test)]
-fn verify_git(
-    repo: &Path,
-    boundary: HandsBoundary,
-    explicit_bare: Option<&Path>,
-    args: &[&str],
-) -> Result<String, AnchorError> {
-    let trust = GitPinTrust::from(boundary);
-    let pins = if let Some(git_dir) = explicit_bare {
-        GitPins::from_dirs(repo, None, git_dir, git_dir)
-    } else {
-        GitPins::resolve(repo, trust)?
-    };
-    verify_git_pinned(&pins, trust, args)
 }
 
 fn ref_name(run_id: &str) -> String {

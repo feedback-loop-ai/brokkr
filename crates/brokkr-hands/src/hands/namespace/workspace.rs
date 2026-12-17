@@ -314,7 +314,9 @@ fn git(
 ) -> std::io::Result<Vec<sealed::Beneath>> {
     if let Some(private) = sealed.private_common() {
         git_private(namespace, protected, sealed, private)?;
-        return Ok(Vec::new());
+        let mut extra = Vec::new();
+        git_entry_mounts(namespace, sealed, &mut extra)?;
+        return Ok(extra);
     }
     refuse_commondir_in_primary(&sealed.worktree_path().join(".git"))?;
     let Some(git) = sealed.git() else {
@@ -337,7 +339,77 @@ fn git(
     namespace.tmpfs(&namespace_join(&namespace_path(&seen), Path::new("hooks")));
     let config = namespace_path(&seen.join("config"));
     namespace.mount(Mount::RoBind, &common.join("config"), &config);
-    git_direction_mounts(namespace, common, &seen)
+    let mut extra = git_direction_mounts(namespace, common, &seen)?;
+    git_entry_mounts(namespace, sealed, &mut extra)?;
+    Ok(extra)
+}
+
+/// Make the checkout's physical `.git` entry a mountpoint so the seat
+/// cannot rename, remove or replace it (commission 1088b15 item 1):
+/// - a `.git` directory is bound read-write onto itself, so Git keeps its
+///   `*.lock` + rename protocol inside it while `rename(2)`, `rmdir(2)` and
+///   `unlink(2)` of the `.git` dentry itself return `EBUSY`;
+/// - a `.git` gitfile (linked worktree or `--separate-git-dir`) is bound
+///   read-only onto itself, so rewriting or replacing it fails (read-only
+///   bind writes return `EROFS`; replacing the mountpoint returns `EBUSY`),
+///   and any git directory or common directory the gitfile names that lies
+///   inside the seat-writable worktree is likewise bound onto itself so it
+///   cannot be renamed or replaced.
+///
+/// The in-box test `a_box_cannot_rename_or_replace_dot_git` measures the
+/// refusals (`EBUSY` for a directory mountpoint, `EROFS`/`EBUSY` for a
+/// read-only gitfile mountpoint); this box cannot create nested namespaces
+/// to measure here, so the errno is recorded from Linux mount semantics and
+/// asserted by that test in CI.
+fn git_entry_mounts(
+    namespace: &mut Namespace,
+    sealed: &Sealed,
+    extra: &mut Vec<sealed::Beneath>,
+) -> std::io::Result<()> {
+    let worktree = sealed.worktree_path();
+    let dot_git = worktree.join(".git");
+    let meta = match std::fs::symlink_metadata(&dot_git) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if meta.file_type().is_dir() {
+        namespace.mount_in_place(Mount::Bind, &dot_git);
+        return Ok(());
+    }
+    if !meta.file_type().is_file() {
+        return Ok(());
+    }
+    namespace.mount_in_place(Mount::RoBind, &dot_git);
+    extra.push(sealed::Beneath {
+        host: dot_git.clone(),
+        within: worktree.to_path_buf(),
+        rest: PathBuf::from(".git"),
+        expected: sealed::Expected::File,
+    });
+    let Some(git) = sealed.git() else {
+        return Ok(());
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for dir in [git.dir().path(), git.common().path()] {
+        if dir == dot_git.as_path()
+            || !dir.starts_with(worktree)
+            || !seen.insert(dir.to_path_buf())
+            || !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+        {
+            continue;
+        }
+        namespace.mount_in_place(Mount::Bind, dir);
+        if let Ok(rest) = dir.strip_prefix(worktree) {
+            extra.push(sealed::Beneath {
+                host: dir.to_path_buf(),
+                within: worktree.to_path_buf(),
+                rest: rest.to_path_buf(),
+                expected: sealed::Expected::Dir,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Why the workspace box refused to arm against a Git repository's metadata

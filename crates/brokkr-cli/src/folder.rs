@@ -56,6 +56,8 @@ pub(crate) enum FolderError {
     },
     /// The repository pin refused before git could be asked.
     Pin(brokkr_hands::hands::GitPinError),
+    /// The content-filter preflight refused before Git could run a filter.
+    ContentFilter(brokkr_runtime::worktree::ContentFilterError),
     /// Tracked paths under `.forge` whose index or work tree differs from
     /// the last commit, which `git mv` or `git rm` would refuse or leave
     /// half-moved, each with its two-letter state.
@@ -95,6 +97,15 @@ impl From<brokkr_hands::hands::GitPinError> for FolderError {
     }
 }
 
+impl From<brokkr_runtime::worktree::ContentFilterError> for FolderError {
+    fn from(refused: brokkr_runtime::worktree::ContentFilterError) -> FolderError {
+        match refused {
+            brokkr_runtime::worktree::ContentFilterError::Pin(refused) => FolderError::Pin(refused),
+            other => FolderError::ContentFilter(other),
+        }
+    }
+}
+
 /// The refusal of the entry at `path`, which cannot be read.
 fn unreadable(path: &Path) -> impl FnOnce(std::io::Error) -> FolderError + '_ {
     move |source| FolderError::Unreadable {
@@ -108,6 +119,7 @@ impl fmt::Display for FolderError {
         match self {
             FolderError::Places(refused) => write!(f, "{refused}"),
             FolderError::Pin(refused) => write!(f, "{refused}"),
+            FolderError::ContentFilter(refused) => write!(f, "{refused}"),
             FolderError::NoBundle { cwd, root } => write!(
                 f,
                 "no {FOLDER}/ folder from {} up to {} (decision 0083), so there is no default \

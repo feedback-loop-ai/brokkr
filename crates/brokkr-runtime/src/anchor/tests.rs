@@ -777,36 +777,38 @@ fn anchor_commit_tree_uses_global_identity_and_falls_back_when_absent() {
     }
 }
 
-/// Commission 1088b13 finding 1: `anchor`'s `verify_git` reader must never
-/// take direction from a seat-written `.git/commondir`. With the chief's
-/// adversarial layout, `log -1 --format=%B` on a `gpgsig` commit must refuse
-/// with a typed reason (the primary git dir carries `commondir`) and never
-/// invoke the redirected `gpg.program`, whose marker script must stay absent.
+/// Commission 1088b13 finding 1 and 1088b15 item 2: the production
+/// `anchor::verify` reader must never take direction from a seat-written
+/// `.git/commondir`. With the chief's adversarial layout, it refuses with a
+/// typed reason (the primary git dir carries `commondir`) and never invokes
+/// the redirected `gpg.program`, whose marker script must stay absent.
 #[test]
-fn verify_git_refuses_poisoned_commondir_and_never_runs_gpg_program() {
+fn verify_refuses_poisoned_commondir_and_never_runs_gpg_program() {
     let dir = tempfile::tempdir().unwrap();
     let fx = crate::git_pin_fixture::plant(dir.path());
-    let outcome = verify_git(
-        &fx.repo,
-        HandsBoundary::Namespace,
-        None,
-        &["log", "-1", "--format=%B", &fx.signed_commit],
-    );
+    let store = empty_store(dir.path(), "run");
+    // Anchor the run while the repository is still unpoisoned, then plant
+    // the seat-written commondir that redirects config and refs.
+    let commondir = fx.repo.join(".git/commondir");
+    std::fs::remove_file(&commondir).unwrap();
+    anchor(&store, &fx.repo, "run").unwrap();
+    std::fs::write(&commondir, "evil\n").unwrap();
+    let outcome = verify(&store, &fx.repo, "run");
     assert!(
         !fx.marker.exists(),
-        "verify_git must never run the redirected gpg.program"
+        "verify must never run the redirected gpg.program"
     );
     let expected = fx.repo.canonicalize().unwrap().join(".git/commondir");
     assert!(
         matches!(
             &outcome,
-            Err(AnchorError::Pin(brokkr_hands::hands::GitPinError::PrimaryCommonDir { path }))
+            Err(AnchorError::Pin(GitPinError::PrimaryCommonDir { path }))
                 if *path == expected
         ),
         "expected typed commondir pin refusal, got {outcome:?}"
     );
     // The std::io::Result spawn boundary keeps the same typed refusal
-    // reachable by downcast (anchor.rs spawn_piped_git).
+    // reachable by downcast for keep_refs (anchor.rs spawn_piped_git).
     let spawn_error = spawn_piped_git(
         &fx.repo,
         HandsBoundary::Namespace,
@@ -818,19 +820,18 @@ fn verify_git_refuses_poisoned_commondir_and_never_runs_gpg_program() {
             spawn_error
                 .get_ref()
                 .and_then(|source| source.downcast_ref::<brokkr_hands::hands::GitPinError>()),
-            Some(brokkr_hands::hands::GitPinError::PrimaryCommonDir { path }) if *path == expected
+            Some(GitPinError::PrimaryCommonDir { path }) if *path == expected
         ),
         "expected typed pin error inside io::Error, got {spawn_error:?}"
     );
 }
 
-/// Commission 1088b14 finding 1: a partial clone whose missing anchored commit
-/// is promised by a repository-configured `ext::` transport, or by a foreign
-/// VCS remote helper alias, must never run the host program from
-/// `verify_git`'s `log -1 --format=%B`; the read fails cleanly and leaves no
-/// marker.
+/// Commission 1088b14 finding 1 and 1088b15 item 2: a partial clone whose
+/// promised object is missing must never run its repository-configured
+/// transport from production `anchor::verify`'s `log -1 --format=%B`; the
+/// read fails cleanly and leaves no marker.
 #[test]
-fn verify_git_never_lazy_fetches_through_repository_transport() {
+fn verify_never_lazy_fetches_through_repository_transport() {
     for (name, variant) in [
         ("ext", crate::git_lazy_fetch_fixture::LazyFetchVariant::Ext),
         (
@@ -840,15 +841,14 @@ fn verify_git_never_lazy_fetches_through_repository_transport() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let fx = crate::git_lazy_fetch_fixture::plant(dir.path(), name, variant);
-        let outcome = verify_git(
-            &fx.repo,
-            HandsBoundary::Namespace,
-            None,
-            &["log", "-1", "--format=%B", &fx.deleted_commit],
-        );
+        let store = empty_store(dir.path(), "run");
+        let reference = fx.repo.join(".git/refs/forge/run");
+        std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
+        std::fs::write(&reference, format!("{}\n", fx.deleted_commit)).unwrap();
+        let outcome = verify(&store, &fx.repo, "run");
         assert!(
             !fx.marker.exists(),
-            "{variant:?}: verify_git must never run the promised transport"
+            "{variant:?}: verify must never run the promised transport"
         );
         assert!(
             matches!(
@@ -861,32 +861,4 @@ fn verify_git_never_lazy_fetches_through_repository_transport() {
             "{variant:?}: expected typed git failure, got {outcome:?}"
         );
     }
-}
-
-#[test]
-fn git_io_recovers_typed_pin_refusal_and_keeps_ordinary_git_errors() {
-    let pin = GitPinError::Refused {
-        path: PathBuf::from("/repo/.git"),
-        detail: "unclassifiable .git entry".into(),
-    };
-    let recovered = git_io::<()>(Err(std::io::Error::other(pin.clone())), "spawn").unwrap_err();
-    assert!(
-        matches!(recovered, AnchorError::Pin(ref got) if *got == pin),
-        "expected typed pin refusal, got {recovered:?}"
-    );
-    let ordinary = git_io::<()>(
-        Err(std::io::Error::other("ordinary spawn failure")),
-        "spawn",
-    )
-    .unwrap_err();
-    assert!(
-        matches!(
-            ordinary,
-            AnchorError::Git {
-                verb: "spawn",
-                ref detail
-            } if detail == "ordinary spawn failure"
-        ),
-        "expected ordinary git error, got {ordinary:?}"
-    );
 }

@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::Path;
 
 use brokkr_runtime::places::LIBRARY_STATE;
+use brokkr_runtime::worktree::refuse_active_content_filters;
 
 use super::{entry, forged, unreadable, FolderError};
 
@@ -145,6 +146,7 @@ fn sparse(root: &Path) -> Result<bool, FolderError> {
 /// What `git -C root <verb> <args>` prints. A git that cannot be run, or
 /// that fails, refuses by name, with what it said.
 fn ask_git(root: &Path, verb: &'static str, args: &[&str]) -> Result<Vec<u8>, FolderError> {
+    refuse_active_content_filters(root, brokkr_hands::hands::HandsBoundary::Namespace)?;
     let trust = brokkr_hands::hands::GitPinTrust::Namespace;
     let pins = brokkr_hands::hands::GitPins::resolve(root, trust)?;
     let mut asked = brokkr_hands::hands::git_command_for(&pins, trust);

@@ -788,22 +788,163 @@ fn resolve_refuses_unclassifiable_git_entry_below_enclosing_checkout() {
     let bad_gitfile = repo.join("bad");
     std::fs::create_dir(&bad_gitfile).unwrap();
     std::fs::write(bad_gitfile.join(".git"), "not-a-gitfile\n").unwrap();
-    // A regular `.git` file is Git's own fatal error (`invalid gitfile
-    // format`), which never skips upward; the resolver leaves that to Git
-    // under a ceiling at the enclosing checkout boundary rather than
-    // refusing it like a non-regular entry.
-    let pins = GitPins::resolve(&bad_gitfile, GitPinTrust::Namespace).unwrap();
-    assert!(!pins.is_repository());
-    let cmd = git_command_for(&pins, GitPinTrust::Namespace);
-    let envs: Vec<_> = cmd.get_envs().collect();
-    let ceiling = repo.canonicalize().unwrap();
-    assert!(
-        envs.contains(&(
-            OsStr::new("GIT_CEILING_DIRECTORIES"),
-            Some(ceiling.as_os_str())
-        )),
-        "malformed regular gitfile must stay fenced at the checkout boundary: {envs:?}"
+    let bad_entry = bad_gitfile.canonicalize().unwrap().join(".git");
+    assert_eq!(
+        GitPins::resolve(&bad_gitfile, GitPinTrust::Namespace),
+        Err(GitPinError::Refused {
+            path: bad_entry,
+            detail: "malformed or unreadable .git gitfile".into(),
+        })
     );
+}
+
+/// Commission 1088b15 finding 3: a regular `.git` gitfile carrying an
+/// embedded NUL is followed by Git to the bytes before the NUL, while a
+/// Rust path canonicalization rejects it. The resolver must refuse it with a
+/// typed `GitPinError` instead of returning an unpinned command that follows
+/// a redirected `commondir`.
+#[test]
+fn resolve_refuses_nul_gitfile_instead_of_following_redirected_commondir() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let sep = root.join("sep");
+    let init = Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&sep)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let evil = sep.join("evil");
+    std::fs::create_dir_all(&evil).unwrap();
+    symlink("../objects", evil.join("objects")).unwrap();
+    symlink("../refs", evil.join("refs")).unwrap();
+    std::fs::write(evil.join("config"), "[user]\n\tname = from-evil\n").unwrap();
+    std::fs::write(sep.join("commondir"), "evil\n").unwrap();
+
+    let nuls = reporter::gitfile_with_nul(&repo, &sep);
+    // Positive control: Git itself stops at the NUL and follows `sep`,
+    // resolving the redirected `commondir` to `sep/evil` and its config.
+    let probe = Command::new("git")
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "control: git follows the NUL gitfile: {:?}",
+        probe.stderr
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&probe.stdout).trim(),
+        evil.canonicalize().unwrap().display().to_string(),
+        "control: git resolves the redirected commondir"
+    );
+    let config = Command::new("git")
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["config", "--show-scope", "--get", "user.name"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&config.stdout).trim(),
+        "local\tfrom-evil",
+        "control: git reads redirected config"
+    );
+    let entry = repo.canonicalize().unwrap().join(".git");
+    assert_eq!(
+        GitPins::resolve(&repo, GitPinTrust::Namespace),
+        Err(GitPinError::Refused {
+            path: entry,
+            detail: "malformed or unreadable .git gitfile".into(),
+        }),
+        "NUL gitfile must refuse with a typed GitPinError (bytes: {nuls:?})"
+    );
+}
+
+/// Commission 1088b15 item 1: the arm-time `.git` entry identity refuses a
+/// replaced directory (same bytes, new inode) and a gitfile whose bytes or
+/// inode changed at close.
+#[test]
+fn verify_entry_refuses_replaced_dot_git_directory_and_gitfile() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    pins.verify_entry().unwrap();
+    let dot_git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    let moved = repo.join(".git-moved");
+    std::fs::rename(&dot_git, &moved).unwrap();
+    assert!(Command::new("cp")
+        .args(["-r"])
+        .arg(&moved)
+        .arg(&dot_git)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::EntryChanged {
+            path: dot_git.clone()
+        })
+    );
+    std::fs::remove_dir_all(&dot_git).unwrap();
+    std::fs::rename(&moved, &dot_git).unwrap();
+    pins.verify_entry().unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let sep_work = root.path().join("repo");
+    let sep = root.path().join("sep");
+    std::fs::create_dir(&sep_work).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&sep_work)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&sep)
+        .status()
+        .unwrap()
+        .success());
+    let git_pins = GitPins::resolve(&sep_work, GitPinTrust::Namespace).unwrap();
+    git_pins.verify_entry().unwrap();
+    let gitfile = std::fs::canonicalize(&sep_work).unwrap().join(".git");
+    let original = std::fs::read(&gitfile).unwrap();
+    let mut changed = original.clone();
+    changed.push(b'\n');
+    std::fs::write(&gitfile, &changed).unwrap();
+    assert_eq!(
+        git_pins.verify_entry(),
+        Err(GitPinError::EntryChanged {
+            path: gitfile.clone()
+        })
+    );
+    std::fs::write(&gitfile, &original).unwrap();
+    git_pins.verify_entry().unwrap();
+    // Replacing the gitfile with the same bytes in a new inode refuses too.
+    let old = root.path().join("gitfile-old");
+    std::fs::rename(&gitfile, &old).unwrap();
+    std::fs::write(&gitfile, &original).unwrap();
+    assert_eq!(
+        git_pins.verify_entry(),
+        Err(GitPinError::EntryChanged { path: gitfile })
+    );
+}
+
+mod reporter {
+    use std::path::Path;
+
+    /// Write `.git` naming `sep` followed by an embedded NUL and junk.
+    pub(super) fn gitfile_with_nul(repo: &Path, sep: &Path) -> Vec<u8> {
+        let mut bytes = b"gitdir: ".to_vec();
+        bytes.extend_from_slice(sep.as_os_str().as_encoded_bytes());
+        bytes.extend_from_slice(b"\0junk\n");
+        std::fs::write(repo.join(".git"), &bytes).unwrap();
+        bytes
+    }
 }
 
 #[test]

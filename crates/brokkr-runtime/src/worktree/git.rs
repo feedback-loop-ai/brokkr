@@ -6,8 +6,64 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::worktree::{CommitOid, TreeKey};
+use brokkr_hands::hands::{GitPinError, GitPinTrust, GitPins, HandsBoundary};
 use brokkr_store::TreeRecord;
 use thiserror::Error;
+
+/// Why the shared content-filter preflight refused a Git read.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ContentFilterError {
+    #[error(transparent)]
+    Pin(#[from] GitPinError),
+    #[error("git content filter '{key}' is configured")]
+    Configured { key: String },
+    #[error("extensions.worktreeConfig is enabled")]
+    WorktreeConfigEnabled,
+    #[error("git content filter preflight refused: {detail}")]
+    Unreadable { detail: String },
+}
+
+/// Refuse a worktree-reading Git command before Git can run a configured
+/// clean, smudge or process filter (decision 0139 ruling 1; commission
+/// 1088b15 item 2). This is the one shared refusal in
+/// `snapshot::refuse_active_content_filters`, exposed for the folder
+/// readout that asks Git without the engine crate.
+pub fn refuse_active_content_filters(
+    repo: &Path,
+    boundary: HandsBoundary,
+) -> Result<(), ContentFilterError> {
+    use crate::snapshot::{refuse_active_content_filters as refuse_shared, SnapshotError};
+    let trust = GitPinTrust::from(boundary);
+    let pins = GitPins::resolve(repo, trust)?;
+    let command = || {
+        let mut cmd = brokkr_hands::hands::git_command_for(&pins, trust);
+        cmd.env("GIT_NO_LAZY_FETCH", "1");
+        cmd
+    };
+    match refuse_shared(command) {
+        Ok(()) => Ok(()),
+        Err(SnapshotError::ContentFilterConfigured { key }) => {
+            Err(ContentFilterError::Configured { key })
+        }
+        Err(SnapshotError::WorktreeConfigEnabled) => Err(ContentFilterError::WorktreeConfigEnabled),
+        Err(SnapshotError::Pin(error)) => Err(ContentFilterError::Pin(error)),
+        Err(
+            SnapshotError::NotRepository { .. }
+            | SnapshotError::NotRepositoryRoot { .. }
+            | SnapshotError::HostConfigUnreadable { .. }
+            | SnapshotError::InProgressOperation { .. }
+            | SnapshotError::UnbornHead { .. }
+            | SnapshotError::Spawn { .. }
+            | SnapshotError::GitFailed { .. }
+            | SnapshotError::TempIndex { .. }
+            | SnapshotError::IndexLocked { .. }
+            | SnapshotError::IndexModified { .. }
+            | SnapshotError::HeadMoved { .. },
+        ) => Err(ContentFilterError::Unreadable {
+            detail: "content-filter preflight could not read repository config".into(),
+        }),
+    }
+}
 
 /// Why resolving a queued entry's base Git commit failed (decision 0138 ruling 3).
 #[derive(Debug, Error)]

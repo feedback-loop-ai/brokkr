@@ -613,6 +613,7 @@ fn planned(
         both("--ro-bind-fd", &common.join("worktrees/work/gitdir")),
         None,
     ));
+    planned.push((both("--ro-bind-fd", &work.join(".git")), None));
     planned.push((both("--bind-fd", &work.join("s")), Some(Held::Pinned)));
     planned.push((both("--bind-fd", &work.join("s/run")), Some(Held::Pinned)));
     planned.push((

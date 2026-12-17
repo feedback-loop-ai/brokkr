@@ -288,11 +288,7 @@ pub(super) fn check_content_filters(
 ) -> Result<(), crate::snapshot::SnapshotError> {
     let trust = preflight_trust(trust);
     let pins = super::worktree::resolve_pins(repo, trust)?;
-    refuse_active_content_filters(|| {
-        let mut cmd = super::worktree::command_from_pins(&pins, trust);
-        cmd.env("GIT_NO_LAZY_FETCH", "1");
-        cmd
-    })
+    super::worktree::preflight_content_filters(&pins, trust)
 }
 
 /// Observe repository HEAD, worktree cleanliness (on every visit including
@@ -307,6 +303,9 @@ fn observe_git_diff(
     let Ok(pins) = super::worktree::resolve_pins(repo, trust) else {
         return GitDiffObservation::Unreadable;
     };
+    if check_content_filters(repo, trust).is_err() {
+        return GitDiffObservation::Unreadable;
+    }
     let make = || {
         let mut cmd = super::worktree::command_from_pins(&pins, trust);
         cmd.env("GIT_NO_LAZY_FETCH", "1");

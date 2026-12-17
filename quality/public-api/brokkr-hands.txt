@@ -374,6 +374,8 @@ pub enum brokkr_hands::hands::Existing
 pub brokkr_hands::hands::Existing::Keep
 pub brokkr_hands::hands::Existing::Narrow
 pub enum brokkr_hands::hands::GitPinError
+pub brokkr_hands::hands::GitPinError::EntryChanged
+pub brokkr_hands::hands::GitPinError::EntryChanged::path: std::path::PathBuf
 pub brokkr_hands::hands::GitPinError::Io
 pub brokkr_hands::hands::GitPinError::Io::detail: alloc::string::String
 pub brokkr_hands::hands::GitPinError::Io::kind: core::io::error::ErrorKind
@@ -503,8 +505,6 @@ pub brokkr_hands::hands::SnapshotError::NotADirectory::path: std::path::PathBuf
 pub brokkr_hands::hands::SnapshotError::NotRegularFile
 pub brokkr_hands::hands::SnapshotError::NotRegularFile::path: std::path::PathBuf
 pub brokkr_hands::hands::SnapshotError::Pin(brokkr_hands::hands::GitPinError)
-pub brokkr_hands::hands::SnapshotError::PrimaryCommonDir
-pub brokkr_hands::hands::SnapshotError::PrimaryCommonDir::path: std::path::PathBuf
 pub brokkr_hands::hands::SnapshotError::WorktreeConfigEnabled
 pub brokkr_hands::hands::SnapshotError::WorktreeConfigEnabled::path: std::path::PathBuf
 pub enum brokkr_hands::hands::StagedRefusal
@@ -620,6 +620,8 @@ pub fn brokkr_hands::hands::GitPins::is_repository(&self) -> bool
 pub fn brokkr_hands::hands::GitPins::resolve(&std::path::Path, brokkr_hands::hands::GitPinTrust) -> core::result::Result<Self, brokkr_hands::hands::GitPinError>
 pub fn brokkr_hands::hands::GitPins::resolve_explicit_bare(&std::path::Path, brokkr_hands::hands::GitPinTrust) -> core::result::Result<core::option::Option<Self>, brokkr_hands::hands::GitPinError>
 pub fn brokkr_hands::hands::GitPins::toplevel(&self) -> core::option::Option<&std::path::Path>
+pub fn brokkr_hands::hands::GitPins::verify_entry(&self) -> core::result::Result<(), brokkr_hands::hands::GitPinError>
+pub fn brokkr_hands::hands::GitPins::with_cwd(&self, &std::path::Path) -> Self
 pub struct brokkr_hands::hands::GitScope
 pub brokkr_hands::hands::GitScope::common_dir: std::path::PathBuf
 pub brokkr_hands::hands::GitScope::git_dir: std::path::PathBuf

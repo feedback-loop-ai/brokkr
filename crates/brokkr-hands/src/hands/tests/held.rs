@@ -76,6 +76,7 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
         &info,
         &wt_commondir,
         &wt_gitdir,
+        &linked.join(".git"),
         &home,
         &tmp,
     ];
@@ -100,6 +101,7 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
         &info,
         &wt_commondir,
         &wt_gitdir,
+        &linked.join(".git"),
         &home,
         &tmp,
     ];

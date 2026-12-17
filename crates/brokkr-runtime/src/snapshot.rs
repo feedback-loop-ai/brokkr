@@ -127,18 +127,6 @@ pub(crate) enum SnapshotError {
     },
 }
 
-/// Build a pinned `git` command scoped to `repo` with `-c
-/// safe.directory=<repo>` (and its canonical path when it differs, never a
-/// wildcard), host hardening, and the resolved repository directories
-/// (decision 0164 ruling 4). The shared invocation clears ambient Git path
-/// overrides and refuses a primary Git directory carrying `commondir`.
-#[cfg(test)]
-pub(crate) fn git_in_worktree(repo: &Path) -> Result<Command, SnapshotError> {
-    let trust = GitPinTrust::VerifySnapshot;
-    let pins = GitPins::resolve(repo, trust)?;
-    Ok(git_in_worktree_pinned(&pins, trust))
-}
-
 fn git_in_worktree_pinned(pins: &GitPins, trust: GitPinTrust) -> Command {
     brokkr_hands::hands::git_command_for(pins, trust)
 }
