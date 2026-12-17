@@ -737,3 +737,84 @@ fn shared_invocation_pins_no_lazy_fetch_and_no_transport_protocol() {
         );
     }
 }
+
+/// Commission 1088b14 finding 2: a `.git` entry that `has_local_git` bounds
+/// discovery but the resolver cannot classify (FIFO, dangling symlink, or
+/// malformed gitfile) must refuse with a typed `GitPinError`, never fall back
+/// to an unpinned command that lets Git discover upward into the enclosing
+/// repository's redirected metadata.
+#[test]
+fn resolve_refuses_unclassifiable_git_entry_below_enclosing_checkout() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(repo.join("tracked.txt"), "base\n").unwrap();
+    git(&["add", "tracked.txt"]);
+    git(&["commit", "-q", "-m", "base"]);
+
+    // The enclosing repository carries a redirected commondir that an unpinned
+    // upward discovery from below would follow.
+    let evil = repo.join(".git/evil");
+    std::fs::create_dir(&evil).unwrap();
+    symlink("../objects", evil.join("objects")).unwrap();
+    symlink("../refs", evil.join("refs")).unwrap();
+    std::fs::write(evil.join("config"), "[user]\n\tname = from-evil\n").unwrap();
+    std::fs::write(repo.join(".git/commondir"), "evil\n").unwrap();
+
+    let fifo_dir = repo.join("fifo");
+    std::fs::create_dir(&fifo_dir).unwrap();
+    let mkfifo = Command::new("mkfifo")
+        .arg(fifo_dir.join(".git"))
+        .status()
+        .unwrap();
+    assert!(mkfifo.success());
+    let fifo_entry = fifo_dir.canonicalize().unwrap().join(".git");
+    assert_eq!(
+        GitPins::resolve(&fifo_dir, GitPinTrust::Namespace),
+        Err(GitPinError::Refused {
+            path: fifo_entry,
+            detail: "'.git' entry is neither a directory nor a regular gitfile".into(),
+        })
+    );
+
+    let dangling_dir = repo.join("dangling");
+    std::fs::create_dir(&dangling_dir).unwrap();
+    symlink(dir.path().join("no-such-git"), dangling_dir.join(".git")).unwrap();
+    let dangling_entry = dangling_dir.canonicalize().unwrap().join(".git");
+    let failed = GitPins::resolve(&dangling_dir, GitPinTrust::Namespace).unwrap_err();
+    assert!(
+        matches!(
+            &failed,
+            GitPinError::Refused { path, detail }
+                if *path == dangling_entry && detail.starts_with("cannot classify .git entry:")
+        ),
+        "expected dangling symlink refusal, got {failed:?}"
+    );
+
+    let bad_gitfile = repo.join("bad");
+    std::fs::create_dir(&bad_gitfile).unwrap();
+    std::fs::write(bad_gitfile.join(".git"), "not-a-gitfile\n").unwrap();
+    let bad_entry = bad_gitfile.canonicalize().unwrap().join(".git");
+    assert_eq!(
+        GitPins::resolve(&bad_gitfile, GitPinTrust::Namespace),
+        Err(GitPinError::Refused {
+            path: bad_entry,
+            detail: "malformed or unreadable .git gitfile".into(),
+        })
+    );
+}
