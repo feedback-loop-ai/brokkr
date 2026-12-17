@@ -111,9 +111,11 @@ fn try_advisory_xact_lock_reports_contention_from_another_connection() {
     );
     let first = fence_sql::exec_try_advisory_xact(&mut db, &locks, 1, 77);
     assert_eq!(first.unwrap().0[0][0].as_deref(), Some("t"));
+    let again = fence_sql::exec_try_advisory_xact(&mut db, &locks, 1, 77);
+    assert_eq!(again.unwrap().0[0][0].as_deref(), Some("t"));
     let second = fence_sql::exec_try_advisory_xact(&mut db, &locks, 2, 77);
     assert_eq!(second.unwrap().0[0][0].as_deref(), Some("f"));
-    assert_eq!(db.advisory_xact_locks, vec![(1, 77)]);
+    assert_eq!(db.advisory_xact_locks, vec![(1, 77), (1, 77)]);
 }
 
 #[test]
