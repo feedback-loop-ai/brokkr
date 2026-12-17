@@ -25,8 +25,9 @@ fn placement_ignored_reports_git_ignore_answers_and_surfaces_git_errors() {
     assert!(placement_ignored(&repo, "ignored/").unwrap());
     assert!(!placement_ignored(&repo, "tracked/").unwrap());
 
-    // A broken `.git` pointer makes `stands_in_git` true while `git` fails,
-    // exercising the `SkipError` -> `io::Error::other` mapping.
+    // A broken `.git` pointer makes `stands_in_git` true, and the pin
+    // refuses it before Git runs: the `SkipError` -> `io::Error::other`
+    // mapping surfaces the typed refusal by name.
     let broken = dir.path().join("broken-repo");
     std::fs::create_dir(&broken).unwrap();
     std::fs::write(
@@ -37,8 +38,11 @@ fn placement_ignored_reports_git_ignore_answers_and_surfaces_git_errors() {
     .unwrap();
     let err = placement_ignored(&broken, "x").unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::Other);
-    assert!(
-        err.to_string().contains("asking git which trees"),
-        "unexpected error: {err}"
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "git repository pin refused at '{}': malformed or unreadable .git gitfile",
+            broken.canonicalize().unwrap().join(".git").display()
+        )
     );
 }
