@@ -3,6 +3,8 @@ use std::process::Command;
 use super::*;
 #[path = "../../../../tests/support/git_pin_fixture.rs"]
 mod git_pin_fixture;
+#[path = "../../../../tests/support/git_lazy_fetch_fixture.rs"]
+mod lazy_fetch_fixture;
 use crate::tests::envelope_builder::EnvelopeBuilder;
 use brokkr_store::Store;
 use serde_json::json;
@@ -616,4 +618,45 @@ fn ledger_refuses_poisoned_commondir_and_never_runs_gpg_program() {
         rendered.contains("Git records no commits since the run began"),
         "expected no commits from the refused readout, got:\n{rendered}"
     );
+}
+
+/// Commission 1088b14 finding 1: the ledger readout (`show -s` for a cited
+/// commit) must never let a partial clone lazily fetch the missing object
+/// through a repository-configured transport program; it reports the commit
+/// absent and leaves no marker.
+#[test]
+fn ledger_never_lazy_fetches_through_repository_transport() {
+    for (name, variant) in [
+        ("ext", lazy_fetch_fixture::LazyFetchVariant::Ext),
+        (
+            "helper",
+            lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let events = vec![
+            event(1, EventType::RunStarted, json!({"feature": "partial clone"})),
+            event(
+                2,
+                EventType::EffectSucceeded,
+                json!({"result": {
+                    "result": "complete",
+                    "inputs": {"commit": fx.deleted_commit}
+                }}),
+            ),
+        ];
+        let rendered = render("known-run", events, &fx.repo).unwrap();
+        assert!(
+            !fx.marker.exists(),
+            "{variant:?}: ledger must never run the promised transport"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "{} (not present in this repository)",
+                fx.deleted_commit
+            )),
+            "{variant:?}: expected absent commit, got:\n{rendered}"
+        );
+    }
 }

@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::json;
 
+#[path = "../../../../tests/support/git_lazy_fetch_fixture.rs"]
+mod lazy_fetch_fixture;
+
 /// git's well-known empty tree, used to forge malformed legacy anchors.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -803,4 +806,37 @@ fn verify_git_refuses_poisoned_commondir_and_never_runs_gpg_program() {
         ),
         "expected typed commondir pin refusal, got {outcome:?}"
     );
+}
+
+/// Commission 1088b14 finding 1: a partial clone whose missing anchored commit
+/// is promised by a repository-configured `ext::` transport, or by a foreign
+/// VCS remote helper alias, must never run the host program from
+/// `verify_git`'s `log -1 --format=%B`; the read fails cleanly and leaves no
+/// marker.
+#[test]
+fn verify_git_never_lazy_fetches_through_repository_transport() {
+    for (name, variant) in [
+        ("ext", lazy_fetch_fixture::LazyFetchVariant::Ext),
+        (
+            "helper",
+            lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let outcome = verify_git(
+            &fx.repo,
+            HandsBoundary::Namespace,
+            None,
+            &["log", "-1", "--format=%B", &fx.deleted_commit],
+        );
+        assert!(
+            !fx.marker.exists(),
+            "{variant:?}: verify_git must never run the promised transport"
+        );
+        assert!(
+            matches!(&outcome, Err(AnchorError::Git { verb: "command", .. })),
+            "{variant:?}: expected typed git failure, got {outcome:?}"
+        );
+    }
 }

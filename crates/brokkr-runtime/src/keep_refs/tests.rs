@@ -1,5 +1,8 @@
 use super::*;
 use brokkr_core::envelope::EventType;
+
+#[path = "../../../../tests/support/git_lazy_fetch_fixture.rs"]
+mod lazy_fetch_fixture;
 use serde_json::json;
 
 /// A repository with an identity, exactly like `anchor`'s tests build.
@@ -472,4 +475,36 @@ fn keep_refs_refuses_poisoned_commondir_and_never_runs_gpg_program() {
         ),
         "expected typed commondir pin refusal, got {outcome:?}"
     );
+}
+
+/// Commission 1088b14 finding 1: `keep_refs` asks `cat-file --batch-check`
+/// for each cited object, and a partial clone with a missing promised object
+/// must never run its repository-configured transport program. The missing
+/// object is reported as an absent exhibit, never fetched.
+#[test]
+fn keep_refs_never_lazy_fetches_through_repository_transport() {
+    for (name, variant) in [
+        ("ext", lazy_fetch_fixture::LazyFetchVariant::Ext),
+        (
+            "helper",
+            lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let mut journal_store = Store::open(&dir.path().join("forge.db")).unwrap();
+        journal(&mut journal_store, "run-a", &[&fx.deleted_commit], &[]);
+        let outcome = plant(&journal_store, &fx.repo, "run-a");
+        assert!(
+            !fx.marker.exists(),
+            "{variant:?}: keep_refs must never run the promised transport"
+        );
+        match outcome {
+            Ok(planted) => {
+                assert!(planted.kept.is_empty(), "{variant:?}: {planted:?}");
+                assert_eq!(planted.absent, vec![fx.deleted_commit.clone()]);
+            }
+            other => panic!("{variant:?}: expected absent exhibit, got {other:?}"),
+        }
+    }
 }
