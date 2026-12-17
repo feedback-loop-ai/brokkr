@@ -360,7 +360,8 @@ fn round16_export_with_run_completed_but_zero_steps_is_refused() {
             .unwrap_or("");
         !matches!(
             kind,
-            "model_response_created"
+            "status"
+                | "model_response_created"
                 | "model_completed"
                 | "assistant_message_committed"
                 | "assistant_tool_calls_committed"
