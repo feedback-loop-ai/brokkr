@@ -260,6 +260,8 @@ pub enum SkipError {
         .bundle.display()
     )]
     Git { bundle: PathBuf, detail: String },
+    #[error(transparent)]
+    Pin(#[from] brokkr_hands::hands::GitPinError),
 }
 
 /// Why the walk of the layer at `dir`, its canonical directory, skips the

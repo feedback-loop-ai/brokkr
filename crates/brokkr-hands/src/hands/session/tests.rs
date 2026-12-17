@@ -1847,7 +1847,8 @@ fn a_placement_binds_the_worktree_git_names_and_refuses_another() {
     };
     assert_eq!(workdir, &work);
     assert!(
-        detail.starts_with("git rev-parse answered exit status: 128: "),
+        detail.starts_with("git repository pin refused at ")
+            && detail.contains("malformed or unreadable .git gitfile"),
         "{detail}"
     );
     assert!(!other.path().exists(), "nothing is made");

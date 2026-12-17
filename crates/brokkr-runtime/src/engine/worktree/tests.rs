@@ -730,7 +730,7 @@ fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
     std::fs::write(rel_wt.join(".git"), "gitdir: ../repo/.git\r\n").unwrap();
     assert_eq!(
         expected_enclosing_git_dir(&rel_wt).unwrap(),
-        (repo.join(".git"), false)
+        (repo.join(".git"), repo.join(".git"))
     );
 
     let bad_wt = root.join("bad-gitfile-wt");
@@ -743,7 +743,8 @@ fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
         std::fs::write(bad_wt.join(".git"), bad).unwrap();
         assert!(matches!(
             expected_enclosing_git_dir(&bad_wt),
-            Err(SnapshotError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+            Err(SnapshotError::Pin(GitPinError::Refused { detail, .. }))
+                if detail == "malformed or unreadable .git gitfile"
         ));
     }
     let regular_target = root.join("not-a-dir.txt");
@@ -755,16 +756,16 @@ fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
     .unwrap();
     assert!(matches!(
         expected_enclosing_git_dir(&bad_wt),
-        Err(SnapshotError::Io { source, .. })
-            if source.kind() == std::io::ErrorKind::InvalidData
-                && source.to_string().contains("must be a directory")
+        Err(SnapshotError::Pin(GitPinError::Refused { detail, .. }))
+            if detail == "gitfile target is not a directory"
     ));
     let broken_wt = root.join("broken-wt");
     std::fs::create_dir(&broken_wt).unwrap();
     std::fs::write(broken_wt.join(".git"), "gitdir: ../does-not-exist\n").unwrap();
     assert!(matches!(
         expected_enclosing_git_dir(&broken_wt),
-        Err(SnapshotError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound
+        Err(SnapshotError::Pin(GitPinError::Refused { detail, .. }))
+            if detail == "malformed or unreadable .git gitfile"
     ));
 
     let fifo_wt = root.join("fifo-wt");
@@ -776,9 +777,8 @@ fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
     assert!(mkfifo.success());
     assert!(matches!(
         expected_enclosing_git_dir(&fifo_wt),
-        Err(SnapshotError::Io { source, .. })
-            if source.kind() == std::io::ErrorKind::InvalidData
-                && source.to_string().contains("directory or regular gitfile")
+        Err(SnapshotError::Pin(GitPinError::Refused { detail, .. }))
+            if detail == "'.git' entry is neither a directory nor a regular gitfile"
     ));
 
     let missing_git = root.join("missing-git-dir");
@@ -1216,19 +1216,6 @@ fn pinned_checkout_helpers_cover_error_and_edge_branches() {
     std::fs::create_dir(&repo).unwrap();
     let head = git_commit(&repo, "base");
 
-    // `parse_abs_output`: spawn error, non-zero status, relative/malformed path, valid absolute.
-    assert_eq!(
-        parse_abs_output(Err(std::io::Error::from(std::io::ErrorKind::NotFound))),
-        Err(CheckoutError::Spawn)
-    );
-    let fail_out = Command::new("sh").args(["-c", "exit 1"]).output().unwrap();
-    assert_eq!(parse_abs_output(Ok(fail_out)), Err(CheckoutError::Refused));
-    let rel_out = Command::new("sh")
-        .args(["-c", "printf 'relative\\n'"])
-        .output()
-        .unwrap();
-    assert_eq!(parse_abs_output(Ok(rel_out)), Err(CheckoutError::Refused));
-
     // `classify_ro_guard_config`: IO error, non-zero exit, enabled, disabled.
     let fail_cfg = Command::new("sh").args(["-c", "exit 1"]).output().unwrap();
     assert!(matches!(
@@ -1272,6 +1259,41 @@ fn pinned_checkout_helpers_cover_error_and_edge_branches() {
         resolve_pinned_checkout(&inner, GitTrust::Container),
         Err(CheckoutError::Refused)
     );
+}
+
+#[test]
+fn guard_pin_refusals_stay_typed_through_io_and_snapshot_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let _ = git_commit(&repo, "base");
+    std::fs::write(repo.join(".git/commondir"), "evil\n").unwrap();
+    let expected = repo.canonicalize().unwrap().join(".git/commondir");
+
+    // `rev_parse_output` wraps the typed pin refusal in io::Error; callers
+    // reach it by downcast rather than by matching a stringified detail.
+    let io_error = rev_parse_output(&repo, &["--show-toplevel"], GitTrust::Container).unwrap_err();
+    assert!(
+        matches!(
+            io_error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<GitPinError>()),
+            Some(GitPinError::PrimaryCommonDir { path }) if *path == expected
+        ),
+        "expected typed pin error inside io::Error, got {io_error:?}"
+    );
+
+    // Non-primary pin refusals stay the typed SnapshotError::Pin variant.
+    assert!(matches!(
+        guard_pin_error(
+            GitPinError::Refused {
+                path: repo.join(".git"),
+                detail: "x".into(),
+            },
+            &repo
+        ),
+        SnapshotError::Pin(GitPinError::Refused { .. })
+    ));
 }
 
 /// A `--separate-git-dir` primary checkout carries its git directory through a

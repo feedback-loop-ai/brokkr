@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use brokkr_core::keep_refs::cited_shas;
-use brokkr_hands::hands::{git_command_for, GitPinTrust, GitPins, HandsBoundary};
+use brokkr_hands::hands::{git_command_for, GitPinError, GitPinTrust, GitPins, HandsBoundary};
 use brokkr_store::Store;
 use thiserror::Error;
 
@@ -40,6 +40,8 @@ pub const KEEP_PREFIX: &str = "refs/forge/keep";
 pub enum KeepRefsError {
     #[error("git {verb} failed: {detail}")]
     Git { verb: &'static str, detail: String },
+    #[error(transparent)]
+    Pin(#[from] GitPinError),
     #[error(transparent)]
     Store(#[from] brokkr_store::StoreError),
     #[error("'{0}' cannot name a keep-ref: a run id here is letters, digits, '.', '_' and '-'")]
@@ -61,9 +63,12 @@ pub struct Planted {
 }
 
 fn git_io<T>(result: std::io::Result<T>, verb: &'static str) -> Result<T, KeepRefsError> {
-    result.map_err(|error| KeepRefsError::Git {
-        verb,
-        detail: error.to_string(),
+    result.map_err(|error| match error.downcast::<GitPinError>() {
+        Ok(pin) => KeepRefsError::Pin(pin),
+        Err(error) => KeepRefsError::Git {
+            verb,
+            detail: error.to_string(),
+        },
     })
 }
 
@@ -108,14 +113,8 @@ fn git_under(
         }
         finished
     } else {
-        let trust = match boundary {
-            HandsBoundary::Namespace => GitPinTrust::Namespace,
-            HandsBoundary::Container => GitPinTrust::Container,
-        };
-        let pins = GitPins::resolve(repo, trust).map_err(|err| KeepRefsError::Git {
-            verb: "pin",
-            detail: err.to_string(),
-        })?;
+        let trust = GitPinTrust::from(boundary);
+        let pins = GitPins::resolve(repo, trust)?;
         git_io(git_command_for(&pins, trust).args(args).output(), "run")?
     };
     if !out.status.success() {

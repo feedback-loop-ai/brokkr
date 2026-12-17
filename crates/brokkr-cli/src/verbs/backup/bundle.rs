@@ -434,6 +434,8 @@ fn format_rollback_failures(failures: &[RollbackFailure]) -> String {
 /// Typed errors for recovery bundle backup, restore, retention, and drill.
 #[derive(Debug, Error)]
 pub(crate) enum BundleError {
+    #[error(transparent)]
+    Pin(#[from] brokkr_hands::hands::GitPinError),
     #[error("refused: '{0}' already holds files and is not empty; nothing was written")]
     DestinationNotEmpty(PathBuf),
     #[error("refused: '{0}' exists and is not a directory; nothing was written")]

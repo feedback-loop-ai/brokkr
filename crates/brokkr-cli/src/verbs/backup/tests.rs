@@ -15,9 +15,6 @@ use super::{backup, restore, BackupArgs, RestoreArgs};
 use crate::cli_args::{InspectArgs, JournalArgs};
 use crate::verbs::readouts;
 
-#[path = "../../../../../tests/support/git_lazy_fetch_fixture.rs"]
-mod lazy_fetch_fixture;
-
 fn at(db: &Path) -> JournalArgs {
     JournalArgs {
         realms: None,
@@ -1267,25 +1264,20 @@ mod bundle_tests {
     #[test]
     fn bundle_collect_never_lazy_fetches_through_repository_transport() {
         for (name, variant) in [
-            ("ext", super::lazy_fetch_fixture::LazyFetchVariant::Ext),
+            ("ext", crate::git_lazy_fetch_fixture::LazyFetchVariant::Ext),
             (
                 "helper",
-                super::lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+                crate::git_lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
             ),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let fx = super::lazy_fetch_fixture::plant(dir.path(), name, variant);
+            let fx = crate::git_lazy_fetch_fixture::plant(dir.path(), name, variant);
             let db = dir.path().join("forge.db");
             plant_cited_run(&db, "run-a", &[], &[&fx.deleted_commit]);
             let store = Store::open_read_only(&db).unwrap();
             let out = dir.path().join("bundle");
-            let manifest = take_bundle_at(
-                &store,
-                &out,
-                "2026-12-01T10:00:00Z",
-                None,
-                Some(&fx.repo),
-            );
+            let manifest =
+                take_bundle_at(&store, &out, "2026-12-01T10:00:00Z", None, Some(&fx.repo));
             assert!(
                 !fx.marker.exists(),
                 "{variant:?}: bundle collection must never run the promised transport"
@@ -1299,6 +1291,39 @@ mod bundle_tests {
                 manifest.unavailable_references
             );
         }
+    }
+
+    #[test]
+    fn bundle_collect_refuses_poisoned_commondir_with_typed_pin_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, head) = init_repo_with_commit(dir.path());
+        std::fs::write(repo.join(".git/commondir"), "evil\n").unwrap();
+        let db = dir.path().join("forge.db");
+        plant_cited_run(&db, "run-a", &[], &[&head]);
+        let store = Store::open_read_only(&db).unwrap();
+        let out = dir.path().join("bundle");
+        let err = take_bundle(
+            &store,
+            BundleOptions {
+                to: &out,
+                now: "2026-12-01T10:00:00Z",
+                projection: brokkr_view::VIEW_VERSION,
+                artifacts_root: None,
+                repo: Some(&repo),
+                max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+                sign_key: None,
+            },
+        )
+        .unwrap_err();
+        let expected = repo.canonicalize().unwrap().join(".git/commondir");
+        assert!(
+            matches!(
+                err,
+                BundleError::Pin(brokkr_hands::hands::GitPinError::PrimaryCommonDir { ref path })
+                    if *path == expected
+            ),
+            "expected typed commondir pin refusal, got {err:?}"
+        );
     }
 
     pub(super) fn advance_run_and_anchor(

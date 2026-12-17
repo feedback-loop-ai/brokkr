@@ -502,6 +502,7 @@ pub brokkr_hands::hands::SnapshotError::NotADirectory
 pub brokkr_hands::hands::SnapshotError::NotADirectory::path: std::path::PathBuf
 pub brokkr_hands::hands::SnapshotError::NotRegularFile
 pub brokkr_hands::hands::SnapshotError::NotRegularFile::path: std::path::PathBuf
+pub brokkr_hands::hands::SnapshotError::Pin(brokkr_hands::hands::GitPinError)
 pub brokkr_hands::hands::SnapshotError::PrimaryCommonDir
 pub brokkr_hands::hands::SnapshotError::PrimaryCommonDir::path: std::path::PathBuf
 pub brokkr_hands::hands::SnapshotError::WorktreeConfigEnabled
@@ -774,6 +775,7 @@ pub fn brokkr_hands::hands::engine_home(&alloc::collections::btree::map::BTreeMa
 pub fn brokkr_hands::hands::execute(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &brokkr_hands::hands::Session, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub fn brokkr_hands::hands::execute_container(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::container::EnvAllowlist, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub fn brokkr_hands::hands::execute_in(&std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &std::path::Path, &std::path::Path, &[(alloc::string::String, alloc::string::String)], &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
+pub fn brokkr_hands::hands::expected_git_dirs(&std::path::Path) -> core::result::Result<(std::path::PathBuf, std::path::PathBuf), brokkr_hands::hands::GitPinError>
 pub fn brokkr_hands::hands::git_command_for(&brokkr_hands::hands::GitPins, brokkr_hands::hands::GitPinTrust) -> std::process::Command
 pub fn brokkr_hands::hands::git_facts(&std::path::Path) -> brokkr_hands::hands::GitFacts
 pub fn brokkr_hands::hands::git_facts_for(&std::path::Path, brokkr_protocol::hands_data::container::HandsBoundary) -> brokkr_hands::hands::GitFacts

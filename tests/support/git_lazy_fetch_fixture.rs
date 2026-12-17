@@ -6,9 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "git_signed_fixture.rs"]
-mod signed;
-
 /// The two repository-configured transports that can run a host program when
 /// Git lazily fetches a promised object during an engine read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,15 +26,11 @@ pub(crate) struct LazyFetchFixture {
 }
 
 /// Plant the adversarial layout under `root` and return its coordinates.
-pub(crate) fn plant(
-    root: &Path,
-    name: &str,
-    variant: LazyFetchVariant,
-) -> LazyFetchFixture {
+pub(crate) fn plant(root: &Path, name: &str, variant: LazyFetchVariant) -> LazyFetchFixture {
     let base = root.join(name);
     std::fs::create_dir_all(&base).unwrap();
-    let repo = signed::base_repo(&base);
-    let deleted_commit = signed::sign_branch(&repo);
+    let repo = crate::git_signed_fixture::base_repo(&base);
+    let deleted_commit = crate::git_signed_fixture::sign_branch(&repo);
     let object = repo
         .join(".git/objects")
         .join(&deleted_commit[..2])

@@ -264,26 +264,29 @@ fn git_cmd(repo: &Path, trust: GitTrust) -> Result<Command, brokkr_hands::hands:
     Ok(cmd)
 }
 
+/// The trust preflight Git reads use: container keeps its exact trust, while
+/// namespace ownership reads widen to the verify-snapshot exact scope.
+fn preflight_trust(trust: GitTrust) -> GitTrust {
+    match trust {
+        GitTrust::Container => GitTrust::Container,
+        GitTrust::Ownership | GitTrust::VerifySnapshot => GitTrust::VerifySnapshot,
+    }
+}
+
 /// Gate-read preflights share the snapshot checks and keep their original
 /// command outside container. Under container, every read uses exact trust.
 fn preflight_git(
     repo: &Path,
     trust: GitTrust,
 ) -> Result<Command, brokkr_hands::hands::GitPinError> {
-    match trust {
-        GitTrust::Container => git_cmd(repo, trust),
-        GitTrust::Ownership | GitTrust::VerifySnapshot => git_cmd(repo, GitTrust::VerifySnapshot),
-    }
+    git_cmd(repo, preflight_trust(trust))
 }
 
 pub(super) fn check_content_filters(
     repo: &Path,
     trust: GitTrust,
 ) -> Result<(), crate::snapshot::SnapshotError> {
-    let trust = match trust {
-        GitTrust::Container => GitTrust::Container,
-        GitTrust::Ownership | GitTrust::VerifySnapshot => GitTrust::VerifySnapshot,
-    };
+    let trust = preflight_trust(trust);
     let pins = super::worktree::resolve_pins(repo, trust)?;
     refuse_active_content_filters(|| {
         let mut cmd = super::worktree::command_from_pins(&pins, trust);

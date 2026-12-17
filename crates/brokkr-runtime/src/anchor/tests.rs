@@ -1,9 +1,6 @@
 use super::*;
 use serde_json::json;
 
-#[path = "../../../../tests/support/git_lazy_fetch_fixture.rs"]
-mod lazy_fetch_fixture;
-
 /// git's well-known empty tree, used to forge malformed legacy anchors.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -799,12 +796,31 @@ fn verify_git_refuses_poisoned_commondir_and_never_runs_gpg_program() {
         !fx.marker.exists(),
         "verify_git must never run the redirected gpg.program"
     );
+    let expected = fx.repo.canonicalize().unwrap().join(".git/commondir");
     assert!(
         matches!(
             &outcome,
-            Err(AnchorError::Git { detail, .. }) if detail.contains("commondir")
+            Err(AnchorError::Pin(brokkr_hands::hands::GitPinError::PrimaryCommonDir { path }))
+                if *path == expected
         ),
         "expected typed commondir pin refusal, got {outcome:?}"
+    );
+    // The std::io::Result spawn boundary keeps the same typed refusal
+    // reachable by downcast (anchor.rs spawn_piped_git).
+    let spawn_error = spawn_piped_git(
+        &fx.repo,
+        HandsBoundary::Namespace,
+        &["log", "-1", "--format=%B", &fx.signed_commit],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            spawn_error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<brokkr_hands::hands::GitPinError>()),
+            Some(brokkr_hands::hands::GitPinError::PrimaryCommonDir { path }) if *path == expected
+        ),
+        "expected typed pin error inside io::Error, got {spawn_error:?}"
     );
 }
 
@@ -816,14 +832,14 @@ fn verify_git_refuses_poisoned_commondir_and_never_runs_gpg_program() {
 #[test]
 fn verify_git_never_lazy_fetches_through_repository_transport() {
     for (name, variant) in [
-        ("ext", lazy_fetch_fixture::LazyFetchVariant::Ext),
+        ("ext", crate::git_lazy_fetch_fixture::LazyFetchVariant::Ext),
         (
             "helper",
-            lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+            crate::git_lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let fx = lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let fx = crate::git_lazy_fetch_fixture::plant(dir.path(), name, variant);
         let outcome = verify_git(
             &fx.repo,
             HandsBoundary::Namespace,
@@ -835,8 +851,42 @@ fn verify_git_never_lazy_fetches_through_repository_transport() {
             "{variant:?}: verify_git must never run the promised transport"
         );
         assert!(
-            matches!(&outcome, Err(AnchorError::Git { verb: "command", .. })),
+            matches!(
+                &outcome,
+                Err(AnchorError::Git {
+                    verb: "command",
+                    ..
+                })
+            ),
             "{variant:?}: expected typed git failure, got {outcome:?}"
         );
     }
+}
+
+#[test]
+fn git_io_recovers_typed_pin_refusal_and_keeps_ordinary_git_errors() {
+    let pin = GitPinError::Refused {
+        path: PathBuf::from("/repo/.git"),
+        detail: "unclassifiable .git entry".into(),
+    };
+    let recovered = git_io::<()>(Err(std::io::Error::other(pin.clone())), "spawn").unwrap_err();
+    assert!(
+        matches!(recovered, AnchorError::Pin(ref got) if *got == pin),
+        "expected typed pin refusal, got {recovered:?}"
+    );
+    let ordinary = git_io::<()>(
+        Err(std::io::Error::other("ordinary spawn failure")),
+        "spawn",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            ordinary,
+            AnchorError::Git {
+                verb: "spawn",
+                ref detail
+            } if detail == "ordinary spawn failure"
+        ),
+        "expected ordinary git error, got {ordinary:?}"
+    );
 }

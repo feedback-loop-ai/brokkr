@@ -1613,3 +1613,49 @@ fn remote_dispatch_state_uses_an_external_host_root() {
         matches!(error, PlacesError::RemoteDispatchedStateInsideTree { tree: path } if path == tree)
     );
 }
+
+/// Commission 1088b14 finding 2: a directory below a checkout root carrying
+/// a FIFO `.git` entry must refuse through the shared resolver instead of
+/// falling back to an unpinned read that Git discovers upward into the
+/// enclosing repository's redirected `commondir`.
+#[test]
+fn git_ignored_refuses_unclassifiable_git_entry_and_poisoned_commondir() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    test_repository(&repo);
+    let evil = repo.join(".git/evil");
+    std::fs::create_dir(&evil).unwrap();
+    std::fs::write(evil.join("config"), "[user]\n\tname = from-evil\n").unwrap();
+    let commondir = repo.join(".git/commondir");
+    std::fs::write(&commondir, "evil\n").unwrap();
+
+    let root_outcome = super::git_ignored(&repo, "file");
+    assert!(
+        matches!(
+            root_outcome,
+            Err(crate::places::SkipError::Pin(
+                brokkr_hands::hands::GitPinError::PrimaryCommonDir { .. }
+            ))
+        ),
+        "expected typed commondir pin refusal, got {root_outcome:?}"
+    );
+
+    let sub = repo.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let mkfifo = std::process::Command::new("mkfifo")
+        .arg(sub.join(".git"))
+        .status()
+        .unwrap();
+    assert!(mkfifo.success());
+    let expected = sub.canonicalize().unwrap().join(".git");
+    let outcome = super::git_ignored(&sub, "file");
+    assert!(
+        matches!(
+            outcome,
+            Err(crate::places::SkipError::Pin(
+                brokkr_hands::hands::GitPinError::Refused { ref path, .. }
+            )) if *path == expected
+        ),
+        "expected typed FIFO pin refusal, got {outcome:?}"
+    );
+}

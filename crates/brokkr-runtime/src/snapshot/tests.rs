@@ -994,6 +994,22 @@ fn snapshot_unborn_head_unstages_modified_prestaged_scratch_without_touching_wor
 }
 
 #[test]
+fn snapshot_corrupt_index_diff_reports_git_failed() {
+    let dir = test_tempdir();
+    let repo = dir.path();
+    init_repo_without_identity(repo);
+    let outside = test_tempdir();
+    let bad_index = outside.path().join("corrupt.idx");
+    std::fs::write(&bad_index, "not-a-git-index").unwrap();
+    let trust = GitPinTrust::VerifySnapshot;
+    let pins = GitPins::resolve(repo, trust).unwrap();
+    assert!(matches!(
+        has_staged_changes(&pins, trust, &bad_index, None),
+        Err(SnapshotError::GitFailed { step: "diff", .. })
+    ));
+}
+
+#[test]
 fn snapshot_temp_index_lock_lifecycle_and_linked_worktree() {
     let dir = test_tempdir();
     let repo = dir.path();
@@ -1049,13 +1065,6 @@ fn snapshot_temp_index_lock_lifecycle_and_linked_worktree() {
             ..
         })
     ));
-    let bad_index = outside.path().join("corrupt.idx");
-    std::fs::write(&bad_index, "not-a-git-index").unwrap();
-    assert!(matches!(
-        has_staged_changes(repo, &bad_index, None),
-        Err(SnapshotError::GitFailed { step: "diff", .. })
-    ));
-
     // TempIndex mtime preservation, missing real index, and cleanup on drop.
     let real_index = repo.join(".git/index");
     let real_mtime = std::fs::metadata(&real_index).unwrap().modified().unwrap();

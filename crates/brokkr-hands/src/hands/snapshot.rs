@@ -60,6 +60,8 @@ pub enum SnapshotError {
         path.display()
     )]
     WorktreeConfigEnabled { path: PathBuf },
+    #[error(transparent)]
+    Pin(#[from] crate::hands::GitPinError),
     #[error("workspace snapshot I/O failure at {}: {source}", path.display())]
     Io {
         path: PathBuf,

@@ -5,17 +5,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use brokkr_core::{EventEnvelope, EventType};
-use brokkr_hands::hands::{git_command_for, GitPinTrust, GitPins, HandsBoundary};
+use brokkr_hands::hands::{git_command_for, GitPinTrust, GitPins};
 use brokkr_view::{applied_events, result_notes, ResultNotes};
 use serde_json::Value;
 
-fn git(repo: &Path, boundary: HandsBoundary, args: &[&str]) -> Option<String> {
-    let trust = match boundary {
-        HandsBoundary::Namespace => GitPinTrust::Namespace,
-        HandsBoundary::Container => GitPinTrust::Container,
-    };
-    let pins = GitPins::resolve(repo, trust).ok()?;
-    let output = git_command_for(&pins, trust).args(args).output().ok()?;
+fn git_with_pins(pins: &GitPins, trust: GitPinTrust, args: &[&str]) -> Option<String> {
+    let output = git_command_for(pins, trust).args(args).output().ok()?;
     output
         .status
         .success()
@@ -98,12 +93,12 @@ fn indented(text: &str, indent: &str) -> String {
     out
 }
 
-fn commit_ids(events: &[EventEnvelope], repo: &Path, boundary: HandsBoundary) -> Vec<String> {
+fn commit_ids(events: &[EventEnvelope], git: &impl Fn(&[&str]) -> Option<String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut commits = Vec::new();
     if let Some(started_at) = events.first().map(|event| event.recorded_at.as_str()) {
         let since = format!("--since={started_at}");
-        if let Some(log) = git(repo, boundary, &["log", "--format=%H", &since]) {
+        if let Some(log) = git(&["log", "--format=%H", &since]) {
             for commit in log.lines().filter(|line| !line.is_empty()) {
                 seen.insert(commit.to_string());
                 commits.push(commit.to_string());
@@ -157,9 +152,11 @@ pub(crate) fn render(run_id: &str, events: Vec<EventEnvelope>, repo: &Path) -> R
         .and_then(Value::as_str)
         .unwrap_or("no delivery description recorded");
     let boundary = brokkr_runtime::container::manifest_boundary(events);
-    let head =
-        git(repo, boundary, &["rev-parse", "HEAD"]).unwrap_or_else(|| "unavailable".to_string());
-    let commits = commit_ids(events, repo, boundary);
+    let trust = GitPinTrust::from(boundary);
+    let pins = GitPins::resolve(repo, trust);
+    let git = |args: &[&str]| -> Option<String> { git_with_pins(pins.as_ref().ok()?, trust, args) };
+    let head = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unavailable".to_string());
+    let commits = commit_ids(events, &git);
     let stages = brokkr_core::chain::StageIndex::of_events(events);
     let verify = phase_results(events, &stages, "verify", &["pass", "fail"]);
     let review = phase_results(
@@ -174,18 +171,17 @@ pub(crate) fn render(run_id: &str, events: Vec<EventEnvelope>, repo: &Path) -> R
          Repository head: `{head}`\n\n## Commits\n\n"
     );
     if commits.is_empty() {
-        ledger.push_str(
-            "Git records no commits since the run began, and the journal records no explicit implementation commit IDs.\n",
-        );
+        match &pins {
+            Err(refusal) => ledger.push_str(&format!("Git readout refused: {refusal}\n")),
+            Ok(_) => ledger.push_str(
+                "Git records no commits since the run began, and the journal records no explicit implementation commit IDs.\n",
+            ),
+        }
     } else {
         for commit in commits {
             let summary = if is_commit_id(&commit) {
-                git(
-                    repo,
-                    boundary,
-                    &["show", "-s", "--format=%h %s", "--end-of-options", &commit],
-                )
-                .unwrap_or_else(|| format!("{commit} (not present in this repository)"))
+                git(&["show", "-s", "--format=%h %s", "--end-of-options", &commit])
+                    .unwrap_or_else(|| format!("{commit} (not present in this repository)"))
             } else {
                 format!("{commit} (not a valid commit id)")
             };
@@ -226,6 +222,14 @@ pub(crate) fn write(
         .with_context(|| format!("creating ledger directory for {}", path.display()))?;
     std::fs::write(&path, ledger).with_context(|| format!("writing ledger {}", path.display()))?;
     Ok(path)
+}
+
+#[cfg(test)]
+#[cfg(test)]
+fn git(repo: &Path, boundary: brokkr_hands::hands::HandsBoundary, args: &[&str]) -> Option<String> {
+    let trust = GitPinTrust::from(boundary);
+    let pins = GitPins::resolve(repo, trust).ok()?;
+    git_with_pins(&pins, trust, args)
 }
 
 #[cfg(test)]
