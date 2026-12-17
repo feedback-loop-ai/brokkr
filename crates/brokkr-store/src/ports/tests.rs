@@ -304,17 +304,41 @@ impl ProjectionStore for MemProjectionStore {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MemPinnedCall {
+    Adopt {
+        entry: EntryId,
+        worker: String,
+        generation: crate::Generation,
+        expected_lease: String,
+        reason: String,
+        pin: Option<crate::ports::EntryPin>,
+    },
+    Spawn {
+        entry: EntryId,
+        worker: String,
+        generation: crate::Generation,
+        reason: String,
+        pin: Option<crate::ports::EntryPin>,
+    },
+}
+
 #[derive(Default)]
 struct MemCoordinationStore {
     next_id: RefCell<i64>,
     entries: RefCell<Vec<QueueEntry>>,
     cooldowns: RefCell<Vec<Cooldown>>,
     pending_cooldowns: RefCell<BTreeMap<String, u64>>,
+    pinned_calls: RefCell<Vec<MemPinnedCall>>,
 }
 
 impl MemCoordinationStore {
     fn add_cooldown(&self, cooldown: Cooldown) {
         self.cooldowns.borrow_mut().push(cooldown);
+    }
+
+    fn take_pinned_calls(&self) -> Vec<MemPinnedCall> {
+        self.pinned_calls.take()
     }
 
     fn awaiting(&self, waits: &[Wait]) -> Vec<Awaited> {
@@ -674,24 +698,39 @@ impl CoordinationStore for MemCoordinationStore {
 
     fn queue_adopt_port_pinned(
         &self,
-        _entry: EntryId,
-        _worker: &str,
-        _generation: crate::Generation,
-        _expected_lease: &str,
-        _reason: &str,
-        _pin: Option<&super::EntryPin>,
+        entry: EntryId,
+        worker: &str,
+        generation: crate::Generation,
+        expected_lease: &str,
+        reason: &str,
+        pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
+        self.pinned_calls.borrow_mut().push(MemPinnedCall::Adopt {
+            entry,
+            worker: worker.to_string(),
+            generation,
+            expected_lease: expected_lease.to_string(),
+            reason: reason.to_string(),
+            pin: pin.cloned(),
+        });
         Ok(())
     }
 
     fn queue_spawn_port_pinned(
         &self,
-        _entry: EntryId,
-        _worker: &str,
-        _generation: crate::Generation,
-        _reason: &str,
-        _pin: Option<&super::EntryPin>,
+        entry: EntryId,
+        worker: &str,
+        generation: crate::Generation,
+        reason: &str,
+        pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
+        self.pinned_calls.borrow_mut().push(MemPinnedCall::Spawn {
+            entry,
+            worker: worker.to_string(),
+            generation,
+            reason: reason.to_string(),
+            pin: pin.cloned(),
+        });
         Ok(())
     }
 

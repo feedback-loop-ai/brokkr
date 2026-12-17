@@ -1,5 +1,6 @@
 //! Lifecycle and wire responses of each mock server connection.
 
+use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -11,6 +12,14 @@ use super::wire_frame::{
     send_frame, try_send_frame,
 };
 use super::{exec_sql, fence_sql, rollback_mock_tx, ConnStreams, ConnTx, MockDb, MockSearchPath};
+
+/// Bind `first`, falling back to IPv4 loopback when that address family is
+/// unavailable; used for `MockPgServer::alias_url`.
+pub(super) fn bind_alias_with(
+    first: impl FnOnce() -> io::Result<TcpListener>,
+) -> io::Result<TcpListener> {
+    first().or_else(|_| TcpListener::bind("127.0.0.1:0"))
+}
 
 pub(super) fn accept_loop(
     listener: TcpListener,

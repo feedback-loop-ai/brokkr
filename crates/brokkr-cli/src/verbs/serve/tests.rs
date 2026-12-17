@@ -107,7 +107,7 @@ fn serve_reports_an_unreadable_token_file_by_its_path() {
 }
 
 #[test]
-fn serve_refuses_secrets_file_at_parse_and_in_its_handler() {
+fn serve_refuses_secrets_file_at_parse() {
     let refused = crate::Cli::try_parse_from([
         "brokkr",
         "serve",
@@ -126,18 +126,25 @@ fn serve_refuses_secrets_file_at_parse_and_in_its_handler() {
         text.contains("serve does not accept --secrets-file"),
         "unexpected clap refusal: {text}"
     );
+}
 
-    let mut direct = args(None, None, "127.0.0.1:0");
-    direct.secrets_file = Some(PathBuf::from("/tmp/never.secrets.env"));
-    let err = serve(direct).unwrap_err();
-    let refused = err.downcast_ref::<ServeError>().expect("typed serve error");
-    assert!(matches!(refused, ServeError::SecretsFile), "{refused:?}");
-    assert!(
-        refused
-            .to_string()
-            .starts_with("serve does not accept --secrets-file"),
-        "{refused}"
-    );
+#[test]
+fn served_journal_builds_a_topology_consistent_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("forge.db");
+    let target = StoreTarget::parse(&format!("sqlite:{}", store.display()), None).unwrap();
+    let (journal, guard) = ServedJournal::take(target).unwrap();
+    let token = Token::new("serve-token-0123456789".into()).unwrap();
+    let digests = TokenDigests::parse(&token.digest_line(Scope::Read)).unwrap();
+    let server = Server::for_journal(
+        journal,
+        ServedJournal::ports,
+        digests,
+        guard,
+        ServedJournal::try_lock_run,
+    )
+    .expect("one served journal builds a topology-consistent server");
+    drop(server);
 }
 
 #[test]

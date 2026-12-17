@@ -408,12 +408,6 @@ pub(super) fn select_wait_events(db: &MockDb) -> SqlRes {
 /// Deterministic TCP forwarder that routes successive connections to a
 /// scripted list of backend ports, modeling a multi-address target whose
 /// event-log and coordination connections land on different PostgreSQL servers.
-pub(super) fn bind_alias_with(
-    first: impl FnOnce() -> io::Result<TcpListener>,
-) -> io::Result<TcpListener> {
-    first().or_else(|_| TcpListener::bind("127.0.0.1:0"))
-}
-
 pub struct MultiTargetProxy {
     pub port: u16,
     stop: Arc<AtomicBool>,
@@ -479,7 +473,6 @@ fn proxy_pair(client: TcpStream, target: SocketAddr) {
 impl Drop for MultiTargetProxy {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
         let _ = self.handle.take().expect("proxy thread").join();
     }
 }

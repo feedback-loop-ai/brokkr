@@ -87,9 +87,6 @@ enum ServeError {
 }
 
 pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
-    if args.secrets_file.is_some() {
-        return Err(ServeError::SecretsFile.into());
-    }
     if let Some(ServeCommand::Token { scope }) = args.command {
         mint(scope)?;
         return Ok(Exit::Completed.into());
@@ -117,6 +114,11 @@ pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
         guard,
         ServedJournal::try_lock_run,
     );
+    // `ServedJournal::take` yields three ports over one journal, so
+    // `Server::for_journal`'s topology check always succeeds after it and this
+    // `?` only propagates `Ok`. Its `Err` arm is unreachable and kept as the
+    // single propagation point; `served_journal_builds_a_topology_consistent_server`
+    // (serve/tests.rs) is the removal control for that invariant.
     let server = server?;
     let listener = TcpListener::bind(args.listen)?;
     writeln!(io::stdout(), "listening on {}", listener.local_addr()?)?;

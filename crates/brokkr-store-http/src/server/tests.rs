@@ -1,6 +1,6 @@
 //! Focused checks on the session chosen for a request.
 
-use std::io::Write;
+use std::io::{Read, Write};
 
 use brokkr_store::ports::SessionPorts;
 
@@ -260,6 +260,18 @@ fn broken_tls() -> Arc<rustls::ServerConfig> {
     Arc::new(config)
 }
 
+fn assert_closed_without_plaintext(mut client: TcpStream) {
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut byte = [0u8; 1];
+    match client.read(&mut byte) {
+        Ok(0) => {}
+        Ok(n) => panic!("a refused TLS connection replied with {n} plaintext bytes"),
+        Err(err) => panic!("a refused TLS connection was not closed: {err}"),
+    }
+}
+
 #[test]
 fn broken_tls_configs_refuse_connections_and_turn_aways_cleanly() {
     let server = Server::new(Local::new().ports, crate::tests::config()).unwrap();
@@ -269,16 +281,32 @@ fn broken_tls_configs_refuse_connections_and_turn_aways_cleanly() {
 
     let client = TcpStream::connect(addr).unwrap();
     let (stream, _) = listener.accept().unwrap();
+    let err =
+        transport::Transport::new(stream, Some(&tls), Instant::now() + Duration::from_secs(1))
+            .err()
+            .expect("a broken TLS config must refuse to build a transport");
+    assert_eq!(err.kind(), std::io::ErrorKind::Other);
+    assert_eq!(
+        err.to_string(),
+        "the supplied max_fragment_size was too small or large"
+    );
+    drop(client);
+
+    let client = TcpStream::connect(addr).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    let requests = server.request_counter_for_test();
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
     server.connection_with(
         stream,
         Some(&tls),
         &AtomicBool::new(false),
         Active::new(&server.requesting),
     );
-    drop(client);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_closed_without_plaintext(client);
 
     let client = TcpStream::connect(addr).unwrap();
     let (stream, _) = listener.accept().unwrap();
     turn_away(stream, Some(&tls));
-    drop(client);
+    assert_closed_without_plaintext(client);
 }
