@@ -315,17 +315,11 @@ fn hard_link_probe_fails_closed_on_eacces_and_preserves_posix_locks() {
 
     const CHILD_ENV: &str = "BROKKR_TEST_SQLITE_POSIX_LOCK_CHILD";
     if let Some(path) = std::env::var_os(CHILD_ENV) {
-        let mut conn = rusqlite::Connection::open(path).unwrap();
-        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate);
-        match tx {
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::DatabaseBusy =>
-            {
-                return;
-            }
-            other => panic!("expected SQLITE_BUSY from parent's live POSIX lock, got {other:?}"),
-        }
+        assert!(
+            crate::test_support::write_refused_busy(std::path::Path::new(&path)),
+            "expected SQLITE_BUSY from parent's live POSIX lock"
+        );
+        return;
     }
 
     let dir = tempfile::tempdir().unwrap();
@@ -363,9 +357,7 @@ fn hard_link_probe_fails_closed_on_eacces_and_preserves_posix_locks() {
     // process that this process's POSIX lock is still held.
     let rollback_db = dir.path().join("rollback.db");
     {
-        let mut conn = rusqlite::Connection::open(&rollback_db).unwrap();
-        conn.execute_batch("PRAGMA journal_mode = DELETE; CREATE TABLE t(x INT);")
-            .unwrap();
+        let mut conn = crate::test_support::rollback_journal(&rollback_db);
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
@@ -392,6 +384,7 @@ fn hard_link_probe_fails_closed_on_eacces_and_preserves_posix_locks() {
         );
         drop(tx);
     }
+    assert!(!crate::test_support::write_refused_busy(&rollback_db));
 
     assert!(StoreError::CommitIndeterminate("timeout".into())
         .to_string()

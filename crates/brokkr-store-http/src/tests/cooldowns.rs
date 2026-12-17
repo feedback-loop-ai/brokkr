@@ -32,19 +32,7 @@ pub(super) fn wait_after(prev: &EventEnvelope) -> EventEnvelope {
     let mut wait = next(
         prev,
         EventType::EffectFailed,
-        json!({
-            "effect_id": "fx-1",
-            "error": "rate limited",
-            "waits": [{
-                "provider": "openai",
-                "route": "responses",
-                "until": "2027-01-16T00:00:00Z",
-                "words": "limited",
-                "retry_after_seconds": 30,
-                "seconds": 30,
-                "rounds": 1
-            }]
-        }),
+        brokkr_store_pg::test_support::fixtures::rate_limited_wait_payload(),
     );
     wait.attempt_id = Some("att-1".to_string());
     wait.event_hash = wait.compute_hash();

@@ -82,6 +82,9 @@ mod envelope_builder;
 #[path = "bundle/gate_read/invocation_tests.rs"]
 mod gate_read_invocation_fixture;
 #[cfg(test)]
+#[path = "../../../tests/support/journal_alias.rs"]
+mod journal_alias;
+#[cfg(test)]
 #[path = "../../../tests/support/late.rs"]
 mod late;
 #[cfg(test)]

@@ -247,4 +247,4 @@ fn bump_lock_fence(client: &mut PgClient, key: &str) -> Result<i64, PgError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

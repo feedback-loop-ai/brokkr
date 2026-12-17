@@ -198,19 +198,11 @@ fn lock_identity_fails_closed_on_eacces_and_preserves_sqlite_posix_locks() {
 
     const CHILD_ENV: &str = "BROKKR_TEST_RUNTIME_POSIX_LOCK_CHILD";
     if let Some(path) = std::env::var_os(CHILD_ENV) {
-        let mut conn = rusqlite::Connection::open(path).unwrap();
-        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate);
-        match tx {
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::DatabaseBusy =>
-            {
-                return;
-            }
-            other => {
-                panic!("expected SQLITE_BUSY from parent's live POSIX lock, got {other:?}")
-            }
-        }
+        assert!(
+            brokkr_store::test_support::write_refused_busy(std::path::Path::new(&path)),
+            "expected SQLITE_BUSY from parent's live POSIX lock"
+        );
+        return;
     }
 
     let dir = tempfile::tempdir().unwrap();
@@ -259,9 +251,7 @@ fn lock_identity_fails_closed_on_eacces_and_preserves_sqlite_posix_locks() {
 
     // Live SQLite POSIX record lock preservation on Linux.
     let rollback_db = dir.path().join("rollback.db");
-    let mut conn = rusqlite::Connection::open(&rollback_db).unwrap();
-    conn.execute_batch("PRAGMA journal_mode = DELETE; CREATE TABLE t(x INT);")
-        .unwrap();
+    let mut conn = brokkr_store::test_support::rollback_journal(&rollback_db);
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
@@ -322,13 +312,8 @@ fn run_lock_reprobes_journal_after_flock_for_hard_links_and_replacement() {
 
 #[test]
 fn run_lock_refuses_symlink_alias_retargeted_before_flock() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = dir.path().join("a.db");
-    let b = dir.path().join("b.db");
-    let alias = dir.path().join("alias.db");
-    drop(Store::open(&a).unwrap());
+    let (_dir, a, b, alias) = crate::journal_alias::aliased_journals();
     drop(Store::open(&b).unwrap());
-    std::os::unix::fs::symlink(&a, &alias).unwrap();
 
     // Hold the run lock on B, then start acquiring through alias -> A and
     // retarget alias -> B before the flock while leaving A intact.
@@ -338,8 +323,7 @@ fn run_lock_refuses_symlink_alias_retargeted_before_flock() {
         brokkr_store::ports::PortLockOutcome::Acquired(_)
     ));
     let err = run_lock::locked_at_with(&alias, "r-alias", || {
-        std::fs::remove_file(&alias).unwrap();
-        std::os::unix::fs::symlink(&b, &alias).unwrap();
+        crate::journal_alias::retarget_alias(&alias, &b);
     })
     .unwrap_err();
     assert!(
@@ -353,11 +337,9 @@ fn run_lock_refuses_symlink_alias_retargeted_before_flock() {
 
     // The port-facing run-lock helper maps the same retarget refusal to the
     // typed store error instead of flattening it to I/O.
-    std::fs::remove_file(&alias).unwrap();
-    std::os::unix::fs::symlink(&a, &alias).unwrap();
+    crate::journal_alias::retarget_alias(&alias, &a);
     let err = try_lock_run_file_with(&alias, "r-alias", || {
-        std::fs::remove_file(&alias).unwrap();
-        std::os::unix::fs::symlink(&b, &alias).unwrap();
+        crate::journal_alias::retarget_alias(&alias, &b);
     })
     .unwrap_err();
     assert!(

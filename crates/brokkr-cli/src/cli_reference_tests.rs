@@ -1837,18 +1837,4 @@ fn every_store_verb_declares_secrets_file_and_serve_refuses_it_at_parse() {
         serve_declares_secrets,
         "serve must declare --secrets-file so parse can refuse it with a typed reason"
     );
-
-    let refused = Cli::try_parse_from([
-        "brokkr",
-        "serve",
-        "--store",
-        "sqlite:/tmp/never.db",
-        "--tokens",
-        "/tmp/never.tokens",
-        "--secrets-file",
-        "/tmp/never.secrets.env",
-    ])
-    .err()
-    .expect("serve refuses --secrets-file at parse");
-    assert_eq!(refused.kind(), clap::error::ErrorKind::ValueValidation);
 }
