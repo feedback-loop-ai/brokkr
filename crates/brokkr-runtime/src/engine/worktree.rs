@@ -760,10 +760,13 @@ fn probe_pinned_presence(
     if let Some(expected) = pinned.toplevel() {
         return classify_local_toplevel(
             expected,
-            pinned_output(repo, trust, pinned, &["--show-toplevel"]),
+            pinned_output(repo, trust, pinned, &["rev-parse", "--show-toplevel"]),
         );
     }
-    classify_missing_git_dir(pinned_output(repo, trust, pinned, &["--git-dir"]), false)
+    classify_missing_git_dir(
+        pinned_output(repo, trust, pinned, &["rev-parse", "--git-dir"]),
+        false,
+    )
 }
 
 fn probe_missing_candidate_pinned(
