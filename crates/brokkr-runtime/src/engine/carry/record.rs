@@ -62,7 +62,7 @@ impl Head {
         git_head_under(repo, boundary).and_then(|head| head.try_into().ok())
     }
 
-    fn observe_pinned(
+    pub(super) fn observe_pinned(
         repo: &Path,
         boundary: HandsBoundary,
         pinned: Option<&PinnedCheckout>,

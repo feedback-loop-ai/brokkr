@@ -370,6 +370,10 @@ pub brokkr_hands::hands::ContainerHandsError::UnisolatedBinds
 pub brokkr_hands::hands::ContainerHandsError::UnisolatedBinds::count: usize
 pub brokkr_hands::hands::ContainerHandsError::UnisolatedNetwork
 pub brokkr_hands::hands::ContainerHandsError::UnverifiedHost
+pub enum brokkr_hands::hands::ContentFilterCheck
+pub brokkr_hands::hands::ContentFilterCheck::CheckAmbient(alloc::collections::btree::map::BTreeMap<alloc::vec::Vec<u8>, alloc::vec::Vec<u8>>)
+pub brokkr_hands::hands::ContentFilterCheck::Clear
+pub brokkr_hands::hands::ContentFilterCheck::Refuse(alloc::string::String)
 pub enum brokkr_hands::hands::Existing
 pub brokkr_hands::hands::Existing::Keep
 pub brokkr_hands::hands::Existing::Narrow
@@ -766,6 +770,7 @@ pub const brokkr_hands::hands::UNHIDDEN_STORE: &str
 pub const brokkr_hands::hands::UNPROTECTED_EVIDENCE: &str
 pub fn brokkr_hands::hands::boundary_evidence_required() -> bool
 pub fn brokkr_hands::hands::bwrap_on(&std::ffi::os_str::OsStr) -> core::result::Result<std::path::PathBuf, alloc::string::String>
+pub fn brokkr_hands::hands::classify_content_filters(&[u8]) -> brokkr_hands::hands::ContentFilterCheck
 pub fn brokkr_hands::hands::container_environment(&brokkr_hands::hands::ContainerEnvInput<'_>) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub fn brokkr_hands::hands::count_seat_tree(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_hands::tree::Counted>, brokkr_hands::tree::TreeError>
 pub fn brokkr_hands::hands::detect_linked_scope(&std::path::Path, &brokkr_hands::hands::GitFacts) -> core::result::Result<core::option::Option<brokkr_hands::hands::GitScope>, brokkr_hands::hands::ScopeRefusal>

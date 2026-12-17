@@ -185,13 +185,13 @@ pub(super) fn preflight_content_filters(
     })
 }
 
-/// Resolve and verify the checkout's canonical `(toplevel, git_dir, common_dir)`
-/// under `trust`, refusing a primary `.git` that carries a `commondir` file
-/// (decision 0164 ruling 4).
-pub(super) fn resolve_pinned_checkout(
+/// Resolve the checkout pin when `repo` lies in a Git repository: `Ok(None)`
+/// when no local `.git` entry marks a repository, `Ok(Some)` when pinned, and
+/// a refusal when an entry exists but cannot be pinned.
+pub(super) fn resolve_checkout_pin(
     repo: &Path,
     trust: GitTrust,
-) -> Result<PinnedCheckout, CheckoutError> {
+) -> Result<Option<PinnedCheckout>, CheckoutError> {
     let pins = resolve_pins(repo, trust).map_err(|err| match err {
         GitPinError::Io {
             kind: std::io::ErrorKind::NotFound,
@@ -200,16 +200,26 @@ pub(super) fn resolve_pinned_checkout(
         _ => CheckoutError::Refused,
     })?;
     if !pins.is_repository() {
-        return Err(if repo.exists() {
-            CheckoutError::Refused
-        } else {
-            CheckoutError::Spawn
-        });
+        return Ok(None);
     }
     if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none() {
         return Err(CheckoutError::Refused);
     }
-    Ok(PinnedCheckout { pins })
+    Ok(Some(PinnedCheckout { pins }))
+}
+
+/// Resolve and verify the checkout's canonical `(toplevel, git_dir, common_dir)`
+/// under `trust`, refusing a primary `.git` that carries a `commondir` file
+/// (decision 0164 ruling 4).
+pub(super) fn resolve_pinned_checkout(
+    repo: &Path,
+    trust: GitTrust,
+) -> Result<PinnedCheckout, CheckoutError> {
+    match resolve_checkout_pin(repo, trust)? {
+        Some(pinned) => Ok(pinned),
+        None if repo.exists() => Err(CheckoutError::Refused),
+        None => Err(CheckoutError::Spawn),
+    }
 }
 
 /// Pin the checkout's directories at span arm time when `repo` is a valid
@@ -442,9 +452,18 @@ pub(super) fn git_head_pinned(
     let Some(dirs) = pinned else {
         return git_head_under(repo, boundary);
     };
-    dirs.verify_entry().ok()?;
     let trust = GitTrust::for_boundary_and_excludes(boundary, &[]);
-    let mut cmd = pinned_git_command(repo, trust, dirs);
+    git_head_pinned_trust(repo, trust, dirs)
+}
+
+/// Read `HEAD` through an arm-time checkout pin under `trust`.
+pub(super) fn git_head_pinned_trust(
+    repo: &Path,
+    trust: GitTrust,
+    pinned: &PinnedCheckout,
+) -> Option<String> {
+    pinned.verify_entry().ok()?;
+    let mut cmd = pinned_git_command(repo, trust, pinned);
     cmd.args(["rev-parse", "HEAD"]);
     let out = command_stdout_bytes(cmd)?;
     Some(String::from_utf8_lossy(&out).trim().to_string())
@@ -697,6 +716,75 @@ pub(super) fn git_candidate_under(repo: &Path, boundary: HandsBoundary) -> GitCa
 pub(super) fn git_candidate_scoped(repo: &Path, trust: GitTrust) -> GitCandidate {
     let both = rev_parse_bounded(repo, &["HEAD", "HEAD^{tree}"], trust);
     parse_candidate(both.as_deref(), || probe_missing_candidate(repo, trust))
+}
+
+/// The candidate commit and tree read through an arm-time checkout pin, so a
+/// nearer `.git` planted after arming cannot supply the head while the tree
+/// is read through the pinned checkout.
+pub(super) fn git_candidate_pinned(
+    repo: &Path,
+    trust: GitTrust,
+    pinned: &PinnedCheckout,
+) -> GitCandidate {
+    if pinned.verify_entry().is_err() {
+        return GitCandidate::UnreadableTree;
+    }
+    let mut cmd = pinned_git_command(repo, trust, pinned);
+    cmd.args(["rev-parse", "HEAD", "HEAD^{tree}"]);
+    let both = command_stdout_bytes(cmd).map(|bytes| {
+        let text = String::from_utf8_lossy(&bytes);
+        text.trim_end().to_string()
+    });
+    parse_candidate(both.as_deref(), || {
+        probe_missing_candidate_pinned(repo, trust, pinned)
+    })
+}
+
+fn pinned_output(
+    repo: &Path,
+    trust: GitTrust,
+    pinned: &PinnedCheckout,
+    args: &[&str],
+) -> std::io::Result<std::process::Output> {
+    let mut cmd = pinned_git_command(repo, trust, pinned);
+    cmd.args(args);
+    cmd.env("LC_ALL", "C");
+    cmd.output()
+}
+
+fn probe_pinned_presence(
+    repo: &Path,
+    trust: GitTrust,
+    pinned: &PinnedCheckout,
+) -> Option<MissingCandidateProbe> {
+    if let Some(expected) = pinned.toplevel() {
+        return classify_local_toplevel(
+            expected,
+            pinned_output(repo, trust, pinned, &["--show-toplevel"]),
+        );
+    }
+    classify_missing_git_dir(pinned_output(repo, trust, pinned, &["--git-dir"]), false)
+}
+
+fn probe_missing_candidate_pinned(
+    repo: &Path,
+    trust: GitTrust,
+    pinned: &PinnedCheckout,
+) -> MissingCandidateProbe {
+    if let Some(early) = probe_pinned_presence(repo, trust, pinned) {
+        return early;
+    }
+    let head_missing = !matches!(pinned_output(repo, trust, pinned, &["rev-parse", "--verify", "HEAD"]),
+            Ok(out) if out.status.success());
+    let symref = pinned_output(repo, trust, pinned, &["symbolic-ref", "-q", "HEAD"])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+    if head_missing && is_unborn_symref(symref.as_deref()) {
+        MissingCandidateProbe::UnbornHead
+    } else {
+        MissingCandidateProbe::Unreadable
+    }
 }
 
 #[cfg(test)]

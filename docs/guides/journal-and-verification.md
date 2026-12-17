@@ -164,7 +164,9 @@ A run parks as **`GATE-MOVED-HEAD`** if HEAD moves across the gate's span.
 If the same HEAD reads at both ends, a change to tracked content (staged
 or unstaged) or an unreadable tree reading parks as **`GATE-CHANGED-TREE`**.
 That park's evidence lists up to 50 changed paths and the count omitted,
-or names the unreadable ends. A moved HEAD takes precedence. The head check is
+or names the unreadable ends, or names the checkout entry that changed
+since its span was pinned (`{"entry_changed": "<path>"}` for a replaced
+`.git`). A moved HEAD takes precedence. The head check is
 per gate step, not per effect — the head is observed when a gate step
 starts, or when a gate seat that has no steps of its own starts, and it
 is compared at that same step's end. So an author that lawfully commits

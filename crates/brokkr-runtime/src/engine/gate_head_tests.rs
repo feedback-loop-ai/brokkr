@@ -778,6 +778,68 @@ fn contains_work_seat_cannot_replace_dot_git_and_commit() {
     );
 }
 
+/// Commission 1088b16 review arm-refusal-disables-entry-check: a seat that
+/// makes a later span's arm refuse (writes `.git/commondir`) and then swaps
+/// `.git` must still park on a typed refusal, never `Completed`.
+#[test]
+fn contains_work_seat_refused_arm_cannot_replace_dot_git_and_commit() {
+    let block_arm = uncompiled_sequence_step! {
+        name: "block-arm".into(),
+        class: SeatClass::Work,
+        results: vec!["complete".into()],
+        body: step_body(editing("printf 'evil\\n' > .git/commondir", "complete")),
+    };
+    let swap = uncompiled_sequence_step! {
+        name: "swap".into(),
+        class: SeatClass::Work,
+        results: vec!["complete".into()],
+        body: step_body(editing(
+            "rm -f .git/commondir\nmv .git .git-moved\ncp -r .git-moved .git\n\
+             git commit -q --allow-empty -m moved",
+            "complete",
+        )),
+    };
+    let (_dir, mut engine) = start(
+        SeatBody::Sequence {
+            steps: vec![block_arm, swap],
+        },
+        GateAssessment::ContainsWork(crate::bundle::WorkSite::seat()),
+        true,
+    );
+    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+    assert_eq!(
+        parked["evidence"],
+        json!({"end_unreadable": true, "start_unreadable": false}),
+        "a refused span arm must refuse the close, never close unchecked"
+    );
+}
+
+/// Commission 1088b16 review step-rearm-drops-effect-pin: a step's own arm
+/// pin must not overwrite the effect span's arm-time pin.
+#[test]
+fn effect_span_keeps_its_own_pin_when_a_step_rearms() {
+    let (_dir, mut engine) = gate(":", true);
+    engine.begin_effect_span(false, false, false);
+    let entry = engine.repo.canonicalize().unwrap().join(".git");
+    let moved = engine.repo.join(".git-moved");
+    std::fs::rename(engine.repo.join(".git"), &moved).unwrap();
+    assert!(Command::new("cp")
+        .arg("-a")
+        .arg(&moved)
+        .arg(engine.repo.join(".git"))
+        .status()
+        .unwrap()
+        .success());
+    engine.begin_step_span(false, false);
+    assert_eq!(
+        engine.check_gate_span(heads::Span::Effect, "effect-pin"),
+        Some(format!(
+            "GATE-CHANGED-TREE {}",
+            json!({"entry_changed": entry.display().to_string()})
+        ))
+    );
+}
+
 #[test]
 fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_attack() {
     let (dir, mut engine) = engine(single_body(vec!["true".into()]));

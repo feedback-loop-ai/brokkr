@@ -22,7 +22,7 @@ use thiserror::Error;
 use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
-use super::decide::{candidate_reading, CandidateReading, VerifiedCandidate, VerifiedWitnessCheck};
+use super::decide::{CandidateReading, VerifiedCandidate, VerifiedWitnessCheck};
 use super::dispatch::Dispatch;
 use super::payloads::{into_value, OperatorCommandedPayload};
 use super::{Engine, EngineError};
@@ -263,12 +263,7 @@ impl Engine {
             hook(&self.repo);
         }
         let excludes = self.verified_scratch_excludes();
-        let observed = candidate_reading(
-            &self.repo,
-            excludes,
-            self.hands_boundary(),
-            self.span_pinned(),
-        );
+        let observed = self.live_candidate_reading(excludes);
         let matched = matches!(
             &observed,
             CandidateReading::Verified(live)
@@ -316,12 +311,7 @@ impl Engine {
         state: &RunState,
     ) -> Result<VerifiedCandidate, GateProblem<'a>> {
         let excludes = self.verified_scratch_excludes();
-        let live = candidate_reading(
-            &self.repo,
-            excludes,
-            self.hands_boundary(),
-            self.span_pinned(),
-        );
+        let live = self.live_candidate_reading(excludes);
         let found = match &live {
             CandidateReading::Verified(candidate) => candidate.clone(),
             CandidateReading::Unclean

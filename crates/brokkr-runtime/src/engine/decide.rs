@@ -19,9 +19,11 @@ use serde_json::{json, Map, Value};
 
 use brokkr_hands::hands::HandsBoundary;
 
+use super::heads::SpanPinRef;
 use super::worktree::{
-    git_candidate_scoped, git_dirty_with_excludes_under, read_tree_with_excludes_under_pinned,
-    GitCandidate, GitTrust, PinnedCheckout, TreeReading, Untracked,
+    git_candidate_pinned, git_candidate_scoped, git_dirty_with_excludes_under,
+    read_tree_with_excludes_under_pinned, GitCandidate, GitTrust, PinnedCheckout, TreeReading,
+    Untracked,
 };
 use super::{artifact_failures, artifact_problem, phase_of, Engine, EngineError};
 use crate::bundle::{ExecutableBody, Invocation, Seat, SeatClass, REALM_FACTS};
@@ -172,15 +174,9 @@ impl Engine {
     fn bind_verified_candidate(&self, state: &RunState, phase: &str, payload: &mut Value) {
         let excludes = self.verified_scratch_excludes();
         match self.candidate_duty(phase, payload) {
-            CandidateDuty::Bind => apply_bind_reading(
-                candidate_reading(
-                    &self.repo,
-                    excludes,
-                    self.hands_boundary(),
-                    self.span_pinned(),
-                ),
-                payload,
-            ),
+            CandidateDuty::Bind => {
+                apply_bind_reading(self.live_candidate_reading(excludes), payload)
+            }
             CandidateDuty::Hold => self.hold_to_verified_candidate(phase, state, payload),
             CandidateDuty::None => {}
         }
@@ -311,12 +307,7 @@ impl Engine {
     fn hold_to_verified_candidate(&self, phase: &str, state: &RunState, payload: &mut Value) {
         let check = self.check_verified_witness(phase, state, || {
             let excludes = self.verified_scratch_excludes();
-            candidate_reading(
-                &self.repo,
-                excludes,
-                self.hands_boundary(),
-                self.span_pinned(),
-            )
+            self.live_candidate_reading(excludes)
         });
         apply_witness_check(check, payload);
     }
@@ -664,11 +655,31 @@ pub(super) fn candidate_reading(
     let trust = GitTrust::for_boundary_and_excludes(boundary, excludes);
     candidate_reading_with(
         || match pinned {
-            Some(pinned) if pinned.verify_entry().is_err() => GitCandidate::UnreadableTree,
-            _ => git_candidate_scoped(repo, trust),
+            Some(pinned) => git_candidate_pinned(repo, trust, pinned),
+            None => git_candidate_scoped(repo, trust),
         },
         || read_tree_with_excludes_under_pinned(repo, Untracked::All, excludes, boundary, pinned),
     )
+}
+
+impl Engine {
+    /// The live candidate read through the active span's arm-time checkout
+    /// pin: a refused arm or a replaced entry fails closed instead of reading
+    /// a fresh `.git`.
+    pub(in crate::engine) fn live_candidate_reading(
+        &self,
+        excludes: &[String],
+    ) -> CandidateReading {
+        match self.span_pin() {
+            SpanPinRef::Refused => CandidateReading::Unreadable,
+            SpanPinRef::Pinned(pinned) => {
+                candidate_reading(&self.repo, excludes, self.hands_boundary(), Some(pinned))
+            }
+            SpanPinRef::Unchecked => {
+                candidate_reading(&self.repo, excludes, self.hands_boundary(), None)
+            }
+        }
+    }
 }
 
 fn candidate_reading_with(

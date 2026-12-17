@@ -799,8 +799,18 @@ impl Engine {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
             let span = heads::Span::Effect;
-            if let Some(moved) = self.finish_gate_head_check(span, effect_id, attempt_id.clone())? {
-                return Ok(moved);
+            // A failure outcome whose span could not arm already ends the
+            // span without accepting anything; let its own error be
+            // journaled rather than overwriting it with a gate defect. A
+            // successful close with a refused arm still refuses.
+            let refused_failure = event_type != EventType::EffectSucceeded
+                && matches!(self.span_pin(), heads::SpanPinRef::Refused);
+            if !refused_failure {
+                if let Some(moved) =
+                    self.finish_gate_head_check(span, effect_id, attempt_id.clone())?
+                {
+                    return Ok(moved);
+                }
             }
         }
         let mut payload = self.stamp_covered(event_type, payload);

@@ -531,6 +531,30 @@ fn assert_nothing_shadows_under(label: &str, mounts: &[(String, PathBuf, PathBuf
     }
 }
 
+/// No non-tmpfs bind at or above `target` may follow the bind at `target` in
+/// the argv, because a later mount at or above it shadows it.
+fn assert_bind_not_shadowed(label: &str, mounts: &[(String, PathBuf, PathBuf)], target: &Path) {
+    let Some(at) = mounts
+        .iter()
+        .position(|(flag, _, dest)| flag != "--tmpfs" && dest == target)
+    else {
+        panic!("{label}: no bind at {}: {mounts:?}", target.display());
+    };
+    if let Some((later, _)) = mounts
+        .iter()
+        .enumerate()
+        .skip(at + 1)
+        .find(|(_, (flag, _, dest))| {
+            flag != "--tmpfs" && (*dest == target || target.starts_with(dest))
+        })
+    {
+        panic!(
+            "{label}: mount {later} at or above {} shadows the bind at {at}: {mounts:?}",
+            target.display()
+        );
+    }
+}
+
 /// Commission 1088b16 item 1: the `.git` self bind (and an in-worktree git
 /// dir's self bind) precedes hooks, config, info and direction mounts in the
 /// argv for every checkout layout. Needs no namespace, so it runs in a seat.
@@ -538,6 +562,7 @@ fn assert_nothing_shadows_under(label: &str, mounts: &[(String, PathBuf, PathBuf
 fn git_lockdown_self_bind_precedes_read_only_direction_mounts() {
     primary_self_bind_precedes_direction();
     linked_self_bind_is_a_read_only_self_bind();
+    nested_bare_worktree_gitfile_mounts_after_common_bind();
     separate_git_dir_self_bind_is_a_read_only_self_bind();
     in_worktree_git_dir_self_bind_precedes_direction();
 }
@@ -550,11 +575,9 @@ fn primary_self_bind_precedes_direction() {
     let git_dir = git_dir.canonicalize().unwrap();
     let boxed = build_lockdown_box(&root, &repo, &git_dir, &git_dir).unwrap();
     let mounts = describe_mounts(&boxed);
-    assert_nothing_shadows_under(
-        "primary",
-        &mounts,
-        &repo.canonicalize().unwrap().join(".git"),
-    );
+    let dot_git = repo.canonicalize().unwrap().join(".git");
+    assert_nothing_shadows_under("primary", &mounts, &dot_git);
+    assert_bind_not_shadowed("primary .git", &mounts, &dot_git);
 }
 
 fn linked_self_bind_is_a_read_only_self_bind() {
@@ -596,6 +619,58 @@ fn linked_self_bind_is_a_read_only_self_bind() {
                 && host == &linked.join(".git")),
         "linked worktree .git must be a read-only self bind: {linked_mounts:?}"
     );
+    assert_bind_not_shadowed("linked gitfile", &linked_mounts, &linked.join(".git"));
+    let common = facts.common_dir.unwrap();
+    assert_nothing_shadows_under("linked common", &linked_mounts, &common);
+}
+
+fn nested_bare_worktree_gitfile_mounts_after_common_bind() {
+    use super::private_common_tests::describe_mounts;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (source_repo, _) = init_test_repo(&root.join("source"));
+    std::fs::write(source_repo.join("base.txt"), "base\n").unwrap();
+    assert!(Command::new("git")
+        .current_dir(&source_repo)
+        .args(["add", "base.txt"])
+        .status()
+        .unwrap()
+        .success());
+    box_commit(&source_repo, "base");
+    let bare = root.join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&bare)
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .current_dir(&source_repo)
+        .args(["push", "-q", bare.to_str().unwrap(), "HEAD:refs/heads/main"])
+        .status()
+        .unwrap()
+        .success());
+    let work = bare.join("wt");
+    assert!(Command::new("git")
+        .current_dir(&bare)
+        .args(["worktree", "add", "-q", "--detach"])
+        .arg(&work)
+        .arg("main")
+        .status()
+        .unwrap()
+        .success());
+    let facts = crate::hands::git_facts(&work);
+    let boxed = build_lockdown_box(
+        &root,
+        &work,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let mounts = describe_mounts(&boxed);
+    let work = work.canonicalize().unwrap();
+    assert_bind_not_shadowed("nested bare gitfile", &mounts, &work.join(".git"));
 }
 
 fn separate_git_dir_self_bind_is_a_read_only_self_bind() {
@@ -631,6 +706,9 @@ fn separate_git_dir_self_bind_is_a_read_only_self_bind() {
                 && host == &repo.join(".git")),
         "separate-git-dir gitfile must be a read-only self bind: {sep_mounts:?}"
     );
+    assert_bind_not_shadowed("separate gitfile", &sep_mounts, &repo.join(".git"));
+    let common = facts.common_dir.unwrap().canonicalize().unwrap();
+    assert_nothing_shadows_under("separate common", &sep_mounts, &common);
 }
 
 fn in_worktree_git_dir_self_bind_precedes_direction() {
@@ -659,6 +737,11 @@ fn in_worktree_git_dir_self_bind_precedes_direction() {
     let inside_work = inside_work.canonicalize().unwrap();
     let inside_git = inside_git.canonicalize().unwrap();
     assert_nothing_shadows_under("in-worktree git dir", &inside_mounts, &inside_git);
+    assert_bind_not_shadowed(
+        "in-worktree gitfile",
+        &inside_mounts,
+        &inside_work.join(".git"),
+    );
     assert!(
         inside_mounts
             .iter()
@@ -924,13 +1007,23 @@ def remove():
         return
     print("rmtree", "OK")
 show("rmdir", lambda: os.rmdir(".git"))
+show("unlink-config", lambda: os.unlink(".git/config"))
 remove()
 "#,
     );
     let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
     assert_eq!(ran.exit_code, 0, "{}", ran.render());
     assert_errno(&ran, "rmdir", "EBUSY");
-    assert_errno(&ran, "rmtree", "EBUSY");
+    assert_errno(&ran, "unlink-config", "EBUSY");
+    assert!(
+        !ran.stdout.lines().any(|line| line.trim() == "rmtree OK"),
+        "rm -rf .git must not remove the mountpoint:\n{}",
+        ran.render()
+    );
+    assert!(
+        work.join(".git/config").exists(),
+        "rm -rf .git must leave the repository metadata in place"
+    );
     let after = std::fs::metadata(work.join(".git")).unwrap();
     assert_eq!(
         (before.dev(), before.ino()),

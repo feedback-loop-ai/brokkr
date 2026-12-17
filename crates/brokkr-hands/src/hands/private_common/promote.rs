@@ -14,7 +14,7 @@ use rustix::fs::{open, Mode, OFlags};
 
 use super::errors::{oid_or_absent, staging_failed, KeptStore, StoreError};
 use super::fs_ops::copy_file_nofollow;
-use super::git::{git, git_with_env, git_with_stdin, run_git_with_env};
+use super::git::{git, git_bytes, git_with_env, git_with_stdin, run_git_with_env};
 use super::scope::GitScope;
 use super::store::{
     head_branch, head_symref_target, keep_store, list_run_anchors, other_checkout_on,
@@ -197,7 +197,7 @@ fn promote(
     validate_branch_owner(program, scope, branch)?;
     validate_planned_updates(program, scope, &common, &planned)?;
     let refresh = match branch {
-        Some(_) if store.refresh_index => !content_filter_configured(program, &common)?,
+        Some(_) if store.refresh_index => !refresh_blocked_by_content_filter(program, scope)?,
         _ => false,
     };
     let guard = fetch_to_temp_refs(program, &private, &common, &planned)?;
@@ -506,24 +506,36 @@ impl PreparedIndex {
     }
 }
 
-/// Whether the shared repository config defines any active content filter
-/// (`filter.<name>.clean` or `.process` with a non-empty value). `git` here
-/// uses the scrubbed invocation, so only the repository-local config the
-/// promotion refresh would read is considered.
-fn content_filter_configured(program: &str, common: &str) -> Result<bool, StoreError> {
-    let listed = git(
+/// Whether the promotion's `update-index --refresh` must be skipped: a
+/// worktree-scoped config or an active content filter in the exact
+/// configuration the refresh invocation (`--git-dir <git_dir> --work-tree
+/// <work_tree>`) reads. The check uses the same directories, working tree
+/// and shared classifier as the runtime preflight, so `includeIf.gitdir` and
+/// `extensions.worktreeConfig` cannot make the check and the refresh see
+/// different filters (commission 1088b16 item 2).
+fn refresh_blocked_by_content_filter(program: &str, scope: &GitScope) -> Result<bool, StoreError> {
+    let git_dir = scope.git_dir.to_string_lossy().into_owned();
+    let work_tree = scope.workspace.to_string_lossy().into_owned();
+    let listed = git_bytes(
         program,
-        &["--git-dir", common, "config", "--null", "--list"],
+        &[
+            "--git-dir",
+            &git_dir,
+            "--work-tree",
+            &work_tree,
+            "config",
+            "--show-scope",
+            "--null",
+            "--list",
+        ],
     )?;
-    Ok(listed.split('\0').any(|record| {
-        let Some((key, value)) = record.split_once('\n') else {
-            return false;
-        };
-        let filter = key
-            .strip_prefix("filter.")
-            .is_some_and(|rest| rest.ends_with(".clean") || rest.ends_with(".process"));
-        filter && !value.is_empty()
-    }))
+    if crate::hands::worktree_config_enabled(&listed, true) {
+        return Ok(true);
+    }
+    Ok(!matches!(
+        crate::hands::classify_content_filters(&listed),
+        crate::hands::ContentFilterCheck::Clear
+    ))
 }
 
 /// Stage the merged host worktree index into a temporary copy of the host

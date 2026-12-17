@@ -120,16 +120,24 @@ fn a_git_gone_at_the_ref_transaction_refuses_with_its_step() {
 
 /// Commission 1088b16 item 2: promotion's `update-index --refresh` never
 /// runs a repository-configured clean filter against the live worktree.
-#[test]
-fn promotion_index_refresh_never_runs_a_configured_content_filter() {
-    let pair = LinkedPair::new();
+fn filtered_seat_commit(
+    pair: &LinkedPair,
+    marker_name: &str,
+) -> (SeatGitStore, String, PathBuf, String) {
     let staged = pair.stage(None);
     let wt_store = staged.store_path().join("worktrees/wt-a");
     std::fs::write(pair.wt_a.join(".gitattributes"), "asset.bin filter=z\n").unwrap();
     commit_in_private_wt(&pair.wt_a, &wt_store, "asset.bin", "seat-asset");
     let tip = git_ok(staged.store_path(), &["rev-parse", "refs/heads/branch-a"]);
-    let marker = pair.root.join("promotion-filter-marker");
+    let marker = pair.root.join(marker_name);
     let clean = format!("sh -c 'touch \"{}\"; cat'", marker.display());
+    (staged, tip, marker, clean)
+}
+
+#[test]
+fn promotion_index_refresh_never_runs_a_configured_content_filter() {
+    let pair = LinkedPair::new();
+    let (staged, tip, marker, clean) = filtered_seat_commit(&pair, "promotion-filter-marker");
     git_ok(&pair.main, &["config", "filter.z.clean", &clean]);
 
     let promoted = promote_seat_commits_with("git", staged, &pair.scope)
@@ -145,6 +153,30 @@ fn promotion_index_refresh_never_runs_a_configured_content_filter() {
             .lines()
             .any(|path| path == "asset.bin"),
         "the promoted host index must still contain the seat's file"
+    );
+}
+
+/// Commission 1088b16 review promotion-filter-check-reads-other-config: the
+/// filter check must read the same worktree config the refresh invocation
+/// does, not the shared common directory's config alone.
+#[test]
+fn promotion_refresh_check_reads_the_worktree_config_the_refresh_sees() {
+    let pair = LinkedPair::new();
+    let (staged, tip, marker, clean) = filtered_seat_commit(&pair, "worktree-config-filter-marker");
+    git_ok(&pair.main, &["config", "extensions.worktreeConfig", "true"]);
+    std::fs::write(
+        pair.scope.git_dir.join("config.worktree"),
+        format!("[filter \"z\"]\n\tclean = \"{clean}\"\n"),
+    )
+    .unwrap();
+
+    let promoted = promote_seat_commits_with("git", staged, &pair.scope)
+        .unwrap()
+        .expect("the seat commit must promote");
+    assert_eq!(promoted.to, tip);
+    assert!(
+        !marker.exists(),
+        "promotion index refresh must not run a worktree-configured clean filter"
     );
 }
 

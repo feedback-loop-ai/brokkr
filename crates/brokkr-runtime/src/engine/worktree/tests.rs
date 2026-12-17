@@ -1082,59 +1082,6 @@ fn panel_span_close_refuses_a_replaced_dot_git_entry() {
     );
 }
 
-/// Commission 1088b16 item 2: `read_private` runs the shared content-filter
-/// preflight before its private-index diff read; the configured clean filter
-/// never runs.
-#[test]
-fn read_private_preflights_content_filters_before_private_diff() {
-    use crate::engine::heads::tree::{read_private, PrivateTreeContext};
-    use std::time::{Duration, SystemTime};
-
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("private-filter");
-    std::fs::create_dir(&repo).unwrap();
-    std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
-    let _head = git_commit(&repo, "base");
-    let marker = dir.path().join("private-filter-marker");
-    let clean = format!("sh -c 'touch \"{}\"; cat'", marker.display());
-    assert!(Command::new("git")
-        .current_dir(&repo)
-        .args(["config", "filter.z.clean", &clean])
-        .status()
-        .unwrap()
-        .success());
-    std::fs::write(repo.join(".git/info/attributes"), "* filter=z\n").unwrap();
-    let tracked = std::fs::OpenOptions::new()
-        .write(true)
-        .open(repo.join("tracked.txt"))
-        .unwrap();
-    tracked
-        .set_modified(SystemTime::now() + Duration::from_secs(10))
-        .unwrap();
-
-    let repo = repo.canonicalize().unwrap();
-    let git_dir = repo.join(".git");
-    let index_bytes = std::fs::read(git_dir.join("index")).unwrap();
-    let objects_dir = git_dir.join("objects");
-    let head = git_head(&repo).unwrap();
-    let ctx = PrivateTreeContext {
-        git_dir: &git_dir,
-        common_dir: &git_dir,
-        work_tree: &repo,
-        index_bytes: &index_bytes,
-        objects_dir: &objects_dir,
-        head_oid: &head,
-    };
-    assert!(
-        read_private(&ctx, GitTrust::Ownership).is_none(),
-        "read_private must refuse an active content filter"
-    );
-    assert!(
-        !marker.exists(),
-        "read_private's preflight must prevent the clean filter from running"
-    );
-}
-
 #[test]
 fn adversarial_worktree_config_fsmonitor_layout_refuses_and_never_runs() {
     use std::time::{Duration, SystemTime};
@@ -1403,5 +1350,58 @@ fn separate_git_dir_commondir_refuses_in_pinned_checkout_and_ro_guard() {
     assert!(
         matches!(err, SnapshotError::Pin(GitPinError::PrimaryCommonDir { ref path }) if *path == expected),
         "expected PrimaryCommonDir pin at {expected:?}, got {err:?}"
+    );
+}
+
+/// Commission 1088b16 review candidate-read-ignores-armed-pin: after a span
+/// arms its checkout pin, a nearer `.git` planted inside it must not supply
+/// the candidate head while the tree read stays on the pinned checkout.
+#[test]
+fn candidate_reading_uses_the_armed_pin_not_a_nearer_planted_dot_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("outer");
+    let app = repo.join("pkg").join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("file.txt"), "base\n").unwrap();
+    let outer_head = git_commit(&repo, "base");
+    let pinned = arm_pinned_checkout(&repo, HandsBoundary::Namespace).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&app)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .current_dir(&app)
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "nested"
+        ])
+        .status()
+        .unwrap()
+        .success());
+    let nested_head = git_head(&app).unwrap();
+    assert_ne!(nested_head, outer_head);
+    let reading = crate::engine::decide::candidate_reading(
+        &app,
+        &[],
+        HandsBoundary::Namespace,
+        Some(&pinned),
+    );
+    let crate::engine::decide::CandidateReading::Verified(candidate) = reading else {
+        panic!("expected the pinned checkout's verified candidate, got {reading:?}");
+    };
+    assert_eq!(
+        candidate.head, outer_head,
+        "the candidate head must come from the armed pin, not the planted .git"
     );
 }
