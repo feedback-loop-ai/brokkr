@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use brokkr_core::canonical::sha256_bytes;
-use brokkr_hands::hands::{GitPinTrust, GitPins};
+use brokkr_hands::hands::{classify_content_filters, ContentFilterCheck, GitPinTrust, GitPins};
 use thiserror::Error;
 
 use crate::bundle::Bundle;
@@ -452,13 +452,6 @@ pub(crate) fn verify_repository(repo: &Path, mut cmd: Command) -> Result<(), Sna
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ContentFilterCheck {
-    Clear,
-    Refuse(String),
-    CheckAmbient(BTreeMap<Vec<u8>, Vec<u8>>),
-}
-
 /// Refuse active non-empty `filter.<name>.clean` or `filter.<name>.process`
 /// commands before running any worktree-inspecting Git command so untrusted
 /// content filters never execute in the host engine process and legitimate
@@ -487,51 +480,6 @@ pub(crate) fn refuse_active_content_filters(
             Some(key) => Err(SnapshotError::ContentFilterConfigured { key }),
             None => Ok(()),
         },
-    }
-}
-
-fn filter_driver_name(key: &[u8]) -> Option<&[u8]> {
-    let rest = key.strip_prefix(b"filter.")?;
-    rest.strip_suffix(b".clean")
-        .or_else(|| rest.strip_suffix(b".process"))
-}
-
-fn parse_config_record(record: &[u8]) -> (&[u8], bool) {
-    match record.iter().position(|&b| b == b'\n') {
-        Some(pos) => (&record[..pos], !record[pos + 1..].is_empty()),
-        None => (record, true),
-    }
-}
-
-/// Classify effectively active `filter.<name>.{clean,process}` entries from
-/// `git config --show-scope --null --list` output using raw byte keys, honoring
-/// Git's last-value-wins precedence so a later empty `""` override disables an
-/// earlier command.
-fn classify_content_filters(stdout: &[u8]) -> ContentFilterCheck {
-    let mut effective: BTreeMap<Vec<u8>, (bool, bool)> = BTreeMap::new();
-    let fields: Vec<&[u8]> = stdout.split(|&b| b == 0).collect();
-    for &[scope, record] in fields.as_chunks::<2>().0 {
-        let (key, active) = parse_config_record(record);
-        if filter_driver_name(key).is_some() {
-            let ambient = matches!(scope, b"system" | b"global");
-            effective.insert(key.to_vec(), (active, ambient));
-        }
-    }
-    let mut ambient_drivers: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    for (key, (active, ambient)) in effective {
-        if !active {
-            continue;
-        }
-        let driver = filter_driver_name(&key).expect("filtered above");
-        if !ambient || matches!(driver, b"unspecified" | b"unset" | b"set") {
-            return ContentFilterCheck::Refuse(String::from_utf8_lossy(&key).into_owned());
-        }
-        ambient_drivers.entry(driver.to_vec()).or_insert(key);
-    }
-    if ambient_drivers.is_empty() {
-        ContentFilterCheck::Clear
-    } else {
-        ContentFilterCheck::CheckAmbient(ambient_drivers)
     }
 }
 

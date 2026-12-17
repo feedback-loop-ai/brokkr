@@ -601,8 +601,8 @@ fn planned(
     planned.push((both("--bind-fd", work), Some(Held::Writable)));
     let bundled = step(&["--ro-bind", &at(bundle), "/runtime/bundle"]);
     planned.push((bundled, Some(Held::ReadOnly)));
-    planned.push((both("--ro-bind-fd", &work.join(".git")), None));
     planned.push((both("--bind-fd", common), Some(Held::Writable)));
+    planned.push((both("--ro-bind-fd", &work.join(".git")), None));
     planned.push((step(&["--tmpfs", &at(&common.join("hooks"))]), None));
     planned.push((both("--ro-bind-fd", &common.join("config")), None));
     planned.push((both("--ro-bind-fd", &common.join("info")), None));

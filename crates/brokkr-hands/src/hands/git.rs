@@ -13,7 +13,9 @@ use std::sync::OnceLock;
 
 use crate::process::spawned::output;
 
+mod filter;
 mod pins;
+pub use filter::{classify_content_filters, ContentFilterCheck};
 pub use pins::{expected_git_dirs, refuse_primary_commondir, GitPinError, GitPinTrust, GitPins};
 
 /// What the host knows about the worktree's git that the box must be

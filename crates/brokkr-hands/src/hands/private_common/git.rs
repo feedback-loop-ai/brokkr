@@ -11,6 +11,7 @@ use super::errors::StoreError;
 pub(super) struct GitRun {
     pub(super) ok: bool,
     pub(super) stdout: String,
+    pub(super) stdout_bytes: Vec<u8>,
     pub(super) stderr: String,
 }
 
@@ -26,10 +27,13 @@ pub(super) fn run_git_with_env(
     }
     let out = crate::process::spawned::output(&mut cmd)
         .map_err(|error| could_not_run(program, args, error))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     Ok(GitRun {
         ok: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        stdout,
+        stdout_bytes: out.stdout,
+        stderr,
     })
 }
 
@@ -41,6 +45,16 @@ pub(super) fn git(program: &str, args: &[&str]) -> Result<String, StoreError> {
     git_with_env(program, args, &[])
 }
 
+/// Run `git` and return its raw stdout bytes, for callers that classify a
+/// NUL-delimited configuration listing without lossy UTF-8 decoding.
+pub(super) fn git_bytes(program: &str, args: &[&str]) -> Result<Vec<u8>, StoreError> {
+    let run = run_git_with_env(program, args, &[])?;
+    if !run.ok {
+        return Err(git_failed(args, run.stderr));
+    }
+    Ok(run.stdout_bytes)
+}
+
 pub(super) fn git_with_env(
     program: &str,
     args: &[&str],
@@ -48,10 +62,16 @@ pub(super) fn git_with_env(
 ) -> Result<String, StoreError> {
     let run = run_git_with_env(program, args, envs)?;
     if !run.ok {
-        let (args, stderr) = (owned(args), run.stderr);
-        return Err(StoreError::GitFailed { args, stderr });
+        return Err(git_failed(args, run.stderr));
     }
     Ok(run.stdout)
+}
+
+fn git_failed(args: &[&str], stderr: String) -> StoreError {
+    StoreError::GitFailed {
+        args: owned(args),
+        stderr,
+    }
 }
 
 /// Run `git` with explicit stdin bytes (used for atomic `git update-ref

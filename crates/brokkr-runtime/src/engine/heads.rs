@@ -23,7 +23,10 @@ use brokkr_hands::hands::{GitPinError, GitScope, SeatGitStore, SnapshotError};
 
 use crate::container::ReadOnlyStart;
 
-use super::worktree::{git_head_scoped, resolve_pinned_checkout, GitTrust, PinnedCheckout};
+use super::worktree::{
+    git_head_pinned_trust, git_head_scoped, resolve_checkout_pin, CheckoutError, GitTrust,
+    PinnedCheckout,
+};
 use super::{Engine, EngineError};
 
 pub(crate) mod tree;
@@ -160,9 +163,32 @@ pub(super) struct Spans {
     /// Whether the effect is the protected phase's, whose results
     /// journal the effect's observation.
     pub(super) protected: bool,
-    /// The checkout and `.git` entry identity captured when the latest span
-    /// armed, for every span including work spans and unboxed seats.
-    pinned: Option<PinnedCheckout>,
+    /// The checkout and `.git` entry identity captured when the effect span
+    /// armed, kept after the span closes so the decision that follows reads
+    /// through the same pin (every span, work spans and unboxed seats
+    /// included).
+    effect_pin: SpanPin,
+    /// The checkout and `.git` entry identity captured when the current step
+    /// span armed, so a step never overwrites the effect's own arm-time pin.
+    step_pin: SpanPin,
+}
+
+/// The arm-time checkout pin of a span: pinned, refused at arm time, or none
+/// where the reads are test scripts or no repository existed at arm time.
+#[derive(Debug, Default)]
+enum SpanPin {
+    #[default]
+    Unchecked,
+    Pinned(Box<PinnedCheckout>),
+    Refused,
+}
+
+/// A borrowed view of the active span's arm-time checkout pin.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::engine) enum SpanPinRef<'a> {
+    Unchecked,
+    Pinned(&'a PinnedCheckout),
+    Refused,
 }
 
 /// Which span a head check closes.
@@ -207,13 +233,25 @@ impl Spans {
     pub(super) fn abandon(&mut self) {
         self.effect = SpanStart::default();
         self.step = SpanStart::default();
-        self.pinned = None;
+        self.effect_pin = SpanPin::Unchecked;
+        self.step_pin = SpanPin::Unchecked;
     }
 
     /// Abandon only the current sequence step span (e.g., when a dialect step
     /// ends before running its body).
     pub(super) fn abandon_step(&mut self) {
         self.step = SpanStart::default();
+        self.step_pin = SpanPin::Unchecked;
+    }
+
+    /// The pin of the span currently in force: the active step's while a
+    /// step is armed, otherwise the effect's (kept after it closes).
+    fn active_pin(&self) -> &SpanPin {
+        if matches!(self.step_pin, SpanPin::Unchecked) {
+            &self.effect_pin
+        } else {
+            &self.step_pin
+        }
     }
 
     /// True when the effect-level gate span is currently armed.
@@ -271,6 +309,24 @@ impl Engine {
         }
     }
 
+    /// Read the host repository's HEAD through the active span's arm-time
+    /// checkout pin, refusing when the span's arm was refused.
+    fn host_head(&self) -> Option<String> {
+        match &self.heads {
+            HeadReads::Git { .. } => match self.span_pin() {
+                SpanPinRef::Refused => None,
+                SpanPinRef::Pinned(pinned) => match &self.trees {
+                    TreeReads::Git { trust } => git_head_pinned_trust(&self.repo, *trust, pinned),
+                    #[cfg(test)]
+                    TreeReads::Scripted(_) => None,
+                },
+                SpanPinRef::Unchecked => self.heads.read(&self.repo),
+            },
+            #[cfg(test)]
+            HeadReads::Scripted(_) => self.heads.read(&self.repo),
+        }
+    }
+
     /// Read the active repository HEAD: when a boxed attempt holds a staged
     /// private Git store (and head reads are real Git reads, not test scripts),
     /// inspect the private store's HEAD so sequence gate checks observe
@@ -278,16 +334,17 @@ impl Engine {
     fn current_head(&self) -> Option<String> {
         match self.read_private() {
             Some((_, store)) => store.read_head(),
-            None => self.heads.read(&self.repo),
+            None => self.host_head(),
         }
     }
 
     /// The host repository's tracked tree, whatever store is staged.
     fn host_tree(&self) -> Option<tree::Snapshot> {
         match &self.trees {
-            TreeReads::Git { trust } => match self.spans.pinned.as_ref() {
-                Some(pinned) => tree::read_pinned(&self.repo, *trust, pinned),
-                None => tree::read(&self.repo, *trust),
+            TreeReads::Git { trust } => match self.span_pin() {
+                SpanPinRef::Pinned(pinned) => tree::read_pinned(&self.repo, *trust, pinned),
+                SpanPinRef::Refused => None,
+                SpanPinRef::Unchecked => tree::read(&self.repo, *trust),
             },
             #[cfg(test)]
             TreeReads::Scripted(read) => read(&self.repo),
@@ -300,7 +357,7 @@ impl Engine {
     /// reading is then the host's.
     fn read_host_beside_private(&self) -> Option<HostReading> {
         self.read_private()?;
-        let head = self.heads.read(&self.repo);
+        let head = self.host_head();
         let tree = head.as_ref().and_then(|_| self.host_tree());
         Some(HostReading { head, tree })
     }
@@ -327,18 +384,29 @@ impl Engine {
     }
 
     /// The arm-time checkout pin for the span about to start, armed for
-    /// every span so a close-time reader can refuse a replaced `.git`.
-    fn arm_span_checkout(&self) -> Option<PinnedCheckout> {
+    /// every span so a close-time reader can refuse a replaced `.git`; a
+    /// repository entry that exists but cannot be pinned arms as refused so
+    /// a later swap cannot close unchecked.
+    fn arm_span_checkout(&self) -> SpanPin {
         match &self.trees {
-            TreeReads::Git { trust } => resolve_pinned_checkout(&self.repo, *trust).ok(),
+            TreeReads::Git { trust } => match resolve_checkout_pin(&self.repo, *trust) {
+                Ok(Some(pinned)) => SpanPin::Pinned(Box::new(pinned)),
+                Ok(None) | Err(CheckoutError::Spawn) => SpanPin::Unchecked,
+                Err(CheckoutError::Refused) => SpanPin::Refused,
+            },
             #[cfg(test)]
-            TreeReads::Scripted(_) => None,
+            TreeReads::Scripted(_) => SpanPin::Unchecked,
         }
     }
 
-    /// The checkout pin the current or latest span armed.
-    pub(in crate::engine) fn span_pinned(&self) -> Option<&PinnedCheckout> {
-        self.spans.pinned.as_ref()
+    /// The active span's arm-time checkout pin, for every close-time reader
+    /// to route through.
+    pub(in crate::engine) fn span_pin(&self) -> SpanPinRef<'_> {
+        match self.spans.active_pin() {
+            SpanPin::Pinned(pinned) => SpanPinRef::Pinned(pinned.as_ref()),
+            SpanPin::Refused => SpanPinRef::Refused,
+            SpanPin::Unchecked => SpanPinRef::Unchecked,
+        }
     }
 
     fn read_gate_start(&self) -> GateStart {
@@ -414,29 +482,29 @@ impl Engine {
     /// read-only hashing when `container_ro`, and `protected` says whether
     /// its results journal the effect's observation.
     pub(super) fn begin_effect_span(&mut self, armed: bool, protected: bool, container_ro: bool) {
-        let pinned = self.arm_span_checkout();
-        self.spans.pinned = pinned.clone();
-        let gate = armed.then(|| self.read_gate_start());
-        let container_ro = container_ro.then(|| self.read_container_ro_start());
+        let pin = self.arm_span_checkout();
         self.spans = Spans {
-            effect: SpanStart { gate, container_ro },
+            effect_pin: pin,
             protected,
-            pinned,
             ..Spans::default()
         };
+        let gate = armed.then(|| self.read_gate_start());
+        let container_ro = container_ro.then(|| self.read_container_ro_start());
+        self.spans.effect = SpanStart { gate, container_ro };
     }
 
     /// Begin a sequence step: the previous span's own observation is
     /// spent, the effect's is not, and a `gate` step reads its start head and
     /// tree while any read-only step under `boundary: container` arms full-tree
-    /// read-only hashing.
+    /// read-only hashing. The step arms its own checkout pin, leaving the
+    /// effect's arm-time pin intact for the effect's close.
     pub(super) fn begin_step_span(&mut self, gate: bool, container_ro: bool) {
         self.spans.observed = None;
-        self.spans.pinned = self.arm_span_checkout();
-        self.spans.step = SpanStart {
-            gate: gate.then(|| self.read_gate_start()),
-            container_ro: container_ro.then(|| self.read_container_ro_start()),
-        };
+        let pin = self.arm_span_checkout();
+        self.spans.step_pin = pin;
+        let gate = gate.then(|| self.read_gate_start());
+        let container_ro = container_ro.then(|| self.read_container_ro_start());
+        self.spans.step = SpanStart { gate, container_ro };
     }
 
     /// The accepted head of `effect_id`'s latest span, if that span was
@@ -461,13 +529,28 @@ impl Engine {
             Span::Effect => std::mem::take(&mut self.spans.effect),
             Span::Step => std::mem::take(&mut self.spans.step),
         };
-        if let Some(pinned) = &self.spans.pinned {
-            if let Err(error) = pinned.verify_entry() {
-                return Some(match error {
-                    GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
-                    _ => tree::encode_tree_unreadable(tree::Unreadable::End),
-                });
+        let step_pin = match span {
+            Span::Step => std::mem::take(&mut self.spans.step_pin),
+            Span::Effect => SpanPin::Unchecked,
+        };
+        let pin = match span {
+            Span::Effect => {
+                self.spans.step_pin = SpanPin::Unchecked;
+                &self.spans.effect_pin
             }
+            Span::Step => &step_pin,
+        };
+        match pin {
+            SpanPin::Refused => return Some(tree::encode_tree_unreadable(tree::Unreadable::End)),
+            SpanPin::Pinned(pinned) => {
+                if let Err(error) = pinned.verify_entry() {
+                    return Some(match error {
+                        GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
+                        _ => tree::encode_tree_unreadable(tree::Unreadable::End),
+                    });
+                }
+            }
+            SpanPin::Unchecked => {}
         }
         let observation = match armed.gate {
             Some(GateStart {

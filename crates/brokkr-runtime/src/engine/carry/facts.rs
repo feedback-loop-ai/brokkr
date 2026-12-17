@@ -7,6 +7,7 @@ use brokkr_core::{EventEnvelope, EventType};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use super::super::heads::SpanPinRef;
 use super::super::worktree::{read_tree_under_pinned, TreeReading};
 use super::super::{site_kinds, site_label};
 use super::record::{CarriedEntry, Head, PanelRecord, RetryArgs, Tag};
@@ -345,12 +346,23 @@ impl Engine {
             }
             _ => Vec::new(),
         };
+        let (head, tree) = match self.span_pin() {
+            SpanPinRef::Refused => (None, TreeReading::Refused),
+            SpanPinRef::Pinned(pinned) => (
+                Head::observe_pinned(&self.repo, self.hands_boundary(), Some(pinned)),
+                read_tree_under_pinned(&self.repo, self.hands_boundary(), Some(pinned)),
+            ),
+            SpanPinRef::Unchecked => (
+                Head::observe_under(&self.repo, self.hands_boundary()),
+                read_tree_under_pinned(&self.repo, self.hands_boundary(), None),
+            ),
+        };
         CarryFacts {
             repo: self.repo.clone(),
             shape,
             attempts,
-            head: Head::observe_under(&self.repo, self.hands_boundary()),
-            tree: read_tree_under_pinned(&self.repo, self.hands_boundary(), self.span_pinned()),
+            head,
+            tree,
             visit: state.visits.get(&phase).copied().unwrap_or_default(),
             phase,
             steps,

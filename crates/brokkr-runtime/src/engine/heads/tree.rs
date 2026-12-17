@@ -53,13 +53,13 @@ impl Snapshot {
 
 /// Parameters for reading the tracked tree against a boxed seat's private Git
 /// store without ever letting `git` load box-writable config or `commondir`.
-pub(in crate::engine) struct PrivateTreeContext<'a> {
-    pub(in crate::engine) git_dir: &'a Path,
-    pub(in crate::engine) common_dir: &'a Path,
-    pub(in crate::engine) work_tree: &'a Path,
-    pub(in crate::engine) index_bytes: &'a [u8],
-    pub(in crate::engine) objects_dir: &'a Path,
-    pub(in crate::engine) head_oid: &'a str,
+pub(super) struct PrivateTreeContext<'a> {
+    pub(super) git_dir: &'a Path,
+    pub(super) common_dir: &'a Path,
+    pub(super) work_tree: &'a Path,
+    pub(super) index_bytes: &'a [u8],
+    pub(super) objects_dir: &'a Path,
+    pub(super) head_oid: &'a str,
 }
 
 pub(super) fn read(repo: &Path, trust: GitTrust) -> Option<Snapshot> {
@@ -101,10 +101,7 @@ impl Drop for TempIndexFile {
 /// Read the tracked tree using the private store's index (copied into a
 /// trusted temporary file) and private objects as a read-only alternate while
 /// anchoring `GIT_DIR` / `GIT_COMMON_DIR` on the trusted host repository.
-pub(in crate::engine) fn read_private(
-    ctx: &PrivateTreeContext<'_>,
-    trust: GitTrust,
-) -> Option<Snapshot> {
+pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, trust: GitTrust) -> Option<Snapshot> {
     let index_path =
         std::env::temp_dir().join(format!("brokkr-gate-index-{}.idx", uuid::Uuid::new_v4()));
     let mut file = fs::OpenOptions::new()
@@ -420,36 +417,4 @@ fn show(path: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_incomplete_or_inconsistent_diff_is_unreadable() {
-        for bytes in [
-            &b"missing separator"[..],
-            b":header M\0\0diff --git a/file b/file\n",
-            b":header M\0file\0\0missing patch",
-            b":header T\0file\0\0diff --git a/file b/file\n",
-            b":header M\0file\0\0diff --git a/file b/file\ndiff --git a/extra b/extra\n",
-        ] {
-            assert_eq!(parse(bytes), None, "{bytes:?}");
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let absent = dir.path().join("missing");
-        assert_eq!(read(&absent, GitTrust::Ownership).map(|_| ()), None);
-        assert_eq!(read_flagged_file(dir.path(), b"../outside"), None);
-        assert_eq!(missing(io::ErrorKind::PermissionDenied.into()), None);
-    }
-
-    #[test]
-    fn the_root_is_the_one_line_git_printed() {
-        let dir = tempfile::tempdir().unwrap();
-        let resolved = dir.path().canonicalize().unwrap();
-        let mut line = resolved.as_os_str().as_bytes().to_vec();
-        assert_eq!(worktree_root(dir.path(), Some(&line)), None);
-        line.push(b'\n');
-        assert_eq!(worktree_root(dir.path(), Some(&line)), Some(resolved));
-        assert_eq!(worktree_root(dir.path(), Some(b"missing\n")), None);
-        assert_eq!(worktree_root(dir.path(), None), None);
-    }
-}
+mod tests;

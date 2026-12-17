@@ -313,32 +313,41 @@ fn git(
     workdir: &Path,
 ) -> std::io::Result<Vec<sealed::Beneath>> {
     let mut extra = Vec::new();
-    // The `.git` self bind and an in-worktree git dir's self bind are the
-    // base the read-only directions sit on: a later mount shadows an earlier
-    // one, so they must be emitted BEFORE the hooks tmpfs, config, info and
-    // git_direction_mounts below (commission 1088b16 item 1).
-    git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
     if let Some(private) = sealed.private_common() {
+        // The `.git` self bind and an in-worktree git dir's self bind are the
+        // base the private common store's mounts sit on (commission 1088b16
+        // item 1).
+        git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
         git_private(namespace, protected, sealed, private)?;
         return Ok(extra);
     }
     refuse_commondir_in_primary(&sealed.worktree_path().join(".git"))?;
     let Some(git) = sealed.git() else {
+        git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
         return Ok(extra);
     };
     let common = git.common().path();
     refuse_unsafe_git_at_arm(git.dir().path(), common)?;
-    let worktree = sealed.worktree_path();
-    let inside = common
-        .strip_prefix(worktree)
-        .ok()
-        .map(|rest| workdir.join(rest));
+    // The common directory outside the worktree is the base the `.git` entry
+    // binds sit on: a later mount shadows an earlier one, so when the
+    // worktree sits inside its bare repository this bind must precede the
+    // gitfile self-bind, or it would cover it (commission 1088b16 review
+    // common-bind-shadows-gitfile-when-nested).
     // #1091 ar12, H2: mounted read-write, it is one of the box's generated
     // writable views, scanned and masked as the worktree is.
     if let Some(outside) = sealed.common_outside() {
         protected.exclude(outside)?;
         namespace.mount_in_place(Mount::Bind, outside);
     }
+    // The `.git` self bind and an in-worktree git dir's self bind must be
+    // emitted BEFORE the hooks tmpfs, config, info and git_direction_mounts
+    // below (commission 1088b16 item 1).
+    git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
+    let worktree = sealed.worktree_path();
+    let inside = common
+        .strip_prefix(worktree)
+        .ok()
+        .map(|rest| workdir.join(rest));
     let seen = inside.unwrap_or_else(|| common.to_path_buf());
     namespace.tmpfs(&namespace_join(&namespace_path(&seen), Path::new("hooks")));
     let config = namespace_path(&seen.join("config"));

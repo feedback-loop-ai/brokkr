@@ -70,9 +70,9 @@ use git::git_identity;
 #[cfg(test)]
 use git::parse_git_dirs;
 pub use git::{
-    expected_git_dirs, git_command_for, git_facts, git_facts_for, has_local_git,
-    parse_git_directory, refuse_primary_commondir, safe_directory_value, worktree_config_enabled,
-    GitFacts, GitPinError, GitPinTrust, GitPins,
+    classify_content_filters, expected_git_dirs, git_command_for, git_facts, git_facts_for,
+    has_local_git, parse_git_directory, refuse_primary_commondir, safe_directory_value,
+    worktree_config_enabled, ContentFilterCheck, GitFacts, GitPinError, GitPinTrust, GitPins,
 };
 pub use snapshot::{
     parse_gitfile_target, snapshot_workspace, snapshot_workspace_excluding,

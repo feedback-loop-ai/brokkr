@@ -631,83 +631,69 @@ impl GitEntryIdentity {
     /// The first path whose entry identity changed, or `None` while every
     /// recorded identity still matches.
     fn changed_path(&self) -> Result<Option<PathBuf>, GitPinError> {
-        let meta = match std::fs::symlink_metadata(&self.path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Some(self.path.clone()))
-            }
-            Err(error) => {
-                return Err(GitPinError::Io {
-                    path: self.path.clone(),
-                    kind: error.kind(),
-                    detail: error.to_string(),
-                })
-            }
+        let Some(meta) = self.entry_metadata()? else {
+            return Ok(Some(self.path.clone()));
         };
         if meta.dev() != self.device || meta.ino() != self.inode {
             return Ok(Some(self.path.clone()));
         }
+        if let Some(changed) = self.changed_content()? {
+            return Ok(Some(changed));
+        }
+        self.changed_target_dirs()
+    }
+
+    fn entry_metadata(&self) -> Result<Option<std::fs::Metadata>, GitPinError> {
+        present(&self.path, std::fs::symlink_metadata(&self.path))
+    }
+
+    fn changed_content(&self) -> Result<Option<PathBuf>, GitPinError> {
         if let Some(bytes) = &self.bytes {
-            let (mut file, _) = match open_git_entry(&self.path, false) {
-                Ok(opened) => opened,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(Some(self.path.clone()))
-                }
-                Err(error) => {
-                    return Err(GitPinError::Io {
-                        path: self.path.clone(),
-                        kind: error.kind(),
-                        detail: error.to_string(),
-                    })
-                }
+            let Some((mut file, _)) = present(&self.path, open_git_entry(&self.path, false))?
+            else {
+                return Ok(Some(self.path.clone()));
             };
             let mut now = Vec::new();
             file.read_to_end(&mut now)
-                .map_err(|error| GitPinError::Io {
-                    path: self.path.clone(),
-                    kind: error.kind(),
-                    detail: error.to_string(),
-                })?;
-            if &now != bytes {
-                return Ok(Some(self.path.clone()));
-            }
-        } else if let Some(link) = &self.link {
-            let target = match std::fs::read_link(&self.path) {
-                Ok(target) => target,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(Some(self.path.clone()))
-                }
-                Err(error) => {
-                    return Err(GitPinError::Io {
-                        path: self.path.clone(),
-                        kind: error.kind(),
-                        detail: error.to_string(),
-                    })
-                }
-            };
-            if target.as_os_str().as_encoded_bytes() != link.as_slice() {
-                return Ok(Some(self.path.clone()));
-            }
+                .map_err(|error| entry_io(&self.path, error))?;
+            return Ok((&now != bytes).then(|| self.path.clone()));
         }
+        let Some(link) = &self.link else {
+            return Ok(None);
+        };
+        let Some(target) = present(&self.path, std::fs::read_link(&self.path))? else {
+            return Ok(Some(self.path.clone()));
+        };
+        Ok((target.as_os_str().as_encoded_bytes() != link.as_slice()).then(|| self.path.clone()))
+    }
+
+    fn changed_target_dirs(&self) -> Result<Option<PathBuf>, GitPinError> {
         for (dir, device, inode) in &self.target_dirs {
-            let meta = match std::fs::symlink_metadata(dir) {
-                Ok(meta) => meta,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(Some(dir.clone()))
-                }
-                Err(error) => {
-                    return Err(GitPinError::Io {
-                        path: dir.clone(),
-                        kind: error.kind(),
-                        detail: error.to_string(),
-                    })
-                }
+            let Some(meta) = present(dir, std::fs::symlink_metadata(dir))? else {
+                return Ok(Some(dir.clone()));
             };
             if !meta.is_dir() || meta.dev() != *device || meta.ino() != *inode {
                 return Ok(Some(dir.clone()));
             }
         }
         Ok(None)
+    }
+}
+
+/// `Ok(None)` when the entry is absent, keeping the path the I/O error names.
+fn present<T>(path: &Path, result: std::io::Result<T>) -> Result<Option<T>, GitPinError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(entry_io(path, error)),
+    }
+}
+
+fn entry_io(path: &Path, error: std::io::Error) -> GitPinError {
+    GitPinError::Io {
+        path: path.to_path_buf(),
+        kind: error.kind(),
+        detail: error.to_string(),
     }
 }
 
