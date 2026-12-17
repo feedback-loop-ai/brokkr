@@ -17,6 +17,7 @@ mod connection;
 mod cooldown_sql;
 pub(crate) mod dispatch_sql;
 mod fence_sql;
+pub mod fixtures;
 pub use fence_sql::MultiTargetProxy;
 mod lock_table;
 mod realm_sql;

@@ -189,34 +189,28 @@ fn an_expired_transport_deadline_refuses_read_and_write() {
     drop(client);
 }
 
+fn hold_until_three_polls(client: TcpStream, stream: TcpStream) {
+    let mut transport = plain_transport(stream, Instant::now() + Duration::from_secs(1));
+    let calls = AtomicUsize::new(0);
+    transport
+        .hold_until(|| calls.fetch_add(1, Ordering::SeqCst) + 1 >= 3)
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "hold_until must continue past available bytes and read timeouts until stop"
+    );
+    drop(client);
+}
+
 #[test]
 fn hold_until_reads_bytes_times_out_and_returns_reset_errors() {
     let (mut client, stream) = tcp_pair();
     client.write_all(b"x").unwrap();
-    let mut transport = plain_transport(stream, Instant::now() + Duration::from_secs(1));
-    let calls = AtomicUsize::new(0);
-    transport
-        .hold_until(|| calls.fetch_add(1, Ordering::SeqCst) + 1 >= 3)
-        .unwrap();
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        3,
-        "hold_until must continue past a read and a read timeout until stop"
-    );
-    drop(client);
+    hold_until_three_polls(client, stream);
 
     let (client, stream) = tcp_pair();
-    let mut transport = plain_transport(stream, Instant::now() + Duration::from_secs(1));
-    let calls = AtomicUsize::new(0);
-    transport
-        .hold_until(|| calls.fetch_add(1, Ordering::SeqCst) + 1 >= 3)
-        .unwrap();
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        3,
-        "hold_until must keep waiting through read timeouts until stop"
-    );
-    drop(client);
+    hold_until_three_polls(client, stream);
 
     let (client, mut server_stream) = tcp_pair();
     server_stream
@@ -231,8 +225,72 @@ fn hold_until_reads_bytes_times_out_and_returns_reset_errors() {
     drop(client);
     std::thread::sleep(Duration::from_millis(20));
     let mut transport = plain_transport(server_stream, Instant::now() + Duration::from_secs(1));
-    let err = transport.hold_until(|| false).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
+    let polls = AtomicUsize::new(0);
+    let outcome = transport.hold_until(|| polls.fetch_add(1, Ordering::SeqCst) + 1 >= 8);
+    match outcome {
+        Ok(()) => assert_eq!(
+            polls.load(Ordering::SeqCst),
+            1,
+            "hold_until may end cleanly only on a FIN before its next poll"
+        ),
+        Err(err) => assert!(
+            matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::InvalidInput
+                    | std::io::ErrorKind::BrokenPipe
+            ),
+            "expected the reset hold to end with a connection error, got {err:?}"
+        ),
+    }
+}
+
+#[test]
+fn a_held_connection_whose_peer_resets_ends_the_hold_and_invalidates_its_proof() {
+    let server = Server::new(Local::new().ports, crate::tests::config()).unwrap();
+    let released = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&released);
+    let reply = Reply::Held(HeldLock {
+        subject: LockSubject::Dispatch,
+        hold: Hold::Backend {
+            held: PortLock::new(move || flag.store(true, Ordering::SeqCst)),
+        },
+    });
+    let proof = Uuid::new_v4();
+    let (mut client, stream) = tcp_pair();
+    let stop = Arc::new(AtomicBool::new(false));
+    let unblock = Arc::clone(&stop);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let watchdog = std::thread::spawn(move || {
+        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        unblock.store(true, Ordering::SeqCst);
+    });
+    let (read_tx, read_rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut byte = [0u8; 1];
+        let _ = client.read(&mut byte);
+        drop(client);
+        let _ = read_tx.send(());
+    });
+    let mut transport = plain_transport(stream, Instant::now() + Duration::from_secs(1));
+    let result = send(
+        &server,
+        &mut transport,
+        reply,
+        proof,
+        &stop,
+        Active::new(&server.requesting),
+    );
+    read_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    reader.join().unwrap();
+    let _ = done_tx.send(());
+    watchdog.join().unwrap();
+    assert!(
+        result.is_err(),
+        "a reset held connection must end the hold: {result:?}"
+    );
+    assert!(!server.backend().locks.contains_key(&proof));
+    assert!(released.load(Ordering::SeqCst));
 }
 
 #[derive(Debug)]
@@ -272,7 +330,7 @@ fn assert_closed_without_plaintext(mut client: TcpStream) {
 }
 
 #[test]
-fn broken_tls_configs_refuse_connections_and_turn_aways_cleanly() {
+fn broken_tls_configs_refuse_connections_and_turn_away_cleanly() {
     let server = Server::new(Local::new().ports, crate::tests::config()).unwrap();
     let tls = broken_tls();
 

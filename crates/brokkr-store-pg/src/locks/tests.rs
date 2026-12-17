@@ -5,6 +5,22 @@ use crate::error::PgError;
 use crate::test_support::{sample_manifest, MockPgServer};
 use crate::{PgCoordinationStore, PgStore};
 
+/// Unwrap `error` as the PostgreSQL error wrapped in a store I/O error.
+pub(crate) fn pg_error(error: &StoreError) -> &PgError {
+    match error {
+        StoreError::Io(io) => io
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<PgError>())
+            .expect("store error wraps a PgError"),
+        other => panic!("expected a store error wrapping PgError, got {other:?}"),
+    }
+}
+
+/// Assert that `error` wraps a PostgreSQL server error with `sqlstate`.
+pub(crate) fn assert_pg_server_error(error: &StoreError, sqlstate: &str) {
+    assert_eq!(pg_error(error).sqlstate(), Some(sqlstate), "{error:?}");
+}
+
 #[test]
 fn pg_error_session_loss_classification_and_conversion() {
     assert!(PgError::ConnectionClosed.is_session_lost());
@@ -195,7 +211,6 @@ fn pg_peer_fence_serializes_new_holder_until_after_commit() {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    use brokkr_store::ports::{ClaimOutcome, ClaimRequest, Judgement};
     use brokkr_store::NewEntry;
 
     struct ReleaseGate(Arc<(Mutex<(bool, bool)>, Condvar)>);
@@ -221,20 +236,13 @@ fn pg_peer_fence_serializes_new_holder_until_after_commit() {
             "2026-12-14T00:00:00Z",
         )
         .unwrap();
-    let claimed = store
-        .claim_next(
-            &ClaimRequest {
-                worker: "w1",
-                generation: gen1,
-                now: "2026-12-14T00:00:01Z",
-            },
-            &mut |_| Judgement::Admit,
-        )
-        .unwrap();
-    assert!(matches!(claimed, ClaimOutcome::Claimed(c) if c.id == entry));
-    store
-        .queue_link_port(entry, "w1", gen1, "run-fence", "link")
-        .unwrap();
+    crate::session_tests::claim_and_link_pg_entry(
+        &store,
+        entry,
+        gen1,
+        "run-fence",
+        "2026-12-14T00:00:01Z",
+    );
 
     let PortLockOutcome::Acquired(dispatch_lock) = store.try_lock_dispatch().unwrap() else {
         panic!("expected dispatch lock");
@@ -437,11 +445,8 @@ fn bump_lock_fence_missing_row_is_a_protocol_error() {
     let err = store.try_lock_run("run-missing-fence").unwrap_err();
     assert!(
         matches!(
-            err,
-            StoreError::Io(ref io)
-                if io.get_ref().and_then(|s| s.downcast_ref::<PgError>()).is_some_and(
-                    |pg| matches!(pg, PgError::Protocol(msg) if msg.contains("missing lock fence epoch row"))
-                )
+            pg_error(&err),
+            PgError::Protocol(msg) if msg.contains("missing lock fence epoch row")
         ),
         "{err:?}"
     );
@@ -463,16 +468,7 @@ fn non_inverting_route_transaction_maps_begin_failure() {
     let err =
         crate::locks::run_with_non_inverting_routes(&client, &srv.config(), &routes, |_| Ok(()))
             .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            StoreError::Io(ref io)
-                if io.get_ref().and_then(|s| s.downcast_ref::<PgError>()).is_some_and(
-                    |pg| matches!(pg, PgError::Server { sqlstate, .. } if sqlstate == "57P01")
-                )
-        ),
-        "{err:?}"
-    );
+    assert_pg_server_error(&err, "57P01");
 }
 
 #[test]

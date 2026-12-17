@@ -514,19 +514,13 @@ fn hard_link_added_during_dispatch_acquisition_refuses_holder() {
 
 #[test]
 fn symlink_alias_retargeted_during_dispatch_acquisition_refuses_holder() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = dir.path().join("a.db");
-    let b = dir.path().join("b.db");
-    let alias = dir.path().join("alias.db");
-    drop(Store::open(&a).unwrap());
+    let (_dir, _a, b, alias) = crate::journal_alias::aliased_journals();
     let mut store_b = Store::open(&b).unwrap();
     let _held_b = take_dispatch(&mut store_b).unwrap().unwrap();
-    std::os::unix::fs::symlink(&a, &alias).unwrap();
 
     let mut store_alias = Store::open(&alias).unwrap();
     let refused = take_dispatch_with(&mut store_alias, |sidecar| {
-        std::fs::remove_file(&alias).unwrap();
-        std::os::unix::fs::symlink(&b, &alias).unwrap();
+        crate::journal_alias::retarget_alias(&alias, &b);
         crate::lock_file::opened(rustix::fs::CWD, sidecar)
     });
     assert!(

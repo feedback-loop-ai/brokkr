@@ -265,10 +265,9 @@ fn schema_alter_clears_zero_cooldowns_with_default_and_schema_checks() {
 
 #[test]
 fn proxy_closes_a_client_when_its_target_is_unreachable() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let proxy = MultiTargetProxy::start(vec![closed_port]);
+    // Port 0 is never a listening TCP port, so no other test can rebind it
+    // between the proxy starting and its connect attempt.
+    let proxy = MultiTargetProxy::start(vec![0]);
     let mut client = TcpStream::connect(("127.0.0.1", proxy.port)).unwrap();
     client
         .set_read_timeout(Some(Duration::from_secs(2)))

@@ -69,6 +69,19 @@ fn pair() -> [String; 2] {
     ["a".repeat(32), "b".repeat(32)]
 }
 
+fn refuse_after_failed_probe() -> impl Fn(usize, usize, bool) -> Answer + Send + Sync + 'static {
+    let checks = Arc::new(AtomicUsize::new(0));
+    move |_, _, write| {
+        if write {
+            Answer::Refuse(Some(1))
+        } else if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+            Answer::Ok(128)
+        } else {
+            Answer::Disconnect
+        }
+    }
+}
+
 #[test]
 fn a_new_bound_or_another_disconnect_cannot_disprove_a_commit() {
     for repeat_reset in [false, true] {
@@ -151,17 +164,7 @@ fn singleton_refusals_report_the_bound_when_the_peer_supplies_one() {
 #[test]
 fn a_singleton_refusal_ignores_a_failed_probe_and_reports_the_advertised_bound() {
     let single = vec!["s".repeat(32)];
-    let checks = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&checks);
-    let (result, accepted) = sync_with_peer(&single, move |_, _, write| {
-        if write {
-            Answer::Refuse(Some(1))
-        } else if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-            Answer::Ok(128)
-        } else {
-            Answer::Disconnect
-        }
-    });
+    let (result, accepted) = sync_with_peer(&single, refuse_after_failed_probe());
     let err = result.unwrap_err();
     assert!(
         matches!(
@@ -179,17 +182,7 @@ fn a_singleton_refusal_ignores_a_failed_probe_and_reports_the_advertised_bound()
 #[test]
 fn a_multi_run_refusal_propagates_a_failed_probe_for_the_whole_suffix() {
     let runs = pair();
-    let checks = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&checks);
-    let (result, accepted) = sync_with_peer(&runs, move |_, _, write| {
-        if write {
-            Answer::Refuse(Some(1))
-        } else if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-            Answer::Ok(128)
-        } else {
-            Answer::Disconnect
-        }
-    });
+    let (result, accepted) = sync_with_peer(&runs, refuse_after_failed_probe());
     assert_sync_transport_err(&result.unwrap_err());
     assert!(accepted.is_empty());
 }

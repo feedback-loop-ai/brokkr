@@ -431,6 +431,7 @@ impl MultiTargetProxy {
                     thread::sleep(Duration::from_millis(2));
                     continue;
                 };
+                // BSD/macOS accept() inherits the listener's O_NONBLOCK; restore blocking.
                 client.set_nonblocking(false).expect("blocking proxy conn");
                 let target_port = queue.pop_front().unwrap_or(fallback);
                 let target = SocketAddr::from(([127, 0, 0, 1], target_port));

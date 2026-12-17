@@ -1510,26 +1510,14 @@ fn pg_derived_cooldown_bump_failure_on_event_link_is_reported() {
     use brokkr_store::ports::extract_cooldowns;
 
     use crate::fence::OwnedEventLogLink;
-    use crate::{PgClient, PgError};
+    use crate::PgClient;
 
     let wait = sealed_env(
         "run-cd-link",
         2,
         ZERO_HASH,
         EventType::EffectFailed,
-        json!({
-            "effect_id": "fx-1",
-            "error": "rate limited",
-            "waits": [{
-                "provider": "openai",
-                "route": "responses",
-                "until": "2027-01-16T00:00:00Z",
-                "words": "limited",
-                "retry_after_seconds": 30,
-                "seconds": 30,
-                "rounds": 1
-            }]
-        }),
+        crate::test_support::fixtures::rate_limited_wait_payload(),
         "2026-12-10T00:00:01Z",
     );
     let derived = extract_cooldowns(std::slice::from_ref(&wait)).unwrap();
@@ -1546,14 +1534,7 @@ fn pg_derived_cooldown_bump_failure_on_event_link_is_reported() {
     };
     let err = crate::coordination::apply_derived_tx(&mut tx, Some(&link), "run-cd-link", &derived)
         .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            StoreError::Io(ref io)
-                if io.get_ref().and_then(|s| s.downcast_ref::<PgError>()).is_some_and(|pg| matches!(pg, PgError::Server { sqlstate, .. } if sqlstate == "57P01"))
-        ),
-        "{err:?}"
-    );
+    crate::locks::tests::assert_pg_server_error(&err, "57P01");
 }
 
 #[test]

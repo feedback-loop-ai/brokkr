@@ -28,7 +28,8 @@ use super::{
     ClaimRequest, CooldownApply, CooldownBatch, Judge, PortLock, PortLockOutcome,
 };
 
-mod delegate;
+pub(super) mod delegate;
+pub(super) mod delegate_cooldowns;
 mod target;
 
 pub(super) use delegate::{delegate_port_ops, delegate_sqlite_coordination_common};

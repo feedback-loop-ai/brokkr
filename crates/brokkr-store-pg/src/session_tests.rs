@@ -49,13 +49,38 @@ fn pg_schema_v4_migrates_cleanly_to_v6_and_refuses_read_only_before_upgrade() {
     let _rw_ok = PgStore::connect(&srv.config()).unwrap();
 }
 
+/// Claim `entry` under `gen1` as `w1` and link it to `run_id`.
+pub(crate) fn claim_and_link_pg_entry(
+    store: &PgStore,
+    entry: brokkr_store::EntryId,
+    gen1: brokkr_store::Generation,
+    run_id: &str,
+    now: &str,
+) {
+    use brokkr_store::ports::{ClaimOutcome, ClaimRequest, CoordinationStore, Judgement};
+    let claimed = store
+        .claim_next(
+            &ClaimRequest {
+                worker: "w1",
+                generation: gen1,
+                now,
+            },
+            &mut |_| Judgement::Admit,
+        )
+        .unwrap();
+    assert!(matches!(claimed, ClaimOutcome::Claimed(c) if c.id == entry));
+    store
+        .queue_link_port(entry, "w1", gen1, run_id, "link")
+        .unwrap();
+}
+
 fn link_pg_entry(
     store: &PgStore,
     gen1: brokkr_store::Generation,
     payload: &str,
     run_id: &str,
 ) -> brokkr_store::EntryId {
-    use brokkr_store::ports::{ClaimOutcome, ClaimRequest, CoordinationStore, Judgement};
+    use brokkr_store::ports::CoordinationStore;
     use brokkr_store::{EntryState, NewEntry};
 
     let entry = store
@@ -68,20 +93,7 @@ fn link_pg_entry(
             "2026-12-15T00:00:00Z",
         )
         .unwrap();
-    let claimed = store
-        .claim_next(
-            &ClaimRequest {
-                worker: "w1",
-                generation: gen1,
-                now: "2026-12-15T00:00:01Z",
-            },
-            &mut |_| Judgement::Admit,
-        )
-        .unwrap();
-    assert!(matches!(claimed, ClaimOutcome::Claimed(c) if c.id == entry));
-    store
-        .queue_link_port(entry, "w1", gen1, run_id, "link")
-        .unwrap();
+    claim_and_link_pg_entry(store, entry, gen1, run_id, "2026-12-15T00:00:01Z");
     assert_eq!(
         store.queue_entry(entry).unwrap().state,
         EntryState::Claimed {
