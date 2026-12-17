@@ -242,17 +242,23 @@ fn assert_consumes_whole_request_before_reply(serve: impl FnOnce(TcpStream) + Se
         "the server replied before consuming the whole request: {early:?}"
     );
     client.write_all(&body.as_bytes()[512..]).unwrap();
-    client
-        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-        .unwrap();
-    let mut response = Vec::new();
-    client.read_to_end(&mut response).unwrap();
+    let response = read_reply(&mut client);
     assert!(
         response.starts_with(b"HTTP/1.1 413 "),
         "{}",
         String::from_utf8_lossy(&response)
     );
     serving.join().unwrap();
+}
+
+/// Reads the server's whole reply, waiting at most two seconds for each read.
+fn read_reply(client: &mut TcpStream) -> Vec<u8> {
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let mut response = Vec::new();
+    client.read_to_end(&mut response).unwrap();
+    response
 }
 
 #[test]
@@ -282,11 +288,7 @@ fn a_bare_413_server_leaves_a_truncated_request_unanswered() {
         )
         .unwrap();
     client.shutdown(Shutdown::Write).unwrap();
-    client
-        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-        .unwrap();
-    let mut response = Vec::new();
-    client.read_to_end(&mut response).unwrap();
+    let response = read_reply(&mut client);
     assert!(
         response.is_empty(),
         "{}",
