@@ -12,6 +12,8 @@ use super::*;
 mod git_signed_fixture;
 #[path = "../../../../../tests/support/separate_git_dir.rs"]
 mod separate_git_dir;
+#[path = "../../../../../tests/support/git_lazy_fetch_fixture.rs"]
+mod lazy_fetch_fixture;
 
 fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
     Output {
@@ -146,6 +148,12 @@ fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
             OsString::from("--unified=40"),
         ),
         (OsString::from("GIT_EXTERNAL_DIFF"), OsString::from("false")),
+        (OsString::from("GIT_SSH"), OsString::from("/bin/false")),
+        (OsString::from("GIT_SSH_COMMAND"), OsString::from("/bin/false")),
+        (OsString::from("GIT_ASKPASS"), OsString::from("/bin/false")),
+        (OsString::from("GIT_PROXY_COMMAND"), OsString::from("/bin/false")),
+        (OsString::from("GIT_NO_LAZY_FETCH"), OsString::from("0")),
+        (OsString::from("GIT_ALLOW_PROTOCOL"), OsString::from("ext")),
         (OsString::from("GIT_DIR"), OsString::from("/nonexistent")),
         (
             OsString::from("GIT_CONFIG_GLOBAL"),
@@ -185,6 +193,8 @@ fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
         Some(OsStr::new("/dev/null"))
     )));
     assert!(iso_envs.contains(&(OsStr::new("GIT_ATTR_NOSYSTEM"), Some(OsStr::new("1")))));
+    assert!(iso_envs.contains(&(OsStr::new("GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")))));
+    assert!(iso_envs.contains(&(OsStr::new("GIT_ALLOW_PROTOCOL"), Some(OsStr::new("")))));
     for dropped in [
         "GIT_CONFIG",
         "GIT_CONFIG_PARAMETERS",
@@ -193,6 +203,10 @@ fn scrubbed_git_command_strips_ambient_git_vars_and_pins_options() {
         "GIT_CONFIG_VALUE_0",
         "GIT_DIFF_OPTS",
         "GIT_EXTERNAL_DIFF",
+        "GIT_SSH",
+        "GIT_SSH_COMMAND",
+        "GIT_ASKPASS",
+        "GIT_PROXY_COMMAND",
         "GIT_DIR",
         "GIT_CONFIG_SYSTEM",
         "GIT_TEST_ASSUME_DIFFERENT_OWNER",
@@ -252,6 +266,8 @@ fn host_global_scope_keeps_host_config_drops_test_owner_and_disables_system_attr
     )));
     assert!(host_envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("0")))));
     assert!(host_envs.contains(&(OsStr::new("GIT_ATTR_NOSYSTEM"), Some(OsStr::new("1")))));
+    assert!(host_envs.contains(&(OsStr::new("GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")))));
+    assert!(host_envs.contains(&(OsStr::new("GIT_ALLOW_PROTOCOL"), Some(OsStr::new("")))));
     for dropped in ["GIT_CONFIG", "GIT_DIR", "GIT_TEST_ASSUME_DIFFERENT_OWNER"] {
         assert!(
             !host_envs.iter().any(|(k, _)| *k == OsStr::new(dropped)),
@@ -681,4 +697,43 @@ fn shared_invocation_pins_credential_helper_and_protocol_transport() {
         "protocol.allow=never must deny the file transport: {:?}",
         remote.stderr
     );
+}
+
+#[test]
+fn shared_invocation_pins_no_lazy_fetch_and_no_transport_protocol() {
+    for (name, variant) in [
+        ("ext", lazy_fetch_fixture::LazyFetchVariant::Ext),
+        (
+            "helper",
+            lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let trust = GitPinTrust::Namespace;
+        let pins = GitPins::resolve(&fx.repo, trust).unwrap();
+        let out = git_command_for(&pins, trust)
+            .args(["log", "-1", "--format=%B", &fx.deleted_commit])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "{variant:?}: a read of a missing promised object must fail"
+        );
+        assert!(
+            !fx.marker.exists(),
+            "{variant:?}: shared invocation ran the repository transport"
+        );
+        // Control: without the shared environment pins, the same repository
+        // config runs the transport program on the same read.
+        let _ = isolated_git_command(
+            &fx.repo,
+            &["log", "-1", "--format=%B", &fx.deleted_commit],
+            None,
+        );
+        assert!(
+            fx.marker.exists(),
+            "{variant:?}: control repository config must run the marker"
+        );
+    }
 }

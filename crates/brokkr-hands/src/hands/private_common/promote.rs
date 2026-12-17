@@ -14,7 +14,7 @@ use rustix::fs::{open, Mode, OFlags};
 
 use super::errors::{oid_or_absent, staging_failed, KeptStore, StoreError};
 use super::fs_ops::copy_file_nofollow;
-use super::git::{git, git_with_stdin, run_git_with_env};
+use super::git::{git, git_with_env, git_with_stdin, run_git_with_env};
 use super::scope::GitScope;
 use super::store::{
     head_branch, head_symref_target, keep_store, list_run_anchors, other_checkout_on,
@@ -376,10 +376,12 @@ fn fetch_to_temp_refs<'a>(
     let mut fetch_args: Vec<&str> = vec![
         "--git-dir",
         common,
-        // The shared invocation denies every transport by default; the
-        // promotion fetch reads this run's own engine-created private store
-        // over the local file transport only, never a repository-configured
-        // remote.
+        // The shared invocation denies every transport by default through
+        // `GIT_ALLOW_PROTOCOL=`; the promotion fetch reads this run's own
+        // engine-created private store over the local file transport only,
+        // never a repository-configured remote. The environment variable
+        // outranks repository config, so the single allowed protocol is
+        // passed as environment beside the config pin.
         "-c",
         "protocol.file.allow=always",
         "-c",
@@ -397,7 +399,11 @@ fn fetch_to_temp_refs<'a>(
         private,
     ];
     fetch_args.extend(refspecs.iter().map(String::as_str));
-    git(program, &fetch_args)?;
+    git_with_env(
+        program,
+        &fetch_args,
+        &[("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new("file"))],
+    )?;
     Ok(guard)
 }
 
