@@ -1253,44 +1253,41 @@ fn grok_pre_spawn_refuses_seat_secret_bindings_that_replace_engine_configuration
             Path::new("/engine/brokkr"),
         )
         .unwrap();
-    let seat = LaunchFixture::pin_seat();
-    let input = json!({"scratch_dir": fixture.root.path().join("scratch")});
-    let ctx = launch_ctx(
-        "fake-grok",
-        &seat,
-        fixture.workdir.to_str().unwrap(),
-        &input,
-    );
+    let scratch_input = json!({"scratch_dir": fixture.root.path().join("scratch")});
+    let pin = LaunchFixture::pin_seat();
+    let workdir_str = fixture.workdir.to_str().unwrap();
+    let base_ctx = launch_ctx("fake-grok", &pin, workdir_str, &scratch_input);
     // `GROK_HOME` is not staged in `plan.env`, so only the `GROK_` prefix rule
     // refuses it; `XAI_API_KEY` and the measured provider credentials bind the
     // displacing-name table.
-    for name in [
-        "HOME",
+    let refused_vars = [
         "GROK_HOME",
         "GROK_CLAUDE_HOOKS_ENABLED",
+        "HOME",
         "XDG_CONFIG_HOME",
         "XAI_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "ANTHROPIC_API_KEY",
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME",
         "OTEL_EXPORTER_OTLP_ENDPOINT",
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-    ] {
-        let bad = LaunchContext {
+    ];
+    for var in refused_vars {
+        let with_refused = LaunchContext {
             secrets: crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
-                name,
+                var,
                 "bound-value",
             )]),
-            ..ctx.clone()
+            ..base_ctx.clone()
         };
+        let expected_msg = format!("grok cannot bind the configuration variable {var}");
         assert!(
             matches!(
-                GrokDriver.pre_spawn_check(&plan, &bad),
-                Err(DriverError::MaskedGrok(ref words))
-                    if words == &format!("grok cannot bind the configuration variable {name}")
+                GrokDriver.pre_spawn_check(&plan, &with_refused),
+                Err(DriverError::MaskedGrok(ref words)) if words == &expected_msg
             ),
-            "{name}"
+            "{var}"
         );
     }
     let allowed = LaunchContext {
@@ -1298,7 +1295,7 @@ fn grok_pre_spawn_refuses_seat_secret_bindings_that_replace_engine_configuration
             "SEAT_TURN_SECRET",
             "grok-secret-value",
         )]),
-        ..ctx
+        ..base_ctx
     };
     GrokDriver.pre_spawn_check(&plan, &allowed).unwrap();
 }
