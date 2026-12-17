@@ -741,15 +741,7 @@ fn inherit_fd(
 /// Run a file-fed harness in a scratch-built environment with the seat's
 /// declared bound secrets and stdin at /dev/null.
 pub(crate) fn spawn_null_clean(target: CleanCommand<'_>) -> Result<FedChild, Unstarted> {
-    let builder =
-        harness_command_clean(target.command, target.workdir, target.env, target.bindings)?;
-    let (child, stderr) = spawn_draining_builder(
-        builder,
-        Stdio::null(),
-        Stdio::piped(),
-        spawn_stderr_thread,
-        Hints::Apply,
-    )?;
+    let (child, stderr) = spawn_draining_clean(target)?;
     let pid = child_pid(&child);
     Ok(FedChild::new(
         child,
@@ -758,6 +750,44 @@ pub(crate) fn spawn_null_clean(target: CleanCommand<'_>) -> Result<FedChild, Uns
         ChildKillGate::new(pid),
         pid,
     ))
+}
+
+/// A declared secret binding refused because its name would displace an
+/// engine-owned isolation or harness configuration variable (decision 0012
+/// layer 3; decision 0071 ruling 5).
+#[derive(Debug, thiserror::Error)]
+#[error("{harness} cannot bind the configuration variable {name}")]
+pub(crate) struct BindingConflict {
+    harness: &'static str,
+    name: String,
+}
+
+/// Refuse a declared binding that would displace an engine-owned isolation or
+/// harness configuration variable: an `XDG_*` base directory, a name under one
+/// of the harness's configuration `prefixes`, or a key already staged in the
+/// clean `env` other than `key` (the driver's own declared auth name). Every
+/// harness whose spawn environment is engine-built calls this from
+/// `pre_spawn_check` before its probe and turn.
+pub(crate) fn refuse_config_bindings(
+    harness: &'static str,
+    bindings: &[secret::BoundSecret],
+    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
+    prefixes: &[&str],
+    key: Option<&str>,
+) -> Result<(), BindingConflict> {
+    for binding in bindings {
+        let name = binding.name();
+        if name.starts_with("XDG_")
+            || prefixes.iter().any(|prefix| name.starts_with(*prefix))
+            || (env.contains_key(name) && Some(name) != key)
+        {
+            return Err(BindingConflict {
+                harness,
+                name: name.to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn harness_command_clean(

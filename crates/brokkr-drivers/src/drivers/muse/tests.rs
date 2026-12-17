@@ -835,7 +835,7 @@ fn muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal()
 set -eu
 if [ "$1" = --version ]; then echo "muse 1.4.28"; exit 0; fi
 if [ "$1" = export ]; then
-    printf '%s' "${{MUSE_TURN_SECRET:-unset}}" > export-env.txt
+    printf '%s' "${{SEAT_TURN_SECRET:-unset}}" > export-env.txt
     cp export.json "$5"; exit 0
 fi
 if [ -f fail400 ]; then
@@ -843,7 +843,7 @@ if [ -f fail400 ]; then
     cat err400.ndjson
     exit 1
 fi
-printf '%s' "${{MUSE_TURN_SECRET:-unset}}" > turn-env.txt
+printf '%s' "${{SEAT_TURN_SECRET:-unset}}" > turn-env.txt
 cp decisions.jsonl "$HOME/decisions.jsonl"
 d="$XDG_DATA_HOME/muse/sessions/2026/12/13/{UPDATED_SESSION}"
 mkdir -p "$d"
@@ -857,7 +857,7 @@ cat stream.ndjson
     let input = json!({"workdir": root, "scratch_dir": root.join("scratch")});
     let bindings = [
         binding("NOTE", "note.txt"),
-        binding("MUSE_TURN_SECRET", "muse-secret-value"),
+        binding("SEAT_TURN_SECRET", "muse-secret-value"),
     ];
     let ctx = LaunchContext {
         secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),

@@ -301,10 +301,12 @@ fn opencode_bindings_cannot_replace_configuration() {
         ("HOME".into(), "owned".into()),
     ]);
     for name in ["OPENCODE_TEST_MODE", "XDG_DATA_HOME", "HOME"] {
-        assert!(matches!(
-            check_bindings(&[binding(name, "value")], &env, key),
-            Err(TurnError::Binding(found)) if found == name
-        ));
+        assert_eq!(
+            check_bindings(&[binding(name, "value")], &env, key)
+                .unwrap_err()
+                .to_string(),
+            format!("opencode cannot bind the configuration variable {name}")
+        );
     }
     check_bindings(
         &[binding(key, "value"), binding("TOKEN", "value")],

@@ -626,6 +626,49 @@ fn b5_missing_credential_returns_typed_pre_session_refusal() {
 }
 
 #[test]
+fn muse_pre_spawn_refuses_seat_secret_bindings_that_replace_engine_configuration() {
+    let (dir, input) = temp_home();
+    let root = dir.path();
+    let seat = pinned_seat();
+    let ctx = launch_ctx("fake-muse", &seat, root.to_str().unwrap(), &input);
+    let plan = stage_test_plan(&ctx, root, Vec::new());
+    let ready = Launch::Ready(Box::new(plan));
+    for name in [
+        "HOME",
+        "MUSE_PERMISSION_PROFILE_FAIL_OPEN",
+        "TBH_MANAGED_HOOKS_PATH",
+        "XDG_CONFIG_HOME",
+    ] {
+        let bad = LaunchContext {
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
+                name,
+                "bound-value",
+            )]),
+            ..ctx.clone()
+        };
+        assert!(
+            matches!(
+                MuseDriver.pre_spawn_check(&ready, &bad),
+                Err(DriverError::MaskedMuse(ref words))
+                    if words == &format!("muse cannot bind the configuration variable {name}")
+            ),
+            "{name}"
+        );
+    }
+    let allowed = LaunchContext {
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
+            "SEAT_TURN_SECRET",
+            "muse-secret-value",
+        )]),
+        ..ctx
+    };
+    MuseDriver.pre_spawn_check(&ready, &allowed).unwrap();
+    MuseDriver
+        .pre_spawn_check(&Launch::MissingCredential, &allowed)
+        .unwrap();
+}
+
+#[test]
 fn b1_non_object_json_and_bad_record_types_refuse() {
     let (_, id, _) = synth_audit_fixture();
     let mut f = Fold::default();

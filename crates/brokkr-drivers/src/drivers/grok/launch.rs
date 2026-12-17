@@ -344,7 +344,7 @@ fn environment(home: &Path, temp: &Path) -> BTreeMap<String, OsString> {
     env
 }
 
-fn masked(error: impl std::fmt::Display, ctx: &LaunchContext<'_>) -> DriverError {
+pub(super) fn masked(error: impl std::fmt::Display, ctx: &LaunchContext<'_>) -> DriverError {
     let message = match ctx.input.get("phase").and_then(serde_json::Value::as_str) {
         Some(seat) => format!("seat '{seat}': {error}"),
         None => error.to_string(),

@@ -8,7 +8,9 @@ use serde_json::{json, Map, Value};
 use thiserror::Error;
 
 use super::escapes::without_ansi;
-use super::spawn::{spawn_fed_clean, ConcludeError, Unstarted};
+use super::spawn::{
+    refuse_config_bindings, spawn_fed_clean, BindingConflict, ConcludeError, Unstarted,
+};
 use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
 use super::stream_turn::{plain, streamed_lines, Line, Turn};
@@ -93,8 +95,6 @@ pub(crate) enum TurnError {
         kind: ResultEntryKind,
         after: Option<WarmMismatch>,
     },
-    #[error("opencode cannot bind the configuration variable {0}")]
-    Binding(String),
     #[error(transparent)]
     Launch(#[from] LaunchError),
     #[error(transparent)]
@@ -461,17 +461,8 @@ pub(crate) fn check_bindings(
     bindings: &[secret::BoundSecret],
     env: &std::collections::BTreeMap<String, std::ffi::OsString>,
     key: &str,
-) -> Result<(), TurnError> {
-    for binding in bindings {
-        let name = binding.name();
-        if name.starts_with("OPENCODE_")
-            || name.starts_with("XDG_")
-            || (env.contains_key(name) && name != key)
-        {
-            return Err(TurnError::Binding(name.into()));
-        }
-    }
-    Ok(())
+) -> Result<(), BindingConflict> {
+    refuse_config_bindings("opencode", bindings, env, &["OPENCODE_"], Some(key))
 }
 
 fn answer(fold: Fold, pin: &Pin, bindings: &[secret::BoundSecret]) -> Invocation {

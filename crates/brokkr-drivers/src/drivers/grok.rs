@@ -10,7 +10,7 @@ use crate::{
     adapters::{
         escapes::plain_evidence,
         lost,
-        spawn::{spawn_null_clean, CleanCommand},
+        spawn::{refuse_config_bindings, spawn_null_clean, CleanCommand},
         stderr::StderrEnd,
         step::Emitted,
         stream_turn::streamed_lines,
@@ -55,6 +55,16 @@ impl HarnessDriver for GrokDriver {
         _probe: bool,
     ) -> Result<Self::Plan, DriverError> {
         launch::Plan::build(ctx)
+    }
+
+    fn pre_spawn_check(
+        &self,
+        plan: &Self::Plan,
+        ctx: &LaunchContext<'_>,
+    ) -> Result<(), DriverError> {
+        let bindings = ctx.secrets.current();
+        refuse_config_bindings("grok", &bindings, &plan.env, &["GROK_"], None)
+            .map_err(|conflict| launch::masked(conflict, ctx))
     }
 
     fn version_probe_target<'a>(

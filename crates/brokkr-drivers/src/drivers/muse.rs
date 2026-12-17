@@ -14,7 +14,9 @@ use serde_json::{json, Map, Value};
 
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTarget};
 use crate::adapters::escapes::without_ansi;
-use crate::adapters::spawn::{spawn_fed_clean, ConcludeError, FedChild, Hints, Unstarted};
+use crate::adapters::spawn::{
+    refuse_config_bindings, spawn_fed_clean, ConcludeError, FedChild, Hints, Unstarted,
+};
 use crate::adapters::stderr::StderrEnd;
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::stream_turn::{streamed_lines, Line, Turn};
@@ -127,6 +129,19 @@ impl HarnessDriver for MuseDriver {
             Err(launch::Error::Credential(_)) => Ok(Launch::MissingCredential),
             Err(error) => Err(masked(error, &ctx.secrets.current())),
         }
+    }
+
+    fn pre_spawn_check(
+        &self,
+        launch: &Self::Plan,
+        ctx: &LaunchContext<'_>,
+    ) -> Result<(), DriverError> {
+        let Launch::Ready(plan) = launch else {
+            return Ok(());
+        };
+        let bindings = ctx.secrets.current();
+        refuse_config_bindings("muse", &bindings, &plan.env, &["MUSE_", "TBH_"], None)
+            .map_err(|conflict| masked(conflict, &bindings))
     }
 
     fn execute(

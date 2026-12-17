@@ -1222,14 +1222,14 @@ fn grok_execute_binds_declared_seat_secret_into_turn_child_env() {
     let fixture = LaunchFixture::new();
     let script = concat!(
         "#!/bin/sh\n",
-        "printf '%s' \"${GROK_TURN_SECRET:-unset}\" > secret-env.txt\n",
+        "printf '%s' \"${SEAT_TURN_SECRET:-unset}\" > secret-env.txt\n",
         "exit 1\n",
     );
     let (result, events) = execute_script_with_bindings(
         &fixture,
         "fake-grok-secret",
         script,
-        vec![binding("GROK_TURN_SECRET", "grok-secret-value")],
+        vec![binding("SEAT_TURN_SECRET", "grok-secret-value")],
     );
     let err = result.err().expect("an empty failing turn refuses");
     assert!(
@@ -1242,6 +1242,50 @@ fn grok_execute_binds_declared_seat_secret_into_turn_child_env() {
         fs::read_to_string(fixture.workdir.join("secret-env.txt")).unwrap(),
         "grok-secret-value"
     );
+}
+
+#[test]
+fn grok_pre_spawn_refuses_seat_secret_bindings_that_replace_engine_configuration() {
+    let fixture = LaunchFixture::new();
+    let plan = fixture
+        .stage(
+            &["-m", MODEL, "--reasoning-effort", "high"],
+            Path::new("/engine/brokkr"),
+        )
+        .unwrap();
+    let seat = LaunchFixture::pin_seat();
+    let input = json!({"scratch_dir": fixture.root.path().join("scratch")});
+    let ctx = launch_ctx(
+        "fake-grok",
+        &seat,
+        fixture.workdir.to_str().unwrap(),
+        &input,
+    );
+    for name in ["HOME", "GROK_CLAUDE_HOOKS_ENABLED", "XDG_CONFIG_HOME"] {
+        let bad = LaunchContext {
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
+                name,
+                "bound-value",
+            )]),
+            ..ctx.clone()
+        };
+        assert!(
+            matches!(
+                GrokDriver.pre_spawn_check(&plan, &bad),
+                Err(DriverError::MaskedGrok(ref words))
+                    if words == &format!("grok cannot bind the configuration variable {name}")
+            ),
+            "{name}"
+        );
+    }
+    let allowed = LaunchContext {
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
+            "SEAT_TURN_SECRET",
+            "grok-secret-value",
+        )]),
+        ..ctx
+    };
+    GrokDriver.pre_spawn_check(&plan, &allowed).unwrap();
 }
 
 #[test]
