@@ -170,6 +170,8 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-hands/src/hands/git.rs", "has_local_git", "read_dir(", "operated repository's `<repo>/.git` dir, peeked for non-emptiness to bound Git upward discovery (#1570): no run state's folder"),
     ("brokkr-hands/src/hands/git.rs", "is_usable_empty_git_home", "read_dir(", "owner-only 0500 `/tmp/brokkr-git-home-<uid>` dir, verified empty before use as isolated engine Git `HOME`/`XDG_CONFIG_HOME`: no run state's folder"),
     ("brokkr-hands/src/hands/git/pins.rs", "open_git_entry", "OpenOptions", "the checkout's physical `.git` entry opened once with `O_NONBLOCK` and `O_NOFOLLOW` to classify and read it before any engine Git read: no run state's folder"),
+    ("brokkr-hands/src/hands/git/direction.rs", "walk", "read_dir(", "the pinned Git and common directories' direction-bearing metadata walked at arm and close: no run state's folder"),
+    ("brokkr-hands/src/hands/git/direction.rs", "open_no_follow", "OpenOptions", "a direction-bearing file inside the pinned Git and common directories opened with `O_NOFOLLOW` to digest it: no run state's folder"),
     ("brokkr-hands/src/hands/namespace/identity.rs", "generate", "openat(", "a server box's identity file, made in the identity tree's held descriptor: a file, not a folder"),
     ("brokkr-hands/src/hands/namespace/sources.rs", "handle", "openat(", "a sealed mount source re-observed in its held parent: what a box mounts, which the masks keep from every run state's roots"),
     ("brokkr-hands/src/hands/namespace/sources/host.rs", "mount_table", "File::open(", "/proc/self/mountinfo: no run state's folder"),

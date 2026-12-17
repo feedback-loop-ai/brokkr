@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fs::Metadata;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,11 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::pins::GitPinError;
+
+/// How a walk asks a directory entry what it is: the production call is
+/// `symlink_metadata`, and the `_with` seam lets a test supply a vanished
+/// or unreadable entry deterministically.
+type MetadataReader<'a> = &'a dyn Fn(&Path) -> std::io::Result<Metadata>;
 
 /// The most direction-bearing entries a pinned tree may carry. A repository
 /// with an ordinary object/ref/log layout has only tens of entries here
@@ -74,7 +80,7 @@ enum DirectionKind {
     Directory,
     Regular,
     Symlink,
-    Special(u32),
+    Special(u64),
 }
 
 /// Every non-volatile entry under the pinned git and common directories.
@@ -88,6 +94,15 @@ impl DirectionManifest {
     /// Observe the manifest of `roots`, refusing with a typed error past
     /// [`DIRECTION_ENTRY_LIMIT`] and never following a symlink.
     pub(super) fn observe(roots: &[&Path]) -> Result<Self, GitPinError> {
+        Self::observe_with(roots, &|path| std::fs::symlink_metadata(path))
+    }
+
+    /// Observe the manifest of `roots` through `read_meta`, the closure seam
+    /// whose production call is `symlink_metadata`.
+    pub(super) fn observe_with(
+        roots: &[&Path],
+        read_meta: MetadataReader<'_>,
+    ) -> Result<Self, GitPinError> {
         let mut unique: Vec<PathBuf> = Vec::new();
         for root in roots {
             unique.push(root.to_path_buf());
@@ -103,7 +118,7 @@ impl DirectionManifest {
         }
         let mut entries = BTreeMap::new();
         for root in &kept {
-            walk(root, Scope::Admin, &mut entries)?;
+            walk(root, Scope::Admin, &mut entries, read_meta)?;
         }
         Ok(Self {
             roots: kept,
@@ -197,6 +212,7 @@ fn walk(
     dir: &Path,
     scope: Scope,
     entries: &mut BTreeMap<PathBuf, DirectionEntry>,
+    read_meta: MetadataReader<'_>,
 ) -> Result<(), GitPinError> {
     let read = std::fs::read_dir(dir).map_err(|error| observe_error(dir, error))?;
     let mut children: Vec<PathBuf> = Vec::new();
@@ -209,7 +225,14 @@ fn walk(
         let Some(name) = path.file_name() else {
             continue;
         };
-        let meta = std::fs::symlink_metadata(&path).map_err(|error| observe_error(&path, error))?;
+        // An entry listed before an ordinary Git write renamed it away (for
+        // example its transient `index.lock`) is not in the tree now: skip
+        // it instead of turning a concurrent write into an observation race.
+        let meta = match read_meta(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(observe_error(&path, error)),
+        };
         let file_type = meta.file_type();
         // Skip the allow-listed subtrees without descending: Git reads none
         // of them as configuration, a program, or a path to another
@@ -242,7 +265,7 @@ fn walk(
                     link: None,
                 },
             )?;
-            walk(&path, child_scope(scope, name), entries)?;
+            walk(&path, child_scope(scope, name), entries, read_meta)?;
         } else if file_type.is_file() {
             let digest = file_digest(&path)?;
             record(
@@ -259,7 +282,7 @@ fn walk(
                 entries,
                 path,
                 DirectionEntry {
-                    kind: DirectionKind::Special((meta.mode() & libc::S_IFMT) as u32),
+                    kind: DirectionKind::Special(u64::from(meta.mode()) & u64::from(libc::S_IFMT)),
                     digest: None,
                     link: None,
                 },

@@ -1215,3 +1215,43 @@ fn verify_entry_refuses_nearer_dot_git_between_operated_directory_and_toplevel()
     std::fs::remove_dir_all(&parent_entry).unwrap();
     pins.verify_entry().unwrap();
 }
+
+/// Commission 1088b17 item 1 / returned verify: a directory entry that
+/// vanishes between the directory listing and its metadata read — Git's
+/// transient `*.lock` while another process refreshes the index — is skipped
+/// instead of failing the observation; an entry whose metadata cannot be read
+/// for another reason still refuses with the typed I/O error.
+#[test]
+fn direction_manifest_skips_a_vanished_entry_and_refuses_an_unreadable_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    let vanished = git.join("info/vanished");
+    std::fs::write(&vanished, "gone\n").unwrap();
+    let read_meta = |path: &std::path::Path| -> std::io::Result<std::fs::Metadata> {
+        if path == vanished {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        }
+        std::fs::symlink_metadata(path)
+    };
+    let manifest = super::direction::DirectionManifest::observe_with(&[&git], &read_meta).unwrap();
+    std::fs::remove_file(&vanished).unwrap();
+    manifest.verify().unwrap();
+
+    let unreadable = git.join("info/unreadable");
+    std::fs::write(&unreadable, "denied\n").unwrap();
+    let denied = |path: &std::path::Path| -> std::io::Result<std::fs::Metadata> {
+        if path == unreadable {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
+        std::fs::symlink_metadata(path)
+    };
+    assert!(matches!(
+        super::direction::DirectionManifest::observe_with(&[&git], &denied),
+        Err(GitPinError::Io {
+            path,
+            kind: std::io::ErrorKind::PermissionDenied,
+            ..
+        }) if path == unreadable
+    ));
+}

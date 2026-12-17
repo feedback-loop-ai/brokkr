@@ -1567,7 +1567,7 @@ fn container_workspace_scratch_false_catches_work_forge_dirs_modes_and_git_hooks
         ("plant-empty-dir", "planted/sub"),
         ("chmod-file", "src/lib.rs"),
         ("chmod-dir", "src"),
-        ("plant-hook", "[git-worktree]/hooks/pre-commit"),
+        ("plant-hook", ".git/hooks/pre-commit"),
     ] {
         run_review_mutation_case(action, expected_path);
     }
