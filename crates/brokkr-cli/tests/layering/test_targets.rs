@@ -382,7 +382,9 @@ fn own_profile_refusal(debug_assertions: bool) -> Option<&'static str> {
 /// stderr carries progress, so only a failed run or a missing executable is
 /// an error.
 fn built_it(package: &Package) -> Result<PathBuf, String> {
-    let output = Command::new(env!("CARGO"))
+    let cargo = PathBuf::from(env!("CARGO"));
+    let mut command = Command::new(&cargo);
+    command
         .args([
             "test",
             "--locked",
@@ -394,7 +396,15 @@ fn built_it(package: &Package) -> Result<PathBuf, String> {
             "--test",
             "it",
         ])
-        .current_dir(workspace())
+        .current_dir(workspace());
+    // Compile with the compiler that built this gate's own binary so the
+    // list is that build's, and a rustup proxy never needs a writable
+    // toolchain home to resolve it.
+    let rustc = cargo.with_file_name("rustc");
+    if rustc.is_file() {
+        command.env("RUSTC", rustc);
+    }
+    let output = command
         .output()
         .map_err(|error| format!("cargo could not run: {error}"))?;
     if !output.status.success() {
