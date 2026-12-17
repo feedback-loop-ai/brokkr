@@ -4,8 +4,25 @@
 //! holder's readout.
 
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use super::JournalArgs;
+
+#[derive(clap::Args)]
+#[group(skip)]
+pub(crate) struct DispatchTarget {
+    #[command(flatten)]
+    pub(crate) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)).
+    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
+    #[arg(long, value_name = "TARGET")]
+    pub(crate) store: Option<String>,
+    /// Operator-side secrets store for HTTP store tokens (default: workspace
+    /// store if it exists, else host store if it exists, else
+    /// .brokkr/state/secrets.env or .forge/secrets.env).
+    #[arg(long)]
+    pub(crate) secrets_file: Option<PathBuf>,
+}
 
 #[derive(clap::Args)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -24,11 +41,7 @@ pub(crate) struct DispatchArgs {
     )]
     pub(crate) every: u64,
     #[command(flatten)]
-    pub(crate) journal: JournalArgs,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
-    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
-    #[arg(long, value_name = "TARGET")]
-    pub(crate) store: Option<String>,
+    pub(crate) target: DispatchTarget,
     #[command(subcommand)]
     pub(crate) command: Option<DispatchCmd>,
 }
@@ -57,11 +70,7 @@ pub(crate) enum DispatchCmd {
 #[group(skip)]
 pub(crate) struct DriveArgs {
     #[command(flatten)]
-    pub(crate) journal: JournalArgs,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`).
-    /// Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL`.
-    #[arg(long, value_name = "TARGET")]
-    pub(crate) store: Option<String>,
+    pub(crate) target: DispatchTarget,
     /// The queue entry whose run is driven.
     #[arg(long)]
     pub(crate) entry: i64,
@@ -72,19 +81,19 @@ pub(crate) struct DriveArgs {
 
 #[derive(clap::Args)]
 #[group(skip)]
-pub(crate) struct SetBoundArgs {
-    /// The bound: counted refusals of one entry before it is held.
-    pub(crate) bound: NonZeroU32,
-    /// Why the bound is set, journaled with it.
-    #[arg(long)]
-    pub(crate) reason: String,
+pub(crate) struct StatusArgs {
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
 }
 
 #[derive(clap::Args)]
 #[group(skip)]
-pub(crate) struct StatusArgs {
+pub(crate) struct SetBoundArgs {
+    /// The bound: counted refusals of one entry before it is held.
+    pub(crate) bound: NonZeroU32,
+    /// Why the bound is set, journaled with it.
+    #[arg(long)]
+    pub(crate) reason: String,
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
 }

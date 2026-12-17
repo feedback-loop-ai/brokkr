@@ -564,3 +564,14 @@ pub enum QueueRefusal {
     )]
     Carried(Claim, Vec<String>),
 }
+
+impl QueueRefusal {
+    /// A route is still cooling at the time of a fenced append.
+    pub fn start_held(run_id: &str, provider: &str, route: &str) -> Self {
+        Self::StartHeld(Box::new(UnwrittenHold {
+            run_id: run_id.to_owned(),
+            provider: provider.to_owned(),
+            route: route.to_owned(),
+        }))
+    }
+}

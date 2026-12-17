@@ -472,6 +472,7 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::InvalidPath(_)
         | StoreError::ForeignDatabase { .. }
         | StoreError::UnsafeRunId(_)
+        | StoreError::UnsupportedTopology(_)
         | StoreError::Io(_)
         | StoreError::ProviderWait(_)
         | StoreError::CooldownFieldOutOfRange { .. }
@@ -483,6 +484,8 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::InvalidManifest { .. }
         | StoreError::DivergentEventLog { .. }
         | StoreError::ProjectionLag { .. }
+        | StoreError::FencedAppendRolledBack { .. }
+        | StoreError::FencedAppendLanded { .. }
         | StoreError::TokenCountOutOfRange(..)
         | StoreError::AlreadyAcknowledged { .. }
         | StoreError::SeatTree(_)
@@ -496,7 +499,14 @@ pub(super) fn lasting(error: &StoreError) -> bool {
         | StoreError::RunIdUnnameable(_)
         | StoreError::RunIdTooLong { .. }
         | StoreError::RunExists(_)
-        | StoreError::RunNotFound(_) => false,
+        | StoreError::RunNotFound(_)
+        | StoreError::HardLinkRefused { .. }
+        | StoreError::JournalIdentityChanged(_)
+        | StoreError::SplitSessionUnsupported
+        | StoreError::RunLockHeld
+        | StoreError::MultipleRunSessions
+        | StoreError::LockLost
+        | StoreError::CommitIndeterminate(_) => false,
     }
 }
 

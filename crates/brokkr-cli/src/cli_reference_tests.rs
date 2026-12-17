@@ -329,8 +329,7 @@ fn reference() -> String {
          only when the workspace journal is there, and otherwise takes the id \
          literally and refuses `latest`. Every verb also takes clap's own `-h`/`--help`, \
          and `brokkr` itself `-V`/`--version`; the tables leave them out.\n\n\
-         The verbs nest under fourteen roots: decision 0113's twelve, \
-         decision 0119's `completions` and decision 0116's `orders`. The flat \
+         The verbs nest under fifteen roots, including `serve` for journal owners. The flat \
          root names 0.16 to 0.18 kept as hidden aliases no longer parse. \
          Internal engine verbs (`driver`, \
          `hands`, `bridge`, `broker`, `fake-driver`) are hidden from this page; \
@@ -819,7 +818,7 @@ const NAMED_NOT_RUN: [&str; 15] = [
     "bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr",
     "bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json",
     "nix profile install github:feedback-loop-ai/brokkr",
-    "for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-protocol              \
+    "for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-store-http brokkr-protocol              \
      brokkr-hands brokkr-drivers brokkr-view brokkr-runtime              \
      brokkr-bridge brokkr-cli; do",
     "cargo install --path crates/brokkr-cli",
@@ -1793,5 +1792,49 @@ fn a_documented_command_that_clap_refuses_is_named() {
     assert_eq!(
         refusals_in("doc.md", "```sh\ncd repo && brokkr runs inspect --bogus\n```\n"),
         ["doc.md:2: `cd repo && brokkr runs inspect --bogus`: error: unexpected argument '--bogus' found"]
+    );
+}
+
+#[test]
+fn every_store_verb_declares_secrets_file_and_serve_refuses_it_at_parse() {
+    use clap::CommandFactory;
+
+    // `serve` takes its journal from --store and its tokens from --tokens,
+    // and declares --secrets-file only to refuse it at parse (see
+    // `verbs::serve::tests::serve_refuses_secrets_file_at_parse`).
+    fn visit(
+        cmd: &clap::Command,
+        path: &str,
+        missing: &mut Vec<String>,
+        serve_declares_secrets: &mut bool,
+    ) {
+        let has_store = cmd
+            .get_arguments()
+            .any(|arg| arg.get_long() == Some("store"));
+        let has_secrets = cmd
+            .get_arguments()
+            .any(|arg| arg.get_long() == Some("secrets-file"));
+        if path == "brokkr serve" {
+            *serve_declares_secrets = has_secrets;
+        } else if has_store && !has_secrets {
+            missing.push(path.to_owned());
+        }
+        for sub in cmd.get_subcommands() {
+            let next = format!("{path} {}", sub.get_name());
+            visit(sub, &next, missing, serve_declares_secrets);
+        }
+    }
+
+    let root = Cli::command();
+    let mut missing = Vec::new();
+    let mut serve_declares_secrets = false;
+    visit(&root, "brokkr", &mut missing, &mut serve_declares_secrets);
+    assert!(
+        missing.is_empty(),
+        "every --store verb except serve must accept --secrets-file, missing on: {missing:?}"
+    );
+    assert!(
+        serve_declares_secrets,
+        "serve must declare --secrets-file so parse can refuse it with a typed reason"
     );
 }

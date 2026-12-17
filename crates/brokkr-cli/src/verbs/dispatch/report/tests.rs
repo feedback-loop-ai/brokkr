@@ -227,7 +227,7 @@ fn a_spawn_failures_resume_command_parses_as_the_shell_splits_it() {
     };
     let (entry, seq) = claim.parts();
     assert_eq!(
-        (args.entry, args.claim, args.journal.db.as_deref()),
+        (args.entry, args.claim, args.target.journal.db.as_deref()),
         (entry.0, seq, Some(db.as_path()))
     );
 }
@@ -270,7 +270,7 @@ fn an_ending_names_every_reconciled_run_its_driver_did_not_reach() {
         db,
         claim,
         mut _held,
-        ..
+        dir: _dir,
     } = one_claim("{}");
     let (store, dispatcher) = &mut _held;
     // Each claim linked to its run before the next is taken, as the

@@ -538,3 +538,26 @@ fn pg_worktree_by_path_finds_legacy_non_canonical_alias_row_and_preserves_remove
         assert_eq!(store.worktree_by_path(&utf8_tree).unwrap(), Some(rec_utf8));
     }
 }
+
+#[test]
+fn worktree_state_check_matches_the_postgres_catalog_and_refuses_a_changed_value() {
+    // pg_get_constraintdef prints casts on text literals, even when the
+    // table was originally created with untyped string constants.
+    let catalog = "CHECK (((state = 'active'::text) OR (state = 'removed'::text)))";
+    let key = (
+        "brokkr_worktrees".into(),
+        "brokkr_worktrees_state_chk".into(),
+    );
+    let srv = start_seeded_pg(|db| {
+        db.override_check_defs.insert(key.clone(), catalog.into());
+    });
+    PgStore::connect_read_only(&srv.config()).unwrap();
+    srv.db
+        .lock()
+        .unwrap()
+        .override_check_defs
+        .insert(key, catalog.replace("removed", "deleted"));
+    assert!(
+        matches!(PgStore::connect_read_only(&srv.config()), Err(crate::PgError::IncompatibleSchema(message)) if message.contains("brokkr_worktrees_state_chk"))
+    );
+}

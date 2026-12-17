@@ -42,6 +42,7 @@ use time::OffsetDateTime;
 use crate::bundle::ENGINE_VERSION;
 use crate::engine::EngineError;
 use crate::lock_file;
+use crate::lock_identity::LockIdentity;
 
 /// The directory the run locks stand in, named after the journal.
 pub(crate) const DIRECTORY: &str = ".runs";
@@ -79,6 +80,29 @@ pub enum RunLockError {
         run_id: String,
         holder: Option<Holder>,
     },
+    /// The SQLite journal file has more than one hard link (`st_nlink > 1`),
+    /// which gives each name its own WAL and can corrupt the database
+    /// (decision 0156 ruling 7).
+    #[error(
+        "run lock: {}",
+        brokkr_store::StoreError::HardLinkRefused {
+            path: path.clone(),
+            links: *links,
+        }
+    )]
+    HardLinkRefused { path: PathBuf, links: u64 },
+    /// The journal changed identity while taking the run lock (decision 0156
+    /// ruling 7).
+    #[error(
+        "run lock: {}",
+        brokkr_store::StoreError::JournalIdentityChanged(.0.clone())
+    )]
+    JournalIdentityChanged(PathBuf),
+    /// The journal path could not be probed for hard links or canonical
+    /// identity (for example, `EACCES`, `ENOTDIR`, or a symlink cycle); fail
+    /// closed without falling back.
+    #[error("run lock: cannot probe journal '{}': {reason}", path.display())]
+    JournalProbe { path: PathBuf, reason: String },
 }
 
 /// The facts a driver records in its run lock, for the operator's eyes.
@@ -117,25 +141,11 @@ pub(crate) enum RunLock {
     Remote { _held: PortLock },
 }
 
-/// Canonicalize a local store/journal path so `fs:<dir>` and `fs:<dir>/` (or
-/// paths through symlinks/`.`/`..`) always contend on the exact same lock file.
-pub(crate) fn canonical_lock_root(path: &Path) -> PathBuf {
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        return canon;
-    }
-    let mut normalized = PathBuf::new();
-    for comp in path.components() {
-        normalized.push(comp.as_os_str());
-    }
-    normalized
-}
-
 /// Take the run's lock as this process's driver: at once or not at all,
 /// recording the holder's facts where it is taken.
 pub(crate) fn take(store: &Store, run_id: &str) -> Result<RunLock, RunLockError> {
-    let root = canonical_lock_root(store.path());
     take_at(
-        &root,
+        store.path(),
         run_id,
         &Facts {
             host: store.host_fingerprint(),
@@ -153,9 +163,8 @@ pub(crate) fn take_for_store(
     run_id: &str,
 ) -> Result<RunLock, EngineError> {
     if let Some(path) = store.local_path() {
-        let root = canonical_lock_root(path);
         return Ok(take_at(
-            &root,
+            path,
             run_id,
             &Facts {
                 host: store.host_fingerprint(),
@@ -179,9 +188,8 @@ pub(crate) fn take_for_journal(
     run_id: &str,
 ) -> Result<RunLock, EngineError> {
     if let Some(path) = local_path {
-        let root = canonical_lock_root(path);
         return Ok(take_at(
-            &root,
+            path,
             run_id,
             &Facts {
                 host: None,
@@ -217,9 +225,44 @@ fn take_remote_lock(journal: &DynJournal, run_id: &str) -> Result<RunLock, Engin
 /// holder's facts stand as the last driver wrote them (decision 0108
 /// ruling 3).
 pub(crate) fn held_at(journal: &Path, run_id: &str) -> Result<RunLock, RunLockError> {
-    let root = canonical_lock_root(journal);
-    let held = locked_at(&root, run_id)?;
+    held_at_with(journal, run_id, || {})
+}
+
+fn held_at_with(
+    journal: &Path,
+    run_id: &str,
+    before_flock: impl FnOnce(),
+) -> Result<RunLock, RunLockError> {
+    let held = locked_at_with(journal, run_id, before_flock)?;
     Ok(RunLock::File { _held: held })
+}
+
+/// Take the local file run lock (`<canonical>.runs/<run_id>.lock`) as a
+/// [`PortLockOutcome`] so a journal server (`brokkr serve`) contends on the
+/// exact same `flock` a local driver or operator command takes.
+pub(crate) fn try_lock_run_file(
+    journal: &Path,
+    run_id: &str,
+) -> Result<PortLockOutcome, brokkr_store::StoreError> {
+    try_lock_run_file_with(journal, run_id, || {})
+}
+
+pub(crate) fn try_lock_run_file_with(
+    journal: &Path,
+    run_id: &str,
+    before_flock: impl FnOnce(),
+) -> Result<PortLockOutcome, brokkr_store::StoreError> {
+    match held_at_with(journal, run_id, before_flock) {
+        Ok(lock) => Ok(PortLockOutcome::Acquired(PortLock::new(move || drop(lock)))),
+        Err(RunLockError::Driven { .. }) => Ok(PortLockOutcome::Contended),
+        Err(RunLockError::HardLinkRefused { path, links }) => {
+            Err(brokkr_store::StoreError::HardLinkRefused { path, links })
+        }
+        Err(RunLockError::JournalIdentityChanged(path)) => {
+            Err(brokkr_store::StoreError::JournalIdentityChanged(path))
+        }
+        Err(err) => Err(brokkr_store::StoreError::Io(std::io::Error::other(err))),
+    }
 }
 
 /// What the lock records of its holder.
@@ -236,24 +279,55 @@ fn take_at(journal: &Path, run_id: &str, facts: &Facts) -> Result<RunLock, RunLo
     Ok(RunLock::File { _held: held })
 }
 
+fn map_probe_error(journal: &Path, err: brokkr_store::StoreError) -> RunLockError {
+    match err {
+        brokkr_store::StoreError::HardLinkRefused { path, links } => {
+            RunLockError::HardLinkRefused { path, links }
+        }
+        brokkr_store::StoreError::JournalIdentityChanged(path) => {
+            RunLockError::JournalIdentityChanged(path)
+        }
+        other => RunLockError::JournalProbe {
+            path: journal.to_path_buf(),
+            reason: other.to_string(),
+        },
+    }
+}
+
 /// The opened run lock `run_id` of `journal`, taken at once or not at all.
 fn locked_at(journal: &Path, run_id: &str) -> Result<lock_file::Held, RunLockError> {
+    locked_at_with(journal, run_id, || {})
+}
+
+pub(crate) fn locked_at_with(
+    journal: &Path,
+    run_id: &str,
+    before_flock: impl FnOnce(),
+) -> Result<lock_file::Held, RunLockError> {
     if !safe(run_id) {
         return Err(RunLockError::UnsafeId(run_id.to_string()));
     }
-    let dir = directory(journal)?;
+    let identity = LockIdentity::of(journal).map_err(|err| map_probe_error(journal, err))?;
+    before_flock();
+    let dir = directory(&identity.canonical)?;
     let name = format!("{run_id}{SUFFIX}");
     let Some(opened) = lock_file::opened(&dir, name.as_str()) else {
-        return Err(RunLockError::File(beside(journal, run_id)));
+        return Err(RunLockError::File(beside(&identity.canonical, run_id)));
     };
     // A lock that cannot be taken now, for whatever reason, is another's.
-    match lock_file::hold(opened) {
-        Ok(held) => Ok(held),
-        Err(opened) => Err(RunLockError::Driven {
-            run_id: run_id.to_string(),
-            holder: recorded(opened),
-        }),
-    }
+    let held = match lock_file::hold(opened) {
+        Ok(held) => held,
+        Err(opened) => {
+            return Err(RunLockError::Driven {
+                run_id: run_id.to_string(),
+                holder: recorded(opened),
+            });
+        }
+    };
+    identity
+        .verify_unchanged(journal)
+        .map_err(|err| map_probe_error(journal, err))?;
+    Ok(held)
 }
 
 /// The run lock directory: made owner-only where it is missing, opened
@@ -313,16 +387,20 @@ pub(crate) fn safe(run_id: &str) -> bool {
 /// admission's read of a running run's driver (decision 0125 ruling 1):
 /// `None` where nothing is recorded or it does not read. The facts are the
 /// last driver's, and a pid in them may since be another process's.
+fn read_recorded_file(dir: impl AsFd, name: impl rustix::path::Arg) -> Option<Holder> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = openat(dir, name, flags, Mode::empty()).ok()?;
+    let kind = fstat(&file).ok()?;
+    let regular = FileType::from_raw_mode(kind.st_mode) == FileType::RegularFile;
+    regular.then(|| recorded(file)).flatten()
+}
+
 pub(crate) fn recorded_at(journal: &Path, run_id: &str) -> Option<Holder> {
     if !safe(run_id) {
         return None;
     }
-    let root = canonical_lock_root(journal);
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = openat(CWD, beside(&root, run_id), flags, Mode::empty()).ok()?;
-    let kind = fstat(&file).ok()?;
-    let regular = FileType::from_raw_mode(kind.st_mode) == FileType::RegularFile;
-    regular.then(|| recorded(file)).flatten()
+    let identity = LockIdentity::of(journal).ok()?;
+    read_recorded_file(CWD, beside(&identity.canonical, run_id))
 }
 
 /// The lock's path, for the operator's refusal.

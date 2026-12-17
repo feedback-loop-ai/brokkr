@@ -795,3 +795,83 @@ fn init_refuses_a_folder_it_cannot_list() {
         assert_eq!(refused.to_string(), denied);
     }
 }
+
+#[test]
+fn workspace_secrets_refuses_regular_file_at_brokkr_state() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".brokkr")).unwrap();
+    std::fs::write(dir.path().join(".brokkr/state"), "not a directory").unwrap();
+
+    let err = super::workspace_secrets(dir.path()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            super::FolderError::Unreadable { ref source, .. }
+                if source.kind() == std::io::ErrorKind::NotADirectory
+        ),
+        "expected Unreadable(NotADirectory) for regular file .brokkr/state, got {err:?}"
+    );
+}
+
+#[test]
+fn workspace_secrets_folds_only_no_place_and_propagates_discover_refusals() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join(".brokkr")).unwrap();
+    let layout = Layout::discover(folder.path()).unwrap();
+    assert!(layout.state(false).unwrap().is_some());
+
+    let library = tempfile::tempdir().unwrap();
+    plant_library(library.path());
+    let layout = Layout::discover(library.path()).unwrap();
+    assert_eq!(layout.state(false).unwrap(), None);
+
+    let bare = tempfile::tempdir().unwrap();
+    let layout = Layout::discover(bare.path()).unwrap();
+    assert!(matches!(
+        layout.state(false),
+        Err(FolderError::Places(PlacesError::NoPlace { .. }))
+    ));
+
+    let nested = tempfile::tempdir().unwrap();
+    let root = nested.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("sub/.brokkr")).unwrap();
+    let err = super::workspace_secrets(&root.join("sub")).unwrap_err();
+    assert!(
+        matches!(err, FolderError::Places(PlacesError::Nested { .. })),
+        "{err:?}"
+    );
+
+    let not_dir = tempfile::tempdir().unwrap();
+    std::fs::write(not_dir.path().join(".brokkr"), "not a directory").unwrap();
+    let err = super::workspace_secrets(not_dir.path()).unwrap_err();
+    assert!(
+        matches!(err, FolderError::Places(PlacesError::NotADirectory { .. })),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn workspace_secrets_returns_existing_candidate_and_bare_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join(".brokkr");
+    std::fs::create_dir_all(folder.join("state")).unwrap();
+    std::fs::write(folder.join("state/secrets.env"), "").unwrap();
+    let layout = super::Layout::discover(dir.path()).unwrap();
+    let expected = layout.state(false).unwrap().unwrap().join("secrets.env");
+    assert_eq!(super::workspace_secrets(dir.path()).unwrap(), expected);
+
+    let empty_folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(empty_folder.path().join(".brokkr")).unwrap();
+    let layout = super::Layout::discover(empty_folder.path()).unwrap();
+    assert_eq!(
+        super::workspace_secrets(empty_folder.path()).unwrap(),
+        layout.state(false).unwrap().unwrap().join("secrets.env")
+    );
+
+    let bare = tempfile::tempdir().unwrap();
+    assert_eq!(
+        super::workspace_secrets(bare.path()).unwrap(),
+        bare.path().join(".forge/secrets.env")
+    );
+}

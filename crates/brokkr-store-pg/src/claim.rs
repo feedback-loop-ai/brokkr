@@ -9,12 +9,12 @@
 //! releases each deferred candidate's row lock before the next offer.
 //! A candidate locked by another writer is skipped.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 
 use brokkr_store::ports::{
-    lease_text, screen, validate_claim_request, After, Awaited, ClaimOutcome, ClaimRequest, Judge,
-    Pending, Screened,
+    lease_text, screen, validate_claim_request, After, Awaited, ClaimCheck, ClaimOutcome,
+    ClaimRequest, Judge, Pending, Screened,
 };
 use brokkr_store::{
     turn_order, Attribution, Cooldown, EntryId, QueueRefusal, RealmTurn, Seen, StoreError, Turns,
@@ -32,15 +32,23 @@ use crate::locks::{advisory_key, lock_advisory_xact};
 use crate::schema::{current_schema, decode_pg_text, encode_pg_text};
 use crate::wire::{PgClient, ROLLBACK_CANDIDATE_SQL};
 
+/// Ports proved to share the live server and session context of coordination.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ColocatedPorts {
+    pub(crate) event_log: bool,
+    pub(crate) projections: bool,
+}
+
 /// The coordination connection, and the thread whose claim holds it. A
 /// claim runs its judge with the connection locked, and the lock is not
 /// reentrant: a call the judge makes back on that thread is refused as
 /// [`QueueRefusal::Reentered`], never left waiting for its own claim
 /// (decision 0130 ruling 1). Every other thread waits for the connection.
 pub(crate) struct CoordinationClient {
-    client: Mutex<PgClient>,
+    client: Arc<Mutex<PgClient>>,
     claimant: Mutex<Option<ThreadId>>,
     config: PgConfig,
+    colocated: ColocatedPorts,
 }
 
 /// Names this thread as the claimant until it is dropped, a judge's panic
@@ -58,16 +66,25 @@ impl Drop for Claiming<'_> {
 }
 
 impl CoordinationClient {
-    pub(crate) fn new(client: Mutex<PgClient>, config: PgConfig) -> Self {
+    pub(crate) fn new(
+        client: Arc<Mutex<PgClient>>,
+        config: PgConfig,
+        colocated: ColocatedPorts,
+    ) -> Self {
         Self {
             client,
             claimant: Mutex::new(None),
             config,
+            colocated,
         }
     }
 
     pub(crate) fn config(&self) -> &PgConfig {
         &self.config
+    }
+
+    pub(crate) fn colocated(&self) -> ColocatedPorts {
+        self.colocated
     }
 
     /// The connection, once no other thread holds it.
@@ -83,11 +100,12 @@ impl CoordinationClient {
         &self,
         ask: &ClaimRequest<'_>,
         judge: Judge<'_>,
+        check: ClaimCheck<'_>,
     ) -> Result<ClaimOutcome, StoreError> {
         let mut client = self.lock()?;
         *claimant(&self.claimant) = Some(thread::current().id());
         let _claiming = Claiming(&self.claimant);
-        claim_next(&mut client, ask, judge)
+        claim_next(&mut client, ask, judge, check)
     }
 }
 
@@ -135,12 +153,13 @@ fn claim_next(
     client: &mut PgClient,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
     let at = validate_claim_request(ask)?.unix_timestamp();
     let lease = encode_pg_text(&lease_text(ask.worker, ask.generation)).into_owned();
     client.in_transaction_with_begin(
         "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED",
-        |tx| claim_in(tx, (ask, &lease, at), judge),
+        |tx| claim_in(tx, (ask, &lease, at), judge, check),
         PgError::into_store_error,
     )
 }
@@ -149,6 +168,7 @@ fn claim_in(
     tx: &mut PgClient,
     (ask, lease, at): (&ClaimRequest<'_>, &str, i64),
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
     // A waiting claim takes fresh READ COMMITTED snapshots after the
     // preceding claimant commits its turn mark, scoped to this queue's
@@ -158,6 +178,7 @@ fn claim_in(
     refuse_a_second_start(tx, lease)?;
     let cooling = cooldowns_at(tx, at)?;
     let screened = screen_pending(tx, &cooling, judge)?;
+    check(screened.judged)?;
     let by = Attribution {
         operator: ask.worker,
         reason: "realm drift latched during port admission",

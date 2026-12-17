@@ -5,7 +5,7 @@ use std::path::Path;
 
 use brokkr_core::realms::Boundary;
 use brokkr_store::ports::{
-    DynJournal, EventLog, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
+    DynJournal, EventLog, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore,
 };
 use serde_json::json;
 
@@ -97,7 +97,7 @@ pub(in crate::engine) fn set_site_hands(
 pub(in crate::engine) fn journal_over(root: &Path, log: Box<dyn EventLog + Send>) -> DynJournal {
     let projections = SqliteProjectionStore::open(root.join("index.db")).unwrap();
     let coordination = SqliteCoordinationStore::open(root.join("queue.db")).unwrap();
-    Journal::new(log, Box::new(projections), Box::new(coordination))
+    DynJournal::new(log, Box::new(projections), Box::new(coordination)).unwrap()
 }
 
 /// Test-only: an `fs:` journal under `root`.

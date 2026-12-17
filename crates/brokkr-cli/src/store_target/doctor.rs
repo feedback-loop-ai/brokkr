@@ -11,22 +11,28 @@ use brokkr_store::ports::{
 use brokkr_store::StoreError;
 use brokkr_store_pg::{PgConfig, PgStore};
 
-use super::read::{FsReadBackend, PortTarget};
+use super::read::FsReadBackend;
 use super::{connect_pg, pg_label};
 use crate::doctor::Report;
 use crate::render;
 
+/// Store probes that open their backend.
+pub(crate) enum DoctorTarget<'a> {
+    Fs(&'a Path),
+    Postgres(&'a PgConfig),
+}
+
 /// Report strictly read-only health for `fs:<dir>` or `postgres://` in
 /// `brokkr doctor`. Never creates files or mutates schema.
-pub(crate) fn report_doctor(report: &mut Report, target: PortTarget<'_>) {
+pub(crate) fn report_doctor(report: &mut Report, target: DoctorTarget<'_>) {
     let now = crate::now_rfc3339();
     report_doctor_at(report, target, &now);
 }
 
-pub(super) fn report_doctor_at(report: &mut Report, target: PortTarget<'_>, now: &str) {
+pub(super) fn report_doctor_at(report: &mut Report, target: DoctorTarget<'_>, now: &str) {
     match target {
-        PortTarget::Fs(dir) => report_fs_doctor(report, dir, now),
-        PortTarget::Postgres(cfg) => report_pg_doctor(report, cfg, now),
+        DoctorTarget::Fs(dir) => report_fs_doctor(report, dir, now),
+        DoctorTarget::Postgres(cfg) => report_pg_doctor(report, cfg, now),
     }
 }
 

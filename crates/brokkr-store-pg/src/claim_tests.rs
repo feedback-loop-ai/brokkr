@@ -124,6 +124,33 @@ fn the_admitted_entry_is_claimed_under_the_workers_lease() {
 }
 
 #[test]
+fn a_refusing_final_check_leaves_both_the_latch_and_claim_unwritten() {
+    let (srv, store) = store();
+    let deferred = put(&store, 5, &[]);
+    let admitted = put(&store, 0, &[]);
+    let refusal = store.claim_next_checked(
+        &ask("worker", 1),
+        &mut |candidate| {
+            if candidate.id == deferred {
+                Judgement::Latch("drift".into())
+            } else {
+                Judgement::Admit
+            }
+        },
+        &mut |count| {
+            assert_eq!(count, 2);
+            Err(QueueRefusal::UnknownEntry(EntryId(99)).into())
+        },
+    );
+    assert!(matches!(
+        refusal,
+        Err(StoreError::Queue(QueueRefusal::UnknownEntry(EntryId(99))))
+    ));
+    assert_eq!(status_of(&srv, admitted), "pending");
+    assert_eq!(store.queue_entry(deferred).unwrap().latch, None);
+}
+
+#[test]
 fn a_row_another_worker_holds_is_skipped_never_waited_on() {
     let (srv, store) = store();
     let held = put(&store, 5, &[]);

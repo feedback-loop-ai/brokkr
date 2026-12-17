@@ -21,7 +21,7 @@ use brokkr_runtime::{
     Cause, CitedStore, ConcludeRefusal, EngineError, FencedCommandOutcome, Named,
 };
 use brokkr_store::ports::{
-    CoordinationStore, DynJournal, EventLog, FsEventLog, Journal, SqliteCoordinationStore,
+    CoordinationStore, DynJournal, EventLog, FsEventLog, SqliteCoordinationStore,
     SqliteProjectionStore,
 };
 use brokkr_store::{verify_export, EntryState, NewEntry, Store, Wait, WaitOn};
@@ -189,7 +189,7 @@ fn open_fs_journal(root: &Path) -> DynJournal {
 fn fs_journal_over(root: &Path, coord: Box<dyn CoordinationStore + Send>) -> DynJournal {
     let log = FsEventLog::open(root.join("runs")).unwrap();
     let proj = SqliteProjectionStore::open(root.join("index.db")).unwrap();
-    Journal::new(Box::new(log), Box::new(proj), coord)
+    DynJournal::new(Box::new(log), Box::new(proj), coord).unwrap()
 }
 
 fn write_parity_bundle(ws: &Path, root: &Path, agent: &str, fail_flag: Option<&Path>) -> PathBuf {
@@ -761,8 +761,7 @@ mod operator_ports_faults {
         CauseRefusal, CitedStore, ConcludeRefusal, EngineError, FencedCommandOutcome, Named, Verb,
     };
     use brokkr_store::ports::{
-        DynJournal, EventLog, FsEventLog, Journal, NewEvent, SqliteCoordinationStore,
-        SqliteProjectionStore,
+        DynJournal, EventLog, FsEventLog, NewEvent, SqliteCoordinationStore, SqliteProjectionStore,
     };
     use brokkr_store::StoreError;
     use serde_json::{json, Value};
@@ -841,7 +840,7 @@ mod operator_ports_faults {
         let proj = SqliteProjectionStore::open(dir.join("index.db")).unwrap();
         let coord = SqliteCoordinationStore::open(dir.join("queue.db")).unwrap();
         (
-            Journal::new(Box::new(log), Box::new(proj), Box::new(coord)),
+            DynJournal::new(Box::new(log), Box::new(proj), Box::new(coord)).unwrap(),
             budget,
             on_call,
         )
@@ -1760,4 +1759,35 @@ fn a_port_dispatch_handoff_failure_leaves_the_started_run_linked() {
         EventType::RunStarted
     );
     assert!(!journal.coordination().queue_entry_spawned(entry).unwrap());
+}
+
+#[test]
+fn port_dispatcher_into_lock_and_try_lock_run_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs_root = dir.path().join("fs-store");
+    let journal = open_fs_journal(&fs_root);
+    let dispatch = || take_port_dispatch(&journal, Some(&fs_root)).unwrap();
+    let mut file_lock = dispatch().unwrap().into_lock();
+    assert!(file_lock.is_held());
+    assert!(matches!(dispatch(), Err(DispatcherError::Dispatched(_, _))));
+    drop(file_lock);
+    drop(dispatch().unwrap());
+
+    let run_lock =
+        match brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap() {
+            brokkr_store::ports::PortLockOutcome::Acquired(guard) => guard,
+            other => panic!("expected Acquired, got {other:?}"),
+        };
+    assert!(matches!(
+        brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap(),
+        brokkr_store::ports::PortLockOutcome::Contended
+    ));
+    drop(run_lock);
+    assert!(matches!(
+        brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "run-file-lock").unwrap(),
+        brokkr_store::ports::PortLockOutcome::Acquired(_)
+    ));
+    let unsafe_err =
+        brokkr_runtime::dispatch::try_lock_run_file(&fs_root, "../escape").unwrap_err();
+    assert!(unsafe_err.to_string().contains("safe file name"));
 }

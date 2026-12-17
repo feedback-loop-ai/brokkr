@@ -17,12 +17,12 @@ use time::OffsetDateTime;
 
 use crate::ports::{
     screen, validate_claim_request, Awaited, ClaimOutcome, ClaimRequest, CoordinationStore,
-    EventLog, Journal, Judge, NewEvent, Pending, ProjectionStore, SqlitePorts,
+    EventLog, Journal, Judge, Judgement, NewEvent, Pending, ProjectionStore, SqlitePorts,
 };
 use crate::test_support::every_run_reads_as_its_fold;
 use crate::{
-    Cooldown, CooldownAppend, Cooling, EntryId, EntryState, ImportError, NewEntry, QueueEntry,
-    SeatRecordVersion, Store, StoreError, VerifyError, Wait, RUN_ID_MAX,
+    Cooldown, CooldownAppend, Cooling, EntryId, EntryState, Generation, ImportError, NewEntry,
+    QueueEntry, SeatRecordVersion, Store, StoreError, VerifyError, Wait, RUN_ID_MAX,
 };
 
 // ---------------------------------------------------------------------------
@@ -304,17 +304,41 @@ impl ProjectionStore for MemProjectionStore {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MemPinnedCall {
+    Adopt {
+        entry: EntryId,
+        worker: String,
+        generation: crate::Generation,
+        expected_lease: String,
+        reason: String,
+        pin: Option<crate::ports::EntryPin>,
+    },
+    Spawn {
+        entry: EntryId,
+        worker: String,
+        generation: crate::Generation,
+        reason: String,
+        pin: Option<crate::ports::EntryPin>,
+    },
+}
+
 #[derive(Default)]
 struct MemCoordinationStore {
     next_id: RefCell<i64>,
     entries: RefCell<Vec<QueueEntry>>,
     cooldowns: RefCell<Vec<Cooldown>>,
     pending_cooldowns: RefCell<BTreeMap<String, u64>>,
+    pinned_calls: RefCell<Vec<MemPinnedCall>>,
 }
 
 impl MemCoordinationStore {
     fn add_cooldown(&self, cooldown: Cooldown) {
         self.cooldowns.borrow_mut().push(cooldown);
+    }
+
+    fn take_pinned_calls(&self) -> Vec<MemPinnedCall> {
+        self.pinned_calls.take()
     }
 
     fn awaiting(&self, waits: &[Wait]) -> Vec<Awaited> {
@@ -672,24 +696,41 @@ impl CoordinationStore for MemCoordinationStore {
         Ok(None)
     }
 
-    fn queue_adopt_port(
+    fn queue_adopt_port_pinned(
         &self,
-        _entry: EntryId,
-        _worker: &str,
-        _generation: crate::Generation,
-        _expected_lease: &str,
-        _reason: &str,
+        entry: EntryId,
+        worker: &str,
+        generation: crate::Generation,
+        expected_lease: &str,
+        reason: &str,
+        pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
+        self.pinned_calls.borrow_mut().push(MemPinnedCall::Adopt {
+            entry,
+            worker: worker.to_string(),
+            generation,
+            expected_lease: expected_lease.to_string(),
+            reason: reason.to_string(),
+            pin: pin.cloned(),
+        });
         Ok(())
     }
 
-    fn queue_spawn_port(
+    fn queue_spawn_port_pinned(
         &self,
-        _entry: EntryId,
-        _worker: &str,
-        _generation: crate::Generation,
-        _reason: &str,
+        entry: EntryId,
+        worker: &str,
+        generation: crate::Generation,
+        reason: &str,
+        pin: Option<&super::EntryPin>,
     ) -> Result<(), StoreError> {
+        self.pinned_calls.borrow_mut().push(MemPinnedCall::Spawn {
+            entry,
+            worker: worker.to_string(),
+            generation,
+            reason: reason.to_string(),
+            pin: pin.cloned(),
+        });
         Ok(())
     }
 
@@ -945,7 +986,8 @@ fn memory_journal_enforces_run_creation_and_duplicate_refusal() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let manifest = sample_manifest("ports-feature");
     journal.create_run("run-alpha", &manifest).unwrap();
     assert_eq!(journal.event_log().manifest("run-alpha").unwrap(), manifest);
@@ -974,7 +1016,8 @@ fn memory_journal_chains_events_verifies_and_detects_tampering() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let manifest = sample_manifest("chain-test");
     journal.create_run("run-chain", &manifest).unwrap();
 
@@ -1041,7 +1084,8 @@ fn memory_journal_append_if_head_fences_seq_and_hash() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     journal
         .create_run("run-fence", &sample_manifest("fence"))
         .unwrap();
@@ -1120,7 +1164,8 @@ fn memory_journal_validates_seat_record_checkpoints() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     journal
         .create_run("run-seat", &sample_manifest("seat-check"))
         .unwrap();
@@ -1205,7 +1250,8 @@ fn journal_append_fence_enforces_version_intersection_when_manifest_and_started_
             MemEventLog::default(),
             MemProjectionStore::default(),
             MemCoordinationStore::default(),
-        );
+        )
+        .unwrap();
         journal
             .create_run(run_id, &manifest_for(manifest_engine))
             .unwrap();
@@ -1276,7 +1322,8 @@ fn memory_journal_export_import_round_trip_and_refusals() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let manifest = sample_manifest("portable");
     source.create_run("run-port", &manifest).unwrap();
     append_valid_checkpoint_flow(&source, "run-port", "portable");
@@ -1288,7 +1335,8 @@ fn memory_journal_export_import_round_trip_and_refusals() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let with_blank = format!("{exported}\n");
     let count = dest
         .import_ndjson("run-port", &manifest, &with_blank)
@@ -1332,7 +1380,8 @@ fn memory_journal_reindex_rebuilds_projections_from_event_log() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     journal
         .create_run("run-1", &sample_manifest("feat-1"))
         .unwrap();
@@ -1401,7 +1450,8 @@ fn memory_journal_coordination_enqueue_list_and_cooldowns() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     let low = NewEntry {
         payload: r#"{"feature":"low"}"#,
         priority: 1,
@@ -1422,6 +1472,25 @@ fn memory_journal_coordination_enqueue_list_and_cooldowns() {
         .unwrap();
     assert_eq!(id_low, EntryId(1));
     assert_eq!(id_high, EntryId(2));
+
+    let borrowed = journal.coordination();
+    let coordination: &dyn CoordinationStore = &borrowed;
+    let ask = ClaimRequest {
+        worker: "worker",
+        generation: Generation(1),
+        now: "2026-11-25T12:00:01Z",
+    };
+    let claim = coordination.claim_next_checked(&ask, &mut |_| Judgement::Admit, &mut |_| Ok(()));
+    let holds = coordination.check_probe_holds("run", &["attempt".to_owned()]);
+    assert!(matches!(
+        claim,
+        Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::Unsupported
+    ));
+    assert!(matches!(
+        holds,
+        Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::Unsupported
+    ));
+    coordination.check_probe_holds("run", &[]).unwrap();
 
     let queued = journal.coordination().list_queue().unwrap();
     assert_eq!(queued.len(), 2);
@@ -1511,6 +1580,7 @@ fn sqlite_journal(store: &Store) -> Journal<SqlitePorts<'_>, SqlitePorts<'_>, Sq
         SqlitePorts::new(store),
         SqlitePorts::new(store),
     )
+    .unwrap()
 }
 
 fn sqlite_table_count(path: &std::path::Path, table: &str) -> i64 {
@@ -1652,39 +1722,46 @@ struct InterceptingLog<'a, E> {
     override_run_ids: Option<Vec<String>>,
 }
 
+macro_rules! delegate_log_writes {
+    () => {
+        fn create_run(&self, run_id: &str, manifest: &serde_json::Value) -> Result<(), StoreError> {
+            self.inner.create_run(run_id, manifest)
+        }
+
+        fn create_run_with_events(
+            &self,
+            run_id: &str,
+            manifest: &serde_json::Value,
+            envelopes: &[brokkr_core::envelope::EventEnvelope],
+        ) -> Result<(), StoreError> {
+            self.inner
+                .create_run_with_events(run_id, manifest, envelopes)
+        }
+
+        fn append_envelopes(
+            &self,
+            run_id: &str,
+            expected_head: (u64, &str),
+            envelopes: &[brokkr_core::envelope::EventEnvelope],
+        ) -> Result<(), StoreError> {
+            self.inner
+                .append_envelopes(run_id, expected_head, envelopes)
+        }
+
+        fn import_run_stream(
+            &self,
+            run_id: &str,
+            manifest: &serde_json::Value,
+            envelopes: &[brokkr_core::envelope::EventEnvelope],
+        ) -> Result<(), StoreError> {
+            self.inner.import_run_stream(run_id, manifest, envelopes)
+        }
+    };
+}
+pub(super) use delegate_log_writes;
+
 impl<E: EventLog> EventLog for InterceptingLog<'_, E> {
-    fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
-        self.inner.create_run(run_id, manifest)
-    }
-
-    fn create_run_with_events(
-        &self,
-        run_id: &str,
-        manifest: &Value,
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner
-            .create_run_with_events(run_id, manifest, envelopes)
-    }
-
-    fn append_envelopes(
-        &self,
-        run_id: &str,
-        expected_head: (u64, &str),
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner
-            .append_envelopes(run_id, expected_head, envelopes)
-    }
-
-    fn import_run_stream(
-        &self,
-        run_id: &str,
-        manifest: &Value,
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.inner.import_run_stream(run_id, manifest, envelopes)
-    }
+    delegate_log_writes!();
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
         if let Some(hook) = &self.on_head {
@@ -1742,7 +1819,8 @@ fn manifest_only_feature_round_trips_and_replay_preserves_known_feature() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     source.create_run("run-mo", &manifest).unwrap();
     source
         .append_event(
@@ -1762,7 +1840,8 @@ fn manifest_only_feature_round_trips_and_replay_preserves_known_feature() {
         MemEventLog::default(),
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
-    );
+    )
+    .unwrap();
     assert_eq!(
         mem_dest
             .import_ndjson("run-mo", &blank_sidecar, &exported)
@@ -1850,7 +1929,7 @@ fn empty_top_level_feature_imports_across_store_and_journal() {
         MemProjectionStore::default(),
         MemCoordinationStore::default(),
     );
-    let mem_dest = Journal::new(log, proj, coord);
+    let mem_dest = Journal::new(log, proj, coord).unwrap();
     let imported = mem_dest
         .import_ndjson("run-empty-feat", &attested, &ndjson)
         .unwrap();
@@ -1942,6 +2021,12 @@ fn default_pending_reconciliation_clears_only_committed_targets() {
         coord.pending_cooldown_runs().unwrap(),
         [("unfinished".into(), 2)]
     );
+    let runs = ["committed".to_string()];
+    coord.preflight_sync_cooldowns(&runs).unwrap();
+    let coord_ref: &MemCoordinationStore = &coord;
+    CoordinationStore::preflight_sync_cooldowns(&coord_ref, &runs).unwrap();
+    let boxed: Box<dyn CoordinationStore> = Box::new(coord);
+    boxed.preflight_sync_cooldowns(&runs).unwrap();
 }
 
 #[test]

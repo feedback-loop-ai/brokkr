@@ -393,3 +393,73 @@ fn a_wal_without_shm_sidecar_is_refused_as_unsettled() {
     });
     assert!(busy(&removed), "expected unsettled busy, got {removed:?}");
 }
+
+#[test]
+fn an_untouched_clean_wal_read_opens_the_journal_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    journal(&db);
+    let mut opens = 0;
+    let (conn, _) = super::open_connection_untouched(
+        &db,
+        super::UntouchedPolicy::Read(PATIENCE),
+        |real, path, mode| {
+            opens += 1;
+            super::open_read_uri(real, path, mode)
+        },
+    )
+    .unwrap();
+    let store = Store::reading(conn, &db, PATIENCE).unwrap();
+    assert_eq!(ids(&store).unwrap(), ["run-a"]);
+    assert_eq!(names(dir.path()), ["forge.db"]);
+    assert_eq!(opens, 1);
+}
+
+#[test]
+fn an_untouched_rollback_read_refuses_a_journal_that_appears_while_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    rollback_journal(&db);
+    let side = dir.path().join("forge.db-journal");
+    let result = super::open_connection_untouched(
+        &db,
+        super::UntouchedPolicy::Read(PATIENCE),
+        |real, path, mode| {
+            let conn = super::open_read_uri(real, path, mode)?;
+            std::fs::write(&side, b"rollback")?;
+            Ok(conn)
+        },
+    );
+    assert!(busy(&result), "{result:?}");
+    assert_eq!(std::fs::read(side).unwrap(), b"rollback");
+}
+
+#[test]
+fn untouched_read_preserves_same_process_rollback_writer_lock() {
+    const CHILD: &str = "BROKKR_TEST_UNTOUCHED_LOCK_CHILD";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let peer = rusqlite::Connection::open(path).unwrap();
+        peer.busy_timeout(Duration::ZERO).unwrap();
+        let result = peer.execute_batch("BEGIN IMMEDIATE");
+        assert_eq!(
+            result.unwrap_err().sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    rollback_journal(&db);
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(listed(&db).unwrap(), ["run-a"]);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "untouched::tests::untouched_read_preserves_same_process_rollback_writer_lock",
+        ])
+        .env(CHILD, &db)
+        .status()
+        .unwrap();
+    assert!(status.success(), "peer acquired the live writer's lock");
+}

@@ -4,7 +4,7 @@
 
 Every `brokkr` verb and argument with its default, and every exit code, as the binary defines them; `brokkr <verb> --help` prints the same text. An argument marked **yes** under Selector takes a full run id, a unique prefix of one, or `latest`, the run created most recently (decision 0015, and for the write paths its 2026-09-28 addendum, accepted 2026-11-27); one marked **with a journal** does so only when the workspace journal is there, and otherwise takes the id literally and refuses `latest`. Every verb also takes clap's own `-h`/`--help`, and `brokkr` itself `-V`/`--version`; the tables leave them out.
 
-The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `completions` and decision 0116's `orders`. The flat root names 0.16 to 0.18 kept as hidden aliases no longer parse. Internal engine verbs (`driver`, `hands`, `bridge`, `broker`, `fake-driver`) are hidden from this page; the `brokkr hands` argument contract is documented in [hands.md](hands.md).
+The verbs nest under fifteen roots, including `serve` for journal owners. The flat root names 0.16 to 0.18 kept as hidden aliases no longer parse. Internal engine verbs (`driver`, `hands`, `bridge`, `broker`, `fake-driver`) are hidden from this page; the `brokkr hands` argument contract is documented in [hands.md](hands.md).
 
 - [`brokkr init`](#brokkr-init): Scaffold a minimal reviewable bundle and prove it compiles
 - [`brokkr run`](#brokkr-run): Start a new run and drive it until it parks or finishes
@@ -12,6 +12,8 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr watch`](#brokkr-watch): Watch a run live: redraw the graph, seats, last ruling and seat activity whenever the journal head moves; exit when the run reaches a terminal status. Read-only, like every other readout
 - [`brokkr tui`](#brokkr-tui): Explore runs interactively in the terminal: the fleet as a navigable table, one run's phase graph, seats and decision trail, and one seat's own checkpoint and session stream. Read-only like every other readout — it issues no operator commands and writes nothing to the journal
 - [`brokkr doctor`](#brokkr-doctor): Verify tools, drivers, the workspace database, and optionally a bundle, without executing any agent
+- [`brokkr serve`](#brokkr-serve): Serve a journal to remote workers over authenticated HTTP
+- [`brokkr serve token`](#brokkr-serve-token): Mint a token on stdout and print its digest line on stderr
 - [`brokkr completions`](#brokkr-completions): Print the shell completion script for bash, zsh, fish, powershell or elvish: every visible verb, flag and fixed value. `source <(COMPLETE=bash brokkr)` registers the live completer instead, which also offers run ids, phases, seats, recipes, agents, realms and queue entries
 - [`brokkr runs`](#brokkr-runs): The runs in the journal: list them (the default), read one, compare two, re-run, close or command one, and the overseer that reads them all
 - [`brokkr runs list`](#brokkr-runs-list): List runs in the workspace database: one clamped line per run, the fleet's sections in order and each by last activity, read a page at a time. `--json` emits the view model for scripts
@@ -130,7 +132,7 @@ Usage: brokkr run [OPTIONS] --feature <FEATURE>
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--repo <REPO>` |  |  | The repository the run operates on: the bundle is compiled against its realm and the engine works in it. Without it, the workspace (the current directory) is compiled against, and the engine gets no repository override, so it works there too |
 | `--dispatch <DISPATCH>` |  |  | Canonical forge-dispatch/v2 JSON. When present the run id, Looper/grant correlation, recipe, repository, budget, and producer bounds are pinned into an immutable run-manifest/v2 |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
 | `--no-view` |  |  | On a terminal, print the plain lines and the summary instead of opening the run view. Off a terminal they always print |
 
 ## brokkr resume
@@ -152,7 +154,7 @@ Usage: brokkr resume [OPTIONS] --run <RUN>
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
 | `--repo <REPO>` |  |  | The repository the resumed run operates on. Without it, the engine gets no repository override and works in the current directory |
 | `--no-view` |  |  | On a terminal, print the plain lines and the summary instead of opening the run view. Off a terminal they always print |
 
@@ -200,8 +202,38 @@ Usage: brokkr doctor [OPTIONS]
 | `--bundle <BUNDLE>` |  |  | A bundle directory to compile and check as well (default the found .brokkr/ folder, compiled once for the whole report and its folder line) |
 | `--realms <REALMS>` |  |  | The world's map whose realm house declarations doctor checks (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal whose database doctor opens. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 | `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store, so doctor can say which declared credentials a route binds or takes from the ambient environment (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
+
+## brokkr serve
+
+Serve a journal to remote workers over authenticated HTTP
+
+```text
+Usage: brokkr serve [OPTIONS]
+       brokkr serve <COMMAND>
+```
+
+| Argument | Default | Selector | Description |
+| --- | --- | --- | --- |
+| `--store <STORE>` |  |  | Journal to serve (sqlite:&lt;path&gt;, fs:&lt;dir&gt;, or postgres://) |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (refused by `serve`, which takes its journal from `--store` and its tokens from `--tokens` and also refuses remote HTTP backends) |
+| `--listen <LISTEN>` | `127.0.0.1:8431` |  | Address and port to bind. An address outside loopback requires TLS |
+| `--tokens <TOKENS>` |  |  | File of scope and SHA-256 digest pairs, one per line |
+| `--tls-cert <TLS_CERT>` |  |  | Server certificate chain in PEM format |
+| `--tls-key <TLS_KEY>` |  |  | Server private key in PEM format |
+
+## brokkr serve token
+
+Mint a token on stdout and print its digest line on stderr
+
+```text
+Usage: brokkr serve token --scope <SCOPE>
+```
+
+| Argument | Default | Selector | Description |
+| --- | --- | --- | --- |
+| `--scope <SCOPE>` |  |  | Scope to grant the token |
 
 ## brokkr completions
 
@@ -228,7 +260,8 @@ Usage: brokkr runs [OPTIONS]
 | --- | --- | --- | --- |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--limit <N>` |  |  | Print one page of at most N runs, and where the next page starts (`next`) |
 | `--after <CURSOR>` |  |  | Print the page after this cursor: a page's `next` |
@@ -249,7 +282,8 @@ Usage: brokkr runs list [OPTIONS]
 | --- | --- | --- | --- |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--limit <N>` |  |  | Print one page of at most N runs, and where the next page starts (`next`) |
 | `--after <CURSOR>` |  |  | Print the page after this cursor: a page's `next` |
@@ -271,7 +305,8 @@ Usage: brokkr runs inspect [OPTIONS] --run <RUN>
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--phase <PHASE>` |  |  | Scope the readout to one phase |
 | `--seat <SEAT>` |  |  | Scope the readout to one seat, by label or participant key |
@@ -371,7 +406,8 @@ Usage: brokkr runs conclude [OPTIONS] --run <RUN> --reason <REASON>
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 | `--reason <REASON>` |  |  | Why the run is closed, recorded with the stop conclusion |
 | `--cause <CAUSE>` |  |  | Required: how the run ended, one of superseded, infrastructure, delivered-elsewhere, withdrawn, exhausted or operator-stopped |
 | `--by-run <BY_RUN>` |  |  | With --cause superseded, required: the run that replaced this one, read as written |
@@ -418,7 +454,7 @@ Usage: brokkr runs operator [OPTIONS] --run <RUN> --reason <REASON> <COMMAND>
 | `--approver <APPROVER>` |  |  | approve or reject only: approver identity recorded on the approval (defaults to $USER) |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
 
 ## brokkr runs muninn
 
@@ -598,7 +634,8 @@ Usage: brokkr journal reindex [OPTIONS]
 | --- | --- | --- | --- |
 | `--runs <RUNS>` |  |  | The filesystem event-log runs directory to read from (default: `runs` beside the workspace journal) |
 | `--index <INDEX>` |  |  | The disposable SQLite projection index database to rebuild (default: `index.db` beside the workspace journal) |
-| `--store <TARGET>` |  |  | Storage backend target (`fs:<dir>` or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, `--realms`, `--runs`, and `--index` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`fs:<dir>`, `postgres://`, or `https://`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, `--realms`, `--runs`, and `--index` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 
@@ -874,7 +911,7 @@ Usage: brokkr queue add [OPTIONS] --feature <FEATURE> --reason <REASON>
 | `--after <ENTRY:CONDITION>...` |  |  | An earlier entry this one waits for, and on what: `3:completed` (its run completed), `3:ended` (its run ended at all), or a named ending, as `3:shipped` (its run is over and ended so; one that ended otherwise holds this entry). The named endings are shipped, shipped-flagged, refused, failed, blocked, exhausted, superseded, infrastructure, delivered-elsewhere, withdrawn and operator-stopped. Or `3:merged` (the operator recorded its work merged with `brokkr queue merged`; a run over with no such record holds this entry). Repeatable |
 | `--base <REV>` |  |  | Base Git revision for the entry's worktree. Resolved to a full commit OID at `queue add` time; defaults to the head of the realm's default branch when operating a Git repository |
 | `--reason <REASON>` |  |  | Why, journaled with the command |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
 
 ## brokkr queue list
 
@@ -892,7 +929,8 @@ Usage: brokkr queue list [OPTIONS]
 | `--repo <PATH>` |  |  | The repository whose realm's queue this covers |
 | `--all-realms` |  |  | Cover every realm's queue, each entry labelled with its realm |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 
 ## brokkr queue cooldowns
 
@@ -906,7 +944,8 @@ Usage: brokkr queue cooldowns [OPTIONS]
 | --- | --- | --- | --- |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 | `--json` |  |  | Emit the cool-downs verbatim — this is what scripts read |
 
 ## brokkr queue judge
@@ -926,7 +965,8 @@ Usage: brokkr queue judge [OPTIONS] --reason <REASON>
 | `--repo <PATH>` |  |  | The repository whose realm's queue this covers |
 | `--all-realms` |  |  | Cover every realm's queue, each entry labelled with its realm |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue move
 
@@ -942,7 +982,8 @@ Usage: brokkr queue move [OPTIONS] --reason <REASON> --to <TO> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 | `--to <TO>` |  |  | The place to put it at, from 1, as `brokkr queue list` shows it |
 | `--realm <NAME>` |  |  | The realm whose queue this covers, by its name in the map |
 | `--repo <PATH>` |  |  | The repository whose realm's queue this covers |
@@ -962,7 +1003,8 @@ Usage: brokkr queue hold [OPTIONS] --reason <REASON> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue release
 
@@ -978,7 +1020,8 @@ Usage: brokkr queue release [OPTIONS] --reason <REASON> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue repin
 
@@ -994,7 +1037,8 @@ Usage: brokkr queue repin [OPTIONS] --reason <REASON> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 
 ## brokkr queue drop
 
@@ -1010,7 +1054,8 @@ Usage: brokkr queue drop [OPTIONS] --reason <REASON> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue merged
 
@@ -1026,7 +1071,8 @@ Usage: brokkr queue merged [OPTIONS] --reason <REASON> <ENTRY>
 | `--reason <REASON>` |  |  | Why, journaled with the command |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>` only; `fs:<dir>`, `postgres://`, and `https://` (loopback `http://`) are refused because this command acts on the SQLite journal only). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store (accepted on every `--store` verb; SQLite-only queue commands still refuse remote HTTP backends) |
 
 ## brokkr queue dispatch
 
@@ -1043,7 +1089,8 @@ Usage: brokkr queue dispatch [OPTIONS]
 | `--every <SECONDS>` | `60` |  | Without `--once`, the seconds from one pass's start to the next, from 5 to 3600. The dispatcher stands until SIGINT or SIGTERM |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Mutually exclusive with `--db`; overrides `BROKKR_STORE_URL` |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for HTTP store tokens (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 
 ## brokkr queue dispatch set-bound
 

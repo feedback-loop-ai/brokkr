@@ -23,12 +23,11 @@
 //!   and the main file are looked at again, and a read across any change
 //!   answers nothing.
 //! - Neither, and any other header (a rollback-mode journal, or a file
-//!   SQLite will refuse): opened read-only under SQLite's own locks, which
-//!   create no file in rollback mode, so a peer's lock refuses the read
-//!   once the patience is spent.
+//!   SQLite will refuse): a shared lock on the same SQLite VFS file guards
+//!   the read for the lifetime of the connection. An exclusive peer refuses
+//!   the read once the patience is spent.
 
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -50,7 +49,7 @@ impl Store {
         patience: Duration,
         read: impl FnOnce(&Store) -> Result<T, E>,
     ) -> Result<T, E> {
-        read_connection_untouched_with(path, UntouchedPolicy::Read, |conn| {
+        read_connection_untouched_with(path, UntouchedPolicy::Read(patience), |conn| {
             let store = Store::reading(conn, path, patience)
                 .map_err(|error| damage::classified(path, error))?;
             read(&store)
@@ -87,7 +86,7 @@ impl Store {
 enum UntouchedPolicy {
     /// Decision 0119 journal read: open rollback-mode databases with SQLite's
     /// own read locks so an exclusive peer refuses within patience.
-    Read,
+    Read(Duration),
     /// Schema inspection (e.g. `SqliteProjectionStore::inspect_read_only`):
     /// always open `immutable=1` whenever no `-wal` sidecar stands beside it,
     /// so a concurrent DELETE-to-WAL transition never creates sidecars and is
@@ -111,8 +110,8 @@ fn read_connection_untouched_with<T, E: From<StoreError>>(
     policy: UntouchedPolicy,
     read: impl FnOnce(Connection) -> Result<T, E>,
 ) -> Result<T, E> {
-    let (conn, unlocked) =
-        open_connection_untouched(path, policy).map_err(|error| damage::classified(path, error))?;
+    let (conn, unlocked) = open_connection_untouched(path, policy, open_read_uri)
+        .map_err(|error| damage::classified(path, error))?;
     // Evaluate `read` (dropping `conn`) and re-check `Sight` unconditionally
     // before returning either `Ok` or `Err`: a torn or damaged read across a
     // concurrent change must always fail as unsettled, never as `Damaged`.
@@ -131,36 +130,50 @@ fn read_connection_untouched_with<T, E: From<StoreError>>(
 fn open_connection_untouched(
     path: &Path,
     policy: UntouchedPolicy,
+    open: impl FnOnce(&Path, &Path, &str) -> Result<Connection, StoreError>,
 ) -> Result<(Connection, Option<Sight>), StoreError> {
     let bound = literal::journal(path)?;
     // A missing file has nothing to follow: SQLite refuses it below.
     let real = std::fs::canonicalize(&bound).unwrap_or(bound);
+    literal::reject_hard_linked_sqlite(&real, path)?;
     let before = Sight::of(&real);
-    let (query, unlocked) = match (before.sides, policy, before.header) {
-        (SideFiles::Rollback, _, _) => {
+    match before.sides {
+        SideFiles::Rollback => {
             return Err(unsettled(path, "a rollback journal stands beside it").into());
         }
-        (SideFiles::WalWithoutShm, _, _) => {
+        SideFiles::WalWithoutShm => {
             return Err(unsettled(
                 path,
                 "a WAL file stands beside it without a shared-memory index",
             )
             .into());
         }
-        (SideFiles::WalWithShm, _, _) => ("mode=ro&readonly_shm=1", None),
-        (SideFiles::Clean | SideFiles::ShmOnly, UntouchedPolicy::Inspect, _)
-        | (SideFiles::Clean | SideFiles::ShmOnly, UntouchedPolicy::Read, JournalHeader::Wal) => {
-            ("mode=ro&immutable=1", Some(before))
+        SideFiles::WalWithShm => {
+            return open(&real, path, "readonly_shm=1").map(|conn| (conn, None));
         }
-        (SideFiles::Clean | SideFiles::ShmOnly, UntouchedPolicy::Read, JournalHeader::Other) => {
-            ("mode=ro", None)
+        SideFiles::Clean | SideFiles::ShmOnly => {}
+    }
+    let conn = open(&real, path, "immutable=1")?;
+    match policy {
+        UntouchedPolicy::Read(patience) if !literal::wal_header(&conn) => {
+            patiently("open_read_only", patience, path, || {
+                literal::lock_main_shared(&conn)
+            })?;
+            // Once locked, check that a rollback journal did not appear
+            // while opening. The immutable pager cannot recover it.
+            if Sight::of(&real) != before {
+                return Err(unsettled(path, "it changed while the read lock was acquired").into());
+            }
+            Ok((conn, None))
         }
-    };
-    let uri = format!("file:{}?{query}", encoded(real.as_os_str()));
+        UntouchedPolicy::Inspect | UntouchedPolicy::Read(_) => Ok((conn, Some(before))),
+    }
+}
+
+fn open_read_uri(real: &Path, path: &Path, options: &str) -> Result<Connection, StoreError> {
+    let uri = format!("file:{}?mode=ro&{options}", encoded(real.as_os_str()));
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-    let conn = Connection::open_with_flags(&uri, flags)
-        .map_err(|error| literal::as_given(error, path, &real))?;
-    Ok((conn, unlocked))
+    literal::open_sqlite_verified(real, path, || Connection::open_with_flags(&uri, flags))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,20 +185,13 @@ enum SideFiles {
     ShmOnly,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JournalHeader {
-    Wal,
-    Other,
-}
-
 /// What a lock-free read looks at again once it is done: the side files
-/// a writer makes, the WAL header marker, and the main file's identity, its
+/// a writer makes, and the main file's identity, its
 /// size, modification time and, on unix, its inode.
 #[derive(Debug, PartialEq, Eq)]
 struct Sight {
     real: PathBuf,
     sides: SideFiles,
-    header: JournalHeader,
     main: Option<(u64, Option<SystemTime>, u64)>,
 }
 
@@ -203,18 +209,12 @@ impl Sight {
             (false, false, true) => SideFiles::ShmOnly,
             (false, false, false) => SideFiles::Clean,
         };
-        let header = if wal_header(real) {
-            JournalHeader::Wal
-        } else {
-            JournalHeader::Other
-        };
         let main = std::fs::metadata(real)
             .ok()
             .map(|meta| (meta.len(), meta.modified().ok(), inode(&meta)));
         Sight {
             real: real.to_path_buf(),
             sides,
-            header,
             main,
         }
     }
@@ -228,15 +228,6 @@ fn inode(meta: &std::fs::Metadata) -> u64 {
 #[cfg(not(unix))]
 fn inode(_: &std::fs::Metadata) -> u64 {
     0
-}
-
-/// Does the file's header name a WAL journal? Bytes 18 and 19 of an
-/// SQLite header are its write and read versions, both 2 in WAL mode.
-/// A header that cannot be read names none.
-fn wal_header(real: &Path) -> bool {
-    let mut header = [0u8; 20];
-    let read = std::fs::File::open(real).and_then(|mut file| file.read_exact(&mut header));
-    read.is_ok() && header.starts_with(b"SQLite format 3\0") && header[18..20] == [2, 2]
 }
 
 /// The refusal of a journal that cannot be read untouched now: SQLite's

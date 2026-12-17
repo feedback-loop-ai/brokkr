@@ -37,7 +37,8 @@ hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 jsonschema = { workspace = true }
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, features = ["hooks"] }
+rustix = { version = "1.1.4", default-features = false, features = ["fs", "std"] }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
@@ -45,5 +46,4 @@ time = { workspace = true }
 
 [dev-dependencies]
 brokkr-core = { workspace = true, features = ["test-support"] }
-rusqlite = { workspace = true, features = ["hooks"] }
 tempfile = { workspace = true }
