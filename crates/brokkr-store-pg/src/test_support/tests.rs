@@ -9,6 +9,16 @@ use std::time::Duration;
 use super::fence_sql::{self, EpochLockTable, MultiTargetProxy};
 use super::{MockDb, MockPgServer, MockSearchPath};
 
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else {
+        panic!("panic payload was neither String nor &str");
+    }
+}
+
 fn cstr(parts: &[&[u8]]) -> Vec<u8> {
     let mut body = vec![0, 0, 0, 0];
     for part in parts {
@@ -149,14 +159,20 @@ fn epoch_lock_timeouts_and_waiters_are_covered() {
     let timed_out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         fence_sql::acquire_epoch_lock(&locks, 2, key.clone(), true, Duration::from_millis(5));
     }));
-    assert!(timed_out.is_err());
+    assert_eq!(
+        panic_message(timed_out.expect_err("a contended epoch lock must time out")),
+        "timed out waiting for mock fence epoch lock"
+    );
     drop(locks);
 
     let locks = fresh();
     let no_waiter = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         fence_sql::wait_for_epoch_waiter(&locks, "public", "none", Duration::from_millis(5));
     }));
-    assert!(no_waiter.is_err());
+    assert_eq!(
+        panic_message(no_waiter.expect_err("an unregistered waiter must time out")),
+        "timed out waiting for mock fence epoch waiter on public.none"
+    );
     drop(locks);
 
     let locks = fresh();
@@ -252,12 +268,17 @@ fn proxy_closes_a_client_when_its_target_is_unreachable() {
 fn mock_server_helper_branches_behave() {
     let srv = MockPgServer::start();
     srv.kill_connection(999);
-    let alias = fence_sql::bind_alias_with(|| Err(std::io::Error::other("no ipv6"))).unwrap();
+    assert!(srv.conns.lock().unwrap().is_empty());
+    let alias =
+        super::connection::bind_alias_with(|| Err(std::io::Error::other("no ipv6"))).unwrap();
     assert!(alias.local_addr().unwrap().ip().is_loopback());
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         srv.last_query_connection("no such sql prefix")
     }));
-    assert!(panicked.is_err());
+    assert_eq!(
+        panic_message(panicked.expect_err("an unknown query prefix must panic")),
+        "no mock query starting with no such sql prefix"
+    );
 }
 
 #[test]

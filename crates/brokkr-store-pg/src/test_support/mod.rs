@@ -29,7 +29,7 @@ pub(crate) mod worktree_sql;
 mod tests;
 
 use crate::PgConfig;
-use connection::accept_loop;
+use connection::{accept_loop, bind_alias_with};
 use lock_table::{
     acquire_advisory_lock, bump_fence_epoch, check_fence_share, parse_fence_read,
     release_conn_locks, release_session_lock, try_acquire_session_lock, wait_lock_table_until,
@@ -307,8 +307,8 @@ impl MockPgServer {
     }
 
     pub fn alias_url(&self) -> String {
-        let listener = fence_sql::bind_alias_with(|| TcpListener::bind("[::1]:0"))
-            .expect("bind mock pg alias");
+        let listener =
+            bind_alias_with(|| TcpListener::bind("[::1]:0")).expect("bind mock pg alias");
         listener.set_nonblocking(true).expect("nonblocking alias");
         let addr = listener.local_addr().unwrap();
         let db_bg = Arc::clone(&self.db);

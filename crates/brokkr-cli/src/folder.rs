@@ -556,6 +556,12 @@ pub(crate) fn workspace_secrets(workspace: &Path) -> Result<PathBuf, FolderError
     let layout = Layout::discover(workspace)?;
     let state = match layout.state(false) {
         Err(FolderError::Places(PlacesError::NoPlace { .. })) => None,
+        // Discovery above already refused every layout error except `NoPlace`
+        // and `Kind::state(false)` can yield only `Ok` or `NoPlace`, so this
+        // catch-all never takes its `Err` path; the exact-coverage gate would
+        // count a separate `Err(refused) => return Err(refused)` arm
+        // unreachable. `workspace_secrets_folds_only_no_place_and_propagates_discover_refusals`
+        // (folder_tests) is the removal control for that invariant.
         other => other?,
     };
     if let Some(ref dir) = state {
