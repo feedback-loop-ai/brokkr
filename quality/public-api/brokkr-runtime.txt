@@ -2872,6 +2872,7 @@ pub enum brokkr_runtime::places::SkipError
 pub brokkr_runtime::places::SkipError::Git
 pub brokkr_runtime::places::SkipError::Git::bundle: std::path::PathBuf
 pub brokkr_runtime::places::SkipError::Git::detail: alloc::string::String
+pub brokkr_runtime::places::SkipError::Pin(brokkr_hands::hands::GitPinError)
 pub struct brokkr_runtime::places::ComposedLayer
 pub brokkr_runtime::places::ComposedLayer::origin: brokkr_runtime::places::Origin
 pub brokkr_runtime::places::ComposedLayer::path: alloc::string::String
