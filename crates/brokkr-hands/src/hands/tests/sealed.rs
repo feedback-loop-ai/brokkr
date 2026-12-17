@@ -503,12 +503,12 @@ fn a_hard_link_toward_protected_evidence_or_coordination_fails_in_the_box() {
     assert_eq!(writer.protected(), before);
 }
 
-/// In real namespaces (MB3's proof): a writer's own box rewrites the
-/// worktree's Git pointer, and then its per-worktree `commondir`, to name
-/// another repository's Git directory; its next workspace call and the
-/// following exec each refuse before spawn with MB3's exact cause, by the
-/// Git directory, then the Git common directory, sealed, the other
-/// repository unchanged.
+/// In real namespaces (MB3's proof): a writer's own box cannot rewrite the
+/// worktree's Git pointer or its per-worktree `commondir` to name another
+/// repository's Git directory. Both are read-only self binds, so each write
+/// is refused inside the box with `EROFS`, neither file changes, and the
+/// next workspace call and the following exec run with the original pointer
+/// (no later box is redirected). The other repository is unchanged.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_writers_own_box_cannot_redirect_a_later_box_through_its_git_pointer() {
@@ -521,17 +521,47 @@ fn a_writers_own_box_cannot_redirect_a_later_box_through_its_git_pointer() {
         writer.root.join("other/.git"),
     );
     let git_dir = main.join("worktrees/linked");
-    writer.attacks(&format!("printf 'gitdir: {}\\n' > .git", other.display()));
-    writer.refused(&git_dir, "the Git pointer");
-    let pointer = format!("gitdir: {}\n", git_dir.display());
-    std::fs::write(writer.linked.join(".git"), pointer).unwrap();
+    let pointer_path = writer.linked.join(".git");
+    let pointer_before = std::fs::read(&pointer_path).unwrap();
+    let refused = writer
+        .call(&format!("printf 'gitdir: {}\n' > .git", other.display()))
+        .unwrap();
+    assert_eq!(refused.exit_code, 1, "{}", refused.render());
+    assert!(
+        refused.stderr.contains("Read-only file system"),
+        "the gitfile bind must refuse the write with EROFS: {}",
+        refused.render()
+    );
+    assert_eq!(
+        std::fs::read(&pointer_path).unwrap(),
+        pointer_before,
+        "the git pointer must stay unchanged"
+    );
+    assert_eq!(writer.call("true").unwrap().exit_code, 0);
+    assert_eq!(writer.exec(), Ok(0));
+
     let commondir = git_dir.join("commondir");
-    writer.attacks(&format!(
-        "printf '{}\\n' > {}",
-        other.display(),
-        commondir.display()
-    ));
-    writer.refused(&main, "its commondir");
+    let commondir_before = std::fs::read(&commondir).unwrap();
+    let refused = writer
+        .call(&format!(
+            "printf '{}\n' > {}",
+            other.display(),
+            commondir.display()
+        ))
+        .unwrap();
+    assert_eq!(refused.exit_code, 1, "{}", refused.render());
+    assert!(
+        refused.stderr.contains("Read-only file system"),
+        "the commondir bind must refuse the write with EROFS: {}",
+        refused.render()
+    );
+    assert_eq!(
+        std::fs::read(&commondir).unwrap(),
+        commondir_before,
+        "the commondir must stay unchanged"
+    );
+    assert_eq!(writer.call("true").unwrap().exit_code, 0);
+    assert_eq!(writer.exec(), Ok(0));
     assert_eq!(writer.protected(), before, "the other repository unchanged");
 }
 

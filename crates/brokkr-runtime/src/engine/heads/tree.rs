@@ -388,6 +388,15 @@ pub(crate) enum TreeEvidence<'a> {
     EntryChanged {
         entry_changed: String,
     },
+    DirectionChanged {
+        direction_changed: String,
+    },
+    NearerGit {
+        nearer_git: String,
+    },
+    DirectionManifestTooLarge {
+        direction_manifest_too_large: String,
+    },
 }
 
 pub(crate) fn encode_tree_unreadable(unreadable: Unreadable) -> String {
@@ -402,6 +411,29 @@ pub(crate) fn encode_tree_unreadable(unreadable: Unreadable) -> String {
 pub(crate) fn encode_entry_changed(path: &Path) -> String {
     encode(&TreeEvidence::EntryChanged {
         entry_changed: show(path.as_os_str().as_encoded_bytes()),
+    })
+}
+
+/// The typed evidence for a direction-bearing entry added, removed, retyped
+/// or changed since the span was pinned, naming the path to remove.
+pub(crate) fn encode_direction_changed(path: &Path) -> String {
+    encode(&TreeEvidence::DirectionChanged {
+        direction_changed: show(path.as_os_str().as_encoded_bytes()),
+    })
+}
+
+/// The typed evidence for a nearer `.git` entry planted between the operated
+/// directory and its pinned toplevel since the span armed.
+pub(crate) fn encode_nearer_git(path: &Path) -> String {
+    encode(&TreeEvidence::NearerGit {
+        nearer_git: show(path.as_os_str().as_encoded_bytes()),
+    })
+}
+
+/// The typed evidence for a direction manifest that outgrew its cap.
+pub(crate) fn encode_direction_manifest_too_large(path: &Path) -> String {
+    encode(&TreeEvidence::DirectionManifestTooLarge {
+        direction_manifest_too_large: show(path.as_os_str().as_encoded_bytes()),
     })
 }
 

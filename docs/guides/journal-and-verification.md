@@ -164,9 +164,20 @@ A run parks as **`GATE-MOVED-HEAD`** if HEAD moves across the gate's span.
 If the same HEAD reads at both ends, a change to tracked content (staged
 or unstaged) or an unreadable tree reading parks as **`GATE-CHANGED-TREE`**.
 That park's evidence lists up to 50 changed paths and the count omitted,
-or names the unreadable ends, or names the checkout entry that changed
-since its span was pinned (`{"entry_changed": "<path>"}` for a replaced
-`.git`). A moved HEAD takes precedence. The head check is
+or names the unreadable ends, or names the checkout entry or direction
+entry that changed since its span was pinned (`{"entry_changed":
+"<path>"}` for a replaced `.git`, `{"direction_changed": "<path>"}` for a
+changed or created direction file inside `.git` such as `commondir`,
+`config.worktree`, `hooks/*`, `info/*` or `worktrees/**`, `{"nearer_git":
+"<path>"}` for a `.git` entry planted between the operated directory and
+the pinned toplevel, and `{"direction_manifest_too_large": "<path>"}` for
+a manifest over its entry cap). Any span, not only a gate's, carries this
+check: a work seat that replaces `.git` or changes a direction file parks
+with this same `GATE-CHANGED-TREE` marker, and the refused path is named
+so the operator can delete the file before running Git. The typed pin
+refusals are `GitPinError::EntryChanged`, `GitPinError::DirectionChanged`,
+`GitPinError::NearerGit` and `GitPinError::DirectionManifestTooLarge`. A
+moved HEAD takes precedence. The head check is
 per gate step, not per effect — the head is observed when a gate step
 starts, or when a gate seat that has no steps of its own starts, and it
 is compared at that same step's end. So an author that lawfully commits

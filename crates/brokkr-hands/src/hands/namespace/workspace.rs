@@ -284,11 +284,21 @@ impl Workspace<'_> {
 }
 
 /// Ruling 6: the git directory. A `git worktree`'s lives outside the
-/// worktree and is bound so git works at all; either way its `hooks` are
-/// hidden behind an empty tmpfs and its `config` is read-only, so nothing a
-/// boxed command writes can become a program the host runs on its next git
-/// invocation. The per-worktree directory lies under the shared one for a
-/// linked worktree, so binding the common directory covers both.
+/// worktree and is bound so git works at all; either way its `.git` entry is
+/// a mountpoint, its `hooks` are an empty tmpfs, its `config` is read-only,
+/// and its direction paths (`info`, `commondir`, `config.worktree`,
+/// `worktrees/**`, `modules/**/config`) are read-only self binds with their
+/// parent chains self-bound, so a boxed command cannot rename, replace or
+/// rewrite `.git` or a direction entry. That is what the box prevents. Git
+/// still needs the rest of `.git` writable for its lock/rename protocol, so
+/// the box does not claim nothing a boxed command writes there can matter:
+/// a new or changed direction file under `.git` (for example a created
+/// `commondir`, `config.worktree`, `hooks/*`, `info/*` or a nested worktree
+/// administration file) is caught at close by the arm-time direction
+/// manifest, which parks naming the path for the operator to delete before
+/// running Git (`GitPinError::DirectionChanged`, `GitPinError::NearerGit`).
+/// The per-worktree directory lies under the shared one for a linked
+/// worktree, so binding the common directory covers both.
 ///
 /// For linked Git worktrees, decision 0138 ruling 7 (closing #851) closes
 /// the shared-common-directory write set via [`git_private`]: the seat gets
@@ -418,6 +428,7 @@ fn git_entry_mounts(
         return Ok(());
     };
     let mut seen = std::collections::BTreeSet::new();
+    let mut bound_parents = std::collections::BTreeSet::new();
     for dir in [git.dir().path(), git.common().path()] {
         if dir == dot_git.as_path()
             || !dir.starts_with(worktree)
@@ -429,6 +440,29 @@ fn git_entry_mounts(
         let Ok(rest) = dir.strip_prefix(worktree) else {
             continue;
         };
+        // Self-bind each parent directory inside the worktree, shallowest
+        // first and before the git directory bind, so renaming a parent of
+        // an in-worktree git dir returns EBUSY in the box.
+        let mut parent = PathBuf::new();
+        if let Some(parent_rest) = rest.parent() {
+            for component in parent_rest.components() {
+                parent.push(component);
+                if !bound_parents.insert(parent.clone()) {
+                    continue;
+                }
+                let host = worktree.join(&parent);
+                if !std::fs::symlink_metadata(&host).is_ok_and(|meta| meta.is_dir()) {
+                    continue;
+                }
+                namespace.mount(Mount::Bind, &host, &namespace_path(&workdir.join(&parent)));
+                extra.push(sealed::Beneath {
+                    host,
+                    within: worktree.to_path_buf(),
+                    rest: parent.clone(),
+                    expected: sealed::Expected::Dir,
+                });
+            }
+        }
         namespace.mount(Mount::Bind, dir, &namespace_path(&workdir.join(rest)));
         extra.push(sealed::Beneath {
             host: dir.to_path_buf(),
@@ -485,15 +519,49 @@ fn refuse_unsafe_git_at_arm(git_dir: &Path, common: &Path) -> std::io::Result<()
     Ok(())
 }
 
-fn ro_bind_if_exists(
+fn self_bind_parent_chain(
     namespace: &mut Namespace,
     (common, seen): (&Path, &Path),
     rel: &Path,
-    expected: sealed::Expected,
+    bound: &mut std::collections::BTreeSet<PathBuf>,
     extra: &mut Vec<sealed::Beneath>,
 ) -> std::io::Result<()> {
+    let Some(parent_rel) = rel.parent() else {
+        return Ok(());
+    };
+    let mut parent = PathBuf::new();
+    for component in parent_rel.components() {
+        parent.push(component);
+        if !bound.insert(parent.clone()) {
+            continue;
+        }
+        let host = common.join(&parent);
+        if !std::fs::symlink_metadata(&host).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        namespace.mount(Mount::Bind, &host, &namespace_path(&seen.join(&parent)));
+        extra.push(sealed::Beneath {
+            host,
+            within: common.to_path_buf(),
+            rest: parent.clone(),
+            expected: sealed::Expected::Dir,
+        });
+    }
+    Ok(())
+}
+
+fn ro_bind_if_exists(
+    namespace: &mut Namespace,
+    dirs: (&Path, &Path),
+    rel: &Path,
+    expected: sealed::Expected,
+    bound: &mut std::collections::BTreeSet<PathBuf>,
+    extra: &mut Vec<sealed::Beneath>,
+) -> std::io::Result<()> {
+    let (common, seen) = dirs;
     let host = common.join(rel);
     if path_exists(&host)? {
+        self_bind_parent_chain(namespace, dirs, rel, bound, extra)?;
         namespace.mount(Mount::RoBind, &host, &namespace_path(&seen.join(rel)));
         extra.push(sealed::Beneath {
             host,
@@ -523,6 +591,7 @@ fn sorted_child_dirs(dir: &Path) -> std::io::Result<Vec<OsString>> {
 fn ro_bind_worktree_entries(
     namespace: &mut Namespace,
     dirs: (&Path, &Path),
+    bound: &mut std::collections::BTreeSet<PathBuf>,
     extra: &mut Vec<sealed::Beneath>,
 ) -> std::io::Result<()> {
     let worktrees_rel = Path::new("worktrees");
@@ -534,6 +603,7 @@ fn ro_bind_worktree_entries(
                 dirs,
                 &wt_rel.join(leaf),
                 sealed::Expected::File,
+                bound,
                 extra,
             )?;
         }
@@ -545,16 +615,24 @@ fn ro_bind_module_configs(
     namespace: &mut Namespace,
     dirs: (&Path, &Path),
     rel_dir: &Path,
+    bound: &mut std::collections::BTreeSet<PathBuf>,
     extra: &mut Vec<sealed::Beneath>,
 ) -> std::io::Result<()> {
     for name in sorted_child_dirs(&dirs.0.join(rel_dir))? {
         let child_rel = rel_dir.join(&name);
         let config_rel = child_rel.join("config");
         if path_exists(&dirs.0.join(&config_rel))? {
-            ro_bind_if_exists(namespace, dirs, &config_rel, sealed::Expected::File, extra)?;
-            ro_bind_module_configs(namespace, dirs, &child_rel.join("modules"), extra)?;
+            ro_bind_if_exists(
+                namespace,
+                dirs,
+                &config_rel,
+                sealed::Expected::File,
+                bound,
+                extra,
+            )?;
+            ro_bind_module_configs(namespace, dirs, &child_rel.join("modules"), bound, extra)?;
         } else {
-            ro_bind_module_configs(namespace, dirs, &child_rel, extra)?;
+            ro_bind_module_configs(namespace, dirs, &child_rel, bound, extra)?;
         }
     }
     Ok(())
@@ -567,16 +645,24 @@ fn git_direction_mounts(
     extra: &mut Vec<sealed::Beneath>,
 ) -> std::io::Result<()> {
     let dirs = (common, seen);
+    let mut bound = std::collections::BTreeSet::new();
     for (name, expected) in [
         ("commondir", sealed::Expected::File),
         ("config.worktree", sealed::Expected::File),
         ("info", sealed::Expected::Dir),
         ("gitdir", sealed::Expected::File),
     ] {
-        ro_bind_if_exists(namespace, dirs, Path::new(name), expected, extra)?;
+        ro_bind_if_exists(
+            namespace,
+            dirs,
+            Path::new(name),
+            expected,
+            &mut bound,
+            extra,
+        )?;
     }
-    ro_bind_worktree_entries(namespace, dirs, extra)?;
-    ro_bind_module_configs(namespace, dirs, Path::new("modules"), extra)?;
+    ro_bind_worktree_entries(namespace, dirs, &mut bound, extra)?;
+    ro_bind_module_configs(namespace, dirs, Path::new("modules"), &mut bound, extra)?;
     Ok(())
 }
 

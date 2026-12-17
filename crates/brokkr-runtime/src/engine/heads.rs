@@ -311,7 +311,7 @@ impl Engine {
 
     /// Read the host repository's HEAD through the active span's arm-time
     /// checkout pin, refusing when the span's arm was refused.
-    fn host_head(&self) -> Option<String> {
+    pub(in crate::engine) fn host_head(&self) -> Option<String> {
         match &self.heads {
             HeadReads::Git { .. } => match self.span_pin() {
                 SpanPinRef::Refused => None,
@@ -339,7 +339,7 @@ impl Engine {
     }
 
     /// The host repository's tracked tree, whatever store is staged.
-    fn host_tree(&self) -> Option<tree::Snapshot> {
+    pub(in crate::engine) fn host_tree(&self) -> Option<tree::Snapshot> {
         match &self.trees {
             TreeReads::Git { trust } => match self.span_pin() {
                 SpanPinRef::Pinned(pinned) => tree::read_pinned(&self.repo, *trust, pinned),
@@ -529,60 +529,73 @@ impl Engine {
             Span::Effect => std::mem::take(&mut self.spans.effect),
             Span::Step => std::mem::take(&mut self.spans.step),
         };
-        let step_pin = match span {
-            Span::Step => std::mem::take(&mut self.spans.step_pin),
-            Span::Effect => SpanPin::Unchecked,
-        };
-        let pin = match span {
-            Span::Effect => {
-                self.spans.step_pin = SpanPin::Unchecked;
-                &self.spans.effect_pin
-            }
-            Span::Step => &step_pin,
-        };
-        match pin {
-            SpanPin::Refused => return Some(tree::encode_tree_unreadable(tree::Unreadable::End)),
-            SpanPin::Pinned(pinned) => {
-                if let Err(error) = pinned.verify_entry() {
-                    return Some(match error {
-                        GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
-                        _ => tree::encode_tree_unreadable(tree::Unreadable::End),
-                    });
-                }
-            }
-            SpanPin::Unchecked => {}
+        if span == Span::Effect {
+            self.spans.step_pin = SpanPin::Unchecked;
         }
-        let observation = match armed.gate {
-            Some(GateStart {
+        let pin_error = {
+            let pin = match span {
+                Span::Effect => &self.spans.effect_pin,
+                Span::Step => &self.spans.step_pin,
+            };
+            match pin {
+                SpanPin::Refused => Some(tree::encode_tree_unreadable(tree::Unreadable::End)),
+                SpanPin::Pinned(pinned) => match pinned.verify_entry() {
+                    Ok(()) => None,
+                    Err(error) => Some(match error {
+                        GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
+                        GitPinError::DirectionChanged { path } => {
+                            tree::encode_direction_changed(&path)
+                        }
+                        GitPinError::NearerGit { path } => tree::encode_nearer_git(&path),
+                        GitPinError::DirectionManifestTooLarge { path, .. } => {
+                            tree::encode_direction_manifest_too_large(&path)
+                        }
+                        _ => tree::encode_tree_unreadable(tree::Unreadable::End),
+                    }),
+                },
+                SpanPin::Unchecked => None,
+            }
+        };
+        let mut defect = pin_error;
+        let mut observation = None;
+        if defect.is_none() {
+            if let Some(GateStart {
                 head: start,
                 tree,
                 host,
-            }) => {
+            }) = armed.gate
+            {
                 let end = self.current_head();
                 if let Some(reason) = self.gate_defect(start, &end, tree) {
-                    return Some(reason);
+                    defect = Some(reason);
+                } else if let Some(reason) = self.host_defect(host) {
+                    defect = Some(reason);
+                } else {
+                    observation = Some(Observed {
+                        effect_id: effect_id.to_string(),
+                        head: end,
+                    });
                 }
-                if let Some(reason) = self.host_defect(host) {
-                    return Some(reason);
-                }
-                Some(Observed {
-                    effect_id: effect_id.to_string(),
-                    head: end,
-                })
             }
-            None => None,
-        };
-        if let Some(reason) = armed
-            .container_ro
-            .and_then(crate::container::check_ro_guard)
-        {
-            return Some(reason);
+            if defect.is_none() {
+                if let Some(reason) = armed
+                    .container_ro
+                    .and_then(crate::container::check_ro_guard)
+                {
+                    defect = Some(reason);
+                }
+            }
         }
-        if let Some(observed) = observation {
-            self.spans.checked = Some(observed.clone());
-            self.spans.observed = Some(observed);
+        if defect.is_none() {
+            if let Some(observed) = observation {
+                self.spans.checked = Some(observed.clone());
+                self.spans.observed = Some(observed);
+            }
         }
-        None
+        if span == Span::Step {
+            self.spans.step_pin = SpanPin::Unchecked;
+        }
+        defect
     }
 
     fn gate_defect(
@@ -599,7 +612,7 @@ impl Engine {
     /// the host `.git`, which the private store's reading cannot see.
     fn host_defect(&self, start: Option<HostReading>) -> Option<String> {
         let start = start?;
-        let end = self.heads.read(&self.repo);
+        let end = self.host_head();
         reading_defect(start.head, &end, start.tree, |_| self.host_tree())
     }
 

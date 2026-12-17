@@ -606,6 +606,8 @@ fn planned(
     planned.push((step(&["--tmpfs", &at(&common.join("hooks"))]), None));
     planned.push((both("--ro-bind-fd", &common.join("config")), None));
     planned.push((both("--ro-bind-fd", &common.join("info")), None));
+    planned.push((both("--bind-fd", &common.join("worktrees")), None));
+    planned.push((both("--bind-fd", &common.join("worktrees/work")), None));
     planned.push((
         both("--ro-bind-fd", &common.join("worktrees/work/commondir")),
         None,

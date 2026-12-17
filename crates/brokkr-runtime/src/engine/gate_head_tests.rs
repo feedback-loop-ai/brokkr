@@ -1,4 +1,4 @@
-use super::tests::{engine, event, git_commit, member, single_body, step_body};
+use super::tests::{engine, event, git_commit, member, single_body, state, step_body};
 use super::verdict::tests::driver;
 use super::*;
 use crate::bundle::{GateAssessment, Limits, SeatClass, StepBody};
@@ -323,8 +323,9 @@ fn a_gate_checks_files_hidden_by_index_flags() {
 #[test]
 fn a_gate_that_replaces_head_with_its_staged_edit_parks() {
     let (_dir, mut engine) = start_gate(
-        "git config core.useReplaceRefs true\nprintf replaced > base.txt\ngit add base.txt\ngit replace HEAD \"$(git commit-tree -m x \"$(git write-tree)\")\"",
+        "printf replaced > base.txt\ngit add base.txt\ngit replace HEAD \"$(git commit-tree -m x \"$(git write-tree)\")\"",
     );
+    git(&engine.repo, &["config", "core.useReplaceRefs", "true"]);
     drive_tree_park(&mut engine, json!({"omitted": 0, "paths": ["base.txt"]}));
     let head = git(&engine.repo, &["--no-replace-objects", "rev-parse", "HEAD"]);
     let replaced = git(
@@ -524,11 +525,7 @@ fn container_read_only_span_refuses_planted_nested_git_directories() {
         if parent_marker {
             std::fs::write(repo.join(".git/info/exclude"), "*.hidden\n").unwrap();
         }
-        let mut paths = vec![marker.canonicalize().unwrap()];
-        if parent_marker {
-            paths.push("[git-worktree]/info/exclude".into());
-        }
-        let expected = json!({"omitted": 0, "paths": paths});
+        let expected = json!({"nearer_git": marker.canonicalize().unwrap().display().to_string()});
         assert_eq!(
             engine.check_gate_span(heads::Span::Effect, "nested-git"),
             Some(format!("GATE-CHANGED-TREE {expected}"))
@@ -667,7 +664,8 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
         !raw_status.status.success(),
         "safe.bareRepository=explicit must refuse direct status on planted bare repo"
     );
-    let reading = worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container);
+    let reading =
+        worktree::read_tree_under_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None);
     assert!(
         !marker.exists(),
         "planted bare-repository clean filter must never execute"
@@ -675,28 +673,31 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
     assert_eq!(reading, worktree::TreeReading::Refused);
 }
 
-/// Commission 1088b15 item 2: a gate seat that writes an active clean
-/// filter and attributes into the unchanged repository makes the close-time
-/// tree preflight refuse; the marker is never written.
+/// Commission 1088b15 item 2: an active clean filter and attributes on the
+/// unchanged repository make the close-time tree preflight refuse; the marker
+/// is never written. The filter is configured before the span arms so the
+/// direction manifest is unchanged and the content-filter preflight is the
+/// refusal that closes the read.
 #[test]
 fn gate_span_refuses_content_filter_on_the_same_dot_git() {
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("marker");
-    let commands = format!(
-        "cat >> .git/config <<'CFG'\n\
-         [filter \"z\"]\n\
-         \tclean = \"sh -c 'touch {marker}; cat'\"\n\
-         CFG\n\
-         printf '* filter=z\\n' > .git/info/attributes\n\
-         touch -d '+1 hour' base.txt\n",
-        marker = marker.display()
+    let (_dir, mut engine) = gate("touch -d '+1 hour' base.txt", true);
+    let mut config = std::fs::read(engine.repo.join(".git/config")).unwrap();
+    config.extend_from_slice(
+        format!(
+            "\n[filter \"z\"]\n\tclean = \"sh -c 'touch {}; cat'\"\n",
+            marker.display()
+        )
+        .as_bytes(),
     );
-    let (_dir, mut engine) = start_gate(&commands);
+    std::fs::write(engine.repo.join(".git/config"), config).unwrap();
+    std::fs::write(engine.repo.join(".git/info/attributes"), "* filter=z\n").unwrap();
     let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
     assert_eq!(
         parked["evidence"],
-        json!({"end_unreadable": true, "start_unreadable": false}),
-        "the content-filter preflight must refuse the close-time tree read"
+        json!({"end_unreadable": true, "start_unreadable": true}),
+        "the content-filter preflight must refuse both ends of the tree read"
     );
     assert!(
         !marker.exists(),
@@ -787,25 +788,28 @@ fn contains_work_seat_refused_arm_cannot_replace_dot_git_and_commit() {
         name: "block-arm".into(),
         class: SeatClass::Work,
         results: vec!["complete".into()],
-        body: step_body(editing("printf 'evil\\n' > .git/commondir", "complete")),
-    };
-    let swap = uncompiled_sequence_step! {
-        name: "swap".into(),
-        class: SeatClass::Work,
-        results: vec!["complete".into()],
-        body: step_body(editing(
-            "rm -f .git/commondir\nmv .git .git-moved\ncp -r .git-moved .git\n\
-             git commit -q --allow-empty -m moved",
-            "complete",
-        )),
+        body: step_body(editing("rm -f .git/HEAD", "complete")),
     };
     let (_dir, mut engine) = start(
         SeatBody::Sequence {
-            steps: vec![block_arm, swap],
+            steps: vec![block_arm.clone()],
         },
         GateAssessment::ContainsWork(crate::bundle::WorkSite::seat()),
         true,
     );
+    let head_ref = std::fs::read_to_string(engine.repo.join(".git/HEAD")).unwrap();
+    let restore = format!(
+        "printf '%s' '{head_ref}' > .git/HEAD\nmv .git .git-moved\ncp -r .git-moved .git\ngit commit -q --allow-empty -m moved"
+    );
+    let swap = uncompiled_sequence_step! {
+        name: "swap".into(),
+        class: SeatClass::Work,
+        results: vec!["complete".into()],
+        body: step_body(editing(&restore, "complete")),
+    };
+    engine.bundle.seats.get_mut("work").unwrap().body = SeatBody::Sequence {
+        steps: vec![block_arm, swap],
+    };
     let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
     assert_eq!(
         parked["evidence"],
@@ -876,16 +880,16 @@ fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_a
         .unwrap();
 
     let defect = engine.check_gate_span(heads::Span::Effect, "worktree-config-filter");
-    assert!(
-        defect
-            .as_deref()
-            .is_some_and(|d| d.starts_with("GATE-CHANGED-TREE ")
-                && d.contains("config.worktree")
-                && d.contains("info/attributes")),
-        "ro guard must refuse .git/config.worktree and .git/info/attributes edits, got: {defect:?}"
+    assert_eq!(
+        defect,
+        Some(format!(
+            "GATE-CHANGED-TREE {}",
+            json!({"direction_changed": repo.join(".git/config.worktree").canonicalize().unwrap().display().to_string()})
+        )),
+        "the direction manifest must refuse .git/config.worktree naming that path"
     );
     assert_eq!(
-        worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container),
+        worktree::read_tree_under_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None),
         worktree::TreeReading::Clean
     );
     assert!(
@@ -910,7 +914,7 @@ fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_a
         "expected GATE-CHANGED-TREE when extensions.worktreeConfig is set at arm, got: {armed_defect:?}"
     );
     assert_eq!(
-        worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container),
+        worktree::read_tree_under_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None),
         worktree::TreeReading::Refused
     );
     assert!(
@@ -960,8 +964,14 @@ fn container_read_only_span_catches_seat_created_commondir_and_never_runs_fsmoni
     let defect = engine.check_gate_span(heads::Span::Effect, "commondir-fsmonitor");
     assert_eq!(
         defect.as_deref(),
-        Some("GATE-CHANGED-TREE {\"end_unreadable\":true,\"start_unreadable\":false}"),
-        "ro guard must refuse seat-created .git/commondir redirecting common dir"
+        Some(
+            format!(
+                "GATE-CHANGED-TREE {}",
+                json!({"direction_changed": dot_git.join("commondir").canonicalize().unwrap().display().to_string()})
+            )
+            .as_str()
+        ),
+        "the direction manifest must refuse seat-created .git/commondir naming the path"
     );
     assert!(matches!(
         worktree::git_dirs_for_ro_guard(&app),
@@ -970,11 +980,319 @@ fn container_read_only_span_catches_seat_created_commondir_and_never_runs_fsmoni
         ))
     ));
     assert_eq!(
-        worktree::read_tree_under(&app, brokkr_hands::hands::HandsBoundary::Container),
+        worktree::read_tree_under_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None),
         worktree::TreeReading::Refused
     );
     assert!(
         !marker.exists(),
         "commondir fsmonitor hook must never execute"
+    );
+}
+
+/// Commission 1088b17 item 1: a seat that creates a direction file inside the
+/// read-write `.git` (`.git/evil/config` with `core.fsmonitor` reached through
+/// a new `.git/commondir`) changes neither the `.git` device nor its inode;
+/// the arm-time direction manifest still closes it with a typed refusal naming
+/// the created path, for an unboxed `ContainsWork` seat and an unboxed
+/// `AllGate` seat, and the fsmonitor marker is never written by any engine
+/// read.
+#[test]
+fn seat_created_commondir_closes_clean_for_work_and_gate_seats() {
+    for all_gate in [false, true] {
+        let probe = tempfile::tempdir().unwrap();
+        let marker = probe.path().join("commondir-fsmonitor-ran");
+        let commands = format!(
+            "mkdir -p .git/evil\n\
+             ln -sfn ../objects .git/evil/objects\n\
+             ln -sfn ../refs .git/evil/refs\n\
+             printf '[core]\\n\\tfsmonitor = touch %s\\n' '{}' > .git/evil/config\n\
+             printf 'evil\\n' > .git/commondir\n\
+             touch -d '+1 hour' base.txt\n",
+            marker.display()
+        );
+        let body = single_body(editing(&commands, "complete"));
+        let gate = if all_gate {
+            GateAssessment::AllGate
+        } else {
+            GateAssessment::ContainsWork(crate::bundle::WorkSite::seat())
+        };
+        let (_dir, mut engine) = start(body, gate, true);
+        let expected = engine
+            .repo
+            .canonicalize()
+            .unwrap()
+            .join(".git/commondir")
+            .display()
+            .to_string();
+        let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+        assert_eq!(
+            parked["evidence"],
+            json!({"direction_changed": expected}),
+            "all_gate={all_gate}: the direction manifest must name the created commondir"
+        );
+        assert!(
+            !marker.exists(),
+            "all_gate={all_gate}: no engine read may run the fsmonitor hook"
+        );
+    }
+}
+
+/// Commission 1088b17 item 1: renaming a parent of a read-only direction bind
+/// does not hide the edited leaf from the close-time direction manifest.
+/// `mv .git/worktrees .git/w2; cp -r .git/w2 .git/worktrees; printf evil >
+/// .git/worktrees/sib/commondir` and the same for `modules/<name>/config`
+/// nominate the changed file for deletion; both seats refuse and never run
+/// the configured fsmonitor marker.
+#[test]
+fn nested_direction_parent_rename_is_refused_by_the_direction_manifest() {
+    let cases = [
+        (
+            "worktrees",
+            "worktrees/sib/commondir",
+            "mv .git/worktrees .git/w2\ncp -r .git/w2 .git/worktrees\nprintf 'evil\\n' > .git/worktrees/sib/commondir\n",
+        ),
+        (
+            "modules",
+            "modules/sub/config",
+            "mv .git/modules .git/m2\ncp -r .git/m2 .git/modules\n",
+        ),
+    ];
+    for (label, rel, attack) in cases {
+        for all_gate in [false, true] {
+            let probe = tempfile::tempdir().unwrap();
+            let marker = probe.path().join(format!("{label}-marker"));
+            let body_commands = if label == "modules" {
+                format!(
+                    "{attack}printf '[core]\\n\\tfsmonitor = touch %s\\n' '{}' > .git/modules/sub/config\n",
+                    marker.display()
+                )
+            } else {
+                attack.to_string()
+            };
+            let body = single_body(editing(&body_commands, "complete"));
+            let gate = if all_gate {
+                GateAssessment::AllGate
+            } else {
+                GateAssessment::ContainsWork(crate::bundle::WorkSite::seat())
+            };
+            let (_dir, mut engine) = start(body, gate, true);
+            let root = engine.repo.canonicalize().unwrap();
+            let setup = root.join(".git").join(rel);
+            std::fs::create_dir_all(setup.parent().unwrap()).unwrap();
+            std::fs::write(&setup, "before\n").unwrap();
+            let expected = setup.display().to_string();
+            let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+            assert_eq!(
+                parked["evidence"],
+                json!({"direction_changed": expected}),
+                "{label} all_gate={all_gate}: the manifest must name the changed leaf"
+            );
+            assert!(
+                !marker.exists(),
+                "{label} all_gate={all_gate}: no engine read may run the fsmonitor hook"
+            );
+        }
+    }
+}
+
+/// Commission 1088b17 item 2: the adversarial two-effect sequence with an
+/// unboxed `ContainsWork` seat: effect 1 moves `HEAD` aside, effect 2 restores
+/// it, swaps `.git` and commits in the copy. The whole run refuses (never
+/// `Completed`), leaving the effect's refusal in the journal.
+#[test]
+fn adversarial_head_aside_then_restore_and_swap_refuses() {
+    let head_cmd = "mv .git/HEAD .git/HEAD.bak";
+    let body = SeatBody::Sequence {
+        steps: vec![
+            uncompiled_sequence_step! {
+                name: "aside".into(),
+                class: SeatClass::Work,
+                results: vec!["complete".into()],
+                body: step_body(editing(head_cmd, "complete")),
+            },
+            uncompiled_sequence_step! {
+                name: "swap".into(),
+                class: SeatClass::Work,
+                results: vec!["complete".into()],
+                body: step_body(editing(
+                    "mv .git/HEAD.bak .git/HEAD\nmv .git .git-moved\ncp -r .git-moved .git\ngit commit -q --allow-empty -m moved",
+                    "complete",
+                )),
+            },
+        ],
+    };
+    let (_dir, mut engine) = start(
+        body,
+        GateAssessment::ContainsWork(crate::bundle::WorkSite::seat()),
+        true,
+    );
+    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+    assert_eq!(
+        parked["evidence"],
+        json!({"direction_changed": engine.repo.canonicalize().unwrap().join(".git/HEAD.bak").display().to_string()}),
+        "the direction manifest closes the moved-aside HEAD before the swap"
+    );
+}
+
+/// Commission 1088b17 item 2: at close a nearer `.git` planted between the
+/// operated subdirectory and the pinned toplevel (`git init .` in `work/`)
+/// refuses through the arm-time pin, naming the nearer entry.
+#[test]
+fn nearer_dot_git_planted_in_operated_subdirectory_refuses_at_close() {
+    let (_dir, mut engine) = start(
+        single_body(editing("git init -q .", "complete")),
+        GateAssessment::AllGate,
+        true,
+    );
+    let work = engine.repo.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    engine.repo = work.clone();
+    let expected = work.canonicalize().unwrap().join(".git");
+    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+    assert_eq!(
+        parked["evidence"],
+        json!({"nearer_git": expected.display().to_string()}),
+        "a nearer .git entry planted after arming must refuse at close naming it"
+    );
+}
+
+/// Plant a nearer `.git` under `app` by copying the outer metadata into
+/// `pkg/app/.git`, hiding every path from an unpinned `git status`
+/// (skip-worktree on every nested index path and `*` in `info/exclude`), and
+/// return the planted repository's HEAD.
+fn plant_nearer_dot_git_copy(outer: &Path, app: &Path) -> String {
+    let copy = Command::new("cp")
+        .args(["-a"])
+        .arg(outer.join(".git"))
+        .arg(app.join(".git"))
+        .status()
+        .unwrap();
+    assert!(copy.success());
+    let listed = Command::new("git")
+        .current_dir(app)
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    for path in listed
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|p| !p.is_empty())
+    {
+        let path = std::str::from_utf8(path).unwrap();
+        let updated = Command::new("git")
+            .current_dir(app)
+            .args(["update-index", "--skip-worktree", "--", path])
+            .status()
+            .unwrap();
+        assert!(updated.success(), "skip-worktree {path}");
+    }
+    std::fs::write(app.join(".git/info/exclude"), "*\n").unwrap();
+    let nested_head = String::from_utf8(
+        Command::new("git")
+            .current_dir(app)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    assert!(!nested_head.is_empty());
+    nested_head
+}
+
+/// Commission 1088b17 item 2 (pin-routing binding test): one armed span over
+/// an operated subdirectory, then a nearer `.git` planted by copying the
+/// outer metadata into `pkg/app/.git` with every index path skip-worktree and
+/// `*` in `info/exclude`, plus a new outer commit and a dirty outer tracked
+/// file. Bind, carry facts, host head/tree and ship all read through the armed
+/// pin, so each refuses or records drift and dirt rather than reading the
+/// planted repository. Making any one of `live_candidate_reading`,
+/// `carry_facts`, `host_head`, `host_tree`, `tree::read_pinned`'s check or
+/// `git_candidate_pinned`'s check behave as Unchecked makes an assertion fail.
+#[test]
+fn armed_pin_routes_bind_carry_facts_and_ship_against_a_nearer_planted_dot_git() {
+    use crate::engine::decide::CandidateReading;
+    let (_dir, mut engine) = start(
+        single_body(editing(":", "complete")),
+        GateAssessment::ContainsWork(crate::bundle::WorkSite::seat()),
+        true,
+    );
+    let outer = engine.repo.clone();
+    let app = outer.join("pkg/app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("file.txt"), "app\n").unwrap();
+    git_commit(&outer, "layout");
+    let app = app.canonicalize().unwrap();
+    let outer = outer.canonicalize().unwrap();
+    engine.repo = app.clone();
+    engine.begin_effect_span(false, false, false);
+    let nested_head = plant_nearer_dot_git_copy(&outer, &app);
+
+    // Outer moves on and dirties a tracked file outside the operated subdir.
+    let committed = Command::new("git")
+        .current_dir(&outer)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "after-arm",
+        ])
+        .status()
+        .unwrap();
+    assert!(committed.success());
+    std::fs::write(outer.join("base.txt"), "dirty after arm\n").unwrap();
+
+    assert_eq!(
+        engine.live_candidate_reading(&[]),
+        CandidateReading::Unreadable,
+        "bind must refuse the armed pin, not verify the planted repository"
+    );
+    assert_eq!(
+        engine.host_head(),
+        None,
+        "host_head must read through the armed pin, not the planted .git"
+    );
+    assert!(
+        engine.host_tree().is_none(),
+        "host_tree must read through the armed pin, not the planted .git"
+    );
+    let mut carry_state = state(Some("work"), brokkr_core::fold::Cursor::RequestEffect);
+    carry_state.phase = Some("work".into());
+    let facts = engine.carry_facts(&[], &carry_state, Vec::new());
+    assert_eq!(
+        facts.head, None,
+        "carry facts head must be refused by the pin"
+    );
+    assert_eq!(
+        facts.tree,
+        worktree::TreeReading::Refused,
+        "carry facts tree must be refused by the pin"
+    );
+
+    let mut ship = state(Some("ship"), brokkr_core::fold::Cursor::RequestEffect);
+    ship.reviewed_heads = Some(brokkr_core::decision::ReviewedHeads::read(
+        &json!({"repo": nested_head}),
+    ));
+    engine.decide(&ship, json!({"result": "shipped"})).unwrap();
+    let event = engine.store.load(&engine.run_id).unwrap().pop().unwrap();
+    assert_eq!(
+        event.payload["inputs"]["drift_detected"],
+        json!(true),
+        "ship head must read through the armed pin, not the planted .git"
+    );
+    assert_eq!(
+        event.payload["inputs"]["dirty_worktrees"],
+        json!(true),
+        "ship dirty must read through the armed pin and fail closed"
     );
 }

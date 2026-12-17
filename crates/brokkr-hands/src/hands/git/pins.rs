@@ -10,6 +10,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::direction::DirectionManifest;
 use crate::hands::HandsBoundary;
 
 /// Which deployment boundary's ownership and `safe.directory` rules apply
@@ -49,6 +50,12 @@ pub enum GitPinError {
     },
     #[error("checkout git entry changed since it was pinned at '{}'", .path.display())]
     EntryChanged { path: PathBuf },
+    #[error("git direction entry changed since it was pinned at '{}'", .path.display())]
+    DirectionChanged { path: PathBuf },
+    #[error("a nearer .git entry appeared since the checkout was pinned at '{}'", .path.display())]
+    NearerGit { path: PathBuf },
+    #[error("git direction manifest at '{}' exceeds {} entries", .path.display(), .limit)]
+    DirectionManifestTooLarge { path: PathBuf, limit: usize },
 }
 
 /// Resolved repository coordinates pinned onto an engine Git command.
@@ -67,6 +74,9 @@ pub struct GitPins {
     /// The physical `.git` entry observed when this pin was resolved;
     /// [`GitPins::verify_entry`] refuses a later engine read if it changed.
     entry: Option<GitEntryIdentity>,
+    /// Every non-volatile direction-bearing entry observed when this pin was
+    /// resolved; [`GitPins::verify_entry`] refuses any change at close.
+    direction: Option<DirectionManifest>,
 }
 
 /// The device, inode and (for a gitfile or symlink) bytes of the
@@ -136,12 +146,15 @@ impl GitPins {
             }
             None => None,
         };
+        let dirs = (canonical_or(&git_dir), canonical_or(&common_dir));
+        let direction = Some(DirectionManifest::observe(&[&dirs.0, &dirs.1])?);
         Ok(Self {
             cwd: repo.to_path_buf(),
             worktree,
-            dirs: Some((canonical_or(&git_dir), canonical_or(&common_dir))),
+            dirs: Some(dirs),
             ceiling: None,
             entry: Some(expected.entry),
+            direction,
         })
     }
 
@@ -171,6 +184,7 @@ impl GitPins {
             dirs: Some((git_dir.to_path_buf(), common_dir.to_path_buf())),
             ceiling: None,
             entry: None,
+            direction: None,
         }
     }
 
@@ -185,6 +199,7 @@ impl GitPins {
             dirs: None,
             ceiling,
             entry: None,
+            direction: None,
         }
     }
 
@@ -203,13 +218,39 @@ impl GitPins {
     /// a seat renamed, replaced or re-pointed refuses with a typed reason
     /// before any engine read of the worktree (commission 1088b15 item 1).
     pub fn verify_entry(&self) -> Result<(), GitPinError> {
-        let Some(entry) = &self.entry else {
-            return Ok(());
-        };
-        match entry.changed_path()? {
-            None => Ok(()),
-            Some(path) => Err(GitPinError::EntryChanged { path }),
+        if let Some(entry) = &self.entry {
+            if let Some(path) = entry.changed_path()? {
+                return Err(GitPinError::EntryChanged { path });
+            }
         }
+        if let Some(path) = self.nearer_git()? {
+            return Err(GitPinError::NearerGit { path });
+        }
+        if let Some(direction) = &self.direction {
+            direction.verify()?;
+        }
+        Ok(())
+    }
+
+    /// A `.git` entry that appeared between the operated directory and the
+    /// pinned toplevel after arming, which would capture later discovery.
+    fn nearer_git(&self) -> Result<Option<PathBuf>, GitPinError> {
+        let Some(toplevel) = &self.worktree else {
+            return Ok(None);
+        };
+        let top = std::fs::canonicalize(toplevel).unwrap_or_else(|_| toplevel.clone());
+        let cwd = std::fs::canonicalize(&self.cwd).unwrap_or_else(|_| self.cwd.clone());
+        let Ok(relative) = cwd.strip_prefix(&top) else {
+            return Ok(None);
+        };
+        let mut at = top;
+        for component in relative.components() {
+            at.push(component);
+            if super::has_local_git(&at) {
+                return Ok(Some(at.join(".git")));
+            }
+        }
+        Ok(None)
     }
 
     pub fn is_repository(&self) -> bool {
@@ -340,12 +381,14 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
         return Ok(None);
     }
     refuse_commondir_entry(&canonical_repo)?;
+    let direction = Some(DirectionManifest::observe(&[&canonical_repo])?);
     Ok(Some(GitPins {
         cwd: repo.to_path_buf(),
         worktree: None,
         dirs: Some((canonical_repo.clone(), canonical_repo)),
         ceiling: None,
         entry: None,
+        direction,
     }))
 }
 
