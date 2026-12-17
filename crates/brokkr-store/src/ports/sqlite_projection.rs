@@ -142,9 +142,6 @@ const SELECT_MAX_EVENT_SEQ_SQL: &str =
     "SELECT seq FROM projected_events WHERE run_id = ?1 ORDER BY seq DESC LIMIT 1";
 const SELECT_PROJECTED_EVENT_COUNT_SQL: &str =
     "SELECT COUNT(*) FROM projected_events WHERE run_id = ?1";
-const CHECK_PROJECTED_RUNS_SQL: &str =
-    "SELECT run_id FROM projected_runs UNION SELECT run_id FROM projected_events ORDER BY run_id";
-
 const SELECT_EVENT_HASH_AT_SQL: &str =
     "SELECT event_hash FROM projected_events WHERE run_id = ?1 AND seq = ?2";
 
@@ -690,8 +687,11 @@ fn check_projected_runs_tx(
     tx: &Connection,
     check: &mut RebuildCheck<'_>,
 ) -> Result<Result<(), StoreError>, StoreError> {
-    let prepared = tx.prepare(CHECK_PROJECTED_RUNS_SQL);
-    let mut stmt = prepared?;
+    let mut stmt = tx.prepare(
+        "SELECT run_id FROM projected_runs
+         UNION SELECT run_id FROM projected_events
+         ORDER BY run_id",
+    )?;
     let run_ids: Vec<String> = stmt
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;

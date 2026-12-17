@@ -8,6 +8,18 @@ use super::*;
 use crate::op::LogOp;
 use crate::tests::{manifest, started, Local};
 
+fn tcp_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = TcpStream::connect(addr).unwrap();
+    let (server, _) = listener.accept().expect("accept test peer");
+    (client, server)
+}
+
+fn plain_transport(stream: TcpStream, deadline: Instant) -> transport::Transport {
+    transport::Transport::new(stream, None, deadline).unwrap()
+}
+
 #[test]
 fn fenced_append_errors_preserve_the_underlying_session_fault() {
     let landed = StoreError::FencedAppendLanded {
@@ -167,11 +179,8 @@ fn transport_accept_handles_would_block_interrupt_and_other_errors() {
 
 #[test]
 fn an_expired_transport_deadline_refuses_read_and_write() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (stream, _) = listener.accept().unwrap();
-    let mut transport =
-        transport::Transport::new(stream, None, Instant::now() - Duration::from_millis(1)).unwrap();
+    let (client, stream) = tcp_pair();
+    let mut transport = plain_transport(stream, Instant::now() - Duration::from_millis(1));
     let mut byte = [0u8; 1];
     let read = transport.read(&mut byte).unwrap_err();
     assert_eq!(read.kind(), std::io::ErrorKind::TimedOut);
@@ -182,42 +191,34 @@ fn an_expired_transport_deadline_refuses_read_and_write() {
 
 #[test]
 fn hold_until_reads_bytes_times_out_and_returns_reset_errors() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let client = TcpStream::connect(addr).unwrap();
-    let (stream, _) = listener.accept().unwrap();
-    let mut transport =
-        transport::Transport::new(stream, None, Instant::now() + Duration::from_secs(1)).unwrap();
-    let writer = std::thread::spawn(move || {
-        let mut client = client;
-        client.write_all(b"x").unwrap();
-        client.shutdown(std::net::Shutdown::Write).unwrap();
-    });
-    transport.hold_until(|| false).unwrap();
-    writer.join().unwrap();
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let client = TcpStream::connect(addr).unwrap();
-    let (stream, _) = listener.accept().unwrap();
-    let mut transport =
-        transport::Transport::new(stream, None, Instant::now() + Duration::from_secs(1)).unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopper = Arc::clone(&stop);
-    let idle = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(35));
-        stopper.store(true, Ordering::SeqCst);
-    });
+    let (mut client, stream) = tcp_pair();
+    client.write_all(b"x").unwrap();
+    let mut transport = plain_transport(stream, Instant::now() + Duration::from_secs(1));
+    let calls = AtomicUsize::new(0);
     transport
-        .hold_until(|| stop.load(Ordering::SeqCst))
+        .hold_until(|| calls.fetch_add(1, Ordering::SeqCst) + 1 >= 3)
         .unwrap();
-    idle.join().unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "hold_until must continue past a read and a read timeout until stop"
+    );
     drop(client);
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let client = TcpStream::connect(addr).unwrap();
-    let (mut server_stream, _) = listener.accept().unwrap();
+    let (client, stream) = tcp_pair();
+    let mut transport = plain_transport(stream, Instant::now() + Duration::from_secs(1));
+    let calls = AtomicUsize::new(0);
+    transport
+        .hold_until(|| calls.fetch_add(1, Ordering::SeqCst) + 1 >= 3)
+        .unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "hold_until must keep waiting through read timeouts until stop"
+    );
+    drop(client);
+
+    let (client, mut server_stream) = tcp_pair();
     server_stream
         .set_write_timeout(Some(Duration::from_millis(100)))
         .unwrap();
@@ -229,9 +230,7 @@ fn hold_until_reads_bytes_times_out_and_returns_reset_errors() {
     }
     drop(client);
     std::thread::sleep(Duration::from_millis(20));
-    let mut transport =
-        transport::Transport::new(server_stream, None, Instant::now() + Duration::from_secs(1))
-            .unwrap();
+    let mut transport = plain_transport(server_stream, Instant::now() + Duration::from_secs(1));
     let err = transport.hold_until(|| false).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
 }
@@ -276,11 +275,8 @@ fn assert_closed_without_plaintext(mut client: TcpStream) {
 fn broken_tls_configs_refuse_connections_and_turn_aways_cleanly() {
     let server = Server::new(Local::new().ports, crate::tests::config()).unwrap();
     let tls = broken_tls();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
 
-    let client = TcpStream::connect(addr).unwrap();
-    let (stream, _) = listener.accept().unwrap();
+    let (client, stream) = tcp_pair();
     let err =
         transport::Transport::new(stream, Some(&tls), Instant::now() + Duration::from_secs(1))
             .err()
@@ -292,8 +288,7 @@ fn broken_tls_configs_refuse_connections_and_turn_aways_cleanly() {
     );
     drop(client);
 
-    let client = TcpStream::connect(addr).unwrap();
-    let (stream, _) = listener.accept().unwrap();
+    let (client, stream) = tcp_pair();
     let requests = server.request_counter_for_test();
     assert_eq!(requests.load(Ordering::SeqCst), 0);
     server.connection_with(
@@ -305,8 +300,7 @@ fn broken_tls_configs_refuse_connections_and_turn_aways_cleanly() {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     assert_closed_without_plaintext(client);
 
-    let client = TcpStream::connect(addr).unwrap();
-    let (stream, _) = listener.accept().unwrap();
+    let (client, stream) = tcp_pair();
     turn_away(stream, Some(&tls));
     assert_closed_without_plaintext(client);
 }

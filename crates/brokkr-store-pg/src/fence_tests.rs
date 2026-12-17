@@ -1450,10 +1450,16 @@ fn pg_bump_and_seed_empty_subjects_is_a_no_op() {
 
     let srv = MockPgServer::start();
     let mut client = crate::PgClient::connect(&srv.config()).unwrap();
+    let before = srv.db.lock().unwrap().conn_queries.len();
     assert!(
         crate::fence_epochs::bump_and_seed_fence_epochs(&mut client, &BTreeSet::new())
             .unwrap()
             .is_empty()
+    );
+    assert_eq!(
+        srv.db.lock().unwrap().conn_queries.len(),
+        before,
+        "an empty subject set must not open a transaction or issue a query"
     );
 }
 

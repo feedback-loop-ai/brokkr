@@ -11,9 +11,10 @@ use tempfile::tempdir;
 
 use super::sample_manifest;
 use crate::ports::{
-    EventLog, FsEventLog, NewEvent, ProjectionStore, SqliteCoordinationStore, SqliteProjectionStore,
+    CoordinationStore, EntryPin, EventLog, FsEventLog, NewEvent, ProjectionStore,
+    SqliteCoordinationStore, SqliteProjectionStore,
 };
-use crate::{Damage, StoreError};
+use crate::{Damage, EntryId, Generation, StoreError};
 use effect_started::effect_started_after;
 
 #[path = "../../../../../tests/support/effect_started.rs"]
@@ -1150,11 +1151,81 @@ fn assert_sqlite_ports_divergence_and_row_before_chain(
     ));
 }
 
+fn exercise_pinned_methods<C: CoordinationStore + ?Sized>(
+    store: &C,
+    tag: &str,
+    entries: (EntryId, EntryId),
+    generation: Generation,
+    pin: &EntryPin,
+) -> Vec<super::MemPinnedCall> {
+    let cooldown = format!("{tag}-sync");
+    store.mark_cooldown_pending(&cooldown, 1).unwrap();
+    store.mark_cooldown_pending("other", 1).unwrap();
+    let worker = format!("{tag}-worker");
+    let (adopt_entry, spawn_entry) = entries;
+    let adopt_reason = format!("{tag}-adopt");
+    let spawn_reason = format!("{tag}-spawn");
+    CoordinationStore::queue_adopt_port_pinned(
+        store,
+        adopt_entry,
+        &worker,
+        generation,
+        &format!("{tag}-lease"),
+        &adopt_reason,
+        Some(pin),
+    )
+    .unwrap();
+    CoordinationStore::queue_spawn_port_pinned(
+        store,
+        spawn_entry,
+        &worker,
+        generation,
+        &spawn_reason,
+        Some(pin),
+    )
+    .unwrap();
+    let mut loaded = Vec::new();
+    let count = CoordinationStore::sync_pending_cooldowns_for(
+        store,
+        Some(std::slice::from_ref(&cooldown)),
+        &mut |run, abandoned| {
+            assert_eq!(abandoned, None);
+            loaded.push(run.to_string());
+            Ok(vec![super::started_event(
+                run,
+                "cooldown",
+                "2026-12-07T00:00:00Z",
+            )])
+        },
+    )
+    .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(loaded, vec![cooldown]);
+    assert_eq!(
+        store.pending_cooldown_runs().unwrap(),
+        vec![("other".to_string(), 1)]
+    );
+    vec![
+        super::MemPinnedCall::Adopt {
+            entry: adopt_entry,
+            worker: worker.clone(),
+            generation,
+            expected_lease: format!("{tag}-lease"),
+            reason: adopt_reason,
+            pin: Some(pin.clone()),
+        },
+        super::MemPinnedCall::Spawn {
+            entry: spawn_entry,
+            worker,
+            generation,
+            reason: spawn_reason,
+            pin: Some(pin.clone()),
+        },
+    ]
+}
+
 #[test]
 fn default_scoped_sync_and_by_ref_forwarding_for_pinned_methods() {
-    use crate::ports::{CoordinationStore, EntryPin};
-    use crate::{EntryId, Generation};
-
     let coord = super::MemCoordinationStore::default();
     coord.mark_cooldown_pending("wanted", 1).unwrap();
     coord.mark_cooldown_pending("other", 1).unwrap();
@@ -1175,141 +1246,34 @@ fn default_scoped_sync_and_by_ref_forwarding_for_pinned_methods() {
     assert_eq!(loaded, vec!["wanted".to_string()]);
     assert_eq!(
         coord.pending_cooldown_runs().unwrap(),
-        vec![("borrowed-sync".to_string(), 1), ("other".to_string(), 1),]
+        vec![("borrowed-sync".to_string(), 1), ("other".to_string(), 1)]
     );
 
     let borrowed = &coord;
     let pin = EntryPin::Claimed("borrowed-run".into());
-    CoordinationStore::queue_adopt_port_pinned(
+    let expected = exercise_pinned_methods(
         &borrowed,
-        EntryId(11),
-        "borrowed-worker",
+        "borrowed",
+        (EntryId(11), EntryId(12)),
         Generation(2),
-        "borrowed-lease",
-        "borrowed-adopt",
-        Some(&pin),
-    )
-    .unwrap();
-    CoordinationStore::queue_spawn_port_pinned(
-        &borrowed,
-        EntryId(12),
-        "borrowed-worker",
-        Generation(2),
-        "borrowed-spawn",
-        Some(&pin),
-    )
-    .unwrap();
-    let mut loaded = Vec::new();
-    let count = CoordinationStore::sync_pending_cooldowns_for(
-        &borrowed,
-        Some(&["borrowed-sync".to_string()]),
-        &mut |run, abandoned| {
-            assert_eq!(abandoned, None);
-            loaded.push(run.to_string());
-            Ok(vec![super::started_event(
-                run,
-                "cooldown",
-                "2026-12-07T00:00:00Z",
-            )])
-        },
-    )
-    .unwrap();
-    assert_eq!(count, 0);
-    assert_eq!(loaded, vec!["borrowed-sync".to_string()]);
-    let remaining = coord.pending_cooldown_runs().unwrap();
-    assert!(!remaining.iter().any(|(run, _)| run == "borrowed-sync"));
-    assert!(remaining.contains(&("other".to_string(), 1)));
-    assert_eq!(
-        coord.take_pinned_calls(),
-        vec![
-            super::MemPinnedCall::Adopt {
-                entry: EntryId(11),
-                worker: "borrowed-worker".into(),
-                generation: Generation(2),
-                expected_lease: "borrowed-lease".into(),
-                reason: "borrowed-adopt".into(),
-                pin: Some(pin.clone()),
-            },
-            super::MemPinnedCall::Spawn {
-                entry: EntryId(12),
-                worker: "borrowed-worker".into(),
-                generation: Generation(2),
-                reason: "borrowed-spawn".into(),
-                pin: Some(pin),
-            },
-        ]
+        &pin,
     );
+    assert_eq!(coord.take_pinned_calls(), expected);
 }
 
 #[test]
 fn boxed_store_forwards_pinned_methods_and_scoped_sync() {
-    use crate::ports::{CoordinationStore, EntryPin};
-    use crate::{EntryId, Generation};
-
     let coord = super::MemCoordinationStore::default();
-    coord.mark_cooldown_pending("boxed-sync", 1).unwrap();
-    coord.mark_cooldown_pending("other", 1).unwrap();
     let boxed: Box<super::MemCoordinationStore> = Box::new(coord);
     let pin = EntryPin::NotClaimed;
-    CoordinationStore::queue_adopt_port_pinned(
+    let expected = exercise_pinned_methods(
         &boxed,
-        EntryId(21),
-        "boxed-worker",
+        "boxed",
+        (EntryId(21), EntryId(22)),
         Generation(3),
-        "boxed-lease",
-        "boxed-adopt",
-        Some(&pin),
-    )
-    .unwrap();
-    CoordinationStore::queue_spawn_port_pinned(
-        &boxed,
-        EntryId(22),
-        "boxed-worker",
-        Generation(3),
-        "boxed-spawn",
-        Some(&pin),
-    )
-    .unwrap();
-    let mut loaded = Vec::new();
-    let count = CoordinationStore::sync_pending_cooldowns_for(
-        &boxed,
-        Some(&["boxed-sync".to_string()]),
-        &mut |run, abandoned| {
-            assert_eq!(abandoned, None);
-            loaded.push(run.to_string());
-            Ok(vec![super::started_event(
-                run,
-                "cooldown",
-                "2026-12-07T00:00:00Z",
-            )])
-        },
-    )
-    .unwrap();
-    assert_eq!(count, 0);
-    assert_eq!(loaded, vec!["boxed-sync".to_string()]);
-    let remaining = boxed.pending_cooldown_runs().unwrap();
-    assert!(!remaining.iter().any(|(run, _)| run == "boxed-sync"));
-    assert!(remaining.contains(&("other".to_string(), 1)));
-    assert_eq!(
-        boxed.take_pinned_calls(),
-        vec![
-            super::MemPinnedCall::Adopt {
-                entry: EntryId(21),
-                worker: "boxed-worker".into(),
-                generation: Generation(3),
-                expected_lease: "boxed-lease".into(),
-                reason: "boxed-adopt".into(),
-                pin: Some(pin.clone()),
-            },
-            super::MemPinnedCall::Spawn {
-                entry: EntryId(22),
-                worker: "boxed-worker".into(),
-                generation: Generation(3),
-                reason: "boxed-spawn".into(),
-                pin: Some(pin),
-            },
-        ]
+        &pin,
     );
+    assert_eq!(boxed.take_pinned_calls(), expected);
 }
 
 #[test]

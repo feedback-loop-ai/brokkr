@@ -29,6 +29,16 @@ fn cstr(parts: &[&[u8]]) -> Vec<u8> {
     body
 }
 
+fn failing_frame_sender(fail_at: usize, sent: &mut Vec<u8>) -> impl FnMut(u8, &[u8]) -> bool + '_ {
+    let mut call = 0;
+    move |tag, _| {
+        sent.push(tag);
+        let ok = call != fail_at;
+        call += 1;
+        ok
+    }
+}
+
 #[test]
 fn startup_parameter_parsing_handles_short_truncated_and_unknown_fields() {
     let short = fence_sql::parse_startup_params(b"abc");
@@ -187,6 +197,7 @@ fn epoch_lock_timeouts_and_waiters_are_covered() {
     });
     fence_sql::wait_for_epoch_waiter(&locks, "public", "subject", Duration::from_secs(1));
     locks.0.lock().unwrap().epochs.release_conn(1);
+    locks.1.notify_all();
     waiter.join().unwrap();
 }
 
@@ -281,6 +292,115 @@ fn mock_server_helper_branches_behave() {
         panic_message(panicked.expect_err("an unknown query prefix must panic")),
         "no mock query starting with no such sql prefix"
     );
+}
+
+#[test]
+fn send_start_and_rows_helpers_short_circuit_on_write_failure() {
+    let mut sent = Vec::new();
+    assert!(!super::connection::send_start_with(
+        &mut failing_frame_sender(0, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"1");
+    sent.clear();
+    assert!(!super::connection::send_start_with(
+        &mut failing_frame_sender(1, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"12");
+    sent.clear();
+    assert!(super::connection::send_start_with(
+        &mut failing_frame_sender(usize::MAX, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"12");
+
+    let rows = vec![vec![Some("v".to_string())]];
+    let mut sent = Vec::new();
+    assert!(super::connection::send_rows_with(
+        &[],
+        &mut failing_frame_sender(usize::MAX, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"n");
+    sent.clear();
+    assert!(!super::connection::send_rows_with(
+        &rows,
+        &mut failing_frame_sender(0, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"T");
+    sent.clear();
+    assert!(!super::connection::send_rows_with(
+        &rows,
+        &mut failing_frame_sender(1, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"TD");
+    sent.clear();
+    assert!(super::connection::send_rows_with(
+        &rows,
+        &mut failing_frame_sender(usize::MAX, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"TD");
+}
+
+#[test]
+fn send_tail_and_error_helpers_short_circuit_on_write_failure() {
+    let ctag = b"SELECT\0";
+    let mut sent = Vec::new();
+    assert!(!super::connection::send_tail_with(
+        false,
+        ctag,
+        false,
+        &mut failing_frame_sender(usize::MAX, &mut sent)
+    ));
+    assert!(sent.is_empty());
+    assert!(!super::connection::send_tail_with(
+        true,
+        ctag,
+        false,
+        &mut failing_frame_sender(0, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"C");
+    sent.clear();
+    assert!(!super::connection::send_tail_with(
+        true,
+        ctag,
+        false,
+        &mut failing_frame_sender(1, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"CZ");
+    sent.clear();
+    assert!(super::connection::send_tail_with(
+        true,
+        ctag,
+        true,
+        &mut failing_frame_sender(usize::MAX, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"CZ");
+
+    let mut sent = Vec::new();
+    assert!(!super::connection::send_error_with(
+        "42P01",
+        "missing",
+        None,
+        false,
+        &mut failing_frame_sender(0, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"E");
+    sent.clear();
+    assert!(!super::connection::send_error_with(
+        "42P01",
+        "missing",
+        None,
+        false,
+        &mut failing_frame_sender(1, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"EZ");
+    sent.clear();
+    assert!(super::connection::send_error_with(
+        "42P01",
+        "missing",
+        Some("c"),
+        true,
+        &mut failing_frame_sender(usize::MAX, &mut sent)
+    ));
+    assert_eq!(sent.as_slice(), b"EZ");
 }
 
 #[test]
