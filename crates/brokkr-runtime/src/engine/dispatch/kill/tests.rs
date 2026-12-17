@@ -64,25 +64,7 @@ fn only_opencode_driver_spawns_match_attempt_deadline_delivery() {
     );
     assert!(receives_attempt_deadline(&opencode));
 
-    let prefixed = SiteSpawn {
-        argv: ["bwrap", "--", "brokkr", "driver", "opencode"]
-            .map(str::to_owned)
-            .to_vec(),
-        env: SpawnEnv::Inherit,
-        rewalk: None,
-        refusal: None,
-        segments: vec![
-            Segment::new(Origin::Hands, &["bwrap".into(), "--".into()]),
-            Segment::new(
-                Origin::Authored,
-                &["brokkr".into(), "driver".into(), "opencode".into()],
-            ),
-        ],
-        record: None,
-        serving: None,
-        class: None,
-        charter: None,
-    };
+    let prefixed = hands_prefixed(&["bwrap", "--"], &["brokkr", "driver", "opencode"]);
     assert!(receives_attempt_deadline(&prefixed));
     assert_eq!(
         prefixed.driver_launch(),
@@ -159,6 +141,21 @@ fn driver_spawn(script: &std::path::Path, driver: &str) -> crate::engine::SiteSp
         script.display().to_string(),
         "driver".into(),
         driver.into(),
+    ])
+}
+
+fn hands_prefixed(prefix: &[&str], launch: &[&str]) -> crate::engine::SiteSpawn {
+    use brokkr_protocol::native_controls::{Origin, Segment};
+
+    let words = |items: &[&str]| {
+        items
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>()
+    };
+    crate::engine::SiteSpawn::of(vec![
+        Segment::new(Origin::Hands, &words(prefix)),
+        Segment::new(Origin::Authored, &words(launch)),
     ])
 }
 
@@ -267,7 +264,11 @@ fn the_muse_lock_deadline_precedes_the_attempt_watchdog() {
 
     use super::SpawnDeadline;
 
-    let launch = |name| ["brokkr", "driver", name, "--"].map(str::to_string);
+    let launch = |name| {
+        crate::engine::SiteSpawn::inherit(
+            ["brokkr", "driver", name, "--"].map(str::to_owned).to_vec(),
+        )
+    };
     let elapsed_ms = || UNIX_EPOCH.elapsed().unwrap().as_millis();
     let mut input = json!({});
     let timeout = SpawnDeadline::After(Duration::from_secs(2));
@@ -279,4 +280,61 @@ fn the_muse_lock_deadline_precedes_the_attempt_watchdog() {
     let after = elapsed_ms();
     let sealed = u128::from(input[MUSE_LOCK_DEADLINE].as_u64().unwrap());
     assert!((before + 1_900..=after + 1_900).contains(&sealed));
+}
+
+#[test]
+fn seal_lock_reads_the_driver_launch_behind_a_hands_prefix() {
+    use brokkr_protocol::adapter_data::MUSE_LOCK_DEADLINE;
+    use serde_json::json;
+    use std::time::UNIX_EPOCH;
+
+    use super::SpawnDeadline;
+
+    let prefixed = hands_prefixed(&["bwrap", "--"], &["brokkr", "driver", "muse"]);
+    let before = UNIX_EPOCH.elapsed().unwrap().as_millis();
+    let mut input = json!({});
+    SpawnDeadline::After(Duration::from_secs(2)).seal_lock(&prefixed, &mut input);
+    let after = UNIX_EPOCH.elapsed().unwrap().as_millis();
+    let sealed = u128::from(
+        input[MUSE_LOCK_DEADLINE]
+            .as_u64()
+            .expect("prefixed muse launch must seal the lock deadline"),
+    );
+    assert!((before + 1_900..=after + 1_900).contains(&sealed));
+}
+
+#[test]
+fn spawn_site_delivers_the_muse_lock_deadline_into_start_input() {
+    use brokkr_protocol::adapter_data::MUSE_LOCK_DEADLINE;
+    use serde_json::json;
+    use std::time::UNIX_EPOCH;
+
+    use super::SpawnDeadline;
+    use crate::engine::{
+        dispatch::spawn_site_by,
+        tests::{bundle, single_body},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake_brokkr = fake_driver_script(dir.path(), "exit 0");
+    let bundle = bundle(dir.path(), single_body(vec![]));
+    let spawn = driver_spawn(&fake_brokkr, "muse");
+    let before = UNIX_EPOCH.elapsed().unwrap().as_millis();
+    let (proc, input) = spawn_site_by(
+        &bundle,
+        &spawn,
+        &json!({"prompt": "go"}),
+        dir.path(),
+        SpawnDeadline::After(Duration::from_secs(2)),
+        None,
+    )
+    .unwrap();
+    let after = UNIX_EPOCH.elapsed().unwrap().as_millis();
+    let sealed = u128::from(
+        input[MUSE_LOCK_DEADLINE]
+            .as_u64()
+            .expect("muse Start input must carry muse_lock_deadline"),
+    );
+    assert!((before + 1_900..=after + 1_900).contains(&sealed));
+    let _ = proc.run_attempt("test", "e", "a", "work", input, |_| {});
 }

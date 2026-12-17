@@ -803,7 +803,7 @@ fn audit_refuses_monitor_and_workflow_calls_even_without_bash() {
 }
 
 #[test]
-fn muse_driver_execute_delivers_masked_answer_and_typed_400_refusal() {
+fn muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let auth = root.join(".config/muse/auth.json");
@@ -834,12 +834,16 @@ fn muse_driver_execute_delivers_masked_answer_and_typed_400_refusal() {
             r#"#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then echo "muse 1.4.28"; exit 0; fi
-if [ "$1" = export ]; then cp export.json "$5"; exit 0; fi
+if [ "$1" = export ]; then
+    printf '%s' "${{MUSE_TURN_SECRET:-unset}}" > export-env.txt
+    cp export.json "$5"; exit 0
+fi
 if [ -f fail400 ]; then
     cat err400.stderr >&2
     cat err400.ndjson
     exit 1
 fi
+printf '%s' "${{MUSE_TURN_SECRET:-unset}}" > turn-env.txt
 cp decisions.jsonl "$HOME/decisions.jsonl"
 d="$XDG_DATA_HOME/muse/sessions/2026/12/13/{UPDATED_SESSION}"
 mkdir -p "$d"
@@ -851,7 +855,10 @@ cat stream.ndjson
     let extra = strings(&[MODEL_FLAG, PIN, EFFORT_FLAG, "low", gate::GRANTS_FLAG, "ls"]);
     let seat = SeatArgv::parse_for(AdapterKind::Muse, &extra);
     let input = json!({"workdir": root, "scratch_dir": root.join("scratch")});
-    let bindings = [binding("NOTE", "note.txt")];
+    let bindings = [
+        binding("NOTE", "note.txt"),
+        binding("MUSE_TURN_SECRET", "muse-secret-value"),
+    ];
     let ctx = LaunchContext {
         secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),
         ..launch_ctx(
@@ -871,6 +878,14 @@ cat stream.ndjson
         "{answer}"
     );
     assert_eq!(emitted, [Step::TurnCompleted]);
+    assert_eq!(
+        fs::read_to_string(root.join("turn-env.txt")).unwrap(),
+        "muse-secret-value"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("export-env.txt")).unwrap(),
+        "muse-secret-value"
+    );
 
     // Recorded HTTP 400 before any model output becomes a typed PreSessionRefusal.
     fs::write(

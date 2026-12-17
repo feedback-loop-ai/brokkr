@@ -8,8 +8,13 @@ use super::{DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTa
 use crate::{
     adapter_data::AdapterKind,
     adapters::{
-        escapes::plain_evidence, lost, spawn::spawn_null_clean, stderr::StderrEnd, step::Emitted,
-        stream_turn::streamed_lines, Invocation, LaunchTerminal,
+        escapes::plain_evidence,
+        lost,
+        spawn::{spawn_null_clean, CleanCommand},
+        stderr::StderrEnd,
+        step::Emitted,
+        stream_turn::streamed_lines,
+        Invocation, LaunchTerminal,
     },
     overrides::Override,
     secret, PreSessionRefusal, REFUSAL_WORDS_LIMIT,
@@ -72,7 +77,15 @@ impl HarnessDriver for GrokDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        let child = spawn_null_clean(&plan.argv, &plan.directory, &plan.env)?;
+        let child = {
+            let bindings = ctx.secrets.current();
+            spawn_null_clean(CleanCommand {
+                command: &plan.argv,
+                workdir: &plan.directory,
+                env: &plan.env,
+                bindings: &bindings,
+            })?
+        };
         let mut fold = fold::Fold::new(plan.pin);
         let emit = &mut *run.emit;
         let read = |state: &mut fold::Fold, line: &[u8]| state.read(line, emit);

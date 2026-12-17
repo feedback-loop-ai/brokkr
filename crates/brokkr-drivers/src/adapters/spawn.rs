@@ -738,13 +738,11 @@ fn inherit_fd(
     }
 }
 
-/// Run a file-fed harness with no inherited environment and stdin at /dev/null.
-pub(crate) fn spawn_null_clean(
-    command: &[String],
-    workdir: &std::path::Path,
-    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
-) -> Result<FedChild, Unstarted> {
-    let builder = harness_command_clean(command, workdir, env, &[])?;
+/// Run a file-fed harness in a scratch-built environment with the seat's
+/// declared bound secrets and stdin at /dev/null.
+pub(crate) fn spawn_null_clean(target: CleanCommand<'_>) -> Result<FedChild, Unstarted> {
+    let builder =
+        harness_command_clean(target.command, target.workdir, target.env, target.bindings)?;
     let (child, stderr) = spawn_draining_builder(
         builder,
         Stdio::null(),

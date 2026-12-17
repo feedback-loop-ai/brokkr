@@ -24,6 +24,31 @@ fn spawn_null_clean_reports_spawn_error_for_missing_binary() {
     let missing = dir.path().join("no-such-brokkr-harness-bin");
     let command = vec![missing.to_string_lossy().into_owned()];
     let env = std::collections::BTreeMap::new();
-    let err = spawn_null_clean(&command, dir.path(), &env).err().unwrap();
+    let err = spawn_null_clean(CleanCommand {
+        command: &command,
+        workdir: dir.path(),
+        env: &env,
+        bindings: &[],
+    })
+    .err()
+    .unwrap();
     assert!(matches!(err, Unstarted::Spawn(_)), "{err:?}");
+}
+
+#[test]
+fn spawn_null_clean_refuses_empty_command_before_spawning() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = std::collections::BTreeMap::new();
+    let err = spawn_null_clean(CleanCommand {
+        command: &[],
+        workdir: dir.path(),
+        env: &env,
+        bindings: &[],
+    })
+    .err()
+    .unwrap();
+    assert!(
+        matches!(err, Unstarted::Command(HarnessCommandRefusal::Empty)),
+        "{err:?}"
+    );
 }

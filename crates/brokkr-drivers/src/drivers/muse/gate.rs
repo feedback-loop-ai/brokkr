@@ -517,7 +517,7 @@ pub(super) fn settings(brokkr: &str, log: &str, grants: &[Grant]) -> serde_json:
     let command = [brokkr, "driver", "muse", GATE, log]
         .into_iter()
         .chain(grants.iter().map(|grant| grant.0.as_str()))
-        .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+        .map(crate::adapters::escapes::shell_word)
         .collect::<Vec<_>>()
         .join(" ");
     json!({

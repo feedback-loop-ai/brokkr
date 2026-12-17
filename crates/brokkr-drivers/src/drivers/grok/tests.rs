@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::{
-    adapters::{self, step::Step},
+    adapters::{self, step::Step, tests::binding},
     drivers::{
         grok::{
             fold::Fold,
@@ -1140,6 +1140,15 @@ fn execute_script(
     name: &str,
     script: &str,
 ) -> (Result<Invocation, DriverError>, Vec<Step>) {
+    execute_script_with_bindings(fixture, name, script, Vec::new())
+}
+
+fn execute_script_with_bindings(
+    fixture: &LaunchFixture,
+    name: &str,
+    script: &str,
+    bindings: Vec<secret::BoundSecret>,
+) -> (Result<Invocation, DriverError>, Vec<Step>) {
     use std::os::unix::fs::PermissionsExt;
 
     let fake_bin = fixture.root.path().join(name);
@@ -1147,12 +1156,15 @@ fn execute_script(
     fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
     let seat = LaunchFixture::pin_seat();
     let input = json!({"scratch_dir": fixture.root.path().join("scratch")});
-    let ctx = launch_ctx(
-        fake_bin.to_str().unwrap(),
-        &seat,
-        fixture.workdir.to_str().unwrap(),
-        &input,
-    );
+    let ctx = LaunchContext {
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings),
+        ..launch_ctx(
+            fake_bin.to_str().unwrap(),
+            &seat,
+            fixture.workdir.to_str().unwrap(),
+            &input,
+        )
+    };
     let plan = Plan::stage(
         &ctx,
         Some(fixture.operator.as_os_str()),
@@ -1203,6 +1215,33 @@ fn grok_execute_delivers_result_text_as_invocation_answer() {
     assert_eq!(invocation.answer, Some(json!("pong")));
     assert_eq!(invocation.session_meta["model"], json!(SERVED));
     assert_eq!(events, vec![Step::TurnCompleted]);
+}
+
+#[test]
+fn grok_execute_binds_declared_seat_secret_into_turn_child_env() {
+    let fixture = LaunchFixture::new();
+    let script = concat!(
+        "#!/bin/sh\n",
+        "printf '%s' \"${GROK_TURN_SECRET:-unset}\" > secret-env.txt\n",
+        "exit 1\n",
+    );
+    let (result, events) = execute_script_with_bindings(
+        &fixture,
+        "fake-grok-secret",
+        script,
+        vec![binding("GROK_TURN_SECRET", "grok-secret-value")],
+    );
+    let err = result.err().expect("an empty failing turn refuses");
+    assert!(
+        matches!(err, DriverError::MaskedGrok(ref msg)
+            if msg == "grok launch exited 1 (last row: no row): no stderr"),
+        "{err:?}"
+    );
+    assert!(events.is_empty());
+    assert_eq!(
+        fs::read_to_string(fixture.workdir.join("secret-env.txt")).unwrap(),
+        "grok-secret-value"
+    );
 }
 
 #[test]

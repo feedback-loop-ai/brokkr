@@ -189,7 +189,7 @@ fn turn(
         "",
         &plan.workdir,
         &plan.env,
-        &[],
+        bindings,
         Hints::Omit,
         Some(login),
     )?;
@@ -232,7 +232,7 @@ fn turn_on(
     };
     let session = fold.session.ok_or(Error::Session)?;
     let (expected_steps, usage) = fold.expected_steps()?;
-    let exported = proof::export(plan, session, expected_steps, login)?;
+    let exported = proof::export(plan, session, expected_steps, bindings, login)?;
     proof::audit(plan, session, &fold, &exported)?;
     let mut session_meta = usage.record();
     session_meta.insert("model".into(), Value::from(plan.pin.model.as_str()));

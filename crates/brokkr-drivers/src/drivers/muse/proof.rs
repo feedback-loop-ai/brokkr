@@ -21,6 +21,7 @@ use crate::adapters::escapes::without_ansi;
 use crate::adapters::spawn::{spawn_fed_clean, FoldDisposition, Hints};
 use crate::adapters::stderr::StderrEnd;
 use crate::drivers::ArgvBuilder;
+use crate::secret;
 
 #[derive(Deserialize)]
 struct Export {
@@ -65,6 +66,7 @@ pub(super) fn export(
     plan: &Plan,
     session: Uuid,
     expected_steps: usize,
+    bindings: &[secret::BoundSecret],
     login: BorrowedFd<'_>,
 ) -> Result<SessionLog, Error> {
     let path = plan.home.path().join("export.json");
@@ -77,7 +79,7 @@ pub(super) fn export(
         "",
         &plan.workdir,
         &plan.env,
-        &[],
+        bindings,
         Hints::Omit,
         Some(login),
     )?;
