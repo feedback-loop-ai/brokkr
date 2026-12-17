@@ -63,7 +63,9 @@ printf '%s\n' '{"toolName":"monitor","toolInputTruncated":false,"permissionMode"
             crate::driver_tree::DETACHED_TOOL,
             r#"history="$HOME/.grok/sessions/work/$(cat session)"
 mkdir -p "$history"
-printf '{"type":"assistant","content":"ok","model_id":"%s","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{"id":"call-155998a1-519a-45d7-b0b7-db16fe87ec99-0","name":"run_terminal_command","arguments":"{\"command\":\"ls -1\",\"description\":\"List files in the workspace\"}"},{"id":"call-4af450d2-fea6-43b2-b8f9-d74fca966f33-4","name":"write","arguments":"{\"file_path\":\"/var/tmp/probe-grok/work/seat---always-approve/note.txt\",\"content\":\"hi\"}"}]}\n' "$(cat served)" > "$history/chat_history.jsonl"
+printf '%s' '{"type":"assistant","content":"ok","model_id":"' > "$history/chat_history.jsonl"
+printf '%s' "$(cat served)" >> "$history/chat_history.jsonl"
+printf '%s\n' '","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{"id":"call-155998a1-519a-45d7-b0b7-db16fe87ec99-0","name":"run_terminal_command","arguments":"{\"command\":\"ls -1\",\"description\":\"List files in the workspace\"}"},{"id":"call-4af450d2-fea6-43b2-b8f9-d74fca966f33-4","name":"write","arguments":"{\"file_path\":\"/var/tmp/probe-grok/work/seat---always-approve/note.txt\",\"content\":\"hi\"}"}]}' >> "$history/chat_history.jsonl"
 if [ ! -f skip-result ]; then printf '{"result":"complete"}' > result.json; fi
 cat stream.ndjson
 if [ -f child-stderr ]; then cat child-stderr >&2; fi

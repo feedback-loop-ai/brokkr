@@ -1915,3 +1915,15 @@ fn grok_round16_tool_call_wrapper_model_reports_value_and_expected_id() {
         "{words}"
     );
 }
+
+#[test]
+fn bounded_quoted_line_trims_leading_whitespace_before_quoted_and_plain_tokens() {
+    assert_eq!(
+        super::super::bounded_quoted_line("  \"a  b\"  c", 80),
+        "\"a  b\" c"
+    );
+    assert_eq!(
+        super::super::bounded_quoted_line("  plain  text", 80),
+        "plain text"
+    );
+}

@@ -205,21 +205,17 @@ fn bounded_quoted_line(text: &str, limit: usize) -> String {
             }
             continue;
         }
-        if neutral == '"' {
-            if pending_space && !out.is_empty() {
-                out.push(' ');
-            }
-            pending_space = false;
-            out.push('"');
-            in_string = true;
-        } else if neutral.is_whitespace() {
+        if neutral.is_whitespace() {
             pending_space = true;
-        } else {
-            if pending_space && !out.is_empty() {
-                out.push(' ');
-            }
-            pending_space = false;
-            out.push(neutral);
+            continue;
+        }
+        if pending_space && !out.is_empty() {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(neutral);
+        if neutral == '"' {
+            in_string = true;
         }
     }
     out.chars().take(limit).collect()

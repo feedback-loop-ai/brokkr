@@ -17,3 +17,13 @@ fn inherit_fd_clears_cloexec_and_reports_invalid_descriptors() {
     let mut bad = inherit_fd(invalid);
     assert_eq!(bad().unwrap_err().raw_os_error(), Some(libc::EBADF));
 }
+
+#[test]
+fn spawn_null_clean_reports_spawn_error_for_missing_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-such-brokkr-harness-bin");
+    let command = vec![missing.to_string_lossy().into_owned()];
+    let env = std::collections::BTreeMap::new();
+    let err = spawn_null_clean(&command, dir.path(), &env).err().unwrap();
+    assert!(matches!(err, Unstarted::Spawn(_)), "{err:?}");
+}

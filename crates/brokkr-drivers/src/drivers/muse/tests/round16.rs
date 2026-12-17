@@ -349,3 +349,29 @@ fn round16_reasoning_response_ids_must_match_their_step() {
         Err(Error::SessionLog)
     ));
 }
+
+#[test]
+fn round16_export_with_run_completed_but_zero_steps_is_refused() {
+    let mut doc = first_export();
+    let events = doc["events"].as_array_mut().unwrap();
+    events.retain(|ev| {
+        let kind = ev["envelope"]["payload"]["event"]["kind"]
+            .as_str()
+            .unwrap_or("");
+        !matches!(
+            kind,
+            "model_response_created"
+                | "model_completed"
+                | "assistant_message_committed"
+                | "assistant_tool_calls_committed"
+                | "reasoning_committed"
+                | "reasoning_summary_committed"
+        )
+    });
+    let live: Uuid = LIVE_SESSION.parse().unwrap();
+    let bytes = doc.to_string();
+    assert!(matches!(
+        proof::verify_export(&mut bytes.as_bytes(), live, PIN, 0),
+        Err(Error::Export)
+    ));
+}
