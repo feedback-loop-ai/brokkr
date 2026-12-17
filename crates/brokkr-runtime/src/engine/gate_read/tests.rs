@@ -205,6 +205,7 @@ fn gate_read_git_hardens_every_trust_path() {
                                 | b"GIT_CONFIG_GLOBAL"
                                 | b"GIT_ATTR_NOSYSTEM"
                                 | b"GIT_NO_LAZY_FETCH"
+                                | b"GIT_ALLOW_PROTOCOL"
                                 | b"GIT_COMMON_DIR"
                         ),
                         "unexpected GIT_* env var {key:?} in {envs:?}"
@@ -214,6 +215,10 @@ fn gate_read_git_hardens_every_trust_path() {
             assert!(
                 envs.contains(&(OsStr::new("GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")))),
                 "missing GIT_NO_LAZY_FETCH=1 in {envs:?}"
+            );
+            assert!(
+                envs.contains(&(OsStr::new("GIT_ALLOW_PROTOCOL"), Some(OsStr::new("")))),
+                "missing GIT_ALLOW_PROTOCOL= (empty) in {envs:?}"
             );
         }
     }

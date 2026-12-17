@@ -225,7 +225,6 @@ pub(crate) fn write(
 }
 
 #[cfg(test)]
-#[cfg(test)]
 fn git(repo: &Path, boundary: brokkr_hands::hands::HandsBoundary, args: &[&str]) -> Option<String> {
     let trust = GitPinTrust::from(boundary);
     let pins = GitPins::resolve(repo, trust).ok()?;

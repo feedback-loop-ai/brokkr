@@ -788,13 +788,21 @@ fn resolve_refuses_unclassifiable_git_entry_below_enclosing_checkout() {
     let bad_gitfile = repo.join("bad");
     std::fs::create_dir(&bad_gitfile).unwrap();
     std::fs::write(bad_gitfile.join(".git"), "not-a-gitfile\n").unwrap();
-    let bad_entry = bad_gitfile.canonicalize().unwrap().join(".git");
-    assert_eq!(
-        GitPins::resolve(&bad_gitfile, GitPinTrust::Namespace),
-        Err(GitPinError::Refused {
-            path: bad_entry,
-            detail: "malformed or unreadable .git gitfile".into(),
-        })
+    // A regular `.git` file is Git's own fatal error (`invalid gitfile
+    // format`), which never skips upward; the resolver leaves that to Git
+    // under a ceiling at the enclosing checkout boundary rather than
+    // refusing it like a non-regular entry.
+    let pins = GitPins::resolve(&bad_gitfile, GitPinTrust::Namespace).unwrap();
+    assert!(!pins.is_repository());
+    let cmd = git_command_for(&pins, GitPinTrust::Namespace);
+    let envs: Vec<_> = cmd.get_envs().collect();
+    let ceiling = repo.canonicalize().unwrap();
+    assert!(
+        envs.contains(&(
+            OsStr::new("GIT_CEILING_DIRECTORIES"),
+            Some(ceiling.as_os_str())
+        )),
+        "malformed regular gitfile must stay fenced at the checkout boundary: {envs:?}"
     );
 }
 
