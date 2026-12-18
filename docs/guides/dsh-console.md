@@ -83,7 +83,8 @@ where every realm is.
   how many shipped and stopped in the last day, from `brokkr stats analytics
   --range 24h`. A hearth whose journal does not load shows its refusal. Below
   them, the queue from `brokkr queue list`, each entry with admission's word
-  and reasons; starting a queued run waits for Brokkr's dispatcher. Muninn's
+  and reasons; the console does not start queued runs — run `brokkr queue dispatch`
+  for that. Muninn's
   last review, from `brokkr runs muninn list`, when one is recorded.
 - **The realms.** One pane, a row per realm as the TUI's fleet lists them: a
   status dot that strikes while a run runs, its state, running count, today's
@@ -225,7 +226,7 @@ the first outcome.
 | Talk to the reviewer | Review gates start fresh each time (decision 0056) |
 | Dismiss a finding on a parked run | Superseding a finding applies to finished runs only (decision 0047) |
 | Hold a parked run | `brokkr queue hold` acts on queue entries |
-| Start a queued run | The dispatcher is not built ([#430](https://github.com/feedback-loop-ai/brokkr/issues/430)) |
+| Start a queued run | The console offers no start action; run `brokkr queue dispatch` to start the queue |
 
 The graph lists the first four under "Not available yet", disabled, each
 with the reason `brokkr runs inspect` gives.

@@ -154,7 +154,7 @@ rest are Brokkr-only (decision 0087 ruling 5).
 
 ```text
 $ brokkr --version
-brokkr 0.19.0
+brokkr 0.20.0
 ```
 
 > **Building from a checkout** is a fallback, not a co-equal option: it
@@ -172,7 +172,7 @@ brokkr 0.19.0
 ```text
 $ brokkr doctor
 warn     folder: none from /home/you/my-app up to /home/you/my-app — brokkr init . writes one
-ok       contracts: engine 0.19.0, event_schema 1, database_schema 1, driver_protocol 1
+ok       contracts: engine 0.20.0, event_schema 1, database_schema 1, driver_protocol 1
 …
 warn     adapters: adapters: adapters adapters: No such file or directory (os error 2)
 …
@@ -1126,7 +1126,8 @@ one. Any failure completes nothing and prints nothing (decision 0119).
   once the outcome lands. A lock that outlasts them all ends the engine
   with the attempt open, and the next `resume` settles it as restarted
   and parks.
-  Nothing caps writers until decision 0068's dispatcher is built (#430).
+  The dispatcher caps concurrent starts by the journal's declared capacity
+  (decision 0110); commands run directly with `brokkr run` are not capped.
 - **`system ui` serves one journal.** Every verb that opens a journal takes
   `--realms` and opens the journal the map names unless `--db` outranks
   it (#374), but `system ui` refuses a world whose realms name several hearths

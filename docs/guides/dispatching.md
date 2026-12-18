@@ -10,12 +10,14 @@ One dispatcher holds one journal. A second dispatcher on the same
 journal is refused, and the refusal names the one that holds it.
 
 The commands in this guide name a SQLite journal with `--db <journal>`.
-On an `fs:<dir>` or `postgres://` store, `queue dispatch` (with
-`--once` or standing), `brokkr runs`, `brokkr resume` and `brokkr queue
-list` take `--store <target>` (or `BROKKR_STORE_URL`) in its place;
+On an `fs:<dir>`, `postgres://` or `https://` store, `queue dispatch`
+(with `--once` or standing), `brokkr runs`, `brokkr resume` and `brokkr
+queue list` take `--store <target>` (or `BROKKR_STORE_URL`) in its place;
 `--store` and `--db` are mutually exclusive. `queue dispatch status`,
 `queue dispatch set-bound` and `queue sweep` act on a SQLite journal
-only.
+only. `brokkr serve` holds a journal's dispatch lock while it serves it:
+stop a local dispatcher before starting the server, and dispatch against
+the server's URL meanwhile ([remote journal](remote-journal.md)).
 
 ## A tick
 
@@ -194,7 +196,7 @@ on it as below.
 | Ending | What it leaves | How to recover |
 |---|---|---|
 | **A crash of the dispatcher** (killed, a second signal) | Possibly one entry `launching`, or linked to a run with no `spawn` row. Drivers already started run on. A crash after an entry's `spawn` row and before its driver started leaves that run reading `running` with no driver. | Start the dispatcher again. Its first pass reconciles: a claim with no run goes back to its place uncounted, and a linked run is handed to a driver. A run that already has its `spawn` row is never spawned twice, so a run left `running` with no driver needs resuming by hand, as for a spawn failure below. |
-| **The host went down** | All of the above, and every driver went down with it: each run the dispatcher had handed to a driver now reads `running` with no driver. No line names them. | Start the dispatcher again: its reconciliation settles the queue, but never spawns a run twice. Find the runs left behind with `brokkr runs --db <journal>`, the ones still running, and `brokkr queue list --json --db <journal>`, whose `run` names each started entry's run and whose `launch` holds what it was queued with. Resume each with `brokkr resume --run=<run> --db=<journal>`, from that launch's workspace and with the flags it names (see below). On an `fs:` or `postgres://` store, give each of these commands `--store <target>` instead of `--db`. |
+| **The host went down** | All of the above, and every driver went down with it: each run the dispatcher had handed to a driver now reads `running` with no driver. No line names them. | Start the dispatcher again: its reconciliation settles the queue, but never spawns a run twice. Find the runs left behind with `brokkr runs --db <journal>`, the ones still running, and `brokkr queue list --json --db <journal>`, whose `run` names each started entry's run and whose `launch` holds what it was queued with. Resume each with `brokkr resume --run=<run> --db=<journal>`, from that launch's workspace and with the flags it names (see below). On an `fs:`, `postgres://` or `https://` store, give each of these commands `--store <target>` instead of `--db`. |
 | **Fenced out** (`generation N was fenced out`) | Nothing written after the fence. A newer dispatcher holds the journal. | On a SQLite journal, run `brokkr queue dispatch status --db <journal>` to see who holds it. Start a dispatcher only if it says the journal is not held. |
 | **A replaced binary** (`the brokkr at … is not the one this dispatcher started from`) | Nothing claimed after the check. An entry already linked waits. | Start the dispatcher again, from the new binary. Its reconciliation hands the waiting entry to a driver of the new version. |
 | **Any other start refusal**, or a store error | The entry in flight stays `launching`. The line names the refusal. | Fix what the line names (the journal or the host), then start the dispatcher again. Reconciliation returns the entry to its place uncounted. |
@@ -223,7 +225,7 @@ park for your ruling, since that attempt's effect cannot be established.
 `brokkr resume` compiles its bundle the way `brokkr run` does, from the
 directory it runs in. To resume a dispatched run with it, as after the
 host went down, read the entry's `launch` in `brokkr queue list --json
---db <journal>` (`--store <target>` on `fs:` or `postgres://`) and run
+--db <journal>` (`--store <target>` on `fs:`, `postgres://` or `https://`) and run
 `resume` from its `workspace`, with the same journal or store flag. Add a flag for each
 of its other fields that is set:
 

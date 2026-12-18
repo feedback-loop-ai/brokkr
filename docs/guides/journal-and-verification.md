@@ -459,14 +459,14 @@ IPv4-mapped IPv6 `::ffff:0:0/96` is unwrapped against the IPv4 allowlist).
 Non-private IPv4 or IPv6 literals, non-canonical IPv4 literals, trailing-dot hosts, `sslmode`
 query parameters, and any hostname resolving (even partially) to a non-private
 address are refused fail-closed before dialing. TLS-requiring or remote/public
-servers need a local TLS tunnel or proxy today (remote multi-host access is
-planned through `https://` `HttpStore`, `#1463`).
+servers need a local TLS tunnel or proxy, or serve the store over authenticated
+HTTPS with `brokkr serve` (decision 0156; [remote journal guide](remote-journal.md)).
 
 For reads (`brokkr runs`, `runs list`, `runs inspect`, `doctor`;
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455) Slice 1,
 decision 0131) and `brokkr queue add`, `list`, `cooldowns` and `repin`
 (decision 0131 R5, decision 0148), `--store` (`sqlite:<path>`,
-`fs:<dir>`, `postgres://<user>@<host>/<db>`) or `BROKKR_STORE_URL` (with
+`fs:<dir>`, `postgres://<user>@<host>/<db>`, or `https://…`, loopback `http://…`) or `BROKKR_STORE_URL` (with
 `PGPASSWORD` when omitted from a URL) selects the backend. On
 PostgreSQL, `brokkr queue merged` also connects and records the merge
 witness on that store (with the same entry-state refusals as SQLite) so
@@ -494,8 +494,8 @@ journal when given `sqlite:` or no target, records merges on
 `--store sqlite:<path>` — or setting `BROKKR_STORE_URL=sqlite:<path>`
 when `--store`, `--db` and `--realms` are omitted — acts on that SQLite
 journal. Passing a backend target that a command does not support
-(`fs:<dir>` or `postgres://<user>@<host>/<db>` for `judge`, `move`,
-`hold`, `release` and `drop`; `fs:<dir>` for `merged`) — or leaving
+(`fs:<dir>`, `postgres://<user>@<host>/<db>` or `https://…` for `judge`, `move`,
+`hold`, `release` and `drop`; `fs:<dir>` or `https://…` for `merged`) — or leaving
 `BROKKR_STORE_URL` set to one when no `--store`, `--db` or `--realms` is
 passed — fails closed as `JournalOnly` before any journal or backend is
 opened, naming the backend (with any PostgreSQL password redacted) and
@@ -513,7 +513,7 @@ or is refused instead of acting on the workspace's journal.
 
 `brokkr queue dispatch` (both standing and `--once`) accepts `--store
 <TARGET>` (mutually exclusive with `--db`, overriding
-`BROKKR_STORE_URL`) and routes `fs:<dir>` and `postgres://` targets
+`BROKKR_STORE_URL`) and routes `fs:<dir>`, `postgres://` and `https://` targets
 through the storage ports (decision 0148, Slice 2B of
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)), as do
 `brokkr run`, `resume`, `runs conclude` and `runs operator`.

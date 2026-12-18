@@ -119,44 +119,79 @@ unsigned bundle stays integrity-only and byte-identical (decision 0145).
 rebuildable projections and the queue's coordination — through three
 synchronous ports, with one `Journal` facade holding the domain rules
 over any backend (decision 0128). Alongside monolithic `forge.db`, the
-local split backend (per-run event files, `index.db` and `queue.db`) and
-`brokkr-store-pg` implement those ports. `brokkr-cli` selects a backend
-via `--store` (`sqlite:`, `fs:`, `postgres://`) or `BROKKR_STORE_URL`
-for `run`, `resume`, `runs`, `runs list`, `runs inspect`, `runs
-conclude`, every `runs operator` command, `doctor`, `queue add`, `list`,
-`cooldowns` and `queue dispatch` (`--once` and the standing `--every`)
-(decisions 0131 and 0148, #1455 Slices 1 to 2B). Every backend holds a
-real per-run lock and a per-store dispatch lock (a canonical `flock` on
-SQLite and `fs:`, a session advisory lock on a dedicated PostgreSQL
-connection), fences its cooldowns and reconciles a dispatcher's
-stranded claims; PostgreSQL moves to schema version 4 on its next
-writable open. On PostgreSQL, probe holds, cooldown rounds and provider
-lifts are not stored yet: a probe hold or a lift refuses with a typed
-error before anything is appended, and a cooldown round comes back
-`Ok(RoundAppend::NoTable)` unwritten, on which the engine parks the
-run. `runs operator acknowledge` and `settle` refuse on a decoupled
-backend (decision 0148 ruling 2). `journal reindex` accepts `--store` / `BROKKR_STORE_URL` for
-`fs:` and `postgres://` (refusing `sqlite:`), and `journal migrate`
-copies via `--from` and `--to` without reading `BROKKR_STORE_URL`
-(SQLite to an absent or empty `fs:` directory or a PostgreSQL database
-that passes `migrate`'s emptiness check, or `fs:` to a PostgreSQL
-database that passes it; decision 0130). The check probes eight tables
-(runs, events, the two projections, queue entries and waits, provider
-cooldowns and, since decision 0138 slice 1, `brokkr_worktrees`); they
-are the tables a migration fills, not the whole schema, which at
-version 4 also holds coordination tables such as `brokkr_queue_repins`. `queue
-judge|move|hold|release|repin|drop|merged` accept `--store` (conflicting
-with `--db`, with the same precedence over `BROKKR_STORE_URL` as `queue
-list`) and act on the SQLite journal only (decision 0131 R5,
+local split backend (per-run event files, `index.db` and `queue.db`),
+`brokkr-store-pg` and `brokkr-store-http` implement those ports (decisions
+0128 and 0156). `brokkr-store-http` holds the synchronous `HttpStore` and
+the thin `Server` that serves any backend of the three ports over one
+closed `/v1` JSON contract; `brokkr serve` serves `sqlite:`, `fs:` or
+`postgres://` over authenticated HTTPS with scoped `read`, `worker` and
+`admin` bearer tokens, certificate files for non-loopback listeners, and
+the journal's dispatch lock held while it serves (decision 0156,
+[#1463](https://github.com/feedback-loop-ai/brokkr/issues/1463)).
+`brokkr-cli` selects a backend via `--store` (`sqlite:`, `fs:`,
+`postgres://`, or `https://` with loopback `http://`) or
+`BROKKR_STORE_URL` for `run`, `resume`, `runs`, `runs list`, `runs
+inspect`, `runs conclude`, every `runs operator` command, `doctor`,
+`queue add`, `list`, `cooldowns`, `repin`, `merged` (PostgreSQL) and
+`queue dispatch` (`--once` and the standing `--every`) (decisions 0131,
+0148 and 0156, #1455 Slices 1 to 2B). `BROKKR_STORE_TOKEN` resolves
+through the secrets resolver and `--secrets-file` selects the store on
+every `--store` verb; the token has no `Display`, a redacted `Debug`, and
+never appears in a URL, log line or error (decision 0012). Every backend
+holds a real per-run lock and a per-store dispatch lock (a canonical
+`flock` on SQLite and `fs:`, a session advisory lock on a dedicated
+PostgreSQL connection, connection-held lock proofs on HTTP), fences its
+cooldowns and reconciles a dispatcher's stranded claims. A SQLite journal
+with more than one hard link is refused by name at every open and lock
+acquisition, because SQLite gives each name its own WAL; the canonical
+path is the single lock identity. PostgreSQL moves from schema 4 to
+schema 6 on its next writable open: version 5 adds per-realm queue
+columns and the additive `brokkr_queue_merges` table, and version 6 adds
+session and route fences, event-log bindings and lock fences. On
+PostgreSQL, probe holds, cooldown rounds and provider lifts are still not
+stored: a probe hold or a lift refuses with a typed error before anything
+is appended, and a cooldown round comes back `Ok(RoundAppend::NoTable)`
+unwritten, on which the engine parks the run; an HTTP store refuses probe
+holds the same way. `runs operator acknowledge` and `settle` refuse on a
+decoupled backend (decision 0148 ruling 2). `journal reindex` accepts
+`--store` / `BROKKR_STORE_URL` for `fs:`, `postgres://` and `https://`
+(refusing `sqlite:`), and `journal migrate` copies via `--from` and
+`--to` without reading `BROKKR_STORE_URL` (SQLite to an absent or empty
+`fs:` directory or a PostgreSQL database that passes `migrate`'s
+emptiness check, or `fs:` to a PostgreSQL database that passes it;
+decision 0130). The check probes eight tables (runs, events, the two
+projections, queue entries and waits, provider cooldowns and, since
+decision 0138 slice 1, `brokkr_worktrees`); they are the tables a
+migration fills, not the whole schema, which at version 6 also holds
+coordination tables such as `brokkr_queue_repins`,
+`brokkr_queue_merges`, `brokkr_fence_epochs`, `brokkr_event_log_bindings`,
+`brokkr_coordination_binding` and `brokkr_lock_fences`.
+
+Queue entries carry a first-class `realm` column (SQLite queue storage
+version 9, PostgreSQL schema version 5), read once from the launch and
+filled for older entries by an additive idempotent migration; an unmapped
+launch has realm `NULL`, never a sentinel, and a re-pin never moves an
+entry to another realm (proposed decision 0152,
+[#1587](https://github.com/feedback-loop-ai/brokkr/issues/1587)). A place
+and `queue move` stand within one realm's queue; the claim and listing
+walk the realms in turns by their latest claim while priority orders only
+within a realm, and every candidate still passes the one global admission
+judge. `--after ENTRY:CONDITION` waits cross realms. `queue list`,
+`judge` and `move` cover the active realm (`--realm`, `--repo` or the
+working directory) unless `--all-realms`, labelling each entry with its
+realm and reporting `realm` in `--json`; a realm's hold and release
+(ruling 6) is specified and unbuilt. `queue judge|move|hold|release|drop`
+accept `--store` (conflicting with `--db`, with the same precedence over
+`BROKKR_STORE_URL` as `queue list`) and act on the SQLite journal only
+(decision 0131 R5,
 [#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)):
-`sqlite:<path>` names that journal and `fs:`/`postgres://` fails closed
-as `JournalOnly` before opening any store, naming the redacted backend
-and whether `--store` or `BROKKR_STORE_URL` named it (an invocation
-given no target cannot know that an earlier one-shot `--store` listing
-named a backend, and acts on the workspace SQLite journal). `queue
-sweep`, `runs rerun`, the other `journal` commands (except `journal
-verify-backup`, which verifies the backup directory it is given offline
-and opens no journal), `stats`, `watch` and `tui` still open `forge.db`
+`sqlite:<path>` names that journal and `fs:`/`postgres://`/`https:` fails
+closed as `JournalOnly` before opening any store. `queue merged` records
+merges on SQLite and PostgreSQL with the same entry-state refusals and
+remains SQLite-journal-only on `fs:` and `https:`. `queue sweep`, `runs
+rerun`, the other `journal` commands (except `journal verify-backup`,
+which verifies the backup directory it is given offline and opens no
+journal), `stats`, `watch` and `tui` still open `forge.db`
 ([#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
 
 Decision 0138's first two slices
@@ -412,8 +447,8 @@ Drivers speak `forge-driver/v1`
 NDJSON over stdio, stdout protocol-only, stderr captured and never
 journaled: the journal names it by content-free evidence alone.
 The adapters for Claude Code, Codex, dsh, LaneTally's Claude Code wrapper,
-Qoder CLI, Antigravity CLI (`agy`), pi, opencode and any
-prompt-in/result-file-out harness (`exec`) are built in as
+Qoder CLI, Antigravity CLI (`agy`), pi, opencode, Grok Build, Muse Code and
+any prompt-in/result-file-out harness (`exec`) are built in as
 `{brokkr} driver <kind>` (decision 0009).
 Inside `brokkr-drivers`, the built-in `AdapterKind` variants use the modules
 under `drivers/`. Claude and LaneTally share `claude.rs`. The other kinds
@@ -423,8 +458,12 @@ shared held-stream loop (decision 0133), bound
 by the cross-crate harness-dispersion layering gate
 (`brokkr-cli/tests/layering/harness_dispersion.rs`). Before a model
 driver spawns a session it refuses an installed harness whose major
-version differs from any version its adapter measured (decision 0149). Qoder, agy, pi and opencode
-ship their adapter declarations as examples under `docs/examples/adapters/`.
+version differs from any version its adapter measured (decision 0149).
+Qoder, agy, pi, opencode, Grok Build and Muse Code ship their adapter
+declarations as examples under `docs/examples/adapters/`; the last two,
+like opencode and pi, are provisional level-one harnesses listed under
+`provisional_offices` and never gates (decisions 0075, 0165, 0166, 0172
+and 0173).
 The protocol stays language-neutral for third-party drivers. What stands around a seat's
 hands is the realm's **boundary** (decision 0046): `namespace`,
 `seatbelt`, `container`, `harness` or `open`, pinned per site, rendered
