@@ -23,8 +23,10 @@
 //! path, file type, executable bit, device and inode for directories, bytes or
 //! a SHA-256 digest, and for a symlink also its target's identity and digest;
 //! any added, removed, retyped or changed entry refuses at close naming the
-//! path. A nested `.git` entry, or a gitlink in the index, that is new,
-//! removed, re-pointed or changed refuses the same way. A new linked-worktree
+//! path. A nested `.git` entry that is new, removed, re-pointed or changed
+//! refuses the same way, and so does a gitlink in the index that is new,
+//! removed, re-pointed or changed at a path whose directory holds a nested
+//! `.git` entry (the place the operator's Git would enter). A new linked-worktree
 //! administration directory under `worktrees/` is allowed only when its
 //! `commondir` and `gitdir` point back into this repository.
 
@@ -155,6 +157,7 @@ struct WorktreeWatch {
     common_dir: PathBuf,
     trust: GitPinTrust,
     gitlinks: BTreeMap<Vec<u8>, Vec<u8>>,
+    nested_git: BTreeSet<PathBuf>,
 }
 
 /// Every direction-bearing entry under the pinned directories, plus the
@@ -228,6 +231,7 @@ impl DirectionManifest {
                     common_dir: common_dir.to_path_buf(),
                     trust,
                     gitlinks: observed.gitlinks,
+                    nested_git: observed.nested_git.iter().cloned().collect(),
                 })
             }
             None => None,
@@ -249,7 +253,7 @@ impl DirectionManifest {
         for root in &self.roots {
             observer.walk(root, Scope::Admin)?;
         }
-        let (gitlinks, deferred) = match &self.worktree {
+        let (watch_now, gitlinks, deferred) = match &self.worktree {
             Some(watch) => match observe_worktree_git(
                 &watch.worktree,
                 &watch.git_dir,
@@ -258,19 +262,29 @@ impl DirectionManifest {
             ) {
                 Ok(observed) => {
                     observer.observe_nested(&watch.worktree, &self.roots, &observed.nested_git)?;
-                    (observed.gitlinks, None)
+                    let nested_git: BTreeSet<PathBuf> =
+                        observed.nested_git.iter().cloned().collect();
+                    let watch_now = Some(WorktreeWatch {
+                        worktree: watch.worktree.clone(),
+                        git_dir: watch.git_dir.clone(),
+                        common_dir: watch.common_dir.clone(),
+                        trust: watch.trust,
+                        gitlinks: observed.gitlinks.clone(),
+                        nested_git,
+                    });
+                    (watch_now, observed.gitlinks, None)
                 }
                 // Git refuses to read the index of a repository whose HEAD
                 // vanished; still compare the recorded direction entries
                 // first, then return this typed refusal if they all hold.
-                Err(error) => (BTreeMap::new(), Some(error)),
+                Err(error) => (None, BTreeMap::new(), Some(error)),
             },
-            None => (BTreeMap::new(), None),
+            None => (None, BTreeMap::new(), None),
         };
         Ok((
             Self {
                 roots: self.roots.clone(),
-                worktree: self.worktree.clone(),
+                worktree: watch_now,
                 entries: observer.entries,
                 gitlinks,
             },
@@ -449,15 +463,21 @@ impl DirectionManifest {
         let Some(watch) = &self.worktree else {
             return Ok(());
         };
+        let Some(now_watch) = &now.worktree else {
+            return Ok(());
+        };
         for (path, oid) in &self.gitlinks {
-            if now.gitlinks.get(path) != Some(oid) {
+            if now.gitlinks.get(path) == Some(oid) {
+                continue;
+            }
+            if enters_nested_git(watch, now_watch, path) {
                 return Err(GitPinError::DirectionChanged {
                     path: watch.worktree.join(OsStr::from_bytes(path)),
                 });
             }
         }
         for path in now.gitlinks.keys() {
-            if !self.gitlinks.contains_key(path) {
+            if !self.gitlinks.contains_key(path) && enters_nested_git(watch, now_watch, path) {
                 return Err(GitPinError::DirectionChanged {
                     path: watch.worktree.join(OsStr::from_bytes(path)),
                 });
@@ -465,6 +485,16 @@ impl DirectionManifest {
         }
         Ok(())
     }
+}
+
+/// Whether Git would enter a nested repository at this gitlink path: its
+/// directory holds a nested `.git` entry now or at arm. A gitlink whose
+/// directory holds no `.git` entry cannot run a program or read a repository's
+/// configuration, so ordinary commits that bump or add one (as the delta suite
+/// does for a bare gitlink) are not direction changes.
+fn enters_nested_git(arm: &WorktreeWatch, now: &WorktreeWatch, path: &[u8]) -> bool {
+    let entry = arm.worktree.join(OsStr::from_bytes(path)).join(".git");
+    arm.nested_git.contains(&entry) || now.nested_git.contains(&entry)
 }
 
 fn dedup_roots(roots: &[&Path]) -> Vec<PathBuf> {
