@@ -14,7 +14,7 @@ have not been done.
 | Repository default branch | `main` on `feedback-loop-ai/brokkr`, at `6d62a1e22760a9d9dfcc7f081b51272d3ce702f5` at preparation |
 | Candidate base | `6d62a1e22760a9d9dfcc7f081b51272d3ce702f5` (`main` after #1732) |
 | Notes review range | `59bd15dc72a2b0af2b3b7b0b4e48bce37bcdf7e8..6d62a1e22760a9d9dfcc7f081b51272d3ce702f5`, 9 commits from 2026-12-14 to 2026-12-18 |
-| Candidate | the single commit on `6d62a1e22760a9d9dfcc7f081b51272d3ce702f5` adding this handoff |
+| Candidate | two commits on `6d62a1e22760a9d9dfcc7f081b51272d3ce702f5`: `4a9fecfcf5a75dc5c8d2d2fc50981f7af7403c76` (version bump, witness re-bless, release notes, handoff, organization-profile patch and reconciled guides) and its follow-up commit adding decision 0174 and the reader-window reconciliation |
 | Release description | [`docs/releases/v0.20.0.md`](../v0.20.0.md) |
 
 Remote state checked with the workspace tool: `git ls-remote origin
@@ -48,39 +48,45 @@ fetched for this preparation.
 - **Notes and handoff.** Added `docs/releases/v0.20.0.md`; reset
   `docs/releases/unreleased.md` to the clean post-release sections
   (`Added`, `Changed`, `Fixed`) for changes merged since v0.20.0.
+- **Reader-window lifecycle extension (decision 0174).** The follow-up
+  commit adds
+  `docs/decisions/0174-extend-seat-record-dialect-and-provider-wait-reader-windows-to-0-21.md`
+  as accepted and built under the operator's 2026-12-18 ruling, extending
+  all eleven `0.19`-expiring journal reader windows (`seat-record` v1–v8,
+  `brokkr.dialect` v1–v2 and `provider-wait/v1`) through `0.21`. Decision
+  0143 gains `Superseded in part by: 0174` and its nine `Extends the reader
+  of:` lines move to 0174's eleven lines, so no extension header is unused.
+  `docs/decisions/README.md` gains the 0174 row, and
+  `docs/guides/versioning.md` moves all eleven `Reader until` cells and the
+  `seat-record/v8` prose to `0.21 (decision 0174)`. The release notes record
+  decision 0174 and the preserved journal readability in the upgrade and
+  contracts sections.
 - **Documentation reconciliation**, listed in the audit below.
 - **Organization profile patch**, [`organization-profile.patch`](organization-profile.patch).
 
 No file under `contracts/`, `fixtures/`, `policy/phase-machine.json` or
-`reference/` changed. No product source under `crates/*/src/` changed, no
-decision file or decision status changed, and no host or operator path was
-written into the tree.
+`reference/` changed. No product source under `crates/*/src/` changed, and
+no host or operator path was written into the tree. Decision files changed
+only by adding 0174 and by the 0143 back-pointer with its superseded
+extension header lines; no decision status changed.
 
-## Blocking prerequisite found at the candidate
+## Reader-window lifecycle extension (decision 0174)
 
-The full workspace suite includes
-`contract_lifecycle::windows::every_reader_window_and_retirement_obeys_ruling_three`.
-At workspace version 0.20.0 it **fails** with 11 findings, one for each
-journal reader row still stating `Reader until 0.19` in
-`docs/guides/versioning.md`:
+At workspace version 0.20.0,
+`contract_lifecycle::windows::every_reader_window_and_retirement_obeys_ruling_three`
+failed with 11 findings, one for each journal reader row still stating
+`Reader until 0.19` in `docs/guides/versioning.md`:
 
 - `contracts/seat-record.v1.schema.json` through `seat-record.v8.schema.json`
   (eight rows);
 - `contracts/dialect.v1.schema.json` and `dialect.v2.schema.json`;
 - `contracts/provider-wait.v1.schema.json`.
 
-The gate's own finding is: `workspace 0.20 passed Reader until 0.19; retire
-the reader or extend under an accepted decision`. Accepted decision 0143
-ruling 3 already says: “Revisit before `0.20`. Actual reader retirement (or
-a further extension) is scheduled as an explicit slice before bumping the
-workspace past `0.19`.” That slice is not in the review range, and this
-commission forbids product-source changes (`crates/*/src/`) and decision
-status edits; only the operator can accept a decision extending the
-windows. The candidate therefore records this as a blocker rather than
-editing accepted rulings or removing readers. Once the operator rules
-(extend the eleven windows under an accepted decision, or retire the
-readers in the scheduled slice), rerun the suite and this handoff's checks
-before opening the release pull request.
+The operator ruled on 2026-12-18 to extend all eleven reader windows through
+`0.21` by a docs-only decision under decision 0082 ruling 3, matching
+decision 0143's precedent (`0.17 -> 0.19` ahead of `v0.18.0`). Decision 0174
+is accepted and built; no frozen contract byte and no product source changed.
+On this candidate the `contract_lifecycle` tests pass with zero findings.
 
 ## Documentation audit
 
@@ -94,7 +100,7 @@ changed and why.
 | `ARCHITECTURE.md` | edited | Storage section now describes `brokkr-store-http` and `brokkr serve`, HTTPS store selection and token resolution, SQLite queue v9 and PostgreSQL schema 6 (realm columns, queue merges table, fence and binding tables), hard-link refusal, per-realm turn order and scoped queue verbs, and realm hold as unbuilt. The driver list and examples now include Grok Build and Muse Code and the provisional decisions. The architecture diagram and composition-root sentence already carried `brokkr-store-http` from #1731. |
 | `CONTRIBUTING.md` | audited, unchanged | No version references, no removed spellings and no release-specific claim changed in the range. |
 | `docs/guides/quickstart.md` | edited | `brokkr --version` and `brokkr doctor` samples print 0.20.0; the stale “until the dispatcher is built” sentence now states the dispatcher's capacity cap and that direct `brokkr run` commands are uncapped. |
-| `docs/guides/versioning.md` | edited | Current-version statements and the release-notes link say 0.20.0; historical reader-window rows (`Reader until 0.19`) were deliberately not rewritten because changing them needs the decision 0143 ruling described above. |
+| `docs/guides/versioning.md` | edited | Current-version statements and the release-notes link say 0.20.0; the eleven journal reader rows now say `Reader until 0.21 (decision 0174)` and the `seat-record/v8` prose names decision 0174. |
 | `docs/guides/dispatching.md` | edited | Added `https://` to the `--store` command list and recovery notes, and stated that `brokkr serve` holds the journal dispatch lock so a local dispatcher stops before the server starts. The per-realm order and scope text was already updated by #1713. |
 | `docs/guides/journal-and-verification.md` | edited | Added `https://…` to the storage-target note, replaced the stale “planned through `https://` HttpStore” sentence with the `brokkr serve` / remote-journal reference, and extended the journal-only refusal list to HTTPS. The PostgreSQL merge and notice text was already updated by #1718. |
 | `docs/guides/dsh-console.md` | edited | The feature commit already moved the console's verb list and 0.20.0 requirement; the candidate also corrected two stale claims that starting a queued run waits for an unbuilt dispatcher, naming `brokkr queue dispatch` instead. |
@@ -113,7 +119,10 @@ changed and why.
 A follow-up search of the configured living documentation for `0.19.0`,
 `v0.19`, `Gungnir`, `0.18.0` and `Svalinn` found no stale current-release
 reference outside historical release/evidence/decision records and the
-intentional reader-window and flake-release-history statements noted above.
+intentional flake-release-history statements noted above. The decision 0174
+follow-up rechecked the same targets: only `docs/guides/versioning.md`
+changed, moving the eleven reader-window cells and the `seat-record/v8`
+prose to `0.21 (decision 0174)`.
 The v0.19.0 notes, evidence recordings and released handoff were left as
 written.
 
@@ -122,8 +131,8 @@ written.
 | Release-configuration check | Status | What ran locally or remains pending |
 |---|---|---|
 | format | **passed** | `cargo fmt --all -- --check` |
-| clippy | **passed** | `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` |
-| tests | **pending/blocked** | The commissioned targeted gates passed on the candidate: `witness_digests::` (6), `chains::` (22), and `brokkr-cli` `it` filters `decisions_index doc_truth doc_samples private_hosts contributing ratchets suppressions workflow_digests` (211 passed, 1 ignored by design). The full `cargo test --workspace --all-features --locked` run is intentionally left to verification/remote CI per the commission. Separately, `contract_lifecycle::windows::every_reader_window_and_retirement_obeys_ruling_three` was run directly and **fails** with the 11 decision-0143 reader-window findings recorded above; it must pass before the candidate is publishable. |
+| clippy | **passed** | `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` on `4a9fecfcf5`; the decision 0174 follow-up changes documentation only |
+| tests | **pending** | The commissioned targeted gates pass on the candidate: `contract_lifecycle` and `decisions_index` (61 passed), `cargo test -p brokkr-cli --test it ... contract_lifecycle decisions_index doc_truth doc_samples private_hosts contributing ratchets suppressions workflow_digests` (240 passed, 1 ignored by design), `witness_digests::` (6 passed) and `chains::` (22 passed). The full `cargo test --workspace --all-features --locked` run is left to verification and remote CI per the commission; `contract_lifecycle::windows::every_reader_window_and_retirement_obeys_ruling_three` now passes with zero findings under decision 0174. |
 | self bundle | **passed** | `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self` (policy sweep: 48 valuations, 0 unruled) |
 | verify bundle | **passed** | `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/verify` (policy sweep: 16 valuations, 0 unruled) |
 | exact coverage | **pending** | `bash scripts/coverage-exact.sh` must run in CI or host validation outside the workspace box before tagging; boundary tests need a namespace the box refuses to nest. The gate is not lowered. |
@@ -133,9 +142,9 @@ written.
 Additional local gates run with the release tools on `PATH`:
 
 - `typos --hidden`: passed (no findings).
-- `bash scripts/lint-non-rust.sh --seat`: passed (6 of 6 lints clean; shellcheck-actions 8 scripts clean, zizmor clean, 5139 total links checked with 0 errors).
+- `bash scripts/lint-non-rust.sh --seat`: passed (6 of 6 lints clean; shellcheck-actions 8 scripts clean, zizmor clean, 5220 total links checked with 0 errors).
 - `quality/ratchet.sh files`: passed.
-- `quality/ratchet.sh clones`: passed after rewording repeated release-note prose.
+- `quality/ratchet.sh clones`: passed after rewording repeated release-note prose in the first commit and the copied context prose in decision 0174.
 - `git diff --check`: passed.
 
 ## Required extensions
@@ -159,7 +168,9 @@ selection code is unchanged. The stable compiler pin (`rust-toolchain.toml`
 over `contracts/`, `fixtures/`, `policy/phase-machine.json` and
 `reference/` is empty. No additive contract version was added, no frozen
 byte changed, and no migration note for contract bytes is required. The
-candidate itself changes none of those paths either.
+candidate changes none of those paths either. Decision 0174 is a docs-only
+reader-lifecycle extension under decision 0082 ruling 3; it changes no
+contract byte and no product source.
 
 ## Organization profile
 
@@ -188,32 +199,27 @@ candidate itself changes none of those paths either.
 
 All of these are pending; none has been done by this preparation.
 
-1. **Resolve the blocking prerequisite.** The operator decides whether to
-   extend the eleven decision-0143 reader windows under an accepted
-   decision or schedule their retirement slice in product code. That work
-   is outside this commission and must land before the candidate can pass
-   the workspace suite.
-2. **Open the release pull request** for the candidate commit (signed) and
-   let every applicable remote CI job pass on its final head, including
+1. **Open the release pull request** for the two-commit candidate (signed)
+   and let every applicable remote CI job pass on its final head, including
    both supported operating systems and the macOS test shards, MSRV,
    licenses, audit, packaging, workflow digests and exact coverage.
-3. **Merge** the pull request after review and green remote checks.
-4. **Tag `v0.20.0`** on the merged commit; the release is approved by the
+2. **Merge** the pull request after review and green remote checks.
+3. **Tag `v0.20.0`** on the merged commit; the release is approved by the
    operator, but tagging is the operator's action.
-5. **Let the release workflow publish the GitHub release.** Verify the four
+4. **Let the release workflow publish the GitHub release.** Verify the four
    platform archives, Linux `.deb` and `.rpm` packages, `SHA256SUMS` and
    signed build provenance. Then set the release title to `v0.20.0
    “Bilskirnir”` and its body to the text of `docs/releases/v0.20.0.md`,
    making repository-relative links absolute to the `v0.20.0` tag so they
    resolve on the release page.
-6. **Verify crates.io** serves `0.20.0` for all eleven published crates:
+5. **Verify crates.io** serves `0.20.0` for all eleven published crates:
    `brokkr-core`, `brokkr-store`, `brokkr-store-pg`, `brokkr-store-http`,
    `brokkr-protocol`, `brokkr-hands`, `brokkr-drivers`, `brokkr-view`,
    `brokkr-runtime`, `brokkr-bridge` and `brokkr-cli`.
-7. **Verify the signed apt and rpm Pages repositories** index the new
+6. **Verify the signed apt and rpm Pages repositories** index the new
    packages built from the release.
-8. **Merge the generated Homebrew and Nix channel pull requests** and check
+7. **Merge the generated Homebrew and Nix channel pull requests** and check
    their versions and digests against the release manifest.
-9. **Apply the organization-profile patch only after verified publication**
+8. **Apply the organization-profile patch only after verified publication**
    to `feedback-loop-ai/.github` (rebase it if `main` moved), then check
    the live profile row shows v0.20.0 “Bilskirnir”.
