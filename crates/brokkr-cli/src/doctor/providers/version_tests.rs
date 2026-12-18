@@ -34,6 +34,23 @@ pub(crate) fn measured_present(program: &str) -> Probe {
     Probed::Answered(version.into()).into()
 }
 
+/// Qoder's example adapter, loaded from the directory the guide tells an
+/// operator to copy it into.
+fn example_adapter(provider: &str) -> Adapter {
+    let dir = tempfile::tempdir().unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/adapters")
+        .join(format!("{provider}.json"));
+    std::fs::copy(example, dir.path().join(format!("{provider}.json"))).unwrap();
+    let adapters = Adapters::load(dir.path()).unwrap();
+    let adapter = adapters
+        .providers()
+        .find(|adapter| adapter.provider == provider)
+        .unwrap_or_else(|| panic!("missing example adapter {provider}"))
+        .clone();
+    adapter
+}
+
 fn shipped_adapter(provider: &str) -> Adapter {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters");
     let adapters = Adapters::load(&root).unwrap();
@@ -1004,4 +1021,39 @@ fn silent_and_blank_tokenless_answers_are_classified_consistently() {
             silent_bin.display()
         )
     );
+}
+
+/// Under the operator's drift ruling a same-major patch upgrade warns in
+/// `brokkr doctor` and leaves the row healthy, never `MISSING` or refusing
+/// the launch (#1235): Qoder's example stays measured on 1.1.95, and an
+/// installed 1.1.101 is the drift `warn` row. The driver's major-version
+/// guard agrees: the same-major observed token is returned, not refused.
+#[test]
+fn qoder_1_1_101_is_a_drift_warning_not_a_refusal() {
+    let qoder = example_adapter("qoder");
+    let qoder_serves = serves(&qoder);
+    let (row, healthy, presence) = run_provider(
+        &qoder,
+        |_| Probed::Answered("1.1.101".into()).into(),
+        no_composite,
+    );
+    assert!(healthy);
+    assert_eq!(presence, Presence::Available);
+    assert_eq!(
+        row,
+        format!(
+            "warn     qoder: 1.1.101 · {qoder_serves} · observed 1.1.101 differs from measured \
+             1.1.95 (same major, compatible)"
+        )
+    );
+    let (major, healthy, _) = run_provider(
+        &qoder,
+        |_| Probed::Answered("2.0.0".into()).into(),
+        no_composite,
+    );
+    assert!(
+        !healthy,
+        "a different major is the unhealthy row, not 1.1.101"
+    );
+    assert!(major.starts_with("MISSING  qoder: 2.0.0"), "{major}");
 }
