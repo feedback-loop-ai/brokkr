@@ -14,7 +14,7 @@ have not been done.
 | Repository default branch | `main` on `feedback-loop-ai/brokkr`, at `6d62a1e22760a9d9dfcc7f081b51272d3ce702f5` at preparation |
 | Candidate base | `6d62a1e22760a9d9dfcc7f081b51272d3ce702f5` (`main` after #1732) |
 | Notes review range | `59bd15dc72a2b0af2b3b7b0b4e48bce37bcdf7e8..6d62a1e22760a9d9dfcc7f081b51272d3ce702f5`, 9 commits from 2026-12-14 to 2026-12-18 |
-| Candidate | two commits on `6d62a1e22760a9d9dfcc7f081b51272d3ce702f5`: `4a9fecfcf5a75dc5c8d2d2fc50981f7af7403c76` (version bump, witness re-bless, release notes, handoff, organization-profile patch and reconciled guides) and its follow-up commit adding decision 0174 and the reader-window reconciliation |
+| Candidate | three commits on `6d62a1e22760a9d9dfcc7f081b51272d3ce702f5`: `4a9fecfcf5a75dc5c8d2d2fc50981f7af7403c76` (version bump, witness re-bless, release notes, handoff, organization-profile patch and reconciled guides), its follow-up commit adding decision 0174 and the reader-window reconciliation, and a docs-only follow-up correcting this handoff's test command so the layering test-target gate can read it |
 | Release description | [`docs/releases/v0.20.0.md`](../v0.20.0.md) |
 
 Remote state checked with the workspace tool: `git ls-remote origin
@@ -132,7 +132,7 @@ written.
 |---|---|---|
 | format | **passed** | `cargo fmt --all -- --check` |
 | clippy | **passed** | `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` on `4a9fecfcf5`; the decision 0174 follow-up changes documentation only |
-| tests | **pending** | The commissioned targeted gates pass on the candidate: `contract_lifecycle` and `decisions_index` (61 passed), `cargo test -p brokkr-cli --test it ... contract_lifecycle decisions_index doc_truth doc_samples private_hosts contributing ratchets suppressions workflow_digests` (240 passed, 1 ignored by design), `witness_digests::` (6 passed) and `chains::` (22 passed). The full `cargo test --workspace --all-features --locked` run is left to verification and remote CI per the commission; `contract_lifecycle::windows::every_reader_window_and_retirement_obeys_ruling_three` now passes with zero findings under decision 0174. |
+| tests | **pending** | The commissioned targeted gates pass on the candidate: `contract_lifecycle` and `decisions_index` (61 passed), `cargo test -p brokkr-cli --test it --locked -- --test-threads=16 contract_lifecycle:: decisions_index:: doc_truth:: doc_samples:: private_hosts:: contributing:: ratchets:: suppressions:: workflow_digests::` (235 passed, 0 failed, 1 ignored by design), `witness_digests::` (6 passed) and `chains::` (22 passed). The `layering::test_targets` gates pass on the final candidate as well. The full `cargo test --workspace --all-features --locked` run is left to verification and remote CI per the commission; `contract_lifecycle::windows::every_reader_window_and_retirement_obeys_ruling_three` now passes with zero findings under decision 0174. |
 | self bundle | **passed** | `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self` (policy sweep: 48 valuations, 0 unruled) |
 | verify bundle | **passed** | `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/verify` (policy sweep: 16 valuations, 0 unruled) |
 | exact coverage | **pending** | `bash scripts/coverage-exact.sh` must run in CI or host validation outside the workspace box before tagging; boundary tests need a namespace the box refuses to nest. The gate is not lowered. |
