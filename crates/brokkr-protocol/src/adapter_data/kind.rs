@@ -90,6 +90,15 @@ impl AdapterKind {
         crate::native_controls::descriptor::of(self).has_model_mcp_surface
     }
 
+    /// Whether this driver composes its boxed launch whole, with no compiled
+    /// fragment to keep an unmeasured boxed seat boxed (decision 0115 ruling 7).
+    pub const fn composes_boxed_launch_whole(self) -> bool {
+        matches!(
+            crate::native_controls::descriptor::of(self).boxed_launch,
+            crate::native_controls::descriptor::BoxedLaunch::DriverComposed
+        )
+    }
+
     /// Driver argument flag that carries the adapter's declared binary, if any.
     pub fn binary_flag(self) -> Option<&'static str> {
         crate::native_controls::descriptor::of(self).binary_flag

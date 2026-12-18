@@ -74,6 +74,18 @@ pub(super) enum McpCarrier {
     OutOfBand,
 }
 
+/// How a boxed seat is kept boxed: by a compiled hands fragment, or by a
+/// launch its driver composes whole (decision 0115 ruling 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoxedLaunch {
+    /// A compiled hands fragment keeps the seat boxed, and the harness's
+    /// measured shapes admit what the fragment does not cover.
+    Compiled,
+    /// The driver composes the whole boxed launch, so no compiled fragment
+    /// keeps an unmeasured boxed seat boxed.
+    DriverComposed,
+}
+
 /// How a harness delivers a `Disposition::Selection` declared in an adapter
 /// file (#1269).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +147,7 @@ pub(crate) struct HarnessDescriptor {
     pub(crate) declared_root_rejoin: DeclaredRootRejoin,
     pub(crate) carries_mcp_brokers: bool,
     pub(crate) has_model_mcp_surface: bool,
+    pub(crate) boxed_launch: BoxedLaunch,
     pub(crate) transcript_kind: Option<TranscriptKind>,
     pub(crate) default_route: Option<&'static str>,
     pub(super) grammar: Option<&'static Grammar>,
@@ -162,6 +175,7 @@ const CLAUDE_BASE: HarnessDescriptor = HarnessDescriptor {
     declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
     carries_mcp_brokers: true,
     has_model_mcp_surface: true,
+    boxed_launch: BoxedLaunch::Compiled,
     transcript_kind: Some(TranscriptKind::ClaudeSession),
     default_route: None,
     grammar: Some(&grammar::CLAUDE_GRAMMAR),
@@ -203,6 +217,7 @@ static CODEX: HarnessDescriptor = HarnessDescriptor {
     declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
     carries_mcp_brokers: false,
     has_model_mcp_surface: true,
+    boxed_launch: BoxedLaunch::Compiled,
     transcript_kind: Some(TranscriptKind::CodexThread),
     default_route: None,
     grammar: Some(&grammar::CODEX_GRAMMAR),
@@ -230,6 +245,7 @@ static DSH: HarnessDescriptor = HarnessDescriptor {
     declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
     carries_mcp_brokers: false,
     has_model_mcp_surface: true,
+    boxed_launch: BoxedLaunch::Compiled,
     transcript_kind: Some(TranscriptKind::DshSession),
     default_route: Some(DSH_DEFAULT_ROUTE),
     grammar: Some(&grammar::DSH_GRAMMAR),
@@ -258,6 +274,7 @@ const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     declared_root_rejoin: DeclaredRootRejoin::Closed,
     carries_mcp_brokers: false,
     has_model_mcp_surface: true,
+    boxed_launch: BoxedLaunch::Compiled,
     transcript_kind: None,
     default_route: None,
     grammar: None,
@@ -277,6 +294,7 @@ static QODER: HarnessDescriptor = HarnessDescriptor {
     command_name: "qoder",
     driver_names: driver_names!("qoder-cli"),
     serving_shape: Some(ServingShape::Qoder),
+    boxed_launch: BoxedLaunch::DriverComposed,
     ..OPAQUE_BASE
 };
 
