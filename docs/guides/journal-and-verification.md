@@ -179,7 +179,19 @@ adds or re-points a nested `.git` entry or gitlink parks with this same
 can delete the file before running Git. Only span arm and close walk the
 manifest, so a manifest over its cap never blocks ordinary readers; a
 manifest over its cap at arm keeps the typed evidence. A ship's dirty check
-counts a refused or unreadable tree reading as dirty. The typed pin refusals
+counts a refused or unreadable tree reading as dirty. The direction check follows a nested `.git` that is a symlink, a gitfile or a
+directory, its resolved git directory and any `commondir` it names, walking
+each resolved directory as an administrative directory, and walks a
+symlinked directory entry's target with its in-place scope. Ordinary LFS
+objects under `lfs/objects/` and `lfs/tmp/`, `info/refs`, `gc.pid` and
+`gc.log` are allow-listed; a changed gitlink object id for an unchanged
+nested `.git` entry is allowed, while a new or removed nested gitlink still
+refuses. The entry and total-byte caps apply to each git directory (the
+top-level, each module, each linked-worktree administration dir and each
+nested repository's git dir). A namespace box refuses with
+`GitArmRefusal::NestedGitOutsideWorktree` when a nested `.git` indirection
+resolves outside every directory the box mounts, so such a layout parks the
+box build. The typed pin refusals
 are `GitPinError::EntryChanged`, `GitPinError::DirectionChanged`,
 `GitPinError::NearerGit`, `GitPinError::DirectionManifestTooLarge`,
 `GitPinError::DirectionEntryTooLarge` and

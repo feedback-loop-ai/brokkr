@@ -309,7 +309,9 @@ fn pin_error_evidence(error: GitPinError) -> String {
         | GitPinError::DirectionManifestBytesTooLarge { path, .. } => {
             tree::encode_direction_manifest_too_large(&path)
         }
-        _ => tree::encode_tree_unreadable(tree::Unreadable::End),
+        GitPinError::PrimaryCommonDir { .. }
+        | GitPinError::Refused { .. }
+        | GitPinError::Io { .. } => tree::encode_tree_unreadable(tree::Unreadable::End),
     }
 }
 

@@ -7,6 +7,10 @@ use crate::engine::tests::git_helpers::{
 #[path = "../../../../../tests/support/separate_git_dir.rs"]
 mod separate_git_dir;
 
+fn arm_pinned_checkout(repo: &Path, boundary: HandsBoundary) -> Option<PinnedCheckout> {
+    arm_pinned_checkout_result(repo, boundary).ok().flatten()
+}
+
 /// The production shared invocation and status arguments, composed in the
 /// test as the removed product test helper did.
 fn status_command(repo: &Path, untracked: Untracked, excludes: &[String]) -> Command {
@@ -1524,5 +1528,24 @@ fn unpinnable_entry_refuses_and_unborn_repository_still_pins() {
         resolve_checkout_pin(&corrupt, GitTrust::Ownership),
         Err(CheckoutError::Refused),
         "an existing .git entry Git cannot resolve must refuse, not arm unchecked"
+    );
+    let sub = corrupt.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    assert_eq!(
+        arm_checkout_pin(&corrupt, GitTrust::Ownership),
+        Err(ArmCheckoutError::Refused),
+        "a corrupt repository's own arm must refuse"
+    );
+    assert_eq!(
+        arm_checkout_pin(&sub, GitTrust::Ownership),
+        Err(ArmCheckoutError::Refused),
+        "a subdirectory under a corrupt `.git` entry must refuse, never arm unchecked"
+    );
+    let plain = dir.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    assert_eq!(
+        arm_checkout_pin(&plain, GitTrust::Ownership),
+        Ok(None),
+        "a path with no `.git` entry between it and the root arms unchecked"
     );
 }

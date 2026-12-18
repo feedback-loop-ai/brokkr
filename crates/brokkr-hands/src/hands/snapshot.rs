@@ -518,17 +518,29 @@ fn walk_dir(
 pub(crate) fn nested_git_paths(
     workdir: &Path,
     skip_dir: &mut dyn FnMut(&Path, &Path) -> bool,
-) -> Result<Vec<PathBuf>, SnapshotError> {
+) -> Result<Vec<PathBuf>, crate::hands::GitPinError> {
     let mut nested = Vec::new();
-    let mut visit = |child_abs: &Path, child_rel: &Path, meta: &fs::Metadata| {
+    let mut visit = |child_abs: &Path, child_rel: &Path, _meta: &fs::Metadata| {
         if child_rel.file_name() == Some(OsStr::new(".git")) {
             nested.push(child_abs.to_path_buf());
             return Ok(false);
         }
-        let _ = meta;
         Ok(true)
     };
-    walk_workspace(workdir, Path::new(""), &[], skip_dir, &mut visit)?;
+    walk_workspace(workdir, Path::new(""), &[], skip_dir, &mut visit).map_err(
+        |error| match error {
+            SnapshotError::Io { path, source } => crate::hands::GitPinError::Io {
+                path,
+                kind: source.kind(),
+                detail: source.to_string(),
+            },
+            SnapshotError::Pin(error) => error,
+            other => crate::hands::GitPinError::Refused {
+                path: workdir.to_path_buf(),
+                detail: other.to_string(),
+            },
+        },
+    )?;
     nested.sort();
     Ok(nested)
 }

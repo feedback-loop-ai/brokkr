@@ -24,7 +24,10 @@ use super::{namespace_join, namespace_path, Mount, Namespace, Profile, SANDBOX_H
 use crate::hands_data::PrivateCommon;
 
 mod git_binds;
-use git_binds::{git_direction_mounts, nested_git_mounts, self_bind_parent_chain, BindScope};
+use git_binds::{
+    git_direction_mounts, nested_git_mounts,
+    self_bind_parent_chain_parts as self_bind_parent_chain, BindScope,
+};
 
 /// What one workspace box is built from. `artifacts` is the engine's
 /// run-local artifact root, which the box never writes (U8a). `scratch`,
@@ -332,13 +335,13 @@ fn git(
         // item 1).
         git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
         git_private(namespace, protected, sealed, private)?;
-        nested_git_mounts(namespace, sealed, workdir, &mut extra)?;
+        nested_git_mounts(namespace, sealed, workdir, &mut extra, Default::default())?;
         return Ok(extra);
     }
     refuse_commondir_in_primary(&sealed.worktree_path().join(".git"))?;
     let Some(git) = sealed.git() else {
         git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
-        nested_git_mounts(namespace, sealed, workdir, &mut extra)?;
+        nested_git_mounts(namespace, sealed, workdir, &mut extra, Default::default())?;
         return Ok(extra);
     };
     let common = git.common().path();
@@ -367,8 +370,8 @@ fn git(
     namespace.tmpfs(&namespace_join(&namespace_path(&seen), Path::new("hooks")));
     let config = namespace_path(&seen.join("config"));
     namespace.mount(Mount::RoBind, &common.join("config"), &config);
-    git_direction_mounts(namespace, common, &seen, &mut extra)?;
-    nested_git_mounts(namespace, sealed, workdir, &mut extra)?;
+    let treated = git_direction_mounts(namespace, common, &seen, worktree, workdir, &mut extra)?;
+    nested_git_mounts(namespace, sealed, workdir, &mut extra, treated)?;
     Ok(extra)
 }
 
@@ -450,13 +453,12 @@ fn git_entry_mounts(
         // first and before the git directory bind, so renaming a parent of
         // an in-worktree git dir returns EBUSY in the box.
         let scope = BindScope {
-            host: worktree,
-            shown: workdir,
-            within: worktree,
-            rest_base: Path::new(""),
+            host: worktree.to_path_buf(),
+            shown: workdir.to_path_buf(),
+            within: worktree.to_path_buf(),
+            rest_base: PathBuf::new(),
         };
-        self_bind_parent_chain(namespace, scope, rest, &mut bound_parents, extra)
-            .map_err(std::io::Error::other)?;
+        self_bind_parent_chain(namespace, &scope, rest, &mut bound_parents, extra);
         namespace.mount(Mount::Bind, dir, &namespace_path(&workdir.join(rest)));
         extra.push(sealed::Beneath {
             host: dir.to_path_buf(),
@@ -482,6 +484,13 @@ pub(in crate::hands) enum GitArmRefusal {
         path.display()
     )]
     WorktreeConfigEnabled { path: PathBuf },
+    #[error(
+        "workspace box refused because nested .git target '{}' lies outside every directory the box mounts",
+        path.display()
+    )]
+    NestedGitOutsideWorktree { path: PathBuf },
+    #[error(transparent)]
+    NestedGitPin(#[from] super::super::git::GitPinError),
 }
 
 fn path_exists(path: &Path) -> std::io::Result<bool> {

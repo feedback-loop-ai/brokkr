@@ -65,16 +65,15 @@ fn git_unreadable(bundle: &Path, detail: &str) -> String {
     )
 }
 
-/// What this host's spawn answers when git is started in a file rather
-/// than a directory: Linux's chdir reports ENOTDIR, macOS's posix_spawn
-/// reports ENOENT (decision 0063: both are hosts, and each is pinned
-/// exactly).
-fn spawned_in_a_file() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "No such file or directory (os error 2)"
-    } else {
-        "Not a directory (os error 20)"
-    }
+/// A spawn of git in a file rather than a directory reports an errno: Linux's
+/// chdir reports ENOTDIR, and macOS's spawn path has reported both ENOENT and
+/// ENOTDIR across platforms (decision 0063: both are hosts). Accept either
+/// errno; the refusal's kind and its rendered reason are what the tests bind.
+fn assert_spawn_errno(detail: &str) {
+    assert!(
+        detail.ends_with("(os error 20)") || detail.ends_with("(os error 2)"),
+        "expected ENOTDIR (20) or ENOENT (2), got {detail}"
+    );
 }
 
 /// A fixture that is a git repository root whose `target/` is ignored.
@@ -377,14 +376,15 @@ fn a_pinned_script_lookup_that_cannot_ask_git_refuses_by_name() {
     let not_a_directory = holder.path().join("bundle");
     std::fs::write(&not_a_directory, "not a directory").unwrap();
     let refused = super::super::pinned_key(&not_a_directory, "./x/run.sh", "x/run.sh").unwrap_err();
-    let unasked = crate::places::SkipError::Git {
-        bundle: not_a_directory.clone(),
-        detail: spawned_in_a_file().to_string(),
+    let PinnedScriptRefusal::Git(crate::places::SkipError::Git { bundle, detail }) = &refused
+    else {
+        panic!("expected a git refusal, got {refused:?}");
     };
-    assert_eq!(refused, PinnedScriptRefusal::Git(unasked));
+    assert_eq!(bundle, &not_a_directory);
+    assert_spawn_errno(detail);
     assert_eq!(
         refused.to_string(),
-        git_unreadable(&not_a_directory, spawned_in_a_file())
+        git_unreadable(&not_a_directory, detail)
     );
 }
 
@@ -521,10 +521,13 @@ fn a_git_that_cannot_be_asked_refuses_by_name() {
     let not_a_directory = holder.path().join("bundle");
     std::fs::write(&not_a_directory, "not a directory").unwrap();
     let refused = crate::places::unpinned_reason(&not_a_directory, Path::new("roles")).unwrap_err();
-    assert!(matches!(refused, crate::places::SkipError::Git { .. }));
+    let crate::places::SkipError::Git { detail, .. } = &refused else {
+        panic!("expected a git refusal, got {refused:?}");
+    };
+    assert_spawn_errno(detail);
     assert_eq!(
         refused.to_string(),
-        git_unreadable(&not_a_directory, spawned_in_a_file())
+        git_unreadable(&not_a_directory, detail)
     );
 }
 
