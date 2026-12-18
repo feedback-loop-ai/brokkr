@@ -1222,10 +1222,11 @@ show("hooks-write", lambda: open(".git/hooks/box-hook", "w").write("#!/bin/sh\ne
 }
 
 /// Commission 1088b17 item 1: every read-only direction bind's parent chain
-/// is a self bind, so in the box a rename of `.git/worktrees`,
-/// `.git/worktrees/<name>`, `.git/modules` or `.git/modules/<name>` returns
-/// `EBUSY`, and the direction leaves stay read-only (`EROFS`). A nested
-/// in-worktree git dir has its `meta` parent self-bound the same way.
+/// is a self bind, so in the box renaming `worktrees` or `modules` (a
+/// mountpoint itself) returns `EBUSY`, renaming a directory inside them
+/// returns `EXDEV` because the destination crosses the bound parent's mount,
+/// and the direction leaves stay read-only (`EROFS`). A nested in-worktree
+/// git dir has its `meta` parent self-bound the same way.
 #[test]
 fn a_box_cannot_rename_direction_parent_chains() {
     if !box_available() {
@@ -1254,10 +1255,14 @@ show("write-config", lambda: open(".git/modules/sub/config", "w").write("evil\n"
     );
     let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
     assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    // A rename of a mountpoint itself is EBUSY; a rename of a directory
+    // inside an already-bound parent whose destination leaves that parent's
+    // mount is EXDEV (it would cross a mount boundary), and every write to a
+    // read-only leaf is EROFS. CI measured these exact errnos.
     assert_errno(&ran, "rename-worktrees", "EBUSY");
-    assert_errno(&ran, "rename-worktree", "EBUSY");
+    assert_errno(&ran, "rename-worktree", "EXDEV");
     assert_errno(&ran, "rename-modules", "EBUSY");
-    assert_errno(&ran, "rename-module", "EBUSY");
+    assert_errno(&ran, "rename-module", "EXDEV");
     assert_errno(&ran, "write-commondir", "EROFS");
     assert_errno(&ran, "write-config", "EROFS");
     assert_eq!(
@@ -1352,5 +1357,219 @@ git log -1 --format=%s\n";
         std::fs::read(work.join(".git")).unwrap(),
         gitfile_before,
         "the gitfile bytes must be unchanged"
+    );
+}
+
+/// A local submodule `name` under `repo`, initialized with `.git/modules`
+/// metadata, for the boundary and direction tests.
+fn add_local_submodule(repo: &Path, name: &str) -> PathBuf {
+    let source = repo
+        .parent()
+        .unwrap()
+        .join(format!("submodule-source-{}", name.replace('/', "-")));
+    std::fs::create_dir_all(&source).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&source)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(source.join("f1"), "sub\n").unwrap();
+    assert!(Command::new("git")
+        .current_dir(&source)
+        .args(["add", "f1"])
+        .status()
+        .unwrap()
+        .success());
+    box_commit(&source, "sub base");
+    assert!(Command::new("git")
+        .current_dir(repo)
+        .args(["-c", "protocol.file.allow=always", "submodule", "add", "-q"])
+        .arg(&source)
+        .arg(name)
+        .status()
+        .unwrap()
+        .success());
+    box_commit(repo, "add submodule");
+    repo.join(name)
+}
+
+/// Commission 1088b18 item 1: existing nested `.git` entries and the git dir
+/// a submodule gitfile names are mountpoints beneath the read-only direction
+/// binds, ordered after their parent self binds and before their leaves.
+/// Needs no namespace, so it runs in CI's unit shard and in this seat.
+#[test]
+fn nested_git_entries_and_submodule_git_dirs_are_bound_immovably() {
+    use super::private_common_tests::describe_mounts;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (repo, git_dir) = init_test_repo(&root.join("primary"));
+    let git_dir = git_dir.canonicalize().unwrap();
+    add_local_submodule(&repo, "lib");
+    let repo = repo.canonicalize().unwrap();
+    let lib = repo.join("lib");
+    let module_dir = git_dir.join("modules/lib");
+    for sub in ["info", "hooks"] {
+        std::fs::create_dir_all(module_dir.join(sub)).unwrap();
+    }
+    // An embedded repository whose `.git` is a directory in the worktree.
+    let nested = repo.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&nested)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+
+    let facts = crate::hands::git_facts(&repo);
+    let boxed = build_lockdown_box(
+        &root,
+        &repo,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let mounts = describe_mounts(&boxed);
+    let has = |flag: &str, host: &Path, target: &Path| {
+        mounts
+            .iter()
+            .any(|(f, h, t)| f == flag && h == host && t == target)
+    };
+    let order = |flag: &str, host: &Path, target: &Path| {
+        mounts
+            .iter()
+            .position(|(f, h, t)| f == flag && h == host && t == target)
+            .unwrap_or_else(|| panic!("missing {flag} {host:?} -> {target:?}: {mounts:?}"))
+    };
+
+    // The submodule gitfile is a read-only self bind beneath its self-bound
+    // parent; the module git dir under `.git/modules/lib` is a read-write
+    // self bind beneath read-only config/info/hooks.
+    assert!(has("--bind-fd", &lib, &lib), "submodule parent self bind");
+    assert!(
+        has("--ro-bind-fd", &lib.join(".git"), &lib.join(".git")),
+        "submodule gitfile read-only self bind: {mounts:?}"
+    );
+    assert!(
+        order("--bind-fd", &lib, &lib)
+            < order("--ro-bind-fd", &lib.join(".git"), &lib.join(".git")),
+        "submodule parent bind must precede its gitfile"
+    );
+    assert!(
+        has("--bind-fd", &module_dir, &module_dir),
+        "submodule git dir self bind: {mounts:?}"
+    );
+    for leaf in ["config", "info", "hooks"] {
+        let host = module_dir.join(leaf);
+        assert!(
+            has("--ro-bind-fd", &host, &host),
+            "module {leaf} read-only bind: {mounts:?}"
+        );
+        assert_bind_not_shadowed(&format!("module {leaf}"), &mounts, &host);
+    }
+    assert_bind_not_shadowed("submodule gitfile", &mounts, &lib.join(".git"));
+
+    // The embedded repository's `.git` directory is a read-write self bind
+    // beneath read-only config/info/hooks, with its parent self-bound.
+    let nested_git = nested.join(".git");
+    assert!(
+        has("--bind-fd", &nested, &nested),
+        "nested repo parent self bind: {mounts:?}"
+    );
+    assert!(
+        has("--bind-fd", &nested_git, &nested_git),
+        "nested .git read-write self bind: {mounts:?}"
+    );
+    assert!(
+        order("--bind-fd", &nested, &nested) < order("--bind-fd", &nested_git, &nested_git),
+        "nested parent bind must precede nested .git"
+    );
+    for leaf in ["config", "info", "hooks"] {
+        let host = nested_git.join(leaf);
+        assert!(
+            has("--ro-bind-fd", &host, &host),
+            "nested .git {leaf} read-only bind: {mounts:?}"
+        );
+        assert!(
+            order("--bind-fd", &nested_git, &nested_git) < order("--ro-bind-fd", &host, &host),
+            "nested .git bind must precede its {leaf} leaf"
+        );
+        assert_bind_not_shadowed(&format!("nested {leaf}"), &mounts, &host);
+    }
+    assert_bind_not_shadowed("nested .git", &mounts, &nested_git);
+}
+
+/// Commission 1088b18 item 1, boxed reach: a boxed seat cannot re-point the
+/// submodule's `.git` gitfile or rewrite/rename the git dir it names, and
+/// cannot rename or rewrite an embedded repository's `.git` directory. The
+/// errnos are Linux mount semantics (read-only bind EROFS, mountpoint rename
+/// EBUSY) measured in CI.
+#[test]
+fn a_box_cannot_repoint_submodule_gitfile_or_change_nested_git_entries() {
+    if !box_available() {
+        return;
+    }
+    let spec = HandsSpec::default();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (dir, work, artifacts, home) = box_repo_setup(&root, "nested-git");
+    add_local_submodule(&work, "lib");
+    for sub in ["info", "hooks"] {
+        std::fs::create_dir_all(work.join(".git/modules/lib").join(sub)).unwrap();
+    }
+    let nested = work.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&nested)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    let nested_config_before = std::fs::read(nested.join(".git/config")).unwrap();
+    let script = box_script(
+        r##"import shutil
+show("copy-module", lambda: shutil.copytree(".git/modules/lib", "lib/.evilgit"))
+show("evil-config", lambda: open("lib/.evilgit/config", "a").write("[core]\n\tfsmonitor = touch M\n"))
+show("repoint-gitfile", lambda: open("lib/.git", "w").write("gitdir: .evilgit\n"))
+show("rename-gitfile", lambda: os.rename("lib/.git", "lib/.git2"))
+show("rename-submodule-parent", lambda: os.rename("lib", "lib2"))
+show("write-module-config", lambda: open(".git/modules/lib/config", "a").write("x\n"))
+show("write-module-info", lambda: open(".git/modules/lib/info/attributes", "w").write("*\n"))
+show("write-module-hook", lambda: open(".git/modules/lib/hooks/box-hook", "w").write("#!/bin/sh\n"))
+show("rename-nested-git", lambda: os.rename("nested/.git", "nested/.git2"))
+show("rename-nested-parent", lambda: os.rename("nested", "nested2"))
+show("write-nested-config", lambda: open("nested/.git/config", "a").write("x\n"))
+show("write-nested-info", lambda: open("nested/.git/info/attributes", "w").write("*\n"))
+show("write-nested-hook", lambda: open("nested/.git/hooks/box-hook", "w").write("#!/bin/sh\n"))
+"##,
+    );
+    let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert_errno(&ran, "copy-module", "OK");
+    assert_errno(&ran, "evil-config", "OK");
+    assert_errno(&ran, "repoint-gitfile", "EROFS");
+    assert_errno(&ran, "rename-gitfile", "EBUSY");
+    assert_errno(&ran, "rename-submodule-parent", "EBUSY");
+    assert_errno(&ran, "write-module-config", "EROFS");
+    assert_errno(&ran, "write-module-info", "EROFS");
+    assert_errno(&ran, "write-module-hook", "EROFS");
+    assert_errno(&ran, "rename-nested-git", "EBUSY");
+    assert_errno(&ran, "rename-nested-parent", "EBUSY");
+    assert_errno(&ran, "write-nested-config", "EROFS");
+    assert_errno(&ran, "write-nested-info", "EROFS");
+    assert_errno(&ran, "write-nested-hook", "EROFS");
+    assert!(
+        !work.join("lib/.git2").exists(),
+        "the submodule gitfile must not be renamed"
+    );
+    assert_eq!(
+        std::fs::read(work.join("nested/.git/config")).unwrap(),
+        nested_config_before,
+        "nested .git config must stay unchanged"
+    );
+    assert!(
+        !work.join("nested/.git/hooks/box-hook").exists(),
+        "nested hooks must stay on the read-only mount"
     );
 }

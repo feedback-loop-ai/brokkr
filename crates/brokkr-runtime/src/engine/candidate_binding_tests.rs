@@ -4,11 +4,10 @@
 
 use super::*;
 use crate::engine::git_head;
+use crate::engine::tests::git_helpers::{git_candidate, git_dirty};
 use crate::engine::tests::{engine, git_commit, single_body, state, CLASSES, DOCS_CLASS};
 use crate::engine::verdict::covered_tests::reviewing_on;
-use crate::engine::worktree::{
-    git_candidate, git_dirty, read_tree_with_excludes_under, GitCandidate, Untracked,
-};
+use crate::engine::worktree::{read_tree_with_excludes_under_pinned, GitCandidate, Untracked};
 use brokkr_core::decision::PhaseResult;
 use brokkr_core::fold::Cursor;
 use brokkr_core::policy::Machine;
@@ -487,7 +486,13 @@ fn candidate_reading_refuses_checkout_during_status() {
                 "{}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            read_tree_with_excludes_under(repo, Untracked::All, &[], HandsBoundary::Namespace)
+            read_tree_with_excludes_under_pinned(
+                repo,
+                Untracked::All,
+                &[],
+                HandsBoundary::Namespace,
+                None,
+            )
         },
     );
     assert_eq!(git_head(repo).as_deref(), Some(previous.as_str()));

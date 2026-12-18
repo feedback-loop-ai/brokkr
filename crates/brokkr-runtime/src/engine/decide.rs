@@ -444,10 +444,7 @@ impl Engine {
                 None,
             ),
         };
-        matches!(
-            reading,
-            TreeReading::Dirty | TreeReading::Unrun | TreeReading::Refused
-        )
+        dirty_reading(reading)
     }
 
     /// Configured scratch exclusions when the `verify` seat explicitly opts into
@@ -702,6 +699,16 @@ impl Engine {
             }
         }
     }
+}
+
+/// The ship decision's reading rule: an unreadable or refused tree reading
+/// counts as dirty rather than clean, so a nearer planted `.git` or a refused
+/// pin cannot hide an edit.
+pub(super) fn dirty_reading(reading: TreeReading) -> bool {
+    matches!(
+        reading,
+        TreeReading::Dirty | TreeReading::Unrun | TreeReading::Refused
+    )
 }
 
 fn candidate_reading_with(

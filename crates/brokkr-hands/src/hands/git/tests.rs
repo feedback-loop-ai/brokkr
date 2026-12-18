@@ -1020,6 +1020,44 @@ fn unresolved_git_command_fences_upward_discovery_at_cwd_parent() {
     );
 }
 
+fn armed_pins(repo: &Path) -> GitPins {
+    let mut pins = GitPins::resolve(repo, GitPinTrust::Namespace).unwrap();
+    pins.arm_direction().unwrap();
+    pins
+}
+
+fn test_git(at: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(at)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} in {}: {}",
+        at.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn test_commit(at: &Path, message: &str) {
+    test_git(
+        at,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ],
+    );
+}
+
 /// Commission 1088b17 item 1: the arm-time direction manifest closes the
 /// whole class at close. Any non-volatile entry under the pinned git dir
 /// added, removed, retyped, changed in bytes or retargeted as a symlink
@@ -1032,7 +1070,7 @@ fn direction_manifest_refuses_added_removed_retyped_changed_and_symlink_entries(
     let dir = tempfile::tempdir().unwrap();
     let repo = crate::git_signed_fixture::base_repo(dir.path());
     let git = std::fs::canonicalize(&repo).unwrap().join(".git");
-    let pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    let pins = armed_pins(&repo);
     pins.verify_entry().unwrap();
 
     // Added non-volatile entry.
@@ -1075,7 +1113,7 @@ fn direction_manifest_refuses_added_removed_retyped_changed_and_symlink_entries(
     // Removed entry recorded at arm.
     let attributes = git.join("info/attributes");
     std::fs::write(&attributes, "* -diff\n").unwrap();
-    let pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    let pins = armed_pins(&repo);
     std::fs::remove_file(&attributes).unwrap();
     assert_eq!(
         pins.verify_entry(),
@@ -1089,7 +1127,7 @@ fn direction_manifest_refuses_added_removed_retyped_changed_and_symlink_entries(
     // Retyped entry (regular file -> directory).
     let extra = git.join("info/extra");
     std::fs::write(&extra, "x\n").unwrap();
-    let pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    let pins = armed_pins(&repo);
     std::fs::remove_file(&extra).unwrap();
     std::fs::create_dir(&extra).unwrap();
     assert_eq!(
@@ -1105,7 +1143,7 @@ fn direction_manifest_refuses_added_removed_retyped_changed_and_symlink_entries(
     // Symlink target retargeted.
     let link = git.join("info/link");
     symlink("target-a", &link).unwrap();
-    let pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    let pins = armed_pins(&repo);
     std::fs::remove_file(&link).unwrap();
     symlink("target-b", &link).unwrap();
     assert_eq!(
@@ -1124,7 +1162,7 @@ fn direction_manifest_refuses_added_removed_retyped_changed_and_symlink_entries(
 fn direction_manifest_allows_ordinary_git_worktree_writes() {
     let dir = tempfile::tempdir().unwrap();
     let repo = crate::git_signed_fixture::base_repo(dir.path());
-    let pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    let pins = armed_pins(&repo);
     let run = |args: &[&str]| {
         let out = Command::new("git")
             .current_dir(&repo)
@@ -1160,7 +1198,7 @@ fn direction_manifest_refuses_an_entry_count_over_its_cap() {
     let dir = tempfile::tempdir().unwrap();
     let repo = crate::git_signed_fixture::base_repo(dir.path());
     let git = std::fs::canonicalize(&repo).unwrap().join(".git");
-    let pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    let pins = armed_pins(&repo);
     let flood = git.join("info/flood");
     std::fs::create_dir(&flood).unwrap();
     for index in 0..520 {
@@ -1171,8 +1209,21 @@ fn direction_manifest_refuses_an_entry_count_over_its_cap() {
         Err(GitPinError::DirectionManifestTooLarge { limit: 512, path })
             if path.starts_with(&flood)
     ));
+    // Ordinary readers resolve the pin without walking the manifest; only an
+    // arm records it.
+    let bystander = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    let read = git_command_for(&bystander, GitPinTrust::Namespace)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(
+        read.status.success(),
+        "a reader pin resolved while the manifest is over its cap still runs Git: {:?}",
+        read.stderr
+    );
+    let mut arm = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
     assert!(matches!(
-        GitPins::resolve(&repo, GitPinTrust::Namespace),
+        arm.arm_direction(),
         Err(GitPinError::DirectionManifestTooLarge { limit: 512, path })
             if path.starts_with(&flood)
     ));
@@ -1254,4 +1305,334 @@ fn direction_manifest_skips_a_vanished_entry_and_refuses_an_unreadable_one() {
             ..
         }) if path == unreadable
     ));
+}
+
+/// Commission 1088b18 item 2: a module git directory under `modules/**` is
+/// found by holding `HEAD` and `config`, not by depth, so a slashed submodule
+/// name (`vendor/lib`) has its own objects, refs, logs, index and HEAD
+/// allow-listed like the top level. An ordinary commit inside it closes clean.
+#[test]
+fn direction_manifest_allows_a_slashed_submodule_name_module_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("source");
+    std::fs::create_dir(&source).unwrap();
+    test_git(&source, &["init", "-q"]);
+    std::fs::write(source.join("f1"), "sub\n").unwrap();
+    test_git(&source, &["add", "f1"]);
+    test_commit(&source, "base");
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    test_git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("README"), "base\n").unwrap();
+    test_git(&repo, &["add", "README"]);
+    test_commit(&repo, "base");
+    test_git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "-q",
+            "add",
+            source.to_str().unwrap(),
+            "vendor/lib",
+        ],
+    );
+    test_commit(&repo, "submodule");
+    let module_dir = repo.join(".git/modules/vendor/lib");
+    assert!(module_dir.join("HEAD").is_file());
+    assert!(module_dir.join("config").is_file());
+    let pins = armed_pins(&repo);
+    pins.verify_entry().unwrap();
+
+    // An ordinary commit in the slashed-name submodule writes its index, HEAD,
+    // refs, logs and objects; the module's own volatile paths are allow-listed.
+    let submodule = repo.join("vendor/lib");
+    std::fs::write(submodule.join("f1"), "changed\n").unwrap();
+    test_git(&submodule, &["add", "f1"]);
+    test_commit(&submodule, "next");
+    test_git(&submodule, &["status", "--porcelain"]);
+    pins.verify_entry().unwrap();
+}
+
+/// Commission 1088b18 item 2: a symlinked direction entry records its
+/// target's identity and digest as well as its link bytes, so a write
+/// through the link (the git-new-workdir / dotfile-managed config layout) is
+/// seen at close, without following for an open that could block.
+#[test]
+fn direction_manifest_records_a_symlink_target_identity_and_digest() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let external = dir.path().join("external-config");
+    std::fs::write(&external, "[core]\n\tbare = false\n").unwrap();
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    std::fs::remove_file(git.join("config")).unwrap();
+    symlink(&external, git.join("config")).unwrap();
+    let pins = armed_pins(&repo);
+    pins.verify_entry().unwrap();
+
+    let mut changed = std::fs::read(&external).unwrap();
+    changed.extend_from_slice(b"[core]\n\tfsmonitor = touch M\n");
+    std::fs::write(&external, &changed).unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: git.join("config")
+        })
+    );
+    std::fs::write(&external, b"[core]\n\tbare = false\n").unwrap();
+    pins.verify_entry().unwrap();
+
+    // Replacing the target with a new inode of the same bytes is also seen.
+    let aside = dir.path().join("aside-config");
+    std::fs::rename(&external, &aside).unwrap();
+    std::fs::write(&external, b"[core]\n\tbare = false\n").unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: git.join("config")
+        })
+    );
+}
+
+/// Commission 1088b18 item 2: the executable bit of a regular direction
+/// file is recorded, so making an existing hook executable is a change.
+#[test]
+fn direction_manifest_records_the_executable_bit_of_a_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    let hook = git.join("hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let pins = armed_pins(&repo);
+    pins.verify_entry().unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged { path: hook })
+    );
+}
+
+/// Commission 1088b18 item 2: the walk bounds bytes per file and in total
+/// before hashing, so a sparse huge file refuses typed instead of reading a
+/// terabyte, and a FIFO at a direction path is recorded without blocking.
+#[test]
+fn direction_manifest_bounds_file_and_total_bytes_and_never_blocks_on_a_fifo() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    let huge = git.join("info/huge");
+    let file = std::fs::File::create(&huge).unwrap();
+    file.set_len(super::direction::DIRECTION_FILE_BYTE_LIMIT + 1)
+        .unwrap();
+    drop(file);
+    let mut pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    assert!(matches!(
+        pins.arm_direction(),
+        Err(GitPinError::DirectionEntryTooLarge { path, limit })
+            if path == huge && limit == super::direction::DIRECTION_FILE_BYTE_LIMIT as usize
+    ));
+    std::fs::remove_file(&huge).unwrap();
+
+    // Total bytes: each file fits the per-file cap, but the sum exceeds it.
+    let chunk = 1024 * 1024;
+    let count = (super::direction::DIRECTION_TOTAL_BYTE_LIMIT / chunk) as usize + 1;
+    let total_dir = git.join("info/total");
+    std::fs::create_dir(&total_dir).unwrap();
+    for index in 0..count {
+        let path = total_dir.join(format!("part-{index}"));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(chunk).unwrap();
+    }
+    let mut pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    assert!(matches!(
+        pins.arm_direction(),
+        Err(GitPinError::DirectionManifestBytesTooLarge { limit, .. })
+            if limit == super::direction::DIRECTION_TOTAL_BYTE_LIMIT as usize
+    ));
+    std::fs::remove_dir_all(&total_dir).unwrap();
+
+    // A FIFO at a direction path is recorded as special, never opened.
+    let fifo = git.join("info/fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let pins = armed_pins(&repo);
+    pins.verify_entry().unwrap();
+}
+
+/// Commission 1088b18 item 4: the allow-list skips only files by the listed
+/// names/prefixes/`.lock` suffix and directories explicitly named; a
+/// directory called `evil.lock` or `MERGE_dir` is direction-bearing.
+#[test]
+fn direction_manifest_does_not_skip_directories_named_like_volatile_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    let pins = armed_pins(&repo);
+    for dirname in ["evil.lock", "MERGE_dir", "REBASE_dir"] {
+        let path = git.join(dirname);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("config"), "[core]\n\tfsmonitor = touch M\n").unwrap();
+        assert!(
+            matches!(
+                pins.verify_entry(),
+                Err(GitPinError::DirectionChanged { path: changed }) if changed == path || changed.starts_with(&path)
+            ),
+            "directory {dirname} must not be skipped as a volatile file name"
+        );
+        std::fs::remove_dir_all(&path).unwrap();
+        pins.verify_entry().unwrap();
+    }
+    // An allow-listed lock file and pseudoref file stay allowed.
+    for name in ["index.lock", "FETCH_HEAD", "MERGE_HEAD", "REBASE_HEAD"] {
+        std::fs::write(git.join(name), "x\n").unwrap();
+    }
+    std::fs::write(git.join("BISECT_LOG"), "x\n").unwrap();
+    pins.verify_entry().unwrap();
+}
+
+/// Commission 1088b18 item 4: ordinary operator Git writes beyond the
+/// original allow-list (`git fetch`, `git worktree add`, cherry-pick/revert/
+/// squash/bisect state) do not trip the direction manifest. A new linked
+/// worktree whose commondir and gitdir point back into this repository is
+/// allowed; a tampered one refuses naming the changed file.
+#[test]
+fn direction_manifest_allows_ordinary_fetch_worktree_and_in_progress_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    let pins = armed_pins(&repo);
+    for name in [
+        "FETCH_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "SQUASH_MSG",
+        "BISECT_LOG",
+        "BISECT_START",
+    ] {
+        std::fs::write(git.join(name), "x\n").unwrap();
+        pins.verify_entry().unwrap();
+    }
+    let linked = dir.path().join("linked");
+    let added = Command::new("git")
+        .current_dir(&repo)
+        .args(["worktree", "add", "-q", "--detach"])
+        .arg(&linked)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    pins.verify_entry().unwrap();
+
+    // A new worktree admin dir with a commondir that does not point back is
+    // a direction change naming the path.
+    let second = dir.path().join("second");
+    let added = Command::new("git")
+        .current_dir(&repo)
+        .args(["worktree", "add", "-q", "--detach"])
+        .arg(&second)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let admin = git.join("worktrees/second");
+    std::fs::write(admin.join("commondir"), "evil\n").unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: admin.join("commondir")
+        })
+    );
+}
+
+/// Commission 1088b18 item 1: a nested `.git` entry added, re-pointed or
+/// changed in the worktree refuses at close naming its path.
+#[test]
+fn direction_manifest_refuses_new_and_changed_nested_git_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let root = std::fs::canonicalize(&repo).unwrap();
+    let pins = armed_pins(&repo);
+    let nested = root.join("sub");
+    std::fs::create_dir(&nested).unwrap();
+    let init = Command::new("git")
+        .current_dir(&nested)
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: nested.join(".git")
+        })
+    );
+    let mut pins = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap();
+    pins.arm_direction().unwrap();
+    pins.verify_entry().unwrap();
+    std::fs::write(
+        nested.join(".git/config"),
+        "[core]\n\tfsmonitor = touch M\n",
+    )
+    .unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: nested.join(".git/config")
+        })
+    );
+}
+
+/// Commission 1088b18 item 1: an index that gains a gitlink to an existing
+/// nested repository (whose `.git` entry was already recorded at arm) refuses
+/// at close naming the gitlink path.
+#[test]
+fn direction_manifest_refuses_a_new_gitlink_in_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let root = std::fs::canonicalize(&repo).unwrap();
+    let nested = root.join("sub");
+    std::fs::create_dir(&nested).unwrap();
+    let run = |at: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(at)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&nested, &["init", "-q"]);
+    std::fs::write(nested.join("g"), "x\n").unwrap();
+    run(&nested, &["add", "g"]);
+    run(
+        &nested,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "sub",
+        ],
+    );
+    let pins = armed_pins(&repo);
+    pins.verify_entry().unwrap();
+    run(&repo, &["add", "sub"]);
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged { path: nested })
+    );
 }

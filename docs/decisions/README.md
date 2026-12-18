@@ -261,6 +261,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0162](0162-a-scaffold-finishes-under-the-container-boundary.md) | A scaffold finishes under the container boundary | For [#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570), amends decision 0142 with container-only Codex launch policy, the active ledger exemption, omission of empty store creation and exact checkout Git trust for seats and engine commands. | proposed | built |
 | [0163](0163-bind-gate-delta-carries-to-the-read.md) | Bind gate delta carries to the read | For #1088 Slice 2, count distinct verified objects before finding placement, preserve dirty-worktree trigger precedence, and bind carried locators to the requested input and the published hunks. | proposed | built |
 | [0164](0164-pin-git-observations.md) | Pin Git observations | For #1088 Slice 2, pin the container read-only guard to its initial Git directories and stabilize engine Git discovery, status and diff paths. | proposed | built |
+| [0165](0165-nested-git-entries-at-the-boundary.md) | Nested `.git` entries at the boundary | For #1088 round eighteen, under the operator ruling of 2026-12-18: hold boxed seats to the boundary for nested `.git` entries and gitlinks, record them in the arm-time direction manifest, and keep the direction allow-list exact, bounded and symlink-target aware. | proposed | built |
 
 ## Numbers without a decision
 

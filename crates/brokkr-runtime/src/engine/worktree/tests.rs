@@ -1,8 +1,19 @@
 use super::*;
 use crate::engine::tests::git_commit;
+use crate::engine::tests::git_helpers::{
+    git_candidate, git_candidate_under, git_dirty, git_dirty_with_excludes, read_tree_with_excludes,
+};
 
 #[path = "../../../../../tests/support/separate_git_dir.rs"]
 mod separate_git_dir;
+
+/// The production shared invocation and status arguments, composed in the
+/// test as the removed product test helper did.
+fn status_command(repo: &Path, untracked: Untracked, excludes: &[String]) -> Command {
+    let trust = GitTrust::for_boundary_and_excludes(HandsBoundary::Namespace, excludes);
+    let pins = resolve_pins(repo, trust).expect("test status command resolves");
+    with_status_args(command_from_pins(&pins, trust), untracked, excludes)
+}
 
 #[test]
 fn the_four_readings_keep_the_ship_decision() {
@@ -31,7 +42,8 @@ fn the_four_readings_keep_the_ship_decision() {
             read_tree_under_pinned(repo, HandsBoundary::Namespace, None),
             git_dirty(repo)
         ),
-        (TreeReading::Refused, false)
+        (TreeReading::Refused, true),
+        "the ship decision counts a refused tree reading as dirty"
     );
     let absent_root = tempfile::tempdir().unwrap();
     let missing = absent_root.path().join("missing");
@@ -959,7 +971,13 @@ fn read_tree_under_refuses_worktree_config_and_info_attributes_clean_filter() {
         TreeReading::Refused
     );
     assert_eq!(
-        read_tree_with_excludes_under(&app, Untracked::All, &[], HandsBoundary::Container),
+        read_tree_with_excludes_under_pinned(
+            &app,
+            Untracked::All,
+            &[],
+            HandsBoundary::Container,
+            None
+        ),
         TreeReading::Refused
     );
     assert!(
@@ -1292,7 +1310,13 @@ fn read_tree_preflights_initialized_submodule_lfs_clean_filter_before_status() {
         TreeReading::Refused
     );
     assert_eq!(
-        read_tree_with_excludes_under(&parent, Untracked::All, &[], HandsBoundary::Container),
+        read_tree_with_excludes_under_pinned(
+            &parent,
+            Untracked::All,
+            &[],
+            HandsBoundary::Container,
+            None
+        ),
         TreeReading::Refused
     );
     assert!(
@@ -1460,13 +1484,12 @@ fn candidate_reading_uses_the_armed_pin_not_a_nearer_planted_dot_git() {
         HandsBoundary::Namespace,
         Some(&pinned),
     );
-    let crate::engine::decide::CandidateReading::Verified(candidate) = reading else {
-        panic!("expected the pinned checkout's verified candidate, got {reading:?}");
-    };
     assert_eq!(
-        candidate.head, outer_head,
-        "the candidate head must come from the armed pin, not the planted .git"
+        reading,
+        crate::engine::decide::CandidateReading::Unreadable,
+        "the armed pin refuses the newly planted nested .git and never reads its head"
     );
+    assert_ne!(nested_head, outer_head);
 }
 
 /// Commission 1088b17 item 2: a `.git` entry that exists while Git resolves

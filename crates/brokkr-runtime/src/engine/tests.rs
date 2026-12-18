@@ -3,6 +3,7 @@ pub(in crate::engine) mod driver_stderr;
 mod early_ending;
 mod entry;
 pub(super) mod fixture;
+pub(super) mod git_helpers;
 pub(super) use fixture::{bundle, fs_journal, journal_over, set_site_hands};
 mod park_cause;
 mod supersede;
@@ -27,6 +28,7 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::decision::{Decision, PhaseResult, ReviewedHeads};
 use brokkr_core::{fold::Status, policy::Machine};
 use entry::fixture_seat;
+use git_helpers::git_dirty;
 use panel::Stamped;
 pub(in crate::engine) use supersede::published_args;
 // A test whose sites get real hands plays in an engine of its own (#403),

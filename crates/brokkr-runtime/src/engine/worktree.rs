@@ -112,6 +112,15 @@ pub(super) enum CheckoutError {
     Refused,
 }
 
+/// Why arming a checkout pin failed, keeping a typed pin refusal (for
+/// example `DirectionManifestTooLarge` at arm) for the park evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ArmCheckoutError {
+    Spawn,
+    Refused,
+    Pin(GitPinError),
+}
+
 pub(super) fn pin_trust(trust: GitTrust) -> GitPinTrust {
     match trust {
         GitTrust::Ownership => GitPinTrust::Namespace,
@@ -182,38 +191,52 @@ pub(super) fn resolve_checkout_pin(
     repo: &Path,
     trust: GitTrust,
 ) -> Result<Option<PinnedCheckout>, CheckoutError> {
-    let pins = resolve_pins(repo, trust).map_err(|err| match err {
+    match resolve_pinned(repo, trust, false) {
+        Ok(pinned) => Ok(pinned),
+        Err(ArmCheckoutError::Spawn) => Err(CheckoutError::Spawn),
+        Err(ArmCheckoutError::Refused | ArmCheckoutError::Pin(_)) => Err(CheckoutError::Refused),
+    }
+}
+
+/// Resolve and arm a checkout pin: the same coordinates as
+/// [`resolve_checkout_pin`], with the arm-time direction manifest recorded and
+/// any typed pin refusal kept.
+pub(super) fn arm_checkout_pin(
+    repo: &Path,
+    trust: GitTrust,
+) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
+    resolve_pinned(repo, trust, true)
+}
+
+fn resolve_pinned(
+    repo: &Path,
+    trust: GitTrust,
+    arm: bool,
+) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
+    let mut pins = resolve_pins(repo, trust).map_err(|err| match err {
         GitPinError::Io {
             kind: std::io::ErrorKind::NotFound,
             ..
-        } => CheckoutError::Spawn,
-        _ => CheckoutError::Refused,
+        } => ArmCheckoutError::Spawn,
+        other => ArmCheckoutError::Pin(other),
     })?;
     if !pins.is_repository() {
         // A local `.git` entry that exists while Git resolves no repository
         // (for example a seat removed HEAD before the next span armed) arms
         // as refused, never unchecked; only a path with no `.git` entry
         // between it and the filesystem root arms unchecked.
-        if repo.exists() && has_dot_git_entry(repo) {
-            return Err(CheckoutError::Refused);
+        if repo.exists() && brokkr_hands::hands::has_git_entry(repo) {
+            return Err(ArmCheckoutError::Refused);
         }
         return Ok(None);
     }
     if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none() {
-        return Err(CheckoutError::Refused);
+        return Err(ArmCheckoutError::Refused);
+    }
+    if arm {
+        pins.arm_direction().map_err(ArmCheckoutError::Pin)?;
     }
     Ok(Some(PinnedCheckout { pins }))
-}
-
-/// Whether a physical `.git` entry stands at `repo` or any ancestor up to the
-/// filesystem root, whether or not Git can read it as a repository.
-fn has_dot_git_entry(repo: &Path) -> bool {
-    let absolute = std::fs::canonicalize(repo)
-        .or_else(|_| std::path::absolute(repo))
-        .unwrap_or_else(|_| repo.to_path_buf());
-    absolute
-        .ancestors()
-        .any(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
 }
 
 /// Resolve and verify the checkout's canonical `(toplevel, git_dir, common_dir)`
@@ -232,9 +255,19 @@ pub(super) fn resolve_pinned_checkout(
 
 /// Pin the checkout's directories at span arm time when `repo` is a valid
 /// checkout under `boundary`.
+#[cfg(test)]
 pub(super) fn arm_pinned_checkout(repo: &Path, boundary: HandsBoundary) -> Option<PinnedCheckout> {
+    arm_pinned_checkout_result(repo, boundary).ok().flatten()
+}
+
+/// [`arm_pinned_checkout`] keeping the arm refusal for a caller that records
+/// it at close (the carry panel span).
+pub(super) fn arm_pinned_checkout_result(
+    repo: &Path,
+    boundary: HandsBoundary,
+) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
     let trust = GitTrust::for_boundary_and_excludes(boundary, &[]);
-    resolve_pinned_checkout(repo, trust).ok()
+    arm_checkout_pin(repo, trust)
 }
 
 /// Extract gitlink (`160000`) paths from `git ls-files --stage -z --full-name`.
@@ -306,13 +339,6 @@ fn with_status_args(mut status: Command, untracked: Untracked, excludes: &[Strin
     status
 }
 
-#[cfg(test)]
-fn status_command(repo: &Path, untracked: Untracked, excludes: &[String]) -> Command {
-    let trust = GitTrust::for_boundary_and_excludes(HandsBoundary::Namespace, excludes);
-    let status = git_command(repo, trust).expect("test status command resolves");
-    with_status_args(status, untracked, excludes)
-}
-
 fn status_command_scoped(
     repo: &Path,
     untracked: Untracked,
@@ -322,15 +348,6 @@ fn status_command_scoped(
 ) -> Command {
     let status = pinned_git_command(repo, trust, pinned);
     with_status_args(status, untracked, excludes)
-}
-
-#[cfg(test)]
-pub(super) fn read_tree_with_excludes(
-    repo: &Path,
-    untracked: Untracked,
-    excludes: &[String],
-) -> TreeReading {
-    read_tree_with_excludes_under(repo, untracked, excludes, HandsBoundary::Namespace)
 }
 
 pub(super) fn read_tree_pinned(
@@ -348,19 +365,9 @@ pub(super) fn read_tree_pinned(
 /// decision 0139, #1571), and scoping `safe.directory` under
 /// [`HandsBoundary::Container`] (#1570) or non-empty snapshot `excludes`. Any
 /// tracked modification, staged change, or non-excluded untracked file still
-/// reports [`TreeReading::Dirty`].
-#[cfg(test)]
-pub(super) fn read_tree_with_excludes_under(
-    repo: &Path,
-    untracked: Untracked,
-    excludes: &[String],
-    boundary: HandsBoundary,
-) -> TreeReading {
-    read_tree_with_excludes_under_pinned(repo, untracked, excludes, boundary, None)
-}
-
-/// [`read_tree_with_excludes_under`] through an arm-time checkout pin, so a
-/// close-time reader refuses a replaced `.git` entry through the one check.
+/// reports [`TreeReading::Dirty`]. A close-time reader drives it through an
+/// arm-time checkout pin so a replaced `.git` entry refuses through the one
+/// check.
 pub(super) fn read_tree_with_excludes_under_pinned(
     repo: &Path,
     untracked: Untracked,
@@ -728,19 +735,8 @@ fn probe_missing_candidate(repo: &Path, trust: GitTrust) -> MissingCandidateProb
 }
 
 /// HEAD and the tree it identifies, read in one answer: the commit that
-/// names a verified candidate and the immutable content it binds.
-#[cfg(test)]
-pub(super) fn git_candidate(repo: &Path) -> GitCandidate {
-    git_candidate_under(repo, HandsBoundary::Namespace)
-}
-
-#[cfg(test)]
-pub(super) fn git_candidate_under(repo: &Path, boundary: HandsBoundary) -> GitCandidate {
-    git_candidate_scoped(repo, GitTrust::for_boundary_and_excludes(boundary, &[]))
-}
-
-/// [`git_candidate`] under `trust`, never climbing above a local `<repo>/.git`
-/// entry.
+/// names a verified candidate and the immutable content it binds. Never
+/// climbing above a local `<repo>/.git` entry.
 pub(super) fn git_candidate_scoped(repo: &Path, trust: GitTrust) -> GitCandidate {
     let both = rev_parse_bounded(repo, &["HEAD", "HEAD^{tree}"], trust);
     parse_candidate(both.as_deref(), || probe_missing_candidate(repo, trust))
@@ -791,33 +787,6 @@ fn probe_missing_candidate_pinned(
         return early;
     }
     probe_missing_candidate_with(|args| pinned_output(repo, trust, pinned, args))
-}
-
-#[cfg(test)]
-pub(super) fn git_dirty(repo: &Path) -> bool {
-    git_dirty_with_excludes(repo, &[])
-}
-
-#[cfg(test)]
-pub(super) fn git_dirty_with_excludes(repo: &Path, excludes: &[String]) -> bool {
-    git_dirty_with_excludes_under(repo, excludes, HandsBoundary::Namespace)
-}
-
-#[cfg(test)]
-pub(super) fn git_dirty_with_excludes_under(
-    repo: &Path,
-    excludes: &[String],
-    boundary: HandsBoundary,
-) -> bool {
-    let untracked = if excludes.is_empty() {
-        Untracked::AsConfigured
-    } else {
-        Untracked::All
-    };
-    matches!(
-        read_tree_with_excludes_under(repo, untracked, excludes, boundary),
-        TreeReading::Dirty | TreeReading::Unrun
-    )
 }
 
 fn guard_git_path(workdir: &Path, stdout: &[u8]) -> Result<PathBuf, SnapshotError> {

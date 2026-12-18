@@ -56,6 +56,10 @@ pub enum GitPinError {
     NearerGit { path: PathBuf },
     #[error("git direction manifest at '{}' exceeds {} entries", .path.display(), .limit)]
     DirectionManifestTooLarge { path: PathBuf, limit: usize },
+    #[error("git direction entry at '{}' exceeds {} bytes", .path.display(), .limit)]
+    DirectionEntryTooLarge { path: PathBuf, limit: usize },
+    #[error("git direction manifest at '{}' exceeds {} bytes", .path.display(), .limit)]
+    DirectionManifestBytesTooLarge { path: PathBuf, limit: usize },
 }
 
 /// Resolved repository coordinates pinned onto an engine Git command.
@@ -74,9 +78,12 @@ pub struct GitPins {
     /// The physical `.git` entry observed when this pin was resolved;
     /// [`GitPins::verify_entry`] refuses a later engine read if it changed.
     entry: Option<GitEntryIdentity>,
-    /// Every non-volatile direction-bearing entry observed when this pin was
-    /// resolved; [`GitPins::verify_entry`] refuses any change at close.
+    /// Every direction-bearing entry observed when this pin was armed;
+    /// [`GitPins::verify_entry`] refuses any change at close.
     direction: Option<DirectionManifest>,
+    /// The ownership trust this pin was resolved under, used by the arm-time
+    /// direction observation's Git index query.
+    trust: GitPinTrust,
 }
 
 /// The device, inode and (for a gitfile or symlink) bytes of the
@@ -115,7 +122,7 @@ impl GitPins {
     /// wrapper so Git itself still answers "not a repository".
     pub fn resolve(repo: &Path, trust: GitPinTrust) -> Result<Self, GitPinError> {
         let Some(expected) = expected_checkout(repo)? else {
-            return Ok(Self::unresolved(repo));
+            return Ok(Self::unresolved(repo, trust));
         };
         // Discover up to the enclosing checkout so Git can report its own
         // refusal (for example dubious ownership), but never past it into an
@@ -126,7 +133,7 @@ impl GitPins {
         let git_dir = ask("--git-dir")?;
         let common_dir = ask("--git-common-dir")?;
         let (Some(git_dir), Some(common_dir)) = (git_dir, common_dir) else {
-            return Ok(Self::unresolved_with_ceiling(repo, ceiling));
+            return Ok(Self::unresolved_with_ceiling(repo, ceiling, trust));
         };
         if !same_canonical(&git_dir, &expected.git_dir)
             || !same_canonical(&common_dir, &expected.common_dir)
@@ -147,14 +154,14 @@ impl GitPins {
             None => None,
         };
         let dirs = (canonical_or(&git_dir), canonical_or(&common_dir));
-        let direction = Some(DirectionManifest::observe(&[&dirs.0, &dirs.1])?);
         Ok(Self {
             cwd: repo.to_path_buf(),
             worktree,
             dirs: Some(dirs),
             ceiling: None,
             entry: Some(expected.entry),
-            direction,
+            direction: None,
+            trust,
         })
     }
 
@@ -185,14 +192,15 @@ impl GitPins {
             ceiling: None,
             entry: None,
             direction: None,
+            trust: GitPinTrust::Namespace,
         }
     }
 
-    fn unresolved(repo: &Path) -> Self {
-        Self::unresolved_with_ceiling(repo, unresolved_ceiling(repo))
+    fn unresolved(repo: &Path, trust: GitPinTrust) -> Self {
+        Self::unresolved_with_ceiling(repo, unresolved_ceiling(repo), trust)
     }
 
-    fn unresolved_with_ceiling(repo: &Path, ceiling: Option<PathBuf>) -> Self {
+    fn unresolved_with_ceiling(repo: &Path, ceiling: Option<PathBuf>, trust: GitPinTrust) -> Self {
         Self {
             cwd: repo.to_path_buf(),
             worktree: None,
@@ -200,7 +208,26 @@ impl GitPins {
             ceiling,
             entry: None,
             direction: None,
+            trust,
         }
+    }
+
+    /// Record the arm-time direction manifest on this pin: the pinned git and
+    /// common directories, every nested `.git` entry in the worktree, and the
+    /// index's gitlinks. Only a span's arm calls this; ordinary readers do not
+    /// walk or hash the manifest, so a manifest over its cap never blocks
+    /// them.
+    pub fn arm_direction(&mut self) -> Result<(), GitPinError> {
+        let Some((git_dir, common_dir)) = &self.dirs else {
+            return Ok(());
+        };
+        self.direction = Some(DirectionManifest::observe_for_pin(
+            git_dir,
+            common_dir,
+            self.worktree.as_deref(),
+            self.trust,
+        )?);
+        Ok(())
     }
 
     /// A copy of this pin invoked from `cwd`, keeping the pinned
@@ -381,14 +408,14 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
         return Ok(None);
     }
     refuse_commondir_entry(&canonical_repo)?;
-    let direction = Some(DirectionManifest::observe(&[&canonical_repo])?);
     Ok(Some(GitPins {
         cwd: repo.to_path_buf(),
         worktree: None,
         dirs: Some((canonical_repo.clone(), canonical_repo)),
         ceiling: None,
         entry: None,
-        direction,
+        direction: None,
+        trust,
     }))
 }
 

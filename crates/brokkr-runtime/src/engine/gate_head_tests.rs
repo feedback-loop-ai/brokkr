@@ -1296,3 +1296,182 @@ fn armed_pin_routes_bind_carry_facts_and_ship_against_a_nearer_planted_dot_git()
         "ship dirty must read through the armed pin and fail closed"
     );
 }
+
+/// A local submodule `name` initialized under `repo`, with its module git dir
+/// and gitfile, for the nested-`.git` boundary tests.
+fn add_gate_submodule(repo: &Path, name: &str) {
+    let source = repo
+        .parent()
+        .unwrap()
+        .join(format!("gate-submodule-source-{}", name.replace('/', "-")));
+    std::fs::create_dir_all(&source).unwrap();
+    let run = |at: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(at)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} in {}: {}",
+            at.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&source, &["init", "-q"]);
+    std::fs::write(source.join("f1"), "sub\n").unwrap();
+    run(&source, &["add", "f1"]);
+    run(
+        &source,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "sub base",
+        ],
+    );
+    run(
+        repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            name,
+        ],
+    );
+    run(
+        repo,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "add submodule",
+        ],
+    );
+}
+
+/// Commission 1088b18 item 1: failing-first sequence (A), re-pointing an
+/// initialized submodule's `.git` at a copied module dir carrying
+/// `core.fsmonitor`, refuses at close with the typed direction evidence
+/// naming `lib/.git`, for an unboxed ContainsWork seat and an unboxed AllGate
+/// seat, and no engine read runs the fsmonitor marker.
+#[test]
+fn nested_submodule_gitfile_repoint_refuses_for_work_and_gate_seats() {
+    let commands = "cp -r .git/modules/lib lib/.evilgit\n\
+        printf '[core]\\n\\tfsmonitor = touch M\\n\\tworktree = ..\\n' >> lib/.evilgit/config\n\
+        printf 'gitdir: .evilgit\\n' > lib/.git\n\
+        touch -d '+1 hour' lib/f1";
+    for all_gate in [false, true] {
+        let body = single_body(editing(commands, "complete"));
+        let gate = if all_gate {
+            GateAssessment::AllGate
+        } else {
+            GateAssessment::ContainsWork(crate::bundle::WorkSite::seat())
+        };
+        let (_dir, mut engine) = start(body, gate, true);
+        add_gate_submodule(&engine.repo, "lib");
+        let expected = engine
+            .repo
+            .canonicalize()
+            .unwrap()
+            .join("lib/.git")
+            .display()
+            .to_string();
+        let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+        assert_eq!(
+            parked["evidence"],
+            json!({"direction_changed": expected}),
+            "all_gate={all_gate}: the re-pointed submodule .git must refuse naming lib/.git"
+        );
+        assert!(
+            !engine.repo.join("M").exists(),
+            "all_gate={all_gate}: no engine read may run the submodule fsmonitor"
+        );
+    }
+}
+
+/// Commission 1088b18 item 1: failing-first sequence (B), creating a nested
+/// repository and committing it as a gitlink, refuses at close with the typed
+/// direction evidence naming `sub/.git`, for both seat kinds, and no engine
+/// read runs the fsmonitor marker.
+#[test]
+fn nested_new_repository_gitlink_refuses_for_work_and_gate_seats() {
+    let commands = "mkdir sub\n\
+        git -C sub init -q\n\
+        printf 'x\\n' > sub/g\n\
+        git -C sub add g\n\
+        git -C sub -c user.name=T -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m sub\n\
+        printf '[core]\\n\\tfsmonitor = touch M\\n' >> sub/.git/config\n\
+        git add sub\n\
+        git -c user.name=T -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m add-gitlink\n\
+        touch -d '+1 hour' sub/g";
+    for all_gate in [false, true] {
+        let body = single_body(editing(commands, "complete"));
+        let gate = if all_gate {
+            GateAssessment::AllGate
+        } else {
+            GateAssessment::ContainsWork(crate::bundle::WorkSite::seat())
+        };
+        let (_dir, mut engine) = start(body, gate, true);
+        let expected = engine
+            .repo
+            .canonicalize()
+            .unwrap()
+            .join("sub/.git")
+            .display()
+            .to_string();
+        let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+        assert_eq!(
+            parked["evidence"],
+            json!({"direction_changed": expected}),
+            "all_gate={all_gate}: the new nested repository must refuse naming sub/.git"
+        );
+        assert!(
+            !engine.repo.join("M").exists(),
+            "all_gate={all_gate}: no engine read may run the nested fsmonitor"
+        );
+    }
+}
+
+/// Commission 1088b18 item 2: a manifest over its entry cap at arm keeps the
+/// typed `direction_manifest_too_large` evidence instead of collapsing to
+/// `end_unreadable`.
+#[test]
+fn direction_manifest_over_cap_at_arm_keeps_typed_evidence() {
+    let (_dir, mut engine) = start_gate(":");
+    let flood = engine.repo.join(".git/info/flood");
+    std::fs::create_dir_all(&flood).unwrap();
+    for index in 0..520 {
+        std::fs::write(flood.join(format!("entry-{index}")), "x\n").unwrap();
+    }
+    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+    let named = parked["evidence"]["direction_manifest_too_large"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected typed too-large evidence, got {}",
+                parked["evidence"]
+            )
+        });
+    assert!(
+        named.starts_with(&flood.canonicalize().unwrap().display().to_string()),
+        "expected a path under the flood, got {named}"
+    );
+}

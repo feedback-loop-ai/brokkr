@@ -266,6 +266,7 @@ fn terminal_record(payload: &Value, id: &str) -> Result<Option<PanelRecord>, Car
             tree,
             head,
             pinned: None,
+            arm_refused: false,
         },
         settled_members,
     }))
