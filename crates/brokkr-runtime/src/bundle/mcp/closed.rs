@@ -20,7 +20,8 @@ pub(super) fn admitted(
     verdict: Option<StrictCause>,
 ) -> Result<(), StrictCause> {
     let boxed = set.is_some_and(McpIntent::boxes_hands);
-    let composed_whole = AdapterKind::parse(harness) == Some(AdapterKind::Qoder);
+    let composed_whole =
+        AdapterKind::parse(harness).is_some_and(AdapterKind::composes_boxed_launch_whole);
     match (boxed && composed_whole, verdict) {
         (true, Some(cause)) => Err(cause),
         (true, None) => Ok(()),
