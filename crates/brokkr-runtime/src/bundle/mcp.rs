@@ -39,7 +39,7 @@ use super::{dispatch_driver, CapabilityAdapters, CompileError, SeatClass, SiteFa
 use crate::agents::ResumeStatus;
 use crate::agents::{Adapter, Candidate, Composition, Lowering, Uncarried};
 use crate::agents::{McpAxis, McpHands, McpHost, McpInvocation, McpIsolation};
-use crate::agents::{McpShape, McpUnmeasured};
+use crate::agents::{McpShape, McpSupport, McpUnmeasured};
 use crate::capabilities::{
     Authority, Implementation, McpFence, NativeInventory, Outcome, Requests, Serving, SiteAsks,
     SiteCapabilities, Strength, OPAQUE_HARNESS,
@@ -206,23 +206,13 @@ impl McpIntent {
     /// harness's hands unboxed (decision 0046 ruling 4). An opaque command,
     /// which no adapter answers for, still intends the set its hands give.
     pub(super) fn inline(driver: Option<&str>, hands: Option<&HandsSpec>) -> McpIntent {
-        match driver.and_then(AdapterKind::parse) {
-            Some(AdapterKind::Exec) => McpIntent::NoModelSurface,
-            Some(
-                AdapterKind::Claude
-                | AdapterKind::Lanetally
-                | AdapterKind::Codex
-                | AdapterKind::Dsh
-                | AdapterKind::Qoder
-                | AdapterKind::Opencode
-                | AdapterKind::Pi
-                | AdapterKind::Agy,
-            )
-            | None => match hands {
-                Some(spec) if spec.network => McpIntent::NetworkedHands,
-                Some(_) => McpIntent::Hands,
-                None => McpIntent::Empty,
-            },
+        if McpSupport::no_model_surface(driver) {
+            return McpIntent::NoModelSurface;
+        }
+        match hands {
+            Some(spec) if spec.network => McpIntent::NetworkedHands,
+            Some(_) => McpIntent::Hands,
+            None => McpIntent::Empty,
         }
     }
 
@@ -749,17 +739,7 @@ fn resolved(
 /// carries no broker, because its broker grant is unmeasured (#1178), and
 /// neither does Agy's (#1200). Any other set meets none.
 fn unbrokered(set: McpIntent, harness: &str) -> Option<StrictCause> {
-    let carried = match AdapterKind::parse(harness) {
-        Some(
-            AdapterKind::Codex
-            | AdapterKind::Dsh
-            | AdapterKind::Qoder
-            | AdapterKind::Opencode
-            | AdapterKind::Agy
-            | AdapterKind::Pi,
-        ) => false,
-        Some(AdapterKind::Claude | AdapterKind::Lanetally | AdapterKind::Exec) | None => true,
-    };
+    let carried = AdapterKind::parse(harness).is_none_or(AdapterKind::carries_mcp_brokers);
     let (provider, shape) = (harness.to_string(), "brokers".to_string());
     (set == McpIntent::Brokered && !carried).then_some(StrictCause::Unmeasured { provider, shape })
 }

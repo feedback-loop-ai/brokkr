@@ -27,14 +27,14 @@ pub use driver_argv::{DriverDispatch, DRIVER_ESCAPE, DRIVER_VERB};
 pub use dsh_rejoin::{
     plain_dsh_session_id, DshRejoinStanding, DshStreamMode, ResumeBoundary, DSH_REJOIN_STANDINGS,
 };
-pub use kind::AdapterKind;
+pub use kind::{AdapterKind, DeclaredRootRejoin, V7RejoinPolicy};
 pub use mcp::{harness_auth, HarnessAuthError, StrictCause};
 pub use notice::{
     tool_identifier, HandsNotice, NoticeRefusal, ToolIdentifierRefusal, ACCESS,
     TOOL_IDENTIFIER_LIMIT,
 };
 pub(crate) use route::route_form;
-pub use route::{dsh_route, split_route};
+pub use route::{dsh_route, split_route, PI_ULTRA_BOXING, PI_ULTRA_ROUTE};
 pub use route_credential::{
     route_credential_delivery, sealed_servers, NotDeliveredReason, RouteCredentialDelivery,
     ROUTE_CREDENTIAL,
@@ -75,6 +75,18 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
 
 /// Private driver input carrying the engine-owned home for this site's kept sessions.
 pub const KEPT_SESSION_HOME: &str = "kept_session_home";
+
+/// Private driver input carrying the engine watchdog's absolute monotonic
+/// deadline in milliseconds (`CLOCK_MONOTONIC`), delivered only to the
+/// `opencode` driver in `Start.input` so its bounded subcommands share the
+/// exact kill instant the watchdog armed with.
+pub const ATTEMPT_DEADLINE_MONO_MS: &str = "attempt_deadline_mono_ms";
+
+/// Private driver argument carrying the executable declared by a Muse adapter.
+pub const MUSE_BINARY_FLAG: &str = "--brokkr-muse-bin";
+
+/// Private input carrying the latest time to acquire Muse’s login lock, in Unix milliseconds.
+pub const MUSE_LOCK_DEADLINE: &str = "muse_lock_deadline";
 
 /// The four site standings recognized for a `claude` rejoin through the driver
 /// (#226; decision 0056 addendum; decision 0075 rule R6).

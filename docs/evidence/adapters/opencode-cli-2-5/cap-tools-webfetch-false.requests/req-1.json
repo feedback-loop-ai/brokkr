@@ -1,0 +1,28 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as cap-invalid-value-deny.requests/req-1.json $.messages[0].content",
+    "chars": 6735,
+    "sha256": "4bccd47ae18a91d431ec694780ecdd4d47bb5d5ad5c7f4a9aa973b1610fd0d62"
+   }
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  }
+ ],
+ "tools": {
+  "elided": "same as cap-perm-allow-then-webfetch-deny.requests/req-1.json $.tools",
+  "chars": 15058,
+  "sha256": "f856f94d4ede58fa116ebeee46eb5ab0edd04b8aa2a07b2965f26d1eec40b2c5",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

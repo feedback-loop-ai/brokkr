@@ -4,10 +4,23 @@ Changes merged since v0.19.0 that the next release's notes carry.
 
 ## Added
 
-- **OpenCode sessions and transcripts** (#1654). Unboxed OpenCode work
-  seats can rejoin their confirmed session on the measured 1.19.6 shape.
-  The local transcript reader shows messages, reasoning and tool state
-  from the retained export.
+- **Provisional Grok Build seats** (#1679). The example adapter and
+  `brokkr driver grok` serve four pinned models in listed unboxed work and
+  review offices. The driver checks the served model and requires a
+  successful final result, and a fail-closed hook enforces terminal grants.
+
+- **Provisional Muse Code seats** (#1682). `brokkr driver muse` serves five
+  explicitly pinned models in listed unboxed offices. It uses the host login
+  one seat at a time and requires a verified served model and shell audit
+  before accepting a completed turn.
+
+- **OpenCode 2.5.1 sessions and transcripts** (#1654, #1704). Level 1, 2
+  and 3 seats run OpenCode 2.5.1 with standalone invocations, a pinned
+  model and effort, and fail-closed configuration checks (1.19.6 is
+  refused as another major). Unboxed OpenCode work seats rejoin their
+  confirmed session on the measured 2.5.1 shape only when the export
+  contains its prior history. The local transcript reader shows
+  messages, reasoning and tool state from the retained export.
 
 - **Boxed hands for opencode** (#1655). Listed provisional work and
   review offices can use the engine's workspace tool with native
@@ -27,6 +40,13 @@ Changes merged since v0.19.0 that the next release's notes carry.
   pi declares exactly the engine workspace tool. Boxed turns use `--no-session`.
 
 ## Changed
+
+- **Attempt deadlines use `CLOCK_MONOTONIC` end to end** (#1704).
+  Every harness's watchdog resolves one `CLOCK_MONOTONIC` target at the
+  fork, so fork, pipe and reader setup time comes out of the attempt
+  timeout, and on macOS the watchdog counts through host sleep where
+  `std::time::Instant` (`CLOCK_UPTIME_RAW`) paused. The OpenCode driver
+  reads the same absolute deadline.
 
 - **Example `agy` adapter no longer offers `agy-argon`** (#1563).
   Antigravity CLI 1.5.30 no longer lists Argon, so

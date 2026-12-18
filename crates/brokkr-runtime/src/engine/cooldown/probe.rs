@@ -195,14 +195,15 @@ impl Engine {
             None => Uuid::new_v4().to_string(),
         };
         let observed = observed();
+        let began_mono = brokkr_protocol::process::MonoInstant::now();
         let began = Instant::now();
         let deadline = Duration::from_secs(picked.seat.limits.timeout_seconds);
-        // The probe's one deadline, taken once as it begins, on the
-        // monotonic clock read above and then the engine's: the fork reads
-        // it, its watchdog kills at it, and its hold's row shows it, a
+        // The probe's one deadline, taken once as it begins, on
+        // CLOCK_MONOTONIC read above and then the engine's clock: the fork
+        // reads it, its watchdog kills at it, and its hold's row shows it, a
         // readout no gate ends the hold by (fix round 0106b1r12, S1).
         let now = self.now();
-        let ends = match ProbeDeadline::begun(began, now, deadline) {
+        let ends = match ProbeDeadline::begun(began_mono, now, deadline) {
             Ok(ends) => ends,
             Err(unbounded) => {
                 return Ok(Err(Probe::Parked(Park::ruled(format!(

@@ -82,7 +82,9 @@ pub(crate) mod start;
 pub(crate) mod stderr;
 pub(crate) mod step;
 pub(crate) mod stream_turn;
+#[cfg(test)]
 use step::begins_work;
+use step::LiveCheckpoints;
 pub(crate) use step::{Emitted, Step};
 // Design D6 (b) seals the producer: the seams, the structured
 // observation, its error and the one entry point. Every parser, hasher,
@@ -127,6 +129,7 @@ use crate::drivers::dsh::{dsh_argv, dsh_command};
 use crate::drivers::dsh::{dsh_control_conflict, dsh_launch_command};
 #[cfg(test)]
 use crate::drivers::exec::resolve_exec_part;
+use crate::drivers::secret_mask::AttemptSecrets;
 use crate::drivers::{Driver, DriverRun, LaunchContext, PromptStageError, SeatArgv};
 // The served-home decision's public names, which doctor reads beside the
 // driver that serves them.
@@ -154,7 +157,7 @@ use dsh_stderr::redact_dsh_reasoning;
 pub(crate) use mcp::served;
 #[cfg(test)]
 use probe::seat_row;
-use probe::{seat_checkpoint, ProbeAnswer};
+use probe::ProbeAnswer;
 #[cfg(test)]
 use refusal::claude_refusal;
 #[cfg(test)]
@@ -194,7 +197,7 @@ pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 /// knows what a handle is, correlates it, and decides whether to resume or
 /// decline based on its measured execution shape. Resuming model adapters
 /// declare receipt (#226).
-/// Qoder and Exec declare no `resume` receipt.
+/// Qoder and Exec and Grok and Muse declare no `resume` receipt.
 fn supports(kind: AdapterKind) -> Vec<String> {
     if Driver::of(kind).supports_resume() {
         vec!["resume".into()]
@@ -2706,9 +2709,10 @@ pub(crate) fn dsh_launch_for_driver(
     ctx: &crate::drivers::LaunchContext<'_>,
     probe: bool,
 ) -> Result<DshLaunch, crate::drivers::DriverError> {
+    let bindings = ctx.secrets.current();
     let input = dsh_launch::DshLaunchInput {
         input: ctx.input,
-        bindings: ctx.bindings,
+        bindings: &bindings,
         probe,
     };
     dsh_launch_resolving(
@@ -2719,7 +2723,7 @@ pub(crate) fn dsh_launch_for_driver(
         input,
         |home| DshSeams::resolve_declared(ctx.bin, home),
     )
-    .map_err(|error| error.driver_error(ctx.bindings))
+    .map_err(|error| error.driver_error(&bindings))
 }
 
 #[cfg(test)]
@@ -3215,7 +3219,7 @@ fn invoke_with_stager(
     prompt: &str,
     start: &SeatStart,
     session: Option<&str>,
-    bindings: &[secret::BoundSecret],
+    secrets: AttemptSecrets,
     emit: &mut impl FnMut(&Emitted),
     mut stage: impl FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
 ) -> Result<Invocation, String> {
@@ -3236,7 +3240,7 @@ fn invoke_with_stager(
         workdir: start.site.workdir.as_deref().unwrap_or_default(),
         input,
         session,
-        bindings,
+        secrets,
         idempotency_key,
     };
     let mut probe = ProbeAnswer::new(start.probe);
@@ -3634,7 +3638,7 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
 /// before it. Resuming drivers pass it to their launch.
-/// Qoder and Exec declare no `resume` receipt. `start::reoffered` refuses theirs.
+/// Qoder and Exec and Grok and Muse declare no `resume` receipt. `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(
     kind: AdapterKind,
@@ -3647,7 +3651,7 @@ fn run_seat(
     // was read. A refused read never reaches the closure: `run_seat_with`
     // fails the start before it invokes anything, so the empty default is
     // never launched (`a_current_override_that_is_not_unicode_runs_nothing`).
-    let pin = crate::overrides::read(Override::of_driver(kind));
+    let pin = crate::drivers::binary(kind, extra);
     let gate = pin.clone().map(drop);
     let binary = pin.unwrap_or_default();
     lost::answered(send, |mut send| {
@@ -3670,7 +3674,7 @@ fn run_seat(
                     prompt,
                     start,
                     session,
-                    bound,
+                    bound.clone(),
                     &mut emit,
                     |prompt| stage_prompt_for(prompt, workdir, scratch),
                 )
@@ -3694,7 +3698,7 @@ fn run_seat_with(
     invoke: impl FnOnce(
         &str,
         &SeatStart,
-        &[secret::BoundSecret],
+        &AttemptSecrets,
         &mut dyn FnMut(&Emitted),
     ) -> Result<Invocation, String>,
 ) {
@@ -3729,13 +3733,10 @@ fn run_seat_with(
     // widens but the refusal decision 0016 already calls a failure to
     // start; a refusal after the first turn is still a mid-session
     // failure under 0016.
-    let mut accepted_sent = false;
-    // A checkpoint is withheld until one proves work began. The rows a
-    // driver writes before the session opens — the transcript locator and
-    // the codex/dsh launch row — are buffered, flushed once the attempt
-    // crosses the boundary, and dropped when it refused to start.
-    let mut began_work = false;
-    let mut buffered: Vec<(Step, Value)> = Vec::new();
+    // A checkpoint is withheld until one proves work began (decision 0053)
+    // and held while a watched staged credential file is half-written
+    // (decision 0166).
+    let mut checkpoints = LiveCheckpoints::new(kind, probe, &effect_id, &attempt_id, echo_key);
     let result_path = start.site.result_path.as_deref().map(Path::new);
     if let Some(parent) = result_path.and_then(Path::parent) {
         let _ = std::fs::create_dir_all(parent);
@@ -3746,8 +3747,8 @@ fn run_seat_with(
     // argv-side spelling. A missing name (or unreadable store) refuses
     // the attempt determinately, naming the secret and the store path,
     // never an empty-string injection.
-    let bindings = match route_credential::resolve_attempt_bindings(kind, input) {
-        Ok(bindings) => bindings,
+    let secrets = match route_credential::resolve_attempt_bindings(kind, input) {
+        Ok(bindings) => AttemptSecrets::new(bindings),
         Err(error) => {
             // A missing secret or unreadable store is a determinate
             // configuration refusal, not a provider's. It keeps the attempt's
@@ -3774,34 +3775,8 @@ fn run_seat_with(
     // Streamed telemetry: each seat-turn the claude arm folds out of
     // stream-json becomes a live protocol checkpoint on this attempt.
     lost::invoking();
-    let invocation = match invoke(&prompt, &start, &bindings, &mut |data: &Emitted| {
-        // A probe's rows are not streamed: its one answer is reported
-        // after the invocation, as the checkpoint that answer emitted
-        // (decision 0103 ruling 4(a)). Streaming a `turn.started` here
-        // would make it look like an answer.
-        if probe {
-            return;
-        }
-        let starts = begins_work(data.step);
-        let row = seat_checkpoint(kind, &bindings, data);
-        if began_work || starts {
-            began_work = true;
-            probe::accept_and_flush(
-                send,
-                &effect_id,
-                &attempt_id,
-                echo_key,
-                &mut accepted_sent,
-                &mut buffered,
-            );
-            send(Body::Checkpoint {
-                effect_id: effect_id.clone(),
-                attempt_id: attempt_id.clone(),
-                data: row,
-            });
-        } else {
-            buffered.push((data.step, row));
-        }
+    let invocation = match invoke(&prompt, &start, &secrets, &mut |data: &Emitted| {
+        checkpoints.live_checkpoint(data, &secrets, send);
     }) {
         Ok(invocation) => invocation,
         Err(error) => {
@@ -3811,14 +3786,8 @@ fn run_seat_with(
             // moves the fail-to-start boundary. A probe admits no
             // `accepted`, so its failure carries none.
             if !probe {
-                probe::accept_and_flush(
-                    send,
-                    &effect_id,
-                    &attempt_id,
-                    echo_key,
-                    &mut accepted_sent,
-                    &mut buffered,
-                );
+                checkpoints.flush_held(&secrets, send);
+                checkpoints.accept_and_flush(send);
             }
             lost::invocation_failed(send, effect_id, attempt_id, error);
             return;
@@ -3828,20 +3797,23 @@ fn run_seat_with(
     // refusal travels exactly as an ordinary attempt's does (decision 0103
     // rulings 1(a) and 4(a)).
     if probe {
-        let Invocation {
-            answer, refusal, ..
-        } = invocation;
-        probe::report_answer(
-            send,
-            kind,
-            &bindings,
+        let bindings = secrets.current();
+        let began_work = checkpoints.began_work();
+        let refusal = masked_refusal(invocation.refusal, &bindings);
+        let report = probe::ProbeReport {
             effect_id,
             attempt_id,
-            answer,
-            masked_refusal(refusal, &bindings),
-        );
+            answer: invocation.answer,
+            refusal,
+            began_work,
+            exit_code: invocation.exit_code,
+            launch: invocation.launch,
+        };
+        probe::report_answer(send, kind, &bindings, report);
         return;
     }
+    checkpoints.flush_held(&secrets, send);
+    let bindings = secrets.current();
     let Invocation {
         exit_code,
         mut session_meta,
@@ -3886,7 +3858,7 @@ fn run_seat_with(
     // leaves no result, whatever the stream classified (`lost`).
     if let Some(reason) = lost::refusal_to_start(
         refusal,
-        began_work,
+        checkpoints.began_work(),
         || result_exists.unwrap_or_else(|| result_path.is_some_and(|path| path.exists())),
         exit_code,
         launch,
@@ -3910,14 +3882,7 @@ fn run_seat_with(
     // Every non-refusal path reports `accepted` exactly as it always
     // did, flushing the pre-session rows buffered while the session was
     // opening.
-    probe::accept_and_flush(
-        send,
-        &effect_id,
-        &attempt_id,
-        echo_key,
-        &mut accepted_sent,
-        &mut buffered,
-    );
+    checkpoints.accept_and_flush(send);
     // A rejoin that never confirmed the exact offered root — or that
     // named a DIFFERENT one — has an unknown session, whatever the
     // process exited with and whatever it wrote. Design D7: a missing
@@ -4204,9 +4169,9 @@ fn serve_with(
 /// The adapter main loop over the process's stdio. On Linux the driver is its
 /// harness tree's subreaper, and its reaper starts first (#1133).
 pub fn serve(kind: AdapterKind, extra: Vec<String>, confine: Confine) -> std::io::Result<()> {
-    // The agy driver's gate mode answers one hook call and serves nothing.
-    if let Some(listed) = agy::gate_listed(kind, &extra) {
-        return agy::gate(listed, std::io::stdin().lock(), std::io::stdout());
+    // A hook invocation answers one call and serves no driver protocol.
+    if let Some(result) = start::hook(kind, &extra) {
+        return result;
     }
     #[cfg(target_os = "linux")]
     crate::process::reaper::start();

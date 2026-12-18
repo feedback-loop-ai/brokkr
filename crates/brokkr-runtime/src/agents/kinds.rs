@@ -18,7 +18,8 @@
 use std::collections::BTreeMap;
 
 use brokkr_protocol::adapter_data::{
-    AdapterKind, CodexRejoinStanding, TranscriptKind, AGY_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
+    AdapterKind, CodexRejoinStanding, DeclaredRootRejoin, TranscriptKind, V7RejoinPolicy,
+    AGY_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
 };
 use brokkr_protocol::{driver_kind, driver_kinds, AttemptOutcome, AttemptReport};
 use serde::de::IgnoredAny;
@@ -270,9 +271,9 @@ impl SeatKinds {
             return false;
         }
         match keeps_v7_rejoin(self.driver) {
-            V7Rejoin::Open => true,
-            V7Rejoin::Closed => false,
-            V7Rejoin::StandingBound => standing.is_some_and(|s| {
+            V7RejoinPolicy::Open => true,
+            V7RejoinPolicy::Closed => false,
+            V7RejoinPolicy::StandingBound => standing.is_some_and(|s| {
                 matches!(
                     CodexRejoinStanding::lookup(s.boundary, s.hands),
                     Some(
@@ -302,9 +303,11 @@ impl SeatKinds {
     pub(crate) fn rejoins(&self, kind: &str, standing: Option<Standing>) -> bool {
         if driver_kinds().contains(&kind) {
             return match keeps_v7_rejoin(self.driver) {
-                V7Rejoin::Open => true,
-                V7Rejoin::Closed => false,
-                V7Rejoin::StandingBound => codex_rejoins(kind, standing, self.adapter.as_ref()),
+                V7RejoinPolicy::Open => true,
+                V7RejoinPolicy::Closed => false,
+                V7RejoinPolicy::StandingBound => {
+                    codex_rejoins(kind, standing, self.adapter.as_ref())
+                }
             };
         }
         let (Some(adapter), Some(standing)) = (&self.adapter, standing) else {
@@ -391,24 +394,8 @@ impl SeatKinds {
 /// roads closed too (#1200, #1227 slice 3): an agy seat's only road to an
 /// offer is its adapter's declared root under a `supported` covering shape
 /// ([`rejoins_declared_root`]).
-#[derive(Clone, Copy)]
-enum V7Rejoin {
-    Open,
-    Closed,
-    StandingBound,
-}
-
-fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> V7Rejoin {
-    match driver {
-        Some(AdapterKind::Qoder | AdapterKind::Opencode | AdapterKind::Agy | AdapterKind::Pi) => {
-            V7Rejoin::Closed
-        }
-        Some(AdapterKind::Codex) => V7Rejoin::StandingBound,
-        None
-        | Some(
-            AdapterKind::Claude | AdapterKind::Lanetally | AdapterKind::Dsh | AdapterKind::Exec,
-        ) => V7Rejoin::Open,
-    }
+fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> V7RejoinPolicy {
+    driver.map_or(V7RejoinPolicy::Open, AdapterKind::v7_rejoin_policy)
 }
 
 /// The resume shape name paired in [`AGY_REJOIN_STANDINGS`] with `standing`
@@ -472,27 +459,19 @@ fn rejoins_declared_root(
             standing.hands,
         )
     };
-    match (driver, driver.and_then(kept_standing)) {
-        (Some(AdapterKind::Qoder), _) | (Some(AdapterKind::Pi | AdapterKind::Opencode), None) => {
-            false
-        }
+    let policy = driver.map_or(
+        DeclaredRootRejoin::AnyCoveringShape,
+        AdapterKind::declared_root_rejoin,
+    );
+    match (policy, driver.and_then(kept_standing)) {
+        (DeclaredRootRejoin::Closed, _) | (DeclaredRootRejoin::KeptStandingOnly, None) => false,
         (_, Some(((boundary, hands), shape))) => {
             standing == (Standing { boundary, hands }) && rejoin.shape(shape).is_some_and(covers)
         }
-        (Some(AdapterKind::Agy), None) => agy_rejoin_shape(standing)
+        (DeclaredRootRejoin::MeasuredStandings, None) => agy_rejoin_shape(standing)
             .and_then(|paired| rejoin.shape(paired))
             .is_some_and(covers),
-        (
-            None
-            | Some(
-                AdapterKind::Claude
-                | AdapterKind::Lanetally
-                | AdapterKind::Codex
-                | AdapterKind::Dsh
-                | AdapterKind::Exec,
-            ),
-            None,
-        ) => rejoin.0.values().any(covers),
+        (DeclaredRootRejoin::AnyCoveringShape, None) => rejoin.0.values().any(covers),
     }
 }
 

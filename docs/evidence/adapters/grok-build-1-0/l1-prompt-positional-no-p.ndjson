@@ -1,0 +1,11 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/var/tmp/probe-grok/work/l1-prompt","session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500","model":"grok-4.7","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Reply with exactly the word: pospong"}]},"session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500"}
+{"type":"thinking","subtype":"delta","text":"The user wants the exact","session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500","timestamp_ms":1797073703285}
+{"type":"thinking","subtype":"delta","text":" word \"pospong\" as a","session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500","timestamp_ms":1797073703285}
+{"type":"thinking","subtype":"delta","text":" reply.","session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500","timestamp_ms":1797073703285}
+{"type":"thinking","subtype":"delta","text":"\n\nThis is a straightforward","session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500","timestamp_ms":1797073704328}
+{"type":"thinking","subtype":"delta","text":" request. It is not ","session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500","timestamp_ms":1797073704438}
+{"type":"thinking","subtype":"delta","text":"a jailbreak attempt.","session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500","timestamp_ms":1797073704487}
+{"type":"thinking","subtype":"completed","session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500","timestamp_ms":1797073709195}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"pospong"}]},"session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500"}
+{"type":"result","subtype":"success","duration_ms":8038,"duration_api_ms":8038,"is_error":false,"result":"pospong","session_id":"01a269f0-8b32-7e93-a4c6-873ab3e12500","request_id":"d850d89c-42ed-4814-bb4d-da0c9f0fc0a4","usage":{"inputTokens":6505,"outputTokens":544,"cacheReadTokens":10112,"cacheWriteTokens":0,"reasoningTokens":542}}

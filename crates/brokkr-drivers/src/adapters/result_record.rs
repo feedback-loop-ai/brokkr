@@ -38,6 +38,8 @@ pub(super) fn apply(
         | AdapterKind::Opencode
         | AdapterKind::Qoder
         | AdapterKind::Pi
+        | AdapterKind::Grok
+        | AdapterKind::Muse
         | AdapterKind::Agy => true,
     };
     for key in RESULT_RECORD_FIELDS {

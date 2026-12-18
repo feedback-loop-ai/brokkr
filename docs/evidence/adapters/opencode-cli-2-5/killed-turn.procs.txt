@@ -1,0 +1,2 @@
+3272666 /var/tmp/probe-opencode2/inst/2.5.1/opencode auth login google-ai-plan --standalone
+3272707 /var/tmp/probe-opencode2/inst/2.5.1/opencode serve --stdio --port 0

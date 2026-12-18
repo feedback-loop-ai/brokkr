@@ -1,0 +1,2 @@
+2026-12-12T17:09:11Z
+(an unrelated process of the operator, `opencode auth login ... --standalone` with its `serve --stdio` child, both run from the operator's own shell with this lab binary, was removed from this snapshot by hand; no process of the turn was alive)

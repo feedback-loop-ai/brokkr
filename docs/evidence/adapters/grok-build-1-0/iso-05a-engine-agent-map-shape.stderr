@@ -1,0 +1,1 @@
+error: failed to load agent profile '/var/tmp/probe-grok/work/mcp/engine-agent.md': failed to parse agent definition: its frontmatter is not a valid definition at line 5, column 3

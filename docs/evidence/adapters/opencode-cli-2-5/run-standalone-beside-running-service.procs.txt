@@ -1,0 +1,1 @@
+430666 /var/tmp/probe-opencode2/inst/2.5.1/opencode serve --service

@@ -1,0 +1,79 @@
+{
+  "info": {
+    "id": "ses_d94bb7d73ffeUXOAjGfzN7OGe4",
+    "projectID": "2c327f16dbbdf6c10de86b19ba686ec3f0c2de15",
+    "cost": 0,
+    "tokens": {
+      "input": 3482,
+      "output": 4,
+      "reasoning": 0,
+      "cache": {
+        "read": 1408,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797095981724,
+      "updated": 1797095983539,
+      "busy": 1797095982157,
+      "idle": 1797095983544
+    },
+    "title": "r",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/ref"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b4482a6001kq8CSC27oLzcnp",
+      "time": {
+        "created": 1797095982168
+      },
+      "text": "Reply with exactly READY",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b448461001XPie0LMk2x6LHM",
+      "time": {
+        "created": 1797095982182,
+        "firstToken": 1797095983530,
+        "streamed": 1797095983537,
+        "completed": 1797095983539
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "big-pickle",
+        "providerID": "opencode"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "READY"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 3482,
+        "output": 4,
+        "reasoning": 0,
+        "cache": {
+          "read": 1408,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26b4489b80017u1gYs0fwDPrJU",
+      "time": {
+        "created": 1797095983544
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

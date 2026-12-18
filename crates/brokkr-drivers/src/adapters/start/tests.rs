@@ -63,7 +63,15 @@ fn exec_start(dir: &Path) -> (Vec<String>, Value) {
 fn a_resume_to_a_driver_that_declares_no_receipt_launches_nothing() {
     let _env = EnvGuard::lock();
     let silent = declaring(false);
-    assert_eq!(silent, [AdapterKind::Qoder, AdapterKind::Exec]);
+    assert_eq!(
+        silent,
+        [
+            AdapterKind::Qoder,
+            AdapterKind::Exec,
+            AdapterKind::Grok,
+            AdapterKind::Muse,
+        ]
+    );
     let refusal = "resume exchange refused: resume offered to a driver that declares no resume";
     // Each kind's (whether it answered capabilities then one failed result,
     // that result's error, whether its command spawned), all compared at once.
@@ -270,4 +278,27 @@ fn the_resume_docs_name_the_kinds_that_declare_no_receipt() {
             .count(),
         2
     );
+}
+
+pub(in crate::adapters) fn invoke_with_secrets(
+    kind: AdapterKind,
+    extra: &[String],
+    prompt: &str,
+    input: &Value,
+    (session, probe): (Option<&str>, bool),
+    secrets: crate::drivers::secret_mask::AttemptSecrets,
+    emit: &mut impl FnMut(&Value),
+) -> Result<super::super::Invocation, String> {
+    let binary = crate::overrides::read(crate::overrides::Override::of_driver(kind)).unwrap();
+    let pinned = super::super::Pinned::of(&binary, extra);
+    super::super::invoke_with_stager(
+        kind,
+        pinned,
+        prompt,
+        &SeatStart::for_invocation(input, probe),
+        session,
+        secrets,
+        &mut |row| emit(&row.row),
+        super::super::stage_prompt,
+    )
 }

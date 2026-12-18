@@ -1,0 +1,32 @@
+{
+ "model": "gemini-4-hydrogen",
+ "input": [
+  {
+   "type": "user_input",
+   "content": [
+    {
+     "type": "text",
+     "text": "Reply with exactly READY"
+    }
+   ]
+  }
+ ],
+ "stream": true,
+ "store": false,
+ "system_instruction": {
+  "elided": "same as ultra-cap-hydrogen-default.requests/req-1.json $.system_instruction",
+  "chars": 6748,
+  "sha256": "d34fe4961687212daf8e8137253b07181deb31ae181822a6d66eac5e26e1fd56"
+ },
+ "tools": {
+  "elided": "same as requests-shared/tools-google.json",
+  "chars": 15273,
+  "sha256": "c8a44135dc19a900f1dcd85c732f384055916f21ed1d71262d3be8b052f5e5e2",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "generation_config": {
+  "max_output_tokens": 65536,
+  "thinking_level": "medium",
+  "thinking_summaries": "auto"
+ }
+}

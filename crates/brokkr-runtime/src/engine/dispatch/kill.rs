@@ -1,6 +1,8 @@
 //! When a spawned driver is killed (fix rounds 0106b1r6, D1, and
-//! 0106b1r9, E1): every attempt's length, counted from its watchdog's
-//! arming, or a cool-down probe's one absolute deadline. The probe takes
+//! 0106b1r9, E1): every attempt's length, resolved to one `CLOCK_MONOTONIC`
+//! target at the fork before the driver starts (so fork and setup time
+//! comes out of the timeout), or a cool-down probe's one absolute deadline.
+//! The probe takes
 //! that deadline once, as it begins, on both clocks at once: the engine's,
 //! which its hold ends after and the fork reads, and the monotonic one,
 //! which its watchdog kills at. The fork reads it once more, under the
@@ -15,10 +17,14 @@
 //! renewed round or its tree's settlement ends it (fix round 0106b1r12, S1).
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use brokkr_protocol::process::{By, DriverProcess, SpawnEnv, SpawnError};
+use brokkr_protocol::adapter_data::{AdapterKind, ATTEMPT_DEADLINE_MONO_MS};
+use brokkr_protocol::process::{By, DriverProcess, MonoInstant, SpawnEnv, SpawnError};
+use serde_json::Value;
 use time::OffsetDateTime;
+
+use crate::engine::SiteSpawn;
 
 /// A probe whose timeout puts its deadline past what the host's monotonic
 /// clock can represent (fix round 0106b1r10, H4): the seat accepts any
@@ -37,19 +43,19 @@ pub(in crate::engine) struct Unbounded {
 pub(in crate::engine) struct ProbeDeadline {
     /// On the engine's clock: what the fork reads.
     pub(in crate::engine) ends: OffsetDateTime,
-    /// On the monotonic clock: where the probe's watchdog kills.
-    pub(in crate::engine) kill: Instant,
+    /// On `CLOCK_MONOTONIC`: where the probe's watchdog kills.
+    pub(in crate::engine) kill: MonoInstant,
 }
 
 impl ProbeDeadline {
-    /// `length` after the probe began: `began` on the monotonic clock, read
-    /// before `now` on the engine's, so a pause between the two readings
+    /// `length` after the probe began: `began` on `CLOCK_MONOTONIC`, read
+    /// before `now` on the engine's clock, so a pause between the two readings
     /// moves the kill earlier, never later.
-    /// A length the monotonic clock cannot carry past `began` is refused
+    /// A length `CLOCK_MONOTONIC` cannot carry past `began` is refused
     /// in its own words before anything is held or dispatched, never
     /// added unchecked, which would panic (fix round 0106b1r10, H4).
     pub(in crate::engine) fn begun(
-        began: Instant,
+        began: MonoInstant,
         now: OffsetDateTime,
         length: Duration,
     ) -> Result<Self, Unbounded> {
@@ -82,7 +88,8 @@ impl ProbeDeadline {
 /// A spawn's deadline, as the dispatch door carries it to the fork.
 #[derive(Clone, Copy)]
 pub(in crate::engine) enum SpawnDeadline<'a> {
-    /// This long after the watchdog arms: every attempt's.
+    /// This long from the fork's single `CLOCK_MONOTONIC` sample: every
+    /// attempt's.
     After(Duration),
     /// A probe's, read at the fork on the engine's clock `now`.
     By {
@@ -106,14 +113,32 @@ impl From<SpawnError> for Unspawned {
     fn from(error: SpawnError) -> Self {
         match error {
             SpawnError::Late { .. } => Unspawned::Late,
-            SpawnError::EmptyCommand | SpawnError::Spawn { .. } | SpawnError::Unwatched { .. } => {
-                Unspawned::Refused(error.to_string())
-            }
+            SpawnError::EmptyCommand
+            | SpawnError::Spawn { .. }
+            | SpawnError::Unwatched { .. }
+            | SpawnError::DeadlineOverflow { .. } => Unspawned::Refused(error.to_string()),
         }
     }
 }
 
 impl SpawnDeadline<'_> {
+    /// Leave time to send a lock refusal before the engine's watchdog
+    /// signals the attempt. The watchdog still bounds the entire tree.
+    pub(super) fn seal_lock(self, spawn: &SiteSpawn, input: &mut serde_json::Value) {
+        let key = crate::argv::driver_dispatch(spawn.driver_launch())
+            .and_then(|(name, _)| AdapterKind::parse(name))
+            .and_then(AdapterKind::lock_deadline_key);
+        let (Some(key), Self::After(length)) = (key, self) else {
+            return;
+        };
+        let left = length.saturating_sub(Duration::from_millis(100));
+        let end = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .saturating_add(left);
+        input[key] = u64::try_from(end.as_millis()).unwrap_or(u64::MAX).into();
+    }
+
     /// Spawn `argv` under this deadline: a probe's is read on the engine's
     /// clock at the fork itself, and one at or past it is not spawned.
     pub(super) fn spawn(
@@ -130,6 +155,27 @@ impl SpawnDeadline<'_> {
             }
         };
         spawned.map_err(Unspawned::from)
+    }
+}
+
+/// Whether `spawn` invokes a driver that reads the engine watchdog's absolute
+/// monotonic deadline from `Start.input` (directly or behind a leading
+/// `Origin::Hands` prefix).
+pub(super) fn receives_attempt_deadline(spawn: &SiteSpawn) -> bool {
+    matches!(
+        crate::argv::Dispatch::of(spawn.driver_launch()),
+        crate::argv::Dispatch::Driver { kind, .. }
+            if AdapterKind::parse(kind).is_some_and(AdapterKind::receives_attempt_deadline)
+    )
+}
+
+/// Write the watchdog's absolute monotonic deadline (in host `CLOCK_MONOTONIC`
+/// milliseconds, sampled once with the watchdog) into the opencode driver's
+/// `Start.input` object without touching any harness child's inherited
+/// environment.
+pub(super) fn attach_attempt_deadline(input: &mut Value, target_mono_ms: Option<u64>) {
+    if let (Some(object), Some(ms)) = (input.as_object_mut(), target_mono_ms) {
+        object.insert(ATTEMPT_DEADLINE_MONO_MS.to_owned(), Value::from(ms));
     }
 }
 

@@ -230,19 +230,21 @@ fn a_refused_line_outranks_the_deadline_while_a_checkpoint_is_journaled() {
     let driver = Driver::playing(vec![played]);
     let mut process = driver.spawned(framing(512), b"", "; read -r never", Some(deadline));
     process.bounds.drain = Duration::from_millis(100);
-    let give_up = process.started + deadline + process.bounds.drain;
+    let kill = process.deadline.expect("armed deadline").kill;
+    let give_up = kill.saturating_add(process.bounds.drain);
     let fired = Arc::clone(&process.timed_out);
     let report = process.run_attempt("test", "effect", "attempt", "seat", json!({}), |_| {
+        use crate::process::deadline::MonoInstant;
         // The watchdog may wake past the give-up on a loaded host (#636),
         // so its firing is waited for as a fact, not a time. The bound
         // only keeps a watchdog that never fires from hanging the test,
         // whose assertion on the kill then names it.
-        let bound = give_up + Duration::from_secs(10);
-        while !fired.load(Ordering::SeqCst) && Instant::now() < bound {
+        let bound = give_up.saturating_add(Duration::from_secs(10));
+        while !fired.load(Ordering::SeqCst) && MonoInstant::now() < bound {
             std::thread::sleep(Duration::from_millis(1));
         }
         std::thread::sleep(
-            give_up.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
+            give_up.saturating_duration_since(MonoInstant::now()) + Duration::from_millis(1),
         );
     });
     assert_eq!(

@@ -1,0 +1,50 @@
+{
+  "info": {
+    "id": "ses_d94bb4c3fffeN4K2fRkitasSUJ",
+    "projectID": "2c327f16dbbdf6c10de86b19ba686ec3f0c2de15",
+    "cost": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "outcome": "failed",
+    "time": {
+      "created": 1797095994316,
+      "updated": 1797095994728,
+      "busy": 1797095994731,
+      "idle": 1797095994750
+    },
+    "title": "r",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/ref"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b44b3d6001cEN5YKvjnJ1fWN",
+      "time": {
+        "created": 1797095994744
+      },
+      "text": "Reply with exactly READY",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b44b57e0012GA5RCDLgjHKTt",
+      "time": {
+        "created": 1797095994750
+      },
+      "type": "idle",
+      "outcome": "failed",
+      "error": {
+        "type": "provider.no-route",
+        "message": "No model is available for session ses_d94bb4c3fffeN4K2fRkitasSUJ"
+      }
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "unified diff against requests-shared/system-prompt.txt (patch it to get this text)",
+    "chars": 6800,
+    "sha256": "dd3fffbd76c86bb56f57eb374b30b49fcb5dba774b9d03ad6a20a0afbb183bfd",
+    "diff": [
+     "--- requests-shared/system-prompt.txt\n",
+     "+++ this text\n",
+     "@@ -88,2 +88,3 @@\n",
+     " }> // Remove a worktree. The repository location selects configuration; directory identifies the worktree to remove.\n",
+     "+- sentinel-envconfigdir (1 tool, none shown)\n",
+     " \n",
+     "@@ -109,5 +110,5 @@\n",
+     " <env>\n",
+     "-  Working directory: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Workspace root folder: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Is directory a git repo: no\n",
+     "+  Working directory: /var/tmp/probe-opencode2/work/iso/parent/ws\n",
+     "+  Workspace root folder: /var/tmp/probe-opencode2/work/iso/parent/ws\n",
+     "+  Is directory a git repo: yes\n",
+     "   Platform: linux\n"
+    ]
+   }
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

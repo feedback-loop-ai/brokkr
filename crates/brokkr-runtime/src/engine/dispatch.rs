@@ -885,8 +885,13 @@ pub(super) fn spawn_site_by(
     deadline: SpawnDeadline<'_>,
     door: Option<Door<'_>>,
 ) -> Result<(DriverProcess, Value), Unspawned> {
-    let input = checked_input(bundle, spawn, input, door)?;
-    spawned(spawn, workdir, deadline, door).map(|process| (process, input))
+    let mut input = checked_input(bundle, spawn, input, door)?;
+    deadline.seal_lock(spawn, &mut input);
+    let process = spawned(spawn, workdir, deadline, door)?;
+    if kill::receives_attempt_deadline(spawn) {
+        kill::attach_attempt_deadline(&mut input, process.deadline_mono_ms());
+    }
+    Ok((process, input))
 }
 
 /// Every check [`spawn_site`] takes before its driver is spawned, and the

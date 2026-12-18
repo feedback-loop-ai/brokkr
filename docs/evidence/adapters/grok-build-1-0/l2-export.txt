@@ -1,0 +1,15 @@
+## User
+
+For this conversation: my favourite colour is teal. Acknowledge in one short sentence.
+
+## Assistant
+
+Your favourite colour is teal.
+
+## User
+
+What is my favourite colour? One word.
+
+## Assistant
+
+Teal.

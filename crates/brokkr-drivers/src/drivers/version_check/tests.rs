@@ -151,7 +151,7 @@ fn harness_stdout(kind: AdapterKind) -> &'static str {
         }
         AdapterKind::Opencode => opencode_fixture::stream(),
         AdapterKind::Pi => pi_fixture::ready(),
-        AdapterKind::Exec => "",
+        AdapterKind::Exec | AdapterKind::Grok | AdapterKind::Muse => "",
     }
 }
 
@@ -287,7 +287,9 @@ fn harness_seat_and_input(
             measured_versions,
             &["--model", pi_fixture::FLASH],
         ),
-        AdapterKind::Exec => unreachable!("exec is tested separately"),
+        AdapterKind::Exec | AdapterKind::Grok | AdapterKind::Muse => {
+            unreachable!("exec, grok and muse are tested separately")
+        }
     }
 }
 
@@ -333,9 +335,19 @@ fn run_allowed_case(dir: &Path, workdir: &str, case: &AllowedCase<'_>) {
             dir,
             &format!("{label}-with-export"),
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = export ]; then exec cat {}; fi\nexec {} \"$@\"\n",
-                shell_quote(&export.to_string_lossy()),
-                shell_quote(&bin),
+                r#"#!/bin/sh
+case "$1" in
+--version) [ "$2" = --standalone ] && [ "$3" = --print-logs ] || exit 8
+    exec {bin} "$@" ;;
+session) [ "$2" = export ] && [ "$3" = --standalone ] && [ "$4" = --print-logs ] || exit 8
+    sed "s/{session}/$5/g" {export} ;;
+run) sed_command="s/{session}/${{11}}/g"
+    {bin} "$@" | sed "$sed_command" ;;
+esac
+"#,
+                export = shell_quote(&export.to_string_lossy()),
+                bin = shell_quote(&bin),
+                session = opencode_fixture::SESSION,
             ),
         )
     } else {
@@ -828,7 +840,7 @@ fn refusal_masks_bound_secrets_exec_never_probes_and_cache_isolates_scopes() {
     let (seat, input) =
         seal_claude_family(json!({"workdir": workdir}), "claude", &["2.1.0-s3cr3tval"]);
     let ctx = LaunchContext {
-        bindings: &bindings,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),
         ..launch_ctx(&bin, &seat, workdir, &input)
     };
     let err = invoke_kind(AdapterKind::Claude, &ctx, false)
@@ -949,7 +961,7 @@ fn relative_override_probes_seat_workdir_binary_not_driver_cwd_for_every_harness
         (AdapterKind::Dsh, "dsh", "0.2.1-rc.2", "1.0.0"),
         (AdapterKind::Agy, "agy", "1.5.20", "2.0.0"),
         (AdapterKind::Qoder, "qoder", "1.1.92", "2.0.0"),
-        (AdapterKind::Opencode, "opencode", "1.19.6", "2.0.0"),
+        (AdapterKind::Opencode, "opencode", "2.5.1", "1.19.6"),
         (AdapterKind::Pi, "pi", "1.9.0", "2.0.0"),
     ];
 
@@ -1094,8 +1106,8 @@ fn environment_probe_cases(op_dsh_home: &Path) -> [EnvProbeCase; 8] {
         case(
             AdapterKind::Opencode,
             "opencode",
+            "2.5.1",
             "1.19.6",
-            "2.0.0",
             concat!(
                 r#"[ -n "${OPENCODE_CONFIG_CONTENT:-}" ] && "#,
                 r#"[ -r "${OPENCODE_MODELS_PATH:-}" ] && "#,
@@ -1163,10 +1175,13 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
         } else {
             harness_seat_and_input(kind, workdir, &[compat])
         };
-        let bound = [binding("WRAPPER_CHANNEL", "next-major")];
-        let bindings = if use_binding { &bound[..] } else { &[] };
+        let bound = if use_binding {
+            vec![binding("WRAPPER_CHANNEL", "next-major")]
+        } else {
+            Vec::new()
+        };
         let ctx = LaunchContext {
-            bindings,
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(bound),
             ..launch_ctx(&wrapper, &seat, workdir, &input)
         };
         let err = invoke_kind(kind, &ctx, false).err().unwrap_or_else(|| {
@@ -1188,11 +1203,11 @@ fn opencode_and_pi_pre_spawn_refusals_spawn_no_version_probe_child() {
     let v_log = dir.path().join("refusal.v");
     let marker = dir.path().join("refusal.ran");
     let bin = version_counting_stub(dir.path(), "refused", Some("2.0.0"), &v_log, &marker, "");
-    let (seat, input) = harness_seat_and_input(AdapterKind::Opencode, workdir, &["1.19.6"]);
+    let (seat, input) = harness_seat_and_input(AdapterKind::Opencode, workdir, &["2.5.1"]);
     let ctx = launch_ctx(&bin, &seat, workdir, &input);
     let bindings = [binding("OPENCODE_CONFIG_CONTENT", "replacement")];
     let collision = LaunchContext {
-        bindings: &bindings,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),
         ..ctx
     };
     assert!(matches!(
@@ -1265,7 +1280,7 @@ fn agy_and_dsh_pre_spawn_refusals_spawn_no_version_probe_child() {
     let (dsh_seat, dsh_input) = seal_dsh_engine_home(json!({"workdir": workdir}), &["0.2.1-rc.2"]);
     let fixed_binding = [binding("DSH_HOME", "elsewhere")];
     let dsh_ctx = LaunchContext {
-        bindings: &fixed_binding,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(fixed_binding.into()),
         ..launch_ctx(&dsh_bin, &dsh_seat, workdir, &dsh_input)
     };
     let dsh_err = invoke_kind(AdapterKind::Dsh, &dsh_ctx, false)
@@ -1427,4 +1442,38 @@ fn hung_and_over_cap_version_probes_do_not_hang_launch() {
             );
         },
     );
+}
+
+#[test]
+fn clean_version_probe_target_observed_reads_version_and_handles_missing_binary() {
+    use super::VersionProbeTarget;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bin = executable(
+        root,
+        "opencode-clean",
+        "#!/bin/sh
+printf 'opencode v2.5.1\n'
+",
+    );
+    let env = BTreeMap::new();
+    let target = VersionProbeTarget::Clean {
+        bin: &bin,
+        workdir: root,
+        env: &env,
+        args: &["--standalone"],
+        attempt_deadline: None,
+    };
+    assert_eq!(target.observed(&[]).as_deref(), Some("2.5.1"));
+
+    let missing = root.join("missing-opencode").display().to_string();
+    let missing_target = VersionProbeTarget::Clean {
+        bin: &missing,
+        workdir: root,
+        env: &env,
+        args: &["--standalone"],
+        attempt_deadline: None,
+    };
+    assert_eq!(missing_target.observed(&[]), None);
 }

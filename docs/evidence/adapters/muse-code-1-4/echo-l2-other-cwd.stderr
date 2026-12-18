@@ -1,0 +1,2 @@
+muse: warning: session 0199aaaa-0000-7000-8000-000000000001 does not record a usable model for provider echo; using the provider default model
+session 0199aaaa-0000-7000-8000-000000000001 was created in workspace /var/tmp/probe-muse/work/echo-l2; refusing to resume in workspace /var/tmp/probe-muse/work/echo-l2-other; pass --workspace /var/tmp/probe-muse/work/echo-l2 or --allow-workspace-switch to continue in the new workspace

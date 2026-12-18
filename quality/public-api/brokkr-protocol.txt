@@ -7,19 +7,29 @@ pub brokkr_protocol::adapter_data::AdapterKind::Claude
 pub brokkr_protocol::adapter_data::AdapterKind::Codex
 pub brokkr_protocol::adapter_data::AdapterKind::Dsh
 pub brokkr_protocol::adapter_data::AdapterKind::Exec
+pub brokkr_protocol::adapter_data::AdapterKind::Grok
 pub brokkr_protocol::adapter_data::AdapterKind::Lanetally
+pub brokkr_protocol::adapter_data::AdapterKind::Muse
 pub brokkr_protocol::adapter_data::AdapterKind::Opencode
 pub brokkr_protocol::adapter_data::AdapterKind::Pi
 pub brokkr_protocol::adapter_data::AdapterKind::Qoder
 impl brokkr_protocol::adapter_data::AdapterKind
 pub const brokkr_protocol::adapter_data::AdapterKind::ALL: &[Self]
+pub fn brokkr_protocol::adapter_data::AdapterKind::binary_flag(self) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::adapter_data::AdapterKind::capability_name(self) -> &'static str
+pub const fn brokkr_protocol::adapter_data::AdapterKind::carries_mcp_brokers(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::checkpoint_harness(self) -> &'static str
 pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'static str
+pub const fn brokkr_protocol::adapter_data::AdapterKind::declared_root_rejoin(self) -> brokkr_protocol::adapter_data::DeclaredRootRejoin
+pub const fn brokkr_protocol::adapter_data::AdapterKind::has_model_mcp_surface(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::keeps_sessions_in_engine_tree(self) -> bool
 pub const fn brokkr_protocol::adapter_data::AdapterKind::kept_rejoin_standing(self) -> core::option::Option<((&'static str, &'static str), &'static str)>
+pub fn brokkr_protocol::adapter_data::AdapterKind::lock_deadline_key(self) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::adapter_data::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapter_data::AdapterKind>
+pub const fn brokkr_protocol::adapter_data::AdapterKind::receives_attempt_deadline(self) -> bool
+pub fn brokkr_protocol::adapter_data::AdapterKind::requires_provisional_office(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::session_finished(self) -> &'static str
+pub const fn brokkr_protocol::adapter_data::AdapterKind::v7_rejoin_policy(self) -> brokkr_protocol::adapter_data::V7RejoinPolicy
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
 pub enum brokkr_protocol::adapter_data::ClaudeRejoinStanding
@@ -47,6 +57,11 @@ pub brokkr_protocol::adapter_data::ColdCommand::Dsh
 pub brokkr_protocol::adapter_data::ColdCommand::Lanetally
 impl brokkr_protocol::adapter_data::ColdCommand
 pub fn brokkr_protocol::adapter_data::ColdCommand::of(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<brokkr_protocol::adapter_data::ColdCommand>
+pub enum brokkr_protocol::adapter_data::DeclaredRootRejoin
+pub brokkr_protocol::adapter_data::DeclaredRootRejoin::AnyCoveringShape
+pub brokkr_protocol::adapter_data::DeclaredRootRejoin::Closed
+pub brokkr_protocol::adapter_data::DeclaredRootRejoin::KeptStandingOnly
+pub brokkr_protocol::adapter_data::DeclaredRootRejoin::MeasuredStandings
 pub enum brokkr_protocol::adapter_data::DriverDispatch<'a>
 pub brokkr_protocol::adapter_data::DriverDispatch::Driver
 pub brokkr_protocol::adapter_data::DriverDispatch::Driver::kind: &'a str
@@ -54,6 +69,7 @@ pub brokkr_protocol::adapter_data::DriverDispatch::Driver::tail: &'a [alloc::str
 pub brokkr_protocol::adapter_data::DriverDispatch::Raw
 impl<'a> brokkr_protocol::adapter_data::DriverDispatch<'a>
 pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::parse(&'a [alloc::string::String]) -> brokkr_protocol::adapter_data::DriverDispatch<'a>
+pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::requires_boxed_hands(self, &str) -> bool
 pub enum brokkr_protocol::adapter_data::DshRejoinStanding
 pub brokkr_protocol::adapter_data::DshRejoinStanding::HeadlessBoxedNamespace
 pub brokkr_protocol::adapter_data::DshRejoinStanding::HeadlessWork
@@ -105,6 +121,8 @@ pub brokkr_protocol::adapter_data::ServingShape::Agy
 pub brokkr_protocol::adapter_data::ServingShape::Claude
 pub brokkr_protocol::adapter_data::ServingShape::Codex
 pub brokkr_protocol::adapter_data::ServingShape::Dsh
+pub brokkr_protocol::adapter_data::ServingShape::Grok
+pub brokkr_protocol::adapter_data::ServingShape::Muse
 pub brokkr_protocol::adapter_data::ServingShape::Opencode
 pub brokkr_protocol::adapter_data::ServingShape::Pi
 pub brokkr_protocol::adapter_data::ServingShape::Qoder
@@ -140,6 +158,10 @@ pub brokkr_protocol::adapter_data::TranscriptKind::OpencodeSession
 pub brokkr_protocol::adapter_data::TranscriptKind::PiSession
 impl brokkr_protocol::adapter_data::TranscriptKind
 pub const fn brokkr_protocol::adapter_data::TranscriptKind::label(self) -> &'static str
+pub enum brokkr_protocol::adapter_data::V7RejoinPolicy
+pub brokkr_protocol::adapter_data::V7RejoinPolicy::Closed
+pub brokkr_protocol::adapter_data::V7RejoinPolicy::Open
+pub brokkr_protocol::adapter_data::V7RejoinPolicy::StandingBound
 pub enum brokkr_protocol::adapter_data::VersionCompatibility
 pub brokkr_protocol::adapter_data::VersionCompatibility::CannotCompare
 pub brokkr_protocol::adapter_data::VersionCompatibility::Compatible
@@ -163,13 +185,18 @@ pub fn brokkr_protocol::adapter_data::ObservedVersionReader::new() -> Self
 pub fn brokkr_protocol::adapter_data::ObservedVersionReader::push(&mut self, &[u8])
 pub const brokkr_protocol::adapter_data::ACCESS: &str
 pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
+pub const brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS: &str
 pub const brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::ClaudeRejoinStanding; 4]
 pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
 pub const brokkr_protocol::adapter_data::DRIVER_ESCAPE: &str
 pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str
 pub const brokkr_protocol::adapter_data::DSH_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::DshRejoinStanding; 2]
 pub const brokkr_protocol::adapter_data::KEPT_SESSION_HOME: &str
+pub const brokkr_protocol::adapter_data::MUSE_BINARY_FLAG: &str
+pub const brokkr_protocol::adapter_data::MUSE_LOCK_DEADLINE: &str
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
+pub const brokkr_protocol::adapter_data::PI_ULTRA_BOXING: &str
+pub const brokkr_protocol::adapter_data::PI_ULTRA_ROUTE: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
 pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize
@@ -812,6 +839,8 @@ pub brokkr_protocol::native_controls::RebuildRefusal::DshMissingOverlayOrPrompt
 pub brokkr_protocol::native_controls::RebuildRefusal::DshOnlyOnStdinHarness
 pub brokkr_protocol::native_controls::RebuildRefusal::DshRejoinWithoutStream
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledAgy
+pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledGrok
+pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledMuse
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledOpencode
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledPi
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledQoder
@@ -1107,6 +1136,9 @@ pub brokkr_protocol::process::SpawnEnv::Inherit
 pub brokkr_protocol::process::SpawnEnv::InheritOverlay(alloc::collections::btree::map::BTreeMap<std::ffi::os_str::OsString, std::ffi::os_str::OsString>)
 pub brokkr_protocol::process::SpawnEnv::InheritWith(alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>)
 pub enum brokkr_protocol::process::SpawnError
+pub brokkr_protocol::process::SpawnError::DeadlineOverflow
+pub brokkr_protocol::process::SpawnError::DeadlineOverflow::command: alloc::string::String
+pub brokkr_protocol::process::SpawnError::DeadlineOverflow::seconds: u64
 pub brokkr_protocol::process::SpawnError::EmptyCommand
 pub brokkr_protocol::process::SpawnError::Late
 pub brokkr_protocol::process::SpawnError::Late::command: alloc::string::String
@@ -1140,10 +1172,11 @@ pub brokkr_protocol::process::Unsettled::Table::error: alloc::string::String
 impl serde_core::ser::Serialize for brokkr_protocol::process::Unsettled
 pub fn brokkr_protocol::process::Unsettled::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 pub struct brokkr_protocol::process::By<'a>
-pub brokkr_protocol::process::By::kill: std::time::Instant
+pub brokkr_protocol::process::By::kill: brokkr_protocol::process::MonoInstant
 pub brokkr_protocol::process::By::left: &'a dyn core::ops::function::Fn() -> core::option::Option<core::time::Duration>
 pub struct brokkr_protocol::process::DriverProcess
 impl brokkr_protocol::process::DriverProcess
+pub fn brokkr_protocol::process::DriverProcess::deadline_mono_ms(&self) -> core::option::Option<u64>
 pub fn brokkr_protocol::process::DriverProcess::group(&self) -> u32
 pub fn brokkr_protocol::process::DriverProcess::probing(self) -> Self
 pub fn brokkr_protocol::process::DriverProcess::run_attempt(self, &str, &str, &str, &str, serde_json::value::Value, impl core::ops::function::FnMut(&serde_json::value::Value)) -> brokkr_protocol::AttemptReport
@@ -1170,6 +1203,15 @@ impl brokkr_protocol::process::Launched
 pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<core::option::Option<i32>, brokkr_protocol::process::Unsettled>
 pub fn brokkr_protocol::process::Launched::exited(&self) -> bool
 pub fn brokkr_protocol::process::Launched::spawn(&mut std::process::Command) -> core::io::error::Result<Self>
+pub struct brokkr_protocol::process::MonoInstant(_)
+impl brokkr_protocol::process::MonoInstant
+pub fn brokkr_protocol::process::MonoInstant::checked_add(self, core::time::Duration) -> core::option::Option<Self>
+pub fn brokkr_protocol::process::MonoInstant::from_millis(u64) -> Self
+pub fn brokkr_protocol::process::MonoInstant::now() -> Self
+pub fn brokkr_protocol::process::MonoInstant::saturating_add(self, core::time::Duration) -> Self
+pub fn brokkr_protocol::process::MonoInstant::saturating_duration_since(&self, Self) -> core::time::Duration
+pub fn brokkr_protocol::process::MonoInstant::saturating_sub(self, core::time::Duration) -> Self
+pub fn brokkr_protocol::process::tree_settled() -> bool
 pub mod brokkr_protocol::seat_input
 pub enum brokkr_protocol::seat_input::SeatBody
 pub brokkr_protocol::seat_input::SeatBody::Sequence

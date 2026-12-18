@@ -35,7 +35,7 @@ pub(crate) fn plan_in(
             workdir,
             input,
             session,
-            bindings: &[],
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
             idempotency_key: None,
         },
         &root.join("managed"),
@@ -51,12 +51,39 @@ fn golden_config() -> Value {
         "enabled_providers": ["alibaba-token-plan"],
         "provider": {"alibaba-token-plan": {"options": {"baseURL": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"}}},
         "permission": {
-            "*": "allow", "bash": {"*": "deny"}, "external_directory": "deny", "doom_loop": "deny",
-            "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"}
+            "*": "deny", "shell": shell_rules(), "external_directory": "deny", "doom_loop": "deny",
+            "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"},
+            "edit": "allow", "write": "allow", "glob": "allow", "grep": "allow", "skill": "allow",
+            "execute": "deny", "webfetch": "deny", "websearch": "deny", "question": "deny"
         },
-        "tools": {"webfetch": false},
         "snapshot": false
     })
+}
+
+fn shell_rules() -> Value {
+    json!({"*":"deny","*;*":"deny","*&*":"deny","*|*":"deny","*$(*":"deny","*`*":"deny","*>*":"deny","*<*":"deny","*\n*":"deny"})
+}
+
+fn assert_argv(launch: &Plan) {
+    // Record items 1, 9, 25, 40 and 46, and operator ruling 2.
+    assert_eq!(
+        launch.argv,
+        [
+            "opencode",
+            "run",
+            "--standalone",
+            "--print-logs",
+            "--format",
+            "json",
+            "--title",
+            "Brokkr",
+            "-m",
+            "alibaba-token-plan/qwen4-max#high",
+            "-s",
+            &launch.session,
+        ]
+    );
+    assert!(brokkr_core::seat::is_opencode_session_id(&launch.session));
 }
 
 #[test]
@@ -78,26 +105,12 @@ fn launch_with_grants_and_instructions() {
         None,
     )
     .unwrap();
-    assert_eq!(
-        launch.argv,
-        [
-            "opencode",
-            "run",
-            "--pure",
-            "--format",
-            "json",
-            "--title",
-            "Brokkr",
-            "-m",
-            MODEL,
-            "--variant",
-            EFFORT
-        ]
-    );
+    assert_argv(&launch);
+    assert_environment(&launch);
     let mut expected = golden_config();
     expected["instructions"] = json!([instructions]);
-    expected["permission"]["bash"] =
-        json!({"*": "deny", "cargo *": "allow", "gh pr view *": "allow"});
+    expected["permission"]["shell"]["cargo *"] = json!("allow");
+    expected["permission"]["shell"]["gh pr view *"] = json!("allow");
     assert_eq!(config(&launch), expected);
     let home = Path::new(&launch.env["HOME"]);
     for seat_path in [
@@ -128,26 +141,58 @@ fn launch_with_grants_and_instructions() {
 fn launch_without_grants_or_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let launch = plan(dir.path(), &["-m", MODEL, "--variant", EFFORT], None).unwrap();
+    assert_argv(&launch);
+    assert_environment(&launch);
+    assert_eq!(config(&launch), golden_config());
+}
+
+fn assert_environment(launch: &Plan) {
+    // Record host environment and items 13, 18, 21, 22, 24, 26, 43 and 52.
+    // The private socket directory follows the pty-socket-dir-env turn.
+    let home = Path::new(&launch.env["HOME"]);
+    let config_dir = home.join("config/opencode");
     assert_eq!(
-        launch.env["OPENCODE_CONFIG_CONTENT"],
-        concat!(
-            r#"{"enabled_providers":["alibaba-token-plan"],"#,
-            r#""provider":{"alibaba-token-plan":{"options":{"baseURL":"https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"}}},"#,
-            r#""permission":{"*":"allow","bash":{"*":"deny"},"external_directory":"deny","doom_loop":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny"}},"#,
-            r#""tools":{"webfetch":false},"snapshot":false}"#
-        )
+        config_dir.metadata().unwrap().permissions().mode() & 0o777,
+        0o555
     );
+    let service = config_dir.join("service.json");
+    assert_eq!(fs::read(&service).unwrap(), br#"{"disabled":true}"#);
+    assert_eq!(
+        service.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    for (name, value) in [
+        ("TMPDIR", "tmp"),
+        ("OPENCODE_PTY_SOCKET_DIR", "tmp"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_STATE_HOME", "state"),
+        ("OPENCODE_MODELS_PATH", "catalog.json"),
+        ("OPENCODE_DB", "store/sessions.db"),
+    ] {
+        assert_eq!(Path::new(&launch.env[name]), home.join(value));
+    }
+    for switch in [
+        "OPENCODE_DISABLE_AUTOUPDATE",
+        "OPENCODE_DISABLE_CLAUDE_CODE",
+        "OPENCODE_DISABLE_FREE_MODELS",
+        "OPENCODE_DISABLE_MODELS_FETCH",
+        "OPENCODE_DISABLE_PROJECT_CONFIG",
+    ] {
+        assert_eq!(launch.env[switch], "1");
+    }
     let expected = [
         "HOME",
         "OPENCODE_CONFIG_CONTENT",
         "OPENCODE_DB",
         "OPENCODE_DISABLE_AUTOUPDATE",
         "OPENCODE_DISABLE_CLAUDE_CODE",
-        "OPENCODE_DISABLE_EXTERNAL_SKILLS",
+        "OPENCODE_DISABLE_FREE_MODELS",
         "OPENCODE_DISABLE_MODELS_FETCH",
         "OPENCODE_DISABLE_PROJECT_CONFIG",
         "OPENCODE_MODELS_PATH",
-        "OPENCODE_PURE",
+        "OPENCODE_PTY_SOCKET_DIR",
         "TMPDIR",
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
@@ -192,7 +237,11 @@ fn launch_uses_only_the_named_provider_key_and_host_basics() {
 #[test]
 fn launch_refuses_unpinned_efforts() {
     let dir = tempfile::tempdir().unwrap();
-    for (model, effort) in [("deepseek/deepseek-flash", "medium"), (MODEL, "max")] {
+    for (model, effort) in [
+        ("deepseek/deepseek-flash", "medium"),
+        ("deepseek/deepseek-flash", "none"),
+        (MODEL, "max"),
+    ] {
         assert!(matches!(
             plan(dir.path(), &["-m", model, "--variant", effort], None),
             Err(LaunchError::Effort { model: m, effort: e }) if m == model && e == effort
@@ -263,9 +312,11 @@ fn pin_and_grants_only_admit_the_seat_controls() {
 fn product_catalog_equals_the_controller_pin() {
     assert_eq!(
         CATALOG,
-        include_bytes!(
-            "../../../../../../docs/evidence/adapters/opencode-cli-1-19/catalog-pin.json"
-        )
+        fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/evidence/adapters/opencode-cli-1-19/catalog-pin.json"
+        ))
+        .unwrap()
     );
 }
 
@@ -322,8 +373,8 @@ fn opencode_composition_keeps_the_verified_argv() {
     assert_eq!(composed.managed, Vec::<String>::new());
     let launch = plan_in(root, root.to_str().unwrap(), &args, &input, None).unwrap();
     assert_eq!(
-        config(&launch)["permission"]["bash"],
-        json!({"*":"deny","cargo *":"allow"})
+        config(&launch)["permission"]["shell"]["cargo *"],
+        json!("allow")
     );
 
     input["native_controls"]["argv"] = json!(["--auto"]);
@@ -360,16 +411,11 @@ fn opencode_boxed_launch_carries_only_the_workspace_tool() {
     let workdir = root.to_str().unwrap();
     let args = ["-m", MODEL, "--variant", EFFORT];
     let input = boxed_input(root);
-    let mut unboxed = SealedServing::default();
-    unboxed.isolation.cold = SealedAssessment::Measured;
-    let input_without_hands = json!({SERVING_INPUTS: unboxed.value()});
-    let native = plan_in(root, workdir, &args, &input_without_hands, None).unwrap();
     let mut boxed_args = args.to_vec();
     boxed_args.extend([GRANTS_FLAG, "cargo *"]);
     let boxed = plan_in(root, workdir, &boxed_args, &input, None).unwrap();
-    let mut argv = native.argv;
-    argv.insert(3, "--print-logs".into());
-    assert_eq!(boxed.argv, argv);
+    assert_argv(&boxed);
+    assert_environment(&boxed);
     let command = crate::hands::serve_args_encoded_with(
         root,
         &root.join("artifacts"),
@@ -383,13 +429,55 @@ fn opencode_boxed_launch_carries_only_the_workspace_tool() {
         .build();
     let mut expected = golden_config();
     expected["mcp"] = json!({"brokkr": {"type": "local", "command": command, "enabled": true}});
-    expected["tools"] = json!({"*": false, "brokkr_*": true});
     expected["permission"] = json!({
-        "*": "deny", "brokkr_workspace": "allow", "external_directory": "deny", "doom_loop": "deny"
+        "*": "deny", "brokkr_workspace": "allow", "execute": "deny", "external_directory": "deny", "doom_loop": "deny"
     });
     let config_bytes = boxed.env["OPENCODE_CONFIG_CONTENT"].to_str().unwrap();
-    assert!(config_bytes.contains(r#""permission":{"*":"deny","brokkr_workspace":"allow""#));
+    let wire: BoxedWire = serde_json::from_str(config_bytes).unwrap();
+    assert_eq!(
+        wire.permission.0,
+        [
+            ("*".to_owned(), "deny".to_owned()),
+            ("brokkr_workspace".to_owned(), "allow".to_owned()),
+            ("execute".to_owned(), "deny".to_owned()),
+            ("external_directory".to_owned(), "deny".to_owned()),
+            ("doom_loop".to_owned(), "deny".to_owned()),
+        ]
+    );
+    let servers: Vec<&str> = wire.mcp.0.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(servers, ["brokkr"]);
     assert_eq!(config(&boxed), expected);
+}
+
+#[derive(Deserialize)]
+struct BoxedWire {
+    permission: OrderedMap<String>,
+    mcp: OrderedMap<serde::de::IgnoredAny>,
+}
+
+struct OrderedMap<V>(Vec<(String, V)>);
+
+impl<'de, V: Deserialize<'de>> Deserialize<'de> for OrderedMap<V> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Wire<V>(std::marker::PhantomData<V>);
+        impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Wire<V> {
+            type Value = OrderedMap<V>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(pair) = map.next_entry::<String, V>()? {
+                    entries.push(pair);
+                }
+                Ok(OrderedMap(entries))
+            }
+        }
+        deserializer.deserialize_map(Wire(std::marker::PhantomData))
+    }
 }
 
 #[test]
@@ -578,7 +666,7 @@ fn opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree() {
             workdir: root.to_str().unwrap(),
             input,
             session: Some(id),
-            bindings: &[],
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
             idempotency_key: None,
         };
         Store::rejoin(&ctx, id, &home)
@@ -629,4 +717,54 @@ fn opencode_resume_requires_measured_isolation_even_with_matching_standing() {
         REJOIN.assess(&input, true, true, Some(())),
         Ok(Err(Decline::Gate("unsupported-resume")))
     ));
+}
+
+#[test]
+fn shell_permission_block_orders_operator_denials_after_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = plan(
+        dir.path(),
+        &[
+            "-m",
+            MODEL,
+            "--variant",
+            EFFORT,
+            GRANTS_FLAG,
+            "ls *,git status *",
+        ],
+        None,
+    )
+    .unwrap();
+    let content = plan.env["OPENCODE_CONFIG_CONTENT"].to_str().unwrap();
+    // Translation uses last-match-wins (item 30). Take rule order from the
+    // wire, since serde_json's object map would sort it before the check.
+    let (shell, _) = content
+        .split_once(r#""shell":{"#)
+        .unwrap()
+        .1
+        .split_once('}')
+        .unwrap();
+    let rules: Vec<_> = shell
+        .split(',')
+        .map(|rule| {
+            let (pattern, effect) = rule.split_once(':').unwrap();
+            (serde_json::from_str::<String>(pattern).unwrap(), effect)
+        })
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            ("*".to_owned(), "\"deny\""),
+            ("ls *".to_owned(), "\"allow\""),
+            ("git status *".to_owned(), "\"allow\""),
+            ("*;*".to_owned(), "\"deny\""),
+            ("*&*".to_owned(), "\"deny\""),
+            ("*|*".to_owned(), "\"deny\""),
+            ("*$(*".to_owned(), "\"deny\""),
+            ("*`*".to_owned(), "\"deny\""),
+            ("*>*".to_owned(), "\"deny\""),
+            ("*<*".to_owned(), "\"deny\""),
+            ("*\n*".to_owned(), "\"deny\""),
+        ]
+    );
 }

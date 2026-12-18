@@ -1,39 +1,102 @@
-use std::io::Read;
 use std::path::PathBuf;
+use std::time::Duration;
+
+use brokkr_protocol::process::MonoInstant;
 
 use brokkr_core::seat::{
     is_clean_transcript_path, OPENCODE_TRANSCRIPT_KIND, TRANSCRIPT_SOURCE_CAP,
 };
 
-use super::super::{AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession};
-use super::export::Export;
-use super::{spawn_fed_clean, without_ansi, Emitted, Fold, Plan, TurnError};
-use crate::adapters::spawn::FoldDisposition;
+use super::super::escapes::without_ansi;
+use super::super::{
+    lost, stop_harness, AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession,
+};
+use super::export::{Export, WarmExport};
+use super::{
+    check_logs, decline_diagnostic, post_turn_result_error, result_path, Emitted, Fold, Plan,
+    TurnError,
+};
+use crate::adapters::spawn::{
+    read_bounded_pipe, spawn_draining_clean, wait_bounded_exit_with, BoundedStdout, CleanCommand,
+    Spawned, StderrCapture,
+};
 use crate::adapters::stderr::{CapturedStderr, StderrEnd};
-use crate::drivers::kept_rejoin::{masks, Decline};
-use crate::drivers::opencode::launch::{check_managed, LaunchError, Store, REJOIN};
+
+/// Independent wall-clock bound for one unarmed `opencode session export`
+/// invocation (`attempt_deadline == None`): 30 s leaves ample margin over the
+/// slowest recorded 2.5.1 export (`export-thinking-turn`, 5.78 s) while still
+/// stopping a hung export when no runtime attempt deadline is armed.
+///
+/// When the runtime arms an attempt deadline (`ATTEMPT_DEADLINE_MONO_MS` in
+/// `Start.input`), [`export_deadline`] gives the export the full remaining
+/// monotonic budget ahead of [`crate::drivers::opencode::WATCHDOG_RESERVE`]
+/// without clamping to 30 s.
+const EXPORT_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Effective cutoff for `opencode session export` on `CLOCK_MONOTONIC`:
+/// - Armed (`Some(usable)`): uses the full remaining usable budget ahead of
+///   `WATCHDOG_RESERVE`, even when more than 30 s (or days) remain, so the
+///   driver never cuts short an export the watchdog still allows.
+/// - Unarmed (`None`): uses the independent `unarmed_limit`
+///   (`EXPORT_DEADLINE`) counted from `started`.
+fn export_deadline(
+    started: MonoInstant,
+    unarmed_limit: Duration,
+    attempt_deadline: Option<MonoInstant>,
+) -> MonoInstant {
+    match attempt_deadline {
+        Some(usable) => usable,
+        None => started.saturating_add(unarmed_limit),
+    }
+}
+
+/// Byte bound for one `opencode session export` stdout stream, matching the
+/// workspace's single transcript source cap (`TRANSCRIPT_SOURCE_CAP`).
+const EXPORT_OUTPUT_CAP: usize = TRANSCRIPT_SOURCE_CAP as usize;
+
+#[derive(Clone, Copy, Debug)]
+struct ExportLimits {
+    deadline: Duration,
+    output_cap: usize,
+}
+
+impl ExportLimits {
+    const DEFAULT: Self = Self {
+        deadline: EXPORT_DEADLINE,
+        output_cap: EXPORT_OUTPUT_CAP,
+    };
+}
+use crate::drivers::kept_rejoin::{
+    checked_decline, checked_retraction, masks, publish_decline, Decline,
+};
+use crate::drivers::opencode::launch::{LaunchError, Store, INVOCATION_FLAGS, REJOIN};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::{secret, transcript::Transcript};
 
 pub(crate) fn kept_directory(store: &Store, id: &str) -> Result<PathBuf, LaunchError> {
     let bytes = store.retained_export().map_err(LaunchError::KeptStore)?;
     let export = Export::read(&bytes, id).map_err(|_| LaunchError::Target)?;
-    let directory = export.directory();
+    let directory = export.directory().ok_or(LaunchError::Target)?;
     if !directory.is_absolute() || !directory.to_str().is_some_and(is_clean_transcript_path) {
         return Err(LaunchError::Target);
     }
     Ok(directory.to_path_buf())
 }
 
-pub(super) fn session_missing(stderr: &[u8]) -> bool {
-    without_ansi(&String::from_utf8_lossy(stderr))
-        .lines()
-        .any(|line| line.trim() == "Error: Session not found")
+pub(super) struct RejoinProof {
+    version: String,
+    before: Export,
+    retraction: Emitted,
+}
+
+enum TurnMode {
+    Cold { version: Option<String> },
+    Warm(Box<RejoinProof>),
 }
 
 pub(super) struct TurnProof {
-    before: Option<Export>,
-    version: Option<String>,
+    mode: TurnMode,
+    attempt_deadline: Option<MonoInstant>,
 }
 
 impl TurnProof {
@@ -41,68 +104,193 @@ impl TurnProof {
         plan: &mut Plan,
         ctx: &LaunchContext<'_>,
         observed_version: Option<String>,
+        attempt_deadline: Option<MonoInstant>,
     ) -> Result<Self, TurnError> {
         let observed = REJOIN.observed(plan.qualify, observed_version);
-        let Some(id) = &plan.offered else {
-            return Ok(Self {
-                before: None,
+        let mode = match plan.offered.clone() {
+            None => TurnMode::Cold {
                 version: observed.ok(),
-            });
+            },
+            Some(id) => match observed {
+                Err(reason) => {
+                    plan.decline_rejoin(ctx.bin, reason)?;
+                    TurnMode::Cold { version: None }
+                }
+                Ok(version) => match preflight(plan, ctx, &id, attempt_deadline) {
+                    Ok(before) => prepare_warm(plan, ctx, &id, version, before)?,
+                    Err(error) if is_preflight_decline(&error) => {
+                        plan.decline_rejoin(ctx.bin, Decline::instance_changed(error))?;
+                        TurnMode::Cold {
+                            version: Some(version),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                },
+            },
         };
-        let version = match observed {
-            Ok(version) => Some(version),
-            Err(reason) => {
-                plan.decline_rejoin(ctx.bin, reason)?;
-                return Ok(Self {
-                    before: None,
-                    version: None,
-                });
-            }
-        };
-        let before = match preflight(plan, ctx, id) {
-            Ok(export) => Some(export),
-            Err(error @ TurnError::UnknownSession(_)) => return Err(error),
-            Err(error) => {
-                plan.decline_rejoin(ctx.bin, Decline::instance_changed(error))?;
-                None
-            }
-        };
-        Ok(Self { before, version })
+        Ok(Self {
+            mode,
+            attempt_deadline,
+        })
     }
 
     pub(super) fn complete(
-        self,
+        &self,
         plan: &Plan,
         ctx: &LaunchContext<'_>,
         fold: &Fold,
+        emit: &mut dyn FnMut(&Emitted),
     ) -> Result<ConfirmedTurn, TurnError> {
-        let bytes = export_bytes(plan, ctx, &fold.session)?;
-        let export = Export::read(&bytes, &fold.session)?;
+        let fetched = export_bytes(plan, ctx, &fold.session, self.attempt_deadline);
+        let (bytes, export) = self.verify_post_turn(fetched, plan, ctx, fold, emit)?;
         export.verify_pin(&plan.pin)?;
         if plan.transcript {
-            plan.store.require_database()?;
-            export.verify_turn(
-                &plan.directory,
-                self.before.as_ref(),
-                fold.finished_part.as_ref(),
-            )?;
             plan.store.publish(&bytes).map_err(TurnError::Keep)?;
         }
         Ok(ConfirmedTurn {
-            version: self.version,
+            version: self.version(),
         })
+    }
+
+    fn verify_post_turn(
+        &self,
+        fetched: Result<Vec<u8>, TurnError>,
+        plan: &Plan,
+        ctx: &LaunchContext<'_>,
+        fold: &Fold,
+        emit: &mut dyn FnMut(&Emitted),
+    ) -> Result<(Vec<u8>, Export), TurnError> {
+        let message = fold.finished_message.as_deref();
+        match &self.mode {
+            TurnMode::Cold { .. } => {
+                let bytes = fetched?;
+                let export = Export::read(&bytes, &fold.session)?;
+                if plan.transcript {
+                    plan.store.require_database()?;
+                    export.verify_turn(&plan.directory, None, message)?;
+                }
+                Ok((bytes, export))
+            }
+            TurnMode::Warm(rejoin) => {
+                match Export::check_warm(
+                    fetched,
+                    &fold.session,
+                    &plan.directory,
+                    &rejoin.before,
+                    message,
+                )? {
+                    WarmExport::Confirmed(bytes, export) => {
+                        plan.store.require_database()?;
+                        Ok((bytes, export))
+                    }
+                    WarmExport::Declined(mismatch) => {
+                        let decline = Decline::instance_changed(mismatch.error());
+                        decline_after_turn(
+                            &rejoin.retraction,
+                            &decline,
+                            &ctx.secrets.current(),
+                            emit,
+                        )?;
+                        Err(post_turn_result_error(result_path(ctx.input), mismatch))
+                    }
+                }
+            }
+        }
+    }
+
+    fn version(&self) -> Option<String> {
+        match &self.mode {
+            TurnMode::Cold { version } => version.clone(),
+            TurnMode::Warm(rejoin) => Some(rejoin.version.clone()),
+        }
     }
 }
 
-fn preflight(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Export, TurnError> {
-    let bytes = export_bytes(plan, ctx, id)?;
+fn prepare_warm(
+    plan: &mut Plan,
+    ctx: &LaunchContext<'_>,
+    id: &str,
+    version: String,
+    before: Export,
+) -> Result<TurnMode, TurnError> {
+    let decline_probe = Decline::instance_changed(TurnError::ExportHistory);
+    let bindings = ctx.secrets.current();
+    let retraction = checked_retraction(
+        AdapterKind::Opencode,
+        OPENCODE_TRANSCRIPT_KIND,
+        id,
+        &version,
+        &bindings,
+        TurnError::MaskedAddress,
+    );
+    let decline_ok = checked_decline(
+        AdapterKind::Opencode,
+        OPENCODE_TRANSCRIPT_KIND,
+        &decline_probe,
+        &bindings,
+        TurnError::MaskedAddress,
+    );
+    match (retraction, decline_ok) {
+        (Ok(retraction), Ok(_)) => Ok(TurnMode::Warm(Box::new(RejoinProof {
+            version,
+            before,
+            retraction,
+        }))),
+        _ => {
+            plan.decline_rejoin(ctx.bin, Decline::Restrictions)?;
+            Ok(TurnMode::Cold {
+                version: Some(version),
+            })
+        }
+    }
+}
+
+fn is_preflight_decline(error: &TurnError) -> bool {
+    matches!(
+        error,
+        TurnError::ExportMissing
+            | TurnError::ExportSession
+            | TurnError::ExportDirectory
+            | TurnError::ExportHistory
+            | TurnError::ExportModel
+            | TurnError::Substitution { .. }
+            | TurnError::Keep(_)
+    )
+}
+
+fn decline_after_turn(
+    retraction: &Emitted,
+    decline: &Decline,
+    bindings: &[secret::BoundSecret],
+    emit: &mut dyn FnMut(&Emitted),
+) -> Result<(), TurnError> {
+    eprintln!("{}", decline_diagnostic(decline, bindings));
+    emit(retraction);
+    publish_decline(
+        AdapterKind::Opencode,
+        OPENCODE_TRANSCRIPT_KIND,
+        Some(decline),
+        bindings,
+        emit,
+        TurnError::MaskedAddress,
+    )
+}
+
+pub(super) fn preflight(
+    plan: &Plan,
+    ctx: &LaunchContext<'_>,
+    id: &str,
+    attempt_deadline: Option<MonoInstant>,
+) -> Result<Export, TurnError> {
+    let bytes = lost::observing(|| export_bytes(plan, ctx, id, attempt_deadline))?;
     let export = Export::read(&bytes, id)?;
-    if export.directory() != plan.directory {
+    if export.directory() != Some(plan.directory.as_path()) {
         return Err(TurnError::ExportDirectory);
     }
+    let retained = plan.store.retained_export().map_err(TurnError::Keep)?;
+    let retained = Export::read(&retained, id)?;
+    export.require_history(&retained)?;
     export.verify_pin(&plan.pin)?;
-    // The snapshot includes any unfinished work since the last confirmed turn.
-    plan.store.publish(&bytes).map_err(TurnError::Keep)?;
     Ok(export)
 }
 
@@ -141,7 +329,7 @@ impl ConfirmedTurn {
         }
         let resumed = plan.offered.is_some();
         let launch = hold.build_launch_row(resumed, root.as_ref(), address.as_ref());
-        check_address(&launch, &transcript, ctx.bindings)?;
+        check_address(&launch, &transcript, &ctx.secrets.current())?;
         hold.confirm_deferred(&Ident::from_offered(&id));
         hold.publish_settled(root, address, &mut |row| emit(row));
         transcript.finish(&mut invocation.session_meta, &mut |row| emit(row));
@@ -163,47 +351,110 @@ fn check_address(
     Ok(())
 }
 
-fn export_bytes(plan: &Plan, ctx: &LaunchContext<'_>, id: &str) -> Result<Vec<u8>, TurnError> {
-    let argv = ArgvBuilder::new(ctx.bin).args(["export", id]).build();
-    let (success, bytes, stderr) = capture(plan, ctx, &argv)?;
-    if let Some(offered) = plan
-        .offered
-        .as_ref()
-        .filter(|_| !success && session_missing(stderr.bytes()))
-    {
-        return Err(TurnError::UnknownSession(offered.clone()));
-    }
-    success.then_some(bytes).ok_or(TurnError::Export)
-}
-
-fn capture(
+fn export_bytes(
     plan: &Plan,
     ctx: &LaunchContext<'_>,
-    argv: &[String],
-) -> Result<(bool, Vec<u8>, CapturedStderr), TurnError> {
-    check_managed(&plan.managed)?;
-    let mut fed = spawn_fed_clean(argv, "", &plan.directory, &plan.env, ctx.bindings)?;
-    let (output, halted) = read_export(fed.take_stdout());
-    let (status, stderr) = fed.conclude(FoldDisposition::of(halted, true))?;
-    let captured = stderr.take(halted);
-    complete_capture(halted, captured.end())?;
-    Ok((status.success(), output, captured))
+    id: &str,
+    attempt_deadline: Option<MonoInstant>,
+) -> Result<Vec<u8>, TurnError> {
+    export_bytes_with(plan, ctx, id, attempt_deadline, ExportLimits::DEFAULT)
 }
 
-fn read_export(stdout: impl Read) -> (Vec<u8>, bool) {
-    let mut output = Vec::new();
-    let read = stdout
-        .take(TRANSCRIPT_SOURCE_CAP + 1)
-        .read_to_end(&mut output);
-    let halted = read.is_err() || output.len() as u64 > TRANSCRIPT_SOURCE_CAP;
-    (output, halted)
+fn export_bytes_with(
+    plan: &Plan,
+    ctx: &LaunchContext<'_>,
+    id: &str,
+    attempt_deadline: Option<MonoInstant>,
+    limits: ExportLimits,
+) -> Result<Vec<u8>, TurnError> {
+    let started = MonoInstant::now();
+    let deadline = export_deadline(started, limits.deadline, attempt_deadline);
+    if started >= deadline {
+        return Err(TurnError::ExportTimedOut);
+    }
+    let argv = ArgvBuilder::new(ctx.bin)
+        .args(["session", "export"])
+        .args(INVOCATION_FLAGS)
+        .arg(id)
+        .build();
+    plan.check_isolation()?;
+    let (mut child, stderr) = spawn_draining_clean(CleanCommand {
+        command: &argv,
+        workdir: &plan.directory,
+        env: &plan.env,
+        bindings: &ctx.secrets.current(),
+    })?;
+    let mut stdout = child.stdout.take().expect("piped");
+    let read = read_bounded_pipe(&mut stdout, deadline, limits.output_cap);
+    drop(stdout);
+    finish_export(&mut child, stderr, read, deadline, plan.boxed, id)
 }
 
-fn complete_capture(halted: bool, end: &StderrEnd) -> Result<(), TurnError> {
-    if halted || !matches!(end, StderrEnd::Eof) {
+fn finish_export(
+    child: &mut Spawned,
+    stderr: StderrCapture,
+    read: BoundedStdout,
+    deadline: MonoInstant,
+    boxed: bool,
+    id: &str,
+) -> Result<Vec<u8>, TurnError> {
+    finish_export_with(
+        child,
+        stderr,
+        read,
+        deadline,
+        boxed,
+        id,
+        StderrCapture::take_until,
+    )
+}
+
+fn finish_export_with(
+    child: &mut Spawned,
+    stderr: StderrCapture,
+    read: BoundedStdout,
+    deadline: MonoInstant,
+    boxed: bool,
+    id: &str,
+    take_stderr: impl FnOnce(StderrCapture, MonoInstant) -> CapturedStderr,
+) -> Result<Vec<u8>, TurnError> {
+    let outcome = match read {
+        BoundedStdout::Complete(bytes) => {
+            match wait_bounded_exit_with(|| child.try_wait(), deadline) {
+                Some(status) => Ok((bytes, status)),
+                None => Err(TurnError::ExportTimedOut),
+            }
+        }
+        BoundedStdout::TimedOut => Err(TurnError::ExportTimedOut),
+        BoundedStdout::ExceededCap => Err(TurnError::ExportTooLarge),
+        BoundedStdout::ReadError => Err(TurnError::Export),
+    };
+    let captured = match &outcome {
+        Ok(_) => take_stderr(stderr, deadline),
+        Err(_) => {
+            let _ = stop_harness(child);
+            stderr.take(true)
+        }
+    };
+    check_logs(captured.bytes(), boxed)?;
+    let (bytes, status) = outcome?;
+    if !matches!(captured.end(), StderrEnd::Eof) {
         return Err(TurnError::Export);
     }
-    Ok(())
+    if !status.success() {
+        return Err(failed_export(captured.bytes(), id));
+    }
+    Ok(bytes)
+}
+
+fn failed_export(stderr: &[u8], id: &str) -> TurnError {
+    let text = without_ansi(&String::from_utf8_lossy(stderr));
+    let missing = format!("Session not found: {id}");
+    if text.lines().any(|line| line == missing) {
+        TurnError::ExportMissing
+    } else {
+        TurnError::Export
+    }
 }
 
 #[cfg(test)]

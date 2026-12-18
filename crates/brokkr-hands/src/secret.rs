@@ -107,9 +107,21 @@ fn wipe(bytes: &mut [u8]) {
 pub struct BoundSecret {
     name: String,
     secret: Secret,
+    mask_only: bool,
 }
 
 impl BoundSecret {
+    /// A secret staged outside the child environment (for example a file
+    /// credential) that joins every masker without being injected by
+    /// [`bind_environment`].
+    pub fn mask_only(name: String, secret: Secret) -> Self {
+        Self {
+            name,
+            secret,
+            mask_only: true,
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -131,6 +143,9 @@ pub fn bind_environment(
     bindings: &[BoundSecret],
 ) -> Result<(), BindError> {
     for binding in bindings {
+        if binding.mask_only {
+            continue;
+        }
         let value = store::bindable(&binding.name, binding.secret.expose_for_spawn())?;
         command.env(&binding.name, value);
     }
@@ -907,6 +922,7 @@ pub(crate) fn bound_for_test(name: &str, value: &[u8]) -> BoundSecret {
     BoundSecret {
         name: name.to_string(),
         secret: Secret::new(value.to_vec()),
+        mask_only: false,
     }
 }
 

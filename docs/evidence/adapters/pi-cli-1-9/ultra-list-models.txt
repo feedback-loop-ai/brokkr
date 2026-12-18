@@ -1,0 +1,5 @@
+provider         model                  context  max-out  thinking  images
+google-ai-ultra  gemini-3.5-flash-lite  1.0M     65.5K    yes       yes
+google-ai-ultra  gemini-4-carbon        1.0M     65.5K    yes       yes
+google-ai-ultra  gemini-4-hydrogen      1.0M     65.5K    yes       yes
+google-ai-ultra  gemini-4-neon          1.0M     65.5K    yes       yes

@@ -49,6 +49,8 @@ pub enum LibraryError {
     Invalid(String),
     #[error("{0}")]
     Charter(super::charter_data::CharterRefusal),
+    #[error(transparent)]
+    Provisional(#[from] crate::bundle::ProvisionalRefusal),
     #[error("{what} 'hands': {problem}")]
     Hands {
         what: String,
@@ -736,7 +738,7 @@ fn adapter_from(
         models,
         provisional,
         judges,
-    } = adapter::served(map, what)?;
+    } = adapter::served(map, what, &driver)?;
     let (tool_permissions, tool_permissions_gap) = adapter::tool_permissions(map, what)?;
     let mcp = adapter::mcp(map, what, &driver)?;
     let adapter::Pinning {

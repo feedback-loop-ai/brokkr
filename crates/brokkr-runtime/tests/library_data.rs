@@ -672,7 +672,9 @@ fn every_alias_is_hired_or_catalogued() {
     let unhired: BTreeMap<String, BTreeSet<String>> = adapters()
         .providers()
         .chain(examples.adapter("pi"))
+        .chain(examples.adapter("muse"))
         .chain(examples.adapter("opencode"))
+        .chain(examples.adapter("grok"))
         .map(|adapter| {
             let aliases = adapter
                 .models

@@ -1153,14 +1153,6 @@ fn capability_gap(
     }
 }
 
-/// The adapter's declared driver as the `template` segment that opens every
-/// command it composes (design D5.7). Its dispatch verb supplies no driver
-/// extra; what follows the verb — Claude's `--permission-mode acceptEdits`
-/// — is the adapter's permission template.
-fn driver_template(adapter: &Adapter) -> Segment {
-    Segment::new(Origin::Template, &adapter.driver)
-}
-
 /// The permission template an adapter's `driver` declaration declares for
 /// the seats it composes (rebuild unit 5c-fix2): what the driver hands the
 /// harness behind the dispatch verb, read from the declaration and never

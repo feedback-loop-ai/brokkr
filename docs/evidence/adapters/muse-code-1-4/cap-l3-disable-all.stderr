@@ -1,0 +1,3 @@
+muse: workspace root: /var/tmp/probe-muse/work/cap-l3 (cwd default)
+muse: workspace trust: trusted source=run-flag
+muse: subscription allowance unavailable: the server sent no usage data (this can happen before your first use in a new window)

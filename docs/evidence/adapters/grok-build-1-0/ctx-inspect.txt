@@ -1,0 +1,69 @@
+
+  Environment
+  └ Version: 1.0.106 [unknown]
+  └ CWD: /var/tmp/probe-grok/work/ctx/ws
+  └ Git root: /var/tmp/probe-grok/work/ctx/ws/
+  └ Project trusted: no
+
+  Project Instructions (5)
+  └ /var/tmp/probe-grok/homes/ctx/.grok/AGENTS.md (global, ~15 tokens)
+  └ /var/tmp/probe-grok/homes/ctx/.grok/rules/r.md (global, ~15 tokens)
+  └ /var/tmp/probe-grok/homes/ctx/.claude/CLAUDE.md (global, ~14 tokens) [claude]
+  └ /var/tmp/probe-grok/homes/ctx/.claude/rules/r.md (global, ~16 tokens) [claude]
+  └ /var/tmp/probe-grok/homes/ctx/.cursor/rules/r.mdc (global, ~16 tokens) [cursor]
+
+  Permissions
+  └ Source: (none)
+  └ 0 loaded, 0 skipped
+
+  Login Policy
+  └ disable_api_key_auth: (unset)
+  └ force_login_team_uuid: (none)
+  └ api_key_auth_disabled: false
+  └ auth_provider_command: (unset)
+  └ auth_provider_label: (unset)
+  └ auth_token_ttl: (unset)
+
+  Skills (2)
+  └ homegrokskill    user
+  └ homeclaudeskill  user [claude]
+
+  Agents (3)
+  └ general-purpose  builtin
+  └ explore          builtin
+  └ plan             builtin
+
+  Plugins (None)
+
+  Marketplaces (None)
+
+  MCP Servers (None)
+  └ see `grok mcp add --help`
+
+  LSP Servers (None)
+
+  Hooks (None)
+
+  Config Sources
+  └ User: (none)
+  └ Project: (none)
+
+  Experiments (None)
+
+  Harness Compatibility
+  └ cursor
+    └ skills     on   (default)
+    └ rules      on   (default)
+    └ agents     on   (default)
+    └ mcps       on   (default)
+    └ hooks      on   (default)
+    └ sessions   on   (default)
+  └ claude
+    └ skills     on   (default)
+    └ rules      on   (default)
+    └ agents     on   (default)
+    └ mcps       on   (default)
+    └ hooks      on   (default)
+    └ sessions   on   (default)
+  └ codex
+    └ sessions   on   (default)

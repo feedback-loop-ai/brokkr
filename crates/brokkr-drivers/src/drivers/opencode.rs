@@ -1,4 +1,9 @@
 //! The provisional opencode driver (decisions 0075, 0150, 0159 and 0160).
+use std::time::Duration;
+
+use brokkr_protocol::process::MonoInstant;
+use serde_json::Value;
+
 use super::version_check::VersionProbeTarget;
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
 use crate::adapters::{self, Invocation};
@@ -12,6 +17,34 @@ use launch::Plan;
 /// opencode joins the MCP server and tool with one underscore.
 pub(crate) fn workspace_tool() -> String {
     format!("{SERVER_NAME}_{TOOL_NAME}")
+}
+
+/// Fixed headroom reserved before the runtime watchdog's kill instant so a
+/// halted subcommand (`--version` or `session export`) can finish killing and
+/// reaping its direct child, settling stderr (up to 100 ms), writing and
+/// flushing the retraction and instance-changed decline checkpoints, and
+/// emitting the refusal `Result` line.
+///
+/// Size: 500 ms = 50 ms stdout poll slice + 100 ms halted stderr settle +
+/// 350 ms margin for child reap, `symlink_metadata`, and stdout flush under
+/// load. Everything ahead of this reserve belongs to the subcommand.
+pub(crate) const WATCHDOG_RESERVE: Duration = Duration::from_millis(500);
+
+/// Decode the engine watchdog's shared absolute `CLOCK_MONOTONIC` deadline
+/// from the opencode driver's `Start.input`, subtracting [`WATCHDOG_RESERVE`]
+/// without sampling any clock or converting through `std::time::Instant`.
+pub(crate) fn attempt_deadline_from_input(input: &Value) -> Option<MonoInstant> {
+    let ms = input
+        .get(brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS)?
+        .as_u64()?;
+    Some(usable_deadline(MonoInstant::from_millis(ms)))
+}
+
+/// Compute the subcommand cutoff on `CLOCK_MONOTONIC` from the shared watchdog
+/// instant, reserving only [`WATCHDOG_RESERVE`] for retraction and checkpoint
+/// flush.
+pub(crate) fn usable_deadline(watchdog: MonoInstant) -> MonoInstant {
+    watchdog.saturating_sub(WATCHDOG_RESERVE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,23 +72,29 @@ impl HarnessDriver for OpencodeDriver {
     }
 
     fn plan_launch(&self, ctx: &LaunchContext<'_>, _probe: bool) -> Result<Plan, DriverError> {
-        Plan::build(ctx, launch::managed_dir()).map_err(|error| masked(error, ctx.bindings))
+        Plan::build(ctx, launch::managed_dir())
+            .map_err(|error| masked(error, &ctx.secrets.current()))
     }
 
     fn pre_spawn_check(&self, plan: &Plan, ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
-        adapters::opencode::check_bindings(ctx.bindings, &plan.env, &plan.pin.key)
-            .map_err(|error| masked(error, ctx.bindings))
+        let bindings = ctx.secrets.current();
+        plan.check_isolation()
+            .map_err(|error| masked(error, &bindings))?;
+        adapters::opencode::check_bindings(&bindings, &plan.env, &plan.pin.key)
+            .map_err(|error| masked(error, &bindings))
     }
 
     fn version_probe_target<'a>(
         &self,
         plan: &'a Plan,
-        _ctx: &'a LaunchContext<'_>,
+        ctx: &'a LaunchContext<'_>,
     ) -> Option<VersionProbeTarget<'a>> {
         Some(VersionProbeTarget::Clean {
             bin: &plan.argv[0],
             workdir: &plan.directory,
             env: &plan.env,
+            args: &launch::INVOCATION_FLAGS,
+            attempt_deadline: attempt_deadline_from_input(ctx.input),
         })
     }
 
@@ -69,8 +108,24 @@ impl HarnessDriver for OpencodeDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        adapters::opencode::invoke(plan, ctx, run.observed_version.take(), run.emit)
-            .map_err(|error| masked(error, ctx.bindings))
+        adapters::opencode::invoke(
+            plan,
+            ctx,
+            run.observed_version.take(),
+            attempt_deadline_from_input(ctx.input),
+            run.emit,
+        )
+        .map_err(|error| masked_turn(error, &ctx.secrets.current()))
+    }
+}
+
+pub(super) fn masked_turn(
+    error: adapters::opencode::TurnError,
+    bindings: &[secret::BoundSecret],
+) -> DriverError {
+    match error {
+        adapters::opencode::TurnError::ConfigWarning => DriverError::OpencodeConfigWarning,
+        other => masked(other, bindings),
     }
 }
 

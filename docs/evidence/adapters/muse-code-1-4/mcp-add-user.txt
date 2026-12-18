@@ -1,0 +1,2 @@
+Added MCP server `sentinel-user` to user settings.
+The change takes effect in new sessions.

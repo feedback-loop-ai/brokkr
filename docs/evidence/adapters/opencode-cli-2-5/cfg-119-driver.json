@@ -1,0 +1,1 @@
+{"enabled_providers":["deepseek"],"provider":{"deepseek":{"options":{"baseURL":"http://127.0.0.1:47040/v1"}}},"instructions":["/var/tmp/probe-opencode2/work/cfg/AGENTS.md"],"permission":{"*":"allow","bash":{"*":"deny","ls *":"allow"},"external_directory":"deny","doom_loop":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny"}},"tools":{"webfetch":false},"snapshot":false}

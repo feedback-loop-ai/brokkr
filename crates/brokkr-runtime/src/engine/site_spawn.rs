@@ -91,27 +91,33 @@ impl SiteSpawn {
         }
     }
 
-    /// Where the driver's extras begin, exactly as the driver will read
-    /// them. The driver's launch starts behind whatever the engine put in
-    /// front of it for the boundary — the box's exec prefix, the network
+    /// The driver's launch slice of `argv`, starting behind whatever the engine
+    /// put in front of it for the boundary — the box's exec prefix, the network
     /// prefix — which composition carries as the leading `hands` segments,
-    /// never found by searching the flattened argv. Its extras follow the
-    /// three-token `<engine> driver <kind>` verb, less an escape `--`
-    /// directly behind the verb, which the driver's trailing-argument
-    /// parser drops; any later `--` is an argument. An argv that ends at
-    /// the verb has none.
-    fn extras_start(&self) -> usize {
+    /// never found by searching the flattened argv. Returns an empty slice when
+    /// `argv` is shorter than the leading `hands` segments.
+    pub(super) fn driver_launch(&self) -> &[String] {
         let launch: usize = self
             .segments
             .iter()
             .take_while(|segment| segment.origin == Origin::Hands)
             .map(|segment| segment.argv.len())
             .sum();
-        let verb = launch + 3;
-        match self.argv.get(verb) {
+        self.argv.get(launch..).unwrap_or_default()
+    }
+
+    /// Where the driver's extras begin, exactly as the driver will read
+    /// them: behind [`Self::driver_launch`]'s three-token `<engine> driver <kind>`
+    /// verb, less an escape `--` directly behind the verb, which the driver's
+    /// trailing-argument parser drops; any later `--` is an argument. An argv
+    /// that ends at the verb has none.
+    fn extras_start(&self) -> usize {
+        let tail = self.driver_launch();
+        let launch = self.argv.len() - tail.len();
+        match tail.get(3) {
             None => self.argv.len(),
-            Some(escape) if escape == "--" => verb + 1,
-            Some(_) => verb,
+            Some(escape) if escape == "--" => launch + 4,
+            Some(_) => launch + 3,
         }
     }
 

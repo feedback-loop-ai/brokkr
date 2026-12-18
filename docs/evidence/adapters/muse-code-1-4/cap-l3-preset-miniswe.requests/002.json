@@ -1,0 +1,241 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-root-session-id",
+  "x-tbh-session-id",
+  "x-tbh-thread-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "main",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "developer",
+    "content": {
+     "elided": "unified diff against requests-shared/developer-message.txt (patch it to get this text)",
+     "chars": 27627,
+     "sha256": "14cea2d21c4ec51adce68125231dca7327bf8554487f587f9773ac227f394740",
+     "diff": [
+      "--- requests-shared/developer-message.txt\n",
+      "+++ this text\n",
+      "@@ -1,3 +1,3 @@\n",
+      " <system-reminder source=\"workspace-identity\">\n",
+      "-Workspace root: /var/tmp/probe-muse/work/cap-tl\n",
+      "+Workspace root: /var/tmp/probe-muse/work/cap-l3\n",
+      " Workspace-relative tool paths resolve against this root.\n",
+      "@@ -8,19 +8,7 @@\n",
+      " - Shell sandbox: on.\n",
+      "-- Workspace trust: untrusted \u2014 project-local instructions, skills, and hooks are not loaded.\n",
+      "+- Workspace trust: trusted \u2014 project-local instructions, skills, and hooks are eligible to load.\n",
+      " The bypass flags --disable-approval, --disable-sandbox, and --yolo (both bypasses plus workspace trust) are fixed at launch; a restart changes them.\n",
+      " \n",
+      "-<system-reminder source=\"workflow-choice\">\n",
+      "-Use the `muse.workflow` tool as the first execution tool only for clearly workflow-scale work: large reviews, migrations, research, multi-step plans, or work that should be split across focused agents. If the task would benefit from Workflow but is not clearly workflow-scale, do not call `muse.workflow` and do not silently skip it; explain that Workflow could help, estimate the likely extra agent/token/time cost, and ask the user before starting one. Explicit requests to use a workflow or write/run a workflow script should call `muse.workflow` first even when the workspace is tiny or small, unless the user explicitly opts out; migrations or focused-worker requests should call `muse.workflow` before repo discovery, with unknown repo or module shape discovered by workflow child agents. An earlier workflow request in this conversation does not set the scale of later asks: judge each new ask on its own size, and for a small follow-up prefer a small workflow or one normal turn (ask if unsure). If another skill also matches a clearly workflow-scale prompt, it does not replace `muse.workflow` for split-agent work; the adjacent cookbook separately controls whether `workflow-authoring` is read once before scripting. If the prompt says \"if appropriate\", asks for a quick look or brief review, names a small two-file scope, or otherwise may be handled by one normal turn, assess scope with normal muse.read_file/muse.search/muse.bash tools first and skip `muse.workflow` when one normal turn can handle it. The phrase \"if appropriate\" is not permission to use `muse.workflow`. For small two-file reviews, start with normal muse.read_file/muse.search/muse.bash tools; do not call `muse.workflow` first unless the user explicitly says to use a workflow. For a new run, put a small inline `script` and use the host API, for example: `export default async function workflow(host) { const result = await host.agent({ input: \"review correctness and highest-risk issues\" }); return { result }; }`; the runtime pins host API v1, persists that source, and returns an editable `scriptPath`. When durable recovery context names an interrupted run, inspect or edit that returned file and call `muse.workflow` with `scriptPath` plus the same-session `resumeFromRunId`; never invent a run id or resume a still-live owner task. For multiple child results, use a synthesis host.agent child and return the complete parent report directly, including text/data, separate notes and named gaps; keep refs nested. A legacy output_ref names one child result ref, never joined, concatenated, array, or map() refs. Never slice the serialized report. Do not use `muse.workflow` for quick look or brief review prompts, routine questions, small edits, small two-file reviews one normal turn can handle, or other tasks one normal turn can handle. Do not call muse.read_memory, muse.add_memory, muse.edit_memory, or muse.get_goal before `muse.workflow` for clearly workflow-scale prompts; workflow child agents should do needed memory, goal, file, git diff, and repo discovery; for a review of an already-identified change, the parent takes stock of its files and size first and sizes the workflow to that list. Do not search the workspace or external sources for workflow docs, host API examples, or repo structure before calling `muse.workflow` for clearly workflow-scale requests; use only the optional `workflow-authoring` read and current Workflow ToolSpec for the API shape. The workflow tool executes immediately when called; there is no separate confirmation step. A launch ends your turn right away while the workflow runs in the background, so nothing you write after the call reaches the user in this turn. Put your reply to the user before the `muse.workflow` call, in the same response, and keep it short: say what you are starting and give any answer you already have; never state results the workflow has not produced.\n",
+      "-</system-reminder>\n",
+      "-\n",
+      "-<system-reminder source=\"workflow-cookbook\">\n",
+      "-Use only the active Workflow API V1 ToolSpec for syntax and lifecycle. A fixed batch count never proves completion. Discovery pointers are not inspected evidence when the relevant body is readable. Require each research child to open every implementation or test body it cites before it submits its result when readable; search and grep output only locate candidates. Back every assigned claim with inspected evidence or name it as unresolved. Disclose omitted scope when caller, capacity, sampling, top-N, no-retry, or runtime-budget boundaries stop the work. Preserve compact evidence, provenance refs, and every unresolved item in synthesis. If `workflow-authoring` is available, call `muse.read_skill` exactly once per parent session before the first non-trivial Workflow; after it succeeds, reuse that result and do not reload the skill after validation errors or for later `muse.workflow` calls, retries, or resumes. Otherwise continue from this kernel and the active Workflow ToolSpec.\n",
+      "-</system-reminder>\n",
+      "-\n",
+      "-Reviewed Agent Definition catalog for this run. Use an exact listed id:\n",
+      "-- general-purpose\n",
+      "-- workflow-subagent\n",
+      "-\n",
+      " <system-reminder source=\"skills\">\n",
+      "-Muse Code loaded available skills at session open. These are summaries only. To load one skill's full instructions, call the muse.read_skill tool with the skill's id or path from this catalog \u2014 do not read the path with muse.read_file. A plugin:// or bundled:// path is a display locator, not a file muse.read_file can open.\n",
+      "+Muse Code loaded available skills at session open. These are summaries only. To load one skill's full instructions, call the muse.read_skill tool with the skill's id or path from this catalog \u2014 do not open the path as a file. A plugin:// or bundled:// path is a display locator, not a file path.\n",
+      " \n",
+      "@@ -146,4 +134,4 @@\n",
+      " <system-reminder source=\"session-identity\">\n",
+      "-Current session id: 01a269f1-4a4f-7e42-a80f-c3a4d019a171\n",
+      "-Current session log: /var/tmp/probe-muse/homes/cap/.local/share/muse/sessions/2026/12/12/01a269f1-4a4f-7e42-a80f-c3a4d019a171/session.jsonl\n",
+      "+Current session id: 01a269fe-b9aa-7680-92e9-c9dc7d5c5f8a\n",
+      "+Current session log: /var/tmp/probe-muse/homes/cap/.local/share/muse/sessions/2026/12/12/01a269fe-b9aa-7680-92e9-c9dc7d5c5f8a/session.jsonl\n",
+      " Usual session log pattern: ${XDG_DATA_HOME:-$HOME/.local/share}/muse/sessions/YYYY/MM/DD/SESSION_ID/session.jsonl\n",
+      "@@ -152,5 +140,5 @@\n",
+      " \n",
+      "-Sandbox is enabled for shell tools (bash, bash_input). The filesystem is readable. Writes are allowed under:\n",
+      "-- workspace root: /var/tmp/probe-muse/work/cap-tl\n",
+      "-- runtime temp root: /var/tmp/probe-muse/homes/cap/tmp/muse-shell-sandbox-9c7fc1e0-4207-4c06-b872-7de34dc4f440, and the per-session POSIX shm dir (/dev/shm, Linux only)\n",
+      "+Sandbox is enabled for shell tools (bash). The filesystem is readable. Writes are allowed under:\n",
+      "+- workspace root: /var/tmp/probe-muse/work/cap-l3\n",
+      "+- runtime temp root: /var/tmp/probe-muse/homes/cap/tmp/muse-shell-sandbox-8f4a4e38-835b-427a-b39e-938df7dc9e78, and the per-session POSIX shm dir (/dev/shm, Linux only)\n",
+      " - /tmp: full subtree is readable and writable\n",
+      "@@ -159,15 +147,2 @@\n",
+      " \n",
+      "-Linux proxy-only sessions run each command in a private network namespace: ports a background command binds are reachable only inside its own launch, never from the host browser or a later tool call; re-run with `--sandbox-network enabled` to serve the host.\n",
+      "-\n",
+      "-<system-reminder source=\"memory-snapshot\">\n",
+      "-Memory snapshot for this run. This snapshot is fixed for this run and may be stale after memory writes. Use read_memory for live memory or topic details.\n",
+      "-\n",
+      "-Use persistent memory when the user asks you to remember something, or when you learn a clear, lasting preference or correction that will help in future sessions.\n",
+      "-\n",
+      "-Save concise, verified notes with add_memory. It creates missing files, so an empty store needs no initialization. Use personal for preferences across projects and personal_project for project-specific notes. Read existing notes to avoid duplicates; use edit_memory for outdated facts. Keep MEMORY.md brief and link to longer notes.\n",
+      "-\n",
+      "-To bootstrap from local Claude Code or Codex memories, use read_skill to load bundled:migrate and follow its guidance for locating and importing relevant notes.\n",
+      "-\n",
+      "-Do not save temporary task progress, guesses, secrets, or facts readily available in the repository. Current user instructions override saved notes. If nothing durable was learned, no memory call is needed.\n",
+      "-\n",
+      "-</system-reminder>",
+      "+Linux proxy-only sessions run each command in a private network namespace: ports a background command binds are reachable only inside its own launch, never from the host browser or a later tool call; re-run with `--sandbox-network enabled` to serve the host."
+     ]
+    }
+   },
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Reply READY."
+   }
+  ],
+  "instructions": "You are a helpful assistant that can interact with a computer.",
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": [
+   {
+    "type": "namespace",
+    "name": "muse",
+    "description": "Muse Code tool set.",
+    "tools": [
+     {
+      "type": "function",
+      "name": "bash",
+      "description": "Execute a bash command",
+      "parameters": {
+       "additionalProperties": false,
+       "properties": {
+        "command": {
+         "description": "The bash command to execute",
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "read_skill",
+      "description": "Read one available SKILL.md body as a tool result.",
+      "parameters": {
+       "additionalProperties": false,
+       "properties": {
+        "name": {
+         "description": "Skill name, id, or display path from the skills catalog.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "snooze_reminder",
+      "description": "Temporarily suppress matching async reminder notifications.",
+      "parameters": {
+       "additionalProperties": false,
+       "properties": {
+        "duration_steps": {
+         "description": "Number of model request steps to suppress matching reminders.",
+         "maximum": 32,
+         "minimum": 1,
+         "type": "integer"
+        },
+        "reminder_kind": {
+         "description": "The kind attribute from the <system-reminder> notification to suppress (e.g. 'skill', 'memory'). This is NOT the agent id.",
+         "type": "string"
+        },
+        "subject_key": {
+         "description": "Optional narrower subject key to suppress.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "reminder_kind",
+        "duration_steps"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     },
+     {
+      "type": "function",
+      "name": "write_todos",
+      "description": "Records the task's todo plan, which the user sees as live progress. Call it at the start of any task with three or more distinct steps, then update it as each step finishes. Always send the full list; keep exactly one item in_progress. Skip it for trivial single-step tasks. When the task names stages or phases, give each named stage its own item \u2014 never fold a named stage into another item or drop it. When a reported problem could sit in more than one place in the code and the report does not say where it was seen, add an item before the first edit to find out which one the user means from their own recent work: their open changes and tasks, and the candidate files' history on the code host, which a shallow local clone lacks. An item that fixes every candidate does not answer it. Tool output that proves a stage or step finished, such as a check showing a queued change landed, counts as that step finishing: advance it here before more work and before your final report, instead of only describing it as done in prose.",
+      "parameters": {
+       "additionalProperties": false,
+       "properties": {
+        "todos": {
+         "items": {
+          "additionalProperties": false,
+          "properties": {
+           "status": {
+            "enum": [
+             "pending",
+             "in_progress",
+             "completed",
+             "cancelled"
+            ],
+            "type": "string"
+           },
+           "text": {
+            "description": "Todo item text.",
+            "type": "string"
+           }
+          },
+          "required": [
+           "text",
+           "status"
+          ],
+          "type": "object"
+         },
+         "type": "array"
+        }
+       },
+       "required": [
+        "todos"
+       ],
+       "type": "object"
+      },
+      "strict": false
+     }
+    ]
+   }
+  ],
+  "reasoning": {
+   "effort": "high",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:main:01a269fe-b9aa-7680-92e9-c9dc7d5c5f8a",
+  "stream": true
+ }
+}

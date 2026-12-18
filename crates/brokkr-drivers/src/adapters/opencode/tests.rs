@@ -5,7 +5,7 @@ use crate::drivers::opencode::launch::{tests::boxed_input, tests::plan_in, Pin};
 macro_rules! record {
     ($name:literal, $ext:literal) => {
         crate::drivers::tests::helpers::cached_adapter_recording!(
-            "../../docs/evidence/adapters/opencode-cli-1-19",
+            "../../docs/evidence/adapters/opencode-cli-2-5",
             concat!($name, ".", $ext)
         )
     };
@@ -16,20 +16,20 @@ mod invocation;
 const FLASH: &str = "deepseek/deepseek-flash";
 pub(crate) const QWEN: &str = "alibaba-token-plan/qwen4-max";
 const GLM: &str = "alibaba-token-plan/glm-5.4";
-const SESSION: &str = "ses_d9fd5b642ffexUjTKfosNJTGQB";
+pub(crate) const SESSION: &str = "ses_d93c3792cffeO5ZPwhi5fL97pq";
 
 pub(crate) fn stream() -> &'static str {
     record!("pin-qwen4max-high", "ndjson")
 }
 
 pub(crate) fn exported() -> &'static str {
-    record!("pin-export-qwen4max", "ndjson")
+    record!("pin-export-qwen4max", "json")
 }
 
 fn record_kept_target(root: &std::path::Path, cold: &Plan, input: &mut Value) {
     std::fs::write(&cold.env["OPENCODE_DB"], "").unwrap();
     let mut export: Value = serde_json::from_str(exported()).unwrap();
-    export["info"]["directory"] = json!(root);
+    export["info"]["location"]["directory"] = json!(root);
     cold.store
         .publish(&serde_json::to_vec(&export).unwrap())
         .unwrap();
@@ -114,10 +114,10 @@ fn recorded_ready_turns_end_on_stop() {
             record!("stdin-prompt-turn", "ndjson"),
             FLASH,
             "high",
-            "STDIN-OK",
+            "READY",
         ),
         (
-            record!("pin-deepseek-flash-high", "ndjson"),
+            record!("named-model-deepseek-flash-high", "ndjson"),
             FLASH,
             "high",
             "READY",
@@ -132,7 +132,7 @@ fn recorded_ready_turns_end_on_stop() {
     ] {
         let pin = pin(model, effort);
         let turn = fold(rows, &pin, &mut |_| {}).unwrap();
-        turn.ended(0, b"").unwrap();
+        turn.ended(0).unwrap();
         let invocation = answer(turn, &pin, &[]);
         assert_eq!(invocation.answer, Some(json!(response)));
         if model == FLASH {
@@ -144,20 +144,57 @@ fn recorded_ready_turns_end_on_stop() {
 }
 
 #[test]
+fn recorded_qwen_usage_keeps_cache_writes_separate_and_counts_reasoning_in_output() {
+    let pin = pin(QWEN, "high");
+    let turn = fold(stream(), &pin, &mut |_| {}).unwrap();
+    let meta = answer(turn, &pin, &[]).session_meta;
+    assert_eq!(meta["input_tokens"], 6);
+    assert_eq!(meta["output_tokens"], 94);
+    assert_eq!(meta["reasoning_output_tokens"], 91);
+    assert_eq!(meta["cache_read_tokens"], 0);
+    assert_eq!(meta["cache_write_tokens"], 2718);
+    assert_eq!(meta.get("total_cost_usd"), None);
+}
+
+#[test]
+fn cache_writes_alone_do_not_count_towards_the_zero_usage_cost_check() {
+    let row = json!({
+        "type": "step_finish", "sessionID": SESSION, "part": {
+            "reason": "stop", "cost": 0.0,
+            "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 5}},
+        },
+    });
+    let pin = pin(QWEN, "high");
+    let turn = fold(&row.to_string(), &pin, &mut |_| {}).unwrap();
+    let meta = answer(turn, &pin, &[]).session_meta;
+    assert_eq!(meta["input_tokens"], 0);
+    assert_eq!(meta["output_tokens"], 0);
+    assert_eq!(meta["cache_write_tokens"], 5);
+    assert_eq!(meta["total_cost_usd"], 0.0);
+}
+
+#[test]
 fn recorded_boxed_turns_fold_hands_and_refused_native_calls() {
     let hands = [("brokkr-hands_workspace_exec", "completed")];
-    let refused = [("bash", "error"), ("write", "error"), ("webfetch", "error")];
+    let refused = [
+        ("shell", "error"),
+        ("write", "error"),
+        ("webfetch", "error"),
+        ("execute", "error"),
+    ];
     for (rows, model, effort, calls, text) in [
         (
-            record!("l3-hands-call", "ndjson"), FLASH, "high", hands.as_slice(),
-            "hello-from-hands\n/var/tmp/probe-opencode/work/l3-ws".to_owned(),
-        ),
-        (
-            record!("l3-hands-qwen4max", "ndjson"), QWEN, "low", hands.as_slice(), "2".into(),
+            record!("l3-scripted-hands-call", "ndjson"), FLASH, "high", hands.as_slice(),
+            "TOOL RESULTS: exit=0\nstdout:\n/var/tmp/probe-opencode2/work/l3-scripted-hands-call\n\nstderr:\n".to_owned(),
         ),
         (
             record!("l3-scripted-native-slip", "ndjson"), FLASH, "high", refused.as_slice(),
-            format!("TOOL RESULTS: {}", ["Model tried to call unavailable tool 'invalid'. Available tools: brokkr-hands_workspace_exec."; 3].join(" | ")),
+            format!("TOOL RESULTS: {}", ["shell", "write", "webfetch", "execute"]
+                .map(|tool| json!({"error":{"type":"tool.execution","message":format!("No tool named \"{tool}\" is currently available. Please use a tool from the available tool list.")},"content":[]}))
+                .map(|value| {
+                    let message = value["error"]["message"].to_string();
+                    format!(r#"{{"error":{{"type":"tool.execution","message":{message}}},"content":[]}}"#)
+                }).join(" | ")),
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -177,7 +214,7 @@ fn recorded_boxed_turns_fold_hands_and_refused_native_calls() {
                 tools.push(event.row.clone());
             }
         }).unwrap();
-        turn.ended(0, b"").unwrap();
+        turn.ended(0).unwrap();
         let expected: Vec<_> = calls.iter().map(|(tool, status)| {
             json!({"step":"seat-turn", "tool": tool, "status": status})
         }).collect();
@@ -191,11 +228,15 @@ fn recorded_tool_turns_keep_completed_and_denied_calls() {
     for (rows, expected) in [
         (
             record!("tools-turn", "ndjson"),
-            &[("write", "completed"), ("bash", "completed")][..],
+            &[("write", "completed"), ("shell", "completed")][..],
         ),
         (
             record!("pin-l1-seat-shape", "ndjson"),
-            &[("bash", "completed"), ("bash", "error"), ("read", "error")][..],
+            &[
+                ("shell", "error"),
+                ("read", "error"),
+                ("shell", "completed"),
+            ][..],
         ),
     ] {
         let mut tools = Vec::new();
@@ -213,44 +254,34 @@ fn recorded_tool_turns_keep_completed_and_denied_calls() {
                 .map(|(tool, status)| (json!(tool), json!(status)))
                 .collect::<Vec<_>>()
         );
-        turn.ended(0, b"").unwrap();
+        turn.ended(0).unwrap();
         if expected.len() == 3 {
-            assert!(turn.answer.starts_with("House word: MARLIN."));
+            assert!(turn.answer.ends_with("**MARLIN**."));
             let record = answer(turn, &pin, &[]).session_meta;
-            assert_eq!(record["input_tokens"], 30918);
-            assert_eq!(record["output_tokens"], 161);
-            assert_eq!(record["reasoning_output_tokens"], 212);
-            assert_eq!(record["cache_read_tokens"], 29952);
+            assert_eq!(record["input_tokens"], 5920);
+            assert_eq!(record["output_tokens"], 242);
+            assert_eq!(record["reasoning_output_tokens"], 0);
+            assert_eq!(record["cache_read_tokens"], 3072);
         }
     }
 }
 
 #[test]
 fn final_tool_calls_and_auto_rejected_stderr_each_refuse() {
-    for (rows, stderr) in [
-        (
-            record!("denied-command-ask", "ndjson"),
-            record!("denied-command-ask", "stderr"),
-        ),
-        (
-            record!("ext-read-default", "ndjson"),
-            record!("ext-read-default", "stderr"),
-        ),
-    ] {
-        let pin = pin(FLASH, "high");
-        let turn = fold(rows, &pin, &mut |_| {}).unwrap();
-        for evidence in [stderr.as_bytes(), b""] {
-            assert!(matches!(
-                turn.ended(0, evidence),
-                Err(TurnError::SoftDenial)
-            ));
-        }
-        let stopped = fold(record!("tool-less-turn", "ndjson"), &pin, &mut |_| {}).unwrap();
-        assert!(matches!(
-            stopped.ended(0, stderr.as_bytes()),
-            Err(TurnError::SoftDenial)
-        ));
-    }
+    let pin = pin(FLASH, "high");
+    let rows = record!("denied-command-ask", "ndjson");
+    let stderr = record!("denied-command-ask", "stderr");
+    fold(rows, &pin, &mut |_| {}).unwrap().ended(0).unwrap();
+    assert!(matches!(
+        check_logs(stderr.as_bytes(), false),
+        Err(TurnError::SoftDenial)
+    ));
+    let last_tool = rows
+        .lines()
+        .find(|row| row.contains(r#""reason":"tool-calls""#))
+        .unwrap();
+    let turn = fold(last_tool, &pin, &mut |_| {}).unwrap();
+    assert!(matches!(turn.ended(0), Err(TurnError::SoftDenial)));
 }
 
 #[test]
@@ -260,11 +291,15 @@ fn provider_errors_omit_echoed_secrets_and_name_missing_credentials() {
         .err()
         .unwrap();
     assert!(
-        matches!(&refusal, TurnError::Provider { name, status: Some(401) } if name == "APIError")
+        matches!(&refusal, TurnError::Provider { name, status: Some(401) } if name == "provider.auth")
     );
-    assert_eq!(refusal.to_string(), "opencode reported APIError (HTTP 401)");
+    assert_eq!(
+        refusal.to_string(),
+        "opencode reported provider.auth (HTTP 401)"
+    );
     for rows in [
         record!("unknown-model", "ndjson"),
+        record!("unknown-provider", "ndjson"),
         record!("no-key-named", "ndjson"),
     ] {
         let refusal = fold(rows, &pin, &mut |_| {}).err().unwrap();
@@ -276,25 +311,16 @@ fn provider_errors_omit_echoed_secrets_and_name_missing_credentials() {
 #[test]
 fn launch_exits_and_interrupted_streams_never_answer() {
     let pin = pin(FLASH, "high");
-    for (rows, stderr) in [
-        (record!("bad-flag", "ndjson"), record!("bad-flag", "stderr")),
-        (
-            record!("invalid-config-content", "ndjson"),
-            record!("invalid-config-content", "stderr"),
-        ),
-        (
-            record!("empty-prompt", "ndjson"),
-            record!("empty-prompt", "stderr"),
-        ),
-    ] {
-        let turn = fold(rows, &pin, &mut |_| {}).unwrap();
-        assert!(matches!(
-            turn.ended(1, stderr.as_bytes()),
-            Err(TurnError::Exit(1))
-        ));
-    }
+    assert!(matches!(
+        fold(record!("bad-flag", "txt"), &pin, &mut |_| {}),
+        Err(TurnError::Row)
+    ));
+    assert!(
+        matches!(fold(record!("empty-prompt", "ndjson"), &pin, &mut |_| {}), Err(TurnError::Provider { name, status: None }) if name == "unknown")
+    );
+    assert!(matches!(Fold::default().ended(1), Err(TurnError::Exit(1))));
     let turn = fold(record!("killed-turn", "ndjson"), &pin, &mut |_| {}).unwrap();
-    assert!(matches!(turn.ended(0, b""), Err(TurnError::Incomplete)));
+    assert!(matches!(turn.ended(0), Err(TurnError::Incomplete)));
 }
 
 #[test]
@@ -318,7 +344,7 @@ fn export_confirms_the_session_model_and_every_assistant_effort() {
         Err(TurnError::ExportSession)
     ));
     let mut edited: Value = serde_json::from_str(exported()).unwrap();
-    edited["messages"][1]["info"]["variant"] = json!("low");
+    edited["messages"][1]["model"]["variant"] = json!("low");
     assert!(
         matches!(verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
         Err(TurnError::Substitution { expected, served }) if expected == format!("{QWEN} (high)") && served == format!("{QWEN} (low)"))
@@ -329,10 +355,10 @@ fn export_confirms_the_session_model_and_every_assistant_effort() {
 fn stream_rows_bind_their_identity_and_only_a_last_stop_settles() {
     let rows = record!("tool-less-turn", "ndjson");
     let pin = pin(FLASH, "high");
-    let id = "ses_d9ffcbc67ffe72EBkTVJ6Imp7z";
+    let id = "ses_d94cafc0fffe002WeJU16XXHeG";
     let unknown = format!("{rows}{{\"type\":\"future\",\"sessionID\":\"{id}\"}}");
     let turn = fold(&unknown, &pin, &mut |_| {}).unwrap();
-    assert!(matches!(turn.ended(0, b""), Err(TurnError::Incomplete)));
+    assert!(matches!(turn.ended(0), Err(TurnError::Incomplete)));
     let flag_like = r#"{"type":"step_start","sessionID":"--version"}"#;
     assert!(matches!(
         fold(flag_like, &pin, &mut |_| {}),
@@ -353,21 +379,68 @@ fn stream_rows_bind_their_identity_and_only_a_last_stop_settles() {
 fn export_refuses_a_substituted_provider_invalid_identity_and_no_assistant() {
     let high = pin(QWEN, "high");
     let mut edited: Value = serde_json::from_str(exported()).unwrap();
-    edited["messages"][1]["info"]["providerID"] = json!("deepseek");
+    edited["messages"][1]["model"]["providerID"] = json!("deepseek");
     assert!(matches!(
         verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
         Err(TurnError::Substitution { expected, served })
             if expected == format!("{QWEN} (high)") && served == "deepseek/qwen4-max (high)"
     ));
-    edited["messages"][1]["info"]["providerID"] = json!("bad/provider");
+    edited["messages"][1]["model"]["providerID"] = json!("bad/provider");
     assert!(matches!(
         verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
         Err(TurnError::Export)
+    ));
+    let mut switched: Value = serde_json::from_str(exported()).unwrap();
+    let mut other_model = switched["messages"][1]["model"].clone();
+    other_model["variant"] = json!("low");
+    switched["messages"].as_array_mut().unwrap().push(json!({
+        "id": "msg_switched", "type": "model-switched", "model": other_model
+    }));
+    assert!(matches!(
+        verify_export(&serde_json::to_vec(&switched).unwrap(), SESSION, &high),
+        Err(TurnError::Substitution { served, .. }) if served == format!("{QWEN} (low)")
     ));
     edited["messages"].as_array_mut().unwrap().truncate(1);
     assert!(matches!(
         verify_export(&serde_json::to_vec(&edited).unwrap(), SESSION, &high),
         Err(TurnError::Export)
+    ));
+
+    // Recorded no-model export deserializes cleanly and refuses with ExportModel at verify_pin.
+    let no_model_raw = record!("export-key-no-model", "json");
+    let no_model_val: Value = serde_json::from_str(no_model_raw).unwrap();
+    assert!(no_model_val["info"].get("model").is_none());
+    assert!(no_model_val["info"].get("directory").is_none());
+    let no_model_id = no_model_val["info"]["id"].as_str().unwrap();
+    assert!(matches!(
+        verify_export(no_model_raw.as_bytes(), no_model_id, &high),
+        Err(TurnError::ExportModel)
+    ));
+    let mut missing_variant: Value = serde_json::from_str(exported()).unwrap();
+    missing_variant["info"]["model"]
+        .as_object_mut()
+        .unwrap()
+        .remove("variant");
+    assert!(matches!(
+        verify_export(
+            &serde_json::to_vec(&missing_variant).unwrap(),
+            SESSION,
+            &high
+        ),
+        Err(TurnError::ExportModel)
+    ));
+    let mut missing_msg_model: Value = serde_json::from_str(exported()).unwrap();
+    missing_msg_model["messages"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("model");
+    assert!(matches!(
+        verify_export(
+            &serde_json::to_vec(&missing_msg_model).unwrap(),
+            SESSION,
+            &high
+        ),
+        Err(TurnError::ExportModel)
     ));
 }
 
@@ -381,7 +454,7 @@ fn provider_errors_with_unrecognised_messages_or_unsafe_names_still_refuse() {
         let row = json!({
             "type": "error",
             "sessionID": SESSION,
-            "error": {"name": name, "data": {"message": "a different error"}}
+            "error": {"type": name, "message": "a different error"}
         });
         assert!(matches!(
             fold(&row.to_string(), &pin, &mut |_| {}),
@@ -396,7 +469,7 @@ fn an_overflowing_cost_sum_is_unreported() {
     let row = json!({
         "type": "step_finish", "sessionID": SESSION, "part": {
             "reason": "stop", "cost": 1.0e308,
-            "tokens": {"total": 0.0, "input": 0.0, "output": 0.0, "reasoning": 0.0,
+            "tokens": {"input": 0.0, "output": 0.0, "reasoning": 0.0,
                        "cache": {"read": 0.0, "write": 0.0}}
         }
     });
@@ -409,7 +482,7 @@ fn an_overflowing_cost_sum_is_unreported() {
 }
 
 #[test]
-fn opencode_has_no_reconstructed_serving_command() {
+fn staged_model_drivers_report_their_unmodelled_serving_shape() {
     use crate::adapter_data::ServingShape;
     use crate::native_controls::{Composed, RebuildRefusal, Serving};
 
@@ -417,21 +490,22 @@ fn opencode_has_no_reconstructed_serving_command() {
         extra: Vec::new(),
         managed: Vec::new(),
     };
-    assert_eq!(
-        crate::adapters::serving_command(
-            ServingShape::Opencode,
-            &Serving::default(),
-            &composed,
-            None
-        ),
-        Err(RebuildRefusal::UnmodelledOpencode)
-    );
+    for (shape, refusal) in [
+        (ServingShape::Opencode, RebuildRefusal::UnmodelledOpencode),
+        (ServingShape::Muse, RebuildRefusal::UnmodelledMuse),
+    ] {
+        assert_eq!(
+            crate::adapters::serving_command(shape, &Serving::default(), &composed, None),
+            Err(refusal)
+        );
+    }
 }
 
-const RESUME_ID: &str = "ses_d9fec988dffegkFyftU7NRmQvj";
-fn history_export(count: usize) -> Value {
+pub(super) const RESUME_ID: &str = "ses_d93c7d09dffeMItcDPT6eIL1Pc";
+pub(super) fn history_export(count: usize) -> Value {
     let mut export: Value =
-        serde_json::from_str(record!("session-export-resumed", "ndjson")).unwrap();
+        serde_json::from_str(record!("session-export-resumed", "json")).unwrap();
+    export["info"]["model"] = export["messages"][1]["model"].clone();
     export["messages"].as_array_mut().unwrap().truncate(count);
     export
 }
@@ -442,17 +516,20 @@ fn read_history(value: &Value) -> Result<export::Export, TurnError> {
 
 #[test]
 fn recorded_opencode_cold_requires_stable_session_and_export() {
-    let mut default = pin(FLASH, "high");
-    default.effort = "default".into();
+    let default = pin(FLASH, "low");
     let rows = record!("resume-cold", "ndjson");
     let cold = fold(rows, &default, &mut |_| {}).unwrap();
-    cold.ended(0, b"").unwrap();
+    cold.ended(0).unwrap();
     assert_eq!(cold.session, RESUME_ID);
-    let mut bytes = history_export(2);
+    let mut bytes = history_export(3);
     let export = read_history(&bytes).unwrap();
     export.verify_pin(&default).unwrap();
     export
-        .verify_turn(export.directory(), None, cold.finished_part.as_ref())
+        .verify_turn(
+            export.directory().unwrap(),
+            None,
+            cold.finished_message.as_deref(),
+        )
         .unwrap();
 
     let different = rows.replacen(RESUME_ID, "ses_other", 1);
@@ -469,48 +546,52 @@ fn recorded_opencode_cold_requires_stable_session_and_export() {
 
 #[test]
 fn recorded_opencode_warm_requires_appended_turn_and_served_pin() {
-    let mut default = pin(FLASH, "high");
-    default.effort = "default".into();
+    let default = pin(FLASH, "low");
     let warm = fold(record!("resume-warm", "ndjson"), &default, &mut |_| {}).unwrap();
     let exit: i32 = record!("resume-warm", "exit").trim().parse().unwrap();
-    warm.ended(exit, b"").unwrap();
+    warm.ended(exit).unwrap();
     assert_eq!(warm.session, RESUME_ID);
     assert_eq!(warm.answer, "PELICAN");
-    let before = read_history(&history_export(2)).unwrap();
-    let mut bytes = history_export(4);
+    let before = read_history(&history_export(3)).unwrap();
+    let mut bytes = history_export(6);
     let after = read_history(&bytes).unwrap();
     after.verify_pin(&default).unwrap();
     let verify = |export: &export::Export| {
         export.verify_turn(
-            before.directory(),
+            before.directory().unwrap(),
             Some(&before),
-            warm.finished_part.as_ref(),
+            warm.finished_message.as_deref(),
         )
     };
     verify(&after).unwrap();
+    let empty = read_history(&history_export(0)).unwrap();
+    assert!(matches!(
+        after.require_history(&empty),
+        Err(TurnError::ExportHistory)
+    ));
     assert!(matches!(verify(&before), Err(TurnError::ExportTurn)));
     assert!(matches!(
-        verify(&read_history(&history_export(1)).unwrap()),
-        Err(TurnError::ExportTurn)
+        verify(&read_history(&history_export(2)).unwrap()),
+        Err(TurnError::ExportHistory)
     ));
     assert!(matches!(
         after.verify_turn(
-            before.directory(),
+            before.directory().unwrap(),
             Some(&after),
-            warm.finished_part.as_ref()
+            warm.finished_message.as_deref()
         ),
         Err(TurnError::ExportTurn)
     ));
-    bytes["info"]["directory"] = json!("/elsewhere");
+    bytes["info"]["location"]["directory"] = json!("/elsewhere");
     assert!(matches!(
         verify(&read_history(&bytes).unwrap()),
         Err(TurnError::ExportDirectory)
     ));
-    bytes["messages"][3]["info"]["variant"] = json!("low");
+    bytes["messages"][4]["model"]["variant"] = json!("high");
     assert!(matches!(
         read_history(&bytes).unwrap().verify_pin(&default),
         Err(TurnError::Substitution { expected, served })
-            if expected == "deepseek/deepseek-flash (default)" && served == "deepseek/deepseek-flash (low)"
+            if expected == "deepseek/deepseek-flash (low)" && served == "deepseek/deepseek-flash (high)"
     ));
 }
 
@@ -525,16 +606,6 @@ fn recorded_opencode_fork_refuses_the_offered_root() {
         .lines()
         .try_for_each(|row| fold.read(row.as_bytes(), &pin, &mut |_| {}));
     assert!(matches!(read, Err(TurnError::OfferedSession)));
-}
-
-#[test]
-fn recorded_export_refuses_another_session_in_one_message() {
-    let mut export = history_export(2);
-    export["messages"][1]["info"]["sessionID"] = json!("ses_other");
-    assert!(matches!(
-        read_history(&export),
-        Err(TurnError::ExportSession)
-    ));
 }
 
 #[test]
@@ -559,7 +630,7 @@ fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
             "instance-changed",
         ),
         (
-            Decline::instance_changed(TurnError::UnknownSession(RESUME_ID.into())),
+            Decline::instance_changed(TurnError::ExportHistory),
             "instance-changed",
         ),
     ] {
@@ -598,25 +669,25 @@ fn opencode_export_refuses_rewritten_history_and_recycled_finish_ids() {
         &mut |_| {},
     )
     .unwrap();
-    let mut history = history_export(2);
+    let mut history = history_export(3);
     let before = read_history(&history).unwrap();
-    let mut bytes = history_export(4);
+    let mut bytes = history_export(6);
     let verify = |bytes: &Value, before: &export::Export| {
         read_history(bytes).unwrap().verify_turn(
-            before.directory(),
+            before.directory().unwrap(),
             Some(before),
-            warm.finished_part.as_ref(),
+            warm.finished_message.as_deref(),
         )
     };
 
-    bytes["messages"][0]["info"]["id"] = json!("rewritten");
+    bytes["messages"][0]["text"] = json!("rewritten");
     assert!(matches!(
         verify(&bytes, &before),
-        Err(TurnError::ExportTurn)
+        Err(TurnError::ExportHistory)
     ));
 
-    history["messages"][0]["info"]["id"] = bytes["messages"][3]["info"]["id"].clone();
-    bytes["messages"][0]["info"]["id"] = history["messages"][0]["info"]["id"].clone();
+    history["messages"][0]["id"] = bytes["messages"][4]["id"].clone();
+    bytes["messages"][0] = history["messages"][0].clone();
     assert!(matches!(
         verify(&bytes, &read_history(&history).unwrap()),
         Err(TurnError::ExportTurn)
@@ -631,13 +702,13 @@ fn opencode_export_requires_appended_assistant_rows_and_the_streamed_finish() {
         &mut |_| {},
     )
     .unwrap();
-    let before = read_history(&history_export(2)).unwrap();
-    let bytes = history_export(4);
+    let before = read_history(&history_export(3)).unwrap();
+    let bytes = history_export(6);
     let verify = |bytes: &Value| {
         read_history(bytes).unwrap().verify_turn(
-            before.directory(),
+            before.directory().unwrap(),
             Some(&before),
-            warm.finished_part.as_ref(),
+            warm.finished_message.as_deref(),
         )
     };
     verify(&bytes).unwrap();
@@ -646,20 +717,29 @@ fn opencode_export_requires_appended_assistant_rows_and_the_streamed_finish() {
     another_user["messages"]
         .as_array_mut()
         .unwrap()
-        .insert(3, bytes["messages"][2].clone());
+        .insert(4, bytes["messages"][3].clone());
     assert!(matches!(verify(&another_user), Err(TurnError::ExportTurn)));
 
     let mut wrong_finish = bytes.clone();
-    wrong_finish["messages"][3]["info"]["id"] = json!("not-the-streamed-message");
+    wrong_finish["messages"][4]["id"] = json!("not-the-streamed-message");
     assert!(matches!(verify(&wrong_finish), Err(TurnError::ExportTurn)));
 
     for finish in [Value::Null, json!("length")] {
         let mut unfinished = bytes.clone();
-        unfinished["messages"][3]["info"]["finish"] = finish;
+        unfinished["messages"][4]["finish"] = finish;
         assert!(matches!(verify(&unfinished), Err(TurnError::ExportTurn)));
     }
 
     let mut last_user = bytes.clone();
-    last_user["messages"][3]["info"]["role"] = json!("user");
+    last_user["messages"][4]["type"] = json!("user");
     assert!(matches!(verify(&last_user), Err(TurnError::ExportTurn)));
+    last_user["messages"][4] = bytes["messages"][4].clone();
+    last_user["messages"][5]["outcome"] = json!("interrupted");
+    assert!(matches!(verify(&last_user), Err(TurnError::ExportTurn)));
+    assert!(matches!(
+        read_history(&bytes)
+            .unwrap()
+            .verify_turn(before.directory().unwrap(), Some(&before), None),
+        Err(TurnError::ExportTurn)
+    ));
 }

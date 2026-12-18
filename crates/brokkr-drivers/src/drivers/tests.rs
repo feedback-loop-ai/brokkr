@@ -698,7 +698,7 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
     let invocation = run_claude_on_hold(
         "",
         dir.path().to_str().unwrap(),
-        &[],
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         &mut hold,
         &mut probe,
         &mut |data| {
@@ -728,7 +728,7 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
         workdir: dir.path().to_str().unwrap(),
         input: &input,
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     };
     let plan = driver.plan_launch(&ctx, false).unwrap();
@@ -777,7 +777,14 @@ fn run_claude_script_bounded(
     helpers::run_bounded(Duration::from_secs(10), timeout_msg, move || {
         let mut hold = LaunchHold::new("claude", plan);
         let mut probe = ProbeAnswer::new(probing);
-        run_claude_on_hold(&prompt, &workdir, &[], &mut hold, &mut probe, &mut |_| {})
+        run_claude_on_hold(
+            &prompt,
+            &workdir,
+            crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+            &mut hold,
+            &mut probe,
+            &mut |_| {},
+        )
     })
 }
 
@@ -1094,7 +1101,7 @@ fn run_held_on_epipe_rejects_unabsorbed_exit_zero() {
         workdir,
         input: &input,
         session: None,
-        bindings: &[],
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     };
     let closed_plan = driver.plan_launch(&closed_ctx, false).unwrap();
@@ -1215,16 +1222,20 @@ fn drive_fed_binds_cancelable_worker_pipe_join_and_retries() {
     stdin_r.read_to_end(&mut drained).unwrap();
     assert!(!drained.is_empty() && drained.len() < 262_144);
 
-    let (stderr_r, mut stderr_w) = std::io::pipe().unwrap();
-    let cap = capture_fd_with(stderr_r, |job| std::thread::Builder::new().spawn(job)).unwrap();
+    let (stderr_r, _stderr_w) = std::io::pipe().unwrap();
+    let (worker_done, done) = std::sync::mpsc::channel();
+    let cap = capture_fd_with(stderr_r, |job| {
+        std::thread::Builder::new().spawn(move || {
+            job();
+            worker_done.send(()).unwrap();
+        })
+    })
+    .unwrap();
     let started = Instant::now();
     let captured = cap.take(true);
     assert!(started.elapsed() < Duration::from_secs(1));
     assert!(matches!(captured.end(), StderrEnd::Incomplete));
-    assert_eq!(
-        stderr_w.write(b"x").unwrap_err().kind(),
-        io::ErrorKind::BrokenPipe
-    );
+    assert_eq!(done.try_recv(), Ok(()));
 
     // 3c. Covers retry branches (`Interrupted`, `WouldBlock`), `WriteZero`,
     //     cancel (`ready -> false`), and `WouldBlock` retry in stderr reader.
@@ -1735,98 +1746,130 @@ fn legacy_agy_binds_uniform_epipe_disposition() {
     assert!(err.contains("could not write the prompt:"));
 }
 
+type DispatchCase = (
+    AdapterKind,
+    Override,
+    &'static str,
+    &'static str,
+    bool,
+    bool,
+    (&'static str, &'static str),
+);
+
+const DISPATCH_CASES: &[DispatchCase] = &[
+    (
+        AdapterKind::Claude,
+        Override::ClaudeBin,
+        "claude-code",
+        "claude",
+        true,
+        true,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Lanetally,
+        Override::LanetallyBin,
+        "claude-lanetally",
+        "lanetally",
+        true,
+        true,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Exec,
+        Override::ExecName,
+        "exec",
+        "exec",
+        false,
+        false,
+        (MODEL_NOT_APPLICABLE, EFFORT_NOT_APPLICABLE),
+    ),
+    (
+        AdapterKind::Codex,
+        Override::CodexBin,
+        "codex",
+        "codex",
+        true,
+        true,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Dsh,
+        Override::DshBin,
+        "deepseek-harness",
+        "dsh",
+        true,
+        true,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Qoder,
+        Override::QoderBin,
+        "qoder-cli",
+        "qoder",
+        false,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Opencode,
+        Override::OpencodeBin,
+        "opencode-cli",
+        "opencode",
+        true,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Agy,
+        Override::AgyBin,
+        "agy-cli",
+        "agy",
+        true,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Pi,
+        Override::PiBin,
+        "pi",
+        "pi",
+        true,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Grok,
+        Override::GrokBin,
+        "grok-cli",
+        "grok",
+        false,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+    (
+        AdapterKind::Muse,
+        Override::MuseBin,
+        "muse-code",
+        "muse",
+        false,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
+];
+
 #[test]
 fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
-    let cases = [
-        (
-            AdapterKind::Claude,
-            Override::ClaudeBin,
-            "claude-code",
-            "claude",
-            true,
-            true,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Lanetally,
-            Override::LanetallyBin,
-            "claude-lanetally",
-            "lanetally",
-            true,
-            true,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Exec,
-            Override::ExecName,
-            "exec",
-            "exec",
-            false,
-            false,
-            (MODEL_NOT_APPLICABLE, EFFORT_NOT_APPLICABLE),
-        ),
-        (
-            AdapterKind::Codex,
-            Override::CodexBin,
-            "codex",
-            "codex",
-            true,
-            true,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Dsh,
-            Override::DshBin,
-            "deepseek-harness",
-            "dsh",
-            true,
-            true,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Qoder,
-            Override::QoderBin,
-            "qoder-cli",
-            "qoder",
-            false,
-            false,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Opencode,
-            Override::OpencodeBin,
-            "opencode-cli",
-            "opencode",
-            true,
-            false,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Agy,
-            Override::AgyBin,
-            "agy-cli",
-            "agy",
-            true,
-            false,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-        (
-            AdapterKind::Pi,
-            Override::PiBin,
-            "pi",
-            "pi",
-            true,
-            false,
-            (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
-        ),
-    ];
-    assert_eq!(cases.len(), AdapterKind::ALL.len());
+    assert_eq!(DISPATCH_CASES.len(), AdapterKind::ALL.len());
     for kind in AdapterKind::ALL {
-        assert_eq!(cases.iter().filter(|case| case.0 == *kind).count(), 1);
+        assert_eq!(
+            DISPATCH_CASES.iter().filter(|case| case.0 == *kind).count(),
+            1
+        );
     }
     let noop = json!({"type": "noop"});
     let noop_row = Row::new(&noop, &[]);
-    for (kind, ov, name, prov, resumes, probes, sentinels) in cases {
+    for &(kind, ov, name, prov, resumes, probes, sentinels) in DISPATCH_CASES {
         let driver = Driver::of(kind);
         assert_eq!(driver.binary_override(), ov, "{kind:?}");
         assert_eq!(driver.driver_name(), name, "{kind:?}");
@@ -2008,4 +2051,79 @@ fn a_kept_rule_requires_a_descriptor_standing() {
     let rule = super::kept_rejoin::Rule::kept(driver, kind.clone(), version);
     assert_eq!(Some(rule.standing), driver.kept_rejoin_standing());
     super::kept_rejoin::Rule::kept(AdapterKind::Exec, kind, version);
+}
+
+#[test]
+fn opencode_attempt_deadline_uses_shared_watchdog_instant_and_fixed_reserve() {
+    use std::time::Duration;
+
+    use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
+    use brokkr_protocol::process::{DriverProcess, MonoInstant, SpawnEnv};
+    use serde_json::json;
+
+    use super::opencode::{attempt_deadline_from_input, usable_deadline, WATCHDOG_RESERVE};
+
+    assert_eq!(WATCHDOG_RESERVE, Duration::from_millis(500));
+
+    let now = MonoInstant::from_millis(10_000);
+    // 10 s attempt with 8.8 s elapsed (1.2 s left): export gets 700 ms (1200 ms - 500 ms reserve).
+    let watchdog = now.saturating_add(Duration::from_millis(1_200));
+    assert_eq!(
+        usable_deadline(watchdog).saturating_duration_since(now),
+        Duration::from_millis(700)
+    );
+    // Fresh 10 s attempt: export gets everything before the 500 ms reserve (9.5 s).
+    assert_eq!(
+        usable_deadline(now.saturating_add(Duration::from_secs(10))).saturating_duration_since(now),
+        Duration::from_millis(9_500)
+    );
+    // Less than the reserve remaining yields zero remaining past `now`.
+    assert_eq!(
+        usable_deadline(now.saturating_add(Duration::from_millis(400)))
+            .saturating_duration_since(now),
+        Duration::ZERO
+    );
+    assert_eq!(
+        usable_deadline(now).saturating_duration_since(now),
+        Duration::ZERO
+    );
+
+    // Input decoding: absent or non-u64 values yield None; valid monotonic ms
+    // decodes directly on CLOCK_MONOTONIC without sampling any clock or clamping.
+    assert_eq!(attempt_deadline_from_input(&json!({})), None);
+    assert_eq!(
+        attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: "2000"})),
+        None
+    );
+    assert_eq!(
+        attempt_deadline_from_input(&json!({ATTEMPT_DEADLINE_MONO_MS: -5})),
+        None
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let eight_days = Duration::from_secs(8 * 24 * 60 * 60);
+    let proc = DriverProcess::spawn(
+        &["true".into()],
+        dir.path(),
+        Some(eight_days),
+        &SpawnEnv::Inherit,
+    )
+    .unwrap();
+    let encoded = proc.deadline_mono_ms().expect("armed 8-day deadline");
+    let input = json!({ATTEMPT_DEADLINE_MONO_MS: encoded});
+    let first = attempt_deadline_from_input(&input).expect("8-day deadline must decode");
+    std::thread::sleep(Duration::from_millis(30));
+    let second = attempt_deadline_from_input(&input).expect("re-decode across pause");
+    drop(proc.run_attempt("test", "e", "a", "work", json!({}), |_| {}));
+    // G1: Decoding across a pause leaves the exact same CLOCK_MONOTONIC instant.
+    assert_eq!(first, second);
+    assert_eq!(
+        first,
+        MonoInstant::from_millis(encoded).saturating_sub(WATCHDOG_RESERVE)
+    );
+    // G2: An 8-day authored timeout is not clamped to 7 days.
+    assert!(
+        first.saturating_duration_since(MonoInstant::now())
+            > Duration::from_secs(7 * 24 * 60 * 60 + 23 * 60 * 60),
+        "8-day deadline was clamped below 8 days: {first:?}"
+    );
 }

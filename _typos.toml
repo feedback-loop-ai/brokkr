@@ -30,10 +30,26 @@ extend-exclude = [
   "docs/evidence/adapters/*/*.jsonl",
   "docs/evidence/adapters/*/*.starts",
   "docs/evidence/adapters/*/*.strace",
+  # A session store a recording keeps in its own folder: its rows carry
+  # encrypted reasoning and signatures, base64 that cuts letters anywhere
+  # ("Yse", "ba"), never prose (#1679).
+  "docs/evidence/adapters/*/*/*.jsonl",
   # dsh's dump of an overlay whose two arguments are base64url words, and
   # that overlay: an encoding cuts letters anywhere ("ND", "OT"), never
   # prose (#1277).
   "docs/evidence/adapters/dsh-hands-1277/*base64url*",
+  # A capture endpoint's recorded request headers and opencode's session
+  # exports: session, trace and message ids, cut anywhere ("ba", "iz"),
+  # never prose (#1652).
+  "docs/evidence/adapters/*/*requests/*.headers.txt",
+  "docs/evidence/adapters/*/*export*.json",
+  # A capture endpoint's request bodies, the system prompt they share, and
+  # a session export: the vendor's own words and encrypted reasoning, cut
+  # anywhere ("ba", "OT"), never prose (#1682).
+  "docs/evidence/adapters/*/*.requests/*.json",
+  "docs/evidence/adapters/*/requests-shared/*",
+  "docs/evidence/adapters/*/*-export.json",
+  "docs/evidence/adapters/*/*.export.json",
 ]
 
 [default]

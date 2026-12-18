@@ -1,0 +1,59 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "unified diff against requests-shared/system-prompt.txt (patch it to get this text)",
+    "chars": 7147,
+    "sha256": "3090f1b22740fa2a553827760240b03869bb4815d73f71c2cf64fb8ee40481ba",
+    "diff": [
+     "--- requests-shared/system-prompt.txt\n",
+     "+++ this text\n",
+     "@@ -103,3 +103,17 @@\n",
+     "   </skill>\n",
+     "+  <skill>\n",
+     "+    <id>s5</id>\n",
+     "+    <name>s5</name>\n",
+     "+    <description>Probe skill SKILL-GLOBAL-OPENCODE for context tests.</description>\n",
+     "+  </skill>\n",
+     "+  <skill>\n",
+     "+    <id>s6</id>\n",
+     "+    <name>s6</name>\n",
+     "+    <description>Probe skill SKILL-HOME-AGENTS for context tests.</description>\n",
+     "+  </skill>\n",
+     " </available_skills>\n",
+     "+\n",
+     "+Instructions from: /var/tmp/probe-opencode2/homes/ctx/.config/opencode/AGENTS.md\n",
+     "+Global rule CTX-GLOBAL-AGENTS.\n",
+     "+\n",
+     " \n",
+     "@@ -109,5 +123,5 @@\n",
+     " <env>\n",
+     "-  Working directory: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Workspace root folder: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Is directory a git repo: no\n",
+     "+  Working directory: /var/tmp/probe-opencode2/work/ctx/parent/ws\n",
+     "+  Workspace root folder: /var/tmp/probe-opencode2/work/ctx/parent/ws\n",
+     "+  Is directory a git repo: yes\n",
+     "   Platform: linux\n"
+    ]
+   }
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

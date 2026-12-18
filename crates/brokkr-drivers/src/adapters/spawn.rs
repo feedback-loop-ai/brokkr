@@ -12,18 +12,24 @@ use thiserror::Error;
 mod cpu;
 #[cfg(test)]
 mod cpu_tests;
+#[cfg(test)]
+mod inherit_tests;
 mod version;
 #[cfg(test)]
 mod version_tests;
 
 use cpu::{budget_with_affinity, run_with_cpu_budget};
-pub(crate) use cpu::{budgeted_output, budgeted_succeeds};
+pub(crate) use cpu::{budgeted_output, budgeted_succeeds, Hints};
 pub(crate) use version::{
-    observed_version_clean, observed_version_in, planning_probe_workdir, resolve_program,
-    VersionCacheGuard,
+    observed_version_clean, observed_version_in, observed_version_isolated, planning_probe_workdir,
+    read_bounded_pipe, resolve_program, wait_bounded_exit_with, BoundedStdout, CleanVersionProbe,
+    CleanVersionProbeFn, VersionCacheGuard, VersionProbeHalt,
 };
 #[cfg(test)]
-pub(crate) use version::{observed_version_with, VersionProbeCommand, VersionProbeLimits};
+pub(crate) use version::{
+    observed_version_clean_with, observed_version_with, read_bounded_stdout_on,
+    VersionProbeCommand, VersionProbeLimits,
+};
 
 pub(crate) use super::stderr::StderrCapture;
 pub(crate) use super::stderr::WaitReady;
@@ -63,7 +69,7 @@ pub(super) fn spawn_harness(
     bindings: &[secret::BoundSecret],
 ) -> Result<Spawned, String> {
     let builder = harness_command(command, workdir, env, bindings)?;
-    Ok(spawned(builder, stdin, stdout)?)
+    Ok(spawned(builder, stdin, stdout, Hints::Apply)?)
 }
 
 /// Spawn a harness and start draining its stderr on a fallible, cancellable
@@ -82,6 +88,7 @@ pub(super) fn spawn_draining(
         stdin,
         stdout,
         spawn_stderr_thread,
+        Hints::Apply,
     )?)
 }
 
@@ -165,10 +172,16 @@ impl FoldDisposition {
 }
 
 /// `builder` given its stdio and spawned: [`spawn_harness`]'s own end.
-fn spawned(mut builder: Command, stdin: Stdio, stdout: Stdio) -> Result<Spawned, Unstarted> {
+fn spawned(
+    mut builder: Command,
+    stdin: Stdio,
+    stdout: Stdio,
+    hints: Hints,
+) -> Result<Spawned, Unstarted> {
     builder.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
     let child = run_with_cpu_budget(
         builder,
+        hints,
         CpuBudget::detect,
         budget_with_affinity,
         crate::process::spawned::spawn,
@@ -184,8 +197,9 @@ fn spawn_draining_builder(
     spawn_stderr: impl FnOnce(
         Box<dyn FnOnce() + Send + 'static>,
     ) -> std::io::Result<std::thread::JoinHandle<()>>,
+    hints: Hints,
 ) -> Result<(Spawned, StderrCapture), Unstarted> {
-    let mut child = spawned(builder, stdin, stdout)?;
+    let mut child = spawned(builder, stdin, stdout, hints)?;
     // Start draining stderr BEFORE feeding stdin so a large prompt plus a
     // chatty wrapper cannot fill both pipes and deadlock.
     match try_drain_stderr_with(&mut child, spawn_stderr) {
@@ -496,7 +510,7 @@ fn wait_then_reap_with<T>(
 struct LiveFedChild {
     child: Spawned,
     stderr: StderrCapture,
-    prompt: PromptFeed,
+    prompt: Option<PromptFeed>,
     kill_gate: ChildKillGate,
     pid: Pid,
 }
@@ -505,7 +519,7 @@ impl LiveFedChild {
     fn abort(mut self) {
         self.kill_gate.disarm();
         let _ = super::stop_harness(&mut self.child);
-        let _ = self.prompt.settle();
+        let _ = self.prompt.map(PromptFeed::settle);
         let _ = self.stderr.take(true);
     }
 
@@ -537,12 +551,14 @@ impl LiveFedChild {
         let status = match wait_result {
             Ok(status) => status,
             Err(err) => {
-                let _ = self.prompt.settle();
+                let _ = self.prompt.map(PromptFeed::settle);
                 let _ = self.stderr.take(true);
                 return Err(ConcludeError::Unconcluded(Unconcluded(err)));
             }
         };
-        let prompt_outcome = self.prompt.settle();
+        let prompt_outcome = self
+            .prompt
+            .map_or(PromptOutcome::Done(Ok(())), PromptFeed::settle);
         finish_prompt(prompt_outcome, disposition, status, self.stderr)
     }
 }
@@ -566,6 +582,24 @@ impl Drop for FedChild {
 }
 
 impl FedChild {
+    fn new(
+        child: Spawned,
+        stderr: StderrCapture,
+        prompt: Option<PromptFeed>,
+        kill_gate: ChildKillGate,
+        pid: Pid,
+    ) -> Self {
+        Self {
+            live: Some(LiveFedChild {
+                child,
+                stderr,
+                prompt,
+                kill_gate,
+                pid,
+            }),
+        }
+    }
+
     #[cfg(test)]
     fn live(&self) -> &LiveFedChild {
         self.live.as_ref().expect("live fed child")
@@ -631,19 +665,159 @@ pub(crate) fn spawn_fed_with(
     spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
 ) -> Result<FedChild, Unstarted> {
     let builder = harness_command_in(command, workdir, env, bindings)?;
-    feed_builder(builder, prompt, spawn_stderr, spawn_prompt)
+    feed_builder(builder, prompt, spawn_stderr, spawn_prompt, Hints::Apply)
+}
+
+/// Inputs for spawning a child in a scratch-built environment (decision 0071 ruling 10).
+pub(crate) struct CleanCommand<'a> {
+    pub(crate) command: &'a [String],
+    pub(crate) workdir: &'a std::path::Path,
+    pub(crate) env: &'a std::collections::BTreeMap<String, std::ffi::OsString>,
+    pub(crate) bindings: &'a [secret::BoundSecret],
+}
+
+/// Spawn a child with an engine-built environment and piped stdout/stderr,
+/// closing stdin immediately and draining stderr on a background thread.
+pub(crate) fn spawn_draining_clean(
+    target: CleanCommand<'_>,
+) -> Result<(Spawned, StderrCapture), Unstarted> {
+    let builder =
+        harness_command_clean(target.command, target.workdir, target.env, target.bindings)?;
+    spawn_draining_builder(
+        builder,
+        Stdio::null(),
+        Stdio::piped(),
+        spawn_stderr_thread,
+        Hints::Apply,
+    )
 }
 
 /// Feed a child with an engine-built environment through the registered spawn path.
+/// When `inherit` is given, its `FD_CLOEXEC` flag is cleared for that child alone.
 pub(crate) fn spawn_fed_clean(
     command: &[String],
     prompt: &str,
     workdir: &std::path::Path,
     env: &std::collections::BTreeMap<String, std::ffi::OsString>,
     bindings: &[secret::BoundSecret],
+    hints: Hints,
+    inherit: Option<std::os::fd::BorrowedFd<'_>>,
 ) -> Result<FedChild, Unstarted> {
-    let builder = harness_command_clean(command, workdir, env, bindings)?;
-    feed_builder(builder, prompt, spawn_stderr_thread, spawn_prompt_thread)
+    let mut builder = harness_command_clean(command, workdir, env, bindings)?;
+    attach_inherit(&mut builder, inherit);
+    feed_builder(
+        builder,
+        prompt,
+        spawn_stderr_thread,
+        spawn_prompt_thread,
+        hints,
+    )
+}
+
+/// Clear `FD_CLOEXEC` on `inherit` for the child built from `builder` alone,
+/// keeping the descriptor live across its spawn.
+fn attach_inherit(builder: &mut Command, inherit: Option<std::os::fd::BorrowedFd<'_>>) {
+    if let Some(fd) = inherit {
+        let raw = fd.as_raw_fd();
+        // SAFETY: `inherit_fd` runs between fork and exec and invokes only
+        // async-signal-safe `fcntl(F_SETFD, 0)` on `raw`, kept live across spawn.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(builder, inherit_fd(raw)) };
+    }
+}
+
+fn inherit_fd(
+    raw: std::os::fd::RawFd,
+) -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
+    move || {
+        // SAFETY: `fcntl(F_SETFD, 0)` is async-signal-safe and validates `raw`
+        // in the kernel without constructing a `BorrowedFd`.
+        if unsafe { libc::fcntl(raw, libc::F_SETFD, 0) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// Run a file-fed harness in a scratch-built environment with the seat's
+/// declared bound secrets and stdin at /dev/null.
+pub(crate) fn spawn_null_clean(target: CleanCommand<'_>) -> Result<FedChild, Unstarted> {
+    let (child, stderr) = spawn_draining_clean(target)?;
+    let pid = child_pid(&child);
+    Ok(FedChild::new(
+        child,
+        stderr,
+        None,
+        ChildKillGate::new(pid),
+        pid,
+    ))
+}
+
+/// A declared secret binding refused because its name would displace an
+/// engine-owned isolation or harness configuration variable (decision 0012
+/// layer 3; decision 0071 ruling 5).
+#[derive(Debug, thiserror::Error)]
+#[error("{harness} cannot bind the configuration variable {name}")]
+pub(crate) struct BindingConflict {
+    harness: &'static str,
+    name: String,
+}
+
+/// Measured harness credential and configuration variable names a clean spawn
+/// must never accept from a seat declaration: each would displace the
+/// harness's linked login or provider configuration (decision 0012 layer 3;
+/// decision 0071 ruling 5). Muse Code 1.4.28 measured `META_API_KEY` (which
+/// wins over the linked login), `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
+/// `OTEL_EXPORTER_OTLP_ENDPOINT`; Grok Build 1.0.106 measured `XAI_API_KEY`.
+const DISPLACING_CONFIG_NAMES: [&str; 5] = [
+    "META_API_KEY",
+    "XAI_API_KEY",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+];
+
+/// Measured provider credential prefixes with the same force: Muse Code
+/// 1.4.28's record names `ANTHROPIC_*`, `OPENAI_*` and `OPENROUTER_*` keys and
+/// base URLs.
+const DISPLACING_CONFIG_PREFIXES: [&str; 3] = ["ANTHROPIC_", "OPENAI_", "OPENROUTER_"];
+
+/// Whether declaring `name` would displace a harness credential or
+/// configuration variable measured in its record.
+fn displaces_config(name: &str) -> bool {
+    DISPLACING_CONFIG_NAMES.contains(&name)
+        || DISPLACING_CONFIG_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// Refuse a declared binding that would displace an engine-owned isolation or
+/// harness configuration variable: an `XDG_*` base directory, a name under one
+/// of the harness's configuration `prefixes`, a measured credential or
+/// configuration variable the harness reads beside its linked login, or a key
+/// already staged in the clean `env` other than `key` (the driver's own
+/// declared auth name). Every harness whose spawn environment is engine-built
+/// calls this from `pre_spawn_check` before its probe and turn.
+pub(crate) fn refuse_config_bindings(
+    harness: &'static str,
+    bindings: &[secret::BoundSecret],
+    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
+    prefixes: &[&str],
+    key: Option<&str>,
+) -> Result<(), BindingConflict> {
+    for binding in bindings {
+        let name = binding.name();
+        if name.starts_with("XDG_")
+            || prefixes.iter().any(|prefix| name.starts_with(*prefix))
+            || (Some(name) != key && displaces_config(name))
+            || (env.contains_key(name) && Some(name) != key)
+        {
+            return Err(BindingConflict {
+                harness,
+                name: name.to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn harness_command_clean(
@@ -669,9 +843,11 @@ fn feed_builder(
     prompt: &str,
     spawn_stderr: impl FnOnce(Worker) -> WorkerThread,
     spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
+    hints: Hints,
 ) -> Result<FedChild, Unstarted> {
     let piped = Stdio::piped;
-    let (mut child, stderr) = spawn_draining_builder(builder, piped(), piped(), spawn_stderr)?;
+    let (mut child, stderr) =
+        spawn_draining_builder(builder, piped(), piped(), spawn_stderr, hints)?;
     let pid = child_pid(&child);
     let kill_gate = ChildKillGate::new(pid);
     let stdin = child.stdin.take().expect("piped");
@@ -689,15 +865,7 @@ fn feed_builder(
             return Err(Unstarted::Prompt(err));
         }
     };
-    Ok(FedChild {
-        live: Some(LiveFedChild {
-            child,
-            stderr,
-            prompt,
-            kill_gate,
-            pid,
-        }),
-    })
+    Ok(FedChild::new(child, stderr, Some(prompt), kill_gate, pid))
 }
 
 /// [`spawn_fed`] with `env` set for the child alone, beside its `workdir`:
@@ -746,7 +914,7 @@ pub(crate) fn spawn_fed_custom_ready(
     ready: impl FnMut() -> WaitReady + Send + 'static,
 ) -> FedChild {
     let builder = harness_command_in(command, workdir, &[], &[]).unwrap();
-    let mut child = spawned(builder, Stdio::piped(), Stdio::piped()).unwrap();
+    let mut child = spawned(builder, Stdio::piped(), Stdio::piped(), Hints::Apply).unwrap();
     drop(child.stdin.take());
     let stderr = match stderr_override {
         Some(custom) => {
@@ -762,7 +930,7 @@ pub(crate) fn spawn_fed_custom_ready(
         live: Some(LiveFedChild {
             child,
             stderr,
-            prompt,
+            prompt: Some(prompt),
             kill_gate,
             pid,
         }),

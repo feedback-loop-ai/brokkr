@@ -140,7 +140,7 @@ impl HarnessDriver for DshDriver {
         let invocation = invoke_dsh_launch_observed(
             plan.launch,
             plan.command,
-            ctx.bindings,
+            &ctx.secrets.current(),
             run.probe,
             &mut emit,
             wait,

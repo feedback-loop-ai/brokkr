@@ -1,0 +1,63 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as iso-03-engine-home-cold.requests/req-1.json $.messages[0].content",
+    "chars": 6647,
+    "sha256": "9837461f307f7dde62ca6e5bfa9262ddb69322f439fd5541843151e9b362edb7"
+   }
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  },
+  {
+   "role": "assistant",
+   "content": "READY",
+   "reasoning_content": ""
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  },
+  {
+   "role": "assistant",
+   "content": "READY",
+   "reasoning_content": ""
+  },
+  {
+   "role": "user",
+   "content": "<system-update>\nThe Code Mode tool catalog has changed.\n\nNew tools are available:\n- brokkr-engine-sentinel (1 tool, none shown)\n</system-update>"
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  },
+  {
+   "role": "assistant",
+   "content": "READY",
+   "reasoning_content": ""
+  },
+  {
+   "role": "user",
+   "content": "<system-update>\nThe Code Mode tool catalog has changed.\n\nNew tools are available:\n- classify (1 tool, none shown)\n- generate_image (1 tool, none shown)\n- generate_video (1 tool, none shown)\n- sentinel-abovegit (1 tool, none shown)\n- sentinel-project (1 tool, none shown)\n- sentinel-projectdot (1 tool, none shown)\n\nThe following tool namespaces are no longer available and must not be used: `brokkr-engine-sentinel`.\n</system-update>"
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

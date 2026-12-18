@@ -1,0 +1,286 @@
+{
+  "info": {
+    "id": "ses_d93c7d09dffeMItcDPT6eIL1Pc",
+    "projectID": "3b16b9f9fee2e82643acf13577216a7a9e50a0b6",
+    "model": {
+      "id": "deepseek-v4-pro",
+      "providerID": "deepseek",
+      "variant": "high"
+    },
+    "cost": 0.003977586,
+    "tokens": {
+      "input": 8965,
+      "output": 17,
+      "reasoning": 32,
+      "cache": {
+        "read": 10752,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797111951225,
+      "updated": 1797111990681,
+      "busy": 1797111989547,
+      "idle": 1797111990686
+    },
+    "title": "l2",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/l2"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26c382f9d001H8Ah4PRiqgdVwn",
+      "time": {
+        "created": 1797111951376
+      },
+      "text": "The code word is PELICAN. Reply only OK.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26c3830190017Gfe46o8sDkqfL",
+      "time": {
+        "created": 1797111951388,
+        "firstToken": 1797111952161,
+        "streamed": 1797111952167,
+        "completed": 1797111952175
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "low"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "OK"
+        }
+      ],
+      "snapshot": {
+        "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.0005445900000000001,
+      "tokens": {
+        "input": 3597,
+        "output": 2,
+        "reasoning": 0,
+        "cache": {
+          "read": 1280,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26c383335001UbAyPjbA7yXtWp",
+      "time": {
+        "created": 1797111952181
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    },
+    {
+      "id": "msg_26c383eb3001gqyjgUs1rDTBkN",
+      "time": {
+        "created": 1797111955280
+      },
+      "text": "What is the code word? Reply with the word only.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26c383f5b0016ttIK6FsF0O2Cg",
+      "time": {
+        "created": 1797111955295,
+        "firstToken": 1797111955781,
+        "streamed": 1797111955830,
+        "completed": 1797111955843
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "low"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "PELICAN"
+        }
+      ],
+      "snapshot": {
+        "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000041058,
+      "tokens": {
+        "input": 159,
+        "output": 5,
+        "reasoning": 0,
+        "cache": {
+          "read": 4736,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26c384189001mXOvGl65sXNXpC",
+      "time": {
+        "created": 1797111955849
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    },
+    {
+      "id": "msg_26c38b6d90012h0rav9E8YzTYG",
+      "time": {
+        "created": 1797111985979
+      },
+      "text": "Reverse the code word letters. Reply with the reversed word only.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26c38b745001FMlli1PiuY21Mu",
+      "time": {
+        "created": 1797111985993,
+        "firstToken": 1797111986418,
+        "streamed": 1797111986582,
+        "completed": 1797111986589
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "low"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "PELICAN reversed = NACILEP. Let me verify: P E L I C A N -> N A C I L E P. Yes.",
+          "native": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1797111986419,
+            "completed": 1797111986578
+          }
+        },
+        {
+          "type": "text",
+          "text": "NACILEP"
+        }
+      ],
+      "snapshot": {
+        "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.00006355799999999999,
+      "tokens": {
+        "input": 181,
+        "output": 5,
+        "reasoning": 32,
+        "cache": {
+          "read": 4736,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26c38b9a30016skw50IIU618YL",
+      "time": {
+        "created": 1797111986595
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    },
+    {
+      "id": "msg_26c38c4c8001m8y9wKhmkzdNWf",
+      "time": {
+        "created": 1797111989448
+      },
+      "type": "model-switched",
+      "model": {
+        "id": "deepseek-v4-pro",
+        "providerID": "deepseek",
+        "variant": "high"
+      },
+      "previous": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "low"
+      }
+    },
+    {
+      "id": "msg_26c38c4bf001kdkqnCK8aAZEyf",
+      "time": {
+        "created": 1797111989556
+      },
+      "text": "Repeat the code word. Reply with the word only.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26c38c53d001TOK5I8gFzNMw0q",
+      "time": {
+        "created": 1797111989568,
+        "firstToken": 1797111990649,
+        "streamed": 1797111990671,
+        "completed": 1797111990681
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-v4-pro",
+        "providerID": "deepseek",
+        "variant": "high"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "PELICAN"
+        }
+      ],
+      "snapshot": {
+        "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.00332838,
+      "tokens": {
+        "input": 5028,
+        "output": 5,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26c38c99e0013qqLTW8DiT8PbZ",
+      "time": {
+        "created": 1797111990686
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

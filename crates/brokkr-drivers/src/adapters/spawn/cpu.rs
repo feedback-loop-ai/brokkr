@@ -22,17 +22,27 @@ pub(super) fn budget_with_affinity<R>(
     budget.with_affinity(spawn)
 }
 
+/// Whether the caller's environment admits supplemental CPU hints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hints {
+    Apply,
+    Omit,
+}
+
 /// Detect the active CPU budget, apply bounded concurrency hints to `command`,
 /// and run `run` inside the narrowed CPU affinity mask, returning any budget or
 /// affinity error before `run` executes.
 fn apply_cpu_budget<R>(
     command: &mut Command,
+    hints: Hints,
     detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
     with_affinity: impl FnOnce(&CpuBudget, &mut dyn FnMut() -> R) -> Result<R, CpuBudgetError>,
     mut run: impl FnMut(&mut Command) -> R,
 ) -> Result<R, CpuBudgetError> {
     let budget = detect(None)?;
-    budget.apply_env_to_command(command, true);
+    if hints == Hints::Apply {
+        budget.apply_env_to_command(command, true);
+    }
     let mut run_spawn = || run(command);
     with_affinity(&budget, &mut run_spawn)
 }
@@ -43,6 +53,7 @@ fn apply_cpu_budget<R>(
 /// error.
 pub(super) fn run_with_cpu_budget<T>(
     mut builder: Command,
+    hints: Hints,
     detect: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
     with_affinity: impl FnOnce(
         &CpuBudget,
@@ -50,7 +61,7 @@ pub(super) fn run_with_cpu_budget<T>(
     ) -> Result<io::Result<T>, CpuBudgetError>,
     run: impl FnMut(&mut Command) -> io::Result<T>,
 ) -> Result<T, Unstarted> {
-    apply_cpu_budget(&mut builder, detect, with_affinity, run)?.map_err(Unstarted::Spawn)
+    apply_cpu_budget(&mut builder, hints, detect, with_affinity, run)?.map_err(Unstarted::Spawn)
 }
 
 /// Closure seam for [`budgeted_output`] accepting CPU-budget detection and
@@ -65,6 +76,7 @@ pub(super) fn budgeted_output_with(
 ) -> io::Result<Output> {
     apply_cpu_budget(
         command,
+        Hints::Apply,
         detect,
         with_affinity,
         crate::process::spawned::output,
@@ -88,6 +100,7 @@ pub(super) fn budgeted_succeeds_with(
 ) -> bool {
     apply_cpu_budget(
         command,
+        Hints::Apply,
         detect,
         with_affinity,
         crate::process::spawned::succeeds,

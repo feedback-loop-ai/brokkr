@@ -1,0 +1,79 @@
+{
+  "info": {
+    "id": "ses_d94bb69baffeKL6zZ4NmQ0M45Q",
+    "projectID": "2c327f16dbbdf6c10de86b19ba686ec3f0c2de15",
+    "cost": 0.000040458,
+    "tokens": {
+      "input": 163,
+      "output": 3,
+      "reasoning": 0,
+      "cache": {
+        "read": 4736,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797095986774,
+      "updated": 1797095987930,
+      "busy": 1797095987265,
+      "idle": 1797095987935
+    },
+    "title": "r",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/ref"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b449661001y70GwNK5kikjMI",
+      "time": {
+        "created": 1797095987280
+      },
+      "text": "Reply with exactly READY",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b449859001fj9jLLdwo33nej",
+      "time": {
+        "created": 1797095987295,
+        "firstToken": 1797095987922,
+        "streamed": 1797095987929,
+        "completed": 1797095987930
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "READY"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000040458,
+      "tokens": {
+        "input": 163,
+        "output": 3,
+        "reasoning": 0,
+        "cache": {
+          "read": 4736,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26b449adf001iicVhT0ZeiiYTr",
+      "time": {
+        "created": 1797095987935
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

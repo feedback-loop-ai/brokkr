@@ -1883,6 +1883,12 @@ fn a_launch_refused_for_an_unread_table_says_so() {
     );
     let late = std::io::Error::from(Unspawned::Late);
     assert_eq!(late.to_string(), "its deadline passed before the fork");
+    let overflow = std::io::Error::from(Unspawned::DeadlineOverflow { seconds: u64::MAX });
+    assert_eq!(
+        overflow.to_string(),
+        "its 18446744073709551615s timeout puts its deadline past what \
+         this host's clock can represent"
+    );
 }
 
 #[test]

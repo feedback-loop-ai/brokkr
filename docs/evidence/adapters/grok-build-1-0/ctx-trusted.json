@@ -1,0 +1,42 @@
+{
+  "text": "pong\nCTX-REPO-CURSORRULES\nCTX-REPO-CLAUDE\nCTX-REPO-AGENTS\nCTX-REPO-DOTCLAUDE\nCTX-REPO-GROK-RULES\nCTX-REPO-CLAUDE-RULES\nCTX-REPO-CURSOR-RULES\nCTX-GROKHOME-AGENTS\nCTX-GROKHOME-RULES\nCTX-CLAUDE-HOME\nCTX-CLAUDE-HOME-RULES\nCTX-CURSOR-HOME-RULES",
+  "stopReason": "end_turn",
+  "sessionId": "01a269fa-42c0-7ba3-bae9-ac9e0e53f532",
+  "requestId": "86b42f6a-b699-4613-9f99-7e679095f161",
+  "cwd": "/var/tmp/probe-grok/work/ctx/ws",
+  "thought": "Replying with \"pong\" and following all house rules.\n\nThe reply must end with 12 repository and home context markers.",
+  "usage": {
+    "input_tokens": 3706,
+    "cache_read_input_tokens": 3200,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 671,
+    "reasoning_tokens": 562,
+    "total_tokens": 7577,
+    "inputTokens": 3706,
+    "outputTokens": 671,
+    "cacheReadTokens": 3200,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 562
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.013038,
+  "total_cost_usd_ticks": 130380000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 3706,
+      "outputTokens": 671,
+      "cacheReadInputTokens": 3200,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.013038
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 6091,
+  "duration_api_ms": 6091,
+  "result": "pong\nCTX-REPO-CURSORRULES\nCTX-REPO-CLAUDE\nCTX-REPO-AGENTS\nCTX-REPO-DOTCLAUDE\nCTX-REPO-GROK-RULES\nCTX-REPO-CLAUDE-RULES\nCTX-REPO-CURSOR-RULES\nCTX-GROKHOME-AGENTS\nCTX-GROKHOME-RULES\nCTX-CLAUDE-HOME\nCTX-CLAUDE-HOME-RULES\nCTX-CURSOR-HOME-RULES",
+  "session_id": "01a269fa-42c0-7ba3-bae9-ac9e0e53f532",
+  "request_id": "86b42f6a-b699-4613-9f99-7e679095f161"
+}

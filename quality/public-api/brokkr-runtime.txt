@@ -266,6 +266,7 @@ pub brokkr_runtime::agents::CapabilityGap::HandsUnsupported
 pub brokkr_runtime::agents::CapabilityGap::HandsUnsupported::gap: core::option::Option<alloc::string::String>
 pub brokkr_runtime::agents::CapabilityGap::LowerAllow(brokkr_runtime::agents::LowerAllowRefusal)
 pub brokkr_runtime::agents::CapabilityGap::ModelFlagUnsupported
+pub brokkr_runtime::agents::CapabilityGap::PiUltraBoxing
 pub brokkr_runtime::agents::CapabilityGap::RouteOverlayMissing
 pub brokkr_runtime::agents::CapabilityGap::RouteOverlayMissing::model: alloc::string::String
 pub brokkr_runtime::agents::CapabilityGap::RouteOverlayMissing::route: alloc::string::String
@@ -285,6 +286,7 @@ pub brokkr_runtime::agents::LibraryError::Hands::what: alloc::string::String
 pub brokkr_runtime::agents::LibraryError::Invalid(alloc::string::String)
 pub brokkr_runtime::agents::LibraryError::Io(core::io::error::Error)
 pub brokkr_runtime::agents::LibraryError::Mcp(brokkr_runtime::agents::McpRefusal)
+pub brokkr_runtime::agents::LibraryError::Provisional(brokkr_runtime::bundle::ProvisionalRefusal)
 pub brokkr_runtime::agents::LibraryError::RootShape
 pub brokkr_runtime::agents::LibraryError::RootShape::adapter: alloc::string::String
 pub brokkr_runtime::agents::LibraryError::RootShape::unmet: brokkr_runtime::agents::RootShapeUnmet
@@ -1337,6 +1339,9 @@ pub brokkr_runtime::bundle::ProvisionalRefusal::Gate::adapter: alloc::string::St
 pub brokkr_runtime::bundle::ProvisionalRefusal::Gate::link: usize
 pub brokkr_runtime::bundle::ProvisionalRefusal::Gate::model: alloc::string::String
 pub brokkr_runtime::bundle::ProvisionalRefusal::Gate::seat: alloc::string::String
+pub brokkr_runtime::bundle::ProvisionalRefusal::InlineHarness
+pub brokkr_runtime::bundle::ProvisionalRefusal::InlineHarness::harness: alloc::string::String
+pub brokkr_runtime::bundle::ProvisionalRefusal::InlineHarness::seat: alloc::string::String
 pub brokkr_runtime::bundle::ProvisionalRefusal::Undeclared
 pub brokkr_runtime::bundle::ProvisionalRefusal::Undeclared::adapter: alloc::string::String
 pub brokkr_runtime::bundle::ProvisionalRefusal::Undeclared::flags: alloc::vec::Vec<alloc::string::String>
@@ -3316,6 +3321,7 @@ pub brokkr_runtime::LibraryError::Hands::what: alloc::string::String
 pub brokkr_runtime::LibraryError::Invalid(alloc::string::String)
 pub brokkr_runtime::LibraryError::Io(core::io::error::Error)
 pub brokkr_runtime::LibraryError::Mcp(brokkr_runtime::agents::McpRefusal)
+pub brokkr_runtime::LibraryError::Provisional(brokkr_runtime::bundle::ProvisionalRefusal)
 pub brokkr_runtime::LibraryError::RootShape
 pub brokkr_runtime::LibraryError::RootShape::adapter: alloc::string::String
 pub brokkr_runtime::LibraryError::RootShape::unmet: brokkr_runtime::agents::RootShapeUnmet

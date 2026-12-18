@@ -57,7 +57,16 @@ fn staged(kind: AdapterKind, child: &mut Command, dir: &Path, shim: &Path) -> Ve
                 .env("HOME", home);
             pinned(super::agy::tests::FLASH)
         }
+        AdapterKind::Muse => {
+            child
+                .env("BROKKR_MUSE_BIN", muse(dir, shim))
+                .env("HOME", dir);
+            ["--model", "muse-spark-1.2", "--reasoning-effort", "low"]
+                .map(str::to_string)
+                .into()
+        }
         AdapterKind::Exec => vec![shim.to_string_lossy().into_owned()],
+        AdapterKind::Grok => stage_grok(child, dir, shim),
         AdapterKind::Pi => {
             use crate::drivers::pi::tests::{ready, FLASH};
             child.env("BROKKR_PI_BIN", prefixed(dir, shim, ready(), "pi"));
@@ -66,11 +75,82 @@ fn staged(kind: AdapterKind, child: &mut Command, dir: &Path, shim: &Path) -> Ve
     }
 }
 
+fn stage_grok(child: &mut Command, dir: &Path, shim: &Path) -> Vec<String> {
+    std::fs::create_dir(dir.join(".grok")).unwrap();
+    std::fs::write(dir.join(".grok/auth.json"), "{}").unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+history="$HOME/.grok/sessions/work/01a269e8-ccd3-7001-b2e8-8df58a0f78e7"
+mkdir -p "$history"
+printf '%s\n' '{{"type":"assistant","content":"ok","model_id":"grok-4.7-build","model_fingerprint":"fp","reasoning_effort":"high"}}' > "$history/chat_history.jsonl"
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"01a269e8-ccd3-7001-b2e8-8df58a0f78e7","request_id":"req-1","duration_ms":1,"duration_api_ms":1,"usage":{{"inputTokens":1,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0}}}}'
+exec "{}"
+"#,
+        shim.display()
+    );
+    child
+        .env("BROKKR_GROK_BIN", executable(dir, "grok", &script))
+        .env("HOME", dir);
+    ["-m", "grok-4.7", "--reasoning-effort", "high"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
 /// A Qoder CLI that prints its recorded tool-less turn's init, assistant
 /// and result rows on its stdout, then runs `shim` as the rest of itself.
 fn qoder(dir: &Path, shim: &Path) -> PathBuf {
     let rows = super::qoder::tests::tool_less_rows();
     prefixed(dir, shim, &rows, "qodercli")
+}
+
+fn muse(dir: &Path, shim: &Path) -> PathBuf {
+    use crate::drivers::muse::tests::{first_export, recording, stream_response_ids};
+    let auth = dir.join(".config/muse/auth.json");
+    std::fs::create_dir_all(auth.parent().unwrap()).unwrap();
+    std::fs::write(auth, "{}").unwrap();
+    let rows = recording("live-04-model-muse-spark-1.2-low.ndjson");
+    let last: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+    let id = last["stream"]["id"].as_str().unwrap();
+    let stream_response = stream_response_ids(&rows).into_iter().next().unwrap();
+    let base_export = first_export();
+    let export_response = base_export["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|event| {
+            event["envelope"]["payload"]["event"]["response_id"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap();
+    let export = base_export
+        .to_string()
+        .replace("0199bbbb-0000-7000-8000-000000000001", id)
+        .replace(&export_response, &stream_response)
+        .replace("muse-spark-1.3", "muse-spark-1.2");
+    std::fs::write(dir.join("export.json"), &export).unwrap();
+    std::fs::write(dir.join("stream.ndjson"), rows).unwrap();
+    let mut session = String::new();
+    let export: Value = serde_json::from_str(&export).unwrap();
+    for row in export["events"].as_array().unwrap() {
+        session.push_str(&row["envelope"].to_string());
+        session.push('\n');
+    }
+    std::fs::write(dir.join("session.jsonl"), session).unwrap();
+    let body = format!(
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = export ]; then cp export.json "$5"; exit; fi
+d="$XDG_DATA_HOME/muse/sessions/2000/01/01/{id}"
+mkdir -p "$d"
+cp session.jsonl "$d/session.jsonl"
+cat stream.ndjson
+exec '{}'
+"#,
+        shim.display()
+    );
+    executable(dir, "muse-bin", &body)
 }
 
 /// A harness `name` that prints `rows` on its stdout, then runs `shim` as
@@ -179,7 +259,8 @@ fn no_adapter_puts_its_harness_stderr_on_the_wire() {
             let extra = staged(kind, &mut child, dir.path(), &shim);
             let result = dir.path().join("result.json");
             let mut input = json!({"role_path": "/dev/null", "allowed_results": ["complete"],
-                                   "result_path": result, "workdir": dir.path()});
+                                   "result_path": result, "workdir": dir.path(),
+                                   "scratch_dir": dir.path().join("scratch")});
             if kind == AdapterKind::Exec {
                 input["dialect_exec"] = json!({"failure_result": "fail"});
             }
@@ -191,6 +272,24 @@ fn no_adapter_puts_its_harness_stderr_on_the_wire() {
                 dir.path().join("ran").exists(),
                 "{kind:?} {code}: {stdout:?}"
             );
+            // An unexplained non-zero Grok exit sends no result (parks as lost).
+            if kind == AdapterKind::Grok && code != 0 {
+                assert!(
+                    stdout.iter().all(|line| {
+                        serde_json::from_str::<Value>(line).unwrap()["type"] != "result"
+                    }),
+                    "{kind:?} {code}: {stdout:?}"
+                );
+                continue;
+            }
+            if kind == AdapterKind::Muse && code != 0 {
+                let row: Value = serde_json::from_str(stdout.last().unwrap()).unwrap();
+                assert_eq!(row["type"], "accepted", "{stdout:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("muse refused with exit 3")
+                );
+                continue;
+            }
             // Exec's verdict is its exit; every model harness's is its
             // delivered result, and a failed exit delivers none.
             let expected = match (kind, code) {
@@ -311,19 +410,15 @@ fn an_exec_state_spawn_failure_after_a_silent_validator_names_no_validator_stder
 }
 
 fn opencode(dir: &Path, shim: &Path) -> PathBuf {
-    const STREAM: &str = include_str!(
-        "../../../../docs/evidence/adapters/opencode-cli-1-19/pin-qwen4max-high.ndjson"
-    );
-    const EXPORT: &str = include_str!(
-        "../../../../docs/evidence/adapters/opencode-cli-1-19/pin-export-qwen4max.ndjson"
-    );
+    use super::opencode::tests::{exported, stream, SESSION};
+
     let rows = dir.join("opencode-rows");
     let export = dir.join("opencode-export");
-    std::fs::write(&rows, STREAM).unwrap();
-    std::fs::write(&export, EXPORT).unwrap();
+    std::fs::write(&rows, stream()).unwrap();
+    std::fs::write(&export, exported()).unwrap();
     let body = format!(
         r#"#!/bin/sh
-if [ "$1" = export ]; then cat '{}'; else cat '{}'; exec '{}'; fi
+if [ "$1" = session ]; then sed "s/{SESSION}/$5/g" '{}'; else sed "s/{SESSION}/${{11}}/g" '{}'; exec '{}'; fi
 "#,
         export.display(),
         rows.display(),

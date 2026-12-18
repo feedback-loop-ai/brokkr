@@ -53,8 +53,8 @@ mod tree;
 pub mod usage;
 
 use attempts::{Attempt, Unspawned};
-pub use deadline::By;
-use deadline::{Arm, Deadline};
+use deadline::{Arm, Deadline, ForkDeadlineError};
+pub use deadline::{By, MonoInstant};
 pub use env::SpawnEnv;
 pub use evidence::{DriverStderr, Evidence};
 pub use launched::Launched;
@@ -69,6 +69,23 @@ pub(crate) use {attempts::detach, table::child_states};
 pub use own_engine::{in_its_own_engine, in_its_own_engine_relaying_stderr};
 pub use tree::Unsettled;
 use tree::{Bounds, Host};
+
+/// Has this process confirmed that no descendant lives?
+///
+/// On Linux, a child subreaper adopts every orphan of its tree, so an empty
+/// held-child registry and a clean `/proc` walk of its own subtree with no
+/// descendants prove the tree is settled. Off Linux (macOS) or outside a
+/// subreaper, orphans reparent away unseen, so this returns `false`.
+pub fn tree_settled() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        reaper::tree_settled()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum SpawnError {
@@ -88,6 +105,13 @@ pub enum SpawnError {
     /// spawn: nothing was spawned (fix round 0106b1r9, E1).
     #[error("refused to spawn driver {command}: its deadline passed before the fork")]
     Late { command: String },
+    /// A timeout length that puts the watchdog deadline past what the host's
+    /// monotonic clock can represent: refused before any child is forked.
+    #[error(
+        "refused to spawn driver {command}: its {seconds}s timeout puts its deadline past what \
+         this host's clock can represent"
+    )]
+    DeadlineOverflow { command: String, seconds: u64 },
 }
 
 /// One read of the driver's stdout, as its reader thread hands it over.
@@ -172,7 +196,6 @@ pub struct DriverProcess {
     /// thread before it reaps, so no kill can land after the reap.
     watchdog: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
     deadline: Option<Deadline>,
-    started: Instant,
     bounds: Bounds,
     limits: Limits,
     host: Host,
@@ -261,6 +284,13 @@ impl DriverProcess {
         self.child.id()
     }
 
+    /// The host `CLOCK_MONOTONIC` millisecond timestamp at which this driver's
+    /// watchdog kills the attempt, if a deadline was armed. Derived from the
+    /// exact instant the watchdog armed with (one sample, one clock).
+    pub fn deadline_mono_ms(&self) -> Option<u64> {
+        self.deadline.map(Deadline::mono_ms)
+    }
+
     /// Spawn the driver as the leader of a session, and so a process
     /// group, of its own (`attempts`). With a
     /// deadline, a watchdog kills the group when it expires; the attempt
@@ -308,7 +338,13 @@ impl DriverProcess {
             .stderr(Stdio::piped());
         env.apply(&mut builder);
         // Armed at the fork, under the registry's lock (fix round 0106b1r9).
-        let at_fork = || deadline.map_or(Some(None), |arm| arm.at_fork().map(Some));
+        let at_fork = || match deadline {
+            None => Ok(None),
+            Some(arm) => arm.at_fork().map(Some).map_err(|err| match err {
+                ForkDeadlineError::Late => Unspawned::Late,
+                ForkDeadlineError::Overflow { seconds } => Unspawned::DeadlineOverflow { seconds },
+            }),
+        };
         let spawned = Attempt::spawn_at(&mut builder, host, at_fork);
         let (mut child, attempt, deadline) = spawned.map_err(|unspawned| {
             let command = command.join(" ");
@@ -316,6 +352,9 @@ impl DriverProcess {
                 Unspawned::Table(source) => SpawnError::Unwatched { command, source },
                 Unspawned::Spawn(source) => SpawnError::Spawn { command, source },
                 Unspawned::Late => SpawnError::Late { command },
+                Unspawned::DeadlineOverflow { seconds } => {
+                    SpawnError::DeadlineOverflow { command, seconds }
+                }
             }
         })?;
         let stdin = child.stdin.take().expect("piped stdin");
@@ -339,7 +378,6 @@ impl DriverProcess {
             idempotency_key: None,
             watchdog,
             deadline,
-            started: Instant::now(),
             bounds: Bounds::DEFAULT,
             limits,
             host,
@@ -391,8 +429,7 @@ impl DriverProcess {
         match self.deadline {
             None => self.stdout.recv().ok(),
             Some(deadline) => {
-                let give_up = deadline.kills(self.started) + self.bounds.drain;
-                let wait = give_up.checked_duration_since(Instant::now())?;
+                let wait = deadline.remaining_with_drain(self.bounds.drain)?;
                 self.stdout.recv_timeout(wait).ok()
             }
         }
@@ -836,6 +873,10 @@ impl From<Unspawned> for std::io::Error {
             Unspawned::Table(unwatched) => std::io::Error::other(unwatched),
             Unspawned::Spawn(error) => error,
             Unspawned::Late => std::io::Error::other("its deadline passed before the fork"),
+            Unspawned::DeadlineOverflow { seconds } => std::io::Error::other(format!(
+                "its {seconds}s timeout puts its deadline past what \
+         this host's clock can represent"
+            )),
         }
     }
 }

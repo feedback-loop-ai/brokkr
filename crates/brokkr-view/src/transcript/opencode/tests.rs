@@ -20,18 +20,43 @@ fn project_bytes(bytes: &[u8]) -> Projection {
 
 #[test]
 fn recorded_opencode_export_projects_roles_reasoning_and_tools() {
-    let resumed = project_bytes(recording("session-export-resumed.ndjson").as_bytes());
+    let resumed = project_bytes(
+        recordings::read(
+            "../../docs/evidence/adapters/opencode-cli-2-5",
+            "session-export-resumed.json",
+        )
+        .as_bytes(),
+    );
     assert_eq!(resumed.unavailable, None);
-    assert_eq!(resumed.turns.len(), 10);
+    assert_eq!(resumed.turns.len(), 8);
     assert_eq!(resumed.turns[0].role, Role::User);
+    assert_eq!(
+        resumed.turns[0].blocks,
+        [Block::text("The code word is PELICAN. Reply only OK.")]
+    );
     let warm = &resumed.turns[3];
     assert_eq!(warm.role, Role::Assistant);
     assert_eq!(
         warm.blocks[0],
-        Block::text("Model: deepseek/deepseek-flash (default)\nTokens: 7416 total, 221 input, 5 output, 22 reasoning, 7168 cache read, 0 cache write\nCost: 0.000070854\nFinish: stop")
+        Block::text("Model: deepseek/deepseek-flash (low)\nTokens: 4900 total, 159 input, 5 output, 0 reasoning, 4736 cache read, 0 cache write\nCost: 0.000041058\nFinish: stop")
     );
-    assert_eq!(warm.blocks[1].kind, BlockKind::Reasoning);
-    assert_eq!(warm.blocks[2], Block::text("PELICAN"));
+    assert_eq!(warm.blocks[1], Block::text("PELICAN"));
+    assert_eq!(resumed.turns[5].blocks[1].kind, BlockKind::Reasoning);
+    let interrupted = project_bytes(
+        recordings::read(
+            "../../docs/evidence/adapters/opencode-cli-2-5",
+            "session-export-killed.json",
+        )
+        .as_bytes(),
+    );
+    assert_eq!(interrupted.turns.len(), 2);
+    let tool = &interrupted.turns[1].blocks;
+    assert_eq!(tool[1], Block::text("Error: aborted: Step interrupted"));
+    assert_eq!(tool[2].kind, BlockKind::Tool);
+    assert_eq!(tool[2].text.lines().next(), Some("shell (error)"));
+    assert_eq!(tool[3].kind, BlockKind::ToolResult);
+    assert!(tool[3].text.contains("Command interrupted by the user"));
+    // The historical export still covers the 1.19 completed tool shape.
     let tools = project_bytes(recording("session-export-tools-turn.ndjson").as_bytes());
     let blocks = &tools.turns[1].blocks;
     assert!(blocks
@@ -215,4 +240,46 @@ fn a_kept_export_must_name_the_session_in_the_reference() {
     let projected = crate::transcript::project_reference(&reference, &snapshot);
     assert_eq!(projected.unavailable, Some(Unavailable::InvalidReference));
     assert_eq!(projected.turns, []);
+}
+
+#[test]
+fn recorded_killed_exports_decode_typed_and_unknown_assistant_errors() {
+    for name in [
+        "session-export-killed.json",
+        "session-export-group-killed.json",
+    ] {
+        let raw = recordings::read("../../docs/evidence/adapters/opencode-cli-2-5", name);
+        let projected = project_bytes(raw.as_bytes());
+        assert_eq!(projected.unavailable, None, "{name}");
+        assert_eq!(projected.turns.len(), 2, "{name}");
+        assert_eq!(
+            projected.turns[1].blocks[1],
+            Block::text("Error: aborted: Step interrupted"),
+            "{name}"
+        );
+    }
+
+    let mut export: Value = serde_json::from_str(&recordings::read(
+        "../../docs/evidence/adapters/opencode-cli-2-5",
+        "session-export-killed.json",
+    ))
+    .unwrap();
+    for shape in [
+        serde_json::json!({"unexpected": "raw-should-not-appear"}),
+        serde_json::json!("plain-string-error"),
+    ] {
+        export["messages"][1]["error"] = shape;
+        let projected = project_bytes(&serde_json::to_vec(&export).unwrap());
+        assert_eq!(projected.unavailable, None);
+        assert_eq!(
+            projected.turns[1].blocks[1],
+            Block::omitted("unknown OpenCode error")
+        );
+        assert!(!projected.turns[1].blocks[1]
+            .text
+            .contains("raw-should-not-appear"));
+        assert!(!projected.turns[1].blocks[1]
+            .text
+            .contains("plain-string-error"));
+    }
 }

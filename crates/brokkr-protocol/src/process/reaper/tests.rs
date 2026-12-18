@@ -351,3 +351,27 @@ fn killed(child: &mut Child) -> std::process::ExitStatus {
 fn zombie(pid: i32) -> bool {
     until(|| table::stat_of(pid).unwrap().filter(|row| row.zombie)).is_some()
 }
+
+#[test]
+fn tree_settled_from_requires_subreaper_empty_holds_and_no_descendants() {
+    assert!(tree_settled_from(true, true, &|| true));
+    assert!(!tree_settled_from(false, true, &|| true));
+    assert!(!tree_settled_from(true, false, &|| true));
+    assert!(!tree_settled_from(true, true, &|| false));
+}
+
+#[test]
+fn tree_settled_reflects_subreaper_and_live_descendants() {
+    const TEST: &str =
+        "process::reaper::tests::tree_settled_reflects_subreaper_and_live_descendants";
+    if !crate::process::in_its_own_engine(TEST) {
+        return;
+    }
+    assert!(!crate::process::tree_settled());
+    rustix::process::set_child_subreaper(Some(getpid())).unwrap();
+    assert!(crate::process::tree_settled());
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    assert!(!crate::process::tree_settled());
+    let _ = killed(&mut child);
+    assert!(crate::process::tree_settled());
+}

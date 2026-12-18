@@ -17,10 +17,10 @@ use crate::driver_dispatch::adapter_recording;
 use crate::qoder_driver::write_mode;
 
 const PIN: &str = "alibaba-token-plan/qwen4-max";
-const EXPORT_SESSION: &str = "ses_d9fd5b642ffexUjTKfosNJTGQB";
+const EXPORT_SESSION: &str = "ses_d93c3792cffeO5ZPwhi5fL97pq";
 
 fn recording(name: &str) -> String {
-    adapter_recording(&Path::new("../../docs/evidence/adapters/opencode-cli-1-19").join(name))
+    adapter_recording(&Path::new("../../docs/evidence/adapters/opencode-cli-2-5").join(name))
 }
 
 fn fake(root: &Path) {
@@ -32,7 +32,7 @@ fn fake(root: &Path) {
     .unwrap();
     std::fs::write(
         root.join("export.json"),
-        recording("pin-export-qwen4max.ndjson"),
+        recording("pin-export-qwen4max.json"),
     )
     .unwrap();
     std::fs::write(root.join("expected-session"), EXPORT_SESSION).unwrap();
@@ -40,15 +40,19 @@ fn fake(root: &Path) {
         &root.join("fake-opencode"),
         br#"#!/bin/sh
 set -eu
-if [ "$1" = export ]; then
-    [ "$2" = "$(cat expected-session)" ]
+if [ "$1" = session ]; then
+    [ "$2" = export ] && [ "$3" = --standalone ] && [ "$4" = --print-logs ]
+    [ "$5" = "$(cat launched-session)" ]
     [ "$HOME" = "$(cat engine-home)" ]
     touch did-export
     if [ -f refused-export ]; then exit 7; fi
-    cat export.json
+    sed "s/$(cat expected-session)/$5/g" export.json
     exit 0
 fi
-[ "$1" = run ]
+[ "$1" = run ] && [ "$2" = --standalone ] && [ "$3" = --print-logs ]
+[ "${10}" = -s ]
+printf '%s' "${11}" > launched-session
+[ "$(cat "$XDG_CONFIG_HOME/opencode/service.json")" = '{"disabled":true}' ]
 [ -z "${OPENCODE_CONFIG+x}${OPENCODE_PERMISSION+x}" ]
 [ "$OPENCODE_DB" != foreign.db ]
 [ -d "$(dirname "$OPENCODE_DB")" ]
@@ -58,15 +62,17 @@ if [ -f run.stderr ] && [ "$3" = --print-logs ]; then
     cat run.stderr >&2
 fi
 if [ -f fork ]; then
-    setsid sh -c 'echo $$ > child.pid; exec sleep 20' </dev/null >/dev/null 2>&1 &
-    while [ ! -s child.pid ]; do sleep 0.02; done
+    for generation in serve pty; do
+        setsid sh -c 'echo $$ > "$1.pid"; exec sleep 20' child "$generation" </dev/null >/dev/null 2>&1 &
+        while [ ! -s "$generation.pid" ]; do sleep 0.02; done
+    done
 fi
 if [ -f wait ]; then
-    head -1 stream.ndjson
+    sed -n "1s/$(cat expected-session)/${11}/gp" stream.ndjson
     exec sleep 20
 fi
 printf '{"result":"complete"}' > result.json
-cat stream.ndjson
+sed "s/$(cat expected-session)/${11}/g" stream.ndjson
 "#,
         0o755,
     );
@@ -186,7 +192,7 @@ fn fake_boxed(root: &Path, stream: &str, stderr: &str) {
     let session = first["sessionID"].as_str().unwrap();
     // The boxed recordings have no export. Pair them with the level 1
     // export, retargeted to the session and effort this fake serves.
-    let export = recording("pin-export-qwen4max.ndjson")
+    let export = recording("pin-export-qwen4max.json")
         .replace(EXPORT_SESSION, session)
         .replace(r#""high""#, r#""low""#);
     std::fs::write(root.join("stream.ndjson"), stream).unwrap();
@@ -201,19 +207,16 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
     if !brokkr_protocol::process::in_its_own_engine(name) {
         return;
     }
-    let boxed = recording("l3-hands-qwen4max.ndjson");
+    let boxed = recording("l3-scripted-hands-call.ndjson")
+        .replace("brokkr-hands_workspace_exec", "brokkr_workspace");
     let failed = recording("l3-mcp-start-failure.ndjson");
     let stderr = recording("l3-mcp-start-failure.stderr");
-    let failure = stderr.replace("key=brokkr-hands ", "key=brokkr ");
-    for (stream, stderr, tool, refused) in [
-        (
-            boxed.as_str(),
-            "",
-            Some("brokkr-hands_workspace_exec"),
-            false,
-        ),
-        (failed.as_str(), stderr.as_str(), None, false),
-        (failed.as_str(), failure.as_str(), None, true),
+    let failure = stderr.replace("server=brokkr-hands ", "server=brokkr ");
+    for (stream, stderr, tool, refused_server) in [
+        (boxed.as_str(), "", Some("brokkr_workspace"), None),
+        (failed.as_str(), "", None, None),
+        (failed.as_str(), stderr.as_str(), None, Some("brokkr-hands")),
+        (failed.as_str(), failure.as_str(), None, Some("brokkr")),
     ] {
         let (_temp, root) = crate::qoder_driver::root();
         fake_boxed(&root, stream, stderr);
@@ -226,7 +229,11 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
             |_| {},
         );
         assert_eq!(report.cleanup, Cleanup::Settled);
-        assert_eq!(root.join("did-export").exists(), !refused, "{report:?}");
+        assert_eq!(
+            root.join("did-export").exists(),
+            refused_server.is_none(),
+            "{report:?}"
+        );
         let prompt = std::fs::read_to_string(root.join("prompt")).unwrap();
         assert!(prompt.contains("Your hands are boxed: write the worktree, and this result file, through the `brokkr_workspace` tool."), "{prompt:?}");
         let call = report
@@ -234,15 +241,15 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
             .iter()
             .find(|row| row["step"] == "seat-turn");
         assert_eq!(call.and_then(|row| row["tool"].as_str()), tool);
-        if refused {
+        if let Some(server) = refused_server {
             assert!(
                 matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
                 "{report:?}"
             );
             assert!(
-                report
-                    .stderr
-                    .contains("opencode's workspace hands server did not start"),
+                report.stderr.contains(&format!(
+                    "opencode's workspace hands server did not start: {server}"
+                )),
                 "{report:?}"
             );
         } else {
@@ -253,7 +260,7 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
         }
         assert!(!report.stderr.contains("timestamp="), "{}", report.stderr);
         assert!(
-            !report.stderr.contains("server unavailable"),
+            !report.stderr.contains("mcp connect failed"),
             "{}",
             report.stderr
         );
@@ -270,7 +277,7 @@ enum End {
 
 #[cfg(target_os = "linux")]
 fn end_with_setsid_child(end: End) {
-    use rustix::process::{kill_process, test_kill_process, Pid, Signal};
+    use rustix::process::{kill_process, Pid, Signal};
 
     let (_temp, root) = crate::qoder_driver::root();
     fake(&root);
@@ -288,8 +295,6 @@ fn end_with_setsid_child(end: End) {
             killed = true;
         }
     });
-    let child = std::fs::read_to_string(root.join("child.pid")).unwrap();
-    let child = Pid::from_raw(child.trim().parse().unwrap()).unwrap();
     assert_eq!(killed, end == End::Kill);
     assert_eq!(report.cleanup, Cleanup::Settled, "{end:?}: {report:?}");
     assert_eq!(
@@ -302,11 +307,12 @@ fn end_with_setsid_child(end: End) {
         end == End::Complete,
         "{end:?}: {report:?}"
     );
-    assert_eq!(
-        test_kill_process(child),
-        Err(rustix::io::Errno::SRCH),
-        "{end:?}: child {child:?}"
-    );
+    for generation in ["serve", "pty"] {
+        assert_pid_gone(
+            &root.join(format!("{generation}.pid")),
+            &format!("{end:?}: {generation}"),
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -320,32 +326,34 @@ fn opencode_attempt_reaps_setsid_children_on_end_kill_and_deadline() {
     }
 }
 
-const RESUME_SESSION: &str = "ses_d9fec988dffegkFyftU7NRmQvj";
+const RESUME_SESSION: &str = "ses_d93c7d09dffeMItcDPT6eIL1Pc";
 
 fn history(root: &Path) {
     std::fs::write(root.join("charter.md"), "Use the code word.").unwrap();
     std::fs::write(root.join("cold.ndjson"), recording("resume-cold.ndjson")).unwrap();
     std::fs::write(root.join("warm.ndjson"), recording("resume-warm.ndjson")).unwrap();
-    std::fs::write(
-        root.join("unknown.stderr"),
-        recording("resume-unknown-id.stderr"),
-    )
-    .unwrap();
     let mut history: Value =
-        serde_json::from_str(&recording("session-export-resumed.ndjson")).unwrap();
-    // The recorded run used default effort. The fake's export states the
-    // explicit high pin required by production while replaying the raw stream.
-    history["info"]["directory"] = json!(root);
-    history["info"]["model"]["variant"] = json!("high");
-    let messages = history["messages"].as_array_mut().unwrap();
-    messages.truncate(4);
-    messages[1]["info"]["variant"] = json!("high");
-    messages[3]["info"]["variant"] = json!("high");
+        serde_json::from_str(&recording("session-export-resumed.json")).unwrap();
+    // Replay the first two turns, which share the low pin.
+    history["info"]["location"]["directory"] = json!(root);
+    history["info"]["model"] = history["messages"][1]["model"].clone();
+    history["messages"].as_array_mut().unwrap().truncate(6);
     let mut cold = history.clone();
-    cold["messages"].as_array_mut().unwrap().truncate(2);
+    cold["messages"].as_array_mut().unwrap().truncate(3);
     std::fs::write(root.join("cold.json"), cold.to_string()).unwrap();
     std::fs::write(root.join("warm.json"), history.to_string()).unwrap();
-    history["messages"][3]["info"]["variant"] = json!("low");
+    let mut lost = history.clone();
+    lost["messages"].as_array_mut().unwrap().drain(..3);
+    std::fs::write(root.join("lost-history.json"), lost.to_string()).unwrap();
+    let mut moved = history.clone();
+    moved["info"]["location"]["directory"] = json!(root.join("other-dir"));
+    std::fs::write(root.join("moved-dir.json"), moved.to_string()).unwrap();
+    std::fs::write(
+        root.join("config-warn.stderr"),
+        recording("cap-invalid-json-deny.stderr"),
+    )
+    .unwrap();
+    history["messages"][4]["model"]["variant"] = json!("high");
     std::fs::write(root.join("wrong-pin.json"), history.to_string()).unwrap();
 }
 
@@ -358,38 +366,78 @@ set -eu
 [ -z "${OPENCODE_CONFIG+x}${OPENCODE_PERMISSION+x}" ]
 case "$1" in
 --version)
+    [ "$2" = --standalone ] && [ "$3" = --print-logs ]
     [ -r "$OPENCODE_MODELS_PATH" ]
     printf 'version\n' >> version-calls
-    if [ -f drift ]; then printf '1.19.7\n'; else printf '1.19.6\n'; fi
+    if [ -f version-config-warn ]; then cat config-warn.stderr >&2; fi
+    if [ -f drift ]; then printf 'opencode v2.5.2\n'; else printf 'opencode v2.5.1\n'; fi
     ;;
-export)
-    [ "$2" = ses_d9fec988dffegkFyftU7NRmQvj ]
-    if [ -f unknown-export ]; then cat unknown.stderr >&2; exit 1; fi
+session)
+    [ "$2" = export ] && [ "$3" = --standalone ] && [ "$4" = --print-logs ]
+    if [ -f export-config-warn ]; then cat config-warn.stderr >&2; fi
+    if [ -f missing-export ] && [ "$(cat missing-export)" = "$OPENCODE_DB" ]; then
+        printf 'Session not found: %s\n' "$5" >&2
+        exit 1
+    fi
     if [ -f unavailable-export ] && [ "$(cat unavailable-export)" = "$OPENCODE_DB" ]; then exit 7; fi
+    if [ -f post-missing-export ] && [ -f run-calls ]; then
+        printf 'Session not found: %s\n' "$5" >&2
+        exit 1
+    fi
+    if [ -f post-bad-json ] && [ -f run-calls ]; then
+        printf '{not json\n'
+        exit 0
+    fi
+    if [ -f post-held-stdout ] && [ -f run-calls ]; then
+        sleep 20 </dev/null 2>/dev/null &
+    fi
+    if [ -f detached-export ] && [ -f run-calls ]; then
+        setsid sh -c 'echo $$ > export-child.pid; exec sleep 30' </dev/null >/dev/null &
+        while [ ! -s export-child.pid ]; do sleep 0.01; done
+    fi
     cat "$OPENCODE_DB"
     ;;
 run)
+    [ "$2" = --standalone ] && [ "$3" = --print-logs ] && [ "${10}" = -s ]
     printf '%s\n' "$@" > argv
     cat >/dev/null
-    if [ "$#" = 10 ]; then
-        printf '%s' "$HOME" > cold-home
-        printf '%s' "$OPENCODE_DB" > kept-db
-        cp cold.json "$OPENCODE_DB"
-        cat cold.ndjson
-    else
+    id="${11}"
+    printf '%s\n' "$id" >> run-calls
+    replay() { sed "s/ses_d93c7d09dffeMItcDPT6eIL1Pc/$id/g" "$1"; }
+    if [ -f kept-db ] && [ "$OPENCODE_DB" = "$(cat kept-db)" ]; then
         [ "$HOME" != "$(cat cold-home)" ]
-        [ "$OPENCODE_DB" = "$(cat kept-db)" ]
-        if [ -f unknown ]; then cat unknown.stderr >&2; exit 1; fi
         if [ -f rate-limit ]; then
-            printf '%s\n' '{"type":"error","sessionID":"ses_d9fec988dffegkFyftU7NRmQvj","error":{"name":"APIError","data":{"statusCode":429}}}'
+            printf '%s\n' '{"type":"error","sessionID":"","error":{"type":"provider.auth","message":"rate limited","status":429}}'
             exit 1
         fi
         if [ -f exit-seven ]; then exit 7; fi
-        if [ -f wrong-pin ]; then cp wrong-pin.json "$OPENCODE_DB"; fi
-        if [ -f append ]; then cp warm.json "$OPENCODE_DB"; fi
-        cat warm.ndjson
+        if [ -f wrong-pin ]; then replay wrong-pin.json > "$OPENCODE_DB"; fi
+        if [ -f lost-history ]; then replay lost-history.json > "$OPENCODE_DB"; fi
+        if [ -f moved-dir ]; then replay moved-dir.json > "$OPENCODE_DB"; fi
+        if [ -f append ]; then replay warm.json > "$OPENCODE_DB"; fi
+        if [ -f warm-detached ]; then
+            setsid sh -c 'echo $$ > warm-child.pid; exec sleep 30' </dev/null >/dev/null 2>&1 &
+            while [ ! -s warm-child.pid ]; do sleep 0.01; done
+        fi
+        replay warm.ndjson
+        if [ -f warm-result-dir ]; then
+            mkdir result.json
+        else
+            printf '{"result":"complete","notes":"warm"}' > result.json
+        fi
+    else
+        if [ ! -f kept-db ]; then
+            printf '%s' "$HOME" > cold-home
+            printf '%s' "$OPENCODE_DB" > kept-db
+        else
+            : > cold-ran
+        fi
+        replay cold.json > "$OPENCODE_DB"
+        replay cold.ndjson
+        if [ ! -f cold-no-result ]; then
+            printf '{"result":"complete"}' > result.json
+        fi
     fi
-    printf '{"result":"complete"}' > result.json
     ;;
 esac
 "#,
@@ -425,24 +473,48 @@ fn resume_attempt_at(
     offer: Option<&Value>,
     tune: impl FnOnce(&mut Value),
 ) -> AttemptReport {
+    resume_attempt_at_deadline(root, workdir, offer, Duration::from_secs(8), tune)
+}
+
+fn resume_attempt_at_deadline(
+    root: &Path,
+    workdir: &Path,
+    offer: Option<&Value>,
+    deadline: Duration,
+    tune: impl FnOnce(&mut Value),
+) -> AttemptReport {
+    let argv = crate::built_argv!([
+        "driver",
+        "opencode",
+        "--",
+        "-m",
+        "deepseek/deepseek-flash",
+        "--variant",
+        "low"
+    ]);
+    resume_attempt_with_argv(root, workdir, offer, deadline, &argv, tune)
+}
+
+fn resume_attempt_with_argv(
+    root: &Path,
+    workdir: &Path,
+    offer: Option<&Value>,
+    deadline: Duration,
+    argv: &[String],
+    tune: impl FnOnce(&mut Value),
+) -> AttemptReport {
+    use brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS;
     use brokkr_protocol::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
 
     let binary = root.join("fake-opencode").to_string_lossy().into_owned();
     let process = DriverProcess::spawn(
-        &crate::built_argv!([
-            "driver",
-            "opencode",
-            "--",
-            "-m",
-            "deepseek/deepseek-flash",
-            "--variant",
-            "high"
-        ]),
+        argv,
         root,
-        Some(Duration::from_secs(8)),
+        Some(deadline),
         &SpawnEnv::InheritWith(BTreeMap::from([("BROKKR_OPENCODE_BIN".into(), binary)])),
     )
     .unwrap();
+    let watchdog_deadline_ms = process.deadline_mono_ms().expect("armed watchdog deadline");
     let mut sealed = SealedServing::default();
     sealed.isolation.cold = SealedAssessment::Measured;
     sealed.isolation.replacement = SealedAssessment::Measured;
@@ -455,7 +527,7 @@ fn resume_attempt_at(
         "declared_root_session_kind": "opencode-session",
         "assessment": {
             "work-site": {
-                "status": "supported", "identity": {"applies_to": "1.19.6"},
+                "status": "supported", "identity": {"applies_to": "2.5.1"},
                 "classes": ["work"], "boundaries": ["not applicable"], "hands": "none",
                 "evidence": {"accounting": "resume-warm"}
             }
@@ -471,10 +543,13 @@ fn resume_attempt_at(
         });
         id.to_string()
     });
+    let result_path = workdir.join("result.json");
+    let _ = std::fs::remove_file(&result_path);
     let mut input = json!({
         "feature": "session replay", "phase": "work", "workdir": workdir,
-        "result_path": workdir.join("result.json"), "allowed_results": ["complete"],
+        "result_path": result_path, "allowed_results": ["complete"],
         (brokkr_protocol::adapter_data::KEPT_SESSION_HOME): kept_home(root),
+        (ATTEMPT_DEADLINE_MONO_MS): watchdog_deadline_ms,
         "scratch_dir": root.join("scratch"), "role_path": root.join("charter.md"),
         "boundary": "not applicable", "hands": "none", "resume_context": context,
         (SERVING_INPUTS): sealed.value(),
@@ -583,7 +658,7 @@ fn opencode_store_survives_sweep_until_a_later_rejoin_and_is_reaped_on_run_end()
     sweep_opencode_scratch(&root);
     assert_eq!(
         std::fs::read_to_string(home.join("session-export.json")).unwrap(),
-        std::fs::read_to_string(root.join("cold.json")).unwrap()
+        std::fs::read_to_string(home.join("sessions.db")).unwrap()
     );
     assert_eq!(store.tree_sweeps().unwrap().len(), 0);
 
@@ -625,47 +700,63 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
     let (_temp, root) = resume_root();
     let cold = replay(&root);
     assert_eq!(cold["launch"], "cold");
+    let id = cold["root_session"]["id"].as_str().unwrap();
+    assert!(brokkr_core::seat::is_opencode_session_id(id));
+    assert_ne!(id, RESUME_SESSION);
     assert_eq!(
         cold["root_session"],
         json!({
-            "id": RESUME_SESSION, "kind": "opencode-session", "harness_version": "1.19.6", "persistent": true,
+            "id": id, "kind": "opencode-session", "harness_version": "2.5.1", "persistent": true,
         })
     );
-    assert_eq!(cold["transcript"]["locator"], RESUME_SESSION);
+    assert_eq!(cold["transcript"]["locator"], id);
+    assert_resume_argv(&root, id);
     let home = store_home(&cold);
     assert_eq!(home.parent(), Some(kept_home(&root).as_path()));
     assert!(!home.starts_with(&root));
     assert_eq!(
         std::fs::read_to_string(home.join("session-export.json")).unwrap(),
-        std::fs::read_to_string(root.join("cold.json")).unwrap()
+        std::fs::read_to_string(home.join("sessions.db")).unwrap()
     );
 
+    let saved = home.join("session-export.json");
+    let database = home.join("sessions.db");
+    std::fs::write(root.join("wrong-pin"), "").unwrap();
+    std::fs::copy(&saved, &database).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    assert!(report
+        .checkpoints
+        .iter()
+        .all(|row| row.get("launch").is_none()));
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .stderr
+            .contains("names 'deepseek/deepseek-flash (high)'"),
+        "wrong-pin: {report:?}"
+    );
+    std::fs::remove_file(root.join("wrong-pin")).unwrap();
+
     for (mode, words) in [
-        ("unknown", "Session not found"),
-        ("wrong-pin", "names 'deepseek/deepseek-flash (low)'"),
         ("no-append", "does not show the current turn appended"),
-        ("unknown-export", "Session not found"),
+        (
+            "lost-history",
+            "does not contain the recorded pre-turn history",
+        ),
     ] {
+        std::fs::copy(&saved, &database).unwrap();
+        let _ = std::fs::remove_file(root.join("run-calls"));
         std::fs::write(root.join(mode), "").unwrap();
-        std::fs::copy(root.join("cold.json"), home.join("sessions.db")).unwrap();
         let report = resume_attempt(&root, Some(&cold));
-        assert!(report
-            .checkpoints
-            .iter()
-            .all(|row| row.get("launch").is_none()));
-        assert!(
-            matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
-            "{report:?}"
-        );
+        assert_post_turn_decline(&root, &cold, &report);
         assert!(report.stderr.contains(words), "{mode}: {report:?}");
-        let mut expected = cold["root_session"].clone();
-        expected["persistent"] = json!(false);
-        if matches!(mode, "unknown" | "unknown-export") {
-            assert_eq!(report.checkpoints.last().unwrap()["step"], "root-retracted");
-            assert_eq!(report.checkpoints.last().unwrap()["root_session"], expected);
-        }
         std::fs::remove_file(root.join(mode)).unwrap();
+        let _ = std::fs::remove_file(root.join("result.json"));
     }
+    std::fs::copy(&saved, &database).unwrap();
 
     std::fs::write(root.join("append"), "").unwrap();
     let report = resume_attempt(&root, Some(&cold));
@@ -677,24 +768,25 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
     assert_eq!(warm["launch"], "resumed");
     assert_eq!(warm["root_session"], cold["root_session"]);
     assert_eq!(warm["transcript"], cold["transcript"]);
+    assert_resume_argv(&root, id);
+}
+
+fn assert_resume_argv(root: &Path, id: &str) {
     let argv = std::fs::read_to_string(root.join("argv")).unwrap();
     assert_eq!(
         argv.lines().collect::<Vec<_>>(),
         [
             "run",
-            "--pure",
+            "--standalone",
+            "--print-logs",
             "--format",
             "json",
             "--title",
             "Brokkr",
             "-m",
-            "deepseek/deepseek-flash",
-            "--variant",
-            "high",
+            "deepseek/deepseek-flash#low",
             "-s",
-            RESUME_SESSION,
-            "--dir",
-            root.to_str().unwrap()
+            id
         ]
     );
 }
@@ -708,13 +800,10 @@ fn assert_cold_decline(root: &Path, offer: &Value, report: &AttemptReport, reaso
     assert_eq!(launched["launch"], "cold");
     assert_eq!(launched["resume_refusal"], reason);
     assert_ne!(launched["transcript"]["home"], offer["transcript"]["home"]);
-    assert_eq!(
-        std::fs::read_to_string(root.join("argv"))
-            .unwrap()
-            .lines()
-            .count(),
-        10
-    );
+    if let Some(id) = launched["transcript"]["locator"].as_str() {
+        assert_ne!(id, offer["transcript"]["locator"]);
+        assert_resume_argv(root, id);
+    }
 }
 
 #[test]
@@ -729,7 +818,7 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
     std::fs::write(&drift, "").unwrap();
     let report = resume_attempt_at(&root, &root, Some(&cold), |input| {
         input[brokkr_protocol::native_controls::SERVING_INPUTS]["isolation"]["measured_versions"] =
-            json!(["1.19.6"]);
+            json!(["2.5.1"]);
     });
     assert_cold_decline(&root, &cold, &report, "unverified-harness");
     assert_eq!(launch(&report).get("root_session"), None);
@@ -742,12 +831,12 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
     for (field, value, reason) in [
         (
             "/resume_context/originating_harness_version",
-            json!("1.19.5"),
+            json!("2.5.0"),
             "unverified-harness",
         ),
         (
             "/resume_context/assessment/work-site/identity/applies_to",
-            json!("1.19.5"),
+            json!("2.5.0"),
             "unverified-harness",
         ),
         (
@@ -778,20 +867,20 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
     assert_eq!(launch(&report).get("root_session"), None);
 
     let database = store_home(&cold).join("sessions.db");
-    let unavailable = root.join("unavailable-export");
-    std::fs::write(&unavailable, database.as_os_str().as_encoded_bytes()).unwrap();
+    let missing = root.join("missing-export");
+    std::fs::write(&missing, database.as_os_str().as_encoded_bytes()).unwrap();
     let report = resume_attempt(&root, Some(&cold));
     assert_cold_decline(&root, &cold, &report, "instance-changed");
     assert!(
         report
             .stderr
-            .contains("opencode export could not be read for the turn"),
+            .contains("opencode export did not find the offered session"),
         "{report:?}"
     );
-    std::fs::remove_file(unavailable).unwrap();
+    std::fs::remove_file(missing).unwrap();
 
     let mut changed: Value = serde_json::from_slice(&std::fs::read(&database).unwrap()).unwrap();
-    changed["info"]["directory"] = json!(root.join("moved"));
+    changed["info"]["location"]["directory"] = json!(root.join("moved"));
     std::fs::write(&database, serde_json::to_vec(&changed).unwrap()).unwrap();
     let report = resume_attempt(&root, Some(&cold));
     assert_cold_decline(&root, &cold, &report, "instance-changed");
@@ -811,6 +900,35 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
             .contains("could not open the kept session store"),
         "{report:?}"
     );
+}
+
+#[test]
+fn opencode_declines_missing_or_foreign_session_history() {
+    let name = "opencode_driver::opencode_declines_missing_or_foreign_session_history";
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let database = store_home(&cold).join("sessions.db");
+    let saved = std::fs::read_to_string(&database).unwrap();
+    std::fs::write(root.join("append"), "").unwrap();
+    for missing in [true, false] {
+        let mut changed: Value = serde_json::from_str(&saved).unwrap();
+        if missing {
+            changed["messages"] = json!([]);
+        } else {
+            changed["messages"][0]["text"] = json!("A foreign conversation.");
+        }
+        std::fs::write(&database, changed.to_string()).unwrap();
+        let report = resume_attempt(&root, Some(&cold));
+        assert_cold_decline(&root, &cold, &report, "instance-changed");
+        assert!(report
+            .stderr
+            .contains("does not contain the recorded pre-turn history"));
+        let argv = std::fs::read_to_string(root.join("argv")).unwrap();
+        assert_ne!(argv.lines().last().unwrap(), cold["root_session"]["id"]);
+    }
 }
 
 #[test]
@@ -887,7 +1005,10 @@ fn opencode_rejoin_classifies_provider_refusal_and_nonzero_exit() {
     let refusal = report.refusal.unwrap();
     assert_eq!(refusal.class(), brokkr_protocol::RefusalClass::RateLimit);
     assert_eq!(refusal.status(), Some(429));
-    assert_eq!(refusal.words(), "opencode reported APIError (HTTP 429)");
+    assert_eq!(
+        refusal.words(),
+        "opencode reported provider.auth (HTTP 429)"
+    );
     std::fs::remove_file(rate_limit).unwrap();
 
     std::fs::write(root.join("exit-seven"), "").unwrap();
@@ -928,7 +1049,7 @@ fn opencode_driver_transcript_discovery_keeps_reads_under_home() {
         legacy_id: None,
         working: false,
     };
-    let history = recording("session-export-resumed.ndjson");
+    let history = recording("session-export-resumed.json");
     std::fs::write(&outside, &history).unwrap();
     std::os::unix::fs::symlink(&outside, &path).unwrap();
     let refused = brokkr_cli::read_local(&subject, None);
@@ -941,6 +1062,359 @@ fn opencode_driver_transcript_discovery_keeps_reads_under_home() {
     assert_eq!(read.unavailable, None);
     assert_eq!(read.kind, Some(TranscriptKind::OpencodeSession));
     assert_eq!(read.path.as_deref(), path.to_str());
-    assert_eq!(read.turns[3].blocks[2].text, "PELICAN");
+    assert_eq!(read.turns[3].blocks[1].text, "PELICAN");
     assert_eq!(std::fs::read_to_string(path).unwrap(), history);
+}
+
+#[cfg(target_os = "linux")]
+fn assert_pid_gone(pid_file: &Path, label: &str) {
+    use rustix::process::{test_kill_process, Pid};
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    let child = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+    assert_eq!(
+        test_kill_process(child),
+        Err(rustix::io::Errno::SRCH),
+        "{label} pid {child:?}"
+    );
+}
+
+fn assert_post_turn_decline(root: &Path, offer: &Value, report: &AttemptReport) {
+    let id = offer["root_session"]["id"].as_str().unwrap();
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+        "post-turn history decline must refuse after work: {report:?}"
+    );
+    assert_eq!(
+        report.refusal, None,
+        "post-turn decline must never classify as a pre-session refusal"
+    );
+    let [.., retracted, launched] = report.checkpoints.as_slice() else {
+        panic!(
+            "expected retraction and decline checkpoints: {:?}",
+            report.checkpoints
+        );
+    };
+    assert_eq!(launched["step"], "harness-started");
+    assert_eq!(launched["launch"], "cold");
+    assert_eq!(launched["resume_refusal"], "instance-changed");
+    assert_eq!(retracted["step"], "root-retracted");
+    let mut expected_root = offer["root_session"].clone();
+    expected_root["persistent"] = json!(false);
+    assert_eq!(retracted["root_session"], expected_root);
+    assert_eq!(
+        std::fs::read_to_string(root.join("run-calls")).unwrap(),
+        format!("{id}\n"),
+        "post-turn decline must not spawn a second opencode turn in the same attempt"
+    );
+    assert!(
+        !root.join("cold-ran").exists(),
+        "no cold rerun may run inside the declined warm attempt"
+    );
+}
+
+fn staged_warm_offer(name: &str) -> Option<(tempfile::TempDir, std::path::PathBuf, Value)> {
+    if !brokkr_protocol::process::in_its_own_engine(name) {
+        return None;
+    }
+    let (temp, root) = resume_root();
+    let cold = replay(&root);
+    let home = store_home(&cold);
+    std::fs::copy(home.join("session-export.json"), home.join("sessions.db")).unwrap();
+    let _ = std::fs::remove_file(root.join("run-calls"));
+    let _ = std::fs::remove_file(root.join("result.json"));
+    Some((temp, root, cold))
+}
+
+fn run_post_turn_decline(
+    name: &str,
+    flags: &[&str],
+    check: impl FnOnce(&Path, &Value, &AttemptReport),
+) {
+    let Some((_temp, root, cold)) = staged_warm_offer(name) else {
+        return;
+    };
+    for flag in flags {
+        std::fs::write(root.join(flag), "").unwrap();
+    }
+    let report = resume_attempt(&root, Some(&cold));
+    assert_post_turn_decline(&root, &cold, &report);
+    check(&root, &cold, &report);
+}
+
+#[test]
+fn post_turn_history_decline_refuses_without_cold_rerun_and_next_offer_is_cold() {
+    run_post_turn_decline(
+        "opencode_driver::post_turn_history_decline_refuses_without_cold_rerun_and_next_offer_is_cold",
+        &["lost-history"],
+        |root, cold, _| {
+            // Even when the warm turn wrote result.json, it is never accepted;
+            // the next attempt starts cold and answers with a replacement root.
+            assert!(root.join("result.json").is_file());
+            std::fs::remove_file(root.join("result.json")).unwrap();
+            std::fs::remove_file(root.join("lost-history")).unwrap();
+            std::fs::remove_file(root.join("run-calls")).unwrap();
+            let next = resume_attempt(root, Some(cold));
+            assert_cold_decline(root, cold, &next, "instance-changed");
+            let next_id = launch(&next)["root_session"]["id"].as_str().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.join("run-calls")).unwrap(),
+                format!("{next_id}\n")
+            );
+        },
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn post_turn_history_decline_reaps_warm_and_export_detached_descendants() {
+    run_post_turn_decline(
+        "opencode_driver::post_turn_history_decline_reaps_warm_and_export_detached_descendants",
+        &["lost-history", "warm-detached", "detached-export"],
+        |root, _, report| {
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode export could not be read for the turn"),
+                "the held stderr must decline as unreadable: {}",
+                report.stderr
+            );
+            assert_pid_gone(&root.join("warm-child.pid"), "detached warm child");
+            assert_pid_gone(&root.join("export-child.pid"), "detached export child");
+        },
+    );
+}
+
+#[test]
+fn pre_turn_decline_with_directory_at_result_path_journals_decline_and_refuses_directory() {
+    if !brokkr_protocol::process::in_its_own_engine(
+        "opencode_driver::pre_turn_decline_with_directory_at_result_path_journals_decline_and_refuses_directory",
+    ) {
+        return;
+    }
+    let (_temp, root) = resume_root();
+    let cold = replay(&root);
+    let result_dir = root.join("result.json");
+    let _ = std::fs::remove_file(root.join("run-calls"));
+    let _ = std::fs::remove_file(&result_dir);
+    std::fs::create_dir(&result_dir).unwrap();
+    let db = store_home(&cold).join("sessions.db");
+    let mut export: Value = serde_json::from_slice(&std::fs::read(&db).unwrap()).unwrap();
+    export["messages"] = json!([]);
+    std::fs::write(&db, serde_json::to_vec(&export).unwrap()).unwrap();
+
+    let report = resume_attempt(&root, Some(&cold));
+    let AttemptOutcome::Failed { error } = &report.outcome else {
+        panic!("pre-spawn directory at result path must refuse pre-session: {report:?}");
+    };
+    assert!(
+        error.contains("opencode result path holds a directory, not a regular file"),
+        "refusal must name the directory: {error}"
+    );
+    let launched = launch(&report);
+    assert_eq!(launched["launch"], "cold");
+    assert_eq!(launched["resume_refusal"], "instance-changed");
+    assert!(root.join("result.json").is_dir());
+    assert!(
+        !root.join("run-calls").exists(),
+        "no opencode run child may spawn when result path holds a directory"
+    );
+}
+
+#[test]
+fn opencode_config_warning_in_version_probe_or_pre_turn_export_refuses_pre_session() {
+    let Some((_temp, root, cold)) = staged_warm_offer(
+        "opencode_driver::opencode_config_warning_in_version_probe_or_pre_turn_export_refuses_pre_session",
+    ) else {
+        return;
+    };
+    for flag in ["export-config-warn", "version-config-warn"] {
+        let _ = std::fs::remove_file(root.join("run-calls"));
+        let _ = std::fs::remove_file(root.join("result.json"));
+        std::fs::write(root.join(flag), "").unwrap();
+        let report = resume_attempt(&root, Some(&cold));
+        let AttemptOutcome::Failed { error } = &report.outcome else {
+            panic!("{flag}: config warning before turn must refuse pre-session: {report:?}");
+        };
+        assert!(
+            error.contains("opencode warned about configuration"),
+            "{flag}: {error}"
+        );
+        assert!(
+            !root.join("run-calls").exists(),
+            "{flag}: config warning before turn must not spawn opencode run"
+        );
+        assert!(
+            report
+                .checkpoints
+                .iter()
+                .all(|row| row.get("launch").is_none()),
+            "{flag}: config warning must never decline: {:?}",
+            report.checkpoints
+        );
+        std::fs::remove_file(root.join(flag)).unwrap();
+    }
+}
+
+#[test]
+fn post_turn_directory_mismatch_declines_retracts_and_names_directory() {
+    run_post_turn_decline(
+        "opencode_driver::post_turn_directory_mismatch_declines_retracts_and_names_directory",
+        &["moved-dir"],
+        |_, _, report| {
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode export names a different session directory"),
+                "refusal must name the directory mismatch: {}",
+                report.stderr
+            );
+        },
+    );
+}
+
+#[test]
+fn unclassified_pre_turn_export_failure_refuses_pre_session() {
+    let Some((_temp, root, cold)) = staged_warm_offer(
+        "opencode_driver::unclassified_pre_turn_export_failure_refuses_pre_session",
+    ) else {
+        return;
+    };
+    let database = store_home(&cold).join("sessions.db");
+    let unavailable = root.join("unavailable-export");
+    std::fs::write(&unavailable, database.as_os_str().as_encoded_bytes()).unwrap();
+    let report = resume_attempt(&root, Some(&cold));
+    let AttemptOutcome::Failed { error } = &report.outcome else {
+        panic!("unclassified pre-turn export failure must refuse pre-session: {report:?}");
+    };
+    assert!(
+        error.contains("opencode export could not be read for the turn"),
+        "{error}"
+    );
+    assert!(!root.join("run-calls").exists());
+    assert!(report
+        .checkpoints
+        .iter()
+        .all(|row| row.get("launch").is_none()));
+}
+
+#[test]
+fn post_turn_failed_export_declines_and_retracts() {
+    for (flag, expected) in [
+        (
+            "post-missing-export",
+            "opencode export did not find the offered session",
+        ),
+        (
+            "post-bad-json",
+            "opencode export could not be read for the turn",
+        ),
+    ] {
+        run_post_turn_decline(
+            "opencode_driver::post_turn_failed_export_declines_and_retracts",
+            &[flag],
+            |_, _, report| {
+                assert!(
+                    report.stderr.contains(expected),
+                    "{flag}: refusal must name '{expected}': {}",
+                    report.stderr
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn post_turn_decline_with_directory_at_result_path_journals_and_names_both_causes() {
+    run_post_turn_decline(
+        "opencode_driver::post_turn_decline_with_directory_at_result_path_journals_and_names_both_causes",
+        &["lost-history", "warm-result-dir"],
+        |root, _, report| {
+            assert!(root.join("result.json").is_dir());
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode result path holds a directory, not a regular file"),
+                "refusal must name the directory: {}",
+                report.stderr
+            );
+            assert!(
+                report
+                    .stderr
+                    .contains("opencode export does not contain the recorded pre-turn history"),
+                "refusal must also name the post-turn decline cause: {}",
+                report.stderr
+            );
+        },
+    );
+}
+
+#[test]
+fn post_turn_held_stdout_declines_and_retracts_before_attempt_watchdog() {
+    let Some((_temp, root, cold)) = staged_warm_offer(
+        "opencode_driver::post_turn_held_stdout_declines_and_retracts_before_attempt_watchdog",
+    ) else {
+        return;
+    };
+    std::fs::write(root.join("post-held-stdout"), "").unwrap();
+    let report =
+        resume_attempt_at_deadline(&root, &root, Some(&cold), Duration::from_secs(3), |_| {});
+    assert_post_turn_decline(&root, &cold, &report);
+    assert!(
+        report
+            .stderr
+            .contains("opencode export timed out before finishing"),
+        "driver must time out export locally before the watchdog fires: {}",
+        report.stderr
+    );
+}
+
+#[test]
+fn post_turn_held_stdout_declines_and_retracts_even_when_driver_starts_late() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some((_temp, root, cold)) = staged_warm_offer(
+        "opencode_driver::post_turn_held_stdout_declines_and_retracts_even_when_driver_starts_late",
+    ) else {
+        return;
+    };
+    std::fs::write(root.join("post-held-stdout"), "").unwrap();
+
+    // Delay the driver's serve start by 900 ms after the watchdog arms so a
+    // driver counting its own 3 s budget from serve start would overshoot the
+    // 3 s watchdog and lose the retraction and instance-changed checkpoint.
+    let brokkr = crate::built_argv!(["driver"])[0].clone();
+    let delayed = root.join("delayed-brokkr");
+    std::fs::write(
+        &delayed,
+        format!("#!/bin/sh\nsleep 0.9\nexec '{}' \"$@\"\n", brokkr),
+    )
+    .unwrap();
+    std::fs::set_permissions(&delayed, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let argv = [
+        delayed.to_string_lossy().into_owned(),
+        "driver".into(),
+        "opencode".into(),
+        "--".into(),
+        "-m".into(),
+        "deepseek/deepseek-flash".into(),
+        "--variant".into(),
+        "low".into(),
+    ];
+    let report = resume_attempt_with_argv(
+        &root,
+        &root,
+        Some(&cold),
+        Duration::from_secs(3),
+        &argv,
+        |_| {},
+    );
+    assert_post_turn_decline(&root, &cold, &report);
+    assert!(
+        report
+            .stderr
+            .contains("opencode export timed out before finishing"),
+        "late-starting driver must still time out export before the shared watchdog instant: {}",
+        report.stderr
+    );
 }

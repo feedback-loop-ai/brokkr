@@ -262,6 +262,20 @@ fn walk_in(proc: &std::path::Path, root: i32) -> Result<Walk, TableError> {
     Ok(Walk { entries, doubt })
 }
 
+/// Whether `pid` has a clean `/proc` walk with no descendants (only `pid` itself).
+#[cfg(target_os = "linux")]
+pub(super) fn own_tree_settled(pid: i32) -> bool {
+    own_tree_settled_in(std::path::Path::new(PROC), pid)
+}
+
+#[cfg(target_os = "linux")]
+fn own_tree_settled_in(proc: &std::path::Path, pid: i32) -> bool {
+    match walk_in(proc, pid) {
+        Ok(walk) => !walk.doubt && walk.entries.len() == 1,
+        Err(_) => false,
+    }
+}
+
 /// The walk's rows, with the doubt a tick uses dropped: the table tests
 /// hold the walk itself to what it reads.
 #[cfg(all(target_os = "linux", test))]

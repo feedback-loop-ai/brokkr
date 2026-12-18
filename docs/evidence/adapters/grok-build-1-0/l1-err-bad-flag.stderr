@@ -1,0 +1,7 @@
+error: unexpected argument '--no-such-flag' found
+
+  tip: a similar argument exists: '--no-subagents'
+
+Usage: grok --single [<PROMPT>] --output-format <OUTPUT_FORMAT> --no-subagents [PROMPT]...
+
+For more information, try '--help'.

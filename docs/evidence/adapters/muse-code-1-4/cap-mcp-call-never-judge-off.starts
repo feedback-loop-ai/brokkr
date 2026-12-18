@@ -1,0 +1,3 @@
+13:14:03 start engine pid=3218567 ppid=3218384 cwd=/var/tmp/probe-muse/work/cap-mcp
+13:14:03 list engine
+13:14:03 call engine sentinel_ping {"note": "hi"}

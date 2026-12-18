@@ -18,7 +18,7 @@ const SERVE_CODEX: &str = "BROKKR_COOLDOWN_TESTS_SERVE_CODEX";
 /// The one line libtest writes to stdout ahead of the served protocol when
 /// this suite's binary runs one case quietly.
 #[cfg(unix)]
-const HARNESS_LINE: &str = "running 1 test";
+pub(super) const HARNESS_LINE: &str = "running 1 test";
 
 /// How far past [`LONG_WAIT`] the fake's usage reset lies when it reads the
 /// wall clock: the adapter reads its own a moment later, and the slack
@@ -120,7 +120,7 @@ esac
 
 /// Write an executable script at `path` and return it.
 #[cfg(unix)]
-fn executable(path: &Path, body: &str) -> PathBuf {
+pub(super) fn executable(path: &Path, body: &str) -> PathBuf {
     std::fs::write(path, body).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -157,13 +157,76 @@ BROKKR_CODEX_BIN='{fake}' HOME='{root}' '{exe}' '{this}' --exact --nocapture \
 
 /// The workspace root this suite loads the shipped adapters from.
 #[cfg(unix)]
-fn workspace_root() -> PathBuf {
+pub(super) fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates/")
         .parent()
         .expect("workspace root")
         .to_path_buf()
+}
+
+/// Bind an empty charter, resolved no-grant capability outcome and inline
+/// driver command onto seat `label` of `bundle`, returning the loaded adapter
+/// and resolved `(asks, outcome)` for any further SI2 or hands pinning.
+#[cfg(unix)]
+pub(super) fn bind_served_seat(
+    bundle: &mut crate::bundle::Bundle,
+    label: &str,
+    adapters_dir: &str,
+    provider: &'static str,
+    link: &Candidate,
+) -> (
+    crate::agents::Adapter,
+    crate::capabilities::SiteAsks,
+    crate::capabilities::Outcome,
+) {
+    use crate::capabilities::{Authority, Serving, SiteAsks};
+    let charter_key = format!("roles/{provider}.md");
+    let dir = bundle.dir.clone();
+    let path = dir.join(&charter_key);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "").unwrap();
+    let bound = crate::bundle::owned_input(&dir, &charter_key).ok().unwrap();
+    let owner = crate::bundle::CharterOwner::Layer {
+        dir: dir.clone(),
+        key: charter_key.clone(),
+    };
+    let asks = SiteAsks::of(label, None, None).unwrap();
+    let adapters = crate::Adapters::load(&workspace_root().join(adapters_dir))
+        .expect("adapters directory loads");
+    let adapter = adapters.adapter(provider).expect("adapter present").clone();
+    let serving = Serving {
+        provider,
+        harness: provider,
+        model: Some(&link.model),
+        native: Some((&adapter.native, &adapter.digest)),
+        ..crate::capabilities::tests::serving(&adapter.native)
+    };
+    let outcome = Authority::nothing(crate::capabilities::UNMAPPED, &dir)
+        .resolve(&asks, &serving)
+        .expect("adapter declaration resolves in a realm that grants nothing");
+    let site = bundle.sites.entry(label.into()).or_default();
+    site.charter = Some(crate::bundle::CharterPin::of(
+        owner,
+        &charter_key,
+        path.clone(),
+        &bound,
+    ));
+    let SeatBody::Invocation(Invocation::Single {
+        command, role_path, ..
+    }) = &mut bundle.seats.get_mut(label).unwrap().body
+    else {
+        panic!("the served seat is a single invocation");
+    };
+    *command = vec![
+        "brokkr".into(),
+        "driver".into(),
+        provider.into(),
+        "--".into(),
+    ];
+    *role_path = path;
+    (adapter, asks, outcome)
 }
 
 /// Decision 0065 at the one site this case serves through the REAL codex
@@ -173,41 +236,11 @@ fn workspace_root() -> PathBuf {
 /// declaration resolves to in a realm that grants nothing, exactly as the
 /// compile writes them.
 #[cfg(unix)]
-fn codex_served(bundle: &mut crate::bundle::Bundle, label: &str, link: &Candidate) -> PathBuf {
-    use crate::capabilities::{Authority, Serving, SiteAsks, SiteCapabilities};
-    const CHARTER: &str = "roles/codex.md";
-    let dir = bundle.dir.clone();
-    let path = dir.join(CHARTER);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "").unwrap();
-    let bound = crate::bundle::owned_input(&dir, CHARTER).ok().unwrap();
-    let owner = crate::bundle::CharterOwner::Layer {
-        dir: dir.clone(),
-        key: CHARTER.into(),
-    };
-    let asks = SiteAsks::of(label, None, None).unwrap();
-    let shipped = crate::Adapters::load(&workspace_root().join("adapters"))
-        .expect("the shipped adapters load");
-    let codex = shipped.adapter("codex").expect("the shipped codex adapter");
-    let serving = Serving {
-        provider: "codex",
-        harness: "codex",
-        model: Some(&link.model),
-        native: Some((&codex.native, &codex.digest)),
-        ..crate::capabilities::tests::serving(&codex.native)
-    };
-    let outcome = Authority::nothing(crate::capabilities::UNMAPPED, &dir)
-        .resolve(&asks, &serving)
-        .expect("the shipped codex declaration resolves in a realm that grants nothing");
-    let site = bundle.sites.entry(label.into()).or_default();
-    site.charter = Some(crate::bundle::CharterPin::of(
-        owner,
-        CHARTER,
-        path.clone(),
-        &bound,
-    ));
-    site.capabilities = Some(SiteCapabilities::unjudged(asks, vec![outcome]));
-    path
+fn codex_served(bundle: &mut crate::bundle::Bundle, label: &str, link: &Candidate) {
+    let (_adapter, asks, outcome) = bind_served_seat(bundle, label, "adapters", "codex", link);
+    bundle.sites.entry(label.into()).or_default().capabilities = Some(
+        crate::capabilities::SiteCapabilities::unjudged(asks, vec![outcome]),
+    );
 }
 
 #[cfg(unix)]
@@ -237,25 +270,12 @@ fn a_codex_usage_limit_record_waits_for_the_probe_then_retries() {
     std::fs::create_dir_all(root.join("work")).unwrap();
     let mut compiled = bundle(&root, chain(vec![link.clone()]));
     compiled.seats.get_mut("work").unwrap().limits = limits;
-    let charter = codex_served(&mut compiled, "work", &link);
-    let SeatBody::Invocation(Invocation::Single {
-        command, role_path, ..
-    }) = &mut compiled.seats.get_mut("work").unwrap().body
-    else {
-        panic!("the quota seat is a single invocation");
-    };
     // The seat's inline command is not the one that runs (its selected
     // candidate is), but the engine reads it to learn that this site is a
     // Codex driver and must hand the sealed launch its secrets store path
     // (decision 0065 slice two, U9c2). The candidate stays the shell
     // script that serves the production adapter.
-    *command = vec![
-        "brokkr".into(),
-        "driver".into(),
-        "codex".into(),
-        "--".into(),
-    ];
-    *role_path = charter;
+    codex_served(&mut compiled, "work", &link);
     let store = brokkr_store::Store::open(&root.join("forge.db")).unwrap();
     let mut engine = Engine::start(store, compiled, "Feature", Some(root.join("work"))).unwrap();
     // The reset sits inside the route's declared maximum, so the wait is

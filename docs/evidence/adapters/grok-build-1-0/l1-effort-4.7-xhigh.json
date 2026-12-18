@@ -1,0 +1,41 @@
+{
+  "text": "pong",
+  "stopReason": "end_turn",
+  "sessionId": "01a269f2-b2f9-7443-acde-ed0867e236ef",
+  "requestId": "0599a9a7-3b41-4f1f-a52f-127b48b9e3f6",
+  "cwd": "/var/tmp/probe-grok/work/l1-effort",
+  "usage": {
+    "input_tokens": 6503,
+    "cache_read_input_tokens": 10112,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 29,
+    "reasoning_tokens": 28,
+    "total_tokens": 16644,
+    "inputTokens": 6503,
+    "outputTokens": 29,
+    "cacheReadTokens": 10112,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 28
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.018236,
+  "total_cost_usd_ticks": 182360000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 6503,
+      "outputTokens": 29,
+      "cacheReadInputTokens": 10112,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.018236
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 1502,
+  "duration_api_ms": 1502,
+  "result": "pong",
+  "session_id": "01a269f2-b2f9-7443-acde-ed0867e236ef",
+  "request_id": "0599a9a7-3b41-4f1f-a52f-127b48b9e3f6"
+}

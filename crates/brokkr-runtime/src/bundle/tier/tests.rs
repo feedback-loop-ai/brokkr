@@ -780,7 +780,7 @@ fn the_model_tier_is_a_closed_declaration_inside_the_models_map() {
     );
     assert_eq!(
         refused(json!({"id": "fresh-1", "tier": "provisional", "since": "0075"})),
-        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier")
+        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier, measured")
     );
     assert_eq!(
         refused(json!(7)),
@@ -869,7 +869,14 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
         pi.provisional.iter().collect::<Vec<_>>(),
         pi.models.keys().collect::<Vec<_>>()
     );
-    assert_eq!(pi.models.len(), 4);
+    assert_eq!(pi.models.len(), 7);
+    for (alias, pin) in [
+        ("pi-gemini4-neon", "google-ai-ultra/gemini-4-neon"),
+        ("pi-gemini4-carbon", "google-ai-ultra/gemini-4-carbon"),
+        ("pi-gemini4-hydrogen", "google-ai-ultra/gemini-4-hydrogen"),
+    ] {
+        assert_eq!(pi.models[alias], pin);
+    }
     assert_eq!(pi.judges, Vec::<String>::new());
     assert_eq!(pi.hands, Some(Vec::new()));
     assert_eq!(
@@ -885,12 +892,8 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     let bundle = workspace
         .compile(seat("researcher", "work"), &["researcher"])
         .unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
     assert_eq!(
-        candidates[0].argv[1..],
+        pi_argv(&bundle),
         [
             "driver",
             "pi",
@@ -905,32 +908,152 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     );
 }
 
+fn pi_argv(bundle: &Bundle) -> &[String] {
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("a single seat");
+    };
+    &candidates[0].argv[1..]
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn pi_admits_cold_isolation_with_and_without_boxed_hands() {
     let workspace = provisional_workspace("pi", "pi-deepseek-flash");
     assert_eq!(chain(&si2(&workspace).unwrap()), ["pi-deepseek-flash"]);
+    let boxed = boxed_pi_office(&workspace);
+    assert_eq!(chain(&boxed), ["pi-deepseek-flash"]);
+    assert_pi_boxed_argv(&boxed, "deepseek/deepseek-flash");
+}
+
+#[cfg(target_os = "linux")]
+fn boxed_pi_office(workspace: &Workspace) -> Bundle {
     let office = workspace.path("agents/researcher.json");
     let mut body: Value = serde_json::from_slice(&std::fs::read(&office).unwrap()).unwrap();
     body["hands"] = json!("workspace");
     std::fs::write(office, body.to_string()).unwrap();
-    let boxed = si2(&workspace).unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &boxed.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
-    assert_eq!(chain(&boxed), ["pi-deepseek-flash"]);
+    si2(workspace).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn assert_pi_boxed_argv(bundle: &Bundle, pin: &str) {
     assert_eq!(
-        candidates[0].argv[1..],
+        pi_argv(bundle),
+        ["driver", "pi", "--", "--model", pin, "--thinking", "high"]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pi_ultra_office_compiles_only_with_boxed_hands() {
+    let workspace = provisional_workspace("pi", "pi-gemini4-carbon");
+    let refusal = si2(&workspace).unwrap_err();
+    assert!(matches!(refusal, CompileError::Invalid(_)), "{refusal}");
+    assert!(
+        refusal
+            .to_string()
+            .contains(brokkr_protocol::adapter_data::PI_ULTRA_BOXING),
+        "{refusal}"
+    );
+    let bundle = boxed_pi_office(&workspace);
+    assert_eq!(chain(&bundle), ["pi-gemini4-carbon"]);
+    assert_pi_boxed_argv(&bundle, "google-ai-ultra/gemini-4-carbon");
+}
+
+#[test]
+fn pi_ultra_inline_pin_refuses_unboxed_hands_at_compile_time() {
+    let workspace = provisional_workspace("pi", "pi-gemini4-neon");
+    let command = inline_on(
+        "pi",
+        "work",
+        &[
+            "--model",
+            "google-ai-ultra/gemini-4-neon",
+            "--thinking",
+            "high",
+        ],
+    );
+    let Err(CompileError::Invalid(words)) = workspace.compile(command, &[]) else {
+        panic!("expected the inline boxing refusal");
+    };
+    assert_eq!(
+        words,
+        concat!(
+            "seat 'work': pi's google-ai-ultra models require boxed hands (O1): ",
+            "unboxed tools can read the refresh token and DPoP private key"
+        )
+    );
+}
+
+#[test]
+fn pi_ultra_inline_pin_compiles_with_boxed_hands() {
+    let workspace = Workspace::new();
+    workspace.adapter(json!("fresh-1"));
+    let mut command = inline_on(
+        "pi",
+        "work",
+        &[
+            "--model",
+            "google-ai-ultra/gemini-4-neon",
+            "--thinking",
+            "high",
+        ],
+    );
+    command["hands"] = json!("workspace");
+    let bundle = workspace.compile(command, &[]).unwrap();
+    let SeatBody::Invocation(Invocation::Single { written, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("a single inline seat");
+    };
+    assert_eq!(
+        &written[1..],
         [
             "driver",
             "pi",
             "--",
             "--model",
-            "deepseek/deepseek-flash",
+            "google-ai-ultra/gemini-4-neon",
             "--thinking",
-            "high"
+            "high",
         ]
+    );
+}
+
+#[test]
+fn pi_ultra_aliases_record_the_third_party_pilot_end() {
+    let path = shipped().join("docs/examples/adapters/pi.json");
+    let adapter: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let measured = adapter["models"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|model| {
+            model["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("google-ai-ultra/"))
+        })
+        .map(|model| model["measured"].as_str().unwrap());
+    assert_eq!(
+        measured
+            .map(|evidence| evidence.rsplit(". ").next().unwrap())
+            .collect::<Vec<_>>(),
+        ["Google's third-party pilot ends 2027-01-09."; 3]
+    );
+}
+
+#[test]
+fn pi_ultra_model_evidence_requires_a_nonempty_string() {
+    let workspace = provisional_workspace("pi", "pi-gemini4-hydrogen");
+    let path = workspace.path("adapters/pi.json");
+    let mut adapter: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    adapter["models"]["pi-gemini4-hydrogen"]["measured"] = json!(5);
+    std::fs::write(&path, adapter.to_string()).unwrap();
+    assert_eq!(
+        invalid(&workspace),
+        format!(
+            "adapter 'pi' ({}) 'models.pi-gemini4-hydrogen' needs a non-empty string 'measured'",
+            path.canonicalize().unwrap().display()
+        )
     );
 }
 
@@ -966,6 +1089,41 @@ fn a_qoder_seat_in_a_listed_office_launches_its_pin_effort_and_grants() {
 fn a_qoder_seat_outside_the_listed_offices_or_at_a_gate_is_refused() {
     let workspace = qoder_workspace();
     provisional_office_refusals(&workspace, "qoder-fast", "qoder");
+}
+
+#[test]
+fn muse_serves_only_provisional_work_in_a_listed_office() {
+    let alias = "muse-spark-1-3";
+    let workspace = provisional_workspace("muse", alias);
+    provisional_office_refusals(&workspace, alias, "muse");
+    let admitted = workspace
+        .compile(seat("researcher", "work"), &["researcher"])
+        .unwrap();
+    assert_eq!(chain(&admitted), [alias]);
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &admitted.seats["work"].body
+    else {
+        panic!("expected a single Muse seat");
+    };
+    assert_eq!(
+        &candidates[0].argv[4..6],
+        [brokkr_protocol::adapter_data::MUSE_BINARY_FLAG, "muse"]
+    );
+}
+
+#[test]
+fn muse_inline_dispatch_needs_an_office_even_without_the_adapter() {
+    let workspace = Workspace::new();
+    let raw = inline_on(
+        "muse",
+        "gate",
+        &["--model", "muse-spark-1.3", "--reasoning-effort", "low"],
+    );
+    let refused = workspace.compile(raw, &["researcher"]).unwrap_err();
+    assert!(matches!(
+        refused,
+        CompileError::Provisional(ProvisionalRefusal::InlineHarness { seat, harness })
+            if seat == "work" && harness == "muse"
+    ));
 }
 
 fn provisional_office_refusals(workspace: &Workspace, alias: &str, provider: &str) {
@@ -1569,14 +1727,15 @@ fn shipped_compiles(adapters: &Path) -> Vec<(String, Result<(), String>)> {
 
 const OPENCODE_ALIAS: &str = "opencode-qwen4-max";
 
-fn opencode_workspace(hands: bool) -> Workspace {
+fn example_workspace(provider: &str, alias: &str, hands: bool) -> Workspace {
     let workspace = Workspace::new();
-    let example = shipped().join("docs/examples/adapters/opencode.json");
-    std::fs::copy(example, workspace.path("adapters/opencode.json")).unwrap();
-    workspace.agent("researcher", &[OPENCODE_ALIAS]);
+    let file = format!("adapters/{provider}.json");
+    let example = shipped().join("docs/examples").join(&file);
+    std::fs::copy(example, workspace.path(&file)).unwrap();
+    workspace.agent("researcher", &[alias]);
     let path = workspace.path("agents/researcher.json");
     let mut agent: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    agent["efforts"] = json!({(OPENCODE_ALIAS): "high"});
+    agent["efforts"] = json!({(alias): "high"});
     agent["tools"] = json!({"allow": ["cargo", "gh-pr-view"]});
     if hands {
         agent["hands"] = json!("workspace");
@@ -1585,9 +1744,20 @@ fn opencode_workspace(hands: bool) -> Workspace {
     workspace
 }
 
+fn example_argv(workspace: &Workspace) -> Vec<String> {
+    let bundle = workspace
+        .compile(seat("researcher", "work"), &["researcher"])
+        .unwrap();
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("one candidate");
+    };
+    candidates[0].argv.clone()
+}
+
 #[test]
 fn the_opencode_example_serves_only_listed_work_offices() {
-    let workspace = opencode_workspace(false);
+    let workspace = example_workspace("opencode", OPENCODE_ALIAS, false);
     let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
     let opencode = adapters.adapter("opencode").unwrap();
     assert_eq!(opencode.models.len(), 4);
@@ -1598,15 +1768,8 @@ fn the_opencode_example_serves_only_listed_work_offices() {
     assert_eq!(opencode.judges, Vec::<String>::new());
     assert_eq!(opencode.hands, Some(Vec::new()));
 
-    let admitted = workspace
-        .compile(seat("researcher", "work"), &["researcher"])
-        .unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &admitted.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
     assert_eq!(
-        candidates[0].argv[1..],
+        example_argv(&workspace)[1..],
         [
             "driver",
             "opencode",
@@ -1626,7 +1789,7 @@ fn the_opencode_example_serves_only_listed_work_offices() {
 #[cfg(target_os = "linux")]
 #[test]
 fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
-    let workspace = opencode_workspace(true);
+    let workspace = example_workspace("opencode", OPENCODE_ALIAS, true);
     let compiled = si2(&workspace).unwrap();
     let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &compiled.seats["work"].body
     else {
@@ -1648,4 +1811,85 @@ fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
             "high"
         ]
     );
+}
+
+#[test]
+fn the_grok_example_is_provisional_and_never_admits_a_gate() {
+    let workspace = example_workspace("grok", "grok-47", false);
+    let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
+    let grok = adapters.adapter("grok").unwrap();
+    assert_eq!(
+        grok.models
+            .iter()
+            .map(|(alias, id)| (alias.as_str(), id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("grok-45", "grok-4.5"),
+            ("grok-46", "grok-4.6"),
+            ("grok-47", "grok-4.7"),
+            ("grok-47-fast", "grok-4.7-build-fast"),
+        ],
+    );
+    assert_eq!(
+        grok.provisional.iter().collect::<Vec<_>>(),
+        grok.models.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(grok.judges, Vec::<String>::new());
+    assert_eq!(grok.hands, None);
+    assert_eq!(grok.trust_tier, TrustTier::Untrusted);
+    assert_eq!(
+        example_argv(&workspace)[1..],
+        [
+            "driver",
+            "grok",
+            "--",
+            "-m",
+            "grok-4.7",
+            "--reasoning-effort",
+            "high",
+            "--allow-bash",
+            "cargo,gh pr view",
+        ]
+    );
+    provisional_office_refusals(&workspace, "grok-47", "grok");
+}
+
+#[test]
+fn grok_inline_requires_an_office_even_without_a_grok_adapter() {
+    let workspace = Workspace::new();
+    let work = inline_on(
+        "grok",
+        "work",
+        &["-m", "grok-4.7", "--reasoning-effort", "high"],
+    );
+    assert_eq!(
+        workspace.refusal(work, &["researcher"]),
+        ProvisionalRefusal::InlineHarness {
+            seat: "work".into(),
+            harness: "grok".into()
+        }
+    );
+}
+
+#[test]
+fn a_grok_adapter_cannot_promote_its_models_or_advertise_judges() {
+    let workspace = example_workspace("grok", "grok-47", false);
+    let path = workspace.path("adapters/grok.json");
+    let full: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for field in ["models", "judges"] {
+        let mut adapter = full.clone();
+        if field == "models" {
+            adapter["models"]["grok-47"] = json!("grok-4.7");
+        } else {
+            adapter["judges"] = json!(["grok-47"]);
+        }
+        std::fs::write(&path, adapter.to_string()).unwrap();
+        assert!(
+            matches!(Adapters::load(&workspace.path("adapters")),
+            Err(LibraryError::Invalid(reason)) if reason.ends_with(
+                "dispatches 'grok', which requires every model to be provisional and judges to be empty"
+            )),
+            "{field}"
+        );
+    }
 }

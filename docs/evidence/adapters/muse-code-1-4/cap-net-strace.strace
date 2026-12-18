@@ -1,0 +1,23 @@
+3581249 connect(25, {sa_family=AF_INET, sin_port=htons(47811), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3581376 sendto(4, [{nlmsg_len=40, nlmsg_type=0x14 /* NLMSG_??? */, nlmsg_flags=NLM_F_REQUEST|NLM_F_ACK|0x600, nlmsg_seq=0, nlmsg_pid=3581376}, "\x02\x08\x80\xfe\x01\x00\x00\x00\x08\x00\x02\x00\x7f\x00\x00\x01\x08\x00\x01\x00\x7f\x00\x00\x01"], 40, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 40
+3581376 sendto(4, [{nlmsg_len=32, nlmsg_type=0x10 /* NLMSG_??? */, nlmsg_flags=NLM_F_REQUEST|NLM_F_ACK, nlmsg_seq=1, nlmsg_pid=3581376}, "\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00"], 32, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 32
+3581424 sendto(18, "\1\374\1\0\0\1\0\0\0\0\0\0\3api\4meta\2ai\0\0\1\0\1", 29, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 29
+3581424 sendto(18, "\2\260\1\0\0\1\0\0\0\0\0\0\3api\4meta\2ai\0\0\34\0\1", 29, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 29
+3581424 connect(3, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2a03:2880:f028:11:face:b00c:0:2", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3581424 connect(3, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("157.240.9.18")}, 16) = 0
+3581249 connect(39, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("157.240.9.18")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3581417 connect(13, {sa_family=AF_INET, sin_port=htons(47811), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3581404 sendto(18, "~\324\1\0\0\1\0\0\0\0\0\0\3api\4meta\2ai\0\0\1\0\1", 29, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 29
+3581404 sendto(18, "\200G\1\0\0\1\0\0\0\0\0\0\3api\4meta\2ai\0\0\34\0\1", 29, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 29
+3581404 connect(17, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2a03:2880:f028:11:face:b00c:0:2", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3581404 connect(17, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("157.240.9.18")}, 16) = 0
+3581249 connect(17, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("157.240.9.18")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3581417 connect(13, {sa_family=AF_INET, sin_port=htons(47811), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3581417 connect(13, {sa_family=AF_INET, sin_port=htons(47811), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3581417 connect(13, {sa_family=AF_INET, sin_port=htons(47811), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3581417 connect(13, {sa_family=AF_INET, sin_port=htons(47811), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+3581404 sendto(13, "4\177\1\0\0\1\0\0\0\0\0\0\3api\4meta\2ai\0\0\1\0\1", 29, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 29
+3581404 sendto(13, "5z\1\0\0\1\0\0\0\0\0\0\3api\4meta\2ai\0\0\34\0\1", 29, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 29
+3581404 connect(13, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2a03:2880:f028:11:face:b00c:0:2", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+3581404 connect(13, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("157.240.9.18")}, 16) = 0
+3581249 connect(13, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("157.240.9.18")}, 16) = -1 EINPROGRESS (Operation now in progress)

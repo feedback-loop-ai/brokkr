@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/var/tmp/probe-grok/work/l1-prompt","session_id":"01a269f0-eb9b-74a2-bd9f-9ab1671f5483","model":"grok-4.7","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Reply with exactly the word: pipepong"}]},"session_id":"01a269f0-eb9b-74a2-bd9f-9ab1671f5483"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"pipepong"}]},"session_id":"01a269f0-eb9b-74a2-bd9f-9ab1671f5483"}
+{"type":"result","subtype":"success","duration_ms":1673,"duration_api_ms":1673,"is_error":false,"result":"pipepong","session_id":"01a269f0-eb9b-74a2-bd9f-9ab1671f5483","request_id":"f8cc4310-642d-475a-bd7d-41fec2af3700","usage":{"inputTokens":6505,"outputTokens":34,"cacheReadTokens":10112,"cacheWriteTokens":0,"reasoningTokens":32}}

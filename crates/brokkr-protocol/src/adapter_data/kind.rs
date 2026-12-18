@@ -19,6 +19,10 @@ pub enum AdapterKind {
     Exec,
     /// A provisional harness with unboxed resume and boxed hands (#1649).
     Pi,
+    /// Grok Build, a provisional level-one harness.
+    Grok,
+    /// Muse Code, a provisional level-one harness (#1682).
+    Muse,
 }
 
 impl AdapterKind {
@@ -46,11 +50,54 @@ impl AdapterKind {
         self.kept_rejoin_standing().is_some()
     }
 
+    /// Whether this driver reads the engine watchdog's absolute monotonic
+    /// deadline (`ATTEMPT_DEADLINE_MONO_MS`) from `Start.input` so its bounded
+    /// subcommands share one deadline instant with the watchdog.
+    pub const fn receives_attempt_deadline(self) -> bool {
+        matches!(self, Self::Opencode)
+    }
+
     /// The measured boundary and hands, paired with the shape for rejoining a kept root.
     pub const fn kept_rejoin_standing(
         self,
     ) -> Option<((&'static str, &'static str), &'static str)> {
         crate::native_controls::descriptor::of(self).kept_rejoin_standing
+    }
+
+    /// Whether this harness serves only offices admitted to the provisional tier.
+    pub fn requires_provisional_office(self) -> bool {
+        crate::native_controls::descriptor::of(self).requires_provisional_office
+    }
+
+    /// Whether this driver keeps v7's open rejoin roads, binds them to
+    /// measured standings, or closes them.
+    pub const fn v7_rejoin_policy(self) -> V7RejoinPolicy {
+        crate::native_controls::descriptor::of(self).v7_rejoin_policy
+    }
+
+    /// How this driver may rejoin its adapter's declared `root_session`.
+    pub const fn declared_root_rejoin(self) -> DeclaredRootRejoin {
+        crate::native_controls::descriptor::of(self).declared_root_rejoin
+    }
+
+    /// Whether this driver's MCP carriage carries brokered server sets.
+    pub const fn carries_mcp_brokers(self) -> bool {
+        crate::native_controls::descriptor::of(self).carries_mcp_brokers
+    }
+
+    /// Whether this driver exposes a model MCP surface.
+    pub const fn has_model_mcp_surface(self) -> bool {
+        crate::native_controls::descriptor::of(self).has_model_mcp_surface
+    }
+
+    /// Driver argument flag that carries the adapter's declared binary, if any.
+    pub fn binary_flag(self) -> Option<&'static str> {
+        crate::native_controls::descriptor::of(self).binary_flag
+    }
+
+    /// Driver input key carrying the login-lock deadline in Unix milliseconds, if any.
+    pub fn lock_deadline_key(self) -> Option<&'static str> {
+        crate::native_controls::descriptor::of(self).lock_deadline_key
     }
 
     /// The word `brokkr driver <word>` names this kind by.
@@ -79,4 +126,26 @@ impl AdapterKind {
             .checkpoint_harness
             .unwrap_or(descriptor.command_name)
     }
+}
+
+/// Whether a built-in harness keeps v7's open rejoin roads, binds them to
+/// measured standings, or closes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V7RejoinPolicy {
+    Open,
+    Closed,
+    StandingBound,
+}
+
+/// How a built-in harness may rejoin its adapter's declared `root_session`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredRootRejoin {
+    /// Never offered a declared root.
+    Closed,
+    /// Offered only at the engine-kept standing declared on the descriptor.
+    KeptStandingOnly,
+    /// Offered at a standing paired in the measured standing table when no kept standing applies.
+    MeasuredStandings,
+    /// Offered for any named `supported` shape that covers the site.
+    AnyCoveringShape,
 }

@@ -1,0 +1,4 @@
+usage: muse logout
+
+Remove the saved Meta credential (API key or Meta-account login).
+META_API_KEY in the environment is not touched.

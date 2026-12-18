@@ -1,0 +1,37 @@
+#!/bin/bash
+# Usage: run.sh <turn> <agent-dir> <timeout-s> [--stdin <file>] [--cwd <dir>] [--home <name>] -- <pi args...>
+# Runs pi under env -i with a private HOME ($LAB/homes/ultra-<home>), PI_CODING_AGENT_DIR set to
+# <agent-dir> as the driver does, and records $LAB/rec/ultra-<turn>.{cmd,stdout,stderr,exit}.
+# No credential is ever on argv or in the environment: the OAuth credential lives in <agent-dir>/auth.json.
+set -u
+LAB=/var/tmp/probe-pi
+NODEBIN=~/.volta/tools/image/node/22.23.2/bin
+turn=$1; agent=$2; tmo=$3; shift 3
+stdin=/dev/null; cwd=""; homen=$turn
+while [ "$1" != "--" ]; do
+  case "$1" in
+    --stdin) stdin=$2; shift 2;;
+    --cwd) cwd=$2; shift 2;;
+    --home) homen=$2; shift 2;;
+    *) echo "bad opt $1" >&2; exit 99;;
+  esac
+done
+shift
+H=$LAB/homes/ultra-$homen
+mkdir -p "$H/.config" "$H/.cache" "$H/.local/share" "$H/.local/state" "$LAB/tmp" "$LAB/rec"
+if [ -z "$cwd" ]; then cwd=$LAB/work/ultra-$turn; mkdir -p "$cwd"; fi
+envs=(HOME="$H" PATH="$LAB/inst/node_modules/.bin:$NODEBIN:/usr/bin:/bin" TMPDIR="$LAB/tmp"
+  XDG_CONFIG_HOME="$H/.config" XDG_CACHE_HOME="$H/.cache" XDG_DATA_HOME="$H/.local/share" XDG_STATE_HOME="$H/.local/state"
+  PI_CODING_AGENT_DIR="$agent")
+R=$LAB/rec/ultra-$turn
+{
+  echo "# turn: ultra-$turn  home: $H  cwd: $cwd  stdin: $stdin  timeout: $tmo  date: $(date -u +%FT%TZ)"
+  echo "# env names: HOME PATH TMPDIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME PI_CODING_AGENT_DIR (= the agent dir); no key variable"
+  echo "# PATH: $LAB/inst/node_modules/.bin:<volta node 22.23.2 bin>:/usr/bin:/bin"
+  printf '%q ' pi "$@"; echo
+} > "$R.cmd"
+cd "$cwd" || exit 98
+timeout -k 5 "$tmo" env -i "${envs[@]}" pi "$@" < "$stdin" > "$R.stdout" 2> "$R.stderr"
+rc=$?
+echo $rc > "$R.exit"
+echo "exit=$rc"

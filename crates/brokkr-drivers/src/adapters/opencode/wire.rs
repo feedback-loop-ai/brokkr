@@ -50,7 +50,7 @@ pub(super) struct ToolState {
     pub(super) status: ToolStatus,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum ToolStatus {
     Completed,
@@ -69,15 +69,14 @@ pub(super) enum FinishReason {
 #[derive(Deserialize)]
 pub(super) struct Finish {
     pub(super) reason: FinishReason,
-    #[serde(flatten)]
-    pub(super) identity: super::export::FinishedPart,
+    #[serde(rename = "messageID")]
+    pub(super) message: Option<String>,
     tokens: Tokens,
     cost: f64,
 }
 
 #[derive(Default, Deserialize)]
 struct Tokens {
-    total: f64,
     input: f64,
     output: f64,
     reasoning: f64,
@@ -98,7 +97,6 @@ pub(super) struct Usage {
 
 impl Usage {
     pub(super) fn add(&mut self, step: &Finish) {
-        self.tokens.total += step.tokens.total;
         self.tokens.input += step.tokens.input;
         self.tokens.output += step.tokens.output;
         self.tokens.reasoning += step.tokens.reasoning;
@@ -111,17 +109,18 @@ impl Usage {
         let tokens = &self.tokens;
         // The journal represents token counts as integers. Round only the
         // final sums, never the individual usage samples.
+        let input = tokens.input + tokens.cache.read;
+        let output = tokens.output + tokens.reasoning;
+        // Decision 0035 ruling 4 keeps cache writes on their own axis.
+        let total = input + output;
         let counts = [
-            (
-                "input_tokens",
-                tokens.input + tokens.cache.read + tokens.cache.write,
-            ),
-            ("output_tokens", tokens.output),
+            ("input_tokens", input),
+            ("output_tokens", output),
             ("reasoning_output_tokens", tokens.reasoning),
             ("cache_read_tokens", tokens.cache.read),
             ("cache_write_tokens", tokens.cache.write),
         ];
-        let cost = (self.cost.is_finite() && (self.cost > 0.0 || tokens.total == 0.0))
+        let cost = (self.cost.is_finite() && (self.cost > 0.0 || total == 0.0))
             .then_some(("total_cost_usd".into(), Value::from(self.cost)));
         counts
             .into_iter()
@@ -132,30 +131,22 @@ impl Usage {
 
 #[derive(Deserialize)]
 pub(super) struct ProviderError {
+    #[serde(rename = "type")]
     name: String,
-    data: ErrorData,
-}
-
-#[derive(Deserialize)]
-struct ErrorData {
-    #[serde(rename = "statusCode")]
+    // Messages and response bodies can echo parts of credentials.
+    #[serde(rename = "message")]
+    _message: serde::de::IgnoredAny,
     status: Option<u16>,
-    message: Option<String>,
 }
 
 impl ProviderError {
     pub(super) fn refusal(self, pin: &Pin) -> TurnError {
-        if self.name == "UnknownError"
-            && self.data.message.as_deref()
-                == Some("Unexpected server error. Check server logs for details.")
-        {
+        if self.name == "provider.no-route" {
             return TurnError::Unavailable {
                 model: pin.model.clone(),
                 key: pin.key.clone(),
             };
         }
-        // The measured APIError's message itself holds a fragment of the
-        // credential. Only the name and numeric status cross the boundary.
         let name = if plain(&self.name) {
             self.name
         } else {
@@ -163,7 +154,7 @@ impl ProviderError {
         };
         TurnError::Provider {
             name,
-            status: self.data.status,
+            status: self.status,
         }
     }
 }
