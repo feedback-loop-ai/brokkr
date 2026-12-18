@@ -91,17 +91,26 @@ fn each_lookup_check_refuses_in_its_own_variant() {
 fn a_lookup_git_cannot_answer_carries_git_s_refusal() {
     let layer = Layer::new();
     let file = layer.path().join("scripts/check.sh");
-    // What this host's spawn says of git started in a file, asked of the
-    // host directly rather than of the code under test.
-    let detail = std::process::Command::new("git")
-        .current_dir(&file)
-        .output()
-        .unwrap_err()
-        .to_string();
-    let refused = pinned_key(&file, "./x/run.sh", "x/run.sh");
-    let bundle = file.clone();
-    let git = SkipError::Git { bundle, detail };
-    assert_eq!(refused, Err(PinnedScriptRefusal::Git(git)));
+    let refused = pinned_key(&file, "./x/run.sh", "x/run.sh").unwrap_err();
+    let PinnedScriptRefusal::Git(SkipError::Git { bundle, detail }) = &refused else {
+        panic!("expected a git refusal, got {refused:?}");
+    };
+    assert_eq!(bundle, &file);
+    // Git started in a file reports ENOTDIR on Linux and has reported either
+    // ENOENT or ENOTDIR on macOS across spawn paths (decision 0063): accept
+    // either errno, binding the refusal's kind rather than its message text.
+    assert!(
+        detail.ends_with("(os error 20)") || detail.ends_with("(os error 2)"),
+        "expected ENOTDIR (20) or ENOENT (2), got {detail}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "asking git which trees the bundle at {} ignores failed ({detail}); a bundle's walk \
+             skips a git-ignored tree only when git says so, never by guessing",
+            file.display()
+        )
+    );
 }
 
 #[test]

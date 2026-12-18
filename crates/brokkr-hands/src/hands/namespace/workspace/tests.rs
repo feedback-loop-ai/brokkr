@@ -293,8 +293,11 @@ fn git_lockdown_binds_direction_bearing_paths_read_only() {
         ("worktrees/wt1/config.worktree", ""),
         ("worktrees/wt1/gitdir", "/tmp/wt1/.git\n"),
         ("worktrees/README", "ignore\n"),
+        ("modules/sub/HEAD", "ref: refs/heads/main\n"),
         ("modules/sub/config", "[core]\n\tbare = false\n"),
+        ("modules/vendor/lib/HEAD", "ref: refs/heads/main\n"),
         ("modules/vendor/lib/config", "[core]\n\tbare = false\n"),
+        ("modules/sub/modules/nested/HEAD", "ref: refs/heads/main\n"),
         (
             "modules/sub/modules/nested/config",
             "[core]\n\tbare = false\n",
@@ -581,7 +584,9 @@ fn direction_parent_chains_are_self_bound_before_leaves() {
     let git_dir = git_dir.canonicalize().unwrap();
     for rel in [
         "worktrees/wt1/commondir",
+        "modules/sub/HEAD",
         "modules/sub/config",
+        "modules/vendor/lib/HEAD",
         "modules/vendor/lib/config",
     ] {
         let path = git_dir.join(rel);
@@ -1238,6 +1243,7 @@ fn a_box_cannot_rename_direction_parent_chains() {
     let (dir, work, artifacts, home) = box_repo_setup(&root, "direction-parents");
     for (rel, body) in [
         ("worktrees/wt1/commondir", "../..\n"),
+        ("modules/sub/HEAD", "ref: refs/heads/main\n"),
         ("modules/sub/config", "[core]\n\tbare = false\n"),
     ] {
         let path = work.join(".git").join(rel);
@@ -1571,5 +1577,376 @@ show("write-nested-hook", lambda: open("nested/.git/hooks/box-hook", "w").write(
     assert!(
         !work.join("nested/.git/hooks/box-hook").exists(),
         "nested hooks must stay on the read-only mount"
+    );
+}
+
+/// Commission 1088b19 item 1: a nested `.git` that is a symlink to an
+/// in-worktree git directory is bound as if it were a nested `.git`
+/// directory (read-write self bind beneath read-only `config`, `info` and
+/// `hooks`) and the link itself is a read-only bind.
+#[test]
+fn symlinked_nested_git_dir_is_bound_immovably() {
+    use super::private_common_tests::describe_mounts;
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (repo, _) = init_test_repo(&root.join("primary"));
+    let repo = repo.canonicalize().unwrap();
+    let lib = repo.join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(repo.join(".libgit"))
+        .arg("lib")
+        .status()
+        .unwrap()
+        .success());
+    std::fs::remove_file(lib.join(".git")).unwrap();
+    symlink("../.libgit", lib.join(".git")).unwrap();
+    let separate = repo.join(".libgit");
+    for sub in ["info", "hooks"] {
+        std::fs::create_dir_all(separate.join(sub)).unwrap();
+    }
+    let facts = crate::hands::git_facts(&repo);
+    let boxed = build_lockdown_box(
+        &root,
+        &repo,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let mounts = describe_mounts(&boxed);
+    let has = |flag: &str, host: &Path, target: &Path| {
+        mounts
+            .iter()
+            .any(|(f, h, t)| f == flag && h == host && t == target)
+    };
+    let order = |flag: &str, host: &Path, target: &Path| {
+        mounts
+            .iter()
+            .position(|(f, h, t)| f == flag && h == host && t == target)
+            .unwrap_or_else(|| panic!("missing {flag} {host:?} -> {target:?}: {mounts:?}"))
+    };
+    assert!(
+        has("--bind-fd", &separate, &separate),
+        "resolved nested git dir self bind: {mounts:?}"
+    );
+    for leaf in ["config", "info", "hooks"] {
+        let host = separate.join(leaf);
+        assert!(
+            has("--ro-bind-fd", &host, &host),
+            "resolved nested {leaf} read-only bind: {mounts:?}"
+        );
+        assert!(
+            order("--bind-fd", &separate, &separate) < order("--ro-bind-fd", &host, &host),
+            "resolved git dir bind must precede its {leaf} leaf"
+        );
+        assert_bind_not_shadowed(&format!("resolved {leaf}"), &mounts, &host);
+    }
+    let argv = boxed.argv();
+    assert!(
+        argv.windows(3).any(|words| {
+            words[0] == "--ro-bind"
+                && words[1] == lib.join(".git").to_string_lossy()
+                && words[2] == lib.join(".git").to_string_lossy()
+        }),
+        "the nested `.git` symlink itself must be a read-only bind: {argv:?}"
+    );
+}
+
+/// Commission 1088b19 item 1: a nested gitfile naming an admin dir whose
+/// `commondir` is an in-worktree bare repository binds that common directory
+/// with the same direction treatment: a read-write self bind beneath
+/// read-only `config`, `info` and `hooks`.
+#[test]
+fn nested_commondir_bare_repository_is_bound_immovably() {
+    use super::private_common_tests::describe_mounts;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (repo, git_dir) = init_test_repo(&root.join("primary"));
+    let repo = repo.canonicalize().unwrap();
+    let git_dir = git_dir.canonicalize().unwrap();
+    let mirror = repo.join("mirror.git");
+    for sub in ["info", "hooks"] {
+        std::fs::create_dir_all(mirror.join(sub)).unwrap();
+    }
+    std::fs::write(mirror.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(mirror.join("config"), "[core]\n\tbare = true\n").unwrap();
+    let admin = git_dir.join("modules/lib");
+    std::fs::create_dir_all(&admin).unwrap();
+    std::fs::write(admin.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(admin.join("config"), "[core]\n\tbare = false\n").unwrap();
+    std::fs::write(admin.join("commondir"), "../../../mirror.git\n").unwrap();
+    let lib = repo.join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    std::fs::write(lib.join(".git"), "gitdir: ../.git/modules/lib\n").unwrap();
+    let facts = crate::hands::git_facts(&repo);
+    let boxed = build_lockdown_box(
+        &root,
+        &repo,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let mounts = describe_mounts(&boxed);
+    let has = |flag: &str, host: &Path, target: &Path| {
+        mounts
+            .iter()
+            .any(|(f, h, t)| f == flag && h == host && t == target)
+    };
+    let order = |flag: &str, host: &Path, target: &Path| {
+        mounts
+            .iter()
+            .position(|(f, h, t)| f == flag && h == host && t == target)
+            .unwrap_or_else(|| panic!("missing {flag} {host:?} -> {target:?}: {mounts:?}"))
+    };
+    assert!(
+        has("--bind-fd", &mirror, &mirror),
+        "in-worktree commondir self bind: {mounts:?}"
+    );
+    for leaf in ["config", "info", "hooks"] {
+        let host = mirror.join(leaf);
+        assert!(
+            has("--ro-bind-fd", &host, &host),
+            "commondir {leaf} read-only bind: {mounts:?}"
+        );
+        assert!(
+            order("--bind-fd", &mirror, &mirror) < order("--ro-bind-fd", &host, &host),
+            "commondir bind must precede its {leaf} leaf"
+        );
+        assert_bind_not_shadowed(&format!("commondir {leaf}"), &mounts, &host);
+    }
+}
+
+/// Commission 1088b19 item 2: a box over a subdirectory of a repository
+/// discovers nested `.git` entries from the pinned toplevel and binds every
+/// entry that falls inside the box's worktree (submodule gitfile, module git
+/// dir and an embedded repository).
+#[test]
+fn subdirectory_box_binds_nested_git_entries_inside_its_worktree() {
+    use super::private_common_tests::describe_mounts;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(repo.join("README"), "base\n").unwrap();
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["add", "README"])
+        .status()
+        .unwrap()
+        .success());
+    box_commit(&repo, "base");
+    add_local_submodule(&repo, "pkg/lib");
+    let repo = repo.canonicalize().unwrap();
+    let lib = repo.join("pkg/lib");
+    let module_dir = repo.join(".git/modules/pkg/lib");
+    let _ = lib;
+    let nested = repo.join("pkg/nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&nested)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    let outside = repo.join("elsewhere");
+    std::fs::create_dir_all(&outside).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&outside)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    let pkg = repo.join("pkg");
+    let facts = crate::hands::git_facts(&pkg);
+    let boxed = build_lockdown_box(
+        &root,
+        &pkg,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap();
+    let mounts = describe_mounts(&boxed);
+    let has = |flag: &str, host: &Path, target: &Path| {
+        mounts
+            .iter()
+            .any(|(f, h, t)| f == flag && h == host && t == target)
+    };
+    assert!(
+        has("--ro-bind-fd", &lib.join(".git"), &lib.join(".git")),
+        "submodule gitfile in the box worktree: {mounts:?}"
+    );
+    assert!(
+        has("--bind-fd", &module_dir, &module_dir),
+        "submodule module git dir: {mounts:?}"
+    );
+    for leaf in ["config", "info", "hooks"] {
+        let host = module_dir.join(leaf);
+        assert!(
+            has("--ro-bind-fd", &host, &host),
+            "module {leaf} read-only bind: {mounts:?}"
+        );
+    }
+    let nested_git = nested.join(".git");
+    assert!(
+        has("--bind-fd", &nested_git, &nested_git),
+        "embedded repository .git in the box worktree: {mounts:?}"
+    );
+    for leaf in ["config", "info", "hooks"] {
+        let host = nested_git.join(leaf);
+        assert!(
+            has("--ro-bind-fd", &host, &host),
+            "embedded {leaf} read-only bind: {mounts:?}"
+        );
+    }
+}
+
+/// Commission 1088b19 item 1, boxed reach: writing the `config` of a
+/// symlinked nested `.git` target or of a nested `commondir` bare repository
+/// fails with `EROFS` in the box. The errno is Linux mount semantics
+/// (read-only bind EROFS), measured in CI; this seat cannot nest namespaces.
+#[test]
+fn a_box_cannot_edit_symlinked_nested_git_dir_or_commondir() {
+    use std::os::unix::fs::symlink;
+    if !box_available() {
+        return;
+    }
+    let spec = HandsSpec::default();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (dir, work, artifacts, home) = box_repo_setup(&root, "nested-indirection");
+    let lib = work.join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&work)
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(work.join(".libgit"))
+        .arg("lib")
+        .status()
+        .unwrap()
+        .success());
+    std::fs::remove_file(lib.join(".git")).unwrap();
+    symlink("../.libgit", lib.join(".git")).unwrap();
+    let mirror = work.join("mirror.git");
+    assert!(Command::new("git")
+        .current_dir(&work)
+        .args(["init", "-q", "--bare"])
+        .arg(&mirror)
+        .status()
+        .unwrap()
+        .success());
+    for sub in ["info", "hooks"] {
+        std::fs::create_dir_all(mirror.join(sub)).unwrap();
+    }
+    let admin = work.join(".git/modules/lib");
+    std::fs::create_dir_all(&admin).unwrap();
+    std::fs::write(admin.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(admin.join("config"), "[core]\n\tbare = false\n").unwrap();
+    std::fs::write(admin.join("commondir"), "../../../mirror.git\n").unwrap();
+    let modlib = work.join("modlib");
+    std::fs::create_dir(&modlib).unwrap();
+    std::fs::write(modlib.join(".git"), "gitdir: ../.git/modules/lib\n").unwrap();
+    let mirror_before = std::fs::read(mirror.join("config")).unwrap();
+    let script = box_script(
+        r##"show("write-libgit", lambda: open(".libgit/config", "a").write("x\n"))
+show("write-through-link", lambda: open("lib/.git/config", "a").write("x\n"))
+show("write-mirror", lambda: open("mirror.git/config", "a").write("x\n"))
+"##,
+    );
+    let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert_errno(&ran, "write-libgit", "EROFS");
+    assert_errno(&ran, "write-through-link", "EROFS");
+    assert_errno(&ran, "write-mirror", "EROFS");
+    assert_eq!(
+        std::fs::read(mirror.join("config")).unwrap(),
+        mirror_before,
+        "the commondir config must stay unchanged"
+    );
+}
+
+/// Commission 1088b19 item 1: a nested `.git` symlink whose resolved git dir
+/// lies outside every directory the box mounts refuses the box with a typed
+/// reason naming the path, never leaving it writable and unwatched.
+#[test]
+fn nested_git_target_outside_mounted_directories_refuses_box_by_type() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (repo, _) = init_test_repo(&root.join("primary"));
+    let repo = repo.canonicalize().unwrap();
+    let outside = root.join("outside-git");
+    for sub in ["info", "hooks"] {
+        std::fs::create_dir_all(outside.join(sub)).unwrap();
+    }
+    std::fs::write(outside.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(outside.join("config"), "[core]\n\tbare = false\n").unwrap();
+    let lib = repo.join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    symlink("../../../outside-git", lib.join(".git")).unwrap();
+    let facts = crate::hands::git_facts(&repo);
+    let err = build_lockdown_box(
+        &root,
+        &repo,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap_err();
+    let refusal = err
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<GitArmRefusal>())
+        .cloned()
+        .unwrap_or_else(|| panic!("expected typed GitArmRefusal, got {err}"));
+    let outside = outside.canonicalize().unwrap();
+    assert_eq!(
+        refusal,
+        GitArmRefusal::NestedGitOutsideWorktree {
+            path: outside.clone()
+        }
+    );
+    assert!(
+        refusal.to_string().contains(&outside.display().to_string()),
+        "{refusal}"
+    );
+}
+
+/// Commission 1088b19 item 1 and low typed errors: a nested `.git` symlink
+/// loop makes resolution fail with the typed pin error, and the box refuses
+/// with it wrapped in `GitArmRefusal::NestedGitPin` rather than a flat string.
+#[test]
+fn nested_git_resolution_failure_refuses_box_with_typed_pin_error() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (repo, _) = init_test_repo(&root.join("primary"));
+    let repo = repo.canonicalize().unwrap();
+    let lib = repo.join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    symlink("loop", lib.join("loop")).unwrap();
+    symlink("loop", lib.join(".git")).unwrap();
+    let facts = crate::hands::git_facts(&repo);
+    let err = build_lockdown_box(
+        &root,
+        &repo,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap_err();
+    let refusal = err
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<GitArmRefusal>())
+        .cloned()
+        .unwrap_or_else(|| panic!("expected typed GitArmRefusal, got {err}"));
+    assert!(
+        matches!(refusal, GitArmRefusal::NestedGitPin(_)),
+        "{refusal:?}"
     );
 }

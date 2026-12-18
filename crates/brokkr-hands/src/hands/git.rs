@@ -18,7 +18,9 @@ mod filter;
 mod nested;
 mod pins;
 pub use filter::{classify_content_filters, ContentFilterCheck};
-pub(in crate::hands) use nested::nested_git_entries;
+pub(in crate::hands) use nested::{
+    is_git_dir, nested_git_entries, resolve_commondir, resolve_nested_git,
+};
 pub use pins::{expected_git_dirs, refuse_primary_commondir, GitPinError, GitPinTrust, GitPins};
 
 /// What the host knows about the worktree's git that the box must be

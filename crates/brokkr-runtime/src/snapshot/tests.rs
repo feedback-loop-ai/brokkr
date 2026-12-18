@@ -923,10 +923,11 @@ fn snapshot_refuses_held_index_lock_before_advancing_head() {
     let lock_path = repo.join(".git/index.lock");
     std::fs::write(&lock_path, "held-by-other-git").unwrap();
 
+    let canonical_lock = std::fs::canonicalize(repo).unwrap().join(".git/index.lock");
     let err = run(repo, &SnapshotConfig::default()).unwrap_err();
     assert!(
-        matches!(err, SnapshotError::IndexLocked { ref path } if path == &lock_path),
-        "expected IndexLocked, got {err:?}"
+        matches!(err, SnapshotError::IndexLocked { ref path } if path == &canonical_lock),
+        "expected IndexLocked at the canonical pinned git dir path, got {err:?}"
     );
     assert_eq!(
         git_ok(repo, &["rev-parse", "HEAD"]),
@@ -1593,10 +1594,11 @@ fn snapshot_refuses_preexisting_index_lock_on_clean_worktree() {
     let lock_path = repo.join(".git/index.lock");
     std::fs::write(&lock_path, "stale-or-active-lock").unwrap();
 
+    let canonical_lock = std::fs::canonicalize(repo).unwrap().join(".git/index.lock");
     let err = run(repo, &SnapshotConfig::default()).unwrap_err();
     assert!(
-        matches!(err, SnapshotError::IndexLocked { ref path } if path == &lock_path),
-        "expected IndexLocked on clean worktree with pre-existing index.lock, got {err:?}"
+        matches!(err, SnapshotError::IndexLocked { ref path } if path == &canonical_lock),
+        "expected IndexLocked at the canonical pinned git dir path on clean worktree with pre-existing index.lock, got {err:?}"
     );
     assert_eq!(git_ok(repo, &["rev-parse", "HEAD"]), base_head);
     assert_eq!(

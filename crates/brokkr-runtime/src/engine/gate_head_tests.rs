@@ -1475,3 +1475,125 @@ fn direction_manifest_over_cap_at_arm_keeps_typed_evidence() {
         "expected a path under the flood, got {named}"
     );
 }
+
+/// Commission 1088b19 item 1: failing-first symmetric layout — a gitlink
+/// whose `lib/.git` is a symlink to an in-worktree `.libgit` directory — is
+/// followed as an administrative directory, so appending `core.fsmonitor` to
+/// `.libgit/config` refuses at close naming that path, for unboxed work and
+/// all-gate seats alike, and no engine read runs the fsmonitor.
+#[test]
+fn nested_symlinked_git_dir_change_refuses_for_work_and_gate_seats() {
+    let commands = "printf '[core]\\n\\tfsmonitor = touch M\\n' >> .libgit/config\n\
+        touch -d '+1 hour' lib/f1";
+    for all_gate in [false, true] {
+        let body = single_body(editing(commands, "complete"));
+        let gate = if all_gate {
+            GateAssessment::AllGate
+        } else {
+            GateAssessment::ContainsWork(crate::bundle::WorkSite::seat())
+        };
+        let (_dir, mut engine) = start(body, gate, true);
+        let repo = engine.repo.canonicalize().unwrap();
+        let lib = repo.join("lib");
+        std::fs::create_dir(&lib).unwrap();
+        git(
+            &repo,
+            &[
+                "init",
+                "-q",
+                "--separate-git-dir",
+                repo.join(".libgit").to_str().unwrap(),
+                "lib",
+            ],
+        );
+        std::fs::write(lib.join("f1"), "sub\n").unwrap();
+        git(&lib, &["add", "f1"]);
+        git(
+            &lib,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "sub base",
+            ],
+        );
+        std::fs::remove_file(lib.join(".git")).unwrap();
+        std::os::unix::fs::symlink("../.libgit", lib.join(".git")).unwrap();
+        git(&repo, &["add", "lib"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "add lib",
+            ],
+        );
+        let expected = repo.join(".libgit/config").display().to_string();
+        let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+        assert_eq!(
+            parked["evidence"],
+            json!({"direction_changed": expected}),
+            "all_gate={all_gate}: a change in a symlinked nested git dir must refuse naming .libgit/config"
+        );
+        assert!(
+            !engine.repo.join("M").exists(),
+            "all_gate={all_gate}: no engine read may run the nested fsmonitor"
+        );
+    }
+}
+
+/// Commission 1088b19 item 1: failing-first commondir layout — a nested
+/// gitfile naming an admin dir whose `commondir` is an in-worktree bare
+/// repository — is followed, so appending `core.fsmonitor` to
+/// `mirror.git/config` refuses at close naming that path, for unboxed work
+/// and all-gate seats alike, and no engine read runs the fsmonitor.
+#[test]
+fn nested_commondir_change_refuses_for_work_and_gate_seats() {
+    let commands = "printf '[core]\\n\\tfsmonitor = touch M\\n' >> mirror.git/config\n\
+        touch -d '+1 hour' lib/f1";
+    for all_gate in [false, true] {
+        let body = single_body(editing(commands, "complete"));
+        let gate = if all_gate {
+            GateAssessment::AllGate
+        } else {
+            GateAssessment::ContainsWork(crate::bundle::WorkSite::seat())
+        };
+        let (_dir, mut engine) = start(body, gate, true);
+        add_gate_submodule(&engine.repo, "lib");
+        let repo = engine.repo.canonicalize().unwrap();
+        let mirror = repo.join("mirror.git");
+        git(&repo, &["init", "-q", "--bare", mirror.to_str().unwrap()]);
+        for sub in ["info", "hooks"] {
+            std::fs::create_dir_all(mirror.join(sub)).unwrap();
+        }
+        std::fs::write(
+            repo.join(".git/modules/lib/commondir"),
+            "../../../mirror.git\n",
+        )
+        .unwrap();
+        let expected = mirror.join("config").display().to_string();
+        let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+        assert_eq!(
+            parked["evidence"],
+            json!({"direction_changed": expected}),
+            "all_gate={all_gate}: a change in a nested commondir's config must refuse naming mirror.git/config"
+        );
+        assert!(
+            !engine.repo.join("M").exists(),
+            "all_gate={all_gate}: no engine read may run the nested fsmonitor"
+        );
+    }
+}

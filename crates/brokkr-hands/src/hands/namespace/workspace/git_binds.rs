@@ -1,26 +1,85 @@
 //! Git directory and nested `.git` mount helpers for the namespace workspace
 //! box: the bind scope, read-only direction leaves, parent-chain self binds,
-//! and the existing nested `.git` entries a boxed seat cannot move or change.
+//! and every nested `.git` entry (symlink, gitfile or directory), its git
+//! directory and the `commondir` it follows, which a boxed seat cannot move
+//! or change.
 
 use super::*;
+use crate::hands::git::{is_git_dir, resolve_commondir, resolve_nested_git};
 
-#[derive(Clone, Copy)]
-pub(super) struct BindScope<'a> {
-    pub(super) host: &'a Path,
-    pub(super) shown: &'a Path,
-    pub(super) within: &'a Path,
-    pub(super) rest_base: &'a Path,
+#[derive(Clone)]
+pub(super) struct BindScope {
+    pub(super) host: PathBuf,
+    pub(super) shown: PathBuf,
+    pub(super) within: PathBuf,
+    pub(super) rest_base: PathBuf,
 }
 
-pub(super) fn self_bind_parent_chain(
+impl BindScope {
+    fn root_shown(&self) -> PathBuf {
+        let depth = self.rest_base.components().count();
+        self.shown
+            .ancestors()
+            .nth(depth)
+            .unwrap_or(&self.shown)
+            .to_path_buf()
+    }
+}
+
+/// Every host directory the box mounts that a resolved nested git or common
+/// directory can lie under, mapped to where the box shows it.
+#[derive(Clone, Default)]
+struct MountRoots {
+    roots: Vec<(PathBuf, PathBuf)>,
+}
+
+impl MountRoots {
+    fn add(&mut self, host: &Path, shown: &Path) {
+        self.roots.push((host.to_path_buf(), shown.to_path_buf()));
+    }
+
+    fn scope_for(&self, host: &Path) -> Option<BindScope> {
+        let (within, root_shown) = self
+            .roots
+            .iter()
+            .filter(|(root, _)| host.starts_with(root))
+            .max_by_key(|(root, _)| root.components().count())?;
+        let rel = host.strip_prefix(within).ok()?;
+        Some(BindScope {
+            host: host.to_path_buf(),
+            shown: root_shown.join(rel),
+            within: within.clone(),
+            rest_base: rel.to_path_buf(),
+        })
+    }
+}
+
+struct BindState<'a> {
+    roots: MountRoots,
+    bound: std::collections::BTreeSet<PathBuf>,
+    treated: std::collections::BTreeSet<PathBuf>,
+    extra: &'a mut Vec<sealed::Beneath>,
+}
+
+fn outside_refusal(path: &Path) -> std::io::Error {
+    std::io::Error::other(GitArmRefusal::NestedGitOutsideWorktree {
+        path: path.to_path_buf(),
+    })
+}
+
+fn pin_refusal(error: crate::hands::GitPinError) -> std::io::Error {
+    std::io::Error::other(GitArmRefusal::NestedGitPin(error))
+}
+
+pub(super) fn self_bind_parent_chain_parts(
     namespace: &mut Namespace,
-    scope: BindScope<'_>,
+    scope: &BindScope,
     rel: &Path,
     bound: &mut std::collections::BTreeSet<PathBuf>,
     extra: &mut Vec<sealed::Beneath>,
-) -> std::io::Result<()> {
+) {
     let Some(parent_rel) = rel.parent() else {
-        return Ok(());
+        return;
     };
     let mut parent = PathBuf::new();
     for component in parent_rel.components() {
@@ -36,30 +95,37 @@ pub(super) fn self_bind_parent_chain(
         namespace.mount(Mount::Bind, &host, &namespace_path(&target));
         extra.push(sealed::Beneath {
             host,
-            within: scope.within.to_path_buf(),
+            within: scope.within.clone(),
             rest: scope.rest_base.join(&parent),
             expected: sealed::Expected::Dir,
         });
     }
-    Ok(())
+}
+
+fn self_bind_parent_chain(
+    namespace: &mut Namespace,
+    scope: &BindScope,
+    rel: &Path,
+    state: &mut BindState<'_>,
+) {
+    self_bind_parent_chain_parts(namespace, scope, rel, &mut state.bound, state.extra);
 }
 
 fn ro_bind_if_exists(
     namespace: &mut Namespace,
-    scope: BindScope<'_>,
+    scope: &BindScope,
     rel: &Path,
     expected: sealed::Expected,
-    bound: &mut std::collections::BTreeSet<PathBuf>,
-    extra: &mut Vec<sealed::Beneath>,
+    state: &mut BindState<'_>,
 ) -> std::io::Result<()> {
     let host = scope.host.join(rel);
     if path_exists(&host)? {
-        self_bind_parent_chain(namespace, scope, rel, bound, extra)?;
+        self_bind_parent_chain(namespace, scope, rel, state);
         let target = scope.shown.join(rel);
         namespace.mount(Mount::RoBind, &host, &namespace_path(&target));
-        extra.push(sealed::Beneath {
+        state.extra.push(sealed::Beneath {
             host,
-            within: scope.within.to_path_buf(),
+            within: scope.within.clone(),
             rest: scope.rest_base.join(rel),
             expected,
         });
@@ -84,9 +150,8 @@ fn sorted_child_dirs(dir: &Path) -> std::io::Result<Vec<OsString>> {
 
 fn ro_bind_worktree_entries(
     namespace: &mut Namespace,
-    scope: BindScope<'_>,
-    bound: &mut std::collections::BTreeSet<PathBuf>,
-    extra: &mut Vec<sealed::Beneath>,
+    scope: &BindScope,
+    state: &mut BindState<'_>,
 ) -> std::io::Result<()> {
     let worktrees_rel = Path::new("worktrees");
     for name in sorted_child_dirs(&scope.host.join(worktrees_rel))? {
@@ -97,41 +162,33 @@ fn ro_bind_worktree_entries(
                 scope,
                 &wt_rel.join(leaf),
                 sealed::Expected::File,
-                bound,
-                extra,
+                state,
             )?;
         }
     }
     Ok(())
 }
 
-fn self_bind_dir(
-    namespace: &mut Namespace,
-    scope: BindScope<'_>,
-    bound: &mut std::collections::BTreeSet<PathBuf>,
-    extra: &mut Vec<sealed::Beneath>,
-) -> std::io::Result<()> {
-    if !std::fs::symlink_metadata(scope.host).is_ok_and(|meta| meta.is_dir()) {
-        return Ok(());
+fn self_bind_dir(namespace: &mut Namespace, scope: &BindScope, state: &mut BindState<'_>) {
+    if !std::fs::symlink_metadata(&scope.host).is_ok_and(|meta| meta.is_dir()) {
+        return;
     }
-    if !bound.insert(scope.host.to_path_buf()) {
-        return Ok(());
+    if !state.bound.insert(scope.host.clone()) {
+        return;
     }
-    namespace.mount(Mount::Bind, scope.host, &namespace_path(scope.shown));
-    extra.push(sealed::Beneath {
-        host: scope.host.to_path_buf(),
-        within: scope.within.to_path_buf(),
-        rest: scope.rest_base.to_path_buf(),
+    namespace.mount(Mount::Bind, &scope.host, &namespace_path(&scope.shown));
+    state.extra.push(sealed::Beneath {
+        host: scope.host.clone(),
+        within: scope.within.clone(),
+        rest: scope.rest_base.clone(),
         expected: sealed::Expected::Dir,
     });
-    Ok(())
 }
 
 fn bind_git_dir_hooks(
     namespace: &mut Namespace,
-    scope: BindScope<'_>,
-    bound: &mut std::collections::BTreeSet<PathBuf>,
-    extra: &mut Vec<sealed::Beneath>,
+    scope: &BindScope,
+    state: &mut BindState<'_>,
 ) -> std::io::Result<()> {
     let hooks = scope.host.join("hooks");
     if std::fs::symlink_metadata(&hooks).is_ok_and(|meta| meta.is_dir()) {
@@ -140,21 +197,40 @@ fn bind_git_dir_hooks(
             scope,
             Path::new("hooks"),
             sealed::Expected::Dir,
-            bound,
-            extra,
+            state,
         );
     }
-    let target = namespace_join(&namespace_path(scope.shown), Path::new("hooks"));
+    let target = namespace_join(&namespace_path(&scope.shown), Path::new("hooks"));
     namespace.tmpfs(&target);
     Ok(())
 }
 
+fn bind_nested_git_dir(
+    namespace: &mut Namespace,
+    host: &Path,
+    state: &mut BindState<'_>,
+) -> std::io::Result<()> {
+    if !state.treated.insert(host.to_path_buf()) {
+        return Ok(());
+    }
+    let Some(scope) = state.roots.scope_for(host) else {
+        return Err(outside_refusal(host));
+    };
+    let root_scope = BindScope {
+        host: scope.within.clone(),
+        shown: scope.root_shown(),
+        within: scope.within.clone(),
+        rest_base: PathBuf::new(),
+    };
+    self_bind_parent_chain(namespace, &root_scope, &scope.rest_base, state);
+    self_bind_dir(namespace, &scope, state);
+    bind_git_dir_leaves(namespace, &scope, state)
+}
+
 fn bind_git_dir_leaves(
     namespace: &mut Namespace,
-    scope: BindScope<'_>,
-    bound: &mut std::collections::BTreeSet<PathBuf>,
-    extra: &mut Vec<sealed::Beneath>,
-    treated: &mut std::collections::BTreeSet<PathBuf>,
+    scope: &BindScope,
+    state: &mut BindState<'_>,
 ) -> std::io::Result<()> {
     for (name, expected) in [
         ("config", sealed::Expected::File),
@@ -163,62 +239,29 @@ fn bind_git_dir_leaves(
         ("info", sealed::Expected::Dir),
         ("gitdir", sealed::Expected::File),
     ] {
-        ro_bind_if_exists(namespace, scope, Path::new(name), expected, bound, extra)?;
+        ro_bind_if_exists(namespace, scope, Path::new(name), expected, state)?;
     }
-    bind_git_dir_hooks(namespace, scope, bound, extra)?;
-    ro_bind_worktree_entries(namespace, scope, bound, extra)?;
-    bind_modules(
-        namespace,
-        scope,
-        Path::new("modules"),
-        bound,
-        extra,
-        treated,
-    )?;
-    Ok(())
-}
-
-fn bind_nested_git_dir(
-    namespace: &mut Namespace,
-    parent: BindScope<'_>,
-    rel: &Path,
-    bound: &mut std::collections::BTreeSet<PathBuf>,
-    extra: &mut Vec<sealed::Beneath>,
-    treated: &mut std::collections::BTreeSet<PathBuf>,
-) -> std::io::Result<()> {
-    let host = parent.host.join(rel);
-    if !treated.insert(host.clone()) {
-        return Ok(());
+    bind_git_dir_hooks(namespace, scope, state)?;
+    ro_bind_worktree_entries(namespace, scope, state)?;
+    bind_modules(namespace, &scope.host.join("modules"), state)?;
+    let common = resolve_commondir(&scope.host).map_err(pin_refusal)?;
+    if common != scope.host {
+        bind_nested_git_dir(namespace, &common, state)?;
     }
-    self_bind_parent_chain(namespace, parent, rel, bound, extra)?;
-    let shown = parent.shown.join(rel);
-    let rest_base = parent.rest_base.join(rel);
-    let scope = BindScope {
-        host: &host,
-        shown: &shown,
-        within: parent.within,
-        rest_base: &rest_base,
-    };
-    self_bind_dir(namespace, scope, bound, extra)?;
-    bind_git_dir_leaves(namespace, scope, bound, extra, treated)?;
     Ok(())
 }
 
 fn bind_modules(
     namespace: &mut Namespace,
-    parent: BindScope<'_>,
-    rel_dir: &Path,
-    bound: &mut std::collections::BTreeSet<PathBuf>,
-    extra: &mut Vec<sealed::Beneath>,
-    treated: &mut std::collections::BTreeSet<PathBuf>,
+    dir_host: &Path,
+    state: &mut BindState<'_>,
 ) -> std::io::Result<()> {
-    for name in sorted_child_dirs(&parent.host.join(rel_dir))? {
-        let child_rel = rel_dir.join(&name);
-        let config_rel = child_rel.join("config");
-        if path_exists(&parent.host.join(&config_rel))? {
-            bind_nested_git_dir(namespace, parent, &child_rel, bound, extra, treated)?;
+    for name in sorted_child_dirs(dir_host)? {
+        let child = dir_host.join(&name);
+        if is_git_dir(&child)? {
+            bind_nested_git_dir(namespace, &child, state)?;
         } else {
-            bind_modules(namespace, parent, &child_rel, bound, extra, treated)?;
+            bind_modules(namespace, &child, state)?;
         }
     }
     Ok(())
@@ -228,68 +271,119 @@ pub(super) fn git_direction_mounts(
     namespace: &mut Namespace,
     common: &Path,
     seen: &Path,
+    worktree: &Path,
+    workdir: &Path,
     extra: &mut Vec<sealed::Beneath>,
-) -> std::io::Result<()> {
-    let scope = BindScope {
-        host: common,
-        shown: seen,
-        within: common,
-        rest_base: Path::new(""),
+) -> std::io::Result<std::collections::BTreeSet<PathBuf>> {
+    let mut roots = MountRoots::default();
+    roots.add(worktree, workdir);
+    roots.add(common, seen);
+    let scope = roots
+        .scope_for(common)
+        .expect("the common directory root was just added");
+    let mut state = BindState {
+        roots,
+        bound: std::collections::BTreeSet::new(),
+        treated: std::collections::BTreeSet::new(),
+        extra,
     };
-    let mut bound = std::collections::BTreeSet::new();
-    let mut treated = std::collections::BTreeSet::new();
     for (name, expected) in [
         ("commondir", sealed::Expected::File),
         ("config.worktree", sealed::Expected::File),
         ("info", sealed::Expected::Dir),
         ("gitdir", sealed::Expected::File),
     ] {
-        ro_bind_if_exists(
-            namespace,
-            scope,
-            Path::new(name),
-            expected,
-            &mut bound,
-            extra,
-        )?;
+        ro_bind_if_exists(namespace, &scope, Path::new(name), expected, &mut state)?;
     }
-    ro_bind_worktree_entries(namespace, scope, &mut bound, extra)?;
-    bind_modules(
-        namespace,
-        scope,
-        Path::new("modules"),
-        &mut bound,
-        extra,
-        &mut treated,
-    )?;
-    Ok(())
+    ro_bind_worktree_entries(namespace, &scope, &mut state)?;
+    bind_modules(namespace, &common.join("modules"), &mut state)?;
+    Ok(state.treated)
 }
 
-fn discover_nested_git(sealed: &Sealed, worktree: &Path) -> std::io::Result<Vec<PathBuf>> {
-    match sealed.git() {
-        Some(git) if worktree.join(".git").symlink_metadata().is_ok() => {
-            crate::hands::git::nested_git_entries(
-                worktree,
-                git.dir().path(),
-                git.common().path(),
-                crate::hands::git::GitPinTrust::Namespace,
-            )
-            .map_err(std::io::Error::other)
-        }
-        _ => Ok(Vec::new()),
-    }
+fn pinned_toplevel(worktree: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    canonical
+        .ancestors()
+        .find(|dir| crate::hands::has_git_entry(dir))
+        .map(Path::to_path_buf)
+        .unwrap_or(canonical)
 }
 
-fn is_top_git_module_or_worktree(rel: &Path) -> bool {
-    let mut components = rel.components();
-    if components.next() != Some(std::path::Component::Normal(std::ffi::OsStr::new(".git"))) {
-        return false;
+fn discover_nested_git(sealed: &Sealed, toplevel: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let Some(git) = sealed.git() else {
+        return Ok(Vec::new());
+    };
+    if !crate::hands::has_git_entry(toplevel) {
+        return Ok(Vec::new());
     }
-    matches!(
-        components.next(),
-        Some(std::path::Component::Normal(name))
-            if name == "modules" || name == "worktrees"
+    crate::hands::git::nested_git_entries(
+        toplevel,
+        git.dir().path(),
+        git.common().path(),
+        crate::hands::git::GitPinTrust::Namespace,
     )
+    .map_err(pin_refusal)
+}
+
+fn bind_worktree_relative(
+    namespace: &mut Namespace,
+    scope: &BindScope,
+    rel: &Path,
+    state: &mut BindState<'_>,
+) {
+    self_bind_parent_chain(namespace, scope, rel, state);
+}
+
+fn bind_nested_entry(
+    namespace: &mut Namespace,
+    worktree: &Path,
+    workdir: &Path,
+    path: &Path,
+    rel: &Path,
+    state: &mut BindState<'_>,
+) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    let root_scope = BindScope {
+        host: worktree.to_path_buf(),
+        shown: workdir.to_path_buf(),
+        within: worktree.to_path_buf(),
+        rest_base: PathBuf::new(),
+    };
+    if meta.file_type().is_dir() {
+        return bind_nested_git_dir(namespace, path, state);
+    }
+    if meta.file_type().is_symlink() {
+        let resolved = resolve_nested_git(path).map_err(pin_refusal)?;
+        let target = resolved.as_ref().map(|dirs| dirs.git_dir.as_path());
+        if target.is_some_and(|target| !state.treated.contains(target)) {
+            bind_worktree_relative(namespace, &root_scope, rel, state);
+            namespace.mount(Mount::RoBind, path, &namespace_path(&workdir.join(rel)));
+        }
+        if let Some(resolved) = resolved {
+            bind_nested_git_dir(namespace, &resolved.git_dir, state)?;
+            if resolved.common_dir != resolved.git_dir {
+                bind_nested_git_dir(namespace, &resolved.common_dir, state)?;
+            }
+        }
+        return Ok(());
+    }
+    if meta.file_type().is_file() {
+        bind_worktree_relative(namespace, &root_scope, rel, state);
+        namespace.mount(Mount::RoBind, path, &namespace_path(&workdir.join(rel)));
+        state.extra.push(sealed::Beneath {
+            host: path.to_path_buf(),
+            within: worktree.to_path_buf(),
+            rest: rel.to_path_buf(),
+            expected: sealed::Expected::File,
+        });
+        if let Some(resolved) = resolve_nested_git(path).map_err(pin_refusal)? {
+            bind_nested_git_dir(namespace, &resolved.git_dir, state)?;
+            if resolved.common_dir != resolved.git_dir {
+                bind_nested_git_dir(namespace, &resolved.common_dir, state)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn nested_git_mounts(
@@ -297,71 +391,40 @@ pub(super) fn nested_git_mounts(
     sealed: &Sealed,
     workdir: &Path,
     extra: &mut Vec<sealed::Beneath>,
+    treated: std::collections::BTreeSet<PathBuf>,
 ) -> std::io::Result<()> {
-    let worktree = sealed.worktree_path();
-    let nested = discover_nested_git(sealed, worktree)?;
+    let Some(git) = sealed.git() else {
+        return Ok(());
+    };
+    let worktree = sealed.worktree_path().to_path_buf();
+    let toplevel = pinned_toplevel(&worktree);
+    let nested = discover_nested_git(sealed, &toplevel)?;
     if nested.is_empty() {
         return Ok(());
     }
-    let scope = BindScope {
-        host: worktree,
-        shown: workdir,
-        within: worktree,
-        rest_base: Path::new(""),
-    };
-    let mut bound = std::collections::BTreeSet::new();
-    let dot_git = worktree.join(".git");
-    if std::fs::symlink_metadata(&dot_git).is_ok() {
-        bound.insert(dot_git);
+    let mut roots = MountRoots::default();
+    roots.add(&worktree, workdir);
+    if sealed.private_common().is_none() {
+        let common = git.common().path();
+        let shown = common
+            .strip_prefix(&worktree)
+            .map(|rest| workdir.join(rest))
+            .unwrap_or_else(|_| common.to_path_buf());
+        roots.add(common, &shown);
     }
-    let mut treated = std::collections::BTreeSet::new();
+    let mut state = BindState {
+        roots,
+        bound: std::collections::BTreeSet::new(),
+        treated,
+        extra,
+    };
+    state.treated.insert(git.dir().path().to_path_buf());
+    state.treated.insert(git.common().path().to_path_buf());
     for path in nested {
-        let Ok(rel) = path.strip_prefix(worktree) else {
+        let Ok(rel) = path.strip_prefix(&worktree) else {
             continue;
         };
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_dir() {
-            bind_nested_git_dir(namespace, scope, rel, &mut bound, extra, &mut treated)?;
-        } else if meta.file_type().is_file() {
-            self_bind_parent_chain(namespace, scope, rel, &mut bound, extra)?;
-            let target = workdir.join(rel);
-            namespace.mount(Mount::RoBind, &path, &namespace_path(&target));
-            extra.push(sealed::Beneath {
-                host: path.clone(),
-                within: worktree.to_path_buf(),
-                rest: rel.to_path_buf(),
-                expected: sealed::Expected::File,
-            });
-            let bytes = std::fs::read(&path)?;
-            let Some(gitdir) = crate::hands::snapshot::parse_gitfile_target(
-                path.parent().unwrap_or(&path),
-                &bytes,
-            ) else {
-                continue;
-            };
-            let Ok(canonical) = std::fs::canonicalize(gitdir) else {
-                continue;
-            };
-            if !canonical.is_dir() || !canonical.starts_with(worktree) {
-                continue;
-            }
-            let Ok(rel_target) = canonical.strip_prefix(worktree) else {
-                continue;
-            };
-            if rel_target == Path::new(".git") || is_top_git_module_or_worktree(rel_target) {
-                continue;
-            }
-            bind_nested_git_dir(
-                namespace,
-                scope,
-                rel_target,
-                &mut bound,
-                extra,
-                &mut treated,
-            )?;
-        }
+        bind_nested_entry(namespace, &worktree, workdir, &path, rel, &mut state)?;
     }
     Ok(())
 }

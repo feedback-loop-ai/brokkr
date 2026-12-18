@@ -221,11 +221,12 @@ fn resolve_pinned(
         other => ArmCheckoutError::Pin(other),
     })?;
     if !pins.is_repository() {
-        // A local `.git` entry that exists while Git resolves no repository
-        // (for example a seat removed HEAD before the next span armed) arms
-        // as refused, never unchecked; only a path with no `.git` entry
-        // between it and the filesystem root arms unchecked.
-        if repo.exists() && brokkr_hands::hands::has_git_entry(repo) {
+        // A `.git` entry anywhere between the operated directory and the
+        // filesystem root while Git resolves no repository (for example a
+        // seat removed HEAD before the next span armed) arms as refused,
+        // never unchecked; only a path with no `.git` entry between it and
+        // the filesystem root arms unchecked.
+        if repo.exists() && repo.ancestors().any(brokkr_hands::hands::has_git_entry) {
             return Err(ArmCheckoutError::Refused);
         }
         return Ok(None);
@@ -251,13 +252,6 @@ pub(super) fn resolve_pinned_checkout(
         None if repo.exists() => Err(CheckoutError::Refused),
         None => Err(CheckoutError::Spawn),
     }
-}
-
-/// Pin the checkout's directories at span arm time when `repo` is a valid
-/// checkout under `boundary`.
-#[cfg(test)]
-pub(super) fn arm_pinned_checkout(repo: &Path, boundary: HandsBoundary) -> Option<PinnedCheckout> {
-    arm_pinned_checkout_result(repo, boundary).ok().flatten()
 }
 
 /// [`arm_pinned_checkout`] keeping the arm refusal for a caller that records

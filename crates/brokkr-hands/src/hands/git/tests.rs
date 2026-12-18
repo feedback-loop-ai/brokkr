@@ -1083,9 +1083,9 @@ fn direction_manifest_refuses_added_removed_retyped_changed_and_symlink_entries(
     std::fs::remove_file(&hook).unwrap();
     pins.verify_entry().unwrap();
 
-    // An allow-listed basename inside `info/` or `hooks/` still counts:
-    // only the git directory's own volatile names are skipped.
-    for path in [git.join("info/refs"), git.join("hooks/HEAD")] {
+    // An allow-listed basename inside `hooks/` or an unlisted file in
+    // `info/` still counts; only `info/refs` itself is ordinary gc output.
+    for path in [git.join("info/other"), git.join("hooks/HEAD")] {
         std::fs::write(&path, "x\n").unwrap();
         assert_eq!(
             pins.verify_entry(),
@@ -1162,6 +1162,9 @@ fn direction_manifest_refuses_added_removed_retyped_changed_and_symlink_entries(
 fn direction_manifest_allows_ordinary_git_worktree_writes() {
     let dir = tempfile::tempdir().unwrap();
     let repo = crate::git_signed_fixture::base_repo(dir.path());
+    std::fs::write(repo.join(".gitignore"), "ignored/\n").unwrap();
+    std::fs::create_dir_all(repo.join("ignored")).unwrap();
+    std::fs::write(repo.join("ignored/file"), "build\n").unwrap();
     let pins = armed_pins(&repo);
     let run = |args: &[&str]| {
         let out = Command::new("git")
@@ -1634,5 +1637,603 @@ fn direction_manifest_refuses_a_new_gitlink_in_the_index() {
     assert_eq!(
         pins.verify_entry(),
         Err(GitPinError::DirectionChanged { path: nested })
+    );
+}
+
+/// Commission 1088b19 item 1: a nested `.git` that is a symlink to a
+/// separate git dir inside the worktree is followed the way Git does. The
+/// resolved git dir is walked as an administrative directory, so a change
+/// to its `config` refuses naming that path, and re-pointing the link
+/// refuses naming the link.
+#[test]
+fn direction_manifest_follows_a_symlinked_nested_git_and_its_config() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    test_git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("README"), "base\n").unwrap();
+    test_git(&repo, &["add", "README"]);
+    test_commit(&repo, "base");
+    let separate = repo.join(".libgit");
+    test_git(
+        &repo,
+        &[
+            "init",
+            "-q",
+            "--separate-git-dir",
+            separate.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    std::fs::write(repo.join("lib/f1"), "sub\n").unwrap();
+    test_git(&repo.join("lib"), &["add", "f1"]);
+    test_commit(&repo.join("lib"), "sub base");
+    std::fs::remove_file(repo.join("lib/.git")).unwrap();
+    symlink("../.libgit", repo.join("lib/.git")).unwrap();
+    test_git(&repo, &["-c", "protocol.file.allow=always", "add", "lib"]);
+    test_commit(&repo, "add gitlink");
+    let root = std::fs::canonicalize(&repo).unwrap();
+    let pins = armed_pins(&root);
+    pins.verify_entry().unwrap();
+
+    let config = root.join(".libgit/config");
+    let original = std::fs::read(&config).unwrap();
+    let mut changed = original.clone();
+    changed.extend_from_slice(b"\n[core]\n\tfsmonitor = touch M\n");
+    std::fs::write(&config, changed).unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: config.clone()
+        })
+    );
+    std::fs::write(&config, original).unwrap();
+    pins.verify_entry().unwrap();
+
+    // Re-pointing the nested `.git` symlink is a change naming the link:
+    // another spelling of the same target leaves every resolved entry intact
+    // and changes only the link bytes.
+    std::fs::remove_file(root.join("lib/.git")).unwrap();
+    symlink(".//../.libgit", root.join("lib/.git")).unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: root.join("lib/.git")
+        })
+    );
+}
+
+/// Commission 1088b19 item 1: a nested gitfile that names an admin dir
+/// whose `commondir` is an in-worktree bare repository has that common
+/// directory walked as an administrative directory too. Writing its
+/// `config` refuses naming the common directory's path.
+#[test]
+fn direction_manifest_follows_a_nested_commondir_into_a_bare_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("source");
+    std::fs::create_dir(&source).unwrap();
+    test_git(&source, &["init", "-q"]);
+    std::fs::write(source.join("f1"), "sub\n").unwrap();
+    test_git(&source, &["add", "f1"]);
+    test_commit(&source, "base");
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    test_git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("README"), "base\n").unwrap();
+    test_git(&repo, &["add", "README"]);
+    test_commit(&repo, "base");
+    test_git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "-q",
+            "add",
+            source.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    test_commit(&repo, "submodule");
+    let mirror = repo.join("mirror.git");
+    test_git(&repo, &["init", "-q", "--bare", mirror.to_str().unwrap()]);
+    for sub in ["info", "hooks"] {
+        std::fs::create_dir_all(mirror.join(sub)).unwrap();
+    }
+    let admin = repo.join(".git/modules/lib");
+    std::fs::write(admin.join("commondir"), "../../../mirror.git\n").unwrap();
+    let root = std::fs::canonicalize(&repo).unwrap();
+    let pins = armed_pins(&root);
+    pins.verify_entry().unwrap();
+
+    let config = root.join("mirror.git/config");
+    let original = std::fs::read(&config).unwrap();
+    let mut changed = original.clone();
+    changed.extend_from_slice(b"\n[core]\n\tfsmonitor = touch M\n");
+    std::fs::write(&config, changed).unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: config.clone()
+        })
+    );
+    std::fs::write(&config, original).unwrap();
+    pins.verify_entry().unwrap();
+}
+
+/// Commission 1088b19 item 1 same family: a symlinked direction entry whose
+/// target is a directory is walked with its in-place scope, so a new
+/// executable hook in a shared hooks directory refuses naming the path.
+#[test]
+fn direction_manifest_walks_a_symlinked_directory_entry_target() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let root = std::fs::canonicalize(&repo).unwrap();
+    let shared = dir.path().join("shared-hooks");
+    std::fs::create_dir(&shared).unwrap();
+    let hooks = root.join(".git/hooks");
+    std::fs::remove_dir_all(&hooks).unwrap();
+    symlink(&shared, &hooks).unwrap();
+    let pins = armed_pins(&root);
+    pins.verify_entry().unwrap();
+
+    let hook = shared.join("post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: root.join(".git/hooks/post-checkout")
+        })
+    );
+    std::fs::remove_file(&hook).unwrap();
+    pins.verify_entry().unwrap();
+}
+
+/// Commission 1088b19 item 2(b): one LFS object larger than the per-file cap
+/// under `.git/lfs/objects/**` does not refuse the manifest, and
+/// `.git/lfs/tmp/**` is allowed too; any other file under `lfs/` remains
+/// direction-bearing.
+#[test]
+fn direction_manifest_allows_lfs_objects_and_tmp_but_keeps_other_lfs_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    let lfs_object = git.join("lfs/objects/ab/cd/abcd0123");
+    std::fs::create_dir_all(lfs_object.parent().unwrap()).unwrap();
+    let file = std::fs::File::create(&lfs_object).unwrap();
+    file.set_len(2 * 1024 * 1024).unwrap();
+    drop(file);
+    let tmp = git.join("lfs/tmp/upload");
+    std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
+    std::fs::write(&tmp, "partial").unwrap();
+    let pins = armed_pins(&repo);
+    pins.verify_entry().unwrap();
+
+    // A different LFS object appearing is ordinary content-addressed work.
+    let later = git.join("lfs/objects/ef/01/later");
+    std::fs::create_dir_all(later.parent().unwrap()).unwrap();
+    std::fs::write(&later, "object").unwrap();
+    pins.verify_entry().unwrap();
+
+    // Any other file under `lfs/` is recorded and its change refuses.
+    let extra = git.join("lfs/extra");
+    std::fs::write(&extra, "one\n").unwrap();
+    let pins = armed_pins(&repo);
+    pins.verify_entry().unwrap();
+    std::fs::write(&extra, "two\n").unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged { path: extra })
+    );
+}
+
+/// Commission 1088b19 item 2(b): the entry and byte caps are per git
+/// directory, so a repository with 24 initialized submodules (each module
+/// directory carrying its own ordinary tens of entries) arms and closes
+/// clean, while one module directory over its own cap still refuses naming a
+/// path inside it.
+#[test]
+fn direction_manifest_budgets_entries_and_bytes_per_git_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    for index in 0..24 {
+        let module = git.join(format!("modules/m{index}"));
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(module.join("config"), "[core]\n\tbare = false\n").unwrap();
+        let hooks = module.join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for sample in 0..20 {
+            std::fs::write(hooks.join(format!("sample-{sample}")), "#!/bin/sh\n").unwrap();
+        }
+    }
+    let pins = armed_pins(&repo);
+    pins.verify_entry().unwrap();
+
+    let flood = git.join("modules/m0/info/flood");
+    std::fs::create_dir_all(&flood).unwrap();
+    for index in 0..520 {
+        std::fs::write(flood.join(format!("entry-{index}")), "x\n").unwrap();
+    }
+    assert!(matches!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionManifestTooLarge { limit: 512, path })
+            if path.starts_with(&flood)
+    ));
+}
+
+/// Commission 1088b19 item 4: `git gc` writes `.git/info/refs`, `gc.pid` and
+/// `gc.log`; those are ordinary Git output and do not trip the direction
+/// manifest, while a change under `info/` other than `refs` still does.
+#[test]
+fn direction_manifest_allows_gc_info_refs_and_gc_state_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    let pins = armed_pins(&repo);
+    for name in ["gc.pid", "gc.log"] {
+        std::fs::write(git.join(name), "gc\n").unwrap();
+    }
+    std::fs::create_dir_all(git.join("info")).unwrap();
+    std::fs::write(git.join("info/refs"), "refs\n").unwrap();
+    pins.verify_entry().unwrap();
+}
+
+/// Commission 1088b19 item 4: a commit inside an initialized submodule is
+/// ordinary work, and bumping that existing submodule's gitlink object id in
+/// the superproject does not change which configuration or program Git runs,
+/// so it closes clean. A new gitlink path still refuses.
+#[test]
+fn direction_manifest_allows_a_gitlink_bump_for_an_unchanged_submodule() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("source");
+    std::fs::create_dir(&source).unwrap();
+    test_git(&source, &["init", "-q"]);
+    std::fs::write(source.join("f1"), "sub\n").unwrap();
+    test_git(&source, &["add", "f1"]);
+    test_commit(&source, "base");
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    test_git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("README"), "base\n").unwrap();
+    test_git(&repo, &["add", "README"]);
+    test_commit(&repo, "base");
+    test_git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "-q",
+            "add",
+            source.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    test_commit(&repo, "submodule");
+    let pins = armed_pins(&repo);
+    pins.verify_entry().unwrap();
+
+    let submodule = repo.join("lib");
+    std::fs::write(submodule.join("f1"), "next\n").unwrap();
+    test_git(&submodule, &["add", "f1"]);
+    test_commit(&submodule, "next");
+    pins.verify_entry().unwrap();
+    test_git(&repo, &["add", "lib"]);
+    test_commit(&repo, "bump lib");
+    pins.verify_entry().unwrap();
+}
+
+/// Commission 1088b19 item 1: the nested `.git` resolver and stage parser
+/// handle the edge layouts Git can name: missing, empty, relative, absolute,
+/// dangling, non-directory and looping `commondir` files, malformed and
+/// dangling nested gitfiles, special entries, and malformed `ls-files`
+/// records.
+#[test]
+fn nested_git_resolver_and_stage_parser_handle_edge_layouts() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = root.join("gitdir");
+    std::fs::create_dir(&git).unwrap();
+    assert_eq!(
+        super::nested::resolve_commondir(&git).unwrap(),
+        git,
+        "no commondir resolves to the git dir itself"
+    );
+    std::fs::write(git.join("commondir"), "\n").unwrap();
+    assert_eq!(super::nested::resolve_commondir(&git).unwrap(), git);
+    let target = root.join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(git.join("commondir"), format!("{}\r\n", target.display())).unwrap();
+    assert_eq!(
+        super::nested::resolve_commondir(&git).unwrap(),
+        target.canonicalize().unwrap()
+    );
+    std::fs::write(git.join("commondir"), "missing\n").unwrap();
+    assert_eq!(super::nested::resolve_commondir(&git).unwrap(), git);
+    let plain = git.join("plain-file");
+    std::fs::write(&plain, "x\n").unwrap();
+    std::fs::write(git.join("commondir"), "plain-file\n").unwrap();
+    assert_eq!(super::nested::resolve_commondir(&git).unwrap(), git);
+    std::fs::remove_file(git.join("commondir")).unwrap();
+    symlink("loop", git.join("loop")).unwrap();
+    std::fs::write(git.join("commondir"), "loop\n").unwrap();
+    assert!(matches!(
+        super::nested::resolve_commondir(&git),
+        Err(GitPinError::Io { .. })
+    ));
+    std::fs::remove_file(git.join("commondir")).unwrap();
+    symlink("commondir", git.join("commondir")).unwrap();
+    assert!(matches!(
+        super::nested::resolve_commondir(&git),
+        Err(GitPinError::Io { path, .. }) if path == git.join("commondir")
+    ));
+    std::fs::remove_file(git.join("commondir")).unwrap();
+    let fifo = git.join("commondir");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(super::nested::resolve_commondir(&git).unwrap(), git);
+
+    assert_eq!(
+        super::nested::resolve_nested_git(&root.join("gone")).unwrap(),
+        None
+    );
+    let dangling = root.join("dangling");
+    symlink("dangling", &dangling).unwrap();
+    assert!(matches!(
+        super::nested::resolve_nested_git(&dangling),
+        Err(GitPinError::Io { .. })
+    ));
+    let special = root.join("fifo-entry");
+    assert!(Command::new("mkfifo")
+        .arg(&special)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(super::nested::resolve_nested_git(&special).unwrap(), None);
+}
+
+/// Commission 1088b19 item 1: gitfile and stage-parser edges of the nested
+/// resolver: malformed, missing, non-directory, looping and oversized
+/// gitfiles, the git-dir predicate, and malformed `ls-files` records.
+#[test]
+fn nested_git_resolver_and_stage_parser_handle_gitfile_and_stage_edges() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = root.join("gitdir");
+    std::fs::create_dir(&git).unwrap();
+    symlink("loop", git.join("loop")).unwrap();
+    let entry = root.join("entry");
+    std::fs::create_dir(&entry).unwrap();
+    let gitfile = entry.join(".git");
+    std::fs::write(&gitfile, "not a gitfile\n").unwrap();
+    assert_eq!(super::nested::resolve_nested_git(&gitfile).unwrap(), None);
+    std::fs::write(&gitfile, "gitdir: ./missing\n").unwrap();
+    assert_eq!(super::nested::resolve_nested_git(&gitfile).unwrap(), None);
+    let plain_target = root.join("plain-target");
+    std::fs::write(&plain_target, "x\n").unwrap();
+    std::fs::write(&gitfile, "gitdir: ../plain-target\n").unwrap();
+    assert_eq!(super::nested::resolve_nested_git(&gitfile).unwrap(), None);
+    std::fs::write(&gitfile, "gitdir: ../gitdir/loop\n").unwrap();
+    assert!(matches!(
+        super::nested::resolve_nested_git(&gitfile),
+        Err(GitPinError::Io { .. })
+    ));
+    let huge = std::fs::File::create(&gitfile).unwrap();
+    huge.set_len(super::direction::DIRECTION_FILE_BYTE_LIMIT + 1)
+        .unwrap();
+    drop(huge);
+    assert_eq!(super::nested::resolve_nested_git(&gitfile).unwrap(), None);
+    std::fs::write(&gitfile, "gitdir: ../gitdir\n").unwrap();
+    let resolved = super::nested::resolve_nested_git(&gitfile)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.git_dir, git.canonicalize().unwrap());
+
+    let denied = super::nested::is_git_dir_with(&git, |_| {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    })
+    .unwrap_err();
+    assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(!super::nested::is_git_dir(root).unwrap());
+
+    let malformed = super::nested::parse_stage(b"no-tab\0", &entry).unwrap_err();
+    assert!(
+        matches!(malformed, GitPinError::Refused { path, .. } if path == entry.join(".git/index"))
+    );
+    let malformed = super::nested::parse_stage(b"160000\tpath\0", &entry).unwrap_err();
+    assert!(matches!(malformed, GitPinError::Refused { .. }));
+    let (links, tracked) =
+        super::nested::parse_stage(b"100644 oid\t\x00100644 oid\tdir/file\0".as_slice(), &entry)
+            .unwrap();
+    assert!(links.is_empty());
+    assert!(tracked.contains(b"dir".as_slice()));
+}
+
+/// Commission 1088b19 item 1: nested `.git` edge layouts in the direction
+/// manifest: malformed/dangling gitfiles, a gitfile shared by two entries, a
+/// symlink to the worktree root, and a special `.git` entry are all recorded
+/// and verified rather than ignored or double-walked.
+#[test]
+fn direction_manifest_covers_nested_gitfile_and_symlink_edges() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let root = std::fs::canonicalize(&repo).unwrap();
+    let malformed = root.join("malformed");
+    std::fs::create_dir(&malformed).unwrap();
+    std::fs::write(malformed.join(".git"), "not a gitfile\n").unwrap();
+    let dangling = root.join("dangling");
+    std::fs::create_dir(&dangling).unwrap();
+    std::fs::write(dangling.join(".git"), "gitdir: ./missing\n").unwrap();
+    let non_dir = root.join("non-dir");
+    std::fs::create_dir(&non_dir).unwrap();
+    std::fs::write(non_dir.join("plain"), "x\n").unwrap();
+    std::fs::write(non_dir.join(".git"), "gitdir: ./plain\n").unwrap();
+    let fifo = root.join("special");
+    std::fs::create_dir(&fifo).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(fifo.join(".git"))
+        .status()
+        .unwrap()
+        .success());
+    let shared = root.join("shared-git");
+    std::fs::create_dir_all(shared.join("info")).unwrap();
+    std::fs::write(shared.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(shared.join("config"), "[core]\n\tbare = false\n").unwrap();
+    for name in ["a", "b"] {
+        let entry = root.join(name);
+        std::fs::create_dir(&entry).unwrap();
+        std::fs::write(entry.join(".git"), "gitdir: ../shared-git\n").unwrap();
+    }
+    let to_root = root.join("to-root");
+    std::fs::create_dir(&to_root).unwrap();
+    symlink("..", to_root.join(".git")).unwrap();
+    let pins = armed_pins(&root);
+    pins.verify_entry().unwrap();
+
+    let config = shared.join("config");
+    let original = std::fs::read(&config).unwrap();
+    std::fs::write(&config, b"[core]\n\tfsmonitor = touch M\n").unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: config.clone()
+        })
+    );
+    std::fs::write(&config, original).unwrap();
+    pins.verify_entry().unwrap();
+
+    // A dangling gitfile's target appearing is a change at that target.
+    let missing = dangling.join("missing");
+    std::fs::create_dir_all(missing.join("info")).unwrap();
+    std::fs::write(missing.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(missing.join("config"), "[core]\n\tbare = false\n").unwrap();
+    assert!(matches!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged { path }) if path == missing.join("config")
+            || path == missing.join("HEAD")
+            || path == missing
+    ));
+    std::fs::remove_dir_all(&missing).unwrap();
+    pins.verify_entry().unwrap();
+
+    std::fs::write(malformed.join(".git"), "changed\n").unwrap();
+    assert_eq!(
+        pins.verify_entry(),
+        Err(GitPinError::DirectionChanged {
+            path: malformed.join(".git")
+        })
+    );
+}
+
+/// Commission 1088b19 item 3 coverage: the pin entry points exercised across
+/// the lane's public surface bind their refusals: trust conversion, explicit
+/// bare resolution, `with_cwd`, unarmed unresolved pins, `expected_git_dirs`
+/// on a malformed gitfile and a FIFO `.git`, and `refuse_primary_commondir`
+/// on missing, FIFO and malformed-gitfile entries.
+#[test]
+fn pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals() {
+    assert_eq!(
+        GitPinTrust::from(crate::hands::HandsBoundary::Namespace),
+        GitPinTrust::Namespace
+    );
+    assert_eq!(
+        GitPinTrust::from(crate::hands::HandsBoundary::Container),
+        GitPinTrust::Container
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // A bare repository resolves explicitly; a non-bare repository or a path
+    // inside the bare repository does not.
+    let bare = root.join("bare.git");
+    std::fs::create_dir(&bare).unwrap();
+    test_git(&bare, &["init", "-q", "--bare"]);
+    let resolved = GitPins::resolve_explicit_bare(&bare, GitPinTrust::Namespace)
+        .unwrap()
+        .expect("the exact bare directory resolves");
+    assert_eq!(
+        resolved.git_dir(),
+        Some(bare.canonicalize().unwrap().as_path())
+    );
+    let non_bare = crate::git_signed_fixture::base_repo(root);
+    assert_eq!(
+        GitPins::resolve_explicit_bare(&non_bare, GitPinTrust::Namespace).unwrap(),
+        None
+    );
+    let inside = bare.join("objects");
+    assert_eq!(
+        GitPins::resolve_explicit_bare(&inside, GitPinTrust::Namespace).unwrap(),
+        None
+    );
+    assert_eq!(
+        GitPins::resolve_explicit_bare(&root.join("missing"), GitPinTrust::Namespace).unwrap(),
+        None
+    );
+
+    // An unresolved pin's arm is a no-op.
+    let plain = root.join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let mut unresolved = GitPins::resolve(&plain, GitPinTrust::Namespace).unwrap();
+    assert!(!unresolved.is_repository());
+    unresolved.arm_direction().unwrap();
+
+    // `expected_git_dirs` on the checkout, a malformed gitfile, and a FIFO.
+    let (git_dir, common_dir) = super::expected_git_dirs(&non_bare).unwrap();
+    assert_eq!(git_dir, non_bare.canonicalize().unwrap().join(".git"));
+    assert_eq!(common_dir, git_dir);
+    let malformed_root = root.join("malformed-root");
+    std::fs::create_dir(&malformed_root).unwrap();
+    std::fs::write(malformed_root.join(".git"), "not a gitfile\n").unwrap();
+    assert!(matches!(
+        super::expected_git_dirs(&malformed_root),
+        Err(GitPinError::Refused { path, .. }) if path == malformed_root.join(".git")
+    ));
+    let non_dir_root = root.join("non-dir-root");
+    std::fs::create_dir(&non_dir_root).unwrap();
+    let target = non_dir_root.join("target");
+    std::fs::write(&target, "x\n").unwrap();
+    std::fs::write(non_dir_root.join(".git"), "gitdir: ./target\n").unwrap();
+    assert!(matches!(
+        super::expected_git_dirs(&non_dir_root),
+        Err(GitPinError::Refused { path, .. }) if path == non_dir_root.join(".git")
+    ));
+    let fifo_root = root.join("fifo-root");
+    std::fs::create_dir(&fifo_root).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(fifo_root.join(".git"))
+        .status()
+        .unwrap()
+        .success());
+    assert!(matches!(
+        super::expected_git_dirs(&fifo_root),
+        Err(GitPinError::Refused { path, .. }) if path == fifo_root.join(".git")
+    ));
+
+    // `refuse_primary_commondir`: missing is ok, a non-file entry is ok, a
+    // malformed gitfile is ok; a directory carrying commondir refuses.
+    super::refuse_primary_commondir(&root.join("absent")).unwrap();
+    super::refuse_primary_commondir(&fifo_root.join(".git")).unwrap();
+    super::refuse_primary_commondir(&malformed_root.join(".git")).unwrap();
+    let with_common = root.join("with-common");
+    std::fs::create_dir(&with_common).unwrap();
+    std::fs::write(with_common.join("commondir"), "../elsewhere\n").unwrap();
+    assert_eq!(
+        super::refuse_primary_commondir(&with_common).unwrap_err(),
+        GitPinError::PrimaryCommonDir {
+            path: with_common.join("commondir")
+        }
     );
 }
