@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::*;
 use crate::adapter_data::{AdapterKind, TranscriptKind};
-use crate::adapters::qoder::{tests::tool_less_rows, ModelPin, QoderFold};
+use crate::adapters::qoder::{tests::tool_less_rows, Hands, ModelPin, QoderFold};
 use crate::adapters::spawn::{capture_reader_ready, spawn_fed_custom, StderrEnd, WaitReady};
 use crate::adapters::stream_turn::Observed;
 use crate::adapters::tests::binding;
@@ -129,7 +129,7 @@ fn qoder_driver_refuses_resume_masks_errors_and_classifies_provider_refusals() {
     assert_eq!(classified.status(), Some(429));
     assert!(!classified.words().contains("raw secret"));
 
-    let fold = QoderFold::new(&ModelPin::parse("Fast").unwrap());
+    let fold = QoderFold::new(&ModelPin::parse("Fast").unwrap(), &Hands::Native);
     let unread = fold
         .ended_reading(None, true, &Observed::of(b""), &StderrEnd::Eof, 0)
         .expect("unread stdout must refuse as stream_unmeasured");

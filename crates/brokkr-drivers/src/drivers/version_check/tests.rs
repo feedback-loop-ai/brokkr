@@ -471,6 +471,27 @@ fn every_harness_enforces_major_version_and_respects_probe_and_unmeasured_plans(
     }
 }
 
+/// Qoder's measured 1.1.95 admits an installed 1.1.101 under the drift
+/// ruling: the same-major patch change lets the launch and its session run,
+/// never refusing it (#1235).
+#[test]
+fn qoder_1_1_101_against_1_1_95_launches_without_refusal() {
+    let (dir, work, _env) = version_test_env();
+    let workdir = work.to_str().unwrap();
+    run_allowed_case(
+        dir.path(),
+        workdir,
+        &AllowedCase {
+            kind: AdapterKind::Qoder,
+            label: "qoder-1-1-101",
+            version_out: Some("1.1.101"),
+            measured: &["1.1.95"],
+            probe: false,
+            expected_version_calls: 1,
+        },
+    );
+}
+
 fn dsh_hands_input(dir: &Path, workdir: &str, measured_versions: &[&str]) -> Value {
     let (_, mut input) = seal_dsh_unboxed(json!({"workdir": workdir}), measured_versions);
     let reach = Sealed::new(
