@@ -13,7 +13,7 @@ use super::super::panel::Stamped;
 use brokkr_hands::hands::HandsBoundary;
 
 use super::super::worktree::{
-    arm_pinned_checkout, git_head_pinned, git_head_under, read_tree_pinned, PinnedCheckout,
+    arm_pinned_checkout_result, git_head_pinned, git_head_under, read_tree_pinned, PinnedCheckout,
     TreeReading,
 };
 use super::super::{is_commit_id, Engine, EngineError};
@@ -90,6 +90,8 @@ pub(crate) struct PanelSpan {
     pub(crate) head: Ends<Option<Head>>,
     #[serde(skip)]
     pub(crate) pinned: Option<PinnedCheckout>,
+    #[serde(skip)]
+    pub(crate) arm_refused: bool,
 }
 
 #[derive(Deserialize)]
@@ -142,9 +144,18 @@ impl PanelSpan {
     }
 
     pub(crate) fn open_under(repo: &Path, boundary: HandsBoundary) -> Self {
-        let pinned = arm_pinned_checkout(repo, boundary);
-        let tree = read_tree_pinned(repo, boundary, pinned.as_ref());
-        let head = Head::observe_pinned(repo, boundary, pinned.as_ref());
+        let (pinned, arm_refused) = match arm_pinned_checkout_result(repo, boundary) {
+            Ok(pinned) => (pinned, false),
+            Err(_) => (None, true),
+        };
+        let (tree, head) = if arm_refused {
+            (TreeReading::Refused, None)
+        } else {
+            (
+                read_tree_pinned(repo, boundary, pinned.as_ref()),
+                Head::observe_pinned(repo, boundary, pinned.as_ref()),
+            )
+        };
         Self {
             tree: Ends {
                 at_start: tree,
@@ -155,10 +166,16 @@ impl PanelSpan {
                 at_end: head,
             },
             pinned,
+            arm_refused,
         }
     }
 
     pub(crate) fn close_under(&mut self, repo: &Path, boundary: HandsBoundary) {
+        if self.arm_refused {
+            self.tree.at_end = TreeReading::Refused;
+            self.head.at_end = None;
+            return;
+        }
         self.tree.at_end = read_tree_pinned(repo, boundary, self.pinned.as_ref());
         self.head.at_end = Head::observe_pinned(repo, boundary, self.pinned.as_ref());
     }

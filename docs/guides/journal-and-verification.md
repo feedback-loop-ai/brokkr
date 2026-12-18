@@ -168,16 +168,23 @@ or names the unreadable ends, or names the checkout entry or direction
 entry that changed since its span was pinned (`{"entry_changed":
 "<path>"}` for a replaced `.git`, `{"direction_changed": "<path>"}` for a
 changed or created direction file inside `.git` such as `commondir`,
-`config.worktree`, `hooks/*`, `info/*` or `worktrees/**`, `{"nearer_git":
+`config.worktree`, `hooks/*`, `info/*` or `worktrees/**`, for a nested
+`.git` entry in the worktree, or for an index gitlink, `{"nearer_git":
 "<path>"}` for a `.git` entry planted between the operated directory and
 the pinned toplevel, and `{"direction_manifest_too_large": "<path>"}` for
-a manifest over its entry cap). Any span, not only a gate's, carries this
-check: a work seat that replaces `.git` or changes a direction file parks
-with this same `GATE-CHANGED-TREE` marker, and the refused path is named
-so the operator can delete the file before running Git. The typed pin
-refusals are `GitPinError::EntryChanged`, `GitPinError::DirectionChanged`,
-`GitPinError::NearerGit` and `GitPinError::DirectionManifestTooLarge`. A
-moved HEAD takes precedence. The head check is
+a manifest over its entry or byte cap). Any span, not only a gate's, carries
+this check: a work seat that replaces `.git`, changes a direction file, or
+adds or re-points a nested `.git` entry or gitlink parks with this same
+`GATE-CHANGED-TREE` marker, and the refused path is named so the operator
+can delete the file before running Git. Only span arm and close walk the
+manifest, so a manifest over its cap never blocks ordinary readers; a
+manifest over its cap at arm keeps the typed evidence. A ship's dirty check
+counts a refused or unreadable tree reading as dirty. The typed pin refusals
+are `GitPinError::EntryChanged`, `GitPinError::DirectionChanged`,
+`GitPinError::NearerGit`, `GitPinError::DirectionManifestTooLarge`,
+`GitPinError::DirectionEntryTooLarge` and
+`GitPinError::DirectionManifestBytesTooLarge`. A moved HEAD takes
+precedence. The head check is
 per gate step, not per effect — the head is observed when a gate step
 starts, or when a gate seat that has no steps of its own starts, and it
 is compared at that same step's end. So an author that lawfully commits

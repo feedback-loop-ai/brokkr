@@ -1165,11 +1165,12 @@ fn gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env() {
     // 1. Inherited XDG_CONFIG_HOME/git/ignore and HOME/.config/git/ignore must NOT
     //    hide untracked `draft.txt` from engine status or candidate_reading.
     assert_eq!(
-        crate::engine::worktree::read_tree_with_excludes_under(
+        crate::engine::worktree::read_tree_with_excludes_under_pinned(
             &untracked_repo,
             crate::engine::worktree::Untracked::All,
             &[],
             brokkr_hands::hands::HandsBoundary::Namespace,
+            None,
         ),
         crate::engine::worktree::TreeReading::Dirty
     );

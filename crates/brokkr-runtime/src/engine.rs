@@ -107,8 +107,6 @@ mod panel_tests;
 mod payloads;
 mod private_git;
 pub(crate) mod worktree;
-#[cfg(test)]
-use worktree::git_dirty;
 pub use worktree::git_head;
 mod replay;
 mod route_overlay;

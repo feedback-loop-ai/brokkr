@@ -452,12 +452,16 @@ fn sorted_dir_names(dir_path: &Path) -> Result<Vec<std::ffi::OsString>, Snapshot
     Ok(children)
 }
 
-fn walk_dir(
+/// The one workspace tree traversal: every entry not excluded by the top-level
+/// `.git` rule or `extra_excludes`, calling `visit` and descending only when
+/// `visit` says to and `skip_dir` does not skip the directory. Both the
+/// snapshot walk and the nested `.git` walk use this, so there is one walker.
+fn walk_workspace(
     root: &Path,
     rel: &Path,
     extra_excludes: &[PathBuf],
-    ledger: Option<&Path>,
-    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+    skip_dir: &mut dyn FnMut(&Path, &Path) -> bool,
+    visit: &mut dyn FnMut(&Path, &Path, &fs::Metadata) -> Result<bool, SnapshotError>,
 ) -> Result<(), SnapshotError> {
     let dir_path = if rel.as_os_str().is_empty() {
         root.to_path_buf()
@@ -471,22 +475,62 @@ fn walk_dir(
         }
         let child_abs = root.join(&child_rel);
         let meta = io_err(&child_abs, fs::symlink_metadata(&child_abs))?;
+        if meta.file_type().is_dir() && skip_dir(&child_abs, &child_rel) {
+            continue;
+        }
+        let descend = visit(&child_abs, &child_rel, &meta)?;
+        if meta.file_type().is_dir() && descend {
+            walk_workspace(root, &child_rel, extra_excludes, skip_dir, visit)?;
+        }
+    }
+    Ok(())
+}
+
+fn walk_dir(
+    root: &Path,
+    rel: &Path,
+    extra_excludes: &[PathBuf],
+    ledger: Option<&Path>,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    let mut visit = |child_abs: &Path, child_rel: &Path, meta: &fs::Metadata| {
         if meta.file_type().is_dir() {
-            if ledger.and_then(Path::parent) != Some(&child_rel) {
+            if ledger.and_then(Path::parent) != Some(child_rel) {
                 entries.insert(
-                    SnapshotKey::Workspace(child_rel.clone()),
+                    SnapshotKey::Workspace(child_rel.to_path_buf()),
                     EntryDigest::Directory {
                         mode: meta.permissions().mode() & PERM_MODE_MASK,
                     },
                 );
             }
-            walk_dir(root, &child_rel, extra_excludes, ledger, entries)?;
-        } else if ledger != Some(&child_rel) || !meta.is_file() {
-            let digest = hash_entry(&child_abs, &meta)?;
-            entries.insert(SnapshotKey::Workspace(child_rel), digest);
+        } else if ledger != Some(child_rel) || !meta.is_file() {
+            let digest = hash_entry(child_abs, meta)?;
+            entries.insert(SnapshotKey::Workspace(child_rel.to_path_buf()), digest);
         }
-    }
-    Ok(())
+        Ok(true)
+    };
+    walk_workspace(root, rel, extra_excludes, &mut |_, _| false, &mut visit)
+}
+
+/// Every nested `.git` entry below `workdir`, never the top-level `.git`,
+/// found through the one workspace walker. `skip_dir` is Git's own answer to
+/// whether it descends into a directory (ignored build trees).
+pub(crate) fn nested_git_paths(
+    workdir: &Path,
+    skip_dir: &mut dyn FnMut(&Path, &Path) -> bool,
+) -> Result<Vec<PathBuf>, SnapshotError> {
+    let mut nested = Vec::new();
+    let mut visit = |child_abs: &Path, child_rel: &Path, meta: &fs::Metadata| {
+        if child_rel.file_name() == Some(OsStr::new(".git")) {
+            nested.push(child_abs.to_path_buf());
+            return Ok(false);
+        }
+        let _ = meta;
+        Ok(true)
+    };
+    walk_workspace(workdir, Path::new(""), &[], skip_dir, &mut visit)?;
+    nested.sort();
+    Ok(nested)
 }
 
 fn optional_symlink_metadata(path: &Path) -> Result<Option<fs::Metadata>, SnapshotError> {

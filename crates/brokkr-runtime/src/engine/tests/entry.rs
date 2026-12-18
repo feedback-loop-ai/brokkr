@@ -981,3 +981,64 @@ fn end_to_end_chain_with_dialect_stage_expands_change_sets_has_change_and_passes
         }
     }
 }
+
+/// Commission 1088b18 item 4 (`docs-only-head-routing-unbound`): the
+/// docs-only head of a returning implement reads through the active span's
+/// arm-time pin. A nearer `.git` planted after the span armed cannot supply
+/// that head; reverting `self.host_head()` to `self.heads.read(repo)` reads
+/// the planted repository and inserts a `fixes_docs_only` input here.
+#[test]
+fn docs_only_return_head_reads_through_the_armed_span_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    carry_definitions(&repo);
+    git_commit(&repo, "base");
+    let entered = commit_file(&repo, CLASSES, DOCS_CLASS, "classes");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let compiled = Bundle::compile_with(
+        &root.join("recipes/self"),
+        &root.join("agents"),
+        &root.join("adapters"),
+    )
+    .unwrap();
+    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let mut engine = Engine::start(store, compiled, "docs pin", Some(repo.clone())).unwrap();
+    let app = repo.join("pkg/app");
+    std::fs::create_dir_all(&app).unwrap();
+    engine.repo = app.clone();
+    engine
+        .store
+        .append_next(
+            &engine.run_id,
+            EventType::PhaseEntered,
+            json!({"phase": "implement", "head": entered}),
+            None,
+            None,
+        )
+        .unwrap();
+    commit_file(&repo, "docs/answer.md", "# answer\n", "answer finding");
+    engine.begin_effect_span(false, false, false);
+    let copied = Command::new("cp")
+        .args(["-a"])
+        .arg(repo.join(".git"))
+        .arg(app.join(".git"))
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let mut returned = state(Some("implement"), Cursor::RequestEffect);
+    returned.visits.insert("implement".into(), 2);
+    returned.last_decision = Some(decided(json!({"from": "review", "result": "residual"})));
+    engine
+        .decide(
+            &returned,
+            json!({"result": "complete", "inputs": {"fixes_docs_only": false}}),
+        )
+        .unwrap();
+    let event = engine.store.load(&engine.run_id).unwrap().pop().unwrap();
+    assert!(
+        event.payload["inputs"].get("fixes_docs_only").is_none(),
+        "the armed span pin must refuse the nearer .git head: {}",
+        event.payload["inputs"]
+    );
+}

@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 
 use crate::bundle::{Bundle, GateAssessment};
 use crate::engine::tests::git_commit;
-use crate::engine::worktree::{git_candidate, GitCandidate};
+use crate::engine::tests::git_helpers::git_candidate;
+use crate::engine::worktree::GitCandidate;
 use crate::engine::{git_head, Engine};
 use crate::snapshot::tests::git_ok;
 use crate::snapshot::{DEFAULT_AUTHOR_EMAIL, DEFAULT_AUTHOR_NAME};

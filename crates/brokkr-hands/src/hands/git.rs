@@ -15,8 +15,10 @@ use crate::process::spawned::output;
 
 mod direction;
 mod filter;
+mod nested;
 mod pins;
 pub use filter::{classify_content_filters, ContentFilterCheck};
+pub(in crate::hands) use nested::nested_git_entries;
 pub use pins::{expected_git_dirs, refuse_primary_commondir, GitPinError, GitPinTrust, GitPins};
 
 /// What the host knows about the worktree's git that the box must be
@@ -68,12 +70,22 @@ pub fn git_facts_for(workdir: &Path, boundary: super::HandsBoundary) -> GitFacts
 /// `.git/` directory does not, matching Git so a planted empty `sub/.git/`
 /// inside a subdirectory of a repository cannot anchor `safe.directory` to the
 /// subdirectory or blind the gate tree check (decision 0071 ruling 5).
+fn dot_git_metadata(dir: &Path) -> Option<std::fs::Metadata> {
+    std::fs::symlink_metadata(dir.join(".git")).ok()
+}
+
 pub fn has_local_git(dir: &Path) -> bool {
-    let dot_git = dir.join(".git");
-    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+    let Some(meta) = dot_git_metadata(dir) else {
         return false;
     };
-    !meta.is_dir() || is_non_empty_or_unreadable_dir(std::fs::read_dir(&dot_git))
+    !meta.is_dir() || is_non_empty_or_unreadable_dir(std::fs::read_dir(dir.join(".git")))
+}
+
+/// Whether a physical `.git` entry stands at `dir`, whatever its type or
+/// whether Git can read it as a repository. The one definition both
+/// [`has_local_git`] and the runtime's unpinnable-entry check read.
+pub fn has_git_entry(dir: &Path) -> bool {
+    dot_git_metadata(dir).is_some()
 }
 
 fn is_non_empty_or_unreadable_dir(read: std::io::Result<std::fs::ReadDir>) -> bool {

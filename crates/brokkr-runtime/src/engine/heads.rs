@@ -24,7 +24,7 @@ use brokkr_hands::hands::{GitPinError, GitScope, SeatGitStore, SnapshotError};
 use crate::container::ReadOnlyStart;
 
 use super::worktree::{
-    git_head_pinned_trust, git_head_scoped, resolve_checkout_pin, CheckoutError, GitTrust,
+    arm_checkout_pin, git_head_pinned_trust, git_head_scoped, ArmCheckoutError, GitTrust,
     PinnedCheckout,
 };
 use super::{Engine, EngineError};
@@ -180,7 +180,9 @@ enum SpanPin {
     #[default]
     Unchecked,
     Pinned(Box<PinnedCheckout>),
-    Refused,
+    /// The span's arm refused; the typed reason is kept where the pin carried
+    /// one (for example DirectionManifestTooLarge) for the park evidence.
+    Refused(Option<GitPinError>),
 }
 
 /// A borrowed view of the active span's arm-time checkout pin.
@@ -297,6 +299,20 @@ fn reading_defect(
     }
 }
 
+fn pin_error_evidence(error: GitPinError) -> String {
+    match error {
+        GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
+        GitPinError::DirectionChanged { path } => tree::encode_direction_changed(&path),
+        GitPinError::NearerGit { path } => tree::encode_nearer_git(&path),
+        GitPinError::DirectionManifestTooLarge { path, .. }
+        | GitPinError::DirectionEntryTooLarge { path, .. }
+        | GitPinError::DirectionManifestBytesTooLarge { path, .. } => {
+            tree::encode_direction_manifest_too_large(&path)
+        }
+        _ => tree::encode_tree_unreadable(tree::Unreadable::End),
+    }
+}
+
 impl Engine {
     /// The staged private Git store the engine's head reads follow: none
     /// where no boxed attempt staged one, or where head reads are test
@@ -389,10 +405,11 @@ impl Engine {
     /// a later swap cannot close unchecked.
     fn arm_span_checkout(&self) -> SpanPin {
         match &self.trees {
-            TreeReads::Git { trust } => match resolve_checkout_pin(&self.repo, *trust) {
+            TreeReads::Git { trust } => match arm_checkout_pin(&self.repo, *trust) {
                 Ok(Some(pinned)) => SpanPin::Pinned(Box::new(pinned)),
-                Ok(None) | Err(CheckoutError::Spawn) => SpanPin::Unchecked,
-                Err(CheckoutError::Refused) => SpanPin::Refused,
+                Ok(None) | Err(ArmCheckoutError::Spawn) => SpanPin::Unchecked,
+                Err(ArmCheckoutError::Refused) => SpanPin::Refused(None),
+                Err(ArmCheckoutError::Pin(error)) => SpanPin::Refused(Some(error)),
             },
             #[cfg(test)]
             TreeReads::Scripted(_) => SpanPin::Unchecked,
@@ -404,7 +421,7 @@ impl Engine {
     pub(in crate::engine) fn span_pin(&self) -> SpanPinRef<'_> {
         match self.spans.active_pin() {
             SpanPin::Pinned(pinned) => SpanPinRef::Pinned(pinned.as_ref()),
-            SpanPin::Refused => SpanPinRef::Refused,
+            SpanPin::Refused(_) => SpanPinRef::Refused,
             SpanPin::Unchecked => SpanPinRef::Unchecked,
         }
     }
@@ -538,20 +555,13 @@ impl Engine {
                 Span::Step => &self.spans.step_pin,
             };
             match pin {
-                SpanPin::Refused => Some(tree::encode_tree_unreadable(tree::Unreadable::End)),
+                SpanPin::Refused(reason) => Some(match reason {
+                    Some(error) => pin_error_evidence(error.clone()),
+                    None => tree::encode_tree_unreadable(tree::Unreadable::End),
+                }),
                 SpanPin::Pinned(pinned) => match pinned.verify_entry() {
                     Ok(()) => None,
-                    Err(error) => Some(match error {
-                        GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
-                        GitPinError::DirectionChanged { path } => {
-                            tree::encode_direction_changed(&path)
-                        }
-                        GitPinError::NearerGit { path } => tree::encode_nearer_git(&path),
-                        GitPinError::DirectionManifestTooLarge { path, .. } => {
-                            tree::encode_direction_manifest_too_large(&path)
-                        }
-                        _ => tree::encode_tree_unreadable(tree::Unreadable::End),
-                    }),
+                    Err(error) => Some(pin_error_evidence(error)),
                 },
                 SpanPin::Unchecked => None,
             }

@@ -15,6 +15,7 @@ use super::deadline::{Cause, Deadline};
 use crate::agents::Candidate;
 use crate::bundle::{Invocation, Limits, SeatBody, SeatClass, SiteFacts};
 use crate::capabilities::manifest::{ModelPins, Served};
+use crate::engine::tests::git_helpers::git_candidate;
 use crate::engine::tests::{bundle, templated};
 use crate::engine::Engine;
 
@@ -801,7 +802,7 @@ fn approval_handoff_refuses_a_dirty_edit_during_provisioning() {
     std::fs::write(engine.repo.join(".gitignore"), "/.forge/\n").unwrap();
     crate::engine::tests::git_commit(&engine.repo, "approved");
     let crate::engine::worktree::GitCandidate::Present { head: commit, tree } =
-        crate::engine::worktree::git_candidate(&engine.repo)
+        git_candidate(&engine.repo)
     else {
         panic!("expected committed git candidate");
     };
@@ -842,7 +843,7 @@ fn approval_handoff_refuses_a_dirty_edit_during_provisioning() {
     std::fs::write(engine2.repo.join(".gitignore"), "/.forge/\n").unwrap();
     crate::engine::tests::git_commit(&engine2.repo, "approved-tree-mismatch");
     let crate::engine::worktree::GitCandidate::Present { head: commit2, .. } =
-        crate::engine::worktree::git_candidate(&engine2.repo)
+        git_candidate(&engine2.repo)
     else {
         panic!("expected committed git candidate");
     };
