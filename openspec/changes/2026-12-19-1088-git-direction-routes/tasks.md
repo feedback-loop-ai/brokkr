@@ -78,7 +78,7 @@ Built to `design.md` (DD1 to DD23), revised with the proposal and the deltas to 
 ## 0. The tree the work starts from (checks: `git status --short` clean; `git diff --stat d089a694b3 HEAD -- crates docs quality .github` empty)
 
 - [ ] 0.1 Reconcile the worktree before the first edit.
-  - `git log --oneline -12` shows the spec commits on top of round 19's code, newest first (Q113). The head is the second design visit's revision, whose subject is `openspec: design Git's direction routes again, and answer the tenth clarify visit`; it is named by subject, since a commit cannot hold its own hash. Below it come `7d3e55c2b0` (the ninth clarify visit's answers), `278e38d286` (the eighth's), `36edbbbc49` (the seventh's), `b802b45f7f` (the analyze visit's), `1b3bdbf599` (these tasks), `d6bf8e811f` (the design) and `0cb5395670`. A later commit above the head is a spec commit too, or is named in `notes`.
+  - `git log --oneline -12` shows the spec commits on top of round 19's code, newest first (Q113). The head is the second tasks visit's revision, whose subject is `openspec: break Git's direction routes into tasks again`; it is named by subject, since a commit cannot hold its own hash. Below it come `8b7051f157` (the second design visit's revision), `7d3e55c2b0` (the ninth clarify visit's answers), `278e38d286` (the eighth's), `36edbbbc49` (the seventh's), `b802b45f7f` (the analyze visit's), `1b3bdbf599` (these tasks' first breakdown), `d6bf8e811f` (the design) and `0cb5395670`. A later commit above the head is a spec commit too, or is named in `notes`.
   - `git status --short` shows nothing, or else each surviving edit is read against the design. One that matches is kept, never erased because it is unremembered. Anything else is named in `notes`.
   - `git diff --stat d089a694b3 HEAD -- crates docs quality .github` is empty, so "round 19's code" is the tree as it stands. If it is not empty, the difference is named here, and group 1 runs in an export of `d089a694b3` instead (1.3).
   - Serves: MS6 (the base every "fails on round 19's code" claim is measured on).
@@ -343,7 +343,8 @@ Built to `design.md` (DD1 to DD23), revised with the proposal and the deltas to 
 - [ ] 4.1 Complete `hands/git/refusal.rs` (DD10). Its first variants landed with their producers in groups 2 and 3 (Q97).
   - `ArmRefusal` has one variant per refusal 1 to 10, with typed fields: a `CanonicalPath`, refusal 5's `MainWorktree` cause, refusal 7's `EnvVar` and value, and refusal 10's `Question` with its closed `Unanswered` cause (Q87, Q88, Q90). Refusals 4, 5 and 9 land here with the check against Git (4.2).
   - `ArmRefusalKind` is fieldless, with `const ALL` over eleven kinds, `Budget` among them, and an exhaustive `number()` (Q92).
-  - `GitPinError::refusal_kind() -> Option<RefusalKind>` matches every variant with no wildcard: `Arm(r)` to `Numbered` of its kind, the three budget variants to `Numbered(Budget)`, decision 0164's to `Decision0164` of the closed `Decision0164Kind`, and an I/O error to `None` (DD10, DD23). `ArmCause::Decision0164` serializes that kind (5.2).
+  - `RefusalKind` is `Numbered(ArmRefusalKind)` or `Decision0164(Decision0164Kind)`, and `Decision0164Kind` is the closed, fieldless `PrimaryCommonDir`, `WorktreeConfigEnabled` or `UnresolvableEntry` (DD10).
+  - `GitPinError::refusal_kind() -> Option<RefusalKind>` matches every variant with no wildcard: `Arm(r)` to `Numbered` of its kind, the three budget variants to `Numbered(Budget)`, decision 0164's to `Decision0164` of its kind, and an I/O error to `None` (DD10, DD23). Its production consumer is 5.2's `pin_error_evidence`, which takes `ArmCause`'s refusal number and decision-0164 kind from it, so the kind is derived once (ruling 5); the corpus's `Expect` (7.1) and the guide's doc-truth test (9.3) are its test consumers.
   - Refusal 11 keeps its three variants.
   - Every `Display` keeps the operator's text, and tests pin each module's text once (ruling 8).
 
@@ -478,7 +479,7 @@ Built to `design.md` (DD1 to DD23), revised with the proposal and the deltas to 
   - a `setsid` process ends with the PID namespace, where the mutation drops `--unshare-pid`;
   - the alternates layout's boxed commit with its declared bind.
 
-  Boxed ordinary work over every layout the box builds is task 7.3 (Q102). Each test records its mutation, with the failure `pending CI`. `evidence.md` records whether the `ENOENT`s of run 50321555167 are explained, or why the asserted precondition makes the claim hold regardless. Serves: BX1 to BX8, CL3, CL6, MS5, MS6.
+  Boxed ordinary work over every layout the box builds is task 7.3 (Q102). Each test records its mutation, with the failure `pending CI`. `evidence.md` records whether the `ENOENT`s of run 50321555167 are explained, or why the asserted precondition makes the claim hold regardless. Serves: BX7 (each test's asserted preconditions), BX1 to BX8, CL3, CL6, MS5, MS6.
 - [ ] 6.5 Commit group 6.
   - Check: fmt, clippy for `brokkr-hands`, `bash quality/ratchet.sh files`, and `workspace/tests.rs` not grown.
   - Serves: BX1 to BX8.
@@ -486,7 +487,7 @@ Built to `design.md` (DD1 to DD23), revised with the proposal and the deltas to 
 ## 7. Measurement: corpus expectations, ordinary work, census and sweep (checks: `cargo test -p brokkr-hands --lib -- hands::git::tests` green on this host; the census and the sweep pass locally, recorded as Linux-local)
 
 - [ ] 7.1 Complete the corpus.
-  - `fn expect(layout, boundary) -> Expect` is exhaustive, where `Expect` is `Arms`, `RefusedAtArm(ArmRefusalKind)` or `BoxRefused(BoxRefusal)`, and `BoxRefusal` is `LeafIsSymlink(leaf)`, `StoreNotShown` or `AlternateNotShown`. Under the namespace box, `LeafIsSymlink` is the expectation of git-new-workdir, `repo`'s classic form, and the operated symlinked `info/` and `worktrees/<name>/commondir` layouts (Q82).
+  - `fn expect(layout, boundary) -> Expect` is exhaustive, where `Expect` is `Arms`, `RefusedAtArm(RefusalKind)` (4.1) or `BoxRefused(BoxRefusal)`, and `BoxRefusal` is `LeafIsSymlink(leaf)`, `StoreNotShown` or `AlternateNotShown`. Under the namespace box, `LeafIsSymlink` is the expectation of git-new-workdir, `repo`'s classic form, and the operated symlinked `info/` and `worktrees/<name>/commondir` layouts (Q82).
   - `corpus/operations.rs` holds the one operation table, `fn operations(layout, boundary) -> &'static [Operation]` (Q102). Each `Operation` runs its command and asserts its host postcondition, never its exit alone. Beside a stale worktree, `git gc` leaves the administration directory gone unboxed, and kept in the box with its pinned leaves unchanged (Q75). `git worktree add` outside the checkout applies unboxed only.
   - A test asserts that every `ArmRefusalKind` but refusal 9 has a layout naming it, `Budget` among them (Q92).
   - The layouts of Q110 and Q111 expect: the held module's include layout and the template's absolute include `Arms`; the relative hooks paths a repository with no region reads, and the template's relative include and `core.worktree`, `RefusedAtArm` with refusal 8's kind; the `.hk3` layout `Arms` under every boundary. The template layouts of Q114 expect `RefusedAtArm` with refusal 8's kind, but the plain template, which `Arms`, under every boundary.
