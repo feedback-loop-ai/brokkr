@@ -78,6 +78,10 @@ The environment's own values, and the installation's own system location where n
 
 A template directory SHALL be a directory named by an `init.templateDir` of the configuration the repositories share (clarify Q58). That configuration is the system, global and command scopes, and every file they include, whatever its condition. Git reads the key from those scopes alone when it creates a repository: a repository's own `init.templateDir` names nothing. A template directory whose value is absolute, or under `~/` with `HOME` set, SHALL be in the class, present or absent, wherever it lies, and walked whole. An empty value names none. A value in any other form, a relative one among them, refuses the arm (`git-direction-close-check`, refusal 8). The installation's own templates, which no configuration names, are outside the class (item 4).
 
+A hooks directory SHALL be the default `hooks` of each git directory in scope, and every directory a `core.hooksPath` value names in a configuration file of a repository with a region, whatever the condition of the include that names the file (clarify Q61). Git takes a `core.hooksPath` from a conditionally included file once its condition holds, and an `onbranch:` condition follows HEAD, which ordinary work changes. A value that is absolute, or under `~/` with `HOME` set, names that path. A relative one names the path it gives beneath the toplevel of each repository with a region that reads it, as Git resolves it. Each such directory SHALL be in the class, present or absent, wherever it lies, and walked whole. A value in any other form, an empty one among them, refuses the arm (`git-direction-close-check`, refusal 8).
+
+Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a condition on the existence of the path after it (clarify Q61). While that path is absent, Git takes the default hooks directory for the first. For the second, it reads the value whole as a path relative to where it creates a repository. A `core.hooksPath` value, or an `init.templateDir` of the shared configuration, that carries the prefix SHALL refuse the arm (refusal 8), and no rule SHALL hold its condition. An include key and `core.worktree` read the prefix as part of a literal path, and the class holds them as written.
+
 #### Scenario: A global configuration location with no file (clarify Q1)
 
 - **WHEN** the engine's environment sets `HOME` to `/h`, sets neither `XDG_CONFIG_HOME` nor `GIT_CONFIG_GLOBAL`, and neither `/h/.gitconfig` nor `/h/.config/git/config` exists
@@ -107,6 +111,21 @@ A template directory SHALL be a directory named by an `init.templateDir` of the 
 - **WHEN** the engine runs with `HOME=/srv/brokkr`, and the operator's own shell runs Git with `HOME=/home/op`
 - **THEN** `/srv/brokkr/.gitconfig` and `/srv/brokkr/.config/git/config` are the global locations in the class, and `/home/op/.gitconfig` is outside it, under item 4
 - **AND** the guide says so to an operator who runs Brokkr under a service user or another `HOME`
+
+#### Scenario: A hooks directory a conditional include names (clarify Q61)
+
+- **WHEN** `.git/config` sets `includeIf.onbranch:feat/**.path = ../tools/feat.cfg` while HEAD names `main`, and `tools/feat.cfg` sets `core.hooksPath = .feathooks`, which does not exist
+- **THEN** `.feathooks` is in the class, as absent, though Git's answer at arm is `.git/hooks`
+- **AND** a seat that runs `git switch -c feat/x` and writes `.feathooks/post-index-change` is refused at close, naming the canonical `.feathooks`
+- **AND** measured on Git 2.53.0, Git answered `.git/hooks` on `main`. Its listing of the repository's configuration gave no `core.hooksPath`, and its listing of `tools/feat.cfg` gave it. After `git switch -c feat/x`, Git answered `.feathooks`, and a hook written there ran on `git status`
+
+#### Scenario: A route key's `:(optional)` prefix (clarify Q61)
+
+- **WHEN** a configuration file of the repository sets `core.hooksPath = :(optional).myhooks`, or the shared configuration sets `init.templateDir = :(optional)/srv/tpl`, whether or not the path after the prefix exists
+- **THEN** the arm refuses with refusal 8, naming the canonical file that sets it, and no seat of the span runs
+- **AND** a file that sets `include.path = :(optional)inc.cfg` arms, and the class holds `:(optional)inc.cfg` beside that file, as Git reads it
+- **AND** measured on Git 2.53.0, while `.myhooks` was absent Git answered `.git/hooks` and ran a hook there, and once it was made Git ran the hook made in it
+- **AND** measured on Git 2.53.0, with an absolute template value whose directory was absent, Git read the value whole as a relative path. `git submodule update --init` copied a hook and a `config` from that path in the superproject's worktree, and ran both
 
 ### Requirement: The class holds at every span's close, and rests on no seat process running then
 
@@ -159,7 +178,7 @@ The class SHALL support these layouts, the commission's ordinary layouts, as the
 A shape SHALL refuse the arm exactly when it gives Git a route the class's general rules cannot hold, that is, when the arm finds one of the refusals `git-direction-close-check` lists. The arm then refuses, typed, naming its canonical path, and no seat SHALL run over it. Every other shape SHALL be supported by the general rules alone: each route it gives Git is recorded at arm and compared at close. The namespace box's refusals of what it cannot serve stand beside these, under that boundary alone (`git-direction-box`). The class SHALL add no rule that holds one shape alone, and a shape those rules cannot hold is refused instead. Beyond the floor, the shapes the general rules hold include:
 
 - a plain nested clone;
-- configuration includes, a configured template directory (clarify Q58), and alternates;
+- configuration includes, a hooks directory a conditional include names (clarify Q61), a configured template directory (clarify Q58), and alternates;
 - a symlinked `modules/` or `info/`;
 - a git directory beneath `.git/objects/` that a nested gitfile names;
 - a nested `.git` symlink, or a nested `commondir`, naming a git directory in a directory Git ignores;
@@ -329,7 +348,7 @@ The class SHALL leave out exactly the following, and decision 0166 SHALL name ea
    - No operator command starts inside a `.git` directory by its own path, and a symlink that leads into one refuses.
    - Under the namespace box, a seat writes outside the checkout only through a bind the operator declared read-write. Under the container boundary, a seat that can write there can rewrite the container user's shell startup files and the programs on its `PATH`. A sibling worktree a Brokkr run operates is armed and closed by that run, and the common directory is walked whole, so every sibling's administration directory stays recorded.
    - Refusal 5 places every worktree of the operated repository that Git's records name. It refuses an operated linked worktree whose main worktree none names, or whose main worktree `core.worktree` places (clarify Q54, Q57). A directory whose `.git` entry names a repository in scope, and that no record names, is a repository there like any other.
-6. **Which file a configuration condition selects,** since every file any condition names is in the class.
+6. **Which file a configuration condition selects,** since every file any condition names is in the class, and so is every hooks directory such a file names (clarify Q61). A condition on a path's existence, the `:(optional)` prefix, is refused on the route keys where Git reads it as one.
 7. **A private-common lane's own store (decision 0138).** Only the box's own Git reads it, and promotion reads only its objects and refs, with fsck.
 
 #### Scenario: A configured command line
@@ -409,6 +428,7 @@ The decision index row, the direction paragraph of `docs/guides/journal-and-veri
 - a linked worktree of a repository whose main worktree nothing names parks every run, a realm's queued runs included, until the git directory moves into the main worktree or the main worktree is operated (clarify Q54);
 - so does a linked worktree whose common directory's `config` sets `core.worktree`, until that key is unset or the main worktree is operated (clarify Q57);
 - a configured template directory is recorded, so an edit of it during a span parks. A relative `init.templateDir` parks every run until it is spelled absolute or under `~/` (clarify Q58);
+- a `core.hooksPath` or an `init.templateDir` that carries the `:(optional)` prefix, and an empty `core.hooksPath`, park every run until they are spelled without the prefix, or removed. A hooks directory a conditional include names is recorded whatever the condition, so an edit of it during a span parks (clarify Q61);
 - the class claims nothing for a span whose attempt's end could not be proven.
 
 This round SHALL take no new decision number.
