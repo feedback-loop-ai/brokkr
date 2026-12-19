@@ -14,10 +14,10 @@ At each span's arm, the direction manifest SHALL record the following, for every
 - **The resolution of every route:** the canonical path and identity of the object it reaches.
 - **Every git and common directory in scope,** walked under its own budget wherever it lies, beneath a subtree the walk skips as data too:
   - a directory in that content, by its presence, with each entry beneath it in its own right;
-  - a symlink whose name is not on the data list, by its link, with its target walked in the scope that name has in place: `modules` and `worktrees` as those containers, `info` as `info/`, any other name whole.
-- **Every hooks directory and template directory in scope** (`git-direction-class`), with its route, every component and its resolution, as a configuration file's (clarify Q104): walked whole where the route resolves, or recorded absent. Its route SHALL start at the path Git spells for it: an absolute value as written, a `~/` one beneath `HOME`, a relative `core.hooksPath` beneath the canonical toplevel of each repository that reads it, and a default hooks directory at `<git directory>/hooks`, so a symlinked `hooks` continues the route through its link. A hooks directory a `core.hooksPath` value names SHALL be recorded whatever the condition of the include that names its file (clarify Q61). A template directory SHALL be walked as a git directory's content is, with no name taken as data (clarify Q58).
-- **Every configuration file and location of `git-direction-class`,** present or absent, with its route, each by the identity of its type. The include keys and `core.hooksPath` keys of each recorded configuration file that is a regular file, and the `init.templateDir` keys of the shared configuration, SHALL be found by Git's own listing of that file's keys, with their raw values, so no second parser of Git's configuration syntax exists (clarify Q61, Q64). Every other recorded location names no keys. Each file, hooks directory or template directory they name SHALL be recorded in turn.
-- **Every `core.worktree` route:** for each repository with a region whose own `config` sets `core.worktree`, found by the configuration question's listing of that file, the value's route from the git directory, every component and its resolution (analyze Q84).
+  - a symlink whose name is not on the data list, by its link, with its target walked in the scope that name has in place: `modules` and `worktrees` as those containers, `info` as `info/`, any other name whole. A common directory's `hooks` is the first component of the default hooks directory's route, compared as that route and walked where it resolves, never again at the arm's canonical path (clarify Q104, Q111).
+- **Every hooks directory and template directory in scope** (`git-direction-class`), with its route, every component and its resolution, as a configuration file's (clarify Q104): walked whole where the route resolves, or recorded absent. Its route SHALL start at the path Git spells for it: an absolute value as written, a `~/` one beneath `HOME`, a relative `core.hooksPath` beneath the canonical toplevel of each repository that reads it, and a default hooks directory at `<common directory>/hooks`, which Git takes in a linked worktree too (clarify Q111), so a symlinked `hooks` continues the route through its link. A hooks directory a `core.hooksPath` value names SHALL be recorded whatever the condition of the include that names its file (clarify Q61). A template directory SHALL be walked as a git directory's content is, with no name taken as data (clarify Q58).
+- **Every configuration file and location of `git-direction-class`,** present or absent, with its route, each by the identity of its type. The include keys and `core.hooksPath` keys of each recorded configuration file that is a regular file, a held module's and a template's own among them, the `init.templateDir` keys of the shared configuration, and the `core.worktree` keys of a template's configuration (clarify Q110), SHALL be found by Git's own listing of that file's keys, with their raw values, so no second parser of Git's configuration syntax exists (clarify Q61, Q64). Every other recorded location names no keys. Each file, hooks directory or template directory they name SHALL be recorded in turn.
+- **Every `core.worktree` route:** for each repository with a region whose own `config` sets `core.worktree`, found by the configuration question's listing of that file, the value's route from the git directory, every component and its resolution (analyze Q84). A held module's `core.worktree` is no route: `git submodule deinit` unsets it, and Git writes it anew, for the path the index and `.gitmodules` give, when it activates the module (clarify Q110).
 - **The walk's scope:** the directories the arm's walk entered, kept for the close and counted as no record.
 
 A route SHALL resolve as the kernel resolves the path Git spells: component by component, following each symlink where it stands, and `..` against the directory actually reached, never lexically. Git takes a relative value's base from the path it read the file by, where a symlink on it stands and never where its target lies (`git-direction-class`, clarify Q65). At close every route SHALL be resolved again from the path Git spells and compared whole, components and resolution, before the content at its end is walked, so no directory is walked again at a canonical path the route no longer reaches (clarify Q104). Only a span's arm SHALL record the manifest, and only its close SHALL check it (decision 0165).
@@ -116,6 +116,8 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
    - a `core.hooksPath` in any form but absolute, relative and not empty, or under `~/` with `HOME` set, such as an empty value, `~user/` or `%(prefix)/` (clarify Q61);
    - an `init.templateDir` of the shared configuration that is not empty, in any form but absolute or under `~/` with `HOME` set, a relative one included (clarify Q58). An empty one names no template directory, and arms (analyze Q76);
    - a `core.hooksPath`, or an `init.templateDir` of the shared configuration, that carries the `:(optional)` prefix, which Git reads as a condition on the existence of the path after it (clarify Q61);
+   - a relative `core.hooksPath` that a repository with no region reads: one in the shared configuration, which every repository Git creates or activates reads, or in a held module's or a template's configuration, or in a file one of them includes. Git resolves it beneath a worktree it places only when it activates or creates that repository, and data chooses that worktree (`git-direction-class`, clarify Q110);
+   - in a template's configuration, a relative include, which Git reads from each new git directory, and a `core.worktree` of any value, which Git makes the toplevel of every repository it creates (clarify Q110);
    - where Git itself reads an include path or a `core.hooksPath` it cannot expand, `~user/` for a user that does not exist or `~/` with `HOME` unset, Git fails first, so the arm meets refusal 10 (clarify Q108): for an include, every command in that repository fails, and for a `core.hooksPath`, the arm's hooks question. Refusal 8 names such a form where Git does not read it, as in an include whose condition does not hold at arm. It names `%(prefix)/`, an existing user's `~user/` and a refused `init.templateDir` wherever they stand, since Git expands the first two and reads no template at arm;
 9. a destination Git reports, as the arm's check against Git defines one, that the manifest does not record — the destination;
 10. a Git question whose outcome is not answered, a Git program that cannot start in a repository included; an answer the arm cannot read whole into its typed report (analyze Q88, Q90); or a data question left unasked because the repository's index is neither a regular file nor absent — the repository and the question, or that index;
@@ -172,6 +174,20 @@ The namespace box's build SHALL judge none of refusals 1 to 11 and SHALL ask Git
 - **WHEN** the process environment Brokkr runs under sets `HOME` to an absolute path holding a newline
 - **THEN** the arm refuses with refusal 7, naming `HOME` and its value, before it asks Git anything
 - **AND** measured on Git 2.53.0, `git var GIT_CONFIG_GLOBAL` under such a `HOME` printed the newline raw inside each location it printed one a line
+
+#### Scenario: A shared relative hooks path beside a deinit'ed submodule (clarify Q110)
+
+- **WHEN** the engine's global configuration sets `core.hooksPath = .githooks`, and the checkout holds the deinit'ed submodule `lib`
+- **THEN** the arm refuses with refusal 8, naming the canonical global configuration file, and through `Engine::drive` no seat launches
+- **AND** with the module's own `config` setting `core.hooksPath = .mh` and no global value, the arm refuses with refusal 8, naming the canonical `.git/modules/lib/config`
+- **AND** on `d089a694b3`'s code the global form arms, and a seat's `lib/.githooks/post-checkout` closes clean while the operator's `git submodule update --init` runs it
+- **AND** under the mutation that resolves every relative hooks path beneath the toplevels of the regions that read it, the arm arms, and the test fails
+
+#### Scenario: A template's relative include or `core.worktree` (clarify Q110)
+
+- **WHEN** the engine's global configuration sets `init.templateDir` to an absolute directory whose `config` sets `include.path = ../rel.cfg`, or sets `core.worktree`
+- **THEN** the arm refuses with refusal 8, naming the canonical template `config`, and no seat runs
+- **AND** where that `config` sets `include.path` to an absolute path instead, the arm records that path and arms
 
 #### Scenario: A command-scope key in another case (analyze Q91)
 
@@ -458,6 +474,24 @@ Then the hold on each repository's index and its two data questions, in step 1's
 - **AND** on `d089a694b3`'s code, which resolves no configuration key, that close is clean, and the operator's next `git init` copies `evil/tpl`
 - **AND** measured on Git 2.53.0, after that re-point `git init` copied `evil/tpl`'s hook and `config`, and `git status` in the new repository ran its `core.fsmonitor`
 
+#### Scenario: A held module's own include changed (clarify Q110)
+
+- **WHEN** a span arms over a checkout whose deinit'ed submodule's `.git/modules/lib/config` sets `include.path = ../../../tools/x.cfg` and an absolute `core.hooksPath`
+- **AND**, after arm, a seat sets `core.fsmonitor` in the tracked `tools/x.cfg`, or writes a hook into that hooks directory
+- **THEN** the close refuses with `DirectionChanged`, naming the canonical path it wrote, in step 1, among the held module's records
+- **AND** it refuses so through `GitPins::verify_entry`, through `Engine::drive` for an unboxed work seat, and in the box, where the write succeeds
+- **AND** on `d089a694b3`'s code that close is clean, and the operator's `git submodule update --init` runs the hook and the fsmonitor, and the next `git status` the fsmonitor again
+- **AND** under the mutation that lists configuration only for repositories with a region, that close is clean, and the test fails
+
+#### Scenario: A linked worktree's default hooks route, its symlink re-pointed (clarify Q111)
+
+- **WHEN** a span arms over the linked worktree `feature`, whose common directory's `hooks` is an absolute symlink to `feature/.hk3/hooks`, where the tracked symlink `.hk3` names the walked directory `tools3`
+- **AND**, after arm, a seat re-points only `.hk3`, to a walked directory `evil3` that holds `hooks/post-commit`
+- **THEN** the close refuses with `DirectionChanged`, naming the canonical `.hk3`, a component of the default hooks directory's route, in step 1
+- **AND** it refuses so through `GitPins::verify_entry`, and in the box, where the re-point succeeds
+- **AND** the evidence records what `d089a694b3`'s code does with it
+- **AND** measured on Git 2.53.0, after that re-point `git commit` in `feature` ran `evil3/hooks/post-commit`, with the common directory's `hooks` link unchanged
+
 #### Scenario: The reported route made whole during a span
 
 - **WHEN** a span arms over a checkout whose `lib/.git` holds `gitdir: ../.git/modules/lib`
@@ -637,7 +671,7 @@ The destinations SHALL be exactly these answers:
 - one outside the checkout is item 5's, among them an operated linked worktree's main worktree and every sibling;
 - a linked worktree's administration directory under the common directory's `worktrees/` is recorded with the walked common directory, whatever its worktree.
 
-Every destination SHALL be one the manifest records, wherever it lies, or the arm refuses with refusal 9. The manifest MAY record more than Git reports, and SHALL NOT record less. The arm SHALL ask nothing of a held repository: it records one by its own resolution, and a path that resolves inside a worktree outside the checkout is item 5's. The close SHALL ask Git for no route.
+Every destination SHALL be one the manifest records, wherever it lies, or the arm refuses with refusal 9. The manifest MAY record more than Git reports, and SHALL NOT record less. The arm SHALL ask a held repository none of these questions: it records one by its own resolution, and a path that resolves inside a worktree outside the checkout is item 5's. A held module git directory's own configuration files, and a template directory's, SHALL be listed by the configuration question, from the operated repository's entry directory, as that repository's own files are. That listing reads no include, and needs no repository of the file's own (clarify Q110, measured on Git 2.53.0). The close SHALL ask Git for no route.
 
 The arm SHALL observe first and decide after (decision 0071 ruling 10). It records the manifest and parses Git's answers at the edge into a typed report (ruling 3). Then one function that does no I/O decides refusal 9 from the destinations the manifest records and that report (clarify Q52).
 
@@ -678,7 +712,7 @@ The arm SHALL observe first and decide after (decision 0071 ruling 10). It recor
 
 #### Scenario: A sibling linked worktree with a relative hooks path (clarify Q29)
 
-- **WHEN** the shared configuration sets `core.hooksPath = .githooks`, and a sibling linked worktree lies outside the checkout
+- **WHEN** the common directory's `config` sets `core.hooksPath = .githooks`, and a sibling linked worktree lies outside the checkout
 - **THEN** the arm records `.githooks` in the operated worktree, and asks nothing of the sibling's administration directory, which is held and recorded with the common directory
 - **AND** measured on Git 2.53.0, `git rev-parse --git-path hooks` answered `.githooks` in both worktrees
 

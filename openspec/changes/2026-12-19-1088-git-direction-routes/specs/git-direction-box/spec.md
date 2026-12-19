@@ -13,7 +13,7 @@ In the namespace workspace box, the following SHALL be pinned by a mount, wherev
   - every `worktrees/*/{commondir,config.worktree,gitdir}`.
 
   A leaf that is a symlink SHALL keep the refusal the box makes for it today, because each leaf is held to the type the box expects there (U8k).
-- **The operated repository's default hooks directory, where it is a directory and not a symlink:** an empty tmpfs (decision 0164 ruling 4, as amended).
+- **The operated repository's default hooks directory, its common directory's `hooks` (clarify Q111), where it is a directory and not a symlink:** an empty tmpfs (decision 0164 ruling 4, as amended).
 - **Every pinned object's parent chain inside a writable mount:** self-bound before it.
 
 The box SHALL pin nothing of any other repository in scope: a submodule's module git directory, a nested clone, their gitfiles, their `config` or their hooks (design DD12). The close check alone SHALL hold those, and these besides:
@@ -54,9 +54,9 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 
 #### Scenario: A symlink on a hooks or template route (clarify Q104)
 
-- **WHEN** `core.hooksPath = .hk/hooks` reaches its hooks directory through the tracked symlink `.hk`, or the engine's global configuration sets `init.templateDir` to `<worktree>/tl/tpl` through the worktree symlink `tl`
-- **THEN** the box builds, and emits no mount for `.hk`, `tl` or the directories they name
-- **AND** a boxed command that re-points `.hk` or `tl` succeeds, and the span's close refuses, naming the canonical link
+- **WHEN** `core.hooksPath = .hk/hooks` reaches its hooks directory through the tracked symlink `.hk`; `.git/hooks` is a symlink to `../.hk2/hooks` through the tracked symlink `.hk2` (clarify Q112); an operated linked worktree's common `hooks` is a symlink to `<worktree>/.hk3/hooks` through the tracked symlink `.hk3` (clarify Q111); or the engine's global configuration sets `init.templateDir` to `<worktree>/tl/tpl` through the worktree symlink `tl`
+- **THEN** the box builds, and emits no mount for `.hk`, `.hk2`, `.hk3`, `tl`, a symlinked `hooks`, or the directories they name
+- **AND** a boxed command that re-points `.hk`, `.hk2`, `.hk3` or `tl` succeeds, and the span's close refuses, naming the canonical link
 
 #### Scenario: Ordinary work in the box
 
