@@ -59,6 +59,14 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 - **AND** `git gc` reports the `info/refs` it cannot write beneath the read-only `info/`, and exits zero
 - **AND** measured on Git 2.53.0, `git submodule update` rewrote the module's `config` under a new inode. Wherever it could not write that file, it failed with `fatal: could not set 'core.worktree'`, exit 128 (design DD12)
 
+#### Scenario: A stale worktree's administration directory in the box (analyze Q75)
+
+- **WHEN** the operated repository's `.git/worktrees/gone` names a worktree outside the checkout that no longer exists, past `gc.worktreePruneExpire`, and a boxed command runs `git gc`
+- **THEN** the command exits 0, and on the host the administration directory remains, its `gitdir` and `commondir` unchanged in bytes and inode, since the box pins them and self-binds their parents
+- **AND** the span's close is clean: whatever Git removed there before it met a pinned leaf is data
+- **AND** the in-box test asserts that host postcondition, and the guide names the cost and its remedy, `git worktree prune` outside the box
+- **AND** measured on Git 2.53.0, with such a directory made undeletable, `git gc` and `git worktree prune` printed `error: failed to delete` and exited 0, and the directory stayed
+
 #### Scenario: A nested repository's direction changed in the box (design DD12)
 
 - **WHEN** a boxed command sets `core.fsmonitor` in `.git/modules/lib/config`, or writes a hook into the `.git/hooks` of a nested clone `vendor/x`
@@ -75,12 +83,18 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 
 Every mount of this class SHALL be one of the operated repository's own, opened beneath the box's sealed reach (U8k). The box SHALL mount nothing for a nested repository, a symlink, or any other entry the tree holds, so nothing a seat makes in the tree steers a mount.
 
-The box SHALL ask Git nothing at its build, and SHALL judge none of the arm's refusals there (design DD12, superseding clarify Q59 and the box's half of clarify Q35):
+The box SHALL ask Git none of the arm's questions at its build, and SHALL judge none of refusals 1 to 11 there (design DD12, superseding clarify Q59 and the box's half of clarify Q35):
 
 - a shape a call makes during a span is refused at that span's close, as a change or an addition, and again at the next arm (`git-direction-close-check`);
 - a later call's box over such a shape gives the seat only direction the seat itself wrote;
 - no plain Git of the operator's or the engine's runs before the close;
 - refusal 5's judgment of the operated repository's main worktree stays the arm's (clarify Q54, Q57). No call moves the main worktree without moving the common directory or changing its `config`, which the close compares and the box shows read-only.
+
+The box SHALL keep decision 0164's refusals at build, in every box it builds, inside a span or not (analyze Q80):
+
+- **The checks.** A primary `commondir` is read without Git. `extensions.worktreeConfig` is read by Git's listing of the common directory's `config`.
+- **Why the box keeps them.** The box is also built where no arm runs, for `brokkr exec` and the doctor's probe, so no arm's record can stand in for them.
+- **Their one Git process.** That listing is the only Git the build runs. It SHALL run under the deadline and the typed outcomes of `git-direction-close-check`, and any outcome but answered SHALL refuse the build, typed.
 
 #### Scenario: A linked worktree an earlier call added (clarify Q35)
 
@@ -97,14 +111,25 @@ The box SHALL ask Git nothing at its build, and SHALL judge none of the arm's re
 #### Scenario: A nested repository whose worktree lies elsewhere, made by an earlier call (clarify Q59)
 
 - **WHEN** a seat's boxed call makes `vendor/y`, a nested repository whose `config` sets `core.worktree` to the operated toplevel, in a directory the walk enters, and the seat's next call needs a box
-- **THEN** the box builds, mounts nothing of `vendor/y`, and asks Git nothing
+- **THEN** the box builds, mounts nothing of `vendor/y`, and asks Git none of the arm's questions
 - **AND** the span's close refuses, naming the canonical `vendor/y/.git`, a repository that came into scope, and the next span's arm would refuse it with refusal 4
 
 #### Scenario: A FIFO left by an earlier call (clarify Q2)
 
 - **WHEN** a seat's boxed call leaves a FIFO named `.gitignore` in a walked directory, and the seat's next call needs a box
-- **THEN** the box builds without waiting, since its build asks Git nothing
+- **THEN** the box builds without waiting, since its build asks Git none of the arm's questions, and decision 0164's listing reads no `.gitignore`
 - **AND** the span's close refuses with the typed deadline reason once its ignored listing reaches the deadline
+
+#### Scenario: Decision 0164's refusals at build (analyze Q80)
+
+- **WHEN** a box is built over an operated repository whose common directory's `config` sets `extensions.worktreeConfig = true`, or whose `.git` directory holds a primary `commondir`, for a seat's call or for `brokkr exec`
+- **THEN** the build refuses with `GitArmRefusal::WorktreeConfigEnabled`, naming the canonical `config`, or with `GitArmRefusal::PrimaryCommonDir`, naming the canonical `commondir`
+
+#### Scenario: A FIFO an include names, at build (analyze Q80)
+
+- **WHEN** the operated repository's `config` sets `include.path` to a file a seat replaced with a FIFO, and a box is built
+- **THEN** decision 0164's listing reaches its deadline, its tree is ended, and the build refuses, typed, naming the question
+- **AND** the test passes a short deadline through the closure seam; where the box serves a seat's call, the span's close also refuses the FIFO, a changed recorded object
 
 #### Scenario: A module git directory an earlier call made (clarify Q56)
 
@@ -241,6 +266,12 @@ Such checkouts SHALL arm and close clean for unboxed and container seats, and th
 - **THEN** it refuses at build, typed, naming the mirror's canonical object directory
 - **AND** with a declared read-only bind of that directory, the box builds, a boxed `git commit` exits zero, and the span's close is clean
 - **AND** measured on Git 2.53.0, with the mirror moved away, `git status` in the clone failed with `fatal: bad object HEAD` and `git commit` with `fatal: could not parse HEAD`, each exit 128, and after `git repack -a -d` and the removal of the alternates file both succeeded
+
+#### Scenario: An operated repository whose pinned leaf is a symlink (analyze Q82)
+
+- **WHEN** a box is built over an operated repository whose `.git/info` is a symlink, or whose `.git/worktrees/<name>/commondir` is a symlink, as two corpus layouts beyond the floor are
+- **THEN** it refuses at build by U8k's refusal of a symlinked leaf, naming that leaf, as it refuses git-new-workdir's `config`
+- **AND** each layout's route is tested through the pins and through `Engine::drive`, where it arms
 
 #### Scenario: A boxed seat over git-new-workdir
 
