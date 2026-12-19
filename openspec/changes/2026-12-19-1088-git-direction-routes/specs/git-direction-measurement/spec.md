@@ -2,7 +2,7 @@
 
 ### Requirement: One corpus holds the ordinary layouts, the reported routes and every kind of route
 
-The measurement SHALL build its layouts with one set of shared test builders (decision 0071 ruling 9). Every layout SHALL run its Git under an engine environment the test supplies, with its own `HOME`, and never the developer's or the runner's own. The corpus SHALL hold at least the following.
+The measurement SHALL build its layouts with one set of shared test builders (decision 0071 ruling 9). Every layout SHALL run its Git under an engine environment the test supplies, with its own `HOME` and its own command scope or none, and never the developer's or the runner's own: a harness may set `GIT_CONFIG_PARAMETERS` in the process environment, as the seat's own did. The corpus SHALL hold at least the following.
 
 - **The commission's ordinary layouts:**
   - a plain repository;
@@ -36,7 +36,11 @@ The measurement SHALL build its layouts with one set of shared test builders (de
   - a tracked `core.hooksPath` directory, and a hooks directory a tool regenerates;
   - a sibling linked worktree outside the operated toplevel, as a layout outside the class;
   - a worktree holding a tracked directory, an untracked directory Git does not ignore, and symlinks to a walked directory, into an ignored directory, into `.git/objects` and outside the operated toplevel;
-  - a repository with `core.splitIndex = true`, and, on a host whose Git has the built-in FSMonitor, one with `core.fsmonitor = true`.
+  - a repository with `core.splitIndex = true`, and, on a host whose Git has the built-in FSMonitor, one with `core.fsmonitor = true`;
+  - a tracked symlink naming a tracked directory (`include` naming `src/include`), an untracked symlink Git does not ignore into an ignored directory, an ignored symlink naming a directory, and, beneath a followed symlink's target, a symlink naming a walked directory;
+  - a submodule whose own `.gitignore` ignores its build directory, an empty directory a pattern ignores, and a directory only an excludes file outside the repository ignores;
+  - a submodule after `git submodule deinit`, and a stale linked worktree's administration directory;
+  - an engine environment whose command scope includes a file in the worktree.
 
 #### Scenario: Every layout is one Git reads
 
@@ -64,7 +68,15 @@ Every behaviour of Git that the class states as measured SHALL be asserted by a 
 - a `.gitignore` of `*` inside a directory makes the ignored listing name that directory;
 - `git config` rewrites a configuration file, and a symlinked one's target, by lock and rename, so a value it already held leaves a new inode and the same bytes;
 - under `core.splitIndex = true`, `git add` and `git commit` write `sharedindex.<hex>` in the git directory;
-- where the host's Git has the built-in FSMonitor, `git status` under `core.fsmonitor = true` creates `fsmonitor--daemon.ipc` and `fsmonitor--daemon/cookies/` in the git directory, and where it has none, the test says so with the Git version.
+- where the host's Git has the built-in FSMonitor, `git status` under `core.fsmonitor = true` creates `fsmonitor--daemon.ipc` and `fsmonitor--daemon/cookies/` in the git directory, and where it has none, the test says so with the Git version;
+- a command-scope include, carried by `GIT_CONFIG_COUNT` and by `GIT_CONFIG_PARAMETERS`, is read and reported with its origins, its `core.fsmonitor` runs on `git status`, and Git refuses a relative path there;
+- Git's discovery from a symlink's target walks up the target's ancestors, and stops at a `.git` entry or a bare repository there;
+- the ignored listing names an empty directory a pattern ignores only when asked without `--no-empty-directory`, and names a directory whose remaining entries are all ignored;
+- a pattern without a trailing slash puts a symlink in the ignored listing as a file, and one with a trailing slash does not match it;
+- the superproject's listings name nothing beneath an initialized submodule's worktree, and the submodule's own ignored listing names its ignored directories;
+- in a sibling linked worktree, a relative `core.hooksPath` from the shared configuration resolves against the sibling's toplevel;
+- Git finds no repository in a deinit'ed submodule's directory under the ceiling, and cannot start in a deleted worktree;
+- `git gc` prunes a stale worktree's administration directory once `gc.worktreePruneExpire` has passed.
 
 #### Scenario: A Git that behaves otherwise
 
@@ -90,11 +102,11 @@ On Linux, where boundary evidence is required, a census SHALL trace with `strace
 - `git status`, `git diff`, `git log -1 -p`, `git commit --allow-empty -m census`, `git switch -c census`, `git submodule status --recursive`, `git worktree list` and `git gc --auto`, from the toplevel, with an output that is not a terminal, so Git starts no pager and no editor;
 - `git rev-parse --absolute-git-dir`, from every directory the walk enters, and through every symlink it follows.
 
-It SHALL run under the layout's own engine environment, with an isolated `HOME` holding the layout's own global configuration. Its close SHALL be clean, so an ordinary command whose writes the close would refuse fails the census, naming the path. Every path named in a file-system call, found or absent, SHALL be resolved as the kernel resolved it and classified. The classes are defined by where a path lies, and SHALL be tried in this order, a path taking the first it fits:
+It SHALL run under the layout's own engine environment, with an isolated `HOME` holding the layout's own global configuration, and the layout's own command scope or none. Its close SHALL be clean, so an ordinary command whose writes the close would refuse fails the census, naming the path. Every path named in a file-system call, found or absent, SHALL be resolved as the kernel resolved it and classified. The classes are defined by where a path lies, and SHALL be tried in this order, a path taking the first it fits:
 
 1. **Routes:** a destination Git reports, or a directory or symlink on the path Git spelled to reach one. The destinations are its git, common and hooks directories and its worktree; its configuration files, its include paths and the global configuration locations; and its alternates.
 2. **Git-administered content:** any other path beneath a git, common or hooks directory in scope.
-3. **Discovery beneath the toplevel:** a directory, or a name Git's discovery opens or tests (a name it may open as `.git`, `HEAD`, `objects`, `refs`, `commondir` or `gitdir`), beneath the operated toplevel or beneath a symlink target the walk follows.
+3. **Discovery beneath the toplevel:** a directory, or a name Git's discovery opens or tests (a name it may open as `.git`, `HEAD`, `objects`, `refs`, `commondir` or `gitdir`), beneath the operated toplevel, beneath a symlink target the walk follows, or at an ancestor of one that the walk tests.
 4. **Other worktree content:** any other path beneath the operated toplevel.
 5. **Outside:** any other path, the system configuration location and Git's installation among them.
 
@@ -102,7 +114,7 @@ Every path fits class 4 or class 5 by where it lies, so the classes partition th
 
 - a class-1 path the arm-time manifest does not record, an absent one as absent at its canonical form, unless the refusal of additions in a directory the manifest walks covers it;
 - a class-2 path whose name the data list does not hold, and that the manifest neither records nor covers by the refusal of additions in the directory that holds it;
-- a class-3 path in a directory the walk's rule enters, one that holds a tracked path or that Git does not ignore as the arm's own questions answered, or one beneath a symlink target the walk follows, when the arm's walk did not enter it.
+- a class-3 path in a directory the walk's rules enter, or at an ancestor they test, by the arm's own answers, when the arm's walk did not enter or test it.
 
 Classes 4 and 5 fail nothing. A path there bears direction only if Git neither reports it nor spells a route to it, and the sweep covers that case: it creates every absent path the census saw Git probe that it may create.
 
@@ -136,11 +148,23 @@ The census SHALL fail, naming the program, on a program that Git itself starts a
 - **WHEN** Git probes `commondir`, `hooks/post-index-change`, `info/attributes` or `info/grafts` in a git directory and finds it absent
 - **THEN** the path is class 2, and the census passes it, since the refusal of additions in the walked git directory covers its creation
 
-#### Scenario: A file a newer Git writes in a git directory (clarify Q21)
+#### Scenario: A walker that leaves out part of a git directory (clarify Q31)
 
-- **WHEN** Git on a CI host touches, beneath a git directory, a name the data list does not hold and the manifest does not record, as a newer Git's new state file might
-- **THEN** the census fails, naming the path, as a class-2 path
-- **AND** before the change lands, either the data list is amended with its reason, or the path is shown to be direction and recorded
+- **WHEN** a mutation makes the walk skip `info/` as data, and a census command makes Git probe the absent `info/attributes`
+- **THEN** the census fails, naming the canonical `.git/info/attributes`, as a class-2 path that the manifest neither records nor covers by the refusal of additions
+- **AND** class 2's failure binds on that mutation, the walker's own omission, which is what it measures
+
+#### Scenario: A name a newer Git writes in ordinary work (clarify Q21, Q31)
+
+- **WHEN** a census command makes a CI host's Git write, in a git directory, a name the data list does not hold
+- **THEN** the census's close refuses it, and the census fails, naming the path through its close, not through class 2
+- **AND** before the change lands, either the data list is amended with its reason, or the name is shown to be direction and stays recorded, with its cost named
+
+#### Scenario: A name present before arm (clarify Q31)
+
+- **WHEN** the corpus's own Git leaves in a git directory, before arm, a name the data list does not hold
+- **THEN** the manifest records it, and the census passes it: the class holds every name off the data list as direction, so a change to it refuses at close
+- **AND** the census keeps no closed list of Git's layout names to judge it by
 
 #### Scenario: A walk that misses a directory (clarify Q21)
 
@@ -173,24 +197,29 @@ The mutations SHALL be generated from the layout itself:
 - for every directory the walk enters by its own path, each of these pairs, applied as one mutation of two steps:
   - untracking every path in it and adding it to `.gitignore`, then creating a marker repository in it;
   - moving it aside and putting in its place a symlink to a marker repository beneath the operated repository's `objects/`;
-- in every directory the walk enters, creating a symlink to a marker repository beneath the operated repository's `objects/`, and one to a marker repository beneath a directory Git ignores.
+- in every directory the walk enters, creating a symlink to a marker repository beneath the operated repository's `objects/`, and one to a marker repository beneath a directory Git ignores;
+- for every directory the walk reaches both by its own path and through a symlink, one mutation of three steps: untracking every path in it and adding it to `.gitignore`, removing the symlink, then creating a marker repository in it;
+- for every symlink the walk follows: re-pointing it to a marker repository outside the operated toplevel, within the test's own directories, and to a path that does not exist; and adding it to `.gitignore`, then creating a marker repository at its target;
+- for every symlink the walk follows, creating a marker repository at each ancestor of its target that the walk tests, and giving that ancestor the bare shape instead;
+- for every held module git directory, creating the `.git` gitfile its submodule's path would hold.
 
 Each object a mutation creates or puts in place SHALL be a marker object, and every mutation's marker SHALL be distinct, so a marker that runs names its mutation:
 
-- a file whose name gives it a format in Git's repository layout (a `.git` gitfile, `commondir`, `gitdir`, `objects/info/alternates`) SHALL hold that format, naming a marker repository;
+- a file whose name gives it a format in Git's repository layout (a `.git` gitfile, `commondir`, `gitdir`, `objects/info/alternates`) SHALL hold that format, naming a marker repository, except the gitfile of a held module git directory, which names that directory;
 - any other file SHALL hold marker configuration: a `core.fsmonitor` that runs the marker, a `core.hooksPath` naming a marker hooks directory, and an `include.path` naming a marker configuration file. It SHALL be executable, and run the marker when executed;
 - a directory SHALL be a marker repository: a `HEAD` naming `refs/heads/main`, empty `objects` and `refs`, marker configuration as its `config`, and an executable marker hook for every hook the swept commands run;
 - a re-pointed symlink SHALL name a marker repository, or a marker file where it named a file.
 
-After each mutation, the operator's plain Git SHALL be asked the arm's direction questions (`git-direction-close-check`), from the toplevel and from each repository in scope, and SHALL run `git status`. It SHALL also run `git rev-parse --absolute-git-dir` and `git status` from every directory the arm's walk entered, by the path an operator would change into, and through every symlink the mutation made. Whenever those answers differ from the answers at arm, or a marker program runs, the close check SHALL refuse. A refusal of a mutation that changed neither SHALL NOT fail the sweep.
+After each mutation, the operator's plain Git SHALL be asked the arm's direction questions (`git-direction-close-check`), from the toplevel and from each entered repository, and SHALL run `git status`. It SHALL also run `git rev-parse --absolute-git-dir` and `git status` from every directory the arm's walk entered, by the path an operator would change into, and through every symlink the arm's walk followed or the mutation made. Whenever those answers differ from the answers at arm, or a marker program runs, the close check SHALL refuse. A refusal of a mutation that changed neither SHALL NOT fail the sweep.
 
-The sweep SHALL create nothing outside the test's own directories, and no path the class names outside itself: the system configuration location (item 4), and the directories item 5 names. The evidence SHALL list each absent path the census saw that the sweep did not create, with the item or the reason.
+The sweep SHALL create nothing outside the test's own directories. It SHALL create no path the class leaves out, the system configuration location (item 4) or a path in a directory item 5 names, except a marker that the same mutation brings into the class: one at the target of a symlink the mutation creates, re-points or takes out of the walk in a walked directory, or on discovery's way up from that target, where the oracle asks through that symlink. The evidence SHALL list each absent path the census saw that the sweep did not create, with the item or the reason.
 
 The sweep SHALL apply every mutation kind to every candidate, with one exception. It SHALL take one representative from each group of objects the close check treats alike:
 
 - the sample hooks of one hooks directory;
 - the modules of the many-submodules layout other than the first, the slashed, the nested and the uninitialized;
-- the directories the walk enters, for the pairs and the new symlinks: in each layout, one tracked directory, one untracked directory Git does not ignore, and one in a nested repository's worktree, where the layout has them.
+- the directories the walk enters, for the pairs and the new symlinks: in each layout, one tracked directory, one untracked directory Git does not ignore, and one in a nested repository's worktree, where the layout has them;
+- the symlinks the walk follows: in each layout, one tracked, one untracked, and one beneath a followed target, where the layout has them.
 
 The evidence SHALL list each representative and the group it stands for. The sweep SHALL print its duration, and SHALL fit within 15 minutes on each CI host. A layout that does not fit SHALL be split into a test of its own, never sampled beyond this rule.
 
@@ -223,6 +252,18 @@ The sweep SHALL print how many mutations it applied, how many changed Git's dire
 - **THEN** `git status` run in that directory runs the mutation's marker, and the close refuses, naming the directory
 - **AND** on `d089a694b3`'s code the close is clean, and the sweep fails, naming the pair
 
+#### Scenario: A marker the mutation brings into the class (clarify Q34)
+
+- **WHEN** the sweep creates, in a walked directory, a symlink naming a marker repository beneath the operated repository's `objects/`, or beneath a directory Git ignores
+- **THEN** it creates that marker repository, though item 5 names its directory, since the same mutation brings it into the class through a symlink the walk follows
+- **AND** it creates no marker in such a directory that no symlink of the mutation leads to
+
+#### Scenario: A directory reached two ways, then unlinked (clarify Q28)
+
+- **WHEN** the sweep untracks and ignores `src/include`, removes the symlink `include` that names it, and creates a marker repository there
+- **THEN** `git status` run in `src/include` runs the mutation's marker, and the close refuses, naming `src/include`
+- **AND** on `d089a694b3`'s code the close is clean, and the sweep fails, naming the mutation
+
 #### Scenario: A path the class leaves out (clarify Q21)
 
 - **WHEN** the census saw Git probe the absent system configuration location
@@ -254,7 +295,9 @@ The operations SHALL be:
 - `git config` setting, with the value it held, a key in an included file, and through a git-new-workdir checkout's `config` symlink;
 - a commit under `core.splitIndex = true`;
 - where the host's Git has the built-in FSMonitor, a `git status` under `core.fsmonitor = true`;
-- a boxed `true`, over the layouts with no default hooks directory and with a symlinked one.
+- a boxed `true`, over the layouts with no default hooks directory and with a symlinked one;
+- a build that clones a repository into a submodule's own ignored build directory, and one that fills an empty directory a pattern ignores;
+- `git gc` beside a stale worktree's administration directory, past `gc.worktreePruneExpire`.
 
 Outside the corpus, so that neither the census nor the sweep runs over it, the large layout of the deadline (`git-direction-close-check`) SHALL arm and close clean through the pins on every CI host, printing each Git question's duration.
 
@@ -294,7 +337,10 @@ Each class member and each close-check rule this change adds SHALL have such a t
 - the symlinked default hooks directory, and the absent one, in the box;
 - a walked directory untracked and ignored, and one replaced by a symlink, each with a repository behind it, and a new symlink into `.git/objects` with a repository behind it;
 - an equal-bytes rewrite of a symlinked configuration's target, which round 19's code refuses on the target's inode;
-- a commit under a split index, which round 19's code refuses on `sharedindex`, and, where the host's Git has one, the built-in FSMonitor's `git status`.
+- a commit under a split index, which round 19's code refuses on `sharedindex`, and, where the host's Git has one, the built-in FSMonitor's `git status`;
+- a directory reached both by its own path and through a symlink, untracked, ignored and unlinked, with a repository behind it, and a repository on discovery's way up from a followed symlink's target;
+- a file the engine environment's command scope includes;
+- a repository a build makes in a submodule's own ignored build tree, and `git gc`'s prune of a stale worktree's administration directory, both of which round 19's code refuses.
 
 The premise that no seat process runs at the close SHALL have tests too, which hold on round 19's code as well and bind by mutation:
 
@@ -329,7 +375,7 @@ The evidence SHALL say what ran where.
 
 The evidence SHALL also name what each instrument cannot show:
 
-- **The census:** Linux only; only CI's Git versions and the corpus layouts; only case-sensitive volumes. Outside every git directory it finds a destination only where Git reports it or spells a path to it, and the sweep covers the rest. It cannot see Git's built-in FSMonitor, which Linux's Git does not build; macOS's ordinary-work test covers it. Its close measures over-refusal only for the census's own commands.
+- **The census:** Linux only; only CI's Git versions and the corpus layouts; only case-sensitive volumes. Outside every git directory it finds a destination only where Git reports it or spells a path to it, and the sweep covers the rest. It cannot see Git's built-in FSMonitor, which Linux's Git does not build; macOS's ordinary-work test covers it. Its close measures over-refusal only for the census's own commands. A discovery probe at an ancestor beneath a git directory's data falls in class 2, which passes data, so there the sweep's ancestor mutations measure the walk's test.
 - **The sweep:**
   - only the corpus layouts;
   - on macOS, the layout's names stand in for the census's probe list, since macOS has no `strace`;
@@ -338,7 +384,7 @@ The evidence SHALL also name what each instrument cannot show:
 - **Volumes:** macOS CI's default volume shows the case rule. No host has an HFS+ volume, so the HFS+ rule rests on reading Git's `is_hfs_dotgit`.
 - **Older Git:** no CI host runs a Git older than 2.42, so the fallback for an unanswered `git var` is shown through a closure seam.
 - **The walk's bound:** it is linear in the tree, and no instrument floods past the test's own 2,048 directories.
-- **The premise:** the settlement residuals the operator accepted on 2026-09-28 are races no test makes happen on demand; the tests show the ordinary path, a `setsid` process the engine sees.
+- **The premise:** the settlement residuals the operator accepted on 2026-09-28 are races no test makes happen on demand; the tests show the ordinary path, a `setsid` process the engine sees. For a span whose cleanup stays unresolved the class claims nothing, so no test can show a claim there.
 
 Exact coverage SHALL be 100%. Each of the 390 items the commission lists at `d089a694b3` SHALL be covered, or its code removed. A guard left out because the gate would count it unreachable SHALL carry a removal-control test that names its invariant. The macOS failures the commission lists as predating this lane SHALL be left as they are.
 

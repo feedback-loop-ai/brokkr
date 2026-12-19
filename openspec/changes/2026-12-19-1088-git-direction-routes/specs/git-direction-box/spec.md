@@ -93,7 +93,7 @@ A default hooks directory that is absent or a symlink SHALL get no mount. The cl
 
 ### Requirement: The box's own Git questions have the close check's deadline
 
-The box's build asks Git about the checkout: its directories, and its nested entries through the index and the ignored directories. A seat's earlier call in the same span may have left a FIFO in that checkout's data. So every Git process the box's build runs SHALL have the deadline of `git-direction-close-check`, 120 seconds, and one that reaches it SHALL refuse the box, typed, naming the repository and the question.
+The box's build asks Git about the checkout: its directories, and its nested entries through each repository's index and ignored paths, as the walk asks them (`git-direction-class`). A seat's earlier call in the same span may have left a FIFO in that checkout's data. So every Git process the box's build runs SHALL have the deadline of `git-direction-close-check`, 120 seconds, and one that reaches it SHALL refuse the box, typed, naming the repository and the question.
 
 #### Scenario: A FIFO left by an earlier call (clarify Q2)
 
@@ -166,7 +166,7 @@ Every bind the box makes for this class beneath a seat-writable mount SHALL be m
 
 For every corpus layout the box builds, the box SHALL pin, as this capability requires, every one of the following that the close check records at a host path the box shows the seat writable:
 
-- every git directory of a repository in scope, with its leaves, a repository the walk reaches through a symlink it follows included;
+- every git directory of a repository in scope, with its leaves: a repository the walk reaches through a symlink it follows, one it finds at an ancestor it tests, and a held repository included;
 - every gitfile;
 - every default hooks directory that is a directory.
 
@@ -177,6 +177,7 @@ The box SHALL pin nothing the close check does not record. The rest of a writabl
 - **WHEN** a walked directory holds a symlink `helpers` to `.git/objects/x`, which holds a repository when the box is built
 - **THEN** the box pins that repository's git directory and its leaves, as it pins any repository in scope at a writable host path
 - **AND** the box binds nothing at `helpers`, a symlink
+- **AND** where `helpers` names `.git/objects/x/y` instead, and the repository lies at `.git/objects/x`, an ancestor the walk tests, the box pins it the same way (clarify Q28)
 
 #### Scenario: Agreement over the corpus
 
