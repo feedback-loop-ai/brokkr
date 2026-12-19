@@ -271,3 +271,25 @@ and exit 1 (`err-missing-credential`).
 - **Boxed by default** (question 2): Neon, Carbon and Hydrogen through pi are hired in boxed (level 3) seats; an unboxed seat only where the operator explicitly allows it.
 - **Data terms** (question 3): repository content may go to these models for the wager and provisional seats; decided again before any promotion beyond provisional.
 - **Quota** (question 4) and **pilot end** (question 5): adopted as recommended.
+
+## Addendum — Gemini Helium on pi 1.10.0 (2026-12-18)
+
+Measured by hand on Linux with `@earendil-works/pi-coding-agent` 1.10.0 in the
+same lab and with the same method as the record above. No host path or token
+appears in this addendum.
+
+- **Catalog.** `pi --list-models` lists `google-ai-ultra gemini-helium` with
+  1.0M context, 65.5K max output and reasoning yes.
+- **Thinking levels.** Live `pi -p --mode json --session ... --provider
+  google-ai-ultra --model gemini-helium --thinking <level>` probes served:
+  `off` -> `low` (clamped), `low` -> `low`, `medium` -> `medium`, `high` ->
+  `high`, `xhigh` -> `xhigh` and `max` -> `xhigh` (clamped). Its supported
+  levels are therefore identical to `gemini-4-neon` and
+  `gemini-4-hydrogen`: `low`, `medium`, `high` and `xhigh`.
+- **Stream.** Completed assistant messages report `provider:
+  "google-ai-ultra"`, `model: "gemini-helium"`, `stopReason: "stop"` and
+  content `["thinking", "text"]`.
+- **Driver rules.** Gemini Helium keeps the same boxed-hands requirement,
+  credential staging, quota refusal and cost-not-reported rules as the other
+  `google-ai-ultra` models. The example adapter maps it as the provisional
+  alias `pi-gemini-helium`; Google's third-party pilot ends 2027-01-09.

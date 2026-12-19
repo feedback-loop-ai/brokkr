@@ -33,6 +33,11 @@
       "id": "qwen-token-plan/glm-5.4",
       "tier": "provisional"
     },
+    "pi-gemini-helium": {
+      "id": "google-ai-ultra/gemini-helium",
+      "tier": "provisional",
+      "measured": "docs/evidence/adapters/pi-cli-1-9-google-ai-ultra.md, the 2026-12-18 pi 1.10.0 addendum. This alias requires boxed hands. An unboxed seat needs a later, explicit operator grant because native read can reach the refresh token and DPoP private key. Google's third-party pilot ends 2027-01-09."
+    },
     "pi-gemini4-neon": {
       "id": "google-ai-ultra/gemini-4-neon",
       "tier": "provisional",

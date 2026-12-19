@@ -869,8 +869,9 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
         pi.provisional.iter().collect::<Vec<_>>(),
         pi.models.keys().collect::<Vec<_>>()
     );
-    assert_eq!(pi.models.len(), 7);
+    assert_eq!(pi.models.len(), 8);
     for (alias, pin) in [
+        ("pi-gemini-helium", "google-ai-ultra/gemini-helium"),
         ("pi-gemini4-neon", "google-ai-ultra/gemini-4-neon"),
         ("pi-gemini4-carbon", "google-ai-ultra/gemini-4-carbon"),
         ("pi-gemini4-hydrogen", "google-ai-ultra/gemini-4-hydrogen"),
@@ -946,18 +947,23 @@ fn assert_pi_boxed_argv(bundle: &Bundle, pin: &str) {
 #[cfg(target_os = "linux")]
 #[test]
 fn pi_ultra_office_compiles_only_with_boxed_hands() {
-    let workspace = provisional_workspace("pi", "pi-gemini4-carbon");
-    let refusal = si2(&workspace).unwrap_err();
-    assert!(matches!(refusal, CompileError::Invalid(_)), "{refusal}");
-    assert!(
-        refusal
-            .to_string()
-            .contains(brokkr_protocol::adapter_data::PI_ULTRA_BOXING),
-        "{refusal}"
-    );
-    let bundle = boxed_pi_office(&workspace);
-    assert_eq!(chain(&bundle), ["pi-gemini4-carbon"]);
-    assert_pi_boxed_argv(&bundle, "google-ai-ultra/gemini-4-carbon");
+    for (alias, pin) in [
+        ("pi-gemini-helium", "google-ai-ultra/gemini-helium"),
+        ("pi-gemini4-carbon", "google-ai-ultra/gemini-4-carbon"),
+    ] {
+        let workspace = provisional_workspace("pi", alias);
+        let refusal = si2(&workspace).unwrap_err();
+        assert!(matches!(refusal, CompileError::Invalid(_)), "{refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .contains(brokkr_protocol::adapter_data::PI_ULTRA_BOXING),
+            "{refusal}"
+        );
+        let bundle = boxed_pi_office(&workspace);
+        assert_eq!(chain(&bundle), [alias]);
+        assert_pi_boxed_argv(&bundle, pin);
+    }
 }
 
 #[test]
@@ -1023,9 +1029,8 @@ fn pi_ultra_inline_pin_compiles_with_boxed_hands() {
 fn pi_ultra_aliases_record_the_third_party_pilot_end() {
     let path = shipped().join("docs/examples/adapters/pi.json");
     let adapter: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let measured = adapter["models"]
-        .as_object()
-        .unwrap()
+    let models = adapter["models"].as_object().unwrap();
+    let measured = models
         .values()
         .filter(|model| {
             model["id"]
@@ -1037,7 +1042,11 @@ fn pi_ultra_aliases_record_the_third_party_pilot_end() {
         measured
             .map(|evidence| evidence.rsplit(". ").next().unwrap())
             .collect::<Vec<_>>(),
-        ["Google's third-party pilot ends 2027-01-09."; 3]
+        ["Google's third-party pilot ends 2027-01-09."; 4]
+    );
+    assert_eq!(
+        models["pi-gemini-helium"]["measured"].as_str().unwrap(),
+        "docs/evidence/adapters/pi-cli-1-9-google-ai-ultra.md, the 2026-12-18 pi 1.10.0 addendum. This alias requires boxed hands. An unboxed seat needs a later, explicit operator grant because native read can reach the refresh token and DPoP private key. Google's third-party pilot ends 2027-01-09."
     );
 }
 
