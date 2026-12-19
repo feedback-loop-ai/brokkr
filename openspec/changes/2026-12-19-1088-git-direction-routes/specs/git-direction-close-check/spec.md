@@ -14,8 +14,8 @@ At each span's arm, the direction manifest SHALL record the following, for every
 - **Every git and common directory in scope,** walked under its own budget wherever it lies, beneath a subtree the walk skips as data too:
   - a directory in that content, by its presence, with each entry beneath it in its own right;
   - a symlink whose name is not on the data list, by its link, with its target walked in the scope that name has in place: `modules` and `worktrees` as those containers, `info` as `info/`, any other name whole.
-- **Every hooks directory and template directory in scope:** walked whole, or recorded absent. A template directory SHALL be walked as a git directory's content is, with no name taken as data (clarify Q58).
-- **Every configuration file and location of `git-direction-class`,** present or absent, with its route. The include keys of each recorded configuration file, and the `init.templateDir` keys of the shared configuration, SHALL be found by Git's own listing of those keys, so no second parser of Git's configuration syntax exists. Each file or template directory they name SHALL be recorded in turn.
+- **Every hooks directory and template directory in scope** (`git-direction-class`): walked whole, or recorded absent. A hooks directory a `core.hooksPath` value names SHALL be recorded whatever the condition of the include that names its file (clarify Q61). A template directory SHALL be walked as a git directory's content is, with no name taken as data (clarify Q58).
+- **Every configuration file and location of `git-direction-class`,** present or absent, with its route. The include keys and `core.hooksPath` keys of each recorded configuration file, and the `init.templateDir` keys of the shared configuration, SHALL be found by Git's own listing of each file's keys, with their raw values, so no second parser of Git's configuration syntax exists (clarify Q61). Each file, hooks directory or template directory they name SHALL be recorded in turn.
 - **The walk's scope:** the directories the arm's walk entered, kept for the close and counted as no record.
 
 A route SHALL resolve as the kernel resolves the path Git spells: component by component, following each symlink where it stands, and `..` against the directory actually reached, never lexically. Only a span's arm SHALL record the manifest, and only its close SHALL check it (decision 0165).
@@ -91,7 +91,11 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
 5. a worktree Git names, other than the operated toplevel, that lies inside the checkout, whether it exists or not (ruling 1) — the worktree; or the main worktree of an operated linked worktree that Git's main entry does not name, as the paragraph after this list states — the common directory, or the common directory's `config` where it sets `core.worktree`;
 6. a symlink in a directory the walk enters, other than a `.git` entry, that names a directory inside the checkout which the walk does not enter, whether Git ignores the symlink or not — the symlink;
 7. a location variable of the engine's environment that is relative or holds a `.` or `..` component — the variable and its value;
-8. an include path in any form but absolute, relative to the including file's directory, or under `~/` with `HOME` set, such as `~user/` or `%(prefix)/` — the including file; or an `init.templateDir` of the shared configuration in any form but absolute or under `~/` with `HOME` set, a relative one included (clarify Q58) — the file that sets it, or the command scope's variable that carries it;
+8. a route value of configuration in a form the class does not resolve — the file that sets it, or the command scope's variable that carries it:
+   - an include path in any form but absolute, relative to the including file's directory, or under `~/` with `HOME` set, such as `~user/` or `%(prefix)/`. One that begins `:(optional)` is relative, since Git reads the prefix as part of the path (clarify Q61);
+   - a `core.hooksPath` in any form but absolute, relative and not empty, or under `~/` with `HOME` set, such as an empty value, `~user/` or `%(prefix)/` (clarify Q61);
+   - an `init.templateDir` of the shared configuration in any form but absolute or under `~/` with `HOME` set, a relative one included (clarify Q58);
+   - a `core.hooksPath`, or an `init.templateDir` of the shared configuration, that carries the `:(optional)` prefix, which Git reads as a condition on the existence of the path after it (clarify Q61);
 9. a destination Git reports, as the arm's check against Git defines one, that the manifest does not record — the destination;
 10. a Git question whose outcome is not answered, a Git program that cannot start in a repository included, or a data question left unasked because the repository's index is neither a regular file nor absent — the repository and the question, or that index;
 11. a budget exceeded — the path.
@@ -202,6 +206,34 @@ Decision 0164's refusals keep their own variants, and are checked first: a prima
 - **THEN** the arm refuses with refusal 8, naming the canonical global configuration file
 - **AND** an absolute value, or one under `~/` with `HOME` set, arms, and its directory is recorded, present or absent
 - **AND** measured on Git 2.53.0, `git init newA` read `newA/tpl`, the new repository's own directory, so a relative value names no one directory
+
+#### Scenario: A hooks path the `:(optional)` prefix guards (clarify Q61)
+
+- **WHEN** `.git/config` sets `core.hooksPath = :(optional).myhooks` and `.myhooks` does not exist, or the engine's command scope carries `core.hooksPath` with the prefix
+- **THEN** the arm refuses with refusal 8, naming the canonical `.git/config`, or the command scope's variable, and no seat of the span runs
+- **AND** it refuses so where `.myhooks` exists too
+- **AND** on `d089a694b3`'s code the same span arms, and a seat that makes `.myhooks/post-index-change` closes clean
+- **AND** measured on Git 2.53.0, while `.myhooks` was absent Git answered `.git/hooks` and ran a hook there on `git status`, and once it was made Git answered `.myhooks` and ran the hook made there. `git config --list --show-origin` gave the raw value with its origin
+
+#### Scenario: A template directory the `:(optional)` prefix guards (clarify Q61)
+
+- **WHEN** the engine's global configuration sets `init.templateDir = :(optional)/srv/tpl`, whether or not `/srv/tpl` exists
+- **THEN** the arm refuses with refusal 8, naming the canonical global configuration file
+- **AND** a repository's own `init.templateDir` with the prefix names nothing, and refuses nothing
+- **AND** measured on Git 2.53.0, with such a value whose directory was absent, Git read the value whole as a relative path. In a superproject whose worktree held that path's `hooks/post-checkout` and `config`, `git submodule update --init` copied both into `.git/modules/lib` and ran the hook. The superproject's next `git status` ran the `core.fsmonitor` that `config` set
+
+#### Scenario: An include path that begins `:(optional)` (clarify Q61)
+
+- **WHEN** `.git/config` sets `include.path = :(optional)inc.cfg`, or `includeIf.onbranch:*.path` to that value
+- **THEN** the arm refuses nothing on its account, and records `.git/:(optional)inc.cfg`, present or absent, as Git reads it, and not `.git/inc.cfg`
+- **AND** a seat that creates `.git/:(optional)inc.cfg` is refused at close, naming it
+- **AND** measured on Git 2.53.0, Git included `.git/:(optional)inc.cfg` in both forms
+
+#### Scenario: An empty hooks path (clarify Q61)
+
+- **WHEN** a recorded configuration file sets `core.hooksPath` to an empty value
+- **THEN** the arm refuses with refusal 8, naming that file
+- **AND** measured on Git 2.53.0, `git rev-parse --git-path hooks/post-commit` then answered `/post-commit`, at the filesystem's root
 
 #### Scenario: Empty location variables (clarify Q42)
 
@@ -435,6 +467,8 @@ It SHALL ask as the operator's plain Git would run there:
 - with the ownership trust of the span's boundary;
 - with the program-running keys of decision 0164 ruling 4 pinned off, except `core.hooksPath`, which is a question asked;
 - only through commands that run no hook: `git rev-parse`, `git config`, `git var`, `git version`, `git count-objects` and `git worktree list`.
+
+Its configuration question SHALL list each recorded configuration file's keys by that file alone, with their raw values, and the command scope's keys by their origin `command line:` (clarify Q61). A listing of the repository's configuration would omit the keys of a file whose include's condition does not hold at arm. A listing of resolved values would hide a value the `:(optional)` prefix guards, since Git gives none while the path after it is absent.
 
 The destinations SHALL be exactly these answers:
 
