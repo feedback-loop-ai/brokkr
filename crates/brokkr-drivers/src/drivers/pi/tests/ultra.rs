@@ -13,6 +13,7 @@ use crate::{
 const NEON: &str = "google-ai-ultra/gemini-4-neon";
 const CARBON: &str = "google-ai-ultra/gemini-4-carbon";
 const HYDROGEN: &str = "google-ai-ultra/gemini-4-hydrogen";
+const HELIUM: &str = "google-ai-ultra/gemini-helium";
 const UNKNOWN: &str = "google-ai-ultra/gemini-4-nosuch";
 
 #[test]
@@ -286,7 +287,7 @@ fn launch(dir: &Path, pin: &str, effort: &str, boxed: bool) -> Result<PiPlan, Dr
 #[test]
 fn ultra_launch_refuses_unboxed_seats_before_reading_credentials() {
     let dir = tempfile::tempdir().unwrap();
-    for pin in [NEON, CARBON, HYDROGEN, UNKNOWN] {
+    for pin in [NEON, CARBON, HYDROGEN, HELIUM, UNKNOWN] {
         let Err(DriverError::PiLaunch(error @ LaunchError::UltraUnboxed)) =
             launch(dir.path(), pin, "high", false)
         else {
@@ -303,6 +304,7 @@ fn ultra_launch_rejects_unsupported_efforts_before_staging() {
         (NEON, "low, medium, high, xhigh", &["off", "max"][..]),
         (CARBON, "low, medium, high", &["off", "max", "xhigh"][..]),
         (HYDROGEN, "low, medium, high, xhigh", &["off", "max"][..]),
+        (HELIUM, "low, medium, high, xhigh", &["off", "max"][..]),
     ] {
         for effort in unsupported {
             let Err(DriverError::PiLaunch(error @ LaunchError::UltraEffort(_))) =
@@ -320,6 +322,46 @@ fn ultra_launch_rejects_unsupported_efforts_before_staging() {
 
 const EXACT_EIGHT_ULTRA_ENTRY: &str = r#"{"type":"oauth","refresh":"12345678","access":"abcdefgh","expires":1720000000000,"dpopNonce":"nonce123","dpopKey":{"kty":"EC","crv":"P-256","x":"dpopx123","y":"dpopy123","d":"dpopd123"}}"#;
 const ULTRA_ENTRY: &str = r#"{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"fixture-dpop-nonce"}"#;
+
+#[test]
+fn ultra_helium_admits_recorded_efforts() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    for effort in ["low", "medium", "high", "xhigh"] {
+        let plan = launch(fx.dir.path(), HELIUM, effort, true).unwrap();
+        assert_eq!(plan.controls.pin, HELIUM);
+        assert_eq!(plan.controls.effort, effort);
+    }
+}
+
+#[test]
+fn ultra_helium_served_model_must_match_the_pin() {
+    let session = ready().lines().next().unwrap();
+    let settled = json!({"type": "agent_settled", "aborted": false});
+    let stdout = format!(
+        "{session}\n{}\n{settled}\n",
+        assistant_answer_row("google-ai-ultra", "gemini-helium", "READY")
+    );
+    let (invocation, rows) = synthetic(&stdout).drive((HELIUM, "high"), Vec::new());
+    let invocation = invocation.unwrap();
+    assert_eq!(answer(&invocation), "READY");
+    assert_eq!(invocation.session_meta["model"], HELIUM);
+    assert_eq!(invocation.session_meta["effort"], "high");
+    assert_eq!(invocation.session_meta.get("total_cost_usd"), None);
+    assert!(rows.is_empty());
+
+    let substituted = format!(
+        "{session}\n{}\n{settled}\n",
+        assistant_answer_row("google-ai-ultra", "gemini-4-neon", "READY")
+    );
+    let (invocation, _) = synthetic(&substituted).drive((HELIUM, "high"), Vec::new());
+    assert_eq!(
+        words(&invocation.unwrap()),
+        format!(
+            "model_substituted: the seat pinned '{HELIUM}' and pi served 'google-ai-ultra/gemini-4-neon'"
+        )
+    );
+}
 
 #[test]
 fn ultra_launch_copies_only_its_entry_and_leaves_the_operator_file_unchanged() {
@@ -349,6 +391,7 @@ fn ultra_launch_copies_only_its_entry_and_leaves_the_operator_file_unchanged() {
             (NEON, "xhigh"),
             (CARBON, "medium"),
             (HYDROGEN, "low"),
+            (HELIUM, "xhigh"),
             (UNKNOWN, "high"),
         ] {
             let plan = launch(dir.path(), pin, effort, true).unwrap();
