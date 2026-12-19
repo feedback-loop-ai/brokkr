@@ -1344,15 +1344,16 @@ fn agy_office_with_effort(model: &str, effort: &str) -> Workspace {
 }
 
 /// [`agy_workspace`] with its `researcher` office hiring `model` alone, at
-/// `high`, an effort all five models take.
+/// `high`, an effort every agy model takes.
 fn agy_office(model: &str) -> Workspace {
     agy_office_with_effort(model, "high")
 }
 
-/// Decision 0021's addendum of 2026-11-22 (#1252), #1382 and #1563: every agy
-/// model holds a work office the realm does not list.
+/// Decision 0021's addendum of 2026-11-22 (#1252), #1382 and #1563: every
+/// promoted agy model holds a work office the realm does not list. The
+/// provisional `agy-helium` is held to the operator's list instead.
 #[test]
-fn every_agy_model_holds_an_office_no_provisional_list_names() {
+fn every_promoted_agy_model_holds_an_office_no_provisional_list_names() {
     for model in [
         "agy-carbon",
         "agy-claude-opus",
@@ -1374,37 +1375,46 @@ fn the_agy_claude_models_launch_at_their_three_measured_efforts() {
         ("agy-claude-opus", "claude-opus-5-5"),
         ("agy-claude-sonnet", "claude-sonnet-5-5"),
     ] {
-        for effort in ["low", "medium", "high"] {
-            let workspace = agy_office_with_effort(alias, effort);
-            let bundle = workspace.compile(seat("researcher", "work"), &[]).unwrap();
-            assert_eq!(chain(&bundle), [alias]);
-            let SeatBody::Invocation(Invocation::Single { candidates, .. }) =
-                &bundle.seats["work"].body
-            else {
-                panic!("one agy seat");
-            };
-            assert_eq!(
-                candidates[0].argv[1..],
-                [
-                    "driver",
-                    "agy",
-                    "--",
-                    "--model",
-                    slug,
-                    "--effort",
-                    effort,
-                    "--allow",
-                    "command(git),command(gh pr view)",
-                ]
-            );
-        }
+        assert_agy_model_launches(alias, slug, &["low", "medium", "high"], &[]);
+    }
+}
+
+/// Each of `efforts` composes `alias` to `slug`'s concrete model in a work
+/// seat of `offices`, carrying the office's two grants.
+fn assert_agy_model_launches(alias: &str, slug: &str, efforts: &[&str], offices: &[&str]) {
+    for effort in efforts {
+        let workspace = agy_office_with_effort(alias, effort);
+        let bundle = workspace
+            .compile(seat("researcher", "work"), offices)
+            .unwrap();
+        assert_eq!(chain(&bundle), [alias]);
+        let SeatBody::Invocation(Invocation::Single { candidates, .. }) =
+            &bundle.seats["work"].body
+        else {
+            panic!("one agy seat");
+        };
+        assert_eq!(
+            candidates[0].argv[1..],
+            [
+                "driver",
+                "agy",
+                "--",
+                "--model",
+                slug,
+                "--effort",
+                effort,
+                "--allow",
+                "command(git),command(gh pr view)",
+            ]
+        );
     }
 }
 
 /// Decision 0021's addendum (#1252), #1382 and #1563: Neon and Carbon are agy's
 /// judges, so a gate seats either, while Hydrogen, Claude Opus and Claude
-/// Sonnet draw the refusal of a model outside `judges` (decision 0041
-/// ruling 3).
+/// Sonnet draw the refusal of a promoted model outside `judges` (decision 0041
+/// ruling 3). The provisional `agy-helium` draws the tier's gate refusal
+/// instead (decision 0075 ruling 5), tested beside its measured launch.
 #[test]
 fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() {
     for judge in ["agy-neon", "agy-carbon"] {
@@ -1428,14 +1438,14 @@ fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() 
     }
 }
 
-/// Agy's example maps five aliases to their base slugs — three Gemini 4 models
+/// Agy's example maps six aliases to their base slugs — three Gemini 4 models
 /// holding decision 0021's promotion ruling (#1252, after Argon left Antigravity
-/// CLI 1.5.30 in #1563) and two Claude 5.5 work models without a promotion
-/// ruling (#1382) — with none marked `provisional`, Carbon and Neon its judges,
-/// and hands that ride no argument (#1224): the engine HOME's document carries
-/// the server.
+/// CLI 1.5.30 in #1563), two Claude 5.5 work models without a promotion ruling
+/// (#1382), and the provisional Gemini Helium model (`agy-helium`, decision
+/// 0075 ruling 5) — with Carbon and Neon its judges, and hands that ride no
+/// argument (#1224): the engine HOME's document carries the server.
 #[test]
-fn the_agy_example_maps_five_aliases_no_provisional_two_judges_and_argumentless_hands() {
+fn the_agy_example_maps_six_aliases_one_provisional_two_judges_and_argumentless_hands() {
     let workspace = agy_workspace();
     let loaded = Adapters::load(&workspace.path("adapters")).unwrap();
     let agy = loaded.adapter("agy").unwrap();
@@ -1446,15 +1456,43 @@ fn the_agy_example_maps_five_aliases_no_provisional_two_judges_and_argumentless_
         ("agy-carbon", "gemini-4-carbon"),
         ("agy-claude-opus", "claude-opus-5-5"),
         ("agy-claude-sonnet", "claude-sonnet-5-5"),
+        ("agy-helium", "gemini-helium"),
         ("agy-hydrogen", "gemini-4-hydrogen"),
         ("agy-neon", "gemini-4-neon"),
     ];
     assert_eq!(slugs, expected);
-    assert!(agy.provisional.is_empty(), "{:?}", agy.provisional);
+    assert_eq!(
+        agy.provisional
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["agy-helium"]
+    );
+    assert_eq!(
+        agy.efforts,
+        ["low", "medium", "high", "xhigh"],
+        "Antigravity CLI 1.6.1 refuses max for gemini-helium"
+    );
     assert_eq!(agy.trust_tier, TrustTier::Trusted);
     assert_eq!(agy.judges, ["agy-carbon", "agy-neon"]);
     assert_eq!(agy.hands, Some(Vec::new()));
     assert_eq!(agy.hands_notice, None);
+}
+
+/// Agy's provisional `agy-helium` (decision 0075 ruling 5): it compiles as a
+/// work seat only in an office `provisional_offices` lists, never at a gate,
+/// and composes `--model gemini-helium --effort <level>` for each of Antigravity
+/// CLI 1.6.1's four measured levels (`low`, `medium`, `high`, `xhigh`).
+#[test]
+fn agy_helium_is_provisional_and_launches_its_four_measured_efforts() {
+    let workspace = agy_office("agy-helium");
+    provisional_office_refusals(&workspace, "agy-helium", "agy");
+    assert_agy_model_launches(
+        "agy-helium",
+        "gemini-helium",
+        &["low", "medium", "high", "xhigh"],
+        &["researcher"],
+    );
 }
 
 /// `workspace`'s copy of Agy's example with the `mcp` shapes of `hands`

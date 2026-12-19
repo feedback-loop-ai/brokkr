@@ -24,6 +24,11 @@
     "agy-carbon": "gemini-4-carbon",
     "agy-claude-opus": "claude-opus-5-5",
     "agy-claude-sonnet": "claude-sonnet-5-5",
+    "agy-helium": {
+      "id": "gemini-helium",
+      "tier": "provisional",
+      "measured": "docs/evidence/adapters/agy-cli-1-5.md, 2026-12-18 agy 1.6.1 Gemini Helium addendum (low, medium, high, xhigh; max refused)."
+    },
     "agy-hydrogen": "gemini-4-hydrogen",
     "agy-neon": "gemini-4-neon"
   },
