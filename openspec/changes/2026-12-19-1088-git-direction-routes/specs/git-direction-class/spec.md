@@ -139,9 +139,9 @@ The class SHALL support these layouts, the commission's ordinary layouts, as the
 
 - **Under every boundary:**
   - a plain repository;
-  - submodules: many, nested, with slashed names, uninitialized or deinit'ed;
+  - submodules: many, nested, with slashed names, uninitialized or deinit'ed. A seat's initialization of one refuses at close, so before the run the operator runs `git submodule update --init` for any submodule a commission needs (`git-direction-close-check`, clarify Q56);
   - git-lfs;
-  - linked worktrees whose worktrees lie outside the checkout, the operated repository as one of them, and a linked worktree's submodule, with or without a private common store (decision 0138);
+  - linked worktrees whose worktrees lie outside the checkout, of a repository whose main worktree Git names or that is bare: the operated repository as one of them, and a linked worktree's submodule, with or without a private common store (decision 0138). A linked worktree of a repository whose main worktree nothing names refuses the arm (`git-direction-close-check`, clarify Q54);
   - a shared hooks directory, by an absolute or relative `core.hooksPath` or a symlinked `.git/hooks`;
   - `git gc`.
 - **Unboxed and under the container boundary:** git-new-workdir, and Android `repo` in its classic form, whose `.git` directory symlinks `objects`, `refs` and the rest, and its current form, whose `.git` is a symlink into `.repo/projects/`. The namespace box refuses them at build, typed and naming the path (`git-direction-box`). It refuses git-new-workdir and `repo`'s classic form by the refusal of a symlinked `config` it has made since before round 17. It refuses `repo`'s current form by this change's refusal of an operated git directory whose `objects` or `refs` names a store no mount of the box shows.
@@ -152,7 +152,8 @@ A shape SHALL refuse the arm exactly when it gives Git a route the class's gener
 - configuration includes and alternates;
 - a symlinked `modules/` or `info/`;
 - a git directory beneath `.git/objects/` that a nested gitfile names;
-- a nested `.git` symlink, or a nested `commondir`, naming a git directory in a directory Git ignores.
+- a nested `.git` symlink, or a nested `commondir`, naming a git directory in a directory Git ignores;
+- a repository whose git directory lies apart from its worktree, as `git clone --separate-git-dir` makes it, operated from that worktree; a bare repository's linked worktree; and a submodule operated from its own worktree (clarify Q54).
 
 The measurement's corpus tests each of these (`git-direction-measurement`). A shape a seat makes during a span SHALL refuse at that span's close, as a change or an addition, and at the next arm. The guide SHALL name each refused shape with its remedy.
 
@@ -317,6 +318,7 @@ The class SHALL leave out exactly the following, and decision 0166 SHALL name ea
    - One span can already make a new ignored directory beside the operator's files and plant a repository there. So a removal in one span and a re-creation, ignored, in the next reaches nothing more, and holding removed paths across spans needs engine state no journal holds. The deletion of tracked paths shows in the span's delta.
    - No operator command starts inside a `.git` directory by its own path, and a symlink that leads into one refuses.
    - Under the namespace box, a seat writes outside the checkout only through a bind the operator declared read-write. Under the container boundary, a seat that can write there can rewrite the container user's shell startup files and the programs on its `PATH`. A sibling worktree a Brokkr run operates is armed and closed by that run, and the common directory is walked whole, so every sibling's administration directory stays recorded.
+   - Refusal 5 places every worktree of the operated repository that Git's records name, and refuses an operated linked worktree whose main worktree none names (clarify Q54). A directory whose `.git` entry names a repository in scope, and that no record names, is a repository there like any other.
 6. **Which file a configuration condition selects,** since every file any condition names is in the class.
 7. **A private-common lane's own store (decision 0138).** Only the box's own Git reads it, and promotion reads only its objects and refs, with fsck.
 
@@ -393,6 +395,8 @@ The decision index row, the direction paragraph of `docs/guides/journal-and-veri
 - a Git question that reaches its deadline of 120 seconds parks the run, and so does a Git program that cannot start in a repository;
 - a Git older than 2.42 skips the arm's check of the global locations;
 - the namespace box refuses git-new-workdir and `repo` checkouts at build; boxed support is a follow-up;
+- a seat's initialization of a submodule the operator left uninitialized parks, and the remedy is to run `git submodule update --init --recursive` before the run for every submodule a commission needs (clarify Q56);
+- a linked worktree of a repository whose main worktree nothing names parks every run, a realm's queued runs included, until the git directory moves into the main worktree or the main worktree is operated (clarify Q54);
 - the class claims nothing for a span whose attempt's end could not be proven.
 
 This round SHALL take no new decision number.

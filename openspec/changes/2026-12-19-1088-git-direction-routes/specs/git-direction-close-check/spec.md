@@ -88,13 +88,20 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
 2. an entry that Git's discovery may open as `.git` under another name, in another ASCII case or with code points HFS+ ignores as Git's `is_hfs_dotgit` judges, on every host — the entry;
 3. the bare-repository shape in a directory the walk enters that holds no `.git` entry: entries named `HEAD` and either both `objects` and `refs`, or `commondir`, whatever their types or content — the directory;
 4. a nested repository whose worktree, by Brokkr's resolution of its configuration or by Git's answer from the directory holding its entry, is not that directory — the entry;
-5. a worktree Git names, other than the operated toplevel, that lies inside the checkout, whether it exists or not (ruling 1) — the worktree. Git names the worktrees `git worktree list` names for the operated repository, its main worktree included, and the worktree each linked-worktree administration directory in scope names in its `gitdir`;
+5. a worktree Git names, other than the operated toplevel, that lies inside the checkout, whether it exists or not (ruling 1) — the worktree; or the main worktree of an operated linked worktree that nothing names, as the paragraph after this list states — the common directory;
 6. a symlink in a directory the walk enters, other than a `.git` entry, that names a directory inside the checkout which the walk does not enter, whether Git ignores the symlink or not — the symlink;
 7. a location variable of the engine's environment that is relative or holds a `.` or `..` component — the variable and its value;
 8. an include path in any form but absolute, relative to the including file's directory, or under `~/` with `HOME` set, such as `~user/` or `%(prefix)/` — the including file;
 9. a destination Git reports, as the arm's check against Git defines one, that the manifest does not record — the destination;
 10. a Git question whose outcome is not answered, a Git program that cannot start in a repository included, or a data question left unasked because the repository's index is neither a regular file nor absent — the repository and the question, or that index;
 11. a budget exceeded — the path.
+
+**The worktrees Git names (refusal 5, clarify Q54)** are the entries `git worktree list` gives for the operated repository, and the worktree each linked-worktree administration directory in scope names in its `gitdir`. An entry that is itself a git or common directory in scope SHALL name no worktree. Git derives its main entry from the common directory alone, its canonical path less a final `/.git`. So where the common directory is named otherwise, as in `repo`'s current form, a `--separate-git-dir` clone, a bare repository or an operated submodule, the entry is the common directory itself. Git run there by its own path takes no worktree, or the one its `core.worktree` names, and the class walks it as a git directory. Then:
+
+- where the operated repository is not a linked worktree, its toplevel is its main worktree;
+- where it is a linked worktree, and Git's main entry is the common directory itself and not marked `bare`, nothing names the main worktree but its own `.git` entry, which may lie in a directory the walk does not enter. The arm SHALL refuse with refusal 5, naming the common directory's canonical path.
+
+The main worktree SHALL be judged at arm alone. A seat moves it only by moving the common directory, which the close refuses as a route change.
 
 Decision 0164's refusals keep their own variants, and are checked first: a primary `commondir`, `extensions.worktreeConfig`, and a `.git` entry the pin cannot resolve. These, with 1 to 11, SHALL be exactly the shapes the class refuses (`git-direction-class`). Every other shape SHALL arm, held by the general rules, and a route those rules miss is refused by refusal 9 where Git reports its destination. The namespace box's build SHALL refuse every shape of 1 to 6 its walk finds, with the same variant (`git-direction-box`). A shape a seat makes during a span SHALL refuse at the close as a change or an addition, and at the next arm by this requirement.
 
@@ -109,6 +116,21 @@ Decision 0164's refusals keep their own variants, and are checked first: a prima
 - **WHEN** `.git/worktrees/gone` remains, and its `gitdir` names `.worktrees/gone/.git`, which does not exist
 - **THEN** the arm refuses with refusal 5, naming the canonical `.worktrees/gone`, as absent paths are named
 - **AND** measured on Git 2.53.0, `git worktree list --porcelain` listed it as `prunable`, and a gitfile written back there took the mark away and let a hook there run
+
+#### Scenario: Git's main entry names the common directory (clarify Q54)
+
+- **WHEN** the operated repository is `repo`'s current form `p`, whose `.git` names `.repo/projects/p.git`; or the main worktree, or a linked worktree, of a `git clone --separate-git-dir=store.git`; or a linked worktree of the bare repository `c.git`; or a submodule `lib` operated from its own worktree
+- **THEN** `git worktree list` gives as its main entry `.repo/projects/p.git`, `store.git`, `c.git` or `.git/modules/lib`, the operated repository's common directory, and refusal 5 takes no worktree from it
+- **AND** the arm refuses none of them on refusal 5's account, but the `--separate-git-dir` clone's linked worktree, which refuses as the next scenario states
+- **AND** measured on Git 2.53.0, each entry was the common directory's canonical path, through discovery and the engine's pinned invocation alike, and `c.git`'s was marked `bare`
+- **AND** measured on Git 2.53.0, `git status` run by its own path in `store.git` or `.repo/projects/p.git` answered `fatal: this operation must be run in a work tree`, and in `.git/modules/lib` it took the worktree `core.worktree` names, `lib`
+
+#### Scenario: A main worktree nothing names (clarify Q54)
+
+- **WHEN** the operated repository is the linked worktree `feature` of a `git clone --separate-git-dir=store.git`, and the clone's main worktree lies at `feature/inner/m`, inside the ignored `inner/`, or anywhere else
+- **THEN** the arm refuses with refusal 5, naming the canonical `store.git`, and no seat of the span runs
+- **AND** measured on Git 2.53.0, `git worktree list` in `feature` named `store.git` and `feature`, and `git status --ignored` showed only `!! inner/`
+- **AND** measured on Git 2.53.0, with `core.hooksPath = .githooks` in `store.git/config`, a `post-index-change` hook in `feature/inner/m/.githooks` ran on `git status` there
 
 #### Scenario: A `.git` entry in another case (clarify Q14, Q44)
 
@@ -398,6 +420,7 @@ The destinations SHALL be exactly these answers:
 `git worktree list` SHALL be asked only for refusal 5 (clarify Q50). The worktrees it names are no destinations, and none is recorded for being named:
 
 - one inside the checkout, other than the operated toplevel, refuses with refusal 5;
+- an entry that is itself a git or common directory in scope names no worktree, and an operated linked worktree whose main entry is so, not marked `bare`, refuses with refusal 5 (clarify Q54);
 - one outside the checkout is item 5's, among them an operated linked worktree's main worktree and every sibling;
 - a linked worktree's administration directory under the common directory's `worktrees/` is recorded with the walked common directory, whatever its worktree.
 
@@ -461,7 +484,9 @@ Within a git or common directory, the walk SHALL skip as data exactly:
 - every file whose name begins `MERGE_`, `REBASE_`, `BISECT_` or `sharedindex.`;
 - every `*.lock` file.
 
-An entry with one of those names that is a symlink SHALL be recorded by its link, and, where its target is a directory, that directory by its identity in its own right. Its target SHALL NOT be walked. A directory SHALL never match a file's name on the list, nor a file a directory's. `info/grafts` is not data: no ordinary Git command writes it. Every `objects/info/alternates` file of an object directory in scope SHALL be recorded, with the route and identity of every directory it names, recursively.
+An entry with one of those names that is a symlink SHALL be recorded by its link, and, where its target is a directory, that directory by its identity in its own right. Its target SHALL NOT be walked, except that a symlinked `objects` keeps what `objects` keeps in place, its target's `info/alternates` (clarify Q55). A directory SHALL never match a file's name on the list, nor a file a directory's. `info/grafts` is not data: no ordinary Git command writes it.
+
+The object directories in scope SHALL be each git or common directory's `objects`, wherever a symlink there leads, and every directory an alternates file in scope names, recursively. Each one's `info/alternates` SHALL be recorded, present or absent, with its route, and with the route and identity of every directory it names. The rest of each is data. An alternates file behind a symlinked `objects` SHALL count against the budget of the git directory holding the link, as it would in place.
 
 #### Scenario: A git-new-workdir checkout (round 19, adversarial finding 2 and correctness finding 1)
 
@@ -497,6 +522,15 @@ An entry with one of those names that is a symlink SHALL be recorded by its link
 - **WHEN**, after arm, a seat writes `info/grafts`, or an `objects/info/alternates` naming a directory in the worktree
 - **THEN** the close refuses, naming the canonical file
 
+#### Scenario: Alternates behind a symlinked `objects` (clarify Q55)
+
+- **WHEN** a git-new-workdir checkout arms over a clone made with `--reference` to a mirror, so that its `.git/objects` is a symlink to the clone's `objects`, whose `info/alternates` names the mirror's object directory
+- **THEN** the arm records the link, its target's identity, its target's `info/alternates`, and the mirror's object directory by route and identity, and walks none of the store's objects
+- **AND** refusal 9 finds the alternate Git reports recorded, and the arm refuses nothing on that account
+- **AND** a seat that appends an object directory through `.git/objects/info/alternates`, or creates that file where none was, is refused at close, naming the canonical alternates file in the clone's `objects/info/`
+- **AND** the same holds in both `repo` forms, whose `objects` leads to `.repo/project-objects/`
+- **AND** measured on Git 2.53.0, `git count-objects -v` in the checkout reported the mirror's alternate through the symlink, and an alternate appended through `.git/objects/info/alternates` made an object stored only there readable
+
 ### Requirement: Ordinary Git work, and a new linked worktree outside the checkout, close clean
 
 Beside data, the close SHALL allow only:
@@ -507,6 +541,12 @@ Beside data, the close SHALL allow only:
 - the removal of a linked-worktree administration directory that `git worktree prune`, and so `git gc`, removes: one with no `locked` file, whose `gitdir` was absent or empty at arm, or named a path that did not exist at arm.
 
 Every other added or removed repository, gitlink at a nested entry, or worktree administration directory SHALL refuse. A linked worktree a seat adds inside the checkout SHALL refuse, whether Git ignores the directory that holds it or not, naming its new administration directory in step 3.
+
+A seat's initialization of a submodule SHALL refuse at close, where its boundary lets it run; in the namespace box it fails (`git-direction-box`, clarify Q56):
+
+- **What it writes.** It adds the submodule's `url` and `active` to the superproject's recorded `config`. It also makes a module git directory whose `config` and hooks the seat's process wrote, from which the operator's next `git status` in the superproject takes direction.
+- **Why it is not allowed.** Allowing it would need the close to judge that content harmless: a rule for one shape, which the class declines.
+- **The guide** SHALL name this cost and its remedy: before the run, the operator runs `git submodule update --init --recursive` for every submodule a commission needs. After that, `git submodule update`, with `--init` and `--recursive` too, closes clean.
 
 #### Scenario: A worktree added outside the checkout
 
@@ -524,10 +564,19 @@ Every other added or removed repository, gitlink at a nested entry, or worktree 
 - **WHEN** a submodule's checked-out commit changes and the superproject commits the gitlink
 - **THEN** the close is clean
 
-#### Scenario: A submodule the operator had not initialized
+#### Scenario: A submodule the operator had not initialized (clarify Q56)
 
-- **WHEN** a seat initializes a submodule the operator had not, creating `.git/modules/lib` and `lib/.git`
-- **THEN** the close refuses, naming the canonical `.git/modules/lib`, which step 3 reaches first
+- **WHEN** an unboxed seat runs `git submodule update --init` for a gitlink `lib` the operator left uninitialized
+- **THEN** the close refuses with `DirectionChanged`, naming the canonical `.git/config`, which step 1 reaches before the new `.git/modules/lib`, and the run parks: a cost the guide names, with its remedy
+- **AND** measured on Git 2.53.0, the command added a `submodule "lib"` section with `active` and `url` to `.git/config`, made `.git/modules/lib` with Git's template hooks and `core.worktree`, and wrote `lib/.git`
+- **AND** measured on Git 2.53.0, a `core.fsmonitor` then set in `.git/modules/lib/config` ran on the superproject's `git status`, writing its marker in `lib`
+- **AND** in the namespace box the command fails, since `git submodule init` cannot write the read-only `config` (`git-direction-box`)
+
+#### Scenario: Submodules the operator initialized (clarify Q56)
+
+- **WHEN** the operator initialized every submodule before the run, and a seat's build step runs `git submodule update --init --recursive`
+- **THEN** the close is clean
+- **AND** measured on Git 2.53.0, the command left `.git/config` and `lib/.git` as they were, inode included, and rewrote `.git/modules/lib/config` with the bytes it had, under a new inode
 
 #### Scenario: `git gc` prunes a stale worktree (clarify Q29)
 
@@ -549,7 +598,7 @@ Each of the following SHALL have its own budget of 512 recorded entries and 8 Mi
 - each repository in scope, for its records outside every git and hooks directory: its entry, its routes' components and resolutions, the files its configuration names, and the routes of the directories its alternates name;
 - the configuration the repositories share, together: the global and system locations, the files the command scope includes, the files any of them includes, and their routes.
 
-A budget exceeded SHALL refuse the arm with refusal 11, as `DirectionManifestTooLarge`, `DirectionManifestBytesTooLarge` or `DirectionEntryTooLarge`, naming the path. A symlinked data name SHALL count one entry and no bytes. The directories the walk enters SHALL count against no budget. The walk SHALL enter each directory once, by its canonical path, and open nothing that can block, so its time and the scope the arm keeps grow linearly with the directories present. A seat that floods the worktree with directories slows its own close, and SHALL NOT make it pass.
+A budget exceeded SHALL refuse the arm with refusal 11, as `DirectionManifestTooLarge`, `DirectionManifestBytesTooLarge` or `DirectionEntryTooLarge`, naming the path. A symlinked data name SHALL count one entry and no bytes, and the alternates file behind a symlinked `objects` counts as it would in place. The directories the walk enters SHALL count against no budget. The walk SHALL enter each directory once, by its canonical path, and open nothing that can block, so its time and the scope the arm keeps grow linearly with the directories present. A seat that floods the worktree with directories slows its own close, and SHALL NOT make it pass.
 
 #### Scenario: Many submodules
 
