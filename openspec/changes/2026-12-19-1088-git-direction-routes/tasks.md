@@ -1,0 +1,557 @@
+# Git's routes to a repository's direction, closed as a class (#1088): tasks
+
+Status: proposed. Change: `2026-12-19-1088-git-direction-routes`. Refs #1088. Commission `1088b24`.
+Built to `design.md` (DD1 to DD18) at `d6bf8e811f`. The proposal's D1 to D18 and Q1 to Q74 are the clarified record, and the four deltas hold the behaviour. Where the design amended the proposal or a delta in place (DD12, DD17), the amended text binds. The code at the start is round 19's head `d089a694b3`: no file under `crates/`, `docs/`, `quality/` or `.github/` changed after it (design, Context).
+
+## How this file is worked
+
+- **Order.** Groups are worked in order, and a group starts only once the one before it is green. This is the design's build order (Migration Plan), with the round-19 baseline first and the records, the gates and the archive last.
+- **Requirements.** Every task names the requirements it serves by the codes in the table below.
+- **Progress is recorded here as the work goes, not at commit time.**
+  - Before a group's first edit, its heading gains `(in progress)`, and the group's checks line stays as written.
+  - A task is ticked only when its implementation and its checks have passed in the same session. Under the task goes a one-line `Evidence n.m:` naming the command run and its result.
+  - A task left partial, or whose checks failed or have not run, stays unchecked, with its next action written under it.
+- **Binding** (decision 0071 ruling 9; design DD15).
+  - Every new test records its compiling mutation and the failure it caused in `evidence.md` (task 0.2), when the test is written.
+  - A test only CI can run (in-box, census, macOS) records its mutation, and its failure stays `pending until a CI run id exists`.
+- **Four separate facts.** A group's completion, its commit, the workspace gates (group 11) and CI's results (the external handoff, 11.6) are four facts, and none stands for another.
+- **Scope.**
+  - Build every task, and nothing beside them.
+  - A defect the change does not name goes to `notes` as a follow-up.
+  - The macOS failures the commission lists as predating this lane are left as they are.
+  - Frozen surfaces are not touched: `contracts/`, `fixtures/`, `policy/phase-machine.json` and `reference/`.
+  - No main merge, no rebase, no new decision number.
+  - Never push.
+
+| Code | Capability | Requirement |
+|---|---|---|
+| CL1 | `git-direction-class` | Git's routes to a repository's direction are one class |
+| CL2 | `git-direction-class` | Configuration is every scope Git reads under the engine's environment, present or absent |
+| CL3 | `git-direction-class` | The class holds at every span's close, and rests on no seat process running then |
+| CL4 | `git-direction-class` | The class supports what its general rules hold, tests the commission's ordinary layouts, and refuses every shape they cannot hold |
+| CL5 | `git-direction-class` | The repositories in scope, their regions, and the directories the walk enters |
+| CL6 | `git-direction-class` | A class member is direction whether or not it is tracked |
+| CL7 | `git-direction-class` | What lies outside the class is named, with its reason |
+| CL8 | `git-direction-class` | The class is recorded where operators read it |
+| CC1 | `git-direction-close-check` | The arm records every route and everything it reaches |
+| CC2 | `git-direction-close-check` | The arm refuses exactly the shapes whose routes the general rules cannot hold |
+| CC3 | `git-direction-close-check` | An arm that refuses runs no seat |
+| CC4 | `git-direction-close-check` | The close resolves every route again and refuses any change, naming the canonical path |
+| CC5 | `git-direction-close-check` | The close asks Git only after the comparison, and every Git question has a deadline |
+| CC6 | `git-direction-close-check` | The arm checks its record against Git's own report |
+| CC7 | `git-direction-close-check` | Data Git writes in ordinary work is skipped by its name, a symlink included |
+| CC8 | `git-direction-close-check` | Ordinary Git work, and a new linked worktree outside the checkout, close clean |
+| CC9 | `git-direction-close-check` | Every record counts against a named budget, and a budget refuses typed |
+| CC10 | `git-direction-close-check` | Every refusal is typed and names a canonical path |
+| CC11 | `git-direction-close-check` | An unboxed seat's close check is defence in depth |
+| CC12 | `git-direction-close-check` | Git's routes are resolved once |
+| BX1 | `git-direction-box` | The box pins the operated repository's own direction objects, and no nested repository's |
+| BX2 | `git-direction-box` | The box mounts only the operated repository's own, and judges no arm refusal |
+| BX3 | `git-direction-box` | The box mounts only on what exists, and never on or through a symlink |
+| BX4 | `git-direction-box` | The box claims no pin a mount cannot make |
+| BX5 | `git-direction-box` | What the box does not pin is neither bound nor refused |
+| BX6 | `git-direction-box` | The box binds from handles and follows no seat-writable symlink |
+| BX7 | `git-direction-box` | In-box evidence states and checks its own preconditions |
+| BX8 | `git-direction-box` | A checkout whose store the box cannot serve is refused by the box |
+| MS1 | `git-direction-measurement` | One corpus holds the ordinary layouts, the refused shapes, the reported routes and every route kind |
+| MS2 | `git-direction-measurement` | The Git behaviour the class rests on is asserted against the host's Git |
+| MS3 | `git-direction-measurement` | A census measures every path Git touches on its routes |
+| MS4 | `git-direction-measurement` | A mutation sweep shows every change to Git's direction is refused |
+| MS5 | `git-direction-measurement` | Ordinary work in every ordinary layout closes clean |
+| MS6 | `git-direction-measurement` | Each refusal, each reported route and each new rule has a test that fails on round 19's code |
+| MS7 | `git-direction-measurement` | Every new test binds, and the evidence says what ran where and what each instrument cannot show |
+
+**File budgets** (decision 0071 ruling 4; decision 0135; `bash quality/ratchet.sh files` is the authority). These are code lines at the start, from the design's Context:
+
+| File | Code lines | Ceiling |
+|---|---|---|
+| `engine/dispatch.rs` | 787 | 800 |
+| `engine/sequence.rs` | 764 | 800 |
+| `engine/worktree.rs` | 752 | 800 |
+| `hands/git/tests.rs` | 1,925 | 2,000 |
+| `namespace/workspace/tests.rs` | 1,748 | 2,000 |
+
+- New responsibilities get modules of their own, with their own types (DD2 to DD15). No `impl` is sliced across files.
+- New tests go in new modules: `git/tests/…`, `namespace/workspace/direction_box_tests.rs`, `engine/direction_tests.rs` and `engine/arm_refusal_tests.rs`.
+- A file over its ceiling may not grow.
+
+## 0. The tree the work starts from (checks: `git status --short` clean; `git diff --stat d089a694b3 HEAD -- crates docs quality .github` empty)
+
+- [ ] 0.1 Reconcile the worktree before the first edit.
+  - `git log --oneline -8` shows `d6bf8e811f` (design) on top of the spec commits.
+  - `git status --short` shows nothing, or else each surviving edit is read against the design. One that matches is kept, never erased because it is unremembered. Anything else is named in `notes`.
+  - `git diff --stat d089a694b3 HEAD -- crates docs quality .github` is empty, so "round 19's code" is the tree as it stands. If it is not empty, the difference is named here, and group 1 runs in an export of `d089a694b3` instead (1.3).
+  - Serves: MS6 (the base every "fails on round 19's code" claim is measured on).
+- [ ] 0.2 Create `openspec/changes/2026-12-19-1088-git-direction-routes/evidence.md`, the change's evidence (MS7). It has these sections:
+  - **Ran locally:** host, Git version, no namespace box.
+  - **Round-19 baseline:** group 1.
+  - **Binding:** one row per new test, giving the test path, the mutation, and the failure, or `pending CI`.
+  - **CI:** each check with its run id, or `pending`.
+  - **Instrument limits:** MS7's list, verbatim in substance.
+  - **Coverage dispositions:** group 10.
+  - **The in-box `ENOENT`:** D18.
+
+  Serves: MS7.
+
+## 1. Corpus builders and the baseline on round 19's code (checks: the builders compile against the untouched tree; every probe below has a recorded result on `d089a694b3`'s code)
+
+- [ ] 1.1 Add the corpus builders as test-only code, before any production edit.
+  - Place: `crates/brokkr-hands/src/hands/git/tests/corpus/{mod.rs,ordinary.rs,routes.rs,refused.rs}`, declared from `git/tests.rs` by `mod` lines only (DD15).
+  - Shape: `enum Layout` with `const ALL`, and one builder per layout. Every builder runs Git under a test-supplied environment with its own `HOME`, its own `XDG_CONFIG_HOME` unset or set, and its own command scope or none. It never uses the runner's environment and never changes the process environment (ruling 9).
+  - Layouts: every one MS1 lists.
+    - The ordinary floor.
+    - Round 19's reported routes, in both forms.
+    - The shapes beyond the floor.
+    - Every route kind, Q58, Q61, Q63 to Q65 and Q68 to Q71 among them.
+    - One layout per refused shape, refusal 7's six variables and refusal 8's forms included, and ruling 1's three forms.
+    - git-new-workdir, and both `repo` forms built by hand, each with at least 600 loose objects, a pack over 1 MiB and alternates naming a mirror. The mirror lies outside the checkout (Q66).
+  - The `Expect` mapping waits for group 7, since it names types not yet written. One shared submodule-fixture builder replaces the three copies (D17).
+  - Check:
+    - `cargo test -p brokkr-hands --lib -- hands::git::tests::corpus` builds every layout.
+    - A test asserts that `git status` exits 0 at each supported layout's toplevel (MS1 scenario "Every supported layout is one Git reads").
+
+  Serves: MS1, CL4.
+- [ ] 1.2 Write the baseline probes for round 19's code. They are scratch tests, not product tests, and each asserts what the spec says happens on `d089a694b3`'s code. Each goes through an entry point that exists there: `GitPins::arm_direction`/`verify_entry`, `Engine::drive` with an unboxed work seat, or `build_lockdown_box`/`describe_mounts`. Probes:
+  - **Each arm refusal's layout** (MS6), refusal 9 excepted. Through `Engine::drive`, the seat launches and writes its marker. This covers:
+    - ruling 1's three forms;
+    - a Git program that cannot start;
+    - refusal 8's three `:(optional)` forms;
+    - refusal 7's `GIT_TEMPLATE_DIR` form, where the seat's `tpl/hooks/post-checkout` closes clean while `git submodule update --init` runs it;
+    - the budget refusal, which comes at the close and not at the arm;
+    - the `NotFound` during resolution, which arms unchecked.
+  - **The reported routes** (MS6).
+    - The gitfile route through `mods`, in its `commondir` form too, which arms.
+    - The same route made by a seat during a span, which closes clean through `verify_entry`. The marker is checked at `lib/M`.
+    - The git-new-workdir commit, whose close refuses on a ref or whose arm refuses on a budget.
+    - The private-common linked-worktree submodule, whose `build_box` gives `NestedGitOutsideWorktree`.
+    - The argv of the symlinked nested `.git`, which holds a path-based `--ro-bind lib/.git lib/.git`.
+  - **Each new close-check rule MS6 lists.** The close is clean where the spec says the seat's change goes unrefused.
+  - **The sweep's named pair** (MS4 scenario "The sweep on round 19's code"): untrack-and-ignore, and a new symlink into `.git/objects`. Each closes clean.
+  - **The census's binding layout** (MS3 scenario "The census binds on a supported layout"). `conf` and the included file are unrecorded in the manifest's records, asserted by reading the manifest's record keys.
+
+  A probe that could block runs under its own timeout (MS6). Serves: MS6, MS3, MS4.
+- [ ] 1.3 Run the probes on round 19's code, and record each result in `evidence.md` under "Round-19 baseline", naming the probe and the observed outcome.
+  - Where 0.1 found the tree equal to `d089a694b3`, the probes run in the worktree in a scratch module that is removed afterwards.
+  - Otherwise they run in a `git archive d089a694b3` export under `target/r19-baseline/` with its own `CARGO_TARGET_DIR`, as round 19's reviewers ran theirs.
+  - Command: `cargo test -p brokkr-hands --lib -- r19_baseline` and `cargo test -p brokkr-runtime --lib -- r19_baseline`. Each output is saved under `.forge/scratch/1088b24/`.
+  - Where the expected old behaviour does not show, the probe is recorded as such and named in `notes`. It is never adjusted until it passes.
+  - The scratch probes are deleted afterwards, and `git status --short` shows only 1.1's builders and `evidence.md`.
+
+  Serves: MS6.
+- [ ] 1.4 Commit group 1 in the repository's message style ("hands: corpus builders for Git's direction routes, and round 19's baseline").
+  - Check: `git show --stat HEAD` names only the corpus modules, the `mod` lines in `git/tests.rs`, `evidence.md` and this file.
+  - Serves: MS1, MS6.
+
+## 2. Paths, routes, Git's environment and Git's questions (checks: `cargo test -p brokkr-hands --lib -- hands::git::route hands::git::env hands::git::ask hands::git::tests::git_behaviour` green; each new test's mutation recorded)
+
+- [ ] 2.1 Add `hands/git/route.rs` (DD2).
+  - **`CanonicalPath`**, with one constructor, `CanonicalPath::of`, that implements D8's four forms:
+    - an existing object;
+    - a symlink, as its canonical parent joined with its name;
+    - an absent path, as the deepest existing ancestor joined with the first missing component;
+    - a path below an unsearchable directory, as the deepest searchable ancestor joined with the next component.
+  - **`SpelledPath`**, with no conversion from `CanonicalPath`.
+  - **`NextStepFile`**: `Gitfile`, `Commondir`, `AdminGitdir`, `Include` and `Alternates`. Its exhaustive `base(read_by)` gives the directory holding the file for the first four. For `Alternates` it gives the object directory that holds `info/` (Q65, Q68).
+  - **`Route`**: `{ spelled, steps: Vec<Step>, resolution }`. `Step` is `Dir`, `Link`, `Missing` or `Unreadable`, compared with `==`.
+  - **`resolve`**: walks component by component as the kernel does, follows each symlink where it stands, and resolves `..` against the directory reached. It bounds hops at 40. A loop at a nested `.git` is refusal 1's cause. Elsewhere a loop is a typed `ELOOP` I/O refusal.
+  - **Moved here as the one home** (ruling 5): the gitfile parser (`snapshot/git.rs:342`), the small-file reader (`O_NOFOLLOW | O_NONBLOCK` on the canonical path) and the I/O-error constructor.
+  - **Tests**, with exact values:
+    - each canonical form, macOS's `/var` → `/private/var` among them, built through `CanonicalPath::of`;
+    - `..` after a symlink;
+    - each `NextStepFile` base through a symlinked file. The mutation resolves from the target's place, and the failure is recorded;
+    - the hop bound.
+
+  Serves: CC12, CC10, CC1, CL1.
+- [ ] 2.2 Add `hands/git/env.rs` (DD8).
+  - **`classify_env`** returns `GitEnvVar::{Location, CommandScope, Direction, NotGit, OtherGit}`. The six `DirectionVar`s are Q63's.
+  - **Three environment types:** `InheritedEnv`, `ObservedEnv` and `EngineReadEnv`. Only `ObservedEnv::judge(&InheritedEnv) -> Result<ObservedEnv, ArmRefusal>` makes an `ObservedEnv`. It refuses refusal 7's location forms (relative, `.` or `..`, a `~`) and every set direction variable, whatever its value.
+  - **`GitEnvironment { inherited, program }`**, captured as data.
+  - **`keep_inherited_env`** (`git.rs:450`) matches `GitEnvVar` exhaustively. The engine reads' scrub keeps exactly what it keeps today, and `EngineReadEnv` is unchanged (decision 0164 ruling 4).
+  - **Tests:**
+    - a committed table of the 234 `GIT_` names with their classes, held row by row against `classify_env` (D15);
+    - one test pinning the exact set the arm keeps, and the six it refuses (CC6 scenario "The variables the arm keeps");
+    - a Linux test that extracts `GIT_[A-Z0-9_]+` from the host Git's exec-path programs and fails on a name the table lacks;
+    - refusal 7 for each of its forms, matched by variant.
+
+  Serves: CL2, CC2, CC6, CL7.
+- [ ] 2.3 Add `hands/git/ask.rs` and `hands/git/answers.rs` (DD7).
+  - **`Question`** is the closed enum `RouteDirs`, `HooksPath`, `ConfigList`, `ConfigFile(CanonicalPath)`, `CountObjects`, `WorktreeList`, `Version`, `VarGlobal`, `IndexStage` and `Ignored`.
+  - **One argv builder** (ruling 10) runs under `ObservedEnv`, or the engine's pinned invocation for the two data questions. It sets `GIT_CEILING_DIRECTORIES` to the entry's parent, with decision 0164 ruling 4's program-running pins except `core.hooksPath`. A table test asserts that the pins hold no route key: `include.path`, `includeIf.*`, `core.hooksPath`, `core.worktree` and `init.templateDir`.
+  - **`Outcome<T>`** is `Answered`, `Failed { status, first_line }`, `Deadline` or `NotStarted(io::ErrorKind)`. `Question::answers` admits exit 1 with an empty stdout for `VarGlobal` alone.
+  - **Typed `-z` parses:**
+    - `ConfigListing`, whose `ConfigOrigin::{File(SpelledPath), CommandLine}` treats any other origin as an unknown answer;
+    - `GitVersion`, where an unparsable version is an unknown answer, never "older";
+    - `CountObjects` alternates, `WorktreeList` and `RouteDirs`.
+  - **The seam** is the closure `ask_with(launch)`. Production passes `launch_question`, which spawns through `brokkr_protocol::process::Launched` (a session of its own, known to the attempt tracker). It polls to the deadline and ends the tree through `Launched::end()`. It drains bytes through the one bounded drain: `hands.rs:468`'s `drain_bounded` and `call.rs:112`'s `recv_before`, made shareable. The bubblewrap path keeps its rendering on top of the same helpers.
+  - **The deadline** is `GIT_QUESTION_DEADLINE = 120 s`, pinned by one test.
+  - **Tests:**
+    - each outcome through `ask_with` with a short deadline, a FIFO `.gitignore` reaching `Deadline` with its tree reaped, and a missing program giving `NotStarted`;
+    - an unknown origin and an unparsable version as refusal-10 answers;
+    - `git var`'s exit 1 read as no value.
+
+  Serves: CC5, CC6, CC2.
+- [ ] 2.4 Add `crates/brokkr-hands/src/hands/git/tests/git_behaviour.rs`. It runs the operator's plain Git under each layout's environment, prints the Git version, and observes through a marker or Git's own answer.
+  - It asserts every behaviour MS2 lists, the design's additions included:
+    - the command scope's order `count`, `params`, `dashc`, where `-c core.fsmonitor=false` beats both variables and a command-scope include (DD8, item 57);
+    - the module `config` rewrite, and its exit 128 where the file is unwritable (item 58);
+    - the first relative worktree's `extensions.relativeWorktrees` (item 59);
+    - an unreadable global file, and an include loop (item 60);
+    - `GIT_DIR` for an alias and a hook in a linked worktree (item 61).
+  - A Git older than 2.42 skips only the `git var` assertion, saying so with the version.
+  - A behaviour that differs fails the test, naming the behaviour and the version, and the class is amended, never the test.
+  - Check: the module is green on this host, and the Git version printed is recorded in `evidence.md`.
+
+  Serves: MS2.
+- [ ] 2.5 Commit group 2.
+  - Check: `cargo fmt --all -- --check`, and `cargo clippy -p brokkr-hands --all-targets --all-features --locked -- -D warnings`.
+  - Serves: CC12, CL2, CC5, CC6, MS2.
+
+## 3. Records, data, budgets, the walk and the close (checks: `cargo test -p brokkr-hands --lib -- hands::git` green; the git-new-workdir and `repo` commits close clean through the pins; mutations recorded)
+
+- [ ] 3.1 Records by type (DD3).
+  - `Record` is `Present`, `Identified { dev, ino }`, `Regular { digest, executable }`, `Symlink { link }`, `Special { format, rdev }`, `Absent` or `Unreadable`.
+  - `TargetEntry` goes. What a symlink names is recorded in its own right: as a route's next `Step`, or at its target's `CanonicalPath`.
+  - `Unreadable` is made only by the configuration-location recorder (3.4). Inside a git directory, `EACCES` stays a typed I/O refusal.
+  - Test: an equal rewrite through a symlinked `config` compares equal, and a changed byte refuses, naming the target's canonical path (CC8 scenario "An included file rewritten with the bytes it had").
+
+  Serves: CC1, CC8.
+- [ ] 3.2 Add `direction/data.rs` (DD4).
+  - `classify(scope, name, kind) -> Classified` is pure and exhaustive. `FileKind` is `Dir`, `File`, `Symlink` or `Special`, and `Classified` is `Data`, `DataLink`, `Record` or `Descend(Scope)`.
+  - `DataLink(Objects)` also records the target's `info/alternates` (Q55).
+  - `Scope` loses `Plain`, so `child_scope`'s `_ => Plain` and `is_volatile_name(is_dir, is_file)` go.
+  - A table test holds CC7's data list against `DataName` in both directions, and the module's doc comment states that table once. The restatement in `direction.rs:1-41` goes.
+  - Test: a symlinked `objects`, `refs`, `logs`, `rr-cache` and `lfs/objects` each record their link and their target's identity, unwalked. The mutation that walks a `DataLink` target fails it.
+
+  Serves: CC7.
+- [ ] 3.3 Add `direction/budget.rs` (DD5).
+  - `BudgetOwner` is `GitDir`, `HooksOrTemplate`, `Repository` or `SharedConfig`. One `owner_of` charges each record at creation.
+  - A symlinked data name costs one entry and no bytes. An alternates file behind a symlinked `objects` is charged to the git directory holding the link.
+  - The `outer_budgets` stack and its `None` arm go.
+  - Tests:
+    - 24 submodules arm;
+    - a flood in one module refuses `DirectionManifestTooLarge` naming a path in it;
+    - an include flood refuses against `SharedConfig`, or the repository's own budget;
+    - a 1 TiB sparse file refuses `DirectionEntryTooLarge` before a byte is read;
+    - 2,048 empty directories made after arm close clean.
+
+  Serves: CC9.
+- [ ] 3.4 Add `hands/git/config_record.rs` (DD9).
+  - **Locations:** `ConfigLocation` is `Regular`, `Absent`, `Directory`, `Fifo`, `Socket`, `CharDevice { rdev }` or `Unreadable`, and `listable()` is true for `Regular` alone. `EACCES` on `lstat` or `open` gives `Unreadable`. Any other errno is a typed refusal.
+  - **Global and system locations** are computed from `ObservedEnv` by D5's rules: an empty or unset `HOME`, `XDG_CONFIG_HOME` alone, an empty `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM`, and a set `GIT_CONFIG_SYSTEM` whatever `GIT_CONFIG_NOSYSTEM` holds.
+  - **Discovery:** start from `ConfigListing`'s files, then call `ConfigFile` on each listable file by its canonical path.
+    - Includes of any condition resolve through `NextStepFile::Include` from the spelled path of the including file (Q65).
+    - `core.hooksPath` values give hooks directories: absolute, `~/` with `HOME`, or relative beneath each region's toplevel.
+    - The shared scopes' `init.templateDir` gives template directories.
+    - Refusal 8's forms are parsed from the raw values: an include in another form, an empty hooks path, `~user/`, `%(prefix)/`, a relative template directory, and `:(optional)` on the hooks path or the template directory. A literal `:(optional)` include is held as written.
+  - **Loops:** the visited set is `(CanonicalPath file, CanonicalPath kernel-resolved base)`, and each new pair is charged one entry.
+  - **Tests**, each with its mutation recorded:
+    - every location type of Q64, where the mutation lists every location;
+    - `/dev/null` global and system, where the mutation records no character device;
+    - mode-000 `~/.gitconfig` and an unsearchable `~/.config/git` made readable after arm, where the mutation records `Unreadable` as `Absent`;
+    - the inactive include loop, where the mutation keys pairs on spelled text and the test runs under its own timeout;
+    - the dotfile symlink's relative include (`$HOME/extra.cfg`);
+    - git-new-workdir's shared relative include (`wd/tools/x.cfg`);
+    - the conditional include's own include, and the conditional hooks path;
+    - the command-scope include;
+    - `GIT_CONFIG_SYSTEM` absent in the worktree.
+
+  Serves: CL2, CC1, CC6, CC2, CL1.
+- [ ] 3.5 Add `direction/walk.rs` and `hands/git/index.rs`, the region walk and the two data questions (DD13, DD14).
+  - **`nested.rs` becomes `index.rs`.** It keeps `IndexStage`'s parse, the one `160000` gitlink parser, `pub` for `brokkr-runtime`, and the ignored listing without `--no-empty-directory`. The link-following `read_small_file` and `entry_io` go.
+  - **Each region** holds its index to a regular file or absent, asks its two questions, and walks through `snapshot.rs:459`'s `walk_workspace` with a skip closure from that region's answers. It follows no symlink. A `.git` entry opens the nested region.
+  - **Refusals 2, 3 and 6** are observed during the walk and decided after it.
+  - **The scope** is a `BTreeSet<CanonicalPath>` that counts against no budget.
+  - **`nested_git_paths`** (`snapshot.rs:518`) maps each `SnapshotError` variant to its own `GitPinError`, with no `other =>` arm (D17).
+  - **Tests:**
+    - a submodule's own ignored `build/` is not entered;
+    - an empty ignored `build/` is not entered;
+    - a global-excludes-only `.venv` is walked;
+    - a tracked symlink to a walked directory is not followed;
+    - `git add -f` of a nested repository under ignored `target/` is entered at close.
+
+  Serves: CL5, CC5, CC12.
+- [ ] 3.6 The arm's record and `direction/close.rs`, the close (DD6).
+  - `Observer` is built once by the manifest's one constructor (D17). It walks every git and common directory in scope through `classify` and `owner_of`, a directory beneath a skipped subtree included. It records every route via `resolve`, every hooks and template directory, every configuration location, and the walk's scope.
+  - Records live in a `BTreeMap<CompareKey, Record>`, where `CompareKey` is `(Phase, RepositoryOrder, RecordClass, CanonicalPath)`.
+  - `compare_without_git` returns the zero-sized `ComparedClean`. Steps 1 to 4 run without Git. The index hold and the two data questions take `&ComparedClean`, and steps 5 to 7 come after.
+  - Ordinary work:
+    - a gitlink OID change at an unchanged entry, where `verify_gitlinks` keeps keys only;
+    - a new back-pointing administration directory, with a relative `gitdir` from the administration directory (`AdminGitdir`);
+    - a prunable one's removal.
+  - Tests, through `GitPins::arm_direction`/`verify_entry` in `git/tests/routes.rs`:
+    - every CC4 scenario, with its order: a component before a resolution, a change before an addition, a repository's `config` before the shared one, and the scope symlink beside a FIFO `.gitignore` refused with no Git run;
+    - the reported route made by a seat, refused naming `lib/.git`, with no `lib/M`;
+    - the `commondir` route re-pointed outside the checkout;
+    - CC7's git-new-workdir and both `repo` commits closing clean;
+    - CC8's ordinary work: a worktree added outside, a relative worktree first add refused naming `.git/config` and the later add clean, `git gc` prune, a submodule commit moving, and `--init --recursive` over initialized submodules.
+
+  Serves: CC1, CC4, CC5, CC7, CC8, CL5, CL6.
+- [ ] 3.7 Remove `direction/observe.rs`'s replaced code: `TargetEntry`, the race-only arms, `end_git_dir`'s `None`, the second `Observer` constructions (`direction.rs:99`, `:117`, `:150`) and `observe_gitfile_target`.
+  - Check: `cargo test -p brokkr-hands --lib -- hands::git hands::snapshot` green, and `bash quality/ratchet.sh files` holds.
+  - Serves: CC12.
+- [ ] 3.8 Commit group 3.
+  - Check: `cargo fmt --all -- --check`, and clippy for `brokkr-hands`.
+  - Serves: CC1, CC4, CC7, CC8, CC9.
+
+## 4. Refusals and the arm's check against Git (checks: `cargo test -p brokkr-hands --lib -- hands::git::refusal hands::git::tests::refusals` green; every refusal's pins test matches its variant and canonical path)
+
+- [ ] 4.1 Add `hands/git/refusal.rs` (DD10).
+  - `ArmRefusal` has one variant per refusal 1 to 10, with typed fields: a `CanonicalPath`, refusal 5's `MainWorktree` cause, refusal 7's `EnvVar` and value, and refusal 10's `Question` with its `Outcome`.
+  - `ArmRefusalKind` is fieldless, with `const ALL` and an exhaustive `number()`.
+  - Decision 0164's refusals become `PrimaryCommonDir`, `WorktreeConfigEnabled` and `UnresolvableEntry`. They replace both `Refused { detail }` uses in `pins.rs` and the `UnusableGitFile` arm.
+  - `GitPinError` gains `Arm(ArmRefusal)` and loses `Refused { path, detail: String }`, and every path field becomes `CanonicalPath`. Refusal 11 keeps its three variants.
+  - Every `Display` keeps the operator's text, and tests pin each module's text once (ruling 8).
+
+  Serves: CC10, CC2.
+- [ ] 4.2 The arm's check against Git: `RouteDirs`, `HooksPath`, `ConfigList`, `CountObjects` and `WorktreeList` per repository with a region, and `Version` and `VarGlobal` once (2.42 or later; otherwise the documented locations, with the evidence saying so).
+  - The answers parse into a typed `GitReport`.
+  - `decide_reported(&Destinations, &GitReport)` is pure over `CanonicalPath` sets tagged with a closed `DestinationKind`, and gives refusal 9.
+  - Refusal 5:
+    - the worktrees `git worktree list` names inside the checkout;
+    - a main entry that is the common directory and not `bare`;
+    - a common `config` whose listing origin sets `core.worktree`;
+    - each in-scope administration directory's `gitdir`.
+
+    Refusal 4 comes from the nested repository's toplevel answer.
+  - Order (DD10): 7 first; then 0164's; then 10 and 11 as met; then 1, 2, 3, 6, 4, 5 and 8 by canonical path; then 9.
+  - Test: the refusal-9 test feeds `decide_reported` the include layout's report and a destination set without the included file, and records the mutation that returns `Ok(())` without comparing.
+
+  Serves: CC6, CC2, CL4.
+- [ ] 4.3 Add `git/tests/refusals.rs`: one pins test per refusal layout of 1.1.
+  - It covers refusals 1 to 8, 10 and 11:
+    - refusal 7's six variables;
+    - refusal 8's include, relative-template, empty-hooks and three `:(optional)` forms;
+    - refusal 10's unlistable nested repository, its directory, socket and FIFO where Git reads configuration, an active include loop, and its not-started program;
+    - ruling 1's three forms;
+    - the Q54 layouts that arm.
+  - Each asserts the exact variant and the canonical path made by `CanonicalPath::of`, and records the mutation that removes the refusal.
+  - Fix `pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals` (`git/tests.rs:2233`) to expect the canonical path. Its macOS run is pending CI.
+
+  Serves: CC2, CC10, MS6, CL4.
+- [ ] 4.4 Commit group 4.
+  - Check: fmt, and clippy for `brokkr-hands`. `quality/public-api/brokkr-hands.txt` is regenerated if `cargo public-api` with CI's pinned version is present. Otherwise it is recorded pending in `evidence.md`.
+  - Serves: CC2, CC6, CC10.
+
+## 5. The engine: a refused arm launches nothing, by type (checks: `cargo test -p brokkr-runtime --lib -- engine` green; `dispatch.rs`, `sequence.rs` and `worktree.rs` within 800 code lines)
+
+- [ ] 5.1 `SpanPin` (DD11).
+  - Drop `Default`, and make it `Pinned(Box<PinnedCheckout>) | Unchecked(NoRepository) | Refused(RefusedArm)`.
+  - `NoRepository` is `DirectoryAbsent` or `NoGitEntryInAncestors`, decided without Git.
+  - The step slot becomes `Option<SpanPin>`.
+  - `Refused(None)`, `ArmCheckoutError::{Spawn, Refused}` and the `NotFound` → `Spawn` mapping in `resolve_pinned` (`worktree.rs:211-222`) go.
+  - `TreeReads::Git` carries the `GitEnvironment` the engine captures at its edge, so refusal 7 is judged on the inherited environment (Q72).
+
+  Serves: CC3, CC2.
+- [ ] 5.2 The arm token and the park.
+  - `begin_effect_span` and `begin_step_span` return `Result<ArmedSpan, RefusedArm>`. `ArmedSpan` is zero-sized, with its private constructor in `heads.rs`.
+  - `provisioned_body` and the step-body dispatch in `sequence.rs` take it by value.
+  - `park_refused_arm` in `heads.rs` parks by `Park::ruled` before the attempt's start is journaled wherever the arm precedes it.
+  - `arm_observation` moves from `dispatch.rs` to `heads.rs`.
+  - `TreeEvidence` gains `ArmRefused { arm_refused, refusal }`, and `pin_error_evidence` matches every `GitPinError` variant with no wildcard.
+
+  Serves: CC3, CC10, CC11.
+- [ ] 5.3 The panel span and the gitlink parser.
+  - `PanelSpan::open_under` (`carry/record.rs:146`) takes the active span's `PinnedCheckout`, so `arm_pinned_checkout_result` (`worktree.rs:259`) and its second arm go.
+  - `worktree.rs:268`'s gitlink parser is replaced by `index.rs`'s.
+  - The broken intra-doc link to `arm_pinned_checkout` is fixed.
+
+  Serves: CC12, CC3.
+- [ ] 5.4 Add `engine/arm_refusal_tests.rs`, which goes through `Engine::drive`. For each refusal layout of 4.3 but refusal 9, the run parks before the seat launches, its evidence names the canonical path, and the seat's marker does not exist. This includes:
+  - ruling 1's three forms;
+  - `GIT_TEMPLATE_DIR`;
+  - refusal 8's `:(optional)` forms;
+  - a Git program that cannot start (`GitEnvironment.program`);
+  - a module over its entry budget;
+  - a sequence step whose FIFO `.gitignore` reaches the deadline before its driver launches;
+  - a git directory removed between the arm's two reads;
+  - the reported gitfile route through `mods`.
+
+  It also checks that a span outside any repository arms unchecked and runs. Each test records its mutation. Serves: CC3, MS6, CC11.
+- [ ] 5.5 Add `engine/direction_tests.rs`, also through `Engine::drive`.
+  - The reported route made by a seat, and its `commondir` form, refuse for unboxed `ContainsWork` and `AllGate` seats, with `{"direction_changed": "<canonical lib/.git>"}`.
+  - Update `gate_head_tests.rs`'s `nested_symlinked_git_dir_change_refuses_for_work_and_gate_seats` and `nested_commondir_change_refuses_for_work_and_gate_seats` to check `lib/M`. The mutation removes the `core.fsmonitor=false` pin.
+  - Ordinary work closes clean in the submodule, linked-worktree, git-new-workdir and both `repo` layouts, the first relative worktree is refused naming `.git/config`, and a seat's uninitialized `submodule update --init` is refused naming `.git/config`.
+  - CL3's premise test: a seat's `setsid` process waits for the driver's exit and then writes `.githooks`. When `drive` returns, it is gone and `.githooks` is unchanged. The mutation leaves recorded descendants running.
+
+  Serves: CC4, CC8, CL3, CL6, MS5, MS6, CC11.
+- [ ] 5.6 Commit group 5.
+  - Check: fmt, clippy for `brokkr-runtime`, and `bash quality/ratchet.sh files`.
+  - Serves: CC3, CC11.
+
+## 6. The box claims what its mounts deliver (checks: `cargo test -p brokkr-hands --lib -- hands::namespace` green outside the box; the in-box module compiles and its mutations are recorded pending CI)
+
+- [ ] 6.1 Cut the nested-repository mounts (DD12).
+  - Remove:
+    - `bind_modules`, `bind_nested_git_dir`'s nested use and `bind_nested_entry`;
+    - `nested_git_mounts`, `discover_nested_git` and `MountRoots`;
+    - the build's walk and every Git question at build;
+    - `GitArmRefusal::NestedGitOutsideWorktree`.
+  - Remove the tests that asserted those mounts, among them `symlinked_nested_git_dir_is_bound_immovably`, and the subdirectory test's unused `elsewhere` and `let _` (D17).
+  - Remove `bind_worktree_relative`, `self_bind_parent_chain` and the aliased import of `self_bind_parent_chain_parts` (D17).
+  - Keep the operated repository's pins, opened beneath sealed handles (U8k).
+
+  Serves: BX1, BX2, BX4, BX5, CC12.
+- [ ] 6.2 The hooks rule.
+  - `workspace.rs:370`'s `--tmpfs hooks` applies only where `hooks` is a real directory, observed with no symlink on its path. There is no mount where it is absent or a symlink.
+  - Tests over the argv: no `.git/hooks` mount for the symlinked (in and out of the worktree) and absent forms. Every mount of this class is the operated repository's from a handle, or a tmpfs on an observed directory path, over every corpus layout the box builds.
+
+  Serves: BX3, BX6, BX2.
+- [ ] 6.3 The store refusals (D10, Q66).
+  - Add `Namespace::shows(&CanonicalPath) -> bool` over the binds the plan records, run once the plan is final.
+  - Add `GitArmRefusal::StoreNotShown`, for an operated `objects` or `refs` symlink no mount shows, and `AlternateNotShown`, for an existing object directory that the operated store's alternates name, recursively, through DD2's resolver.
+  - Tests, outside any namespace:
+    - `repo`'s current form refuses, naming the `objects` symlink;
+    - git-new-workdir keeps its symlinked-`config` refusal;
+    - the `--reference` clone with its mirror outside refuses, naming the mirror's object directory, and builds with a declared read-only bind;
+    - a private-common box reaches through to a further alternate.
+
+  Serves: BX8, BX5.
+- [ ] 6.4 Add `namespace/workspace/direction_box_tests.rs`, the in-box tests (Linux CI only). Each first asserts inside the box that every probed path exists as the fixture made it, and on any other answer prints the box's mount entries for it (D18). Tests:
+  - the operated `.git` is immovable (`EBUSY`/`EXDEV`), and its leaves are `EROFS`;
+  - configuration-named worktree content stays writable, and the close refuses it;
+  - a symlinked nested `lib/.git` re-pointed in the box succeeds, and the close refuses;
+  - a module `config` change succeeds, and the close refuses;
+  - boxed `git add`, `commit` and `gc`, and `git submodule update` over initialized submodules, exit 0 and close clean;
+  - a boxed `submodule update --init` of an uninitialized gitlink fails, and the host is unchanged;
+  - a linked worktree's submodule in a private-common lane builds, and `git -C lib status` succeeds;
+  - a later call's box over a `wt2`, a `helpers` symlink, a `vendor/y` whose worktree lies elsewhere, a FIFO `.gitignore` or a made module builds at once, and the close refuses;
+  - the symlinked and the absent default hooks;
+  - a `setsid` process ends with the PID namespace, where the mutation drops `--unshare-pid`;
+  - the alternates layout's boxed commit with its declared bind.
+
+  Each records its mutation, with the failure `pending CI`. `evidence.md` records whether the `ENOENT`s of run 50321555167 are explained, or why the asserted precondition makes the claim hold regardless. Serves: BX1 to BX8, CL3, CL6, MS5, MS6.
+- [ ] 6.5 Commit group 6.
+  - Check: fmt, clippy for `brokkr-hands`, `bash quality/ratchet.sh files`, and `workspace/tests.rs` not grown.
+  - Serves: BX1 to BX8.
+
+## 7. Measurement: corpus expectations, ordinary work, census and sweep (checks: `cargo test -p brokkr-hands --lib -- hands::git::tests` green on this host; the census and the sweep pass locally, recorded as Linux-local)
+
+- [ ] 7.1 Complete the corpus.
+  - `fn expect(layout, boundary) -> Expect` is exhaustive, where `Expect` is `Arms`, `RefusedAtArm(ArmRefusalKind)` or `BoxRefused(BoxRefusal)`.
+  - A test asserts that every `ArmRefusalKind` but refusal 9 has a layout naming it.
+  - Serves: MS1, CL4.
+- [ ] 7.2 Add `git/tests/ordinary.rs`: every MS5 operation in every layout it applies to, through the pins.
+  - The large deadline layout (100,000 paths) stays outside the corpus, and prints each question's duration.
+  - The 24-submodule layout prints its 48 questions' durations.
+  - A missing git-lfs fails where boundary evidence is required and skips elsewhere. A missing built-in FSMonitor skips, naming the version.
+  - Serves: MS5, CC5, CC7, CC8, CL4.
+- [ ] 7.3 Add `git/tests/census.rs`, Linux only (MS3).
+  - It traces every `Expect::Arms` layout with `strace -f`, under the layout's environment, running MS3's commands and a `git init` outside the checkout. It asks the route questions again after the last command.
+  - It classifies paths into the five classes, and fails on the three failure kinds and on a foreign program. It prints the version and the class counts.
+  - A missing `strace` fails it where boundary evidence is required.
+  - Bindings, each recorded:
+    - the dropped-symlink mutation names `conf`;
+    - the dropped template directories name a path in `tpl`;
+    - the dropped listed hooks directories name the conditional hooks directory;
+    - the walker that skips `info/` names `.git/info/attributes`.
+
+  Serves: MS3.
+- [ ] 7.4 Add `git/tests/sweep.rs`, Linux and macOS (MS4).
+  - Mutations are generated from the armed manifest's records, plus D14's fixed creation list, the walk mutations, the cross-span pair and the census's absent probes on Linux.
+  - Every object it puts in place is a marker object.
+  - The oracle is the direction questions plus `git status` everywhere MS4 names, and a `git init` outside the checkout.
+  - It lists representatives and uncreated paths in `evidence.md`, and prints its counts and duration.
+  - It fails on any mutation that changed direction and closed clean.
+  - A test outside the sweep pins item 5's ignored re-creation limit.
+  - If its local duration suggests it passes 12 minutes on CI, add a job of its own in `.github/workflows/ci.yml`, and in the macOS shard definition if needed.
+
+  Serves: MS4, CL7.
+- [ ] 7.5 Add the outside-the-class tests that CL7's scenarios state:
+  - a configured command line;
+  - a remapped `.gitmodules`;
+  - `fetch --deepen` against `info/grafts`;
+  - a sibling worktree's gitfile, against its administration directory;
+  - a repository inside an ignored tree;
+  - a directory deleted and remade ignored across spans, and both steps in one span.
+
+  Serves: CL7, CL5.
+- [ ] 7.6 Make sure CI can run the census: `strace` is installed by `.github/actions/setup-bubblewrap` on the Linux engine machines, and the census and in-box tests fall in a shard `scripts/test-shards.sh` runs there.
+  - Check: read the action and `scripts/test-shards.sh`, and edit only if a gap exists.
+  - Serves: MS3, MS7.
+- [ ] 7.7 Commit group 7.
+  - Serves: MS1, MS3, MS4, MS5.
+
+## 8. Round 19's Low and Info items (checks: each item below shown fixed by a test or a grep)
+
+- [ ] 8.1 One home per rule (D17).
+  - Check: `grep -rn "fn read_small_file\|fn entry_io\|fn parse_gitfile_target\|160000" crates/` shows one definition each, and no duplicated gitfile parse.
+  - Serves: CC12.
+- [ ] 8.2 The errno tests in `crates/brokkr-runtime/src/bundle/pinned_refusal/tests.rs:104` and `bundle/tests/walk_908.rs`'s `assert_spawn_errno` match a typed `io::ErrorKind`, never `detail.ends_with`. Wherever `SkipError::Git` carries a string, it gains the kind.
+  - Serves: CC10.
+- [ ] 8.3 Wrap the long line in `docs/guides/journal-and-verification.md:182`.
+  - Check: `cargo doc -p brokkr-runtime --no-deps` gives no broken intra-doc link warning for `arm_pinned_checkout`.
+  - Serves: CL8.
+
+## 9. Records: decisions, the guide and the security model (checks: the doc-truth tests green; `scripts/docs-lane.sh` or its tests where it applies)
+
+- [ ] 9.1 Amend decision 0166 in place, keeping its number and `proposed`. It states:
+  - the class;
+  - the predicate;
+  - the supported layouts by boundary;
+  - the refusals 1 to 11 with 0164's;
+  - items 1 to 7 of what lies outside;
+  - the close's rules and order;
+  - the box's claims: the operated repository alone, no symlink bind, no nested repository.
+
+  It supersedes its ruling 2 (a pinned link, nested binds, out-of-root refusals) and ruling 3 (a symlinked data name's target walked). DD18's three readings are named as `proposed`. Serves: CL8, CL7.
+- [ ] 9.2 Amend decisions 0164 and 0165 in place, each naming 0166 and keeping `proposed`:
+  - 0164 ruling 4's box bullet: a tmpfs only on a real `hooks`. Its opening operator words of 2026-12-15 stay verbatim.
+  - 0165 ruling 2: no nested repository is bound, with item 58 and the threat model's reason.
+  - 0165 ruling 4: a symlink records its link, and what it names is recorded in its own right.
+
+  Update the decision index row. Serves: CL8.
+- [ ] 9.3 Update `docs/guides/journal-and-verification.md`.
+  - **The direction paragraph and box notes.**
+  - **The refused-shapes table**, one row per `ArmRefusalKind::ALL` number with its remedy, and the box's refusals with their follow-up.
+  - **Every cost and limit CL8 lists:** Q54, Q56, Q57, Q58, Q61, Q63, Q66, Q68, Q73, the 120-second deadline, Git older than 2.42, an indeterminate attempt, and the operator under another `HOME`.
+  - **A doc-truth test** holds the table to `ArmRefusalKind::ALL` number for number. Its mutation is recorded: drop a row, or add a variant.
+
+  Serves: CL8, CC2, CL3.
+- [ ] 9.4 Update `docs/security-model.md`'s box claims and its paragraph on the writable git common directory. It names what the close refuses in place of the `extensions.worktreeConfig` route it called known-open.
+  - Serves: CL8, BX4.
+- [ ] 9.5 Keep the CLI's opener inventory and doc-truth tests true for the moved and removed readers.
+  - Check: `cargo test -p brokkr-cli --test it -- opener doc_truth`, or the inventory's own test names.
+  - Serves: CC12, CL8.
+- [ ] 9.6 Commit groups 8 and 9.
+  - Serves: CL8, CC12.
+
+## 10. Exact coverage: every item of the commission's 390 (checks: a disposition row per item in `evidence.md`; the coverage gate pending CI)
+
+- [ ] 10.1 For each of the 390 items the commission lists at `d089a694b3`, record in `evidence.md` whether its code was removed (DD16, by the task that removed it) or is covered (by the test that covers it). The items that remain go first:
+  - in `brokkr-core`: `findings/word.rs`, `gate_read/record.rs`, `gate_read/carry.rs` and `policy.rs`;
+  - in `brokkr-cli`: `verbs/backup/git.rs`, `folder.rs` and `hands.rs`;
+  - in `brokkr-runtime`: `gate_read.rs`, `gate_read/carry.rs`, `gate_read/objects.rs`, `heads.rs`, `snapshot.rs`, `worktree/git.rs`, `decide.rs`, `places/ignored.rs`, `anchor.rs`, `bundle/gate_read.rs` and `carry/facts.rs`;
+  - in `brokkr-hands`: `private_common/git.rs`, `private_common/promote.rs`, `git.rs:709` and `snapshot/git.rs`.
+
+  Each gets a test that asserts an exact value or variant, or unreachable code is removed. A guard kept for a state the types cannot rule out carries a removal-control test named in its comment (ruling 9). The gate is never lowered. Serves: MS7.
+- [ ] 10.2 Commit group 10.
+  - Serves: MS7.
+
+## 11. The workspace gates, and the handoff (checks: each command exits clean, or its output is recorded)
+
+- [ ] 11.1 Run `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`.
+  - Serves: all codes (house gates).
+- [ ] 11.2 Run `cargo test --workspace --all-features --locked`, split by crate or target around the seat's command limit. A failure is fixed if it is this change's, and recorded by signature if not.
+  - Serves: all codes.
+- [ ] 11.3 Run `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self` and `… recipes/verify`.
+  - Serves: all codes (house gates).
+- [ ] 11.4 Run `bash quality/ratchet.sh`: files, clones, CRAP and cyclomatic, suppressions, and api where `cargo-public-api` is present.
+  - New functions stay within 100 lines, depth 5, 7 parameters and cyclomatic 15.
+  - There is no new `jscpd` clone and no new `#[allow]`.
+  - Serves: all codes (ruling 4).
+- [ ] 11.5 Check that `git diff --exit-code d089a694b3 -- contracts fixtures policy/phase-machine.json reference` is empty.
+  - Serves: CL8 (frozen surfaces).
+- [ ] 11.6 Record in `evidence.md` what only CI shows, as pending with no run id: the in-box tests and the census on Linux, the sweep and the canonical-path test on macOS, exact coverage, the public-API snapshot if not regenerated, and CI's Git versions. The seat does not push.
+  - Serves: MS7.
+- [ ] 11.7 Commit the gate fixes and the evidence.
+  - Check: `git status --short` is clean.
+  - Serves: MS7.
+
+## 12. The archive (checks: `cargo test -p brokkr-cli --test it -- openspec_retention provenance` green)
+
+- [ ] 12.1 Run `openspec archive 2026-12-19-1088-git-direction-routes --yes` last.
+  - It folds the four capabilities into `openspec/specs/`.
+  - Stage the moved paths before the retention tests (`tests/support/tracked.rs` reads `git ls-files`).
+  - Keep each capability's provenance append-only, with one pointer to the archived directory.
+  - Commit the fold.
+  - Serves: CL8, MS7.
