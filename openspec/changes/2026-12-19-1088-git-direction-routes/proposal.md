@@ -2,7 +2,7 @@
 
 Status: proposed. The commission is intent, not a specification (operator ruling, 2026-12-18); this record decides what to build.
 Change: `2026-12-19-1088-git-direction-routes`.
-Issue: refs [#1088](https://github.com/feedback-loop-ai/brokkr/issues/1088). Base `d089a694b3`, the head of round `1088b19`; revised on `09d3069d00`, `975ad1ddd0`, `a2f01683e2` and `681301ac8e`.
+Issue: refs [#1088](https://github.com/feedback-loop-ai/brokkr/issues/1088). Base `d089a694b3`, the head of round `1088b19`; revised on `09d3069d00`, `975ad1ddd0`, `a2f01683e2`, `681301ac8e` and `0f7b0be358`.
 Decision: [0166](../../../docs/decisions/0166-nested-git-indirections.md), amended in place and kept `proposed` (S16). No new number is taken: main's `0166` is another decision, and landing renumbers this branch's, not this round.
 
 ## Visits
@@ -52,6 +52,16 @@ Decision: [0166](../../../docs/decisions/0166-nested-git-indirections.md), amend
     - the claude adapter's refused selectors (`adapters/claude.json`), for whether a seat's harness adds worktrees.
   - **What it measured:** more of Git 2.53.0 (Measured, items 29 to 35), and the change with `openspec validate --strict`.
   - **What it changed:** S5, S18, S19, S23, S25, S28, S34, S35, S36 and S38 are amended in place, each saying so, and S39 to S44 are new.
+- 2026-12-19, revised a fifth time by the chief architect of run `commission-1088b22-1088-git-s-ro-e2c186e4`, returned from its fifth clarify visit.
+  - **What it answers:** the four findings that visit left open at `0f7b0be358` (Clarifications, Q41 to Q44).
+    - One is Medium, and bears on security as a namespace-boxed reach in an operator layout. A linked worktree the operator keeps in an ignored directory inside the checkout was held, so no rule recorded its gitfile, walked its worktree or recorded its hooks directory.
+    - The three Low ones are defects in this record's answers: Q42 and Q43 in its answers to Q1 and Q38, and Q44 in its answers to Q14 and Q40.
+  - **What it found besides:**
+    - A stale linked worktree whose path lies inside the checkout comes back into `git worktree list` once a gitfile is written there. That is a second way into the first finding's route (Measured, item 37).
+    - Git normalizes `GIT_CONFIG_SYSTEM` lexically before it reads it. `git var GIT_CONFIG_GLOBAL` reports a location lexically normalized, while Git's reader opens it as the kernel resolves it. So S42's "verbatim, as Git does" was wrong for a value with a `..` component (item 38).
+  - **What it read:** the findings; the close's listing and the nested walk (`observe_worktree_git`, `nested_git_paths`); the managed worktree root's validation (`validate_worktree_root_with`, decision 0138 ruling 2); and the engine's pinned `safe.directory` (`hands/git.rs`).
+  - **What it measured:** more of Git 2.53.0 (Measured, items 36 to 40), and the change with `openspec validate --strict`.
+  - **What it changed:** S7, S19, S22, S27, S35, S39, S42 and S44 are amended in place, each saying so, and S45 to S48 are new.
 
 ## Why
 
@@ -65,15 +75,15 @@ Brokkr's delta reads (#1088 slice 1) hold only if the engine's own Git reads are
     - the discovery entry or bare repository;
     - every path component on the way, each symlink by its link and its target and each directory by its identity;
     - every file whose bytes name the next step: a gitfile, `commondir`, `objects/info/alternates`, and configuration setting `core.worktree`, `core.hooksPath`, `include.path` or `includeIf.<condition>.path`.
-  - **Configuration** is every file Git reads for a repository in scope under the engine's environment, and every global location it probes there, present or absent (Q1, Q17). So is a system location that `GIT_CONFIG_SYSTEM` moves, present or absent (Q38). The engine's environment is named variable by variable, and includes the command scope it carries (Q30).
+  - **Configuration** is every file Git reads for a repository in scope under the engine's environment, and every global location it probes there, present or absent (Q1, Q17). So is a system location that `GIT_CONFIG_SYSTEM` moves, present or absent, whatever `GIT_CONFIG_NOSYSTEM` holds (Q38, Q43). The engine's environment is named variable by variable, and includes the command scope it carries (Q30). A location variable it holds relative, or with a `.` or `..` component, refuses the arm (Q42).
   - **The repositories in scope** add embedded bare repositories to round 19's set, and `.git` entries under any name Git's discovery may open as `.git`: any ASCII case, and HFS+'s ignorable code points (Q14).
   - **Tracked or not:** a class member is direction whether or not the worktree tracks it, and the class takes precedence over a commission's work (Q3).
   - **When it holds:** at every span's close, before any engine read and before the operator's next plain Git command. While a span is open the checkout is the seat's (S20). It rests on no seat process running at the close, which the engine's settlement of the attempt's whole process tree already holds (S29, Q20). Where that settlement cannot be proven, the class claims nothing for the span, its release restores no claim, and the guide tells the operator what to do first (S37, Q32).
-  - **The walk:** it enters every directory that qualifies by its own path, tracked or not ignored by its own repository's answers, and follows every symlink that qualifies so into the operated toplevel or a git or common directory in scope. It tests the ancestors discovery walks up through from a followed symlink's target. Its scope is defined by the tree, not by its traversal. A directory in it cannot stand at a span's close outside it without the close refusing it, and one removed and made again in a later span is new to that span (S28, S34, S38, S40; Q19, Q28, Q33, Q36).
-  - **Who answers for a directory:** the repository whose `.git` entry is nearest above it, and only where that repository's worktree is the entry's directory. Elsewhere nothing there is taken as ignored (S44, Q40).
-  - **Entered and held repositories:** the arm asks Git only about the repositories Git's discovery reaches from the walk. A deinit'ed submodule's module git directory, and a sibling's or a stale linked worktree's administration directory, are held: recorded by Brokkr's own resolution (S35, Q29).
-  - **Outside the class:** seven things, each named with its reason. Item 5 covers three cases (Q5, Q19, Q28, Q29, Q36):
-    - a directory that does not qualify by its own path and did not at its span's arm, one absent then included, or that only a symlink no longer followed led to;
+  - **The walk:** it enters the operated toplevel and the worktree of every linked worktree inside the checkout, an ignored one too (Q41), and every directory beneath them that qualifies by its own path, tracked or not ignored by its own repository's answers. It follows every symlink that qualifies so into the operated toplevel or a git or common directory in scope. It tests the ancestors discovery walks up through from a followed symlink's target. Its scope is defined by the tree, not by its traversal. A directory in it cannot stand at a span's close outside it without the close refusing it, and one removed and made again in a later span is new to that span (S28, S34, S38, S40; Q19, Q28, Q33, Q36).
+  - **Who answers for a directory:** the repository whose `.git` entry is nearest above it: the operated repository for its own region, and a nested one only where its worktree is the entry's directory and Git's discovery opened the entry there at arm. Elsewhere nothing there is taken as ignored (S44, S48; Q40, Q44).
+  - **Entered and held repositories:** the arm asks Git only about the repositories the walk finds the way to, a linked worktree the operator keeps inside the checkout among them (S45, Q41). A deinit'ed submodule's module git directory, and a sibling's or a stale linked worktree's administration directory, are held: recorded by Brokkr's own resolution, with the path a stale one names inside the checkout recorded as absent (S35, S45; Q29, Q41).
+  - **Outside the class:** seven things, each named with its reason. Item 5 covers three cases (Q5, Q19, Q28, Q29, Q36, Q41):
+    - a directory that does not qualify by its own path and did not at its span's arm, one absent then included, or that only a symlink no longer followed led to, other than a linked worktree's inside the checkout;
     - a `.git` entry's content reached by its own path;
     - every directory outside the operated toplevel and the git directories in scope, sibling linked worktrees among them.
 - **The close check records routes, not only where they end** (`git-direction-close-check`).
@@ -84,18 +94,18 @@ Brokkr's delta reads (#1088 slice 1) hold only if the engine's own Git reads are
   - Every object is recorded by the identity of its type: a directory by device and inode, a regular file by its digest and executable bit and never its inode, a symlink by its link alone, with what it names recorded in its own right (Q23).
   - The arm asks Git, for every entered repository, for every destination it takes, and refuses one the manifest does not hold. That measures Brokkr's resolver against Git on every run. Wherever Git answers with a failure short of the deadline, whatever the failure, the repository is recorded by Brokkr's own resolution. Every Git question ends in a typed outcome, and nothing is decided by Git's text (Q8, Q29, Q39).
   - A data name that is a symlink (`objects`, `refs`, `packed-refs`) is recorded by its link, and its target is not walked. `rr-cache/` and `shallow` join the data list, and `info/grafts` stays recorded (Q13). So do a split index's `sharedindex.*` and the built-in FSMonitor's socket and cookie directory (Q26).
-  - A new linked worktree is ordinary work only outside the operated toplevel. One a seat adds inside it, in an ignored directory too, comes into scope and refuses, as one in a walked directory did at `d089a694b3` (Q35). `git gc`'s prune of a stale administration directory is ordinary work (Q29).
+  - A new linked worktree is ordinary work only outside the operated toplevel. One a seat adds inside it, in an ignored directory too, comes into scope and refuses, as one in a walked directory did at `d089a694b3` (Q35). One the operator keeps there is walked, and the path to its gitfile is recorded (Q41). `git gc`'s prune of a stale administration directory is ordinary work (Q29).
   - Every record counts against a named budget, and the walk's directories are not records (Q11, Q25). Every refusal names a canonical path, an absent one included. The close compares in one fixed order: each repository's routes by kind, with its own configuration scopes, and then the scopes every repository shares, in Git's reading order (Q15, Q16, Q22, Q37).
   - One resolver serves the pins, the manifest and the box.
 - **The box claims what its mounts deliver** (`git-direction-box`).
   - **What it pins:** each repository's own direction objects, where it shows the seat a writable path:
     - its git or common directory beneath read-only leaves, bare repositories included, which are new;
     - its default hooks directory, where that is a real directory;
-    - every gitfile;
+    - every gitfile, that of a linked worktree the operator keeps in an ignored directory included (Q41);
     - their parent chains.
   - **What it does not pin:** symlinks, absent paths, route directories that are no pinned object's parent, and configuration-named worktree content such as a tracked `.githooks`. The close check holds them (Q3, Q10).
   - **Where it mounts:** only on what exists, with the type it expects, and never on or through a symlink. It creates nothing on the host (Q4, Q18).
-  - **Its own Git questions** run under the close check's deadline, so a FIFO an earlier call left cannot stall the next box's build (Q2).
+  - **Its own Git questions** run under the close check's deadline, so a FIFO an earlier call left cannot stall the next box's build (Q2). They settle which nested repository answers for its region as the arm does (Q44).
   - **What it leaves alone:** a path it does not show the seat writable, such as a private store's shadow or an unmounted path, is neither bound nor refused. So a private-common lane's linked-worktree submodule builds.
   - **How it binds:** every bind for this class is made from a handle.
   - **When it is built:** it pins the tree as the call finds it, so a later call's box pins a repository an earlier call made. Its agreement with the close check is with a manifest armed over that same tree, and is held by test (Q35).
@@ -152,19 +162,20 @@ One rule closes every route: the close check records it and refuses any change, 
 | `commondir` (followed once) | bytes; its target's route | read-only |
 | a repository's configuration file, or a file one includes | digest, or absent | a git directory's `config` and `config.worktree`: read-only leaves; any other: not pinned (S20) |
 | `core.hooksPath` directory | walked whole, or absent | not pinned (S20) |
-| global configuration location; the system file | digest, or absent. A location `GIT_CONFIG_SYSTEM` names is recorded present or absent; the installation's own system location with no file is item 4 (S19, S42) | not pinned. Outside the worktree and every declared `rw` bind it is not writable in the box, and the close check holds it everywhere |
+| global configuration location; the system file | digest, or absent. A location `GIT_CONFIG_SYSTEM` names is recorded present or absent, whatever `GIT_CONFIG_NOSYSTEM` holds; the installation's own system location with no file is item 4. A location variable that is relative, or holds a `.` or `..` component, refuses the arm (S19, S42, S46, S47) | not pinned. Outside the worktree and every declared `rw` bind it is not writable in the box, and the close check holds it everywhere |
 | a file the engine environment's command scope includes | digest, or absent, wherever it lies (S36) | not pinned; the close check holds it |
 | `objects/info/alternates` | digest, or absent; each named directory's route and identity | not pinned (binding it would refuse a symlinked `objects`); the close check holds it |
 | an entry a seat creates | refused as an addition, unless ruled ordinary | not preventable; the close check holds it |
-| a directory the walk enters | entered at arm and close, by the answers of the repository whose entry is nearest above it where that repository's worktree is the entry's directory, and otherwise taking nothing as ignored (S44). A path of the walk's scope that becomes a symlink, or stands at the close no longer qualifying by its own path, refuses; one removed is new to a later span that makes it again (S28, S34, S40) | not pinned; the close check holds it |
+| a directory the walk enters | entered at arm and close, by the answers of the repository whose entry is nearest above it: the operated repository's for its own region, and a nested one's where its worktree is the entry's directory and Git's discovery opened the entry there at arm; otherwise taking nothing as ignored (S44, S48). A path of the walk's scope that becomes a symlink, or stands at the close no longer qualifying by its own path, refuses; one removed is new to a later span that makes it again (S28, S34, S40) | not pinned; the close check holds it |
 | a linked worktree a seat adds | outside the operated toplevel: its administration directory allowed, its worktree item 5's; inside it, in an ignored directory too: a repository that came into scope, refused (S39) | pinned by a later call's box, as the tree then stands (S39) |
+| a linked worktree the operator keeps inside the checkout | entered, in an ignored directory too: its worktree walked as a region of its own, and the path its `gitdir` names recorded down to its gitfile; a stale one's path recorded as absent (S45) | its gitfile read-only, with its parent chain (S45) |
 | a symlink in a walked directory | followed where it qualifies by its own path, or lies beneath a followed target, and names a directory beneath the operated toplevel or a git or common directory in scope; elsewhere, item 5. A followed one that comes to name anything else refuses (S28, S34, S38) | not pinned (mount(2) follows a symlink) |
 | an ancestor of a followed symlink's target | tested for a `.git` entry and the bare shape, as discovery tests it on its way up (S34) | not pinned; the close check holds it |
 | a Git question at arm or close | at close, asked only after the comparison, of each repository that answers for a region the walk enters; at both, a deadline of 120 seconds, and a typed outcome, never Git's text, deciding a failure short of it (S18, S31, S38, S43, S44) | the same deadline and outcomes in the box's build |
 
 ## Measured
 
-On this host: Git 2.53.0, Linux, outside any namespace box (the seat cannot nest one), in scratch repositories under a per-call `/tmp`. Each item is asserted again by a CI test under `git-direction-measurement`. These are one-off measurements, and the claims rest on the CI tests, not on them. Items 1 to 8 were measured on the first visit, 9 to 13 on the second, 14 to 19 on the third, 20 to 28 on the fourth, 29 to 35 on the fifth.
+On this host: Git 2.53.0, Linux, outside any namespace box (the seat cannot nest one), in scratch repositories under a per-call `/tmp`. Each item is asserted again by a CI test under `git-direction-measurement`. These are one-off measurements, and the claims rest on the CI tests, not on them. Items 1 to 8 were measured on the first visit, 9 to 13 on the second, 14 to 19 on the third, 20 to 28 on the fourth, 29 to 35 on the fifth, 36 to 40 on the sixth.
 
 1. **`commondir` is followed once.** With `A/commondir` naming `B` and `B/commondir` naming `C`, `git --git-dir=A rev-parse --git-common-dir` answered `B`.
 2. **Hooks run on the inspection path.** A `post-index-change` hook ran on `git status` and on `git diff` when they refreshed the index, and not on `git log`.
@@ -242,11 +253,32 @@ On this host: Git 2.53.0, Linux, outside any namespace box (the seat cannot nest
     - The superproject's listing named only `vendor/`.
     - An ordinary submodule's `core.worktree`, `../../../lib`, names `lib`, the directory holding its gitfile.
 
+36. **An operator's linked worktree inside an ignored directory takes direction of its own.** With `.worktrees/` in `.gitignore`, `core.hooksPath = .githooks` in the shared configuration, and `git worktree add .worktrees/feature`:
+    - the operated repository's status showed only `!! .worktrees/`, and `git worktree list --porcelain` named `.worktrees/feature`;
+    - in `.worktrees/feature`, `git rev-parse --git-path hooks --show-toplevel` answered `.githooks` and `.worktrees/feature`, and a `post-index-change` hook written into `.worktrees/feature/.githooks` ran on `git status` there;
+    - a repository was planted beneath `.git/objects/evil`, with `core.worktree` naming `.worktrees/feature` and a `core.fsmonitor`, and the worktree's gitfile rewritten to name it. The operated status and `git worktree list` were then unchanged, and `git status` in `.worktrees/feature` ran that fsmonitor. This reproduces the clarifier's measurement.
+37. **A stale worktree's path, brought back.** After `git worktree add .worktrees/gone` and `rm -rf .worktrees/gone`, `git worktree list --porcelain` marked it `prunable gitdir file points to non-existent location`. A gitfile written back at `.worktrees/gone/.git`, naming `.git/worktrees/gone`, took that mark away, and a `post-index-change` hook in `.worktrees/gone/.githooks` ran on `git status` there. The operated status stayed `!! .worktrees/`.
+38. **How Git reads the location variables.** Run from a subdirectory `sub`:
+    - **Relative values.** `git var GIT_CONFIG_GLOBAL` answered `rel/.config/git/config` and `rel/.gitconfig` under `HOME=rel`, `rel/git/config` first under `XDG_CONFIG_HOME=rel`, `rel.cfg` under `GIT_CONFIG_GLOBAL=rel.cfg`, and `~/g.cfg` under `GIT_CONFIG_GLOBAL=~/g.cfg`: Git expands no `~` there. Under `GIT_CONFIG_GLOBAL=rel.cfg`, `git status` probed `rel.cfg` with `access(2)` in `sub`, and again after its `chdir` to the toplevel. The clarifier measured, besides, that Git run in a submodule read the submodule's own `rel.cfg`.
+    - **Empty values.** Under an empty `HOME`, Git probed `/.config/git/config` and `/.gitconfig`. Under an empty `XDG_CONFIG_HOME`, it used `$HOME/.config/git/config`. Under an empty `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM`, it probed `access("")`, and read no other location for that scope; `git var GIT_CONFIG_GLOBAL` then exited 1.
+    - **A `..` after a symlink.** Let `a` be a symlink to `other/deep`, so that `a/..` names `other` as the kernel resolves it and the directory holding `a` as written. Under `GIT_CONFIG_GLOBAL=<that directory>/a/../g.cfg`, `git var` named `<that directory>/g.cfg`, but `git status` opened the path as written, read `other/g.cfg`, and ran its `core.fsmonitor`. Under the same form of `GIT_CONFIG_SYSTEM`, `git status` opened `<that directory>/s.cfg` and ran its `core.fsmonitor`: Git normalizes that variable lexically before it reads it, and `git var GIT_CONFIG_SYSTEM` named the same file.
+39. **Git reads `GIT_CONFIG_NOSYSTEM` as a boolean.** With `GIT_CONFIG_SYSTEM` naming a file that sets `core.fsmonitor`:
+    - Git read the file, `git var GIT_CONFIG_SYSTEM` named it, and the fsmonitor ran, under `0`, `00`, `false`, `FALSE`, `no`, `off` and an empty value;
+    - Git skipped it, and `git var` exited 1, under `1`, `2`, `-1`, `0x1`, `010`, `1k`, ` 1`, `true`, `TRUE`, `yes` and `on`;
+    - under `maybe` and `1 `, every command answered `fatal: bad boolean environment value`, exit 128.
+40. **An entry Git does not open bounds no region for Git.** On this host's case-sensitive volume, `X/.GIT` was a git directory whose `info/exclude` named `build/`, and `X/build/evil` held a repository whose configuration set `core.fsmonitor`.
+    - The operated repository listed `X/` as untracked, and ignored nothing there.
+    - `git rev-parse --absolute-git-dir` from `X`, with `GIT_CEILING_DIRECTORIES` naming the toplevel, answered `not a git repository`, exit 128.
+    - `git --git-dir=X/.GIT --work-tree=X ls-files --others --ignored --directory --exclude-standard` named `build/`, exit 0.
+    - `git status` in `X/build/evil` ran that fsmonitor. This reproduces the clarifier's measurement.
+
 By reading, not run:
 
 - **The box already refuses a symlinked `config`.** The box opens the operated repository's `config` with `openat2(RESOLVE_NO_SYMLINKS)` and holds it to one regular file (`sealed.rs` `retained`, `sealed/opened.rs` `below`). So a git-new-workdir or `repo` checkout, whose `config` is a symlink, is refused at box build today (S12). That refusal predates this story's rounds 17 to 19: it was in place when the crates split on 2026-12-01 (`170db98ecf`).
 - **The private store copies module git dirs.** `copy_worktree_admin` copies `worktrees/<name>/modules/` into a private-common store.
 - **Promotion carries no copy back.** Promotion fetches only objects and refs, with `fetch.fsckObjects`, so nothing from that copy reaches the host (cor-2, S9).
+- **Round 19's walk skips what the operated repository ignores.** `observe_worktree_git` (`git/nested.rs`) passes `nested_git_paths` every directory the superproject's ignored listing names and holds no tracked path, as one to skip. So at `d089a694b3` no gitfile of a linked worktree in an ignored directory was recorded (S45).
+- **Brokkr's own lanes lie outside every checkout.** `validate_worktree_root_with` refuses a managed worktree root inside a Git worktree (`InsideWorktree`, decision 0138 ruling 2).
 - **Bubblewrap follows a symlink at a tmpfs destination, and makes a missing one.** Its `ensure_dir` `stat`s through a link, and `mkdir`s a destination that does not exist; mount(2) then follows the link. So the box's `--tmpfs <git>/hooks`:
   - lands on a symlinked hooks directory's target where the box shows it;
   - fails the box, untyped, where it does not;
@@ -273,6 +305,7 @@ The clarifier of run `1088b21` returned 18 open questions, verbatim in commissio
   - `git-direction-measurement`: *A created global configuration file (clarify Q7)*, and the census's class 1.
 - **Decision.** S19.
 - **Narrowed on the fifth visit (Q38).** The reason given for the system location holds only for the installation's own location. A location `GIT_CONFIG_SYSTEM` names can lie anywhere, so it is recorded, present or absent (S42).
+- **Completed on the sixth visit (Q42).** A location variable that is relative, or holds a `.` or `..` component, refuses the arm, and an empty one names what Git names (S46).
 
 ### Q2 — `close-observation-runs-git-that-can-block` (Medium)
 
@@ -387,6 +420,7 @@ The clarifier of run `1088b21` returned 18 open questions, verbatim in commissio
 - **Ruling.** HFS+ volumes are not refused, and the equivalence is in scope. A name that is `.git` once HFS+'s ignorable code points are removed, as Git's `is_hfs_dotgit` judges, is a `.git` entry on every host. NTFS's equivalences are Windows-only.
 - **Encoded in.** `git-direction-class`: the scope requirement and *A name HFS+ opens as `.git` (clarify Q14)*.
 - **Decision.** S27.
+- **Completed on the sixth visit (Q44).** "Holding it in scope refuses only a change no Git takes" held only while the entry bounded no region. On a volume where Git does not open such a name, the repository it resolves to now answers for no region, so the claim holds again (S48).
 
 ### Q15 — `absent-path-canonical-form-unstated` (Low)
 
@@ -540,6 +574,7 @@ The clarifier's third visit, at `a2f01683e2`, found Q1 to Q27 answered and seven
   - `git-direction-measurement`: the corpus, the behaviours, and the ordinary operations.
 - **Decision.** S35, amending S25.
 - **Generalized on the fifth visit (Q39).** `not a git repository` is one tolerated failure among all of them. The set is not closed, and the arm reads no Git text (S43).
+- **Corrected on the sixth visit (Q41).** "Git takes direction from one only once an entry in a walked directory names it, ... or from a sibling" missed a third way: discovery from a linked worktree the operator keeps inside the checkout, in an ignored directory, whose administration directory this answer held. Such a worktree is now entered, since the walk enters its worktree, and a stale one's path there is recorded as absent (S45).
 
 ### Q30 — `engine-environment-git-config-variables-inconsistent` (Low)
 
@@ -611,6 +646,7 @@ The clarifier's fourth visit, at `681301ac8e`, found Q1 to Q34 answered and six 
   - `git-direction-box`: the pin requirement, the agreement requirement, and *A repository an earlier call made (clarify Q35)*;
   - `git-direction-measurement`: the ordinary operations, and the new members' tests.
 - **Decision.** S39.
+- **Completed on the sixth visit (Q41).** One the operator already keeps inside the checkout, in an ignored directory too, is entered: its worktree is walked, the path to its gitfile recorded, and its gitfile pinned (S45).
 
 ### Q36 — `scope-path-deleted-then-recreated-ignored-across-spans` (Medium; bears on security: a namespace-boxed reach; corrects Q19's and Q28's answers)
 
@@ -653,6 +689,7 @@ The clarifier's fourth visit, at `681301ac8e`, found Q1 to Q34 answered and six 
   - `git-direction-close-check`: the arm's record, the budget, and *A system location created after arm (clarify Q38)*;
   - `git-direction-measurement`: the corpus, the behaviours, the census's class 1 and the sweep.
 - **Decision.** S42, amending S19.
+- **Amended on the sixth visit (Q42, Q43).** The location is recorded whatever `GIT_CONFIG_NOSYSTEM` holds, since Git reads that variable as a boolean (S47). "Verbatim, as Git does" was wrong for a value with a `..` component, which Git normalizes lexically before reading it; such a value now refuses the arm (S46).
 
 ### Q39 — `arm-tolerated-git-failures-set-undefined` (Low)
 
@@ -679,6 +716,70 @@ The clarifier's fourth visit, at `681301ac8e`, found Q1 to Q34 answered and six 
 - **Why the nearest entry.** Git's discovery from a directory stops at the nearest entry, so that entry's repository is the one Git uses there. Its answers describe the region only when its worktree is that region (Measured, item 35).
 - **Encoded in.** `git-direction-class`: the walk paragraph, the guide's costs, and *A nested repository whose worktree is elsewhere (clarify Q40)*. `git-direction-close-check`: the two questions' requirement. `git-direction-measurement`: the corpus and the behaviours.
 - **Decision.** S44, amending S38.
+- **Completed on the sixth visit (Q44).** "The nearest entry" is the nearest one Git's discovery opens. A nested repository answers for its region only where the arm's question for its git directory showed Git opening its entry there (S48).
+
+### The fifth clarify visit
+
+The clarifier's fifth visit, at `0f7b0be358`, found Q1 to Q40 answered and four questions open, Q41 to Q44 below by its finding ids. One is Medium, and bears on security as a namespace-boxed reach in an operator layout; a clarify word carries that in its text and severity. The three Low ones are defects in this record's answers: Q42 and Q43 in its answers to Q1 and Q38, and Q44 in its answers to Q14 and Q40. Each of those answers says so where it stands.
+
+### Q41 — `in-tree-ignored-linked-worktree-unheld` (Medium; bears on security: a namespace-boxed reach in an operator layout)
+
+- **Ruling.** A linked worktree the operator keeps inside the checkout is entered, wherever it lies there, an ignored directory included.
+  - **Which.** The worktree of every linked-worktree administration directory in scope whose `gitdir` names a gitfile inside the checkout, that is, inside the operated toplevel or inside a git or common directory in scope.
+  - **Walked.** The walk enters that worktree as it enters the operated toplevel, whether the directories that hold it qualify or not. It is a region of its own, which the linked worktree answers for where S44 and S48 let it.
+  - **Recorded.** The path its `gitdir` names is a route, from where it enters the checkout down to the gitfile: each directory by identity, each symlink by its link, and the gitfile by its bytes, with the gitfile's own route on to the administration directory. So re-pointing the gitfile, replacing a directory on that path, or removing the worktree is refused, naming the canonical path changed.
+  - **Asked.** It is an entered repository. The arm asks Git about it from its worktree, and records every destination Git reports, a hooks directory a relative `core.hooksPath` names inside it among them.
+  - **Pinned.** The box pins its gitfile and that gitfile's parent chain, as it pins every gitfile the manifest records.
+  - **A stale one.** Where the path its `gitdir` names does not exist, the administration directory is held, and that path is recorded as absent, at its canonical form. Creating it brings the stale worktree back into `git worktree list` (Measured, item 37), and is refused, naming the first component created.
+- **Why not item 5.** Item 5's reason for an ignored directory is that the operator's Git neither lists nor enters it. `git worktree list` names a linked worktree wherever it lies, and the operator enters it to work, as Q35 already ruled for one a seat adds. A namespace-boxed seat writes inside the checkout, so leaving such a worktree out is a namespace-boxed reach in an operator layout (Measured, item 36).
+- **The claim it corrects.** Q29's answer said Git takes direction from a held repository only in two ways. It missed discovery from a linked worktree inside the checkout whose administration directory the arm held. Restated: Git takes direction from a held repository only through a `.git` entry that names it, and that entry is one of three:
+  - an entry in a directory the walk enters, which the close refuses as an addition;
+  - the gitfile at the path a stale administration directory names inside the checkout, whose absent record refuses its creation;
+  - an entry in a directory item 5 names: a sibling worktree, or a directory Git ignores that `git worktree list` does not name.
+- **Encoded in.**
+  - `git-direction-class`: the scope requirement's entered and held repositories and its walk, item 5 and its reasons, the guide's costs, *A linked worktree the operator keeps in an ignored directory (clarify Q41)* and *A stale linked worktree inside the checkout (clarify Q41)*;
+  - `git-direction-close-check`: the arm's record, the close's order, the held repository's record, the budgets, and the scenarios marked `(clarify Q41)`;
+  - `git-direction-box`: the agreement requirement, and *A linked worktree the operator keeps in an ignored directory (clarify Q41)*;
+  - `git-direction-measurement`: the corpus, the behaviours, the sweep, the ordinary operations, and the tests that fail on round 19's code.
+- **Decision.** S45, amending S22, S35 and S39.
+
+### Q42 — `relative-config-location-variables-unruled` (Low)
+
+- **Ruling.** Each location variable the engine's environment sets is absolute, with no `.` or `..` component, or the arm refuses.
+  - **The rule.** Each of `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` that the engine's environment sets to a non-empty value must begin with `/`, and hold no component that is `.` or `..`. Otherwise the arm refuses before it asks Git anything, typed, naming the variable and its value.
+  - **Empty values** name what Git names: an empty `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` names no location for its scope, an empty `XDG_CONFIG_HOME` is unset, and an empty `HOME` gives `/.config/git/config` and `/.gitconfig` (Measured, item 38).
+- **Why.** A relative value names a file in whichever directory Git reads it from, and a `.` or `..` component parts Git's reading from Git's own report (item 38). S46 gives the detail and the options refused.
+- **Encoded in.** `git-direction-class`: the configuration paragraphs, item 4, and the guide's costs. `git-direction-close-check`: the arm's record, *A relative location (clarify Q42)*, *A location with a `..` component (clarify Q42)* and *Empty location variables (clarify Q42)*. `git-direction-measurement`: the behaviours, and the tests of the refusal.
+- **Decision.** S46, amending S19 and S42.
+
+### Q43 — `nosystem-value-read-as-presence` (Low)
+
+- **Ruling.** The location `GIT_CONFIG_SYSTEM` names is recorded, present or absent, wherever the engine's environment sets it to a non-empty value, whatever `GIT_CONFIG_NOSYSTEM` holds. Brokkr does not read `GIT_CONFIG_NOSYSTEM` to decide what to record.
+- **Why not read it as Git does.** Git reads it as a boolean, with Git's integer syntax besides (Measured, item 39):
+  - `0`, `00`, `false`, `no`, `off` and an empty value read the system scope;
+  - `1`, `2`, `-1`, `0x1`, `010`, `1k`, ` 1`, and `true`, `yes` or `on` in any case, skip it;
+  - a value Git cannot read, such as `maybe` or `1 `, fails every command.
+
+  Reading it so would port Git's boolean and integer parser, a model of Git (S1). Recording the location whatever the variable holds records more than Git reads where Git skips it, which refuses no less: the manifest may record more than Git reports.
+- **The installation's own system file** stays recorded where Git reports reading it, so Git's own reading of the variable decides it, with no model.
+- **Encoded in.** `git-direction-class`: the configuration paragraph, the guide's costs, *A system location the environment moves (clarify Q38)*, corrected, and *A false `GIT_CONFIG_NOSYSTEM` (clarify Q43)*. `git-direction-close-check`: the arm's record, and *A system location created after arm (clarify Q38)*, extended. `git-direction-measurement`: the corpus, the behaviours, and the tests that fail on round 19's code.
+- **Decision.** S47, amending S42.
+
+### Q44 — `region-boundary-for-entries-git-does-not-open` (Low)
+
+- **Ruling.** A nested repository answers for its region only where Git's discovery opened its entry there at arm.
+  - **The condition, beside S44's.** The arm's question for its git directory and worktree, asked by discovery from the directory holding the entry, answered the git directory that entry resolves to, the same directory by device and inode, with that directory as its toplevel.
+  - **Otherwise** nothing in its region is taken as ignored, and it is asked no data question. That covers an entry the host's Git does not open, such as `.GIT` on a case-sensitive volume or a name HFS+ folds on any other volume. It covers too every failure of that question short of the deadline. Under the container trust, for one, the pinned invocation names the worktree in `safe.directory` (`git_command_for`), so its data questions can answer where the operator's Git refuses the repository's owner. The evidence names it.
+  - **Still in scope.** Such a repository is entered, and recorded by Brokkr's own resolution (S43). Only its answers for the region are not taken.
+  - **The operated repository** answers for its own region through the engine's pinned invocation, whatever its route question answered.
+  - **At close and in the box.** The close asks Git for no route; it takes each repository's standing from the arm, whose records it has found unchanged. The box's build settles it as the arm does, by the same question under the same deadline.
+- **Why.** A region's answers say what Git does there only where Git's discovery stops at that region's entry. Where it does not, Git takes the directories there by the enclosing repository's rules, or fails there (Measured, item 40). Taking nothing as ignored walks more, never less, on every volume. So holding a name in scope that Git does not open again refuses only a change no Git takes, as Q14's answer claims.
+- **Encoded in.**
+  - `git-direction-class`: the scope requirement's entered repositories and regions, the scenarios on case and HFS+, the guide's costs, and *An entry Git does not open answers for no region (clarify Q44)*;
+  - `git-direction-close-check`: the two questions' requirement, and the arm's check;
+  - `git-direction-box`: the box's own Git questions;
+  - `git-direction-measurement`: the corpus, the behaviours, the case scenario, and the test that binds by mutation.
+- **Decision.** S48, amending S7, S27 and S44.
 
 ### The framing's open items
 
@@ -720,19 +821,19 @@ Each is restated as a requirement in `git-direction-class`, and named in decisio
    - Verifying that a gate's base objects still hash to their names is a follow-up for the delta reads, not this class (S17).
    - `info/grafts` stays recorded.
 4. **The operator's environment:** environment variables, the values of the command scope, the Git installation's own programs and templates, the installation's own system configuration location where no file is there, and configuration Git reads only under an environment other than the engine's, a command scope the engine's environment does not carry among them (S19, S36, S42).
-   - Every configuration file Git reads under the engine's environment, a file its command scope includes among them, every global location it probes there, and a system location `GIT_CONFIG_SYSTEM` names, is in the class, wherever it lies, present or absent (S6, S36, S42).
+   - Every configuration file Git reads under the engine's environment, a file its command scope includes among them, every global location it probes there, and a system location `GIT_CONFIG_SYSTEM` names, is in the class, wherever it lies, present or absent (S6, S36, S42). A location variable that is relative, or holds a `.` or `..` component, names no single location, and the arm refuses it (S46).
    - Under the namespace box a seat writes none of these values, programs or locations. A file another environment's configuration names in the checkout is one its operator has handed to the seat, and the guide says so.
    - Under the container boundary, which builds no mount namespace (decision 0142), a seat that can write the Git installation can replace Git itself. Decision 0142 leaves that, with every other repository in the container, to the outer container.
    - An unboxed seat is already the operator.
-5. **Discovery started from a directory the walk does not enter** (S22, S28, S34, S35, S40):
-   - one that does not qualify by its own path, where it did not at its span's arm either, one absent then included, whatever an earlier span held; or one that only a symlink led the arm's walk to, where no followed symlink leads any longer;
+5. **Discovery started from a directory the walk does not enter** (S22, S28, S34, S35, S40, S45):
+   - one that does not qualify by its own path, where it did not at its span's arm either, one absent then included, whatever an earlier span held; or one that only a symlink led the arm's walk to, where no followed symlink leads any longer. A linked worktree's worktree inside the checkout is none of these, nor is the path a stale one names there;
    - one beneath a `.git` entry, reached by its own path, other than an ancestor the walk tests;
    - any directory outside the operated toplevel and every git or common directory in scope, however it is reached, sibling linked worktrees among them, with a held repository's paths there.
 
    The reasons:
    - The operator's plain Git neither lists nor enters an ignored directory from the toplevel. Walking ignored build trees at every arm and close (this repository's own `target/`) is not affordable, and builds create repositories there in ordinary work. A directory that qualified at a span's arm cannot stand at its close outside the scope unrefused, and a visible symlink from a walked directory into an ignored one is followed.
    - A directory removed in one span and made again, ignored, in a later one is new to that later span, as every directory a seat makes and Git ignores is. One span can make a new ignored directory inside a walked one, beside the operator's own files, and plant a repository there (Measured, item 30). So splitting a deletion from a re-creation reaches nothing one span does not, and holding a removed path across spans would need engine state no journal holds. The deletion of tracked paths shows in the span's delta.
-   - A linked worktree is no such directory. `git worktree list` names it wherever it lies, so one a seat adds inside the checkout is refused, an ignored directory notwithstanding (S39).
+   - A linked worktree is no such directory. `git worktree list` names it wherever it lies. So inside the checkout, an ignored directory notwithstanding, one the operator keeps is entered and walked, and one a seat adds is refused (S39, S45).
    - A directory only a symlink led the walk to is reached, once no followed symlink leads there, only by its own path, which Git ignores or which lies beneath a `.git` entry. The symlink itself is held, and an ignored symlink, like an ignored directory, is hidden from the operator's listing.
    - No operator command starts inside a `.git` directory by its own path, and a symlink that leads into one from a walked directory is followed, with the ancestors discovery walks up through. A bare repository in the worktree is walked like any other directory.
    - A directory outside belongs to neither the operated repository nor a repository nested in it. Under the namespace box a seat writes there only through a read-write bind the operator declared. Under the container boundary, a seat that can write there can already rewrite the container user's shell startup files and the programs on its `PATH`.
@@ -777,6 +878,10 @@ Indicative; the design names modules and types.
   - the ignored listing asked without `--no-empty-directory` (S38);
   - the regions the walk asks each repository about, and the repositories that answer for none (S44);
   - the allowance for a new administration directory, narrowed to a worktree outside the operated toplevel (S39);
+  - the worktree of every linked worktree inside the checkout entered as a region, the path to its gitfile recorded, and a stale one's path recorded as absent (S45);
+  - the location variables refused where relative or holding a `.` or `..` component, and an empty one read as Git reads it (S46);
+  - the `GIT_CONFIG_SYSTEM` location recorded whatever `GIT_CONFIG_NOSYSTEM` holds (S47);
+  - each nested repository's standing for its region, from the arm's route question, which the box's build asks too (S48);
   - the system location `GIT_CONFIG_SYSTEM` names, recorded present or absent (S42);
   - every Git question's typed outcome, a closed enum with no Git text matched, and the arm's tolerance of every failure short of the deadline (S43).
 
@@ -914,6 +1019,8 @@ Recording the resolution alone would refuse the reported layout naming `lib/.git
 **Embedded bare repositories.** Measured, item 6. Git added `safe.bareRepository` for exactly this route. A directory is in scope when it holds a `HEAD` Git would read as one (a symbolic ref or symlink into `refs/`, or an object id), with either `objects` and `refs` or `commondir` beside it. That is Git's own test, widened so that it accepts any type for `objects`, `refs` and `commondir`. A near miss therefore refuses, never passes, and a source directory that merely holds files with those names is not taken for a repository.
 
 **Case.** macOS's default volume is case-insensitive, so Git's discovery opens `.GIT` as `.git`. On a case-sensitive volume, holding it in scope refuses only a change Git would never take.
+
+**Completed on the sixth visit (Q44).** That claim held only while the entry bounded no region. Where Git's discovery does not open `.GIT`, the repository it resolves to now answers for no region, so holding it in scope again refuses only more, and shrinks no walk (S48).
 
 ### S8 — Data is judged by its name, a symlink included
 
@@ -1106,6 +1213,8 @@ It supersedes ruling 2 where it claimed a pinned link and a refusal of every out
 
 **Amended on the fifth visit (Q38).** "The system location with no file is item 4" now covers only the installation's own location. A location `GIT_CONFIG_SYSTEM` names can lie anywhere, the worktree included, so it is recorded, present or absent (S42).
 
+**Amended on the sixth visit (Q42).** Each location variable the engine's environment sets to a non-empty value is absolute, with no `.` or `..` component, or the arm refuses. An empty `GIT_CONFIG_GLOBAL` names no location, and an empty `HOME` gives `/.config/git/config` and `/.gitconfig` (S46).
+
 ### S20 — A tracked class member is direction first; the box leaves configuration-named worktree content to the close (Q3)
 
 **The question.** A tracked include file, a tracked `core.hooksPath` directory and a tracked bare repository are class members. The first visit pinned configuration-named files and hooks directories read-only in the box. It did not say what happens when a commission's work edits one, or when `git switch`, `rebase`, `merge` or `stash` rewrites one.
@@ -1162,6 +1271,8 @@ The common directory is still walked whole, so every sibling's administration di
 **Amended on the third visit (Q19).** Item 5 is restated by S28: an ignored directory counts only where the span's arm did not enter it either; a `.git` entry's content reached by its own path is named; and "outside the operated toplevel" now reads "outside it and every git or common directory in scope, however reached".
 
 **Amended on the fourth visit (Q28, Q29).** Item 5's first case now turns on qualifying by a path's own path, and also names a directory only a symlink led the arm's walk to, once no followed symlink leads there (S34). Its third case also names a held repository's paths in a sibling's worktree (S35).
+
+**Amended on the sixth visit (Q41).** Item 5's first case no longer holds a linked worktree's worktree inside the checkout, which the walk enters, nor the path a stale one names there (S45).
 
 ### S23 — The manifest's order, canonical forms and budgets (Q11, Q15, Q16)
 
@@ -1299,6 +1410,8 @@ Every mutation's marker is distinct, so a marker that runs names its mutation. T
 
 A module directory a later update would create is a repository coming into scope, refused at close.
 
+**Completed on the sixth visit (Q44).** "On another volume, holding it in scope refuses only a change no Git takes" held only while the entry bounded no region. Where Git's discovery does not open such a name, the repository it resolves to now answers for no region, so the claim holds again (S48).
+
 ### S28 — The walk's scope is part of the class, and the walk follows symlinks into it (Q19, Q25)
 
 **What was open.** The close walked only the directories that hold a tracked path or that Git does not ignore, by the close's own answers, and followed no symlink. Both inputs are data a seat writes. Measured (items 15 and 16): untracking and ignoring `src/`, or replacing a tracked `sub/` with a symlink into `.git/objects`, let a repository planted there direct the operator's plain Git run from that directory, while the close walked past it.
@@ -1435,6 +1548,8 @@ A module directory a later update would create is a repository coming into scope
 
 **Amended on the fifth visit (Q39).** `not a git repository` is one tolerated failure among all of them. The set is not closed, and the arm reads no Git text (S43).
 
+**Corrected on the sixth visit (Q41).** "Git takes direction from one only in two ways" missed a third: discovery from a linked worktree the operator keeps inside the checkout, in an ignored directory, whose administration directory this decision held. Such a worktree is now entered, and a stale one's path there is recorded as absent. S45 restates the claim.
+
 ### S36 — The engine's environment carries its command scope (Q30)
 
 **What was wrong.**
@@ -1525,6 +1640,8 @@ A module directory a later update would create is a repository coming into scope
 - No harness this realm runs adds one, since the claude adapter refuses its worktree selectors.
 - A later call cannot remove a worktree an earlier call added, because its box pins it.
 
+**Completed on the sixth visit (Q41).** A linked worktree the operator already keeps inside the checkout, in an ignored directory too, is entered: its worktree is walked, the path to its gitfile recorded, and its gitfile pinned (S45).
+
 ### S40 — A directory removed in one span and made again in a later one is new to that span (Q36)
 
 **What was wrong.** S28 and S34 said a path of the walk's scope cannot stop qualifying without the close refusing it. A seat can split that across spans (Measured, item 30):
@@ -1572,6 +1689,10 @@ A module directory a later update would create is a repository coming into scope
 
 **What it amends.** S19's "the system location with no file is item 4", now the installation's own location only.
 
+**Amended on the sixth visit (Q42, Q43).**
+- **The condition.** The location is recorded wherever the engine's environment sets `GIT_CONFIG_SYSTEM` to a non-empty value, whatever `GIT_CONFIG_NOSYSTEM` holds (S47).
+- **"Verbatim, as Git does" was wrong.** Git normalizes the value lexically before it reads it. A value with a `.` or `..` component now refuses the arm (S46). Any other value names the file Git reads, since lexical normalization changes it only in repeated slashes, which the kernel reads as one.
+
 ### S43 — A Git question ends in a typed outcome, and the arm tolerates every failure short of the deadline (Q39)
 
 **What was open.** S25 and S35 listed the failures the arm tolerates. The list was neither closed nor typed. A gitfile Git cannot read answers with none of them, `invalid gitfile format` (Measured, item 33). So whether the arm refused or succeeded over one depended on the implementer's reading of Git's text.
@@ -1611,3 +1732,102 @@ A module directory a later update would create is a repository coming into scope
 **Cost.** A nested repository whose worktree lies elsewhere has its whole region walked, its build trees included. So a repository a build makes there parks the run.
 
 **What it amends.** S38's "each repository answers for its own worktree".
+
+**Amended on the sixth visit (Q44).** "Who answers" gains a condition: the arm's question for its git directory and worktree, asked by discovery from the directory holding the entry, showed Git opening that entry there. Where it did not, nothing in the region is taken as ignored (S48).
+
+### S45 — A linked worktree the operator keeps inside the checkout is entered, wherever it lies there (Q41)
+
+**What was open.** S39 refused a linked worktree a seat adds inside the checkout, in an ignored directory too, because `git worktree list` names it wherever it lies. One the operator already kept there was held. The walk did not enter an ignored directory, so no `.git` entry the walk found named its administration directory. No rule then recorded its gitfile, walked its worktree, or recorded a relative hooks directory inside it, and the box pinned none of them. A seat that rewrote the gitfile directed the operator's next `git status` there, and neither the operated status nor `git worktree list` changed (Measured, item 36). At `d089a694b3` the same held, since `observe_worktree_git` skips every directory the superproject ignores.
+
+**The decision.**
+- **Walked.** The walk enters the worktree of every linked-worktree administration directory in scope whose `gitdir` names a gitfile inside the checkout, that is, inside the operated toplevel or inside a git or common directory in scope, whether the directories that hold it qualify or not. It is a region of its own, which that linked worktree answers for where S44 and S48 let it. The repository its gitfile resolves to is entered, as any found by the walk is.
+- **Its route.** The path its `gitdir` names is a route, recorded from where it enters the checkout down to the gitfile, with the gitfile's own route on to the administration directory. In the close's first step it comes before the entry, components first.
+- **A stale one.** Where that path does not exist, the administration directory is held, and the path is recorded as absent, at its canonical form. A seat that creates it brings the worktree back into `git worktree list` (item 37), and is refused, naming the first component it created.
+- **The box** pins the gitfile and its parent chain, as it pins every gitfile the manifest records.
+
+**Why it closes the route.** Every object on the operator's way into the worktree, and every object Git takes direction from there, is now recorded:
+- the directories on the path, and the gitfile;
+- the administration directory, and the shared and per-worktree configuration;
+- the hooks directory a relative `core.hooksPath` names inside it.
+
+The close refuses any change to them before any Git runs, and the walk of the worktree refuses a repository planted where its own answers do not ignore.
+
+**Why not item 5.** Its reason for an ignored directory, that the operator's Git neither lists nor enters it, does not hold for a directory `git worktree list` names. S39 found as much for a worktree a seat adds, and it holds as well for one the operator keeps. A namespace-boxed seat writes inside the checkout, so leaving such a worktree out was a namespace-boxed reach in an operator layout.
+
+**Refused, (a): pin the gitfile in the box, and nothing more.** It leaves unboxed and container seats to no rule, and the objects behind the gitfile, such as a relative hooks directory, to none either.
+
+**Refused, (b): enter every linked worktree, siblings included.** S22's reasons stand for a worktree outside the checkout.
+
+**What it corrects.** S35 said Git takes direction from a held repository only in two ways. With such worktrees entered, and a stale one's path recorded, the claim reads: Git takes direction from a held repository only through a `.git` entry that names it, and that entry is one of three:
+- an entry in a directory the walk enters, which refuses as an addition;
+- the gitfile at the path a stale administration directory names inside the checkout, which refuses through that path's absent record;
+- an entry in a directory item 5 names, a sibling worktree or a directory Git ignores that `git worktree list` does not name.
+
+**Cost.**
+- Each such worktree is walked at every arm and close, as a submodule is, and asked the two data questions of its region.
+- A seat that removes it, re-points it, or makes a stale one's path parks the run. So does the operator's own `git worktree remove` of it during a span, as removing another worktree's administration directory already did.
+- Work in it during a span, the operator's own included, is judged as work in the checkout is, so a change there that the close refuses in the checkout parks the run.
+- Brokkr's own lanes never lie inside a checkout: decision 0138 ruling 2 refuses a managed worktree root inside a Git worktree (`validate_worktree_root_with`, `InsideWorktree`).
+
+**What it amends.** S22's item 5, whose first case no longer holds a linked worktree's worktree inside the checkout; S35's held repositories, and its claim; and S39, which it completes for a worktree the arm finds.
+
+### S46 — A location variable is absolute, with no `.` or `..` component, or the arm refuses (Q42)
+
+**What was open.** The arm recorded the global and system locations once, taking each variable as it stood. A relative value names a file in whichever directory Git reads it from. A `.` or `..` component makes Git's reader and Git's own report name different files (Measured, item 38).
+
+**The decision.**
+- Each of `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` that the engine's environment sets to a non-empty value must begin with `/`, and hold no component that is `.` or `..`. Otherwise the arm refuses, before it asks Git anything, with a typed reason naming the variable and its value.
+- An empty value names what Git names: none for an empty `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM`, `$HOME`'s location for an empty `XDG_CONFIG_HOME`, and `/.config/git/config` and `/.gitconfig` for an empty `HOME`.
+
+**Why refuse a relative value.** Git reads it from the directory it starts in, again from the toplevel after its `chdir`, and in a submodule from that submodule, so no one record holds it. Git expands no `~` in these variables, so `~/g.cfg` is relative too.
+
+**Why refuse a `.` or `..` component.**
+- Git's reader opens a global location as the kernel resolves it, but `git var GIT_CONFIG_GLOBAL` reports it lexically normalized. The arm's cross-check would then compare against a file Git does not read.
+- Git normalizes `GIT_CONFIG_SYSTEM` lexically before it reads it, so after a symlink, `..` reads another file than the kernel's resolution names. S42's "verbatim, as Git does" was wrong there.
+- A path with no such component normalizes to itself up to repeated slashes, which the kernel reads as one. So the value, Git's reader and `git var` name one file, and S23's physical resolution holds for it.
+
+**Refused, (a): resolve a relative value per directory and per repository.** It would take one record per walked directory, for a value no ordinary environment holds.
+
+**Refused, (b): leave it to item 4.** A relative location lands in the worktree, which a namespace-boxed seat writes. That is a namespace-boxed reach.
+
+**Refused, (c): accept such a component, resolving `GIT_CONFIG_SYSTEM` lexically as Git does, and the global variables as the kernel does.** It needs a second resolution beside S23's for one variable, and a cross-check that discounts `git var`'s lexical report of the others, for values no ordinary environment holds.
+
+**Cost.** An operator whose environment holds such a value parks every run, with the typed refusal naming it, until the value is made absolute. The guide names it.
+
+**What it amends.** S19, which took the global variables as given, and S42, whose "verbatim, as Git does" was wrong for a value with a `..` component.
+
+### S47 — The location `GIT_CONFIG_SYSTEM` names is recorded whatever `GIT_CONFIG_NOSYSTEM` holds (Q43)
+
+**What was wrong.** S42 recorded the location only where the engine's environment set `GIT_CONFIG_SYSTEM` "and not `GIT_CONFIG_NOSYSTEM`". Git reads the latter as a boolean. So under `GIT_CONFIG_NOSYSTEM=0` Git read the system file while the arm recorded nothing, and a seat could create the file unrefused (Measured, item 39).
+
+**The decision.** Where the engine's environment sets `GIT_CONFIG_SYSTEM` to a non-empty value, the location it names is recorded, present or absent, whatever `GIT_CONFIG_NOSYSTEM` holds. The installation's own system file stays recorded where Git reports reading it, so Git's own reading of the variable decides that one.
+
+**Why not read the variable as Git does.** Git reads its boolean words, then an integer in decimal, octal or hexadecimal with an optional unit suffix, and fails every command on anything else. Porting that is a model of Git (S1), kept in step with Git's versions. Recording where Git skips only records more, which refuses no less, since the manifest may record more than Git reports.
+
+**Cost.**
+- An operator who sets `GIT_CONFIG_SYSTEM` and a `GIT_CONFIG_NOSYSTEM` that Git reads as true, and edits the named file during a span, is refused.
+- Under a value Git cannot read, every Git command fails, the arm's route questions among them, so every nested repository answers for no region (S48). The operator's own Git fails there too.
+
+**What it amends.** S42's condition.
+
+### S48 — A nested repository answers for its region only where Git's discovery opened its entry (Q44)
+
+**What was open.** S44's regions end at the nearest `.git` entry, under every name the class takes as `.git`. Where the host's Git does not open such a name, its discovery passes it by, and the enclosing repository's rules apply there. Taking the entry's own repository's answers then took out of the walk directories that Git lists as untracked, and a repository planted in one directed the operator's Git (Measured, item 40). The same held for any entry whose question for its git directory failed while its data questions answered. Under the container trust, for one, the pinned invocation names the worktree in `safe.directory`, and the operator's Git does not.
+
+**The decision.**
+- A nested repository answers for its region only where both hold:
+  - S44's condition: its worktree, by Brokkr's resolution, is the directory holding its entry;
+  - the arm's question for its git directory and worktree, asked by discovery from that directory, answered the git directory the entry resolves to, the same directory by device and inode, with that directory as its toplevel.
+- Otherwise nothing in its region is taken as ignored, and it is asked no data question. It stays entered and recorded (S43), and the evidence names it.
+- The operated repository answers for its own region through the engine's pinned invocation, whatever its own question answered.
+- The close asks Git for no route. It takes each repository's standing from the arm, whose records the close has found unchanged before it walks. The box's build settles it as the arm does, by the same question under the same deadline, so it walks as a manifest armed over its tree walks.
+
+**Why.** Git's discovery from a directory stops at the nearest entry it opens. A region's answers say what Git does there only where that entry is the one Git opens. Taking nothing as ignored walks more, never less, on every volume. So a name held in scope that Git does not open again refuses only a change no Git takes, as S7 and S27 claim.
+
+**Why the operated repository is apart.** Its entry is the one decision 0164 pins and refuses to see change (`EntryChanged`, `NearerGit`), and a failure of its data questions refuses (S43). Where its question for its git directory fails, the operator's Git, run from the toplevel, lists nothing at all. So item 5's reason for its ignored directories, that the operator's Git neither lists nor enters them, holds there too.
+
+**Refused: take the enclosing repository's answers in such a region.** On a case-sensitive volume that is what Git does. But it gives one region two sources of answers, which S44 refused, to walk less in a layout no ordinary checkout holds.
+
+**Cost.** A nested repository whose entry the host's Git does not open, or cannot use, has its region walked whole, so a repository a build makes there parks the run.
+
+**What it amends.** S44's "Who answers", and the claim S7 and S27 make for a name Git does not open.

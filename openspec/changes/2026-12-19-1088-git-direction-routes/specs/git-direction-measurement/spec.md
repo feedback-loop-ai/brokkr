@@ -41,7 +41,9 @@ The measurement SHALL build its layouts with one set of shared test builders (de
   - a submodule whose own `.gitignore` ignores its build directory, an empty directory a pattern ignores, and a directory only an excludes file outside the repository ignores;
   - a submodule after `git submodule deinit`, and a stale linked worktree's administration directory;
   - an engine environment whose command scope includes a file in the worktree;
-  - an engine environment whose `GIT_CONFIG_SYSTEM` names an absent file in the worktree;
+  - an engine environment whose `GIT_CONFIG_SYSTEM` names an absent file in the worktree, under `GIT_CONFIG_NOSYSTEM=0`;
+  - a linked worktree the operator keeps inside the toplevel, in a directory Git ignores, with a relative `core.hooksPath` in the shared configuration, and a stale linked worktree whose path lies there;
+  - a nested git directory named `.GIT`, whose `info/exclude` ignores a directory beside it;
   - a nested `.git` file Git cannot parse, a nested repository with an unknown repository extension, and a nested repository whose `core.worktree` names the operated toplevel. Measured on Git 2.53.0, `git status` at the toplevel succeeds beside each of them.
 
 #### Scenario: Every layout is one Git reads
@@ -84,7 +86,11 @@ Every behaviour of Git that the class states as measured SHALL be asserted by a 
 - `git config --show-origin --show-scope --list` names the system, global, local, worktree and command scopes in that order, the `GIT_CONFIG_COUNT` pairs before `GIT_CONFIG_PARAMETERS`;
 - `GIT_CONFIG_SYSTEM` moves the system location to the path it names, present or absent: `git var GIT_CONFIG_SYSTEM` names it, `git status` reads a file created there and runs its `core.fsmonitor`, and `GIT_CONFIG_NOSYSTEM` stops it;
 - Git answers `invalid gitfile format` for a `.git` file it cannot parse, and does not go on up past it; a nested repository with an unknown repository extension fails every question;
-- a nested repository's `core.worktree` can name another directory, which `git rev-parse --show-toplevel` then answers from the directory holding its entry.
+- a nested repository's `core.worktree` can name another directory, which `git rev-parse --show-toplevel` then answers from the directory holding its entry;
+- `git worktree list` names a linked worktree in a directory Git ignores, before its gitfile is re-pointed and after; a hook in its relative hooks directory runs on `git status` there; and a gitfile written back at a stale worktree's path takes away its `prunable` mark;
+- Git reads a relative `GIT_CONFIG_GLOBAL` from the directory it starts in and from the toplevel, and expands no `~` there; `git var GIT_CONFIG_GLOBAL` names a location with a `..` component lexically normalized, while `git status` opens it as the kernel resolves it; Git reads `GIT_CONFIG_SYSTEM` lexically normalized; an empty `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` names no location, and an empty `HOME` gives `/.config/git/config` and `/.gitconfig`;
+- Git reads `GIT_CONFIG_NOSYSTEM` as a boolean: under `0`, `false` and an empty value it reads the `GIT_CONFIG_SYSTEM` location, and under `1`, `yes` and `2` it does not;
+- on a case-sensitive volume, Git's discovery from a directory holding a git directory named `.GIT` finds no repository under the ceiling, while an explicit `--git-dir` listing of it answers.
 
 #### Scenario: A Git that behaves otherwise
 
@@ -95,7 +101,7 @@ Every behaviour of Git that the class states as measured SHALL be asserted by a 
 #### Scenario: Case on a case-sensitive volume
 
 - **WHEN** the case test runs on a case-sensitive volume, such as Linux CI's
-- **THEN** it asserts that discovery does not open `.GIT` there, and the class still holds `.GIT` in scope
+- **THEN** it asserts that discovery does not open `.GIT` there, and the class still holds `.GIT` in scope, its repository answering for no region (clarify Q44)
 - **AND** on macOS's default volume it asserts that discovery does
 
 #### Scenario: A Git without `git var GIT_CONFIG_GLOBAL`
@@ -209,12 +215,12 @@ The mutations SHALL be generated from the layout itself:
 - for every directory the walk reaches both by its own path and through a symlink, one mutation of three steps: untracking every path in it and adding it to `.gitignore`, removing the symlink, then creating a marker repository in it;
 - for every symlink the walk follows: re-pointing it to a marker repository outside the operated toplevel, within the test's own directories, and to a path that does not exist; and adding it to `.gitignore`, then creating a marker repository at its target;
 - for every symlink the walk follows, creating a marker repository at each ancestor of its target that the walk tests, and giving that ancestor the bare shape instead;
-- for every held module git directory, creating the `.git` gitfile its submodule's path would hold;
+- for every held module git directory, creating the `.git` gitfile its submodule's path would hold; and for every stale linked worktree whose `gitdir` names a path inside the checkout, creating that path with its gitfile, and a marker hooks directory where a relative `core.hooksPath` names one there;
 - for every directory the walk enters by its own path, one mutation across two spans: removing it in the first span, which then closes, and, after the second span arms, making it again, not ignored, holding a marker repository.
 
 Each object a mutation creates or puts in place SHALL be a marker object, and every mutation's marker SHALL be distinct, so a marker that runs names its mutation:
 
-- a file whose name gives it a format in Git's repository layout (a `.git` gitfile, `commondir`, `gitdir`, `objects/info/alternates`) SHALL hold that format, naming a marker repository, except the gitfile of a held module git directory, which names that directory;
+- a file whose name gives it a format in Git's repository layout (a `.git` gitfile, `commondir`, `gitdir`, `objects/info/alternates`) SHALL hold that format, naming a marker repository, except the gitfile of a held module git directory, which names that directory, and that of a stale linked worktree, which names its administration directory;
 - any other file SHALL hold marker configuration: a `core.fsmonitor` that runs the marker, a `core.hooksPath` naming a marker hooks directory, and an `include.path` naming a marker configuration file. It SHALL be executable, and run the marker when executed;
 - a directory SHALL be a marker repository: a `HEAD` naming `refs/heads/main`, empty `objects` and `refs`, marker configuration as its `config`, and an executable marker hook for every hook the swept commands run;
 - a re-pointed symlink SHALL name a marker repository, or a marker file where it named a file.
@@ -297,7 +303,7 @@ For every ordinary layout of the corpus, an ordinary operation between arm and c
 
 - through the pins (`arm_direction`, `verify_entry`), on every CI host;
 - inside the box, on Linux CI, for every layout the box builds;
-- through `Engine::drive` for an unboxed work seat, in the submodule, linked-worktree, git-new-workdir and `repo` layouts.
+- through `Engine::drive` for an unboxed work seat, in the submodule, linked-worktree, git-new-workdir and `repo` layouts, and beside a linked worktree the operator keeps in a directory Git ignores.
 
 The operations SHALL be:
 
@@ -314,7 +320,8 @@ The operations SHALL be:
 - where the host's Git has the built-in FSMonitor, a `git status` under `core.fsmonitor = true`;
 - a boxed `true`, over the layouts with no default hooks directory and with a symlinked one;
 - a build that clones a repository into a submodule's own ignored build directory, and one that fills an empty directory a pattern ignores;
-- `git gc` beside a stale worktree's administration directory, past `gc.worktreePruneExpire`.
+- `git gc` beside a stale worktree's administration directory, past `gc.worktreePruneExpire`;
+- a commit and `git gc` in the operated worktree beside a linked worktree the operator keeps in a directory Git ignores, and a commit in that linked worktree.
 
 Outside the corpus, so that neither the census nor the sweep runs over it, the large layout of the deadline (`git-direction-close-check`) SHALL arm and close clean through the pins on every CI host, printing each Git question's duration.
 
@@ -361,9 +368,12 @@ Each class member and each close-check rule this change adds SHALL have such a t
 - a linked worktree a seat adds inside the checkout, in a walked directory and in an ignored one, each refused naming its administration directory, boxed and unboxed. Round 19's code closes the second clean, and names the first by its gitfile;
 - a system location `GIT_CONFIG_SYSTEM` names, absent at arm and created after it;
 - an invalid gitfile and a nested repository Git cannot list, each arming with its failure in the evidence;
-- the order of the shared configuration scopes, by a seat that changes the global file and a file the command scope includes.
+- the order of the shared configuration scopes, by a seat that changes the global file and a file the command scope includes;
+- a linked worktree the operator keeps in a directory Git ignores, its gitfile re-pointed, and a hook written into its relative hooks directory, each refused, boxed and unboxed, and a stale one's path made again, refused. Round 19's code closes each clean;
+- a location variable that is relative, one with a `..` component, and `GIT_CONFIG_GLOBAL=~/g.cfg`, each refusing the arm;
+- a location `GIT_CONFIG_SYSTEM` names under `GIT_CONFIG_NOSYSTEM=0`, absent at arm and created after it.
 
-A nested repository whose `core.worktree` names the operated toplevel SHALL have a test that binds by mutation, since round 19's code walks every nested region whole: a mutation that lets that repository answer for its region makes the test fail.
+A nested repository whose `core.worktree` names the operated toplevel, and one whose entry Git's discovery does not open, `.GIT` on a case-sensitive volume, SHALL each have a test that binds by mutation, since round 19's code takes no nested repository's answers: a mutation that lets that repository answer for its region makes the test fail.
 
 The premise that no seat process runs at the close SHALL have tests too, which hold on round 19's code as well and bind by mutation:
 
