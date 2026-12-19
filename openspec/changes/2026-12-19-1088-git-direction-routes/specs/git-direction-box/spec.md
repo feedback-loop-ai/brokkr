@@ -9,7 +9,7 @@ In the namespace workspace box, the following SHALL be pinned by a mount, wherev
   - every `worktrees/*/{commondir,config.worktree,gitdir}`.
 
   A leaf that is a symlink SHALL keep the refusal the box makes for it today, because each leaf is held to the type the box expects there (U8k).
-- **Its default hooks directory, where it is a directory and not a symlink:** an empty tmpfs for the operated repository, and read-only for any other repository.
+- **Its default hooks directory, where it is a directory and not a symlink:** an empty tmpfs for the operated repository, and read-only for any other repository, as decision 0164 ruling 4 and decision 0165 ruling 2 say once amended (`git-direction-class`).
 - **Every gitfile:** by a read-only self bind.
 - **Every pinned object's parent chain inside a writable mount:** self-bound before it.
 
@@ -93,7 +93,7 @@ A default hooks directory that is absent or a symlink SHALL get no mount. The cl
 
 ### Requirement: The box's own Git questions have the close check's deadline
 
-The box's build asks Git about the checkout: its directories, and its nested entries through the index and the ignored directories. A seat's earlier call in the same span may have left a FIFO in that checkout's data. So every Git process the box's build runs SHALL have the deadline of `git-direction-close-check`, and one that reaches it SHALL refuse the box, typed, naming the repository and the question.
+The box's build asks Git about the checkout: its directories, and its nested entries through the index and the ignored directories. A seat's earlier call in the same span may have left a FIFO in that checkout's data. So every Git process the box's build runs SHALL have the deadline of `git-direction-close-check`, 120 seconds, and one that reaches it SHALL refuse the box, typed, naming the repository and the question.
 
 #### Scenario: A FIFO left by an earlier call (clarify Q2)
 
@@ -166,11 +166,17 @@ Every bind the box makes for this class beneath a seat-writable mount SHALL be m
 
 For every corpus layout the box builds, the box SHALL pin, as this capability requires, every one of the following that the close check records at a host path the box shows the seat writable:
 
-- every git directory of a repository in scope, with its leaves;
+- every git directory of a repository in scope, with its leaves, a repository the walk reaches through a symlink it follows included;
 - every gitfile;
 - every default hooks directory that is a directory.
 
 The box SHALL pin nothing the close check does not record. The rest of a writable git directory's content, and every configuration-named object in the worktree, is held by the close check alone. The box and the close check SHALL read one resolution of the routes.
+
+#### Scenario: A repository the walk reaches through a symlink (clarify Q19)
+
+- **WHEN** a walked directory holds a symlink `helpers` to `.git/objects/x`, which holds a repository when the box is built
+- **THEN** the box pins that repository's git directory and its leaves, as it pins any repository in scope at a writable host path
+- **AND** the box binds nothing at `helpers`, a symlink
 
 #### Scenario: Agreement over the corpus
 

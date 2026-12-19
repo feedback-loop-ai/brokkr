@@ -4,17 +4,18 @@
 
 At a span's arm, the direction manifest SHALL record the following, for every repository in scope and for the configuration scopes of the engine's environment.
 
-- **Every route component:**
+- **Every route component, and every object a symlink names**, each by the identity of its type:
   - a directory, by its device and inode;
-  - a regular file, by its bytes' digest and its executable bit;
-  - a symlink, by its link and its target's identity, and a regular target also by its digest;
+  - a regular file, by its bytes' digest and its executable bit, and never by its inode, since Git and the tools around it rewrite files by lock and rename;
+  - a symlink, by its link bytes alone. What it names is recorded in its own right: on a route, as the route's next component; elsewhere, as the object at its target's canonical path;
   - a special file, by its type;
   - a path a route names that does not exist, as absent, at its canonical form.
 - **The resolution of every route:** the canonical path and identity of the object the route reaches.
-- **The direction content of every git and common directory in scope:** walked as an administrative directory under its own budget, wherever it lies, including beneath a subtree the walk otherwise skips as data. A symlink there whose name is not on the data list SHALL be recorded by its link and its target, and a directory target SHALL be walked with the scope that name has in place, under the same budget: `modules` and `worktrees` as those containers, `info` as `info/`, any other name whole (decision 0166 ruling 3, kept).
+- **The direction content of every git and common directory in scope:** walked as an administrative directory under its own budget, wherever it lies, including beneath a subtree the walk otherwise skips as data. A directory in that content is recorded by its presence, and each entry beneath it in its own right, so a directory rewritten as an equal copy is unchanged. A symlink there whose name is not on the data list SHALL be recorded by its link, its target in its own right, and a directory target SHALL be walked with the scope that name has in place, under the same budget: `modules` and `worktrees` as those containers, `info` as `info/`, any other name whole (decision 0166 ruling 3, kept).
 - **The direction content of every hooks directory in scope:** walked whole.
 - **Every location of the global configuration scope**, present or absent: the file `GIT_CONFIG_GLOBAL` names where the engine's environment sets it, and otherwise `$XDG_CONFIG_HOME/git/config` (or `$HOME/.config/git/config` where `XDG_CONFIG_HOME` is unset or empty) and `$HOME/.gitconfig`, as git-config(1) documents them. Where `HOME` is unset and nothing else names one, the scope has no location.
 - **The system configuration file Git reports reading**, where one is there, with every file it includes. The system location where no file is there is outside the class (`git-direction-class`, item 4).
+- **The walk's scope:** the paths of the directories the walk entered by their own path, through no symlink, which the close compares (`git-direction-class`). They are not records.
 
 A route SHALL be resolved as the kernel resolves the path Git spells: component by component, following each symlink where it stands, and resolving `..` against the directory actually reached, never lexically.
 
@@ -23,7 +24,7 @@ Only a span's arm SHALL record the manifest and only its close SHALL check it, a
 #### Scenario: The route of a gitfile through an in-worktree symlink
 
 - **WHEN** a span arms over a checkout whose `lib/.git` holds `gitdir: ../mods/lib`, and whose `mods` is a symlink naming `.git/modules`
-- **THEN** the manifest records `mods` by its link `.git/modules` and its target directory's identity
+- **THEN** the manifest records `mods` by its link `.git/modules`, and `.git/modules`, the route's next component, by its identity
 - **AND** the manifest records `lib/.git` by its bytes, and the route's resolution as `.git/modules/lib` with that directory's identity
 
 #### Scenario: A git directory beneath a skipped subtree
@@ -36,12 +37,13 @@ Only a span's arm SHALL record the manifest and only its close SHALL check it, a
 - **WHEN** a configuration file includes a path that does not exist, or a gitfile, a `commondir` or a `core.hooksPath` names one
 - **THEN** the manifest records that path as absent, so a seat that creates it changes a recorded object
 
-#### Scenario: A global location created after arm (clarify Q1)
+#### Scenario: A global location created after arm (clarify Q1, Q22)
 
-- **WHEN** the engine's environment sets `HOME` to `/h`, with neither `/h/.gitconfig` nor `/h/.config/git/config` there at arm
+- **WHEN** the engine's environment sets `HOME` to `/h`, and at arm `/h/.config/git` exists while neither `/h/.gitconfig` nor `/h/.config/git/config` does
 - **AND**, after arm, a container-boundary seat creates `/h/.gitconfig` setting `core.fsmonitor`
 - **THEN** the close refuses with `DirectionChanged`, naming the canonical `/h/.gitconfig`
-- **AND** the same holds for `/h/.config/git/config`, and for the one file `GIT_CONFIG_GLOBAL` names where the environment sets it
+- **AND** a seat that creates `/h/.config/git/config` instead is refused, naming the canonical `/h/.config/git/config`, and one that creates the one file `GIT_CONFIG_GLOBAL` names, where the environment sets it, is refused naming that file
+- **AND** where `/h/.config` did not exist at arm, a seat that creates `/h/.config/git/config` is refused, naming the canonical `/h/.config`, the first component it had to create
 
 #### Scenario: A symlinked `info` in a git-new-workdir checkout (clarify Q9)
 
@@ -57,24 +59,29 @@ Only a span's arm SHALL record the manifest and only its close SHALL check it, a
 
 ### Requirement: The close resolves every route again and refuses any change, naming the canonical path
 
-At the span's close, the manifest SHALL be observed again by the same resolution, before the close asks Git anything. That observation SHALL read no file through a symlink it does not record, and SHALL open no file that can block.
+At the span's close, the manifest SHALL be observed again by the same resolution, before the close asks Git anything. That observation SHALL read no file through a symlink it does not record. The walk the close makes after the Git questions SHALL follow only the symlinks the walk's rule follows (`git-direction-class`). Neither SHALL open a file that can block.
 
 The close SHALL refuse with `GitPinError::DirectionChanged` when any of the following holds. The two cases decision 0164 already refuses keep their own refusals, and are checked first: a change to the operated repository's own `.git` entry (`EntryChanged`), and a `.git` entry that appears between the operated directory and the toplevel (`NearerGit`).
 
 - a recorded object was added, removed, retyped, re-pointed or changed;
 - a route resolves to another object;
-- a repository came into scope.
+- a repository came into scope;
+- a directory the arm's walk entered by its own path is a symlink, or a directory the close's walk would not enter.
 
-The changes the data and ordinary-work requirements allow SHALL NOT refuse. The close SHALL compare in one fixed order and name the first change it finds:
+The changes the data and ordinary-work requirements allow SHALL NOT refuse. The close SHALL compare in one fixed order and name the first change it finds. It compares in two phases, since the walk needs Git's answers and no Git runs before every recorded route compared clean. Without Git:
 
-1. each repository in scope: the operated repository first, then the others by the canonical path of their entry;
-2. within one repository:
+1. each repository the arm recorded, the operated repository first and then the others by the canonical path of their entry. Within one repository:
    - its entry;
-   - then each route's components, from where Git starts to where it ends, and then that route's resolution;
-   - then the content walked in its git and common directories, by canonical path;
-   - a directory two repositories reach is compared with the first of them;
-3. the global configuration scope, in the order of its locations above, and then the system file;
-4. last, every addition: a new object in a walked directory, or a repository that came into scope, by canonical path.
+   - then its routes, in this order of kind: its git directory; its common directory (`commondir`); its worktree (`core.worktree`); its configuration files, in the order Git reads them, each include at the point Git reads it; its hooks directory; and its object directories, `objects` first and then each alternate in the order its file lists it, depth first. Within a route, its components from where Git starts to where it ends, and then its resolution;
+   - then the content walked in its git and common directories, and then in its hooks directory where that lies outside them, by canonical path;
+   - an object that two repositories or two routes reach is compared at the first place this order reaches it;
+2. the global configuration scope, its locations in the order above, each with its includes at the point Git reads them, and then the system file with its includes;
+3. every addition found without Git: a new object in a walked git, common or hooks directory, by canonical path.
+
+Then the hold on the index and the two Git questions. With Git's answers:
+
+4. the walk's scope: each directory the arm's walk entered by its own path that is now a symlink or that the close's walk would not enter, and each gitlink added or removed at a nested entry, by canonical path;
+5. every addition the walk finds: a repository that came into scope, by the canonical path of its entry.
 
 #### Scenario: The reported gitfile route, re-pointed (round 19, adversarial finding 1)
 
@@ -109,6 +116,26 @@ The changes the data and ordinary-work requirements allow SHALL NOT refuse. The 
 - **WHEN**, after arm, a seat re-points `mods` on the route of `lib/.git`, and also creates a new repository `src/new/.git`
 - **THEN** the close names the canonical `mods`: it compares the route's components before the resolution keyed at `lib/.git`, and every change before any addition
 
+#### Scenario: A directory that leaves the walk (clarify Q19)
+
+- **WHEN**, after arm, a seat adds a walked, untracked directory `scratch/` to `.gitignore`, and creates a repository in it
+- **THEN** the close refuses with `DirectionChanged`, naming the canonical `scratch`, though its own walk no longer enters `scratch` and never sees the repository
+
+#### Scenario: Routes in their order of kind (clarify Q22)
+
+- **WHEN**, after arm, a seat changes both a nested repository's `commondir` and a file its configuration includes
+- **THEN** the close names the canonical `commondir`: a repository's common-directory route comes before its configuration
+
+#### Scenario: A hooks directory outside the git directory (clarify Q22)
+
+- **WHEN** `core.hooksPath = .githooks`, and after arm a seat changes both `.githooks/pre-commit` and `.git/info/exclude`
+- **THEN** the close names the canonical `.git/info/exclude`: a repository's git-directory content comes before its hooks directory's
+
+#### Scenario: A change found without Git comes before any Git question (clarify Q22)
+
+- **WHEN**, after arm, a seat writes a new file into `.git/info/`, and leaves a FIFO `.gitignore` in a walked directory
+- **THEN** the close refuses, naming the new file, and runs no Git
+
 ### Requirement: The close asks Git only after the comparison, and every Git question has a deadline
 
 Besides the arm's check against Git, the arm and the close SHALL ask Git only two questions, of the operated repository, through the engine's pinned invocation (decision 0164): the index's gitlinks and tracked paths, and the directories Git ignores. These are data that ordinary work changes, so the close SHALL ask them afresh, not reuse the arm's answers:
@@ -118,7 +145,7 @@ Besides the arm's check against Git, the arm and the close SHALL ask Git only tw
 
 The close SHALL ask them only after every recorded route and walked directory compared clean. Before either question, at arm and at close, the operated repository's index SHALL be held to a regular file or absent; anything else refuses, typed and naming it.
 
-Every Git process the arm, the close or the namespace box's build runs, the arm's check against Git included, SHALL have a deadline. The deadline is the same everywhere, and the design states it. At the deadline the process group SHALL be killed, and the arm, the close or the box's build SHALL refuse with a typed reason naming the repository's canonical toplevel (or a bare repository's directory) and the question. No Git question SHALL pass, or wait without bound.
+Every Git process the arm, the close or the namespace box's build runs, the arm's check against Git included, SHALL have a deadline of 120 seconds, the same everywhere. The deadline SHALL be a constant, not a setting an operator can change. A test that needs a shorter one SHALL pass it through a closure seam (decision 0071 ruling 2), and another test SHALL pin the constant. At the deadline, Git and every process it started SHALL be killed and reaped, and the arm, the close or the box's build SHALL refuse with a typed reason naming the repository's canonical toplevel (or a bare repository's directory) and the question. The first question to reach the deadline SHALL end the observation, so one observation waits out at most one deadline. No Git question SHALL pass, or wait without bound.
 
 #### Scenario: A FIFO at an include path (clarify Q2)
 
@@ -142,6 +169,12 @@ Every Git process the arm, the close or the namespace box's build runs, the arm'
 
 - **WHEN** a FIFO `.gitignore` is in a walked directory when a span arms
 - **THEN** the arm refuses with the typed deadline reason, and the span does not arm
+
+#### Scenario: A large ordinary layout stays within the deadline (clarify Q24)
+
+- **WHEN** a checkout whose index holds 100,000 paths in 10,000 directories, beside an ignored build tree of 100,000 files, arms and closes
+- **THEN** every Git question finishes within the deadline, and the test prints each question's duration
+- **AND** measured on this host with Git 2.53.0 and a warm cache, the index question took 0.044 seconds and the ignored-directory question 0.19 seconds
 
 #### Scenario: Why the close asks Git afresh (clarify Q2)
 
@@ -219,12 +252,12 @@ Git may answer a question for a repository with a failure status. It may refuse 
 
 Within a git or common directory, the walk SHALL skip as data exactly:
 
-- **the directories** `objects/` (except its `info/alternates`), `refs/`, `logs/`, `rr-cache/`, `sequencer/`, `rebase-merge/`, `rebase-apply/`, `lfs/objects/` and `lfs/tmp/`;
-- **the files** `packed-refs`, `index`, `HEAD`, `ORIG_HEAD`, `COMMIT_EDITMSG`, `AUTO_MERGE`, `FETCH_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `SQUASH_MSG`, `shallow`, `gc.pid`, `gc.log` and `info/refs`;
-- every file whose name begins `MERGE_`, `REBASE_` or `BISECT_`;
+- **the directories** `objects/` (except its `info/alternates`), `refs/`, `logs/`, `rr-cache/`, `sequencer/`, `rebase-merge/`, `rebase-apply/`, `lfs/objects/`, `lfs/tmp/` and `fsmonitor--daemon/`;
+- **the files** `packed-refs`, `index`, `HEAD`, `ORIG_HEAD`, `COMMIT_EDITMSG`, `AUTO_MERGE`, `FETCH_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `SQUASH_MSG`, `shallow`, `gc.pid`, `gc.log`, `info/refs` and the socket `fsmonitor--daemon.ipc`;
+- every file whose name begins `MERGE_`, `REBASE_`, `BISECT_` or `sharedindex.`;
 - every `*.lock` file.
 
-An entry with one of those names that is a symlink SHALL be recorded by its link alone, and, where its target is a directory, also by that directory's identity. Its target SHALL NOT be walked. A directory SHALL never match a file's name on the list, nor a file a directory's. `info/grafts` is not data: no ordinary Git command writes it, so it stays recorded with the rest of `info/`.
+An entry with one of those names that is a symlink SHALL be recorded by its link, and, where its target is a directory, that directory by its identity, in its own right. Its target SHALL NOT be walked. A directory SHALL never match a file's name on the list, nor a file a directory's. `info/grafts` is not data: no ordinary Git command writes it, so it stays recorded with the rest of `info/`.
 
 Every `objects/info/alternates` file of an object directory in scope SHALL be recorded. So SHALL the route and identity of every directory it names, and, recursively, their own alternates files. The objects those directories hold are data.
 
@@ -262,6 +295,19 @@ Every `objects/info/alternates` file of an object directory in scope SHALL be re
 - **WHEN** a seat runs `git fetch --deepen 1` in a shallow clone, and Git rewrites `shallow`
 - **THEN** the close is clean
 
+#### Scenario: A commit under a split index (clarify Q26)
+
+- **WHEN** a repository sets `core.splitIndex = true`, and a seat runs `git add` and `git commit`
+- **THEN** the close is clean
+- **AND** measured on Git 2.53.0, they write `.git/sharedindex.<40 hex>`
+
+#### Scenario: Git's built-in FSMonitor (clarify Q26)
+
+- **WHEN** a repository sets `core.fsmonitor = true`, and a seat's plain `git status` starts Git's built-in daemon, on a host whose Git has one
+- **THEN** the close is clean, though the git directory now holds `fsmonitor--daemon.ipc` and `fsmonitor--daemon/cookies/`
+- **AND** the daemon, a descendant of the seat's attempt, is ended with the attempt's tree before the close (`git-direction-class`)
+- **AND** these names rest on reading Git's source, since this host's Git answers `fsmonitor--daemon not supported on this platform`; macOS CI measures them
+
 #### Scenario: Grafts written (clarify Q13)
 
 - **WHEN**, after arm, a seat writes `info/grafts`
@@ -281,7 +327,7 @@ Every `objects/info/alternates` file of an object directory in scope SHALL be re
 
 Beside data, the close SHALL allow only:
 
-- a recorded object rewritten with the identity, bytes and executable bit it had;
+- a recorded regular file rewritten with the bytes and executable bit it had, whatever its inode, and a recorded symlink rewritten with the link it had;
 - a changed gitlink object id, for a nested `.git` entry and git directory that are otherwise unchanged;
 - a new linked-worktree administration directory under `worktrees/`, whose `commondir` resolves to this repository's common directory and whose `gitdir` names a gitfile that resolves back to it;
 - a new `.git` gitfile in a walked directory, where it is the gitfile such a new administration directory names.
@@ -323,8 +369,21 @@ Every other added or removed repository SHALL refuse, as SHALL every added or re
 
 #### Scenario: An identical rewrite (clarify Q3)
 
-- **WHEN** a tool deletes and recreates every file of a `core.hooksPath` directory with the bytes and executable bits they had
+- **WHEN** a tool deletes and recreates every file of a `core.hooksPath` directory with the bytes and executable bits they had, and keeps the directory
 - **THEN** the close is clean, though every file has a new inode
+
+#### Scenario: An included file rewritten with the bytes it had (clarify Q23)
+
+- **WHEN** `git config -f tools/git.config core.editor vi` rewrites an included file with the value it already held
+- **THEN** the close is clean
+- **AND** measured on Git 2.53.0, the file then has a new inode and the same digest, since Git rewrote it by lock and rename
+
+#### Scenario: A symlinked configuration's target rewritten with the bytes it had (clarify Q23)
+
+- **WHEN**, in a git-new-workdir checkout, `git config user.name` sets, through the checkout's `config` symlink, the value it already held
+- **THEN** the close is clean
+- **AND** measured on Git 2.53.0, the link is unchanged, and the original repository's `.git/config` has a new inode and the same digest
+- **AND** a value that differs is refused, naming the canonical path of the original repository's `.git/config`
 
 ### Requirement: Every record counts against a named budget, and a budget refuses typed
 
@@ -338,13 +397,14 @@ Each of the following SHALL have its own budget of 512 recorded entries and 8 Mi
 - each hooks directory in scope that lies outside every git directory;
 - each repository in scope, for its records outside every git and hooks directory:
   - its entry and gitfile;
-  - its routes' components and resolutions;
-  - its worktree;
+  - its routes' components and resolutions, its worktree's route (`core.worktree`) among them;
   - the files its configuration names;
   - the routes of the object directories its alternates name;
 - the global and system configuration scopes together: the global locations, present or absent, the system file, the files they include, and their routes.
 
 A budget exceeded SHALL refuse the arm, naming the path, with `DirectionManifestTooLarge`, `DirectionManifestBytesTooLarge` or `DirectionEntryTooLarge`. A symlinked data name SHALL count one entry and no bytes.
+
+The directories the walk enters are not records, and SHALL count against no budget; a repository it finds counts against its own. The walk SHALL be bounded by the tree it walks. It enters each directory once, by canonical path, so no symlink can loop it. It opens only the small files a discovery test reads, under the per-file cap and without blocking. A path the kernel will not resolve refuses typed. Its time, and the walk's scope the arm keeps, grow linearly with the directories present, as decision 0142's full-tree snapshot does with every entry of the same tree. A seat that floods the worktree with directories slows its own close in proportion to what it created, and SHALL NOT make the close pass.
 
 #### Scenario: Many submodules
 
@@ -361,6 +421,16 @@ A budget exceeded SHALL refuse the arm, naming the path, with `DirectionManifest
 - **WHEN** a configuration file of the global scope includes more than 512 files
 - **THEN** the arm refuses with `DirectionManifestTooLarge`, naming a path among them
 - **AND** a repository whose own configuration includes more than 512 files refuses the same way, against that repository's budget
+
+#### Scenario: This repository's own checkout (clarify Q25)
+
+- **WHEN** a span arms and closes over this repository's own checkout, whose 1,049 directories hold tracked paths
+- **THEN** no budget counts a walked directory, and the arm and the close are clean
+
+#### Scenario: A flood of directories (clarify Q25)
+
+- **WHEN**, after arm, a seat creates 2,048 empty directories, four entry budgets' worth, in a walked directory
+- **THEN** the close walks them, records none of them, and is clean
 
 #### Scenario: A sparse file
 
@@ -398,8 +468,8 @@ The deadline refusal SHALL name the repository's canonical toplevel, or a bare r
 #### Scenario: An absent path behind a dangling symlink (clarify Q15)
 
 - **WHEN** an `include.path` names `conf/git.config`, `conf` is a symlink to `/opt/conf`, and `/opt` exists but `/opt/conf` does not
-- **THEN** the manifest records `conf` by its link and its missing target, and `/opt/conf` as absent
-- **AND** a seat that creates `/opt/conf/git.config` is refused, naming `/opt/conf`
+- **THEN** the manifest records `conf` by its link, and `/opt/conf`, the route's next component, as absent
+- **AND** a seat that creates `/opt/conf/git.config` is refused, naming `/opt/conf`: the link `conf` is unchanged, and `/opt/conf` is the first component found changed
 
 ### Requirement: An unboxed seat's close check is defence in depth
 
