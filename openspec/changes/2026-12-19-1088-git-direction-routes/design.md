@@ -1,9 +1,9 @@
 # Design — Git's routes to a repository's direction, closed as a class (#1088)
 
 Status: proposed. Change: `2026-12-19-1088-git-direction-routes`. Refs #1088.
-Phase: design of run `commission-1088b24-1088-git-s-ro-63882241`, at `0cb5395670`. That commit is round 19's code head `d089a694b3` plus the spec commits. No file under `crates/`, `docs/`, `quality/` or `.github/` changed between the two.
+Phase: design of run `commission-1088b24-1088-git-s-ro-63882241`, at `0cb5395670`. That commit is round 19's code head `d089a694b3` plus the spec commits. No file under `crates/`, `docs/`, `quality/` or `.github/` changed between the two. The same run's analyze visit returned Q75 to Q103 against `1b3bdbf599`, and the specify phase's revision answers them here in place, each amendment naming its question (DD19).
 
-The proposal says why and what (D1 to D18, Q1 to Q74). The four deltas hold the behaviour. This document says how: the modules and types, the seams, what the build deliberately leaves out, and how the council's two positions were reconciled. It amends the proposal's D3, D5 to D10, D13, D14 and D16 and the four deltas in place, in the same commit, on evidence this visit measured (DD12, DD17). Each amendment names the question or the DD that makes it, and nothing here contradicts a record left standing.
+The proposal says why and what (D1 to D18, Q1 to Q103). The four deltas hold the behaviour. This document says how: the modules and types, the seams, what the build deliberately leaves out, and how the council's two positions were reconciled. It amends the proposal's D3, D5 to D10, D13, D14 and D16 and the four deltas in place, in the same commit, on evidence this visit measured (DD12, DD17). Each amendment names the question or the DD that makes it, and nothing here contradicts a record left standing.
 
 ## Context
 
@@ -36,6 +36,15 @@ The proposal says why and what (D1 to D18, Q1 to Q74). The four deltas hold the 
   | `engine/worktree.rs` | 752 | 800 |
   | `hands/git/tests.rs` | 1,925 | 2,000 |
   | `namespace/workspace/tests.rs` | 1,748 | 2,000 |
+
+- Read for the analyze visit's answers (DD19), at `d089a694b3`:
+  - the box's `refuse_unsafe_git_at_arm` (`workspace.rs:513`) keeps decision 0164's refusals at build. Its `extensions.worktreeConfig` check runs `git config --file <common>/config --includes --null --list` with no deadline (`git.rs:706`). A box is also built for `brokkr exec` and the doctor's probe (`hands.rs`, `execute`), under no arm;
+  - `Launched::end` (`brokkr-protocol/src/process/launched.rs:37`) returns `Result<Option<i32>, Unsettled>`, so a signal reads as `None`;
+  - `drain_bounded` (`hands.rs:468`) keeps 262,144 bytes and reads an error as the end;
+  - a sequence's attempt starts at dispatch (`dispatch.rs:396-400`) before its steps arm (`sequence.rs:383`). A step's close refusal settles the effect `EffectIndeterminate` through `append_gate_defect` (`sequence/success.rs`, `heads.rs:634`), its reason marked `GATE-CHANGED-TREE`, which the fold reads as a park (`fold/run.rs:79`). The relation refuses `RunParked` while an effect is in flight (`fold/relation.rs:119`);
+  - `TreeEvidence` derives `Serialize` alone (`heads/tree.rs:377`);
+  - `brokkr-hands` has a `test-support` feature, which `brokkr-drivers` enables as a dev-dependency, and the public-API snapshot is taken without it.
+- Measured for the analyze visit's answers: the proposal's items 62 to 68, cited below by item.
 
 **The council.** Two positions, both at `0cb5395670`: `.forge/design/positions/robustness.md` and `.forge/design/positions/simplicity.md`. DD1 reconciles them claim by claim.
 
@@ -109,7 +118,7 @@ The two positions agree on the spec's three proposed readings (D2(c), D10, D11/Q
 | Cut the sweep | simplicity | **rejected** | The census traces paths on Linux only. The sweep is the one instrument that shows each change that moves Git's direction refuses, macOS included, which the framing's test plan names. Its mutations are derived from the manifest (DD15), so it adds no hand list. |
 | Reuse `wait_bounded_group` for the deadline | simplicity | **rejected as is; its drain helpers reused** (DD7) | It renders output to display text with a cut marker (`call.rs:172`), which cannot carry `-z` paths. Its group kill assumes a group leader, and it is unknown to the attempt tracker. `process::Launched` is the house's home for "a process run to its exit or a deadline outside the driver protocol" (`launched.rs:1-4`). |
 | Cut the box's nested-repository pins (0165 ruling 2, 0166) | simplicity | **adopted, on new evidence** (DD12) | M2: `git submodule update` rewrites each module's `config` and exits 128 when it cannot. The box binds that `config` read-only (`git_binds.rs:230-268`), and rename(2) onto a mountpoint fails, the same reading D7 rests on for `.git/config`. So the spec's pin table broke its own boxed ordinary work (the measurement delta's `git submodule update` "inside the box … for every layout the box builds"). The close holds every nested route at both boundaries. The container boundary never had the pins. |
-| Cut the box's re-walk refusals (1, 2, 3, 5, 6 at build; Q59) | simplicity | **adopted** (DD12) | A later call's box over a shape an earlier call made gives the seat only its own direction. The operator's and the engine's Git run after the close, which refuses the shape (D12). The arm and the close are the one home of a refusal (ruling 5). The cut also removes Git, and a 120-second deadline, from every boxed call's build. |
+| Cut the box's re-walk refusals (1, 2, 3, 5, 6 at build; Q59) | simplicity | **adopted** (DD12) | A later call's box over a shape an earlier call made gives the seat only its own direction. The operator's and the engine's Git run after the close, which refuses the shape (D12). The arm and the close are the one home of a refusal (ruling 5). The cut also removes this class's Git questions, and their 120-second deadline, from every boxed call's build. Decision 0164's own listing stays there (Q80). |
 | Cut D10's store and alternates refusals | simplicity | **rejected** (DD12) | A typed refusal has a consumer: the operator's remedy, a declared read-only bind or `git repack -a -d`. Its cost is one query over the box's own mount table and the shared resolver. Letting Git fail gives `fatal: bad object HEAD` with no path (item 56). |
 
 Simplicity's risks 1 to 5 and 7 do not arise, since their cuts are rejected. Its risk 6, a seat that rewrites a nested module's `config` mid-span, is accepted with DD12, because the close refuses it at both boundaries before any engine read.
@@ -126,8 +135,8 @@ Simplicity's risks 1 to 5 and 7 do not arise, since their cuts are rejected. Its
 
   Every refusal and record key holds one, and tests build expected values through the same constructor (I2).
 - **`SpelledPath`.** The path as Git spelled it to read a file. It is made only where a spelling arises: a walk entry, a gitfile target, a configuration value joined to its base, or a computed global location. It has no conversion from `CanonicalPath`, so taking a target's directory as a base needs a deliberate, visible conversion that review sees (Q65).
-- **`NextStepFile`.** A closed set of the files whose bytes name the next step: `Gitfile`, `Commondir`, `AdminGitdir` (new, Q68), `Include` and `Alternates`. Its `fn base(self, read_by: &SpelledPath) -> SpelledPath` matches exhaustively:
-  - the directory holding the file, for the first four;
+- **`NextStepFile`.** A closed set of the files whose bytes name the next step: `Gitfile`, `Commondir`, `AdminGitdir` (new, Q68), `Include`, `Alternates` and `Worktree` (new, Q84), the `core.worktree` value of a git directory's own `config`. Its `fn base(self, read_by: &SpelledPath) -> SpelledPath` matches exhaustively:
+  - the directory holding the file, for `Gitfile`, `Commondir`, `AdminGitdir`, `Include` and `Worktree`, whose file lies in its git directory, which Git enters before it applies the value (items 62 and 63);
   - the object directory that holds `info/`, for `Alternates`.
 
   So D8's base list is one function, and the mutation that resolves from the target's place has one place to land (D14).
@@ -176,7 +185,13 @@ Only the configuration-location recorder (DD9) makes `Unreadable`. Inside a git 
   - `DataLink(DataName)`: recorded by its link and, for a directory target, the target's identity, and never walked. `DataLink(Objects)` also records the target's `info/alternates` (Q55);
   - `Record`;
   - `Descend(Scope)`.
-- `Scope` gains no `Plain` fallback. `info/`, `lfs/`, `hooks/`, `modules/`, `worktrees/` and "whole" are its variants, and `child_scope`'s `_ => Plain` goes.
+- `Scope` gains no `Plain` fallback, and `child_scope`'s `_ => Plain` goes (amended for Q85). Its variants are:
+  - `Admin`: the root of every git or common directory, module git directory and linked-worktree administration directory, where the data names are skipped;
+  - `Info`, `Lfs`, `Modules` and `Worktrees`: those containers;
+  - `Store`: a real `objects`, of which only `info/alternates` is recorded (`Classified::Store`);
+  - `Whole`: a hooks directory, a template directory, and every other subdirectory of walked content, where no name is data.
+
+  The names are open data, looked up in the data table; the scope and the kind are closed sets, matched exhaustively. The table test asserts, among others, that `classify(Admin, "index", File)` is `Data(Index)`, and that `classify(Whole, "index", File)` is `Record`, the template case.
 
 A table test enumerates the close-check delta's data list against `DataName` in both directions, and holds the module's doc comment to the same table. The comment in `direction.rs:1-41`, which restates the list a third time, goes.
 
@@ -220,33 +235,77 @@ So "the first change named" is the map's iteration order, not the code's. An obj
 
 ### DD7 — Git questions: `git/ask.rs`, with typed answers in `git/answers.rs`
 
-**Questions.** `Question` is a closed enum:
+**Two kinds of question, each with its own invocation (amended for Q86).** `Question` is `Route(RouteQuestion)` or `Engine(EngineQuestion)`, and each is a closed enum.
 
-- `RouteDirs`, `HooksPath`, `ConfigList`, `ConfigFile(CanonicalPath)`, `CountObjects`, `WorktreeList`, `Version` and `VarGlobal`;
-- `IndexStage` and `Ignored`, the two data questions.
+- **`RouteQuestion`:** `GitDir`, `CommonDir`, `Toplevel`, `HooksPath`, `ConfigList`, `ConfigFile(CanonicalPath)`, `CountObjects`, `WorktreeList`, `Version` and `VarGlobal`. These run as the operator's plain Git: from the directory holding the repository's entry, with `GIT_CEILING_DIRECTORIES` naming its parent, under `ObservedEnv`, and with decision 0164 ruling 4's program pins except `core.hooksPath`.
+- **`EngineQuestion`:** `IndexStage` and `Ignored`, through the engine's pinned invocation (`--git-dir`, `--work-tree`, `GIT_COMMON_DIR`). Beside them is `Decision0164(Listing)`, decision 0164's two existing `config` listings: the read-only guard's at its arm, and the box's at build (Q80), each with its argv unchanged. All of them run under `EngineReadEnv`, today's scrub, with every pin, `core.hooksPath=/dev/null` included.
 
-Each question builds its own argv through one builder (ruling 10), under the observed environment (DD8) and with the program-running pins of decision 0164 ruling 4, except `core.hooksPath`.
+Each kind has one argv builder (ruling 10): `route_argv(&RouteQuestion, &ObservedEnv, entry)` and `engine_argv(&EngineQuestion, &EngineReadEnv, &PinnedDirs)`. The two environment types have no conversion between them (DD8), so neither kind can be asked under the other's environment. A table test asserts, for every variant, its argv and the `GIT_` variables of its environment. The pins' discovery in `GitPins::resolve` asks `GitDir`, `CommonDir` and `Toplevel` through the same launch.
 
-**Outcomes.** `Outcome<T>` is `Answered(T)`, `Failed { status: ExitStatusKind, first_line: String }`, `Deadline` or `NotStarted(io::ErrorKind)`.
+**Framing (amended for Q89; measured items 64 and 65).**
 
-- `fn answers(&self, status, stdout) -> bool` is a property of `Question`. Only `VarGlobal` admits exit 1 with empty standard output (Q48).
-- Every outcome but `Answered` is refusal 10, and the first line is display text only (ruling 8).
+| Question | Asked as | Read as |
+|---|---|---|
+| `GitDir`, `CommonDir`, `Toplevel`, `HooksPath` | `git rev-parse --path-format=absolute` with one of `--absolute-git-dir`, `--git-common-dir`, `--show-toplevel` or `--git-path hooks` | one answer a process: standard output less one final newline, a newline inside kept (decision 0164 ruling 3) |
+| `ConfigList` | `git config --list --show-origin --show-scope -z` | entries of scope, NUL, origin, NUL, key, newline, value, NUL |
+| `ConfigFile` | `git config --file <f> --list -z` | entries of key, newline, value, NUL |
+| `CountObjects` | `git count-objects -v` | lines of `key: value`; an `alternate` value unquoted from Git's C quoting where it is quoted; other keys skipped |
+| `WorktreeList` | `git worktree list --porcelain -z` | attributes each ended by NUL, a worktree ended by an empty one |
+| `Version` | `git version` | one line, `git version <major>.<minor>…` |
+| `VarGlobal` | `git var GIT_CONFIG_GLOBAL` | one location a line, which refusal 7 keeps unambiguous (DD8) |
+| `IndexStage` | `git ls-files --stage -z` | entries of mode, space, object id, space, stage, tab, path, NUL |
+| `Ignored` | `git ls-files -z --others --ignored --exclude-standard --directory` | paths each ended by NUL, a directory's with `/` |
+| `Decision0164(_)` | as today, with `--null` | entries of key, newline, value, NUL, as today |
 
-**Typed parses at the edge** (ruling 3), each over `-z` output:
+**What a launch returns (amended for Q87 and Q90).** `Ran` is a closed enum:
 
-- `ConfigListing` holds entries of `(Scope, ConfigOrigin, key, raw value)`. `ConfigOrigin` is `File(SpelledPath)` or `CommandLine`. Any other origin that `--show-origin` prints, such as `blob:` or `standard input:`, is an answer shape the arm does not know, and is refusal 10.
-- `GitVersion` is `(major, minor)`. A version Git prints that does not parse is refusal 10, never read as "older".
-- The other answers are `CountObjects.alternates`, `WorktreeList` (porcelain `-z`) and `RouteDirs`.
+- `Exited { status, stdout, first_line }`, where `status` is `ExitStatusKind::{Code(i32), Signal(i32)}` from the leader's `ExitStatus` (Unix only, decision 0063);
+- `Deadline`, the tree ended at the deadline;
+- `NotStarted(io::ErrorKind)`;
+- `Unsettled(Unsettled)`, the tree not proven gone once it ended;
+- `ReadFailed(io::ErrorKind)`;
+- `OverBound`, its standard output past the answer bound, the tree ended.
 
-**The seam.** `ask_with(launch: &dyn Fn(&Invocation, Deadline) -> Outcome<RawAnswer>)` is a single substitutable function, so it is a closure seam (ruling 2), not a trait.
+**What a question answers (amended for Q88).** A question answers only through `Question::answers(status, stdout)`: zero, and for `VarGlobal` alone, 1 with nothing on standard output (Q48). An answered output then goes to the question's typed parser. A parse that fails is `Malformed(AnswerShape)`, a closed set:
 
+- `UnknownOrigin`: an origin other than `file:` and `command line:`, such as `blob:` or `standard input:`;
+- `UnparsableVersion`: never read as "older";
+- `IncompleteRecord`: an output that ends inside a record;
+- `UnknownLine`: a line of no known form;
+- `UnmatchedCommandKey`: a `command line:` entry whose key does not match its pair (DD8).
+
+Every result but a parsed answer is refusal 10 (DD10). `first_line` is display text only (ruling 8). The typed answers are `ConfigListing`, `GitVersion`, `CountObjects`, `WorktreeList`, the directory answers, `IndexStage` and `Ignored`, each parsed once at the edge (ruling 3).
+
+**Whole answers (amended for Q90).**
+
+- `launch_question` reads standard output whole, through a reader of its own, up to `GIT_ANSWER_BOUND`, 64 MiB.
+- Past the bound it ends the tree and returns `OverBound`, and a read error is `ReadFailed`, never the end. No answer is read as a prefix.
+- Standard error drains to its end on a thread of its own, and only its first line is kept.
+- `drain_bounded` (`hands.rs`) stays the box command's display bound, unchanged. Its 262,144 bytes held 2,567 of this repository's 5,329 index entries (the analyze visit's measurement), so no question reads through it.
+
+**The seam.** `ask_with(launch: &dyn Fn(&Invocation, Limits) -> Ran)` is a single substitutable function, so it is a closure seam (ruling 2), not a trait.
+
+- `Limits` holds the deadline and the answer bound. One test pins `GIT_QUESTION_DEADLINE`, 120 seconds, and `GIT_ANSWER_BOUND`, 64 MiB.
 - Production passes `launch_question`.
-- Tests pass a shorter deadline, or a `GitVersion` below 2.42.
-- One test pins `GIT_QUESTION_DEADLINE = 120 s`.
+- Tests pass:
+  - shorter limits;
+  - a `GitVersion` below 2.42;
+  - a counting wrapper (Q78);
+  - a launch whose read fails (Q90);
+  - a canned exit-0 answer with a `blob:` origin (Q88).
 
-**The deadline launch.** `launch_question` spawns through `brokkr_protocol::process::Launched`, which leads a session of its own and is known to the attempt tracker, so an engine crash mid-question leaves no unregistered tree. It polls `exited()` until the deadline, and ends the tree through `Launched::end()`. Standard output and standard error drain as bytes through `hands/call.rs`'s `drain_bounded` and `recv_before`, made shareable. The bubblewrap path keeps its own rendering on top of the same helpers (ruling 5). No second bounded-wait implementation exists.
+**The launch (amended for Q87).** `launch_question` spawns through `brokkr_protocol::process::Launched`, which leads a session of its own and is known to the attempt tracker, so an engine crash mid-question leaves no unregistered tree. It polls `exited()` until the deadline and ends the tree through `Launched::end()`.
 
-**Where Git runs.** The arm asks all of these. The close asks only the two data questions. The box asks nothing (DD12).
+- `Launched::end` now returns `Result<ExitStatus, Unsettled>`, the leader's whole status, so a signal is kept.
+- The harness probe, its one other consumer, takes `.code()` from that status (`probe/observe.rs`).
+
+No second bounded-wait implementation exists.
+
+**Where Git runs.**
+
+- **The arm** asks the route questions, `WorktreeList` of the operated repository alone (DD10, Q100), and the two data questions.
+- **The close** asks only the two data questions.
+- **The box's build** asks only decision 0164's listing (DD12, Q80).
 
 ### DD8 — Git's environment: `git/env.rs`
 
@@ -260,12 +319,12 @@ Each question builds its own argv through one builder (ruling 10), under the obs
 **Three environment types, with no conversion between them:**
 
 - **`InheritedEnv`.** The process environment Brokkr runs under. The engine captures it once at its edge (`TreeReads::Git` carries it), and a test supplies it. Refusal 7 is judged on it, before anything is reduced, which answers Q72.
-- **`ObservedEnv`.** What the operator's plain Git sees: every non-`GIT_` variable, the location variables and the command scope. It is made only by `ObservedEnv::judge(&InheritedEnv) -> Result<ObservedEnv, ArmRefusal>`, so the arm's questions cannot run under an environment refusal 7 has not judged.
+- **`ObservedEnv`.** What the operator's plain Git sees: every non-`GIT_` variable, the location variables and the command scope. It is made only by `ObservedEnv::judge(&InheritedEnv) -> Result<ObservedEnv, ArmRefusal>`, so the arm's questions cannot run under an environment refusal 7 has not judged. `judge` refuses a location variable that is relative, holds a `.` or `..` component or a `~`, or holds a newline (Q89), and every set direction variable.
 - **`EngineReadEnv`.** Today's `ConfigScope::Isolated` scrub, for every engine read (decision 0164 ruling 4). It is unchanged.
 
 **The arm's pins.** They hold no route key. A table test asserts that none of `include.path`, `includeIf.*`, `core.hooksPath`, `core.worktree` or `init.templateDir` is among them. So every `command line:` route key in the arm's listing is the environment's command scope, read by Git's own parser. Brokkr never parses `GIT_CONFIG_PARAMETERS`.
 
-- Refusal 8's command-scope form names `GIT_CONFIG_KEY_<n>` where a pair carries the key, found by exact match against `ObservedEnv`'s pairs, and otherwise `GIT_CONFIG_PARAMETERS`.
+- Refusal 8's command-scope form names the variable that carries the key, by position (amended for Q91). Git lists the pairs first, in order, then `GIT_CONFIG_PARAMETERS`'s entries, then the arm's pins (M1, item 66). So the first `GIT_CONFIG_COUNT` entries of origin `command line:` are the pairs. Each is checked against `canonical_key` of its `GIT_CONFIG_KEY_<n>`, which lower-cases the section and the name and keeps the subsection as written, as Git lists it (item 66). A mismatch is `Malformed(UnmatchedCommandKey)` (DD7). The entries after them are `GIT_CONFIG_PARAMETERS`'s. A test pins `GIT_CONFIG_KEY_0=core.hooksPath` to `GIT_CONFIG_KEY_0`, and a mixed-case `GIT_CONFIG_PARAMETERS` to that variable.
 - M1 shows the arm's `-c core.fsmonitor=false` wins over a command-scope `core.fsmonitor` in either variable, and over a command-scope include. A behaviour test asserts that order on every CI host (DD15), so the arm never runs a configured program.
 
 **Git as data.** The Git program is a field of the supplied environment (`GitEnvironment { inherited, program }`), not a process-wide setting. So refusal 10's "not started" is tested through `Engine::drive` with a program that does not exist, and no test mutates the process environment (ruling 9).
@@ -285,9 +344,17 @@ Each question builds its own argv through one builder (ruling 10), under the obs
 
 - include keys of any condition resolve through `NextStepFile::Include`, from the spelled path of the including file (Q65);
 - `core.hooksPath` values give hooks directories, by D5's forms;
-- `init.templateDir` of the shared scopes gives template directories.
+- `init.templateDir` of the shared scopes gives template directories. An empty value gives none, and arms; refusal 8 takes only a value that is not empty (Q76).
 
 Refusal 8's forms are decided from the raw values, as typed parses.
+
+**`core.worktree` routes (amended for Q84).** For each repository with a region, the `ConfigFile` listing of its git directory's own `config` gives `core.worktree`, where it is set. Git takes the key from that file alone (item 48). Its value resolves through `NextStepFile::Worktree` from the git directory, and its `Route` is recorded under the repository's budget (DD5), so a re-pointed symlink on it refuses, naming the link (items 62 and 63). The operated repository's own value is recorded too, where `GitPins::resolve` lets it arm.
+
+**Bindings (amended for Q77, Q78 and Q99).**
+
+- **An unreadable location's test** asserts the record itself: `ConfigLocation::Unreadable` at the canonical form. It also asserts that a seat's removal of the location refuses, which the mutation recording it `Absent` closes clean.
+- **The loop's test** counts `ConfigFile` questions through the `ask_with` seam, and asserts one listing of `.git/a.cfg` for the base `.git`. Under the mutant keyed on spelled text, refusal 11 comes once 512 pairs are charged.
+- **The `/dev/null` tests** assert `ConfigLocation::CharDevice` at the canonical `/dev/null` for the system and the global scope, since no Git answer names the system one.
 
 **Loops.** The visited set holds pairs of `(CanonicalPath of the file, CanonicalPath of the kernel-resolved base directory)`, a finite set, so a loop like M4's ends. Each new pair's listing is charged to its owner's budget (DD5), and a flood refuses with refusal 11. There is no depth cap (Q70).
 
@@ -298,9 +365,9 @@ Refusal 8's forms are decided from the raw values, as typed parses.
 - a `CanonicalPath`;
 - for refusal 5, a `MainWorktree` cause;
 - for refusal 7, an `EnvVar` and its value;
-- for refusal 10, a `Question` with its `Outcome`.
+- for refusal 10, a `Question` with its `Unanswered` cause (amended for Q87, Q88 and Q90). That cause is a closed enum: `Failed(ExitStatusKind)`, `Deadline`, `NotStarted(io::ErrorKind)`, `Unsettled(Unsettled)`, `ReadFailed(io::ErrorKind)`, `OverBound` or `Malformed(AnswerShape)`, with Git's first line as display text.
 
-`ArmRefusalKind` is fieldless, with `const ALL`, and `fn number(&self) -> u8` matches exhaustively.
+`ArmRefusalKind` is fieldless, with `const ALL` over eleven kinds, `Budget` among them, and `fn number(&self) -> u8` matches exhaustively (amended for Q92). `GitPinError::refusal_kind(&self) -> Option<ArmRefusalKind>` matches every variant with no wildcard. `Arm(r)` maps to its kind, and the three budget variants map to `Budget`. Decision 0164's map to `None`, since they have no number. So the guide's table and the corpus's layout check both take refusal 11 from `ALL`.
 
 **Decision 0164's refusals.** They become typed variants beside it: `PrimaryCommonDir`, `WorktreeConfigEnabled` and `UnresolvableEntry`, which replaces both `Refused { detail }` uses in `pins.rs` and the `UnusableGitFile` arm.
 
@@ -316,7 +383,7 @@ Refusal 8's forms are decided from the raw values, as typed parses.
 
 **The guide.** A doc-truth test holds the guide's refused-shapes table to `ArmRefusalKind::ALL`, number for number. So a refusal cannot land without its guide row, nor a row outlive its variant (ruling 5). The remedy text lives in the guide alone.
 
-**Order at arm.** The arm stops at the first refusal it meets, in this order:
+**Order at arm.** The arm stops at the first refusal it meets, in the order the close-check delta states (Q81), and a combined test, `GIT_DIR` beside a primary `commondir`, pins refusal 7 first:
 
 1. refusal 7, before any Git;
 2. decision 0164's;
@@ -325,6 +392,8 @@ Refusal 8's forms are decided from the raw values, as typed parses.
 5. 9 last, since it needs the whole record.
 
 Refusal 6 is decided after the walk, against the final scope, so the walk's order cannot change it (Q28).
+
+**Refusal 5's scope (amended for Q100).** `WorktreeList` is asked of the operated repository alone. The two checks of a main worktree that no entry names, and of the common directory's `core.worktree`, run only where the operated repository is a linked worktree, which `GitPins::resolve` knows from its common directory. The `gitdir` of every administration directory in scope is read wherever it lies. Positive tests hold the distinction: a plain nested clone, a submodule whose module `config` sets `core.worktree`, and a submodule operated from its own worktree each arm.
 
 ### DD11 — The engine: a refused arm launches nothing, by type
 
@@ -339,11 +408,20 @@ Refusal 6 is decided after the walk, against the final scope, so the walk's orde
 - `ArmedSpan` is a zero-sized proof with a private constructor in `heads.rs`. Only `Pinned` or `Unchecked(NoRepository)` produce it.
 - The functions that launch a seat body take it by value. For an effect that is `provisioned_body`; for a step, the step-body dispatch in `sequence.rs`.
 - So a launch path that skips the arm does not compile.
-- On `Err`, the caller parks through one function in `heads.rs`, `park_refused_arm`. It uses `Park::ruled`, before the attempt's start is journaled wherever the arm precedes it, with the refusal's typed evidence.
+- On `Err`, the caller takes one of two paths, chosen by where the journal stands (amended for Q93):
+  - **Before the attempt's start.** Dispatch arms the effect's span before `start_admitted` (`dispatch.rs:396-400`). There `park_refused_arm` in `heads.rs` parks by `Park::ruled`, with the refusal's typed evidence, which the relation admits before an effect starts.
+  - **After it.** A sequence step arms once its effect is in flight, where the relation refuses `RunParked`. There `settle_refused_step` appends `EffectIndeterminate` through `append_gate_defect`, its reason marked `GATE-CHANGED-TREE` with the `ArmRefused` evidence, as `settle_step_with_head` does for a refusal at close, and returns `StepVerdict::Ended`. The fold reads that settlement as the park (`fold/run.rs`). Any span that arms after its effect's start takes this path.
+  - **The test.** It drives a two-step sequence whose supplied Git program fails the arm's route questions once a marker file outside the checkout exists, which the first step's driver writes. The first step closes clean, since its close asks only the two data questions. The test asserts that no driver of the second step launched, and that replaying the journal folds to the park with the typed evidence. The scenario's former FIFO `.gitignore` is met at the first step's close, never at the second step's arm.
 
 **The panel span.** `PanelSpan::open_under` stops arming a second pin. It takes the active span's `PinnedCheckout`, so the carry reading routes through the one arm (ruling 5), and `arm_pinned_checkout_result` goes. That removes the only other arm path, and its coverage items (`carry/record.rs:149-152`).
 
-**Evidence.** `TreeEvidence` gains `ArmRefused { arm_refused: String, refusal: u8 }`, and `pin_error_evidence` matches every `GitPinError` variant without a wildcard.
+**Evidence (amended for Q94).** `TreeEvidence` gains `ArmRefused { arm_refused, cause }`. `arm_refused` is the canonical path, shown as the other variants show theirs. `cause` is a closed `ArmCause`, serialized only, like `TreeEvidence` itself:
+
+- `Refusal { refusal }`: a number from 1 to 11, `ArmRefusalKind::number`, with `variable` for refusal 7 (its name from the closed `GitEnvVar` table; its value is display text) and, for refusal 10, `question` (the closed `Question`'s name), `outcome` (the closed `Unanswered`'s name, with an exit code or signal number where it has one) and `diagnostic` (Git's first line, display text);
+- `Decision0164 { kind }`: `primary-commondir`, `worktree-config-enabled` or `unresolvable-entry`, never a number;
+- `Resolution { errno }`: an I/O error while the arm resolves the checkout, `NotFound` included, by its errno, never a `Debug` string.
+
+No reader parses it, as no reader parses the other variants. `pin_error_evidence` matches every `GitPinError` variant without a wildcard.
 
 **File budgets.** `arm_observation` moves from `dispatch.rs` (787 lines) to `heads.rs`, where span logic lives, so the park adds at most a call in `dispatch.rs` and `sequence.rs`.
 
@@ -353,8 +431,11 @@ Refusal 6 is decided after the walk, against the final scope, so the walk's orde
 
 - the operated `.git` entry as a mountpoint: a directory self-bound read-write, a gitfile read-only, and the git and common directories it names inside the worktree self-bound;
 - the read-only leaves `config`, `config.worktree`, `commondir`, `gitdir`, `info/` and `worktrees/*/{commondir,config.worktree,gitdir}`, each opened beneath its sealed source's handle (U8k);
-- U8k's refusal of a leaf that is a symlink;
-- the private store's mounts (decision 0138).
+- U8k's refusal of a leaf that is a symlink, which also meets the corpus's operated symlinked `info/` and `worktrees/<name>/commondir` (Q82);
+- the private store's mounts (decision 0138);
+- decision 0164's refusals at build, in every box, a span's or not, since the box is also built for `brokkr exec` and the doctor's probe, where no arm runs (amended for Q80):
+  - a primary `commondir`, read without Git;
+  - `extensions.worktreeConfig`, read by `config_file_enables_worktree_config`'s listing. That listing now runs through `ask_with` as `EngineQuestion::Decision0164`, under the deadline, so a FIFO an include names cannot hold the build. A result but a parsed answer refuses the build as `GitArmRefusal::ConfigUnanswered { path, cause: Unanswered }`, typed, in place of today's free-text `InvalidData`.
 
 **Fixed:** `--tmpfs hooks` only where `hooks` is a real directory, observed with no symlink on its path. There is no mount where `hooks` is absent or a symlink (D9; `workspace.rs:370`).
 
@@ -363,15 +444,17 @@ Refusal 6 is decided after the walk, against the final scope, so the walk's orde
 - `bind_modules`, `bind_nested_git_dir`'s nested use and `bind_nested_entry`;
 - `nested_git_mounts`, `discover_nested_git` and `MountRoots`;
 - `GitArmRefusal::NestedGitOutsideWorktree`;
-- the build's re-walk refusals 1, 2, 3, 5 and 6, and every Git question at build.
+- the build's re-walk refusals 1, 2, 3, 5 and 6, and every Git question of this class at build. Decision 0164's listing stays (Q80).
 
 Why:
 
 - **No reach.** The close records every nested route and refuses any change at both boundaries before any engine read (D12). The container boundary never had these pins.
 - **They broke ordinary work.** The module `config` pin turns boxed `git submodule update` into `fatal: could not set 'core.worktree'` (M2). The spec required that command to close clean in the box.
 - **They were the source of round 19's findings.** Three of the four box findings came from them (adversarial 3, correctness 2 and 3).
-- **A second home.** The re-walk re-decided, at every call, what the arm and the close already decide (ruling 5), at the cost of a walk, Git and a 120-second deadline per boxed call.
+- **A second home.** The re-walk re-decided, at every call, what the arm and the close already decide (ruling 5), at the cost of a walk, Git questions and a 120-second deadline per boxed call.
 - **The tree no longer steers a mount.** With them gone, every mount of this class comes from the sealed reach, so no seat-made symlink or entry can steer one.
+
+**A cost kept (amended for Q75).** The pins of `worktrees/*/{commondir,config.worktree,gitdir}` pin a stale worktree's administration directory too, so a boxed `git gc` cannot prune it, and exits 0 (item 67). The pins stay: they are decision 0164's, and they hold every sibling's `gitdir`. The close is clean, since the leaves are unchanged, and the guide names the cost with its remedy, `git worktree prune` outside the box. The in-box test asserts the host postcondition: the directory kept, its `gitdir` and `commondir` unchanged in bytes and inode.
 
 **Kept from D10, the two store refusals:**
 
@@ -410,22 +493,25 @@ They are decided by `Namespace::shows(&self, host: &CanonicalPath) -> bool`, one
 
 **The corpus.**
 
-- `enum Layout`, with `const ALL`, lives in `git/tests/corpus/`, split by responsibility:
+- `enum Layout`, with `const ALL`, lives in `crates/brokkr-hands/src/hands/git/corpus/`, under `#[cfg(any(test, feature = "test-support"))]` (amended for Q95). That is the crate's existing test-only feature, which no shipped build enables and the public-API snapshot does not take. `brokkr-runtime` enables it through a dev-dependency edge, `brokkr-hands = { workspace = true, features = ["test-support"] }`, as `brokkr-drivers` already does. So the pins' tests, the namespace tests and the `Engine::drive` tests share one `Layout`, one set of builders, one `expect` and one operation table, and no fixture is copied. The corpus is split by responsibility:
   - `ordinary.rs`, for the floor and the shapes beyond it;
   - `routes.rs`, for the route kinds;
-  - `refused.rs`, for one layout per refusal.
+  - `refused.rs`, for one layout per refusal;
+  - `operations.rs`, for the operation table (Q102).
 
-  `git/tests.rs` declares the modules and does not grow past its ceiling.
+  `git/tests.rs` does not grow past its ceiling.
 - Every builder takes a `GitEnvironment` with its own `HOME`, and never the runner's (ruling 9).
-- `fn expect(layout, boundary) -> Expect` is exhaustive, so adding a layout fails to compile until each instrument decides it. `Expect` is `Arms`, `RefusedAtArm(ArmRefusalKind)` or `BoxRefused(BoxRefusal)`.
-- A test asserts that every `ArmRefusalKind` but refusal 9 has a layout naming it.
+- `fn expect(layout, boundary) -> Expect` is exhaustive, so adding a layout fails to compile until each instrument decides it. `Expect` is `Arms`, `RefusedAtArm(ArmRefusalKind)` or `BoxRefused(BoxRefusal)`. `BoxRefusal` is `LeafIsSymlink(leaf)`, `StoreNotShown` or `AlternateNotShown`. Under the namespace box, `LeafIsSymlink` is the expectation of git-new-workdir, `repo`'s classic form, and the operated symlinked `info/` and `worktrees/<name>/commondir` layouts (amended for Q82).
+- `fn operations(layout, boundary) -> &'static [Operation]` is the one operation table (amended for Q102). Each `Operation` runs its command and asserts its host postcondition, never its exit alone. Beside a stale worktree, `git gc`'s postcondition is the administration directory gone unboxed, and kept in the box with its pinned leaves unchanged (Q75). `git worktree add` outside the checkout applies unboxed only.
+- A test asserts that every `ArmRefusalKind` but refusal 9 has a layout naming it, `Budget` among them (Q92).
 
 **Corpus additions this visit:**
 
 - a relative-paths linked worktree, and its first add's cost (Q68);
 - `GIT_CONFIG_SYSTEM=/dev/null` (Q71);
 - an unreadable `~/.gitconfig` and an unsearchable `~/.config/git` (Q69);
-- the include loop (Q70).
+- the include loop (Q70);
+- the analyze visit's (Q75 to Q103): the reported gitfile route's armable form, `mods` naming a directory outside the checkout (item 68, Q98); a module's `core.worktree` through the tracked symlink `w` (item 62, Q84); a symlinked `modules/` kept at its depth (item 63); an empty shared `init.templateDir` (Q76); refusal 7's newline form (Q89); refusal 8's command-scope form with its key in another case (Q91); `GIT_DIR` beside a primary `commondir` (Q81).
 
 **The census** (`git/tests/census.rs`, Linux; a missing `strace` fails it in CI) runs every `Expect::Arms` layout.
 
@@ -435,11 +521,18 @@ They are decided by `Namespace::shows(&self, host: &CanonicalPath) -> bool`, one
 - So a record kind added later is swept without a hand list.
 - If its duration on CI passes 12 minutes on a host, it moves to a CI job of its own, as the change already allows (`.github/workflows/ci.yml`).
 
-**Behaviour assertions** (`git/tests/git_behaviour.rs`) add M1's command-scope order and M2 to M5 to the measurement delta's list.
+**Behaviour assertions** (`git/tests/git_behaviour.rs`) add M1's command-scope order and M2 to M5 to the measurement delta's list, and items 62 to 68.
 
-**Ordinary work** runs through the pins (`git/tests/ordinary.rs`), through `Engine::drive` (`brokkr-runtime/src/engine/direction_tests.rs`, new), and in the box on Linux CI (`namespace/workspace/direction_box_tests.rs`, new). Boxed `git submodule update` is now among them (DD12).
+**Ordinary work** runs through the pins (`git/tests/ordinary.rs`), through `Engine::drive` (`brokkr-runtime/src/engine/direction_tests.rs`, new), and in the box on Linux CI (`namespace/workspace/direction_box_tests.rs`, new). Boxed `git submodule update` is now among them (DD12). Each iterates `operations` over the layouts whose `expect` is `Arms` for its boundary (Q102). So the in-box test runs, among others, the LFS-filtered add, the shallow deepen, the recursive update over initialized submodules and the commit in a plain nested clone, and asserts each command's exit, its host postcondition and a clean close.
 
-**Refusals.** Each refusal has a pins test and an `Engine::drive` test that asserts no marker, in `git/tests/refusals.rs` and `engine/arm_refusal_tests.rs`. Refusal 9 is tested through `decide_reported`.
+**The reported routes, in the box and on round 19's code (amended for Q98, Q101 and Q84).**
+
+- **Round 19's baseline** re-points only the symlink on the route: `mods`, in its armable form, naming a directory outside the checkout (item 68). On `d089a694b3` that close is clean. The case that also rewrites `lib/.git` is refused on both codes, so it is not the baseline.
+- **In the box, on Linux CI,** each intermediate component is changed: `mods` re-pointed, `x/y` replaced by a symlink on a gitfile's route and on a `commondir`'s, and `w` re-pointed on a module's `core.worktree` route. Each change succeeds, and the close refuses, naming the component.
+
+**The marker (amended for Q83).** `nested_symlinked_git_dir_change_refuses_for_work_and_gate_seats` and `nested_commondir_change_refuses_for_work_and_gate_seats` move to the armable variants of their layouts, the git directory and the mirror in an ignored directory. They check `lib/M`, and a positive control makes the check live: the test's own plain `git status` in the superproject, with no pin, then writes it. Each binds by the mutation that removes the close's comparison, under which `direction_changed` is missing.
+
+**Refusals.** Each refusal has a pins test and an `Engine::drive` test that asserts no marker, in `git/tests/refusals.rs` and `engine/arm_refusal_tests.rs`. Refusal 9 is tested through `decide_reported`. The box's decision-0164 refusals are tested at build, in a span's box and in `brokkr exec`'s (Q80).
 
 **Binding** (ruling 9). Every new test records the compiling mutation that removes its behaviour, and the failure it caused, in the change's evidence. Where only CI can run the test, its failure is recorded as pending until a run id exists.
 
@@ -458,7 +551,9 @@ Each of the 390 items is removed or covered. The gate is never lowered.
 
 **Made unrepresentable** by `BudgetOwner`, `Scope` without a fallback, and `SpanPin` without `Default`.
 
-**What remains, in `brokkr-core`, `brokkr-cli` and the rest of `brokkr-runtime`,** gets a test that asserts an exact value or variant, or loses code that cannot be reached. A guard kept for a state the types cannot rule out carries a removal-control test named in its comment (ruling 9). Exact coverage runs in CI only, and the evidence records it pending until its run id exists.
+**What remains, in `brokkr-core`, `brokkr-cli` and the rest of `brokkr-runtime`,** gets a test that asserts an exact value or variant, or loses code that cannot be reached. Exact coverage runs in CI only, and the evidence records it pending until its run id exists.
+
+**A guard left out (amended for Q96).** A guard left out because the gate would count it unreachable gets a comment at the omission. The comment names the removal-control test of the invariant that makes the guard unreachable, and that test binds by the mutation that breaks the invariant (ruling 9). Each such comment opens `guard omitted:`, so one check finds them all. Task 10.2 asserts that each names a test the suite lists, and that each such test's mutation is recorded.
 
 ### DD17 — The carried clarify items, Q68 to Q74
 
@@ -480,9 +575,47 @@ Each of the 390 items is removed or covered. The gate is never lowered.
 
 The review rates each, and the evidence names them.
 
+### DD19 — The analyze visit, Q75 to Q103
+
+The analyze visit read the change at `1b3bdbf599` and returned 29 findings with the result drift in specify. The specify phase's revision answers each in dependency order: the proposal and the deltas first, then this design, then the tasks. The proposal's Clarifications hold each answer in full. This table says where the design carries it.
+
+| Q | Finding | Rated | Carried in |
+|---|---|---|---|
+| Q75 | boxed-stale-worktree-prune | Medium | DD12's kept cost; DD15's host postcondition |
+| Q76 | empty-shared-template-value | Low | DD9: an empty shared value names no template directory; refusal 8 takes only a non-empty value |
+| Q77 | unreadable-location-mutation | Medium | DD9's bindings |
+| Q78 | include-loop-mutation-budget | Low | DD9's bindings; DD7's counting seam |
+| Q79 | nested-config-decision-amendment | Low | Migration Plan, decisions |
+| Q80 | box-owner-of-worktree-config-refusal | High | DD12's kept list; DD7's `Decision0164` question |
+| Q81 | arm-refusal-precedence | Low | DD10's order, stated once in the close-check delta |
+| Q82 | symlinked-leaf-corpus-expectation | Medium | DD12; DD15's `expect` |
+| Q83 | fsmonitor-removal-control-unreachable | Medium | DD15's marker |
+| Q84 | module-worktree-route-components | High | DD2's `NextStepFile::Worktree`; DD9's `core.worktree` routes; DD15 |
+| Q85 | admin-root-classification | Medium | DD4's `Scope` |
+| Q86 | data-question-invocation | Medium | DD7's two kinds of question |
+| Q87 | question-outcome-evidence | Medium | DD7's `Ran` and the launch |
+| Q88 | malformed-answer-refusal | Medium | DD7's `AnswerShape`; DD10's `Unanswered` |
+| Q89 | git-answer-framing | Medium | DD7's framing table; DD8's newline refusal |
+| Q90 | bounded-git-answer-truncation | High | DD7's whole answers |
+| Q91 | command-key-origin-case | Low | DD8's attribution by position |
+| Q92 | arm-refusal-kind-coverage | Low | DD10's eleven kinds and `refusal_kind` |
+| Q93 | sequence-step-refusal-transition | Medium | DD11's two paths, and its test |
+| Q94 | arm-refusal-evidence-shape | Medium | DD11's `ArmCause` |
+| Q95 | shared-corpus-visibility | Low | DD15's corpus under `test-support` |
+| Q96 | omitted-guard-control | Low | DD16's guard left out |
+| Q97 | green-build-refusal-dependency | Low | Migration Plan |
+| Q98 | round19-gitfile-baseline | Medium | DD15's reported routes |
+| Q99 | system-device-removal-control | Medium | DD9's bindings |
+| Q100 | worktree-list-scope | Medium | DD10's refusal 5 scope |
+| Q101 | boxed-intermediate-route-evidence | Medium | DD15's reported routes |
+| Q102 | ordinary-work-box-coverage | Medium | DD15's operation table |
+| Q103 | ratchet-invocations | Info | tasks 11.4 |
+
+The three Highs each name something the design lacked: a route component it did not record (Q84), a refusal of the box it seemed to drop (Q80), and an answer it did not read whole (Q90). Each answer closes the gap in the record before any code is written. The analyze visit flagged none as a security finding (decision 0109 ruling 2).
+
 ## Seams this design introduces
 
-- **`ask_with`** (DD7). A closure seam over a Git question's launch. It is one substitutable function, so no trait (ruling 2).
+- **`ask_with`** (DD7). A closure seam over a Git question's launch, with its `Limits`: the deadline and the answer bound. It is one substitutable function, so no trait (ruling 2).
 - **`GitEnvironment`** (DD8). Data, not a seam: the inherited environment and the Git program, which the engine captures at its edge and a test supplies.
 - **`MetadataReader`** stays, for the walk's race tests.
 
@@ -490,7 +623,9 @@ No other substitution point is added. The census and the sweep are test instrume
 
 ## What this design deliberately leaves out
 
-- Any nested-repository mount, and any refusal judged at box build except U8k's and D10's (DD12).
+- Any nested-repository mount, and any refusal judged at box build except decision 0164's, U8k's and D10's (DD12).
+- A `git var GIT_CONFIG_SYSTEM` question: the system location's record is asserted directly (Q99).
+- A bound per question kind: one answer bound of 64 MiB serves every question (Q90).
 - A depth cap on includes (DD9).
 - Remedy text in code (DD10).
 - A Brokkr parser of `GIT_CONFIG_PARAMETERS` or of Git's configuration syntax (DD8, D6).
@@ -506,22 +641,26 @@ No other substitution point is added. The census and the sweep are test instrume
 - [The per-file listing multiplies Git processes] → One per recorded regular configuration file, each charged to a budget (DD5). Measured questions take milliseconds (items 19 and 28).
 - [`Unreadable` hides a content change while a file stays unreadable] → Git cannot read it either under the engine's environment (M4). Any change of kind or readability refuses. Outside configuration locations, an unreadable file remains a refusal (DD3).
 - [The sweep exceeds 15 minutes on macOS] → It splits into its own job, and is never sampled further (D14).
+- [An answer over 64 MiB in a very large checkout] → Refusal 10 parks the run, naming the question. At this repository's measured density, 64 MiB holds about 600,000 index entries. The bound is a constant a later ruling may raise; it is never read as a shorter answer (Q90).
+- [The box's decision-0164 listing gains a deadline] → A FIFO an include names now refuses the build after 120 seconds, where it held it forever (Q80).
+- [A stale worktree's administration directory survives a boxed `git gc`] → The guide names the cost and its remedy, and the close is clean (Q75).
 - [File ceilings: `dispatch.rs` at 787 of 800] → `arm_observation` moves to `heads.rs` (DD11), and new tests go to new modules (DD15).
 - [Public API churn: `GitPinError`'s path fields become `CanonicalPath`] → `quality/public-api/brokkr-hands.txt` is regenerated with CI's pinned `cargo-public-api`, or recorded as pending.
 
 ## Migration Plan
 
 - **Code.** No stored data changes. Journals keep opaque `TreeEvidence` strings, and the new `ArmRefused` variant is added beside the old ones. No contract version is added.
-- **Order of the build, each step green:**
-  1. `route.rs`, `env.rs` and `ask.rs`, with their table and behaviour tests;
-  2. `config_record.rs`, `data.rs`, `budget.rs` and `close.rs` replacing the walker's records;
-  3. `refusal.rs`, and the pins' typed refusals;
-  4. the engine's `SpanPin`, the token and the park;
-  5. the box cut;
-  6. the corpus, the census and the sweep;
-  7. the coverage items.
-- **Decisions.** 0166, 0164 ruling 4 and 0165 rulings 2 and 4 are amended in place and stay `proposed` (D16). Ruling 2's amendment now removes the nested binds (DD12). No number is taken, and the guide and the security model follow.
-- **Operators.** A run over a refused layout now parks before its seat, not at the close. Boxed `git submodule update` now works.
+- **Order of the build, each step green (amended for Q97).** Each type lands in the increment of its first production consumer, and tests alone are no consumer (ruling 6):
+  1. `route.rs` and `refusal.rs`, consumed at once by `GitPins::resolve`, the walker and the nested walk. The resolver, `CanonicalPath`, the one gitfile parser, reader and I/O constructor replace their copies. `GitPinError` gains `Arm(ArmRefusal)` with refusal 1's variant, and decision 0164's typed variants replace `Refused { detail }`;
+  2. `env.rs` and `ask.rs`, consumed by every Git process the arm and the close run, and by decision 0164's two listings. `GitEnvironment` is captured at the engine's edge and carried by `TreeReads::Git`. Refusal 7's and refusal 10's variants land with their producers, `GitArmRefusal::ConfigUnanswered` with the box's listing, and `Launched::end` returns the `ExitStatus`;
+  3. `data.rs`, `budget.rs`, `config_record.rs`, `walk.rs`, `index.rs` and `close.rs`, replacing the walker's records. Refusals 2, 3, 6, 8 and 11's kind land with them, and `core.worktree` routes are recorded;
+  4. the check against Git: `decide_reported`, refusals 4, 5 and 9, `ArmRefusalKind::ALL` complete, and `refusal_kind`;
+  5. the engine's `SpanPin`, the token, the two park paths and `ArmCause`;
+  6. the box cut, the hooks rule and the store refusals;
+  7. the corpus's expectations and operation table, the census and the sweep;
+  8. the coverage items.
+- **Decisions.** 0166, 0164 ruling 4 and 0165 rulings 2 and 4 are amended in place and stay `proposed` (D16). Ruling 2's amendment now removes the nested binds (DD12), and 0164 ruling 4's box bullet loses `modules/*/config` with them (Q79). No number is taken, and the guide and the security model follow.
+- **Operators.** A run over a refused layout now parks before its seat, not at the close. Boxed `git submodule update` now works. A boxed `git gc` leaves a stale worktree's administration directory for `git worktree prune` outside the box (Q75).
 - **Rollback.** Revert the commits. No state outlives them.
 
 ## Open Questions

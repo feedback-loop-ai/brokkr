@@ -14,7 +14,8 @@ A relative value in a file that names the next step SHALL resolve from a base th
 - a gitfile's, the directory holding the `.git` entry;
 - a `commondir`'s, the git directory;
 - an alternates entry's, the object directory that holds `info/alternates`;
-- a linked worktree administration directory's `gitdir`'s, the administration directory (clarify Q68).
+- a linked worktree administration directory's `gitdir`'s, the administration directory (clarify Q68);
+- a `core.worktree` value's, the git directory, which Git enters before it applies the value (analyze Q84).
 
 Where the file is reached through a symlink, the base SHALL be taken where the link stands, never where its target lies. A file Git reads by two such paths SHALL be resolved from each, and each pair of a file and its base once, keyed on the file's canonical path and the base directory as the kernel resolves it, so an include loop ends (clarify Q70).
 
@@ -61,6 +62,13 @@ The class SHALL be the routes of every repository in scope and everything they r
 - **WHEN** a module git directory's configuration sets `core.worktree = ../../../lib`
 - **THEN** that path, resolved against the git directory, is a route, and every directory on it is a component in the class
 
+#### Scenario: A module's worktree route through a symlink (analyze Q84)
+
+- **WHEN** a tracked symlink `w` names the toplevel, the module git directory of `lib` sets `core.worktree = ../../../w/lib` and `core.hooksPath = .hk`, and after arm a seat re-points only `w` to `alt`, which holds `lib/.hk/post-commit`
+- **THEN** `w`, by its link, is a component of the module's worktree route, and the close refuses, naming the canonical `w`, though the module's `config` and `lib/.git` are unchanged
+- **AND** measured on Git 2.53.0, after that re-point Git in `lib` answered `alt/lib` as its toplevel, and `git commit` there ran `alt/lib/.hk/post-commit`
+- **AND** measured on Git 2.53.0, under a symlinked `.git/modules` naming a directory at another depth, the module's `core.worktree = ../../../lib` led from where its git directory lies, and every command in `lib` failed
+
 #### Scenario: A template directory a configuration names (clarify Q58)
 
 - **WHEN** the engine's global configuration sets `init.templateDir` to the absolute `tpl` in a superproject's worktree, which holds a `config` that sets `core.fsmonitor` and an executable `hooks/post-checkout`
@@ -86,7 +94,7 @@ The engine's environment SHALL be the Git the engine runs and its process enviro
 
 No other variable whose name begins `GIT_` is part of it. Six such variables name where Git takes a repository's direction besides configuration: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_TEMPLATE_DIR`. The operator's plain Git under any of them takes direction the class does not resolve, so the process environment Brokkr runs under SHALL refuse the arm where it sets one, to any value (`git-direction-close-check`, refusal 7, clarify Q63). That environment SHALL be judged before the arm reduces it to the engine's environment, which keeps none of the six (clarify Q72). Every other `GIT_` variable names configuration recorded here, or no direction (item 4).
 
-Each of `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` that the environment sets to a non-empty value SHALL be an absolute path with no `.` or `..` component, or the arm refuses. An empty or unset value SHALL name what Git names:
+Each of `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` that the environment sets to a non-empty value SHALL be an absolute path with no `.` or `..` component and no newline, or the arm refuses. `git var` prints each global location on a line of its own, so a newline in one could not be told from two locations (analyze Q89). An empty or unset value SHALL name what Git names:
 
 - an empty `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` names no location for its scope;
 - an empty `XDG_CONFIG_HOME` is read as unset;
@@ -100,6 +108,12 @@ A template directory SHALL be a directory named by an `init.templateDir` of the 
 A hooks directory SHALL be the default `hooks` of each git directory in scope, and every directory a `core.hooksPath` value names in a configuration file of a repository with a region, whatever the condition of the include that names the file (clarify Q61). Git takes a `core.hooksPath` from a conditionally included file once its condition holds, and an `onbranch:` condition follows HEAD, which ordinary work changes. A value that is absolute, or under `~/` with `HOME` set, names that path. A relative one names the path it gives beneath the toplevel of each repository with a region that reads it, as Git resolves it. Each such directory SHALL be in the class, present or absent, wherever it lies, and walked whole. A value in any other form, an empty one among them, refuses the arm (`git-direction-close-check`, refusal 8).
 
 Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a condition on the existence of the path after it (clarify Q61). While that path is absent, Git takes the default hooks directory for the first. For the second, it reads the value whole as a path relative to where it creates a repository. A `core.hooksPath` value, or an `init.templateDir` of the shared configuration, that carries the prefix SHALL refuse the arm (refusal 8), and no rule SHALL hold its condition. An include key and `core.worktree` read the prefix as part of a literal path, and the class holds them as written.
+
+#### Scenario: An empty template value names none (analyze Q76)
+
+- **WHEN** the engine's global configuration sets `init.templateDir` to an empty value
+- **THEN** the arm records no template directory on its account, refuses nothing, and arms
+- **AND** measured on Git 2.53.0, under an empty value Git copied nothing into a repository it created, the installation's templates included
 
 #### Scenario: A global configuration location with no file (clarify Q1)
 
@@ -191,14 +205,14 @@ The class SHALL support these layouts, the commission's ordinary layouts, as the
   - git-lfs;
   - linked worktrees whose worktrees lie outside the checkout, of a repository whose main worktree Git names or that is bare: the operated repository as one of them, and a linked worktree's submodule, with or without a private common store (decision 0138). A linked worktree of a repository whose main worktree nothing names, or whose common directory's `config` sets `core.worktree`, refuses the arm (`git-direction-close-check`, clarify Q54, Q57);
   - a shared hooks directory, by an absolute or relative `core.hooksPath` or a symlinked `.git/hooks`;
-  - `git gc`.
+  - `git gc`. In the namespace box, a stale worktree's administration directory stays: the box pins its leaves, so Git cannot remove it, and `git gc` exits 0 and closes clean (`git-direction-box`, analyze Q75).
 - **Unboxed and under the container boundary:** git-new-workdir, and Android `repo` in its classic form, whose `.git` directory symlinks `objects`, `refs` and the rest, and its current form, whose `.git` is a symlink into `.repo/projects/`. The namespace box refuses them at build, typed and naming the path (`git-direction-box`). It refuses git-new-workdir and `repo`'s classic form by the refusal of a symlinked `config` it has made since before round 17. It refuses `repo`'s current form by this change's refusal of an operated git directory whose `objects` or `refs` names a store no mount of the box shows.
 
 A shape SHALL refuse the arm exactly when it gives Git a route the class's general rules cannot hold, that is, when the arm finds one of the refusals `git-direction-close-check` lists. The arm then refuses, typed, naming its canonical path, and no seat SHALL run over it. Every other shape SHALL be supported by the general rules alone: each route it gives Git is recorded at arm and compared at close. The namespace box's refusals of what it cannot serve stand beside these, under that boundary alone (`git-direction-box`). The class SHALL add no rule that holds one shape alone, and a shape those rules cannot hold is refused instead. Beyond the floor, the shapes the general rules hold include:
 
 - a plain nested clone;
 - configuration includes, a hooks directory a conditional include names (clarify Q61), a configured template directory (clarify Q58), and alternates;
-- a symlinked `modules/` or `info/`;
+- a symlinked `modules/` or `info/`. The namespace box refuses an operated repository's symlinked `info/` at build, as it refuses every pinned leaf that is a symlink (`git-direction-box`, analyze Q82);
 - a git directory beneath `.git/objects/` that a nested gitfile names;
 - a nested `.git` symlink, or a nested `commondir`, naming a git directory in a directory Git ignores;
 - a repository whose git directory lies apart from its worktree, as `git clone --separate-git-dir` makes it, operated from that worktree; a bare repository's linked worktree; and a submodule operated from its own worktree (clarify Q54);
@@ -428,7 +442,7 @@ It SHALL supersede its own ruling 2 where it claimed a pinned link and a refusal
 
 Decisions 0164 and 0165 SHALL be amended in place where they say otherwise. Each amendment says so and names decision 0166, both keep `proposed`, and decision 0164 ruling 4 keeps verbatim the operator's words of 2026-12-15 it opens with. The amendments:
 
-- decision 0164 ruling 4's box bullet: the default `hooks` gets a tmpfs only where it is a directory and not a symlink;
+- decision 0164 ruling 4's box bullet: the default `hooks` gets a tmpfs only where it is a directory and not a symlink, and `modules/*/config` leaves its list of read-only binds, since the box binds no nested repository (analyze Q79);
 - decision 0165 ruling 2: the box binds no nested repository, whose direction the close check holds at both boundaries (design DD12);
 - decision 0165 ruling 4: a symlink entry records its link bytes, and what it names is recorded in its own right, a regular file by its digest and executable bit, never its inode.
 
@@ -443,8 +457,9 @@ The decision index row, the direction paragraph of `docs/guides/journal-and-veri
 - a directory only the operator's global or configured excludes ignore is walked, so a repository a tool makes there parks;
 - a Git question that reaches its deadline of 120 seconds parks the run, and so does a Git program that cannot start in a repository;
 - a Git older than 2.42 skips the arm's check of the global locations;
-- the namespace box refuses git-new-workdir and `repo` checkouts at build; boxed support is a follow-up;
+- the namespace box refuses git-new-workdir and `repo` checkouts at build, and any operated repository whose pinned leaf is a symlink, such as a symlinked `.git/info` (analyze Q82); boxed support is a follow-up;
 - the namespace box pins the operated repository alone, so a boxed change to a nested repository's direction succeeds and is refused at the span's close (design DD12);
+- in the namespace box, `git gc` cannot prune a stale worktree's administration directory, whose leaves the box pins, and exits 0; the remedy is `git worktree prune` outside the box (analyze Q75);
 - a seat's initialization of a submodule the operator left uninitialized parks, and the remedy is to run `git submodule update --init --recursive` before the run for every submodule a commission needs (clarify Q56);
 - a linked worktree of a repository whose main worktree nothing names parks every run, a realm's queued runs included, until the git directory moves into the main worktree or the main worktree is operated (clarify Q54);
 - so does a linked worktree whose common directory's `config` sets `core.worktree`, until that key is unset or the main worktree is operated (clarify Q57);
@@ -469,4 +484,5 @@ This round SHALL take no new decision number.
 
 - **WHEN** this change lands
 - **THEN** decision 0164 ruling 4 and decision 0165 rulings 2 and 4 each carry, in place, an amendment that names decision 0166 and states the rule above
+- **AND** decision 0164 ruling 4's box bullet no longer lists `modules/*/config` among the paths the box binds read-only (analyze Q79)
 - **AND** decision 0164 ruling 4 still opens with the operator's words of 2026-12-15, and both decisions keep `proposed`
