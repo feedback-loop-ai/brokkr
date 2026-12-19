@@ -8,6 +8,15 @@ A repository's direction SHALL be what Git takes from the filesystem to decide, 
 - every component of every path it resolves on the way: each directory by its identity, and each symlink by its link, with what the link names as the route's next component;
 - every file whose bytes name the next step: a gitfile, a `commondir` file, an `objects/info/alternates` file, and a configuration file that sets `core.worktree`, `core.hooksPath`, `include.path`, `includeIf.<condition>.path` or `init.templateDir`.
 
+A relative value in a file that names the next step SHALL resolve from a base that the path Git read the file by fixes, as the kernel resolves the result (clarify Q65):
+
+- an include's base is the directory of the path Git opened the including file by;
+- a gitfile's, the directory holding the `.git` entry;
+- a `commondir`'s, the git directory;
+- an alternates entry's, the object directory that holds `info/alternates`.
+
+Where the file is reached through a symlink, the base SHALL be taken where the link stands, never where its target lies. A file Git reads by two such paths SHALL be resolved from each, and each pair of a file and its base once, so an include loop ends.
+
 The class SHALL be the routes of every repository in scope and everything they reach. It SHALL be closed in two ways, and never by a list of direction files:
 
 - **Recorded and refused.** Each span's arm records every route and everything it reaches. At the span's close, before any engine read, any change refuses, typed, naming the canonical path (`git-direction-close-check`). Only the data Git writes in ordinary work is exempt, by name.
@@ -30,7 +39,7 @@ The class SHALL be the routes of every repository in scope and everything they r
 
 - **WHEN** a configuration file Git reads for the repository sets `include.path = ../tools/git.config` and `core.hooksPath = .githooks`
 - **THEN** `tools/git.config`, and the `.githooks` directory with every entry in it, are in the class
-- **AND** each relative path resolves as Git resolves it: an include against the including file's directory, a hooks path against the worktree's toplevel
+- **AND** each relative path resolves as Git resolves it: an include from the directory of the path Git opened the including file by, a hooks path from the worktree's toplevel
 - **AND** measured on Git 2.53.0, a plain `git status` runs a `core.fsmonitor` the included file sets, and a `post-index-change` hook in `.githooks`, from the toplevel and from a subdirectory alike
 
 #### Scenario: A file a condition may include
@@ -38,6 +47,13 @@ The class SHALL be the routes of every repository in scope and everything they r
 - **WHEN** a configuration file sets `includeIf.onbranch:feat/**.path`, or `includeIf` with any other condition
 - **THEN** the file it names is in the class whatever the condition answers, and so is every file that file includes in turn
 - **AND** measured on Git 2.53.0, `git config --list --show-origin` lists the inactive key with its origin, and a `core.fsmonitor` the file sets runs on `git status` once HEAD names a matching branch, and not before
+
+#### Scenario: A relative include in a file reached through a symlink (clarify Q65)
+
+- **WHEN** `.git/config` includes `../conf/main.cfg`, a symlink to `../vendor/main.cfg` that sets `includeIf.onbranch:feat/**.path = feat.cfg`, while HEAD names `main`
+- **THEN** `conf/feat.cfg` is in the class, present or absent, found from the directory of the path Git opened `main.cfg` by, and `vendor/feat.cfg` is on no route
+- **AND** a seat that writes `conf/feat.cfg` and switches HEAD to `feat/x` is refused at close, naming the canonical `conf/feat.cfg`
+- **AND** measured on Git 2.53.0, after `git switch -c feat/x` Git read `conf/feat.cfg` and ran its `core.fsmonitor`, and never read `vendor/feat.cfg`
 
 #### Scenario: The worktree a configuration names
 
@@ -66,6 +82,8 @@ The engine's environment SHALL be the Git the engine runs and its process enviro
 - `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`;
 - the command scope it carries: `GIT_CONFIG_COUNT` with each `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` below it, and `GIT_CONFIG_PARAMETERS`;
 - every variable whose name does not begin `GIT_`.
+
+No other variable whose name begins `GIT_` is part of it. Six such variables name where Git takes a repository's direction besides configuration: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_TEMPLATE_DIR`. The operator's plain Git under any of them takes direction the class does not resolve, so a process environment that sets one, to any value, SHALL refuse the arm (`git-direction-close-check`, refusal 7, clarify Q63). Every other `GIT_` variable names configuration recorded here, or no direction (item 4).
 
 Each of `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` that the environment sets to a non-empty value SHALL be an absolute path with no `.` or `..` component, or the arm refuses. An empty or unset value SHALL name what Git names:
 
@@ -182,7 +200,8 @@ A shape SHALL refuse the arm exactly when it gives Git a route the class's gener
 - a symlinked `modules/` or `info/`;
 - a git directory beneath `.git/objects/` that a nested gitfile names;
 - a nested `.git` symlink, or a nested `commondir`, naming a git directory in a directory Git ignores;
-- a repository whose git directory lies apart from its worktree, as `git clone --separate-git-dir` makes it, operated from that worktree; a bare repository's linked worktree; and a submodule operated from its own worktree (clarify Q54).
+- a repository whose git directory lies apart from its worktree, as `git clone --separate-git-dir` makes it, operated from that worktree; a bare repository's linked worktree; and a submodule operated from its own worktree (clarify Q54);
+- a configuration file, gitfile, `commondir` or alternates file reached through a symlink, its relative values taking their base from where the link stands (clarify Q65), and a global or system location that is `/dev/null` (clarify Q64).
 
 The measurement's corpus tests each of these (`git-direction-measurement`). A shape a seat makes during a span SHALL refuse at that span's close, as a change or an addition, and at the next arm. The guide SHALL name each refused shape with its remedy.
 
@@ -331,12 +350,12 @@ The class SHALL leave out exactly the following, and decision 0166 SHALL name ea
 2. **Data Git reads from the worktree, and attribute and ignore rules of every scope:** `.gitignore`, `.gitattributes`, `.mailmap`, `.gitmodules`, and the global and system attributes and excludes files. They select among programs the configuration names, and name none themselves. `.gitmodules` names URLs, paths and names: a URL fetches objects, a path is walked content, and a name selects a directory beneath a recorded `modules/`. Git ignores a name that would leave it, and refuses an `update = !command` taken from `.gitmodules`.
 3. **What a seat writes into the object and ref stores Git uses, and `shallow`.** Committing writes both stores, and `git fetch --deepen` rewrites `shallow`. The class fixes which stores Git uses, not their content. The engine's reads pin `core.useReplaceRefs=false`, and `info/grafts` stays recorded, since no ordinary command writes it.
 4. **The operator's environment:**
-   - its variables, and the command scope's values;
-   - the Git installation's programs and its own templates, which no configuration names (clarify Q58);
+   - its variables, and the command scope's values. Of Git's own variables, the six that name where Git takes a repository's direction besides configuration refuse the arm instead (`git-direction-close-check`, refusal 7, clarify Q63). Every other one names configuration the class records, or no direction;
+   - the Git installation the environment runs, wherever `PATH` and `GIT_EXEC_PATH` find it: its programs, and its own templates, which no configuration names (clarify Q58);
    - the installation's own system location where `GIT_CONFIG_SYSTEM` does not move it and no file is there;
    - configuration Git reads only under another environment.
 
-   Under the namespace box a seat writes none of these. Under the container boundary, a seat that can write the installation can replace Git itself, which decision 0142 leaves to the outer container. Every file Git reads under the engine's environment, and every location that environment names, is in the class wherever it lies.
+   Under the namespace box a seat writes none of these, unless the operator installed the Git the engine runs where the box shows the seat writable. That hands the seat Git itself, which is no route of Git's direction. Under the container boundary, a seat that can write the installation can replace Git itself, which decision 0142 leaves to the outer container. Every file Git reads under the engine's environment, and every location that environment names, is in the class wherever it lies, or refuses the arm.
 5. **Discovery started from a directory the walk does not enter,** other than one the arm refuses:
    - a directory Git ignores in its region that holds no tracked path and was not in the span's scope at arm, one made again after an earlier span removed it included;
    - a directory beneath a `.git` entry, reached by its own path;
@@ -429,6 +448,8 @@ The decision index row, the direction paragraph of `docs/guides/journal-and-veri
 - so does a linked worktree whose common directory's `config` sets `core.worktree`, until that key is unset or the main worktree is operated (clarify Q57);
 - a configured template directory is recorded, so an edit of it during a span parks. A relative `init.templateDir` parks every run until it is spelled absolute or under `~/` (clarify Q58);
 - a `core.hooksPath` or an `init.templateDir` that carries the `:(optional)` prefix, and an empty `core.hooksPath`, park every run until they are spelled without the prefix, or removed. A hooks directory a conditional include names is recorded whatever the condition, so an edit of it during a span parks (clarify Q61);
+- an engine environment that sets `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` or `GIT_TEMPLATE_DIR` parks every run until it is unset, and a template directory is then named by `init.templateDir` (clarify Q63);
+- the namespace box refuses an operated repository whose alternates name an object directory no mount shows, until a declared read-only bind shows it or `git repack -a -d` frees the repository of it (clarify Q66);
 - the class claims nothing for a span whose attempt's end could not be proven.
 
 This round SHALL take no new decision number.

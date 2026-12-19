@@ -15,10 +15,10 @@ At each span's arm, the direction manifest SHALL record the following, for every
   - a directory in that content, by its presence, with each entry beneath it in its own right;
   - a symlink whose name is not on the data list, by its link, with its target walked in the scope that name has in place: `modules` and `worktrees` as those containers, `info` as `info/`, any other name whole.
 - **Every hooks directory and template directory in scope** (`git-direction-class`): walked whole, or recorded absent. A hooks directory a `core.hooksPath` value names SHALL be recorded whatever the condition of the include that names its file (clarify Q61). A template directory SHALL be walked as a git directory's content is, with no name taken as data (clarify Q58).
-- **Every configuration file and location of `git-direction-class`,** present or absent, with its route. The include keys and `core.hooksPath` keys of each recorded configuration file, and the `init.templateDir` keys of the shared configuration, SHALL be found by Git's own listing of each file's keys, with their raw values, so no second parser of Git's configuration syntax exists (clarify Q61). Each file, hooks directory or template directory they name SHALL be recorded in turn.
+- **Every configuration file and location of `git-direction-class`,** present or absent, with its route, each by the identity of its type. The include keys and `core.hooksPath` keys of each recorded configuration file that is a regular file, and the `init.templateDir` keys of the shared configuration, SHALL be found by Git's own listing of that file's keys, with their raw values, so no second parser of Git's configuration syntax exists (clarify Q61, Q64). Every other recorded location names no keys. Each file, hooks directory or template directory they name SHALL be recorded in turn.
 - **The walk's scope:** the directories the arm's walk entered, kept for the close and counted as no record.
 
-A route SHALL resolve as the kernel resolves the path Git spells: component by component, following each symlink where it stands, and `..` against the directory actually reached, never lexically. Only a span's arm SHALL record the manifest, and only its close SHALL check it (decision 0165).
+A route SHALL resolve as the kernel resolves the path Git spells: component by component, following each symlink where it stands, and `..` against the directory actually reached, never lexically. Git takes a relative value's base from the path it read the file by, where a symlink on it stands and never where its target lies (`git-direction-class`, clarify Q65). Only a span's arm SHALL record the manifest, and only its close SHALL check it (decision 0165).
 
 #### Scenario: The route of a submodule's gitfile
 
@@ -35,12 +35,28 @@ A route SHALL resolve as the kernel resolves the path Git spells: component by c
 
 - **WHEN** a configuration file includes a path that does not exist, or a `core.hooksPath` names one
 - **THEN** the manifest records that path as absent, so a seat that creates it changes a recorded object
+- **AND** the arm asks Git for no keys of that path (clarify Q64)
 
 #### Scenario: A dotfile-managed global configuration
 
 - **WHEN** the engine's `$HOME/.gitconfig` is a symlink to `$HOME/dotfiles/gitconfig`
 - **THEN** the manifest records the link, and the target by its digest in its own right
 - **AND** a change to the target refuses at close naming the target's canonical path, and a re-point refuses naming the link
+- **AND** where the target sets `include.path = extra.cfg`, the manifest records `$HOME/extra.cfg`, from the link's directory, and not `$HOME/dotfiles/extra.cfg`, as measured on Git 2.53.0 (clarify Q65)
+
+#### Scenario: A git-new-workdir checkout's shared configuration with a relative include (clarify Q65)
+
+- **WHEN** a git-new-workdir checkout `wd` arms, its `.git/config` a symlink to `orig/.git/config`, which sets `include.path = ../tools/x.cfg`
+- **THEN** the manifest records `wd/tools/x.cfg`, the file Git reads in `wd`, and not `orig/tools/x.cfg`
+- **AND** a seat's change to `wd/tools/x.cfg` is refused at close, naming it, and under a mutation that resolves the include from the symlink target's place, that close is clean, so the test fails
+- **AND** measured on Git 2.53.0, `git config --show-origin` in `wd` gave `file:.git/../tools/x.cfg` with `wd/tools/x.cfg`'s value
+
+#### Scenario: A relative value in a symlinked gitfile, `commondir` or alternates file (clarify Q65)
+
+- **WHEN** `lib/.git` is a symlink to `d1/d2/gf`, which holds `gitdir: ../real`; or a linked worktree's `commondir` is a symlink to `aux/a/b/cd`, which holds `../..`; or `objects/info/alternates` is a symlink to `aux/p/q/alt`, which holds a relative entry
+- **THEN** the manifest resolves the gitfile's target from `lib`, the `commondir` from the administration directory, and the entry from the object directory, and records `real`, the repository's `.git` and the mirror's object directory, each with its route, and the arm refuses nothing on their account
+- **AND** under a mutation that resolves from each symlink target's place, the arm records directories Git never reads, refusal 9 refuses, and the test fails
+- **AND** measured on Git 2.53.0, Git answered `real` in `lib` and the repository's `.git` as the common directory, and `git count-objects -v` reported the mirror reached from the object directory
 
 #### Scenario: A global location created after arm (clarify Q1, Q22)
 
@@ -90,9 +106,11 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
 4. a nested repository whose worktree, by Git's answer from the directory holding its entry, is not that directory — the entry;
 5. a worktree Git names, other than the operated toplevel, that lies inside the checkout, whether it exists or not (ruling 1) — the worktree; or the main worktree of an operated linked worktree that Git's main entry does not name, as the paragraph after this list states — the common directory, or the common directory's `config` where it sets `core.worktree`;
 6. a symlink in a directory the walk enters, other than a `.git` entry, that names a directory inside the checkout which the walk does not enter, whether Git ignores the symlink or not — the symlink;
-7. a location variable of the engine's environment that is relative or holds a `.` or `..` component — the variable and its value;
+7. a variable of the engine's environment the class does not resolve — the variable and its value:
+   - a location variable that is relative or holds a `.` or `..` component;
+   - set to any value, one of the six that name where Git takes a repository's direction besides configuration: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_TEMPLATE_DIR` (clarify Q63);
 8. a route value of configuration in a form the class does not resolve — the file that sets it, or the command scope's variable that carries it:
-   - an include path in any form but absolute, relative to the including file's directory, or under `~/` with `HOME` set, such as `~user/` or `%(prefix)/`. One that begins `:(optional)` is relative, since Git reads the prefix as part of the path (clarify Q61);
+   - an include path in any form but absolute, relative, or under `~/` with `HOME` set, such as `~user/` or `%(prefix)/`. A relative one resolves from the directory of the path Git opened the including file by (clarify Q65). One that begins `:(optional)` is relative, since Git reads the prefix as part of the path (clarify Q61);
    - a `core.hooksPath` in any form but absolute, relative and not empty, or under `~/` with `HOME` set, such as an empty value, `~user/` or `%(prefix)/` (clarify Q61);
    - an `init.templateDir` of the shared configuration in any form but absolute or under `~/` with `HOME` set, a relative one included (clarify Q58);
    - a `core.hooksPath`, or an `init.templateDir` of the shared configuration, that carries the `:(optional)` prefix, which Git reads as a condition on the existence of the path after it (clarify Q61);
@@ -199,6 +217,20 @@ Decision 0164's refusals keep their own variants, and are checked first: a prima
 - **WHEN** the engine's environment sets `GIT_CONFIG_GLOBAL` to `<d>/a/../g.cfg`, or `GIT_CONFIG_SYSTEM` to `<d>/a/../s.cfg`, where `<d>/a` is a symlink to `<d>/other/deep`
 - **THEN** the arm refuses with refusal 7
 - **AND** measured on Git 2.53.0, `git status` read `<d>/other/g.cfg` while `git var GIT_CONFIG_GLOBAL` named `<d>/g.cfg`, and read `<d>/s.cfg` for the system value, lexically
+
+#### Scenario: A template directory the environment names (clarify Q63)
+
+- **WHEN** the engine's environment sets `GIT_TEMPLATE_DIR` to the absolute `tpl` in a superproject's worktree, which holds a `config` that sets `core.fsmonitor` and an executable `hooks/post-checkout`, and the submodule `lib` is uninitialized
+- **THEN** the arm refuses with refusal 7, naming `GIT_TEMPLATE_DIR` and its value, before it asks Git anything, and no seat of the span runs
+- **AND** it refuses so for an empty or a relative value, and beside a global `init.templateDir` naming another directory
+- **AND** on `d089a694b3`'s code the span arms, and a seat that writes `tpl/hooks/post-checkout` closes clean, while the operator's next `git submodule update --init` runs it
+- **AND** measured on Git 2.53.0, `git submodule update --init` copied both into `.git/modules/lib` and ran the hook, and the superproject's next `git status` ran the fsmonitor in `lib`. The variable won over a global `init.templateDir`, and neither `git config --list --show-origin` nor `git var -l` named it
+
+#### Scenario: The other variables that name direction (clarify Q63)
+
+- **WHEN** the engine's environment sets `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY` or `GIT_ALTERNATE_OBJECT_DIRECTORIES`, to any value
+- **THEN** the arm refuses with refusal 7, naming the variable and its value, before it asks Git anything
+- **AND** measured on Git 2.53.0, under each the operator's plain Git took the git directory, toplevel, common directory and its `config`, object directory or alternate the variable named, and under `GIT_DIR` its `git status` ran the `core.fsmonitor` of the repository the variable named
 
 #### Scenario: A relative template directory (clarify Q58)
 
@@ -468,7 +500,15 @@ It SHALL ask as the operator's plain Git would run there:
 - with the program-running keys of decision 0164 ruling 4 pinned off, except `core.hooksPath`, which is a question asked;
 - only through commands that run no hook: `git rev-parse`, `git config`, `git var`, `git version`, `git count-objects` and `git worktree list`.
 
-Its configuration question SHALL list each recorded configuration file's keys by that file alone, with their raw values, and the command scope's keys by their origin `command line:` (clarify Q61). A listing of the repository's configuration would omit the keys of a file whose include's condition does not hold at arm. A listing of resolved values would hide a value the `:(optional)` prefix guards, since Git gives none while the path after it is absent.
+Its configuration question SHALL list the keys of each recorded configuration file that is a regular file by that file alone, with their raw values, and the command scope's keys by their origin `command line:` (clarify Q61). A listing of the repository's configuration would omit the keys of a file whose include's condition does not hold at arm. A listing of resolved values would hide a value the `:(optional)` prefix guards, since Git gives none while the path after it is absent.
+
+It SHALL list such a file by its canonical path, and SHALL ask nothing of any other recorded location, which names no keys (clarify Q64):
+
+- an absent one, by its own path or behind a dangling symlink, which Git skips;
+- a directory, a socket or a FIFO, on which Git's own reading fails or blocks. Where Git reads one at arm, the route questions refuse with refusal 10. An inactive include of one is recorded by its type, and arms;
+- a character device, such as `GIT_CONFIG_GLOBAL=/dev/null`, whose bytes Git reads, `/dev/null`'s as empty.
+
+Each is recorded by its type, so a seat that puts anything else there is refused at close.
 
 The destinations SHALL be exactly these answers:
 
@@ -528,11 +568,38 @@ The arm SHALL observe first and decide after (decision 0071 ruling 10). It recor
 - **THEN** the arm records `.githooks` in the operated worktree, and asks nothing of the sibling's administration directory, which is held and recorded with the common directory
 - **AND** measured on Git 2.53.0, `git rev-parse --git-path hooks` answered `.githooks` in both worktrees
 
-#### Scenario: The variables the arm keeps (clarify Q30)
+#### Scenario: The variables the arm keeps (clarify Q30, Q63)
 
-- **WHEN** the engine's process environment sets `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_COUNT` with its pairs, and `GIT_CONFIG_PARAMETERS`
-- **THEN** the arm's questions run with the command scope's variables, and without `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`
-- **AND** one test pins the exact set of `GIT_` variables the arm keeps
+- **WHEN** the engine's process environment sets `GIT_INDEX_FILE`, `GIT_EXEC_PATH`, `GIT_CONFIG_COUNT` with its pairs, and `GIT_CONFIG_PARAMETERS`, as a commit's hook inherits the first two from Git
+- **THEN** the arm's questions run with the command scope's variables, and without `GIT_INDEX_FILE` and `GIT_EXEC_PATH`, and the arm refuses nothing on their account
+- **AND** where it also sets `GIT_DIR` or `GIT_WORK_TREE`, the arm refuses with refusal 7 before it asks Git anything
+- **AND** one test pins the exact set of `GIT_` variables the arm keeps, and the six it refuses
+
+#### Scenario: Recorded configuration files that are absent (clarify Q64)
+
+- **WHEN** neither global location exists, an `include.path` names an absent file, `GIT_CONFIG_SYSTEM` names another, or `~/.gitconfig` is a symlink to an absent `dotfiles/gitconfig`
+- **THEN** the arm asks Git for none of their keys, records each as absent at its canonical form, and refuses nothing on their account
+- **AND** measured on Git 2.53.0, `git config --file <absent> --list` exited 128, while Git's own reading skipped an absent location and a dangling symlink
+
+#### Scenario: A global location that is `/dev/null` (clarify Q64)
+
+- **WHEN** the engine's environment sets `GIT_CONFIG_GLOBAL=/dev/null`
+- **THEN** the arm records that location as a character device, asks Git for none of its keys, and arms
+- **AND** `git var GIT_CONFIG_GLOBAL` names `/dev/null`, which the record holds, so refusal 9 does not apply
+- **AND** measured on Git 2.53.0, Git read `/dev/null` as empty, and `git config --file /dev/null --list` exited 0 with nothing
+
+#### Scenario: A directory, a socket or a FIFO where Git reads configuration (clarify Q64)
+
+- **WHEN** `GIT_CONFIG_GLOBAL`, or an `include.path` whose include applies, names a directory, a socket or a FIFO
+- **THEN** the arm asks Git for none of its keys, its route question for the repository fails or reaches its deadline, and it refuses with refusal 10, and no seat runs
+- **AND** measured on Git 2.53.0, every command there exited 128 for a directory or a socket, and blocked on a FIFO until a 3-second `timeout` killed it
+
+#### Scenario: A directory, a socket or a FIFO an inactive include names (clarify Q64)
+
+- **WHEN** `.git/config` sets `includeIf.onbranch:feat/**.path` to a directory, a socket or a FIFO while HEAD names `main`
+- **THEN** the arm records it by its type, asks Git for none of its keys, and arms
+- **AND** a seat that puts a regular file there is refused at close, naming it
+- **AND** measured on Git 2.53.0, `git status` exited 0 on `main`
 
 ### Requirement: Data Git writes in ordinary work is skipped by its name, a symlink included
 

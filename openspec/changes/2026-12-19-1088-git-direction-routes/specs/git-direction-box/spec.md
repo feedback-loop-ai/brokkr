@@ -134,10 +134,10 @@ The box SHALL neither bind nor refuse a git directory, gitfile or default hooks 
 - the common directory's mount, where the box makes one;
 - every declared bind of mode `rw`.
 
-An overlay's writes go to its upper layer, not to the host, so an overlay is not a writable host path. An object of the pin table at a writable host path SHALL be pinned, never left alone. Beside the refusals it shares with the arm, decision 0164's and 1, 2, 3, 5 and 6, and its own Git questions' outcomes, the box SHALL refuse only these (clarify Q47, Q59):
+An overlay's writes go to its upper layer, not to the host, so an overlay is not a writable host path. An object of the pin table at a writable host path SHALL be pinned, never left alone. Beside the refusals it shares with the arm, decision 0164's and 1, 2, 3, 5 and 6, and its own Git questions' outcomes, the box SHALL refuse only these (clarify Q47, Q59, Q66):
 
 - as U8k already does, a leaf that is a symlink, and a handle it cannot open beneath its sealed source as resolved;
-- the operated repository's store that no mount shows, as the last requirement below states.
+- the operated repository's store, or an object directory its alternates name, that no mount shows, as the last requirement below states.
 
 The close check SHALL record every route, whatever the box shows.
 
@@ -207,7 +207,7 @@ Every in-box test of this class SHALL assert, inside the box and before each pro
 - **WHEN** the box shows a probed path missing
 - **THEN** the test fails on its precondition before any errno is read, naming the path and printing the box's mounts for it
 
-### Requirement: A checkout that shares another repository's store through a symlink is refused by the box
+### Requirement: A checkout whose store the box cannot serve is refused by the box
 
 A boxed seat over a checkout whose git directory's `config`, or another leaf the box binds read-only, is a symlink SHALL keep the refusal the sealed reach makes at box build, unchanged by this change (U8k). git-new-workdir and Android `repo`'s classic form make such a checkout. That refusal predates rounds 17 to 19: the sealed reach already held `config` to one regular file when the crates split on 2026-12-01 (`170db98ecf`).
 
@@ -216,7 +216,20 @@ The box SHALL also refuse at build, typed and naming the symlink's canonical pat
 - **Why.** The seat's own Git uses those directories. In such a box its store dangles, so the box would build and every Git command of the commission would fail. By reading, the box at `d089a694b3` builds over the current form: besides the system directories and its own views, it mounts only the worktree and that git directory.
 - **Its scope.** It SHALL hold for the operated repository's directories alone. For every other repository in scope, the box pins what it shows writable and leaves the rest alone, as the requirement above states, whatever that repository's `objects` or `refs` names.
 
+The box SHALL also refuse at build, typed and naming the directory's canonical path, where an alternates file of the operated repository's store names, recursively, an existing object directory that no mount of the box shows (clarify Q66):
+
+- **Why.** It is the same failure: the seat's own Git cannot read the objects it borrows there, so `git status` and `git commit` fail.
+- **Its remedy.** An alternate is only read, never written, so a declared read-only bind of that directory serves it, and so does `git repack -a -d` with `objects/info/alternates` removed. The guide SHALL name both. A private-common box shows the host's `objects` read-only for the private store's alternates, so the check reaches through it to any further alternate.
+- **Its scope** is the operated repository's store, as above. An absent directory is left to Git, which meets it as it does outside the box.
+
 Such checkouts SHALL arm and close clean for unboxed and container seats, and the guide SHALL name the box's refusals and their follow-up. Boxed support would mount another repository's object store and refs read-write into the box. That is decision 0138's shared-store question, for the operator to rule as a follow-up, and this change does not decide it.
+
+#### Scenario: A boxed seat over a `--reference` clone whose mirror no mount shows (clarify Q66)
+
+- **WHEN** a box is built for a seat over an operated `git clone --reference` of a mirror outside every mount the box makes, whose `objects/info/alternates` names the mirror's object directory
+- **THEN** it refuses at build, typed, naming the mirror's canonical object directory
+- **AND** with a declared read-only bind of that directory, the box builds, a boxed `git commit` exits zero, and the span's close is clean
+- **AND** measured on Git 2.53.0, with the mirror moved away, `git status` in the clone failed with `fatal: bad object HEAD` and `git commit` with `fatal: could not parse HEAD`, each exit 128, and after `git repack -a -d` and the removal of the alternates file both succeeded
 
 #### Scenario: A boxed seat over git-new-workdir
 
