@@ -9,17 +9,18 @@ At each span's arm, the direction manifest SHALL record the following, for every
   - a regular file, by its bytes' digest and its executable bit, never by its inode, since Git and the tools around it rewrite files by lock and rename;
   - a symlink, by its link bytes alone, with what it names recorded in its own right: on a route, as the route's next component; elsewhere, as the object at its target's canonical path;
   - a special file, by its type;
-  - a path that does not exist, as absent, at its canonical form.
+  - a path that does not exist, as absent, at its canonical form;
+  - a path that cannot be looked up because a directory on it lacks search permission, as unreadable, at its canonical form, which is that directory. Only a configuration location SHALL be recorded so, and any other route that meets such a directory SHALL refuse, typed (clarify Q69, Q107).
 - **The resolution of every route:** the canonical path and identity of the object it reaches.
 - **Every git and common directory in scope,** walked under its own budget wherever it lies, beneath a subtree the walk skips as data too:
   - a directory in that content, by its presence, with each entry beneath it in its own right;
   - a symlink whose name is not on the data list, by its link, with its target walked in the scope that name has in place: `modules` and `worktrees` as those containers, `info` as `info/`, any other name whole.
-- **Every hooks directory and template directory in scope** (`git-direction-class`): walked whole, or recorded absent. A hooks directory a `core.hooksPath` value names SHALL be recorded whatever the condition of the include that names its file (clarify Q61). A template directory SHALL be walked as a git directory's content is, with no name taken as data (clarify Q58).
+- **Every hooks directory and template directory in scope** (`git-direction-class`), with its route, every component and its resolution, as a configuration file's (clarify Q104): walked whole where the route resolves, or recorded absent. Its route SHALL start at the path Git spells for it: an absolute value as written, a `~/` one beneath `HOME`, a relative `core.hooksPath` beneath the canonical toplevel of each repository that reads it, and a default hooks directory at `<git directory>/hooks`, so a symlinked `hooks` continues the route through its link. A hooks directory a `core.hooksPath` value names SHALL be recorded whatever the condition of the include that names its file (clarify Q61). A template directory SHALL be walked as a git directory's content is, with no name taken as data (clarify Q58).
 - **Every configuration file and location of `git-direction-class`,** present or absent, with its route, each by the identity of its type. The include keys and `core.hooksPath` keys of each recorded configuration file that is a regular file, and the `init.templateDir` keys of the shared configuration, SHALL be found by Git's own listing of that file's keys, with their raw values, so no second parser of Git's configuration syntax exists (clarify Q61, Q64). Every other recorded location names no keys. Each file, hooks directory or template directory they name SHALL be recorded in turn.
 - **Every `core.worktree` route:** for each repository with a region whose own `config` sets `core.worktree`, found by the configuration question's listing of that file, the value's route from the git directory, every component and its resolution (analyze Q84).
 - **The walk's scope:** the directories the arm's walk entered, kept for the close and counted as no record.
 
-A route SHALL resolve as the kernel resolves the path Git spells: component by component, following each symlink where it stands, and `..` against the directory actually reached, never lexically. Git takes a relative value's base from the path it read the file by, where a symlink on it stands and never where its target lies (`git-direction-class`, clarify Q65). Only a span's arm SHALL record the manifest, and only its close SHALL check it (decision 0165).
+A route SHALL resolve as the kernel resolves the path Git spells: component by component, following each symlink where it stands, and `..` against the directory actually reached, never lexically. Git takes a relative value's base from the path it read the file by, where a symlink on it stands and never where its target lies (`git-direction-class`, clarify Q65). At close every route SHALL be resolved again from the path Git spells and compared whole, components and resolution, before the content at its end is walked, so no directory is walked again at a canonical path the route no longer reaches (clarify Q104). Only a span's arm SHALL record the manifest, and only its close SHALL check it (decision 0165).
 
 #### Scenario: The route of a submodule's gitfile
 
@@ -103,7 +104,7 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
 
 1. a nested `.git` entry for which Brokkr's resolution finds no directory holding `HEAD`: an empty directory, an empty or unparseable gitfile, a gitfile or symlink naming no such directory, a symlink loop, or a special file — the entry;
 2. an entry that Git's discovery may open as `.git` under another name, in another ASCII case or with code points HFS+ ignores as Git's `is_hfs_dotgit` judges, on every host — the entry;
-3. the bare-repository shape in a directory the walk enters that holds no `.git` entry: entries named `HEAD` and either both `objects` and `refs`, or `commondir`, whatever their types or content — the directory;
+3. the bare-repository shape in a directory the walk enters that holds no `.git` entry: entries named `HEAD` and either both `objects` and `refs`, or `commondir`, whatever their types or content — the directory; or that shape at the operated directory, or at an ancestor of it nearer than any `.git` entry, where Git's discovery takes it (clarify Q105) — that directory;
 4. a nested repository whose worktree, by Git's answer from the directory holding its entry, is not that directory — the entry;
 5. a worktree Git names, other than the operated toplevel, that lies inside the checkout, whether it exists or not (ruling 1) — the worktree; or the main worktree of an operated linked worktree that Git's main entry does not name, as the paragraph after this list states — the common directory, or the common directory's `config` where it sets `core.worktree`;
 6. a symlink in a directory the walk enters, other than a `.git` entry, that names a directory inside the checkout which the walk does not enter, whether Git ignores the symlink or not — the symlink;
@@ -115,6 +116,7 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
    - a `core.hooksPath` in any form but absolute, relative and not empty, or under `~/` with `HOME` set, such as an empty value, `~user/` or `%(prefix)/` (clarify Q61);
    - an `init.templateDir` of the shared configuration that is not empty, in any form but absolute or under `~/` with `HOME` set, a relative one included (clarify Q58). An empty one names no template directory, and arms (analyze Q76);
    - a `core.hooksPath`, or an `init.templateDir` of the shared configuration, that carries the `:(optional)` prefix, which Git reads as a condition on the existence of the path after it (clarify Q61);
+   - where Git itself reads an include path or a `core.hooksPath` it cannot expand, `~user/` for a user that does not exist or `~/` with `HOME` unset, Git fails first, so the arm meets refusal 10 (clarify Q108): for an include, every command in that repository fails, and for a `core.hooksPath`, the arm's hooks question. Refusal 8 names such a form where Git does not read it, as in an include whose condition does not hold at arm. It names `%(prefix)/`, an existing user's `~user/` and a refused `init.templateDir` wherever they stand, since Git expands the first two and reads no template at arm;
 9. a destination Git reports, as the arm's check against Git defines one, that the manifest does not record — the destination;
 10. a Git question whose outcome is not answered, a Git program that cannot start in a repository included; an answer the arm cannot read whole into its typed report (analyze Q88, Q90); or a data question left unasked because the repository's index is neither a regular file nor absent — the repository and the question, or that index;
 11. a budget exceeded — the path.
@@ -129,12 +131,12 @@ The main worktree SHALL be judged at arm alone. A seat moves it only by moving t
 
 Decision 0164's refusals keep their own variants: a primary `commondir`, `extensions.worktreeConfig`, and a `.git` entry the pin cannot resolve. These, with 1 to 11, SHALL be exactly the shapes the class refuses (`git-direction-class`). Every other shape SHALL arm, held by the general rules, and a route those rules miss is refused by refusal 9 where Git reports its destination.
 
-The arm SHALL stop at its first refusal, in this one order (analyze Q81):
+The arm SHALL stop at its first refusal, in this one order (analyze Q81; clarify Q105, Q108):
 
-1. refusal 7, judged on the inherited environment before any file is read and any Git runs;
-2. decision 0164's refusals;
+1. refusal 7, judged on the inherited environment before any file is read and any Git runs, several variables taken by name;
+2. refusal 3 at the operated directory, or at an ancestor of it nearer than any `.git` entry, found without Git as the arm looks for that entry (clarify Q105); then decision 0164's refusals;
 3. refusals 10 and 11, as observation meets them;
-4. refusals 1, 2, 3, 6, 4, 5 and 8, by canonical path;
+4. refusals 1, 2, 3, 6, 4, 5 and 8, in that order of kinds, and within one kind by canonical path, refusal 8's command-scope variables following its files in the order Git lists them (clarify Q108);
 5. refusal 9, which needs the whole record.
 
 The namespace box's build SHALL judge none of refusals 1 to 11 and SHALL ask Git none of the arm's questions (`git-direction-box`, design DD12), so the arm and the close are their one home. It keeps decision 0164's refusals at build, in every box (analyze Q80). A shape a seat makes during a span SHALL refuse at the close as a change or an addition, and at the next arm by this requirement.
@@ -144,6 +146,20 @@ The namespace box's build SHALL judge none of refusals 1 to 11 and SHALL ask Git
 - **WHEN** the operated repository's `.git` carries a primary `commondir`, and the process environment Brokkr runs under sets `GIT_DIR`
 - **THEN** the arm refuses with refusal 7, naming `GIT_DIR` and its value, before it reads the `commondir` or asks Git anything
 - **AND** without `GIT_DIR`, the same arm refuses with decision 0164's `PrimaryCommonDir`, naming the canonical `commondir`
+
+#### Scenario: Two refusals of step 4 (clarify Q108)
+
+- **WHEN** a walked directory `a` has the bare-repository shape, and a walked directory `z` holds an entry named `.GIT`
+- **THEN** the arm refuses with refusal 2, naming the canonical `z/.GIT`, though `a` comes first by canonical path, since refusal 2's kind comes first in step 4
+- **AND** without `z/.GIT`, where a walked directory `b` has the bare-repository shape too, the arm refuses with refusal 3, naming the canonical `a`, the first of that kind by canonical path
+
+#### Scenario: A path Git cannot expand where it reads it (clarify Q108)
+
+- **WHEN** `.git/config` sets `include.path = ~nosuchuser9/x.cfg` or `core.hooksPath = ~nosuchuser9/h`, for a user that does not exist, or sets `include.path = ~/x.cfg` while the engine's environment leaves `HOME` unset
+- **THEN** the arm refuses with refusal 10, naming the repository and the question that failed, its evidence keeping Git's first line as display text, and no seat runs
+- **AND** where an `includeIf.onbranch:feat/**.path` sets the same include value while HEAD names `main`, the arm refuses with refusal 8, naming the canonical `.git/config`
+- **AND** where `.git/config` sets `include.path` or `core.hooksPath` under `%(prefix)/`, the arm refuses with refusal 8, naming the canonical `.git/config`
+- **AND** measured on Git 2.53.0, the include values made every command in the repository exit 128, `git config --file .git/config --list` run there among them, and the hooks value made `git rev-parse --git-path hooks`, `git status` and `git commit` exit 128. The inactive include and the `%(prefix)/` forms left `git status` at exit 0
 
 #### Scenario: Refusal 5 asks no nested repository (analyze Q100)
 
@@ -248,6 +264,13 @@ The namespace box's build SHALL judge none of refusals 1 to 11 and SHALL ask Git
 - **THEN** the arm refuses with refusal 7, naming the variable and its value, before it asks Git anything
 - **AND** measured on Git 2.53.0, `git status` run from a subdirectory probed `rel.cfg` there and again in the toplevel, and Git expanded no `~`
 
+#### Scenario: An absolute location holding `~` (clarify Q106)
+
+- **WHEN** the engine's environment sets `HOME` to the absolute `<d>/u~old`, and neither `XDG_CONFIG_HOME` nor `GIT_CONFIG_GLOBAL`
+- **THEN** the arm refuses nothing on that account, and records `<d>/u~old/.config/git/config` and `<d>/u~old/.gitconfig`, present or absent
+- **AND** `GIT_CONFIG_GLOBAL=~/g.cfg`, whose `~` leads, still refuses with refusal 7, as a relative value
+- **AND** measured on Git 2.53.0, `git var GIT_CONFIG_GLOBAL` named both locations beneath `<d>/u~old`, and `git status` ran the `core.fsmonitor` that `<d>/u~old/.gitconfig` set
+
 #### Scenario: A location with a `..` component (clarify Q42)
 
 - **WHEN** the engine's environment sets `GIT_CONFIG_GLOBAL` to `<d>/a/../g.cfg`, or `GIT_CONFIG_SYSTEM` to `<d>/a/../s.cfg`, where `<d>/a` is a symlink to `<d>/other/deep`
@@ -325,7 +348,7 @@ When a span's arm refuses, typed, the engine SHALL launch no seat process for th
 
 The park SHALL carry the refusal's typed evidence and canonical path, as the close's evidence carries a refusal at close. This SHALL hold for every arm refusal of this class, decision 0164's included.
 
-A span SHALL arm unchecked only where the operated directory lies in no repository: it does not exist, or neither it nor any ancestor holds a `.git` entry. The arm SHALL decide that without Git and before any Git question, as `resolve_pinned` decides it at `d089a694b3`, and such a span SHALL run as before. Every other arm SHALL record or refuse:
+A span SHALL arm unchecked only where the operated directory lies in no repository: it does not exist, or neither it nor any ancestor holds a `.git` entry or has refusal 3's bare-repository shape (clarify Q105). The arm SHALL decide that without Git and before any Git question, walking up from the operated directory as Git's discovery does: at each directory, a `.git` entry first, then the bare shape. The first bare shape it meets nearer than any `.git` entry SHALL refuse with refusal 3, naming that directory, where `d089a694b3`'s `resolve_pinned`, testing `.git` entries alone, armed the span unchecked. A bare shape beyond the nearest `.git` entry lies outside the checkout. A span that arms unchecked SHALL run as before. Every other arm SHALL record or refuse:
 
 - Every Git question of the arm is asked in a repository. Its outcome not started SHALL refuse with refusal 10, naming the repository and the question, whatever stopped the spawn: a missing program (`ENOENT`), `EAGAIN`, `EACCES` or any other error.
 - An I/O error while the arm resolves the checkout, `NotFound` included, SHALL refuse, typed, naming its path. At `d089a694b3`, `resolve_pinned` mapped such a `NotFound` to `ArmCheckoutError::Spawn`, and `arm_span_checkout` armed that span unchecked. That mapping SHALL go.
@@ -355,6 +378,14 @@ No other outcome SHALL arm a span unchecked, so the carve-out cannot widen into 
 
 - **WHEN** the operated directory lies in no Git repository
 - **THEN** the span arms unchecked, and the seat runs as before
+
+#### Scenario: An operated directory in a bare repository (clarify Q105)
+
+- **WHEN** the operated directory is a bare repository `b.git`, or its subdirectory `b.git/x/y`, and no ancestor holds a `.git` entry
+- **THEN** the arm refuses with refusal 3, naming the canonical `b.git`, before any Git question, and through `Engine::drive` the run parks before the seat launches
+- **AND** where the operated subdirectory `r/x/y` lies beneath a bare-shaped `r/x` and the repository `r/.git`, the arm refuses with refusal 3, naming the canonical `r/x`, while the operated repository `b.git/w`, whose own `.git` stands nearer than the bare `b.git`, arms as any repository does
+- **AND** on `d089a694b3`'s code the first span arms unchecked and its seat runs, and a hook the seat writes in `b.git/hooks` runs on the operator's next `git update-ref`
+- **AND** measured on Git 2.53.0, from `b.git` and from `b.git/x/y` Git answered `b.git` as its git directory and ran its `reference-transaction` hook on `git update-ref`. From `r/x/y` it answered `r/x`, and from `b.git/w`, `b.git/w/.git`. A directory of `HEAD` and `commondir` alone was taken as a git directory too
 
 #### Scenario: Git that cannot start in a repository (clarify Q49)
 
@@ -407,6 +438,25 @@ Then the hold on each repository's index and its two data questions, in step 1's
 - **AND** it refuses so through `GitPins::verify_entry`, through `Engine::drive` for an unboxed `ContainsWork` seat and an unboxed `AllGate` seat, and in the box, where the re-point succeeds
 - **AND** on `d089a694b3`'s code that close is clean, which is the miss round 19's adversarial member reported
 - **AND** measured on Git 2.53.0, after that re-point the superproject's `git status` wrote `lib/M`
+
+#### Scenario: A hooks directory's route, its symlink re-pointed (clarify Q104)
+
+- **WHEN** a span arms over a repository whose `.git/config` sets `core.hooksPath = .hk/hooks`, where the tracked symlink `.hk` names the walked directory `tools`
+- **AND**, after arm, a seat re-points only `.hk`, to a walked directory `evil` that holds `hooks/post-commit`, leaving `.git/config` as it was
+- **THEN** the close refuses with `DirectionChanged`, naming the canonical `.hk`, a component of the hooks directory's route, in step 1
+- **AND** it refuses so through `GitPins::verify_entry`, and in the box, where the re-point succeeds
+- **AND** the same holds where `.git/hooks` is a symlink to `../.hk2/hooks` and a seat re-points only the tracked symlink `.hk2`, naming the canonical `.hk2`
+- **AND** on `d089a694b3`'s code, which resolves no configuration key, the `.hk` close is clean, and the operator's next `git commit` runs `evil/hooks/post-commit`
+- **AND** measured on Git 2.53.0, after each re-point `git commit` ran the new target's `post-commit`, with every configured value and the `.git/hooks` link unchanged, and `git rev-parse --path-format=absolute --git-path hooks` answered the new resolution alone
+
+#### Scenario: A template directory's route, its symlink re-pointed (clarify Q104)
+
+- **WHEN** a span arms under an engine environment whose global configuration sets `init.templateDir` to the absolute `<worktree>/tl/tpl`, where the symlink `tl` in a walked directory names the walked directory `good`
+- **AND**, after arm, a seat re-points only `tl`, to a walked directory `evil` whose `tpl` holds a hook and a `config` that sets `core.fsmonitor`
+- **THEN** the close refuses with `DirectionChanged`, naming the canonical `tl`, a component of the template directory's route, in step 2
+- **AND** it refuses so through `GitPins::verify_entry`, and in the box, where the re-point succeeds
+- **AND** on `d089a694b3`'s code, which resolves no configuration key, that close is clean, and the operator's next `git init` copies `evil/tpl`
+- **AND** measured on Git 2.53.0, after that re-point `git init` copied `evil/tpl`'s hook and `config`, and `git status` in the new repository ran its `core.fsmonitor`
 
 #### Scenario: The reported route made whole during a span
 
@@ -683,13 +733,14 @@ The arm SHALL observe first and decide after (decision 0071 ruling 10). It recor
 - **AND** a seat that puts a regular file there is refused at close, naming it
 - **AND** measured on Git 2.53.0, `git status` exited 0 on `main`
 
-#### Scenario: An unreadable global location (clarify Q69)
+#### Scenario: An unreadable global location (clarify Q69, Q107)
 
 - **WHEN** the engine's environment sets `HOME` to `/h`, `/h/.gitconfig` is a regular file at mode 000 that sets `core.fsmonitor`, and `/h/.config/git` is a directory at mode 000 holding a `config`
-- **THEN** the arm records `/h/.gitconfig` and `/h/.config/git/config` as unreadable at their canonical forms, asks Git for neither's keys, and arms
-- **AND** the test asserts the arm's record directly: `Unreadable` at each location's canonical form (analyze Q77)
-- **AND** a seat that removes either location, the file by `rm`, the directory by `chmod` and `rm -r`, is refused at close, naming that location, and so is a seat that makes either readable
-- **AND** under the mutation that records an unreadable location as absent, the record assertion fails and the removal closes clean, so the test fails
+- **THEN** the arm records `Unreadable` at `/h/.gitconfig`, the file's own canonical path, and at `/h/.config/git`, the canonical form of `/h/.config/git/config`: the directory without search permission (clarify Q107). It asks Git for neither's keys, and arms
+- **AND** the test asserts the arm's record directly: `Unreadable` at exactly those two paths (analyze Q77)
+- **AND** a seat that removes the file by `rm`, or makes it readable, is refused at close, naming `/h/.gitconfig`
+- **AND** a seat that makes the directory searchable, alone or before removing it with `rm -r`, is refused at close, naming `/h/.config/git`
+- **AND** under the mutation that records an unreadable location as absent, the record assertion fails and the file's removal closes clean, so the test fails
 - **AND** measured on Git 2.53.0, `git status` exited 0 and ran no fsmonitor while both were unreadable. `git var GIT_CONFIG_GLOBAL` still named both locations, and once `/h/.config/git` was made searchable, `git status` ran the fsmonitor its `config` set
 
 #### Scenario: An include loop (clarify Q70)
@@ -829,8 +880,8 @@ Each of the following SHALL have its own budget of 512 recorded entries and 8 Mi
 
 - each git directory in scope: the operated repository's git and common directories, each module git directory, each linked-worktree administration directory, and each nested repository's git directory;
 - each hooks or template directory in scope that lies outside every git directory (clarify Q58);
-- each repository in scope, for its records outside every git and hooks directory: its entry, its routes' components and resolutions, the files its configuration names, and the routes of the directories its alternates name;
-- the configuration the repositories share, together: the global and system locations, the files the command scope includes, the files any of them includes, and their routes.
+- each repository in scope, for its records outside every git and hooks directory: its entry, its routes' components and resolutions, its hooks directories' routes among them (clarify Q104), the files its configuration names, and the routes of the directories its alternates name;
+- the configuration the repositories share, together: the global and system locations, the files the command scope includes, the files any of them includes, and their routes, the routes of the template directories they name among them (clarify Q104).
 
 A budget exceeded SHALL refuse the arm with refusal 11, as `DirectionManifestTooLarge`, `DirectionManifestBytesTooLarge` or `DirectionEntryTooLarge`, naming the path. A symlinked data name SHALL count one entry and no bytes, and the alternates file behind a symlinked `objects` counts as it would in place. The directories the walk enters SHALL count against no budget. The walk SHALL enter each directory once, by its canonical path, and open nothing that can block, so its time and the scope the arm keeps grow linearly with the directories present. A seat that floods the worktree with directories slows its own close, and SHALL NOT make it pass.
 
@@ -860,7 +911,8 @@ Every refusal at arm, at close or at the box's build SHALL be a typed variant (d
 
 - for an existing object, its path with every symlink resolved and every `..` resolved against the directory actually reached;
 - for a symlink, its parent's canonical path joined with its own name, so the refusal names the link and not its target;
-- for an absent path, the canonical path of the deepest ancestor that exists on its resolution, joined with the first component that does not, which is what a seat must create.
+- for an absent path, the canonical path of the deepest ancestor that exists on its resolution, joined with the first component that does not, which is what a seat must create;
+- for a path beneath a directory without search permission, that directory: the canonical path of the deepest ancestor the resolution can search, joined with the next component, which is what a seat must change. The route ends there with an unreadable step (clarify Q107).
 
 A refusal that names a question SHALL name it from a closed set.
 
@@ -873,6 +925,13 @@ A refusal that names a question SHALL name it from a closed set.
 
 - **WHEN** a close refuses on a nested route, or an arm refuses a shape
 - **THEN** the evidence's path equals the path in the refusal
+
+#### Scenario: A location beneath a directory without search permission (clarify Q107)
+
+- **WHEN** a recorded configuration location is `/h/.config/git/config`, and `/h/.config/git` is a directory at mode 000
+- **THEN** its canonical form is `/h/.config/git`, made by the one function, and its route ends with an unreadable step there
+- **AND** a route of any other kind that meets such a directory refuses at arm, typed, naming it
+- **AND** measured on Linux, `lstat` of `/h/.config/git` answered a directory of mode 0, and `lstat` of `/h/.config/git/config` failed with `EACCES`
 
 #### Scenario: An absent path behind a missing directory (clarify Q15)
 
