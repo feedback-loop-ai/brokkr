@@ -52,6 +52,12 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 - **THEN** the box builds, and emits no mount for `x`, `x/y` or the gitfile
 - **AND** a boxed command that replaces `x/y` with a symlink succeeds, and the span's close refuses, naming the canonical `x/y`
 
+#### Scenario: A symlink on a hooks or template route (clarify Q104)
+
+- **WHEN** `core.hooksPath = .hk/hooks` reaches its hooks directory through the tracked symlink `.hk`, or the engine's global configuration sets `init.templateDir` to `<worktree>/tl/tpl` through the worktree symlink `tl`
+- **THEN** the box builds, and emits no mount for `.hk`, `tl` or the directories they name
+- **AND** a boxed command that re-points `.hk` or `tl` succeeds, and the span's close refuses, naming the canonical link
+
 #### Scenario: Ordinary work in the box
 
 - **WHEN** a boxed command runs `git add`, `git commit` and `git gc` in the operated repository and in an initialized submodule, and `git submodule update` over submodules the operator initialized
