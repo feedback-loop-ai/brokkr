@@ -80,7 +80,7 @@ A route SHALL resolve as the kernel resolves the path Git spells: component by c
 - **AND**, after arm, a seat replaces `x/y` with a symlink to a directory elsewhere, so that the `..` after it leads somewhere else
 - **THEN** the close refuses, naming the canonical `x/y`, the first component found changed
 
-### Requirement: The arm refuses every shape outside the supported layouts
+### Requirement: The arm refuses exactly the shapes whose routes the general rules cannot hold
 
 The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path given, when it finds any of these:
 
@@ -92,11 +92,11 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
 6. a symlink in a directory the walk enters, other than a `.git` entry, that names a directory inside the checkout which the walk does not enter, whether Git ignores the symlink or not — the symlink;
 7. a location variable of the engine's environment that is relative or holds a `.` or `..` component — the variable and its value;
 8. an include path in any form but absolute, relative to the including file's directory, or under `~/` with `HOME` set, such as `~user/` or `%(prefix)/` — the including file;
-9. a destination Git reports that the manifest does not record — the destination;
-10. a Git question whose outcome is not answered — the repository and the question;
+9. a destination Git reports, as the arm's check against Git defines one, that the manifest does not record — the destination;
+10. a Git question whose outcome is not answered, a Git program that cannot start in a repository included, or a data question left unasked because the repository's index is neither a regular file nor absent — the repository and the question, or that index;
 11. a budget exceeded — the path.
 
-Decision 0164's refusals keep their own variants, and are checked first: a primary `commondir`, `extensions.worktreeConfig`, and a `.git` entry the pin cannot resolve. The namespace box's build SHALL refuse every shape of 1 to 6 its walk finds, with the same variant (`git-direction-box`). A shape a seat makes during a span SHALL refuse at the close as a change or an addition, and at the next arm by this requirement.
+Decision 0164's refusals keep their own variants, and are checked first: a primary `commondir`, `extensions.worktreeConfig`, and a `.git` entry the pin cannot resolve. These, with 1 to 11, SHALL be exactly the shapes the class refuses (`git-direction-class`). Every other shape SHALL arm, held by the general rules, and a route those rules miss is refused by refusal 9 where Git reports its destination. The namespace box's build SHALL refuse every shape of 1 to 6 its walk finds, with the same variant (`git-direction-box`). A shape a seat makes during a span SHALL refuse at the close as a change or an addition, and at the next arm by this requirement.
 
 #### Scenario: An operator's linked worktree in an ignored directory (clarify Q41)
 
@@ -168,6 +168,14 @@ Decision 0164's refusals keep their own variants, and are checked first: a prima
 
 - **WHEN** the engine's environment sets `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or `HOME` empty
 - **THEN** the arm records no location for the scope an empty `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` locates, and `/.config/git/config` and `/.gitconfig`, present or absent, for an empty `HOME`, and refuses nothing on that account
+- **AND** under an empty `GIT_CONFIG_GLOBAL`, the arm's `git var GIT_CONFIG_GLOBAL` answers no value, which agrees with the record's no location (clarify Q48)
+
+#### Scenario: `git var` answers that the global scope has no location (clarify Q48)
+
+- **WHEN** the engine's environment sets `GIT_CONFIG_GLOBAL` empty, or sets none of `HOME`, `XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL`, and the host's Git is 2.42 or later
+- **THEN** `git var GIT_CONFIG_GLOBAL` exits 1 with nothing on standard output, and the arm takes that as Git's answer of no location, not as a failure
+- **AND** the arm records no global location, compares none, and refuses nothing on that account, so a span under an unset `HOME` arms
+- **AND** measured on Git 2.53.0, `git var GIT_CONFIG_GLOBAL` exited 1 with nothing on either stream in both environments, and exited 129 with a usage line for a variable Git does not know
 
 ### Requirement: An arm that refuses runs no seat
 
@@ -176,7 +184,14 @@ When a span's arm refuses, typed, the engine SHALL launch no seat process for th
 - an effect's span SHALL end before its attempt launches, and before the attempt's start is journaled wherever the span arms before that start;
 - a sequence step's span SHALL end the step before its driver launches.
 
-The park SHALL carry the refusal's typed evidence and canonical path, as the close's evidence carries a refusal at close. This SHALL hold for every arm refusal of this class, decision 0164's included. A span that arms unchecked, because the operated directory lies in no repository or Git cannot be spawned, SHALL run as before.
+The park SHALL carry the refusal's typed evidence and canonical path, as the close's evidence carries a refusal at close. This SHALL hold for every arm refusal of this class, decision 0164's included.
+
+A span SHALL arm unchecked only where the operated directory lies in no repository: it does not exist, or neither it nor any ancestor holds a `.git` entry. The arm SHALL decide that without Git and before any Git question, as `resolve_pinned` decides it at `d089a694b3`, and such a span SHALL run as before. Every other arm SHALL record or refuse:
+
+- Every Git question of the arm is asked in a repository. Its outcome not started SHALL refuse with refusal 10, naming the repository and the question, whatever stopped the spawn: a missing program (`ENOENT`), `EAGAIN`, `EACCES` or any other error.
+- An I/O error while the arm resolves the checkout, `NotFound` included, SHALL refuse, typed, naming its path. At `d089a694b3`, `resolve_pinned` mapped such a `NotFound` to `ArmCheckoutError::Spawn`, and `arm_span_checkout` armed that span unchecked. That mapping SHALL go.
+
+No other outcome SHALL arm a span unchecked, so the carve-out cannot widen into a seat that runs unwatched.
 
 #### Scenario: A refused layout through `Engine::drive` (clarify Q45; ruling 1)
 
@@ -199,6 +214,18 @@ The park SHALL carry the refusal's typed evidence and canonical path, as the clo
 
 - **WHEN** the operated directory lies in no Git repository
 - **THEN** the span arms unchecked, and the seat runs as before
+
+#### Scenario: Git that cannot start in a repository (clarify Q49)
+
+- **WHEN** the operated directory is a repository, and the arm's first Git question cannot start because the Git program the test supplies does not exist
+- **THEN** the arm refuses with refusal 10, its outcome not started, naming the repository and the question, and through `Engine::drive` the run parks before the seat launches
+- **AND** on `d089a694b3`'s code, by reading, that arm resolved no repository behind an existing `.git` entry and armed refused without a typed reason, and the engine launched the seat all the same
+
+#### Scenario: A checkout that vanishes while the arm resolves it (clarify Q49)
+
+- **WHEN** the operated repository's git directory is removed between the arm's two reads of it, so the second meets `NotFound`
+- **THEN** the arm refuses, typed, naming the git directory's canonical path, and no seat launches
+- **AND** on `d089a694b3`'s code that span armed unchecked
 
 ### Requirement: The close resolves every route again and refuses any change, naming the canonical path
 
@@ -290,7 +317,7 @@ Besides the arm's check against Git, the arm and the close SHALL ask Git two que
 - its index's gitlinks and tracked paths;
 - the paths Git ignores in its worktree, an empty ignored directory included.
 
-These are data that ordinary work changes, so the close SHALL ask them afresh, and only after every recorded route and walked directory compared clean. It SHALL ask nothing of a repository the arm did not record. Before either question of a repository, at arm and at close, its index SHALL be held to a regular file or absent; anything else refuses, typed, naming it.
+These are data that ordinary work changes, so the close SHALL ask them afresh, and only after every recorded route and walked directory compared clean. It SHALL ask nothing of a repository the arm did not record. Before either question of a repository, at arm and at close, its index SHALL be held to a regular file or absent; anything else refuses, typed, naming it, as refusal 10 at arm.
 
 Every Git process the arm, the close or the namespace box's build runs SHALL have a deadline of 120 seconds, the same everywhere:
 
@@ -301,6 +328,7 @@ Every Git process the arm, the close or the namespace box's build runs SHALL hav
   - failed, with its exit status or the signal that ended it, and Git's first diagnostic line kept as display text;
   - deadline reached;
   - not started.
+- **The answer.** A question SHALL answer by its exit status, never by Git's text: zero; and for `git var` alone, 1 with nothing on standard output, which is Git's answer that the variable it was asked has no value. Any other status, or a signal, SHALL be failed.
 - **The decision.** Brokkr SHALL decide by the outcome and never by Git's text, which Git translates and changes between versions. Every outcome but answered SHALL refuse, typed, naming the repository and the question.
 
 #### Scenario: A FIFO at an include path (clarify Q2)
@@ -352,7 +380,7 @@ At arm, the manifest SHALL ask the host's Git, for every repository with a regio
 - its configuration files, with their origins and keys;
 - its alternates.
 
-Once per arm, where `git version` reports 2.42 or later, it SHALL also ask `git var GIT_CONFIG_GLOBAL` for the global locations. On an older Git it SHALL record the locations git-config(1) documents, and its evidence SHALL say the question went unasked.
+Once per arm, where `git version` reports 2.42 or later, it SHALL also ask `git var GIT_CONFIG_GLOBAL` for the global locations. Its answer of no value SHALL mean that the global scope has no location (clarify Q48). On an older Git it SHALL record the locations git-config(1) documents, and its evidence SHALL say the question went unasked.
 
 It SHALL ask as the operator's plain Git would run there:
 
@@ -362,12 +390,33 @@ It SHALL ask as the operator's plain Git would run there:
 - with the program-running keys of decision 0164 ruling 4 pinned off, except `core.hooksPath`, which is a question asked;
 - only through commands that run no hook: `git rev-parse`, `git config`, `git var`, `git version`, `git count-objects` and `git worktree list`.
 
-Every destination Git reports SHALL be one the manifest records, wherever it lies, or the arm refuses with refusal 9. The manifest MAY record more than Git reports, and SHALL NOT record less. The arm SHALL ask nothing of a held repository: it records one by its own resolution, and a path that resolves inside a worktree outside the checkout is item 5's. The close SHALL ask Git for no route.
+The destinations SHALL be exactly these answers:
 
-#### Scenario: A resolver that misses a route
+- of each repository's route questions, about that repository's own direction: its git, common and worktree directories, its hooks directory, each configuration file it reports reading, by its `file:` origin, and each alternate;
+- of `git var GIT_CONFIG_GLOBAL`, each global location it names.
 
-- **WHEN** the manifest's resolution omits a destination Git reports, as a mutation that drops include paths from the resolver makes it do
-- **THEN** the arm refuses with refusal 9, naming the destination, and no seat of the span runs
+`git worktree list` SHALL be asked only for refusal 5 (clarify Q50). The worktrees it names are no destinations, and none is recorded for being named:
+
+- one inside the checkout, other than the operated toplevel, refuses with refusal 5;
+- one outside the checkout is item 5's, among them an operated linked worktree's main worktree and every sibling;
+- a linked worktree's administration directory under the common directory's `worktrees/` is recorded with the walked common directory, whatever its worktree.
+
+Every destination SHALL be one the manifest records, wherever it lies, or the arm refuses with refusal 9. The manifest MAY record more than Git reports, and SHALL NOT record less. The arm SHALL ask nothing of a held repository: it records one by its own resolution, and a path that resolves inside a worktree outside the checkout is item 5's. The close SHALL ask Git for no route.
+
+The arm SHALL observe first and decide after (decision 0071 ruling 10). It records the manifest and parses Git's answers at the edge into a typed report (ruling 3). Then one function that does no I/O decides refusal 9 from the destinations the manifest records and that report (clarify Q52).
+
+#### Scenario: A resolver that misses a route (clarify Q52)
+
+- **WHEN** the deciding function is given Git's report from an arm over the corpus's include layout, and the destinations that arm's manifest records without the included file
+- **THEN** it refuses with refusal 9, naming the included file's canonical path
+- **AND** a compiling mutation that makes the function return without comparing makes that test fail
+- **AND** an arm that meets refusal 9 parks the run before the seat launches, by the one path every arm refusal takes, which the other refusals' `Engine::drive` tests bind
+
+#### Scenario: Worktrees `git worktree list` names outside the checkout (clarify Q50)
+
+- **WHEN** the operated repository is the linked worktree `/w/feature`, whose main worktree is `/repo`, and a sibling linked worktree is `/w/other`
+- **THEN** the arm refuses neither with refusal 9 nor with refusal 5, and records neither `/repo` nor `/w/other` as a worktree
+- **AND** the administration directories of `feature` and `other` are recorded with the walked common directory `/repo/.git`, so a seat's change to `other`'s `gitdir` is refused at close, naming it
 
 #### Scenario: Configuration in the operator's home
 

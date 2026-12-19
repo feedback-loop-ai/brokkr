@@ -11,7 +11,7 @@ A repository's direction SHALL be what Git takes from the filesystem to decide, 
 The class SHALL be the routes of every repository in scope and everything they reach. It SHALL be closed in two ways, and never by a list of direction files:
 
 - **Recorded and refused.** Each span's arm records every route and everything it reaches. At the span's close, before any engine read, any change refuses, typed, naming the canonical path (`git-direction-close-check`). Only the data Git writes in ordinary work is exempt, by name.
-- **Refused by default.** The class supports the commission's ordinary layouts. Any other shape in the checkout that routes Git's direction refuses the arm, typed, naming the canonical path, and no seat runs over it. The checkout SHALL mean the operated repository's toplevel and every git or common directory in scope.
+- **Refused by default.** The class holds a shape by these general rules alone, and adds no rule for any one shape. A shape that gives Git a route the general rules cannot hold refuses the arm, typed, naming the canonical path, and no seat runs over it. Those shapes are exactly the refusals `git-direction-close-check` lists. Every other shape is supported by the general rules, and the commission's ordinary layouts are the floor the measurement tests. The checkout SHALL mean the operated repository's toplevel and every git or common directory in scope.
 
 #### Scenario: A gitfile's route through an in-worktree symlink (round 19, adversarial finding 1)
 
@@ -59,13 +59,27 @@ The engine's environment SHALL be the Git the engine runs and its process enviro
 - the command scope it carries: `GIT_CONFIG_COUNT` with each `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` below it, and `GIT_CONFIG_PARAMETERS`;
 - every variable whose name does not begin `GIT_`.
 
-Each of `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` that the environment sets to a non-empty value SHALL be an absolute path with no `.` or `..` component, or the arm refuses. An empty value names what Git names. The environment's own values, and the installation's own system location where no file is there, are outside the class (item 4).
+Each of `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` that the environment sets to a non-empty value SHALL be an absolute path with no `.` or `..` component, or the arm refuses. An empty or unset value SHALL name what Git names:
+
+- an empty `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` names no location for its scope;
+- an empty `XDG_CONFIG_HOME` is read as unset;
+- an empty `HOME` gives `/.config/git/config` and `/.gitconfig`;
+- an unset `HOME` gives no `$HOME` location, so the global scope then has the file `GIT_CONFIG_GLOBAL` names where that is set, or else `$XDG_CONFIG_HOME/git/config` where `XDG_CONFIG_HOME` is set, and otherwise no location at all.
+
+The environment's own values, and the installation's own system location where no file is there, are outside the class (item 4).
 
 #### Scenario: A global configuration location with no file (clarify Q1)
 
 - **WHEN** the engine's environment sets `HOME` to `/h`, sets neither `XDG_CONFIG_HOME` nor `GIT_CONFIG_GLOBAL`, and neither `/h/.gitconfig` nor `/h/.config/git/config` exists
 - **THEN** both locations are in the class, as absent
 - **AND** measured on Git 2.53.0, `git status` probes both with `access(2)`, and a `core.fsmonitor` in a `/h/.gitconfig` created afterwards runs on the next `git status`
+
+#### Scenario: The global scope under an unset `HOME` (clarify Q48)
+
+- **WHEN** the engine's environment sets none of `HOME`, `XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL`
+- **THEN** the global scope has no location, and the arm records none and refuses nothing on that account
+- **AND** where `XDG_CONFIG_HOME` is set to `/x` and `HOME` is not, its one location is `/x/git/config`, present or absent
+- **AND** measured on Git 2.53.0, with no `HOME`, `git status` probed no global location, and with `XDG_CONFIG_HOME` alone it probed `/x/git/config`, whose `core.fsmonitor`, once a file was created there, ran on the next `git status`
 
 #### Scenario: A system location the environment moves (clarify Q38, Q43)
 
@@ -119,9 +133,9 @@ That guarantee SHALL rest on no process of the seat's attempt running at the clo
 - **AND** a change the descendant makes after that close is refused neither by that span nor by the next span's arm, which records the checkout as it finds it
 - **AND** the guide tells the operator, before `brokkr runs operator release`, to end every process the cleanup names and to check the checkout's direction, or re-provision the worktree
 
-### Requirement: The class supports the commission's ordinary layouts and refuses every other shape that routes direction through the checkout
+### Requirement: The class supports what its general rules hold, tests the commission's ordinary layouts, and refuses every shape they cannot hold
 
-The class SHALL support these layouts. Each arms, works and closes clean under the boundaries named:
+The class SHALL support these layouts, the commission's ordinary layouts, as the floor its measurement tests. Each arms, works and closes clean under the boundaries named:
 
 - **Under every boundary:**
   - a plain repository;
@@ -130,9 +144,17 @@ The class SHALL support these layouts. Each arms, works and closes clean under t
   - linked worktrees whose worktrees lie outside the checkout, the operated repository as one of them, and a linked worktree's submodule, with or without a private common store (decision 0138);
   - a shared hooks directory, by an absolute or relative `core.hooksPath` or a symlinked `.git/hooks`;
   - `git gc`.
-- **Unboxed and under the container boundary:** git-new-workdir, and Android `repo` in its classic form, whose `.git` directory symlinks `objects`, `refs` and the rest, and its current form, whose `.git` is a symlink into `.repo/projects/`. The namespace box refuses them at build, typed and naming the path, as it has refused a symlinked `config` since before round 17 (`git-direction-box`).
+- **Unboxed and under the container boundary:** git-new-workdir, and Android `repo` in its classic form, whose `.git` directory symlinks `objects`, `refs` and the rest, and its current form, whose `.git` is a symlink into `.repo/projects/`. The namespace box refuses them at build, typed and naming the path (`git-direction-box`). It refuses git-new-workdir and `repo`'s classic form by the refusal of a symlinked `config` it has made since before round 17. It refuses `repo`'s current form by this change's refusal of an operated git directory whose `objects` or `refs` names a store no mount of the box shows.
 
-Every other shape in the checkout that routes Git's direction SHALL refuse the arm, typed, naming its canonical path (`git-direction-close-check` lists them), and no seat SHALL run over it. The class SHALL add no rule to support such a shape. A shape a seat makes during a span SHALL refuse at that span's close, as a change or an addition, and at the next arm. The guide SHALL name each refused shape with its remedy.
+A shape SHALL refuse the arm exactly when it gives Git a route the class's general rules cannot hold, that is, when the arm finds one of the refusals `git-direction-close-check` lists. The arm then refuses, typed, naming its canonical path, and no seat SHALL run over it. Every other shape SHALL be supported by the general rules alone: each route it gives Git is recorded at arm and compared at close. The namespace box's refusals of what it cannot serve stand beside these, under that boundary alone (`git-direction-box`). The class SHALL add no rule that holds one shape alone, and a shape those rules cannot hold is refused instead. Beyond the floor, the shapes the general rules hold include:
+
+- a plain nested clone;
+- configuration includes and alternates;
+- a symlinked `modules/` or `info/`;
+- a git directory beneath `.git/objects/` that a nested gitfile names;
+- a nested `.git` symlink, or a nested `commondir`, naming a git directory in a directory Git ignores.
+
+The measurement's corpus tests each of these (`git-direction-measurement`). A shape a seat makes during a span SHALL refuse at that span's close, as a change or an addition, and at the next arm. The guide SHALL name each refused shape with its remedy.
 
 #### Scenario: A main worktree nested in an ignored directory of the operated linked worktree (clarify Q45; ruling 1)
 
@@ -145,6 +167,20 @@ Every other shape in the checkout that routes Git's direction SHALL refuse the a
 
 - **WHEN** a span arms over each supported layout of the measurement corpus
 - **THEN** the arm records it and refuses nothing, and the layout's ordinary work closes clean (`git-direction-measurement`)
+
+#### Scenario: A plain nested clone (clarify Q46)
+
+- **WHEN** an untracked directory `vendor/x` that Git does not ignore holds a clone whose `.git` is a directory
+- **THEN** the arm refuses nothing on its account: the walk enters `vendor/x` as a region of its own, by `x`'s own answers, and records `vendor/x/.git` as a git directory under its own budget
+- **AND** a commit in `vendor/x` closes clean, while a seat's change to `vendor/x/.git/config`, or a hook it adds to `vendor/x/.git/hooks`, is refused at close, naming it
+- **AND** in the namespace box, `vendor/x/.git` is pinned as the git directory of every repository in scope is
+
+#### Scenario: A shape outside the commission's list that no refusal names (clarify Q46)
+
+- **WHEN** a checkout holds a shape the commission does not list and no refusal names, such as a nested `lib/.git` symlink naming the git directory `build/libgit`, where `.gitignore` names `build/`
+- **THEN** it arms, held by the general rules: `lib/.git` by its link, and `build/libgit` walked as a git directory under its own budget
+- **AND** a seat's re-point of `lib/.git`, or its change to `build/libgit/config`, is refused at close, naming it
+- **AND** no rule names that shape: a shape whose route the general rules could not hold would meet one of the arm's refusals, refusal 9 among them
 
 #### Scenario: A refused shape a seat makes during a span
 
@@ -330,6 +366,7 @@ The class SHALL leave out exactly the following, and decision 0166 SHALL name ea
 Decision 0166 SHALL be amended in place, keeping its number and its `proposed` status. It SHALL state:
 
 - the class;
+- the predicate: a shape refuses the arm exactly when the general rules cannot hold its routes, and every other shape is supported by those rules;
 - the supported layouts by boundary;
 - the shapes the arm refuses;
 - what lies outside the class;
@@ -353,7 +390,7 @@ The decision index row, the direction paragraph of `docs/guides/journal-and-veri
 - a commission that ignores a directory of the walk's scope, or replaces one by a symlink, parks;
 - so does a directory Git names ignored at close because only ignored entries remain in it;
 - a directory only the operator's global or configured excludes ignore is walked, so a repository a tool makes there parks;
-- a Git question that reaches its deadline of 120 seconds parks the run;
+- a Git question that reaches its deadline of 120 seconds parks the run, and so does a Git program that cannot start in a repository;
 - a Git older than 2.42 skips the arm's check of the global locations;
 - the namespace box refuses git-new-workdir and `repo` checkouts at build; boxed support is a follow-up;
 - the class claims nothing for a span whose attempt's end could not be proven.
