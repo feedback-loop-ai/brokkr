@@ -95,7 +95,7 @@ A default hooks directory that is absent or a symlink SHALL get no mount. The cl
 
 ### Requirement: The box's own Git questions have the close check's deadline
 
-The box's build asks Git about the checkout: its directories, and its nested entries through the index and ignored paths of each repository that answers for a region, as the walk asks them, taking each question's outcome as the walk does (`git-direction-class`). A seat's earlier call in the same span may have left a FIFO in that checkout's data. So every Git process the box's build runs SHALL have the deadline of `git-direction-close-check`, 120 seconds, and one that reaches it SHALL refuse the box, typed, naming the repository and the question.
+The box's build asks Git about the checkout: its directories, and its nested entries through the index and ignored paths of each repository that answers for a region, as the walk asks them, taking each question's outcome as the walk does (`git-direction-class`). It settles which nested repository answers for its region as the arm does, by the same route question under the engine's environment (`git-direction-close-check`), so it walks as a manifest armed over its tree walks. A seat's earlier call in the same span may have left a FIFO in that checkout's data. So every Git process the box's build runs SHALL have the deadline of `git-direction-close-check`, 120 seconds, and one that reaches it SHALL refuse the box, typed, naming the repository and the question.
 
 #### Scenario: A FIFO left by an earlier call (clarify Q2)
 
@@ -169,7 +169,7 @@ Every bind the box makes for this class beneath a seat-writable mount SHALL be m
 For every corpus layout the box builds, the box SHALL pin, as this capability requires, every one of the following that a manifest armed over the same tree records at a host path the box shows the seat writable:
 
 - every git directory of a repository in scope, with its leaves: a repository the walk reaches through a symlink it follows, one it finds at an ancestor it tests, and a held repository included;
-- every gitfile;
+- every gitfile, that of a linked worktree the operator keeps in a directory Git ignores included;
 - every default hooks directory that is a directory.
 
 The box SHALL pin nothing such a manifest does not record. That manifest is armed over the tree the box is built from, not the span's arm, which predates the span's earlier calls. The rest of a writable git directory's content, and every configuration-named object in the worktree, is held by the close check alone. The box and the close check SHALL read one resolution of the routes.
@@ -186,6 +186,13 @@ The box SHALL pin nothing such a manifest does not record. That manifest is arme
 - **WHEN** a seat's first boxed call in a span runs `git worktree add wt2` inside the worktree, and the seat's second call needs a box
 - **THEN** the second box pins `wt2/.git` by a read-only self bind, and the leaves of `.git/worktrees/wt2` read-only, as it pins any repository in scope
 - **AND** the span's close refuses, naming the canonical `.git/worktrees/wt2`, whatever the second call did beside them
+
+#### Scenario: A linked worktree the operator keeps in an ignored directory (clarify Q41)
+
+- **WHEN** the box is built over a checkout holding the operator's linked worktree `.worktrees/feature`, which `.gitignore` names
+- **THEN** the box pins `.worktrees/feature/.git` by a read-only self bind, after self binds of `.worktrees` and `.worktrees/feature`, and the leaves of `.git/worktrees/feature` read-only
+- **AND** a boxed rewrite of that gitfile fails with `EROFS`, and the host file is unchanged
+- **AND** a boxed write of a hook into `.worktrees/feature/.githooks`, which a relative `core.hooksPath` names, succeeds, and the span's close refuses, naming it
 
 #### Scenario: Agreement over the corpus
 
