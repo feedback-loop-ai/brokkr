@@ -1,7 +1,7 @@
 # Git's routes to a repository's direction, closed as a class (#1088): tasks
 
 Status: proposed. Change: `2026-12-19-1088-git-direction-routes`. Refs #1088. Commission `1088b24`.
-Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to answer the analyze visit's Q75 to Q103, the seventh clarify visit's Q104 to Q109 and the eighth's Q110 to Q113. The proposal's D1 to D18 and Q1 to Q113 are the clarified record, and the four deltas hold the behaviour. Where the design amended the proposal or a delta in place (DD12, DD17, DD19, DD20, DD21), the amended text binds. The code at the start is round 19's head `d089a694b3`: no file under `crates/`, `docs/`, `quality/` or `.github/` changed after it (design, Context).
+Built to `design.md` (DD1 to DD22), revised with the proposal and the deltas to answer the analyze visit's Q75 to Q103, the seventh clarify visit's Q104 to Q109, the eighth's Q110 to Q113 and the ninth's Q114. The proposal's D1 to D18 and Q1 to Q114 are the clarified record, and the four deltas hold the behaviour. Where the design amended the proposal or a delta in place (DD12, DD17, DD19, DD20, DD21, DD22), the amended text binds. The code at the start is round 19's head `d089a694b3`: no file under `crates/`, `docs/`, `quality/` or `.github/` changed after it (design, Context).
 
 ## How this file is worked
 
@@ -78,7 +78,7 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
 ## 0. The tree the work starts from (checks: `git status --short` clean; `git diff --stat d089a694b3 HEAD -- crates docs quality .github` empty)
 
 - [ ] 0.1 Reconcile the worktree before the first edit.
-  - `git log --oneline -12` shows the spec commits on top of round 19's code, newest first (Q113). The head is the revision that answers the eighth clarify visit, whose subject is `openspec: answer the eighth clarify visit on Git's direction routes`; it is named by subject, since a commit cannot hold its own hash. Below it come `36edbbbc49` (the seventh clarify visit's answers), `b802b45f7f` (the analyze visit's), `1b3bdbf599` (these tasks), `d6bf8e811f` (the design) and `0cb5395670`. A later commit above the head is a spec commit too, or is named in `notes`.
+  - `git log --oneline -12` shows the spec commits on top of round 19's code, newest first (Q113). The head is the revision that answers the ninth clarify visit, whose subject is `openspec: answer the ninth clarify visit on Git's direction routes`; it is named by subject, since a commit cannot hold its own hash. Below it come `278e38d286` (the eighth clarify visit's answers), `36edbbbc49` (the seventh's), `b802b45f7f` (the analyze visit's), `1b3bdbf599` (these tasks), `d6bf8e811f` (the design) and `0cb5395670`. A later commit above the head is a spec commit too, or is named in `notes`.
   - `git status --short` shows nothing, or else each surviving edit is read against the design. One that matches is kept, never erased because it is unremembered. Anything else is named in `notes`.
   - `git diff --stat d089a694b3 HEAD -- crates docs quality .github` is empty, so "round 19's code" is the tree as it stands. If it is not empty, the difference is named here, and group 1 runs in an export of `d089a694b3` instead (1.3).
   - Serves: MS6 (the base every "fails on round 19's code" claim is measured on).
@@ -108,6 +108,7 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
     - The analyze visit's (Q75 to Q103): the reported gitfile route's armable form, `mods` naming a directory outside the checkout with no `core.worktree` in the module (item 68, Q98); a module's `core.worktree = ../../../w/lib` through a tracked symlink `w` naming the toplevel (item 62, Q84); a symlinked `modules/` naming a directory at the same depth (item 63); an empty shared `init.templateDir` (Q76); refusal 7's newline form (Q89); refusal 8's command-scope form with its key in another case (Q91); `GIT_DIR` beside a primary `commondir` (Q81); a stale worktree's administration directory outside the checkout (Q75).
     - The seventh clarify visit's (Q104 to Q108): `core.hooksPath = .hk/hooks` through a tracked symlink `.hk` naming `tools`, a `.git/hooks` symlink to `../.hk2/hooks` through a tracked symlink `.hk2`, and a global `init.templateDir` of `<worktree>/tl/tpl` through a worktree symlink `tl` naming `good` (item 69, Q104); an operated bare repository, a subdirectory of one, and a bare shape between an operated subdirectory and its `.git` ancestor (item 70, Q105); an absolute `HOME` holding `~` (item 71, Q106); refusal 8's `%(prefix)/` forms on an include that applies and on a `core.hooksPath`, its `~<no such user>/` form in an inactive include, and refusal 10's forms Git cannot expand where it reads them (item 73, Q108); and a bare shape at `a` beside a `.GIT` at `z` (Q108).
     - The eighth clarify visit's (Q110 to Q112): the deinit'ed submodule whose module `config` includes `../../../tools/x.cfg` and names an absolute hooks directory (item 75); refusal 8's relative hooks path read by a repository with no region, in the global configuration beside that submodule, in the module's own `config` and in a template's `config` (items 74 and 76); a template whose `config` includes an absolute file, includes a relative one, or sets `core.worktree` (item 77); and an operated linked worktree whose common directory's `hooks` is a symlink to `<worktree>/.hk3/hooks` through a tracked `.hk3` naming `tools3` (item 78). The corpus's shared relative hooks layout sets `core.hooksPath` in the operated repository's own `config`, and its global hooks directory is absolute (Q110).
+    - The ninth clarify visit's (Q114): a global `init.templateDir` naming a template outside the checkout whose `hooks` is a relative symlink into the superproject's worktree `hk`, beside a deinit'ed submodule (item 79); templates holding a symlinked `hooks/post-commit`, an `objects` symlink to a store of more than 512 loose objects, an absolute `commondir` naming a repository in an ignored directory (item 80), an `objects/info/alternates` (item 81), a `modules/lib` and a `worktrees/x` (item 82); and a template of directories and regular files holding a `HEAD`, an `info/exclude`, `hooks/pre-commit` and a root `gitdir` (item 83).
   - The `Expect` mapping waits for group 7, since it names types not yet written. One shared submodule-fixture builder replaces the three copies (D17).
   - Check:
     - `cargo test -p brokkr-hands --lib -- hands::git::corpus` builds every layout.
@@ -120,6 +121,7 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
     - a Git program that cannot start;
     - refusal 8's three `:(optional)` forms;
     - refusal 7's `GIT_TEMPLATE_DIR` form, where the seat's `tpl/hooks/post-checkout` closes clean while `git submodule update --init` runs it;
+    - refusal 8's template form, a relative `hooks` link from a template outside the checkout, where the seat's `hk/post-checkout` in the superproject's worktree closes clean while `git submodule update --init` runs it (Q114);
     - the budget refusal, which comes at the close and not at the arm;
     - the `NotFound` during resolution, which arms unchecked;
     - an operated bare repository, and a subdirectory of one, which arm unchecked, and whose seat runs (Q105).
@@ -213,7 +215,8 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
     - the first relative worktree's `extensions.relativeWorktrees` (item 59);
     - an unreadable global file, and an include loop (item 60);
     - `GIT_DIR` for an alias and a hook in a linked worktree (item 61);
-    - items 62 to 68: a module's `core.worktree` route through a symlink and its base; each question's framing; the C-quoted alternate; the command-scope key's form and order; `git gc` exiting 0 over a stale worktree it cannot prune; and the reported route moved by its symlink alone.
+    - items 62 to 68: a module's `core.worktree` route through a symlink and its base; each question's framing; the C-quoted alternate; the command-scope key's form and order; `git gc` exiting 0 over a stale worktree it cannot prune; and the reported route moved by its symlink alone;
+    - items 79 to 83: a template's symlink copied as written and resolved from each copy, a `config` link written through, its `commondir`, alternates, `modules/` and `worktrees/` carried into each new repository, and what Git neither copies nor reads from it: a dot-named entry, a special file and a root `gitdir` (Q114).
   - A Git older than 2.42 skips only the `git var` assertion, saying so with the version.
   - A behaviour that differs fails the test, naming the behaviour and the version, and the class is amended, never the test.
   - Check: the module is green on this host, and the Git version printed is recorded in `evidence.md`.
@@ -235,11 +238,11 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
 - [ ] 3.2 Add `direction/data.rs` (DD4).
   - `classify(scope, name, kind) -> Classified` is pure and exhaustive. `FileKind` is `Dir`, `File`, `Symlink` or `Special`, and `Classified` is `Data`, `DataLink`, `Record` or `Descend(Scope)`.
   - `DataLink(Objects)` also records the target's `info/alternates` (Q55).
-  - `Scope` is `Admin`, `Info`, `Lfs`, `Modules`, `Worktrees`, `Store` and `Whole` (Q85). `Admin` is the root of every git or common directory, module git directory and administration directory; `Whole` is a hooks or template directory and every other subdirectory of walked content; `Store` a real `objects`, recording only its `info/alternates`. `Plain` goes, and so do `child_scope`'s `_ => Plain` and `is_volatile_name(is_dir, is_file)`.
+  - `Scope` is `Admin`, `Info`, `Lfs`, `Modules`, `Worktrees`, `Store`, `Whole` and `Template` (Q85, Q114). `Admin` is the root of every git or common directory, module git directory and administration directory; `Whole` is a hooks directory and every other subdirectory of walked content but a template's; `Template` is a template directory and every directory in it, where a symlink is `Record`, its link alone, never followed (Q114); `Store` a real `objects`, recording only its `info/alternates`. `Plain` goes, and so do `child_scope`'s `_ => Plain` and `is_volatile_name(is_dir, is_file)`.
   - A table test holds CC7's data list against `DataName` in both directions, and the module's doc comment states that table once. The restatement in `direction.rs:1-41` goes.
   - Tests:
     - a symlinked `objects`, `refs`, `logs`, `rr-cache` and `lfs/objects` each record their link and their target's identity, unwalked. The mutation that walks a `DataLink` target fails it;
-    - `classify(Admin, "index", File)` is `Data(Index)` and `classify(Whole, "index", File)` is `Record`, so a template walked whole records an `index` its git directory would skip (Q85).
+    - `classify(Admin, "index", File)` is `Data(Index)` and `classify(Template, "index", File)` is `Record`, so a template walked whole records an `index` its git directory would skip (Q85). `classify(Template, "hooks", Symlink)` is `Record`, never `Descend`, where the mutation that descends makes the template store layout meet refusal 11 before refusal 8 (Q114).
 
   Serves: CC7.
 - [ ] 3.3 Add `direction/budget.rs` (DD5).
@@ -262,6 +265,7 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
     - Includes of any condition resolve through `NextStepFile::Include` from the spelled path of the including file (Q65).
     - `core.hooksPath` values give hooks directories: absolute, `~/` with `HOME`, or relative beneath each region's canonical toplevel where `Later` is absent, each with its `Route` from that `SpelledPath`, and each repository's default hooks directory the `Route` of `<common directory>/hooks` (Q104, Q111).
     - The shared scopes' `init.templateDir` gives template directories, each with its `Route` from its absolute or `~/` spelling (Q104).
+    - **A template's content** (DD9, Q114): the walk records it in `Scope::Template`, and `decide_template(root, records)`, pure, gives refusal 8's template form: the first, by canonical path, of a `Symlink` record beneath the root, or a record of any kind at `commondir`, `objects/info/alternates`, `modules` or `worktrees` beneath it. `TemplateEntry` is `Symlink`, `Commondir`, `Alternates`, `Modules` or `Worktrees`, carried in refusal 8's variant. A root `gitdir` is none of them.
     - Refusal 8's forms are parsed from the raw values: an include in another form, an empty hooks path, `~user/`, `%(prefix)/`, a relative template directory, and `:(optional)` on the hooks path or the template directory. An empty template value names none and arms (Q76). A literal `:(optional)` include is held as written. Also refused: a relative hooks path whose readers hold a `Later`, and in a template's own file, a relative include and any `core.worktree` (Q110). Refusal 8's variant lands here.
     - A command-scope key's variable is found by position, each pair checked against `canonical_key` of its `GIT_CONFIG_KEY_<n>`, a mismatch `Malformed(UnmatchedCommandKey)` (Q91).
     - Each repository with a region whose own `config` sets `core.worktree` gets that value's `Route` from its git directory, through `NextStepFile::Worktree`, under the repository's budget (Q84). A held module's gives none (Q110).
@@ -281,7 +285,8 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
     - the command-scope include;
     - `GIT_CONFIG_SYSTEM` absent in the worktree;
     - the held module's include and absolute hooks directory recorded, and a template's absolute include, where the mutation lists configuration only for repositories with a region (Q110);
-    - the readers of a file the global configuration and the operated `.git/config` both include carry `Later::Shared`, and a relative hooks path in it refuses (Q110).
+    - the readers of a file the global configuration and the operated `.git/config` both include carry `Later::Shared`, and a relative hooks path in it refuses (Q110);
+    - the template layouts of 1.1: each refused entry gives refusal 8 naming its canonical path, the `objects` link before any budget, and the plain template arms, where the mutation makes `decide_template` return `None` and every refused layout arms (Q114).
 
   Serves: CL2, CC1, CC6, CC2, CL1.
 - [ ] 3.5 Add `direction/walk.rs` and `hands/git/index.rs`, the region walk and the two data questions (DD13, DD14).
@@ -345,14 +350,14 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
 
     Refusal 4 comes from the nested repository's toplevel answer.
   - Positive tests (Q100): a plain nested clone, a submodule whose module `config` sets `core.worktree = ../../../lib`, and a submodule operated from its own worktree each arm, with `WorktreeList` asked once, of the operated repository.
-  - Order (DD10), as the close-check delta states it (Q81, Q105, Q108): 7 first, of several variables the first by name; then refusal 3 at the operated directory or an ancestor nearer than any `.git` entry, met by the walk up (5.1), and 0164's; then 10 and 11 as met; then 1, 2, 3, 6, 4, 5 and 8, kind by kind and by canonical path within a kind, refusal 8's command-scope variables after its files; then 9. The combined test is 2.2's. A test pins step 4's key: a bare shape at `a` beside a `.GIT` at `z` refuses with refusal 2, naming `z/.GIT`, and two bare shapes name the first by canonical path (Q108).
+  - Order (DD10), as the close-check delta states it (Q81, Q105, Q108): 7 first, of several variables the first by name; then refusal 3 at the operated directory or an ancestor nearer than any `.git` entry, met by the walk up (5.1), and 0164's; then 10 and 11 as met; then 1, 2, 3, 6, 4, 5 and 8, kind by kind and by canonical path within a kind, refusal 8's command-scope variables after its files and template entries (Q114); then 9. The combined test is 2.2's. A test pins step 4's key: a bare shape at `a` beside a `.GIT` at `z` refuses with refusal 2, naming `z/.GIT`, and two bare shapes name the first by canonical path (Q108).
   - Test: the refusal-9 test feeds `decide_reported` the include layout's report and a destination set without the included file, and records the mutation that returns `Ok(())` without comparing.
 
   Serves: CC6, CC2, CL4.
 - [ ] 4.3 Add `git/tests/refusals.rs`: one pins test per refusal layout of 1.1.
   - It covers refusals 1 to 8, 10 and 11:
     - refusal 7's six variables and its newline form (Q89);
-    - refusal 8's include form with `%(prefix)/` on an include that applies and `~<no such user>/` in an inactive include, its `core.hooksPath` form with `%(prefix)/` (Q108), its relative-template, empty-hooks and three `:(optional)` forms, its command-scope form with the key in another case (Q91), and its forms read by a repository with no region: a relative hooks path in the global configuration beside the deinit'ed submodule, in that module's own `config` and in a template's, and a template's relative include and `core.worktree`, each naming the file that sets it (Q110);
+    - refusal 8's include form with `%(prefix)/` on an include that applies and `~<no such user>/` in an inactive include, its `core.hooksPath` form with `%(prefix)/` (Q108), its relative-template, empty-hooks and three `:(optional)` forms, its command-scope form with the key in another case (Q91), and its forms read by a repository with no region: a relative hooks path in the global configuration beside the deinit'ed submodule, in that module's own `config` and in a template's, and a template's relative include and `core.worktree`, each naming the file that sets it (Q110), and its template-content forms, each naming the entry: a relative `hooks` link, a symlinked hook file, an `objects` link refused before any budget, a `commondir`, alternates, `modules/lib` and `worktrees/x` (Q114);
     - refusal 3 in its operated form: an operated bare repository and a subdirectory of one, naming the bare repository, and a bare shape between an operated subdirectory and its `.git` ancestor, naming it, while one beyond the `.git` entry arms (Q105);
     - refusal 10's unlistable nested repository, its directory, socket and FIFO where Git reads configuration, an active include loop, its not-started program, an answer that exits 0 but does not parse, or is read short (Q88, Q90), and an include or `core.hooksPath` of `~<no such user>/`, or an include of `~/` under an unset `HOME`, where Git reads it (Q108);
     - ruling 1's three forms;
@@ -395,6 +400,7 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
   - ruling 1's three forms;
   - `GIT_TEMPLATE_DIR`;
   - refusal 8's `:(optional)` forms, and its global relative hooks path beside the deinit'ed submodule, where `d089a694b3`'s engine armed the span and the seat's hook beneath the gitlink path ran on the operator's `git submodule update --init` (Q110);
+  - refusal 8's template form, a relative `hooks` link from a template outside the checkout, where `d089a694b3`'s engine armed the span and the operator's `git submodule update --init` ran the hook a seat wrote in the superproject's worktree (Q114);
   - a Git program that cannot start (`GitEnvironment.program`);
   - a module over its entry budget;
   - a sequence step whose arm refuses: a two-step sequence under a supplied Git program that fails the arm's route questions once a marker file outside the checkout exists, which the first step's driver writes. The first step closes clean; no driver of the second step launches; the effect settles `EffectIndeterminate` with the typed evidence; and replaying the journal folds to the park (Q93);
@@ -473,7 +479,7 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
   - `fn expect(layout, boundary) -> Expect` is exhaustive, where `Expect` is `Arms`, `RefusedAtArm(ArmRefusalKind)` or `BoxRefused(BoxRefusal)`, and `BoxRefusal` is `LeafIsSymlink(leaf)`, `StoreNotShown` or `AlternateNotShown`. Under the namespace box, `LeafIsSymlink` is the expectation of git-new-workdir, `repo`'s classic form, and the operated symlinked `info/` and `worktrees/<name>/commondir` layouts (Q82).
   - `corpus/operations.rs` holds the one operation table, `fn operations(layout, boundary) -> &'static [Operation]` (Q102). Each `Operation` runs its command and asserts its host postcondition, never its exit alone. Beside a stale worktree, `git gc` leaves the administration directory gone unboxed, and kept in the box with its pinned leaves unchanged (Q75). `git worktree add` outside the checkout applies unboxed only.
   - A test asserts that every `ArmRefusalKind` but refusal 9 has a layout naming it, `Budget` among them (Q92).
-  - The layouts of Q110 and Q111 expect: the held module's include layout and the template's absolute include `Arms`; the relative hooks paths a repository with no region reads, and the template's relative include and `core.worktree`, `RefusedAtArm` with refusal 8's kind; the `.hk3` layout `Arms` under every boundary.
+  - The layouts of Q110 and Q111 expect: the held module's include layout and the template's absolute include `Arms`; the relative hooks paths a repository with no region reads, and the template's relative include and `core.worktree`, `RefusedAtArm` with refusal 8's kind; the `.hk3` layout `Arms` under every boundary. The template layouts of Q114 expect `RefusedAtArm` with refusal 8's kind, but the plain template, which `Arms`, under every boundary.
   - Serves: MS1, MS5, CL4.
 - [ ] 7.2 Add `git/tests/ordinary.rs`: every operation `operations` applies through the pins, in every layout whose `expect` is `Arms` there.
   - The large deadline layout (100,000 paths) stays outside the corpus, and prints each question's duration.
@@ -496,7 +502,7 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
 
   Serves: MS3.
 - [ ] 7.5 Add `git/tests/sweep.rs`, Linux and macOS (MS4).
-  - Mutations are generated from the armed manifest's records, plus D14's fixed creation list, the walk mutations, the cross-span pair and the census's absent probes on Linux.
+  - Mutations are generated from the armed manifest's records, plus D14's fixed creation list, made in every template directory as in every git and common directory (Q114), the walk mutations, the cross-span pair and the census's absent probes on Linux.
   - Every object it puts in place is a marker object.
   - The oracle is the direction questions plus `git status` everywhere MS4 names, a `git init` outside the checkout, and last the operator's `git submodule update --init --recursive` with `git status`, counting only that command's markers (Q110).
   - It lists representatives and uncreated paths in `evidence.md`, and prints its counts and duration.
@@ -552,7 +558,7 @@ Built to `design.md` (DD1 to DD21), revised with the proposal and the deltas to 
 - [ ] 9.3 Update `docs/guides/journal-and-verification.md`.
   - **The direction paragraph and box notes.**
   - **The refused-shapes table**, one row per `ArmRefusalKind::ALL` number with its remedy, and the box's refusals with their follow-up.
-  - **Every cost and limit CL8 lists:** Q54, Q56, Q57, Q58, Q61, Q63, Q66, Q68, Q73, the 120-second deadline, Git older than 2.42, an indeterminate attempt, and the operator under another `HOME`. Also a stale worktree a boxed `git gc` cannot prune, with its remedy (Q75); the box's refusal of an operated symlinked `info/` or `worktrees/<name>/commondir` (Q82); and refusal 7's newline form (Q89). Also refusal 3's remedy for an operated bare repository, a worktree of it (Q105), and refusal 8's remedy for a refusal 10 whose diagnostic names a path Git could not expand (Q108). Also refusal 8's relative hooks path read by a repository with no region, with its remedy: set it in the operated repository's own configuration or spell it absolute, initialize a held module before the run or remove its key, and unset a template's `core.worktree` (Q110).
+  - **Every cost and limit CL8 lists:** Q54, Q56, Q57, Q58, Q61, Q63, Q66, Q68, Q73, the 120-second deadline, Git older than 2.42, an indeterminate attempt, and the operator under another `HOME`. Also a stale worktree a boxed `git gc` cannot prune, with its remedy (Q75); the box's refusal of an operated symlinked `info/` or `worktrees/<name>/commondir` (Q82); and refusal 7's newline form (Q89). Also refusal 3's remedy for an operated bare repository, a worktree of it (Q105), and refusal 8's remedy for a refusal 10 whose diagnostic names a path Git could not expand (Q108). Also refusal 8's relative hooks path read by a repository with no region, with its remedy: set it in the operated repository's own configuration or spell it absolute, initialize a held module before the run or remove its key, and unset a template's `core.worktree` (Q110). Also refusal 8's template entries, with their remedy: replace a symlink by a copy of what it names, or link the template directory itself, and remove a `commondir`, alternates, `modules` or `worktrees` entry; a dot-named symlink, which Git does not copy, refuses too (Q114).
   - **A doc-truth test** holds the table to `ArmRefusalKind::ALL` number for number. Its mutation is recorded: drop a row, or add a variant.
 
   Serves: CL8, CC2, CL3.
