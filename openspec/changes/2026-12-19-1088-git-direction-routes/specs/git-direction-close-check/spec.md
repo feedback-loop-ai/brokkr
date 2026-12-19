@@ -106,7 +106,7 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
 4. a nested repository whose worktree, by Git's answer from the directory holding its entry, is not that directory — the entry;
 5. a worktree Git names, other than the operated toplevel, that lies inside the checkout, whether it exists or not (ruling 1) — the worktree; or the main worktree of an operated linked worktree that Git's main entry does not name, as the paragraph after this list states — the common directory, or the common directory's `config` where it sets `core.worktree`;
 6. a symlink in a directory the walk enters, other than a `.git` entry, that names a directory inside the checkout which the walk does not enter, whether Git ignores the symlink or not — the symlink;
-7. a variable of the engine's environment the class does not resolve — the variable and its value:
+7. a variable of the process environment Brokkr runs under, judged before the arm reduces it to the engine's environment (clarify Q72), that the class does not resolve — the variable and its value:
    - a location variable that is relative or holds a `.` or `..` component;
    - set to any value, one of the six that name where Git takes a repository's direction besides configuration: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_TEMPLATE_DIR` (clarify Q63);
 8. a route value of configuration in a form the class does not resolve — the file that sets it, or the command scope's variable that carries it:
@@ -126,7 +126,7 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
 
 The main worktree SHALL be judged at arm alone. A seat moves it only by moving the common directory or by changing its `config`, and the close refuses either as a change.
 
-Decision 0164's refusals keep their own variants, and are checked first: a primary `commondir`, `extensions.worktreeConfig`, and a `.git` entry the pin cannot resolve. These, with 1 to 11, SHALL be exactly the shapes the class refuses (`git-direction-class`). Every other shape SHALL arm, held by the general rules, and a route those rules miss is refused by refusal 9 where Git reports its destination. The namespace box's build SHALL refuse every shape of 1, 2, 3, 5 and 6 its walk finds, with the same variant (`git-direction-box`). Refusal 4 SHALL be judged at arm alone, by the arm's worktree question, which the box does not ask (clarify Q59). A shape a seat makes during a span SHALL refuse at the close as a change or an addition, and at the next arm by this requirement.
+Decision 0164's refusals keep their own variants, and are checked first: a primary `commondir`, `extensions.worktreeConfig`, and a `.git` entry the pin cannot resolve. These, with 1 to 11, SHALL be exactly the shapes the class refuses (`git-direction-class`). Every other shape SHALL arm, held by the general rules, and a route those rules miss is refused by refusal 9 where Git reports its destination. The namespace box's build SHALL judge none of these and SHALL ask Git nothing (`git-direction-box`, design DD12), so the arm and the close are their one home. A shape a seat makes during a span SHALL refuse at the close as a change or an addition, and at the next arm by this requirement.
 
 #### Scenario: An operator's linked worktree in an ignored directory (clarify Q41)
 
@@ -429,7 +429,7 @@ Besides the arm's check against Git, the arm and the close SHALL ask Git two que
 
 These are data that ordinary work changes, so the close SHALL ask them afresh, and only once steps 1 to 4 of the close's order found no change (clarify Q60). By then every recorded route, and the walked content of every git, common, hooks and template directory, has compared clean, and no directory of the walk's scope stands as a symlink. It SHALL ask nothing of a repository the arm did not record. Before either question of a repository, at arm and at close, its index SHALL be held to a regular file or absent; anything else refuses, typed, naming it, as refusal 10 at arm.
 
-Every Git process the arm, the close or the namespace box's build runs SHALL have a deadline of 120 seconds, the same everywhere:
+Every Git process the arm or the close runs SHALL have a deadline of 120 seconds, the same everywhere. The namespace box's build runs none (design DD12):
 
 - **The value** SHALL be a constant, not an operator's setting. A test that needs a shorter one SHALL pass it through a closure seam (decision 0071 ruling 2), and another test SHALL pin the constant.
 - **At the deadline,** Git and every process it started SHALL be killed and reaped. The observation SHALL refuse, typed, naming the repository's canonical toplevel and the question, and the first question to reach the deadline SHALL end the observation.
@@ -500,13 +500,16 @@ It SHALL ask as the operator's plain Git would run there:
 - with the program-running keys of decision 0164 ruling 4 pinned off, except `core.hooksPath`, which is a question asked;
 - only through commands that run no hook: `git rev-parse`, `git config`, `git var`, `git version`, `git count-objects` and `git worktree list`.
 
+Git reads the arm's `-c` pins after the command scope's variables, so a program key the command scope sets does not run at arm (measured on Git 2.53.0; design DD8). The pins SHALL hold no route key, so every `command line:` route key the listing gives is the command scope's.
+
 Its configuration question SHALL list the keys of each recorded configuration file that is a regular file by that file alone, with their raw values, and the command scope's keys by their origin `command line:` (clarify Q61). A listing of the repository's configuration would omit the keys of a file whose include's condition does not hold at arm. A listing of resolved values would hide a value the `:(optional)` prefix guards, since Git gives none while the path after it is absent.
 
 It SHALL list such a file by its canonical path, and SHALL ask nothing of any other recorded location, which names no keys (clarify Q64):
 
 - an absent one, by its own path or behind a dangling symlink, which Git skips;
 - a directory, a socket or a FIFO, on which Git's own reading fails or blocks. Where Git reads one at arm, the route questions refuse with refusal 10. An inactive include of one is recorded by its type, and arms;
-- a character device, such as `GIT_CONFIG_GLOBAL=/dev/null`, whose bytes Git reads, `/dev/null`'s as empty.
+- a character device, such as `GIT_CONFIG_GLOBAL=/dev/null` or `GIT_CONFIG_SYSTEM=/dev/null`, whose bytes Git reads, `/dev/null`'s as empty;
+- an unreadable location, whose `lstat` or `open` fails with `EACCES`, as a mode-000 `~/.gitconfig` or a `config` beneath a directory without search permission. Git skips it as a global location. It fails on it as an include that applies, where the route questions refuse with refusal 10. It SHALL be recorded as unreadable at its canonical form. A location whose `lstat` or `open` fails with any other error SHALL refuse, typed (clarify Q69).
 
 Each is recorded by its type, so a seat that puts anything else there is refused at close.
 
@@ -601,6 +604,22 @@ The arm SHALL observe first and decide after (decision 0071 ruling 10). It recor
 - **AND** a seat that puts a regular file there is refused at close, naming it
 - **AND** measured on Git 2.53.0, `git status` exited 0 on `main`
 
+#### Scenario: An unreadable global location (clarify Q69)
+
+- **WHEN** the engine's environment sets `HOME` to `/h`, `/h/.gitconfig` is a regular file at mode 000 that sets `core.fsmonitor`, and `/h/.config/git` is a directory at mode 000 holding a `config`
+- **THEN** the arm records `/h/.gitconfig` and `/h/.config/git/config` as unreadable at their canonical forms, asks Git for neither's keys, and arms
+- **AND** a seat that makes either readable, by `chmod` of the file or of the directory, is refused at close, naming that location
+- **AND** under the mutation that records an unreadable location as absent, that close is clean, so the test fails
+- **AND** measured on Git 2.53.0, `git status` exited 0 and ran no fsmonitor while both were unreadable. `git var GIT_CONFIG_GLOBAL` still named both locations, and once `/h/.config/git` was made searchable, `git status` ran the fsmonitor its `config` set
+
+#### Scenario: An include loop (clarify Q70)
+
+- **WHEN** `.git/config` sets `includeIf.onbranch:feat/**.path = a.cfg` while HEAD names `main`, and `.git/a.cfg` sets `include.path = d/../a.cfg`, where `.git/d` is a directory
+- **THEN** the arm lists `.git/a.cfg` once for the base `.git`, since the pair of its canonical path and the base directory as the kernel resolves it repeats, and the arm arms
+- **AND** under the mutation that keys the pair on spelled text, the arm does not end within the test's timeout, so the test fails
+- **AND** where `include.path = a.cfg` is set too, Git's route questions fail, and the arm refuses with refusal 10
+- **AND** measured on Git 2.53.0, `git status` exited 0 while the include was inactive. Once it was active, every command failed with `exceeded maximum include depth (10)`, exit 128
+
 ### Requirement: Data Git writes in ordinary work is skipped by its name, a symlink included
 
 Within a git or common directory, the walk SHALL skip as data exactly:
@@ -663,7 +682,7 @@ Beside data, the close SHALL allow only:
 
 - a recorded regular file rewritten with the bytes and executable bit it had, whatever its inode, and a recorded symlink rewritten with the link it had;
 - a changed gitlink object id, for a nested `.git` entry and git directory that are otherwise unchanged;
-- a new linked-worktree administration directory under the operated repository's `worktrees/` that holds nothing but data, its `commondir` and its `gitdir`, whose `commondir` resolves to the operated repository's common directory, and whose `gitdir` names a gitfile that lies outside the checkout and resolves back to it; and `worktrees/` itself, where it is new and holds only such directories;
+- a new linked-worktree administration directory under the operated repository's `worktrees/` that holds nothing but data, its `commondir` and its `gitdir`, whose `commondir` resolves to the operated repository's common directory, and whose `gitdir` names a gitfile that lies outside the checkout and resolves back to it, a relative `gitdir` resolving from the administration directory (clarify Q68); and `worktrees/` itself, where it is new and holds only such directories;
 - the removal of a linked-worktree administration directory that `git worktree prune`, and so `git gc`, removes: one with no `locked` file, whose `gitdir` was absent or empty at arm, or named a path that did not exist at arm.
 
 Every other added or removed repository, gitlink at a nested entry, or worktree administration directory SHALL refuse. A linked worktree a seat adds inside the checkout SHALL refuse, whether Git ignores the directory that holds it or not, naming its new administration directory in step 3.
@@ -684,6 +703,13 @@ A seat's initialization of a submodule SHALL refuse at close, where its boundary
 - **WHEN** a seat runs `git worktree add wt2` inside the worktree, or `git worktree add build/wt` where `.gitignore` names `build/`
 - **THEN** the close refuses with `DirectionChanged`, naming the canonical `.git/worktrees/wt2` or `.git/worktrees/wt`, before any Git runs
 - **AND** measured on Git 2.53.0, a hook a seat wrote into `wt2/.githooks` ran on `git status` there, and `git worktree list` named `build/wt` while the operated status showed only `!! build/`
+
+#### Scenario: A worktree added with relative paths (clarify Q68)
+
+- **WHEN** the engine's global configuration sets `worktree.useRelativePaths = true`, and an unboxed seat runs `git worktree add ../o`, the repository's first relative worktree
+- **THEN** the close refuses with `DirectionChanged`, naming the canonical `.git/config`, which Git rewrote to set `extensions.relativeWorktrees`: a cost the guide names with its remedy
+- **AND** where the operator added one relative worktree before the run, a seat's `git worktree add ../o2` closes clean. Its administration directory's `gitdir`, `../../../../o2/.git`, resolves from the administration directory to the gitfile that points back
+- **AND** measured on Git 2.53.0, the first relative add raised `core.repositoryformatversion` to 1 and added `extensions.relativeWorktrees = true`. A second relative add, and an absolute one after it, left `.git/config` unchanged
 
 #### Scenario: A submodule's commit moves
 
@@ -806,7 +832,7 @@ The pins, the direction manifest, the arm's refusals and the namespace box SHALL
   - the two `read_small_file` functions;
   - `entry_io` beside `observe_error`;
   - the gitlink parsers of `git/nested.rs` and `engine/worktree.rs`;
-  - the block `bind_nested_entry` repeats for a git and a common directory.
+  - the block `bind_nested_entry` repeats for a git and a common directory, which goes with the box's nested mounts (design DD12).
 - **AND** `bind_worktree_relative`, and the import that renames `self_bind_parent_chain_parts` to another function's name, are gone
 
 #### Scenario: Typed walk errors

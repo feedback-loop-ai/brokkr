@@ -13,9 +13,10 @@ A relative value in a file that names the next step SHALL resolve from a base th
 - an include's base is the directory of the path Git opened the including file by;
 - a gitfile's, the directory holding the `.git` entry;
 - a `commondir`'s, the git directory;
-- an alternates entry's, the object directory that holds `info/alternates`.
+- an alternates entry's, the object directory that holds `info/alternates`;
+- a linked worktree administration directory's `gitdir`'s, the administration directory (clarify Q68).
 
-Where the file is reached through a symlink, the base SHALL be taken where the link stands, never where its target lies. A file Git reads by two such paths SHALL be resolved from each, and each pair of a file and its base once, so an include loop ends.
+Where the file is reached through a symlink, the base SHALL be taken where the link stands, never where its target lies. A file Git reads by two such paths SHALL be resolved from each, and each pair of a file and its base once, keyed on the file's canonical path and the base directory as the kernel resolves it, so an include loop ends (clarify Q70).
 
 The class SHALL be the routes of every repository in scope and everything they reach. It SHALL be closed in two ways, and never by a list of direction files:
 
@@ -83,7 +84,7 @@ The engine's environment SHALL be the Git the engine runs and its process enviro
 - the command scope it carries: `GIT_CONFIG_COUNT` with each `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` below it, and `GIT_CONFIG_PARAMETERS`;
 - every variable whose name does not begin `GIT_`.
 
-No other variable whose name begins `GIT_` is part of it. Six such variables name where Git takes a repository's direction besides configuration: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_TEMPLATE_DIR`. The operator's plain Git under any of them takes direction the class does not resolve, so a process environment that sets one, to any value, SHALL refuse the arm (`git-direction-close-check`, refusal 7, clarify Q63). Every other `GIT_` variable names configuration recorded here, or no direction (item 4).
+No other variable whose name begins `GIT_` is part of it. Six such variables name where Git takes a repository's direction besides configuration: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_TEMPLATE_DIR`. The operator's plain Git under any of them takes direction the class does not resolve, so the process environment Brokkr runs under SHALL refuse the arm where it sets one, to any value (`git-direction-close-check`, refusal 7, clarify Q63). That environment SHALL be judged before the arm reduces it to the engine's environment, which keeps none of the six (clarify Q72). Every other `GIT_` variable names configuration recorded here, or no direction (item 4).
 
 Each of `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` that the environment sets to a non-empty value SHALL be an absolute path with no `.` or `..` component, or the arm refuses. An empty or unset value SHALL name what Git names:
 
@@ -147,7 +148,7 @@ Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a
 
 ### Requirement: The class holds at every span's close, and rests on no seat process running then
 
-The class SHALL hold at every span's close: the close check runs before any engine read and before the operator's next plain Git command after the span. While a span is open the checkout is the seat's. No mount pins a symlink's re-point or an entry a seat creates, so the box's pins narrow what a seat changes mid-span and are not the guarantee, and the guide SHALL say so.
+The class SHALL hold at every span's close: the close check runs before any engine read and before the operator's next plain Git command after the span. While a span is open the checkout is the seat's. No mount pins a symlink's re-point, a nested repository or an entry a seat creates, so the box's pins narrow what a seat changes mid-span and are not the guarantee, and the guide SHALL say so (design DD12).
 
 That guarantee SHALL rest on no process of the seat's attempt running at the close.
 
@@ -222,7 +223,7 @@ The measurement's corpus tests each of these (`git-direction-measurement`). A sh
 - **WHEN** an untracked directory `vendor/x` that Git does not ignore holds a clone whose `.git` is a directory
 - **THEN** the arm refuses nothing on its account: the walk enters `vendor/x` as a region of its own, by `x`'s own answers, and records `vendor/x/.git` as a git directory under its own budget
 - **AND** a commit in `vendor/x` closes clean, while a seat's change to `vendor/x/.git/config`, or a hook it adds to `vendor/x/.git/hooks`, is refused at close, naming it
-- **AND** in the namespace box, `vendor/x/.git` is pinned as the git directory of every repository in scope is
+- **AND** in the namespace box, `vendor/x/.git` is not pinned, as no nested repository is, and a boxed change to its `config` succeeds and is refused at close (design DD12)
 
 #### Scenario: A shape outside the commission's list that no refusal names (clarify Q46)
 
@@ -428,7 +429,7 @@ It SHALL supersede its own ruling 2 where it claimed a pinned link and a refusal
 Decisions 0164 and 0165 SHALL be amended in place where they say otherwise. Each amendment says so and names decision 0166, both keep `proposed`, and decision 0164 ruling 4 keeps verbatim the operator's words of 2026-12-15 it opens with. The amendments:
 
 - decision 0164 ruling 4's box bullet: the default `hooks` gets a tmpfs only where it is a directory and not a symlink;
-- decision 0165 ruling 2: a nested git directory's `hooks` is bound read-only under the same rule;
+- decision 0165 ruling 2: the box binds no nested repository, whose direction the close check holds at both boundaries (design DD12);
 - decision 0165 ruling 4: a symlink entry records its link bytes, and what it names is recorded in its own right, a regular file by its digest and executable bit, never its inode.
 
 The decision index row, the direction paragraph of `docs/guides/journal-and-verification.md` and the box's claims in `docs/security-model.md` SHALL say the same. The guide SHALL name each shape the arm refuses with its remedy, and these costs and limits:
@@ -443,6 +444,7 @@ The decision index row, the direction paragraph of `docs/guides/journal-and-veri
 - a Git question that reaches its deadline of 120 seconds parks the run, and so does a Git program that cannot start in a repository;
 - a Git older than 2.42 skips the arm's check of the global locations;
 - the namespace box refuses git-new-workdir and `repo` checkouts at build; boxed support is a follow-up;
+- the namespace box pins the operated repository alone, so a boxed change to a nested repository's direction succeeds and is refused at the span's close (design DD12);
 - a seat's initialization of a submodule the operator left uninitialized parks, and the remedy is to run `git submodule update --init --recursive` before the run for every submodule a commission needs (clarify Q56);
 - a linked worktree of a repository whose main worktree nothing names parks every run, a realm's queued runs included, until the git directory moves into the main worktree or the main worktree is operated (clarify Q54);
 - so does a linked worktree whose common directory's `config` sets `core.worktree`, until that key is unset or the main worktree is operated (clarify Q57);
@@ -450,6 +452,8 @@ The decision index row, the direction paragraph of `docs/guides/journal-and-veri
 - a `core.hooksPath` or an `init.templateDir` that carries the `:(optional)` prefix, and an empty `core.hooksPath`, park every run until they are spelled without the prefix, or removed. A hooks directory a conditional include names is recorded whatever the condition, so an edit of it during a span parks (clarify Q61);
 - an engine environment that sets `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` or `GIT_TEMPLATE_DIR` parks every run until it is unset, and a template directory is then named by `init.templateDir` (clarify Q63);
 - the namespace box refuses an operated repository whose alternates name an object directory no mount shows, until a declared read-only bind shows it or `git repack -a -d` frees the repository of it (clarify Q66);
+- the first linked worktree Git adds with relative paths rewrites `.git/config`, and the close refuses it. The remedy is one relative add, or `git worktree repair --relative-paths`, before the run (clarify Q68);
+- Brokkr started from a `!` alias or a hook in a linked worktree, where Git sets `GIT_DIR`, refuses every arm by refusal 7. The remedy is to start it directly, or to unset `GIT_DIR` in that alias or hook (clarify Q73);
 - the class claims nothing for a span whose attempt's end could not be proven.
 
 This round SHALL take no new decision number.
@@ -457,7 +461,7 @@ This round SHALL take no new decision number.
 #### Scenario: The records after this change
 
 - **WHEN** this change lands
-- **THEN** decision 0166 names the supported layouts, the refused shapes, and that the box pins no symlink while the close check holds a symlink's re-point and every entry a seat creates
+- **THEN** decision 0166 names the supported layouts, the refused shapes, and that the box pins no symlink and no nested repository, while the close check holds a symlink's re-point, every nested repository and every entry a seat creates
 - **AND** the journal guide names each refused shape with its remedy, and the git-new-workdir and `repo` box refusal with its follow-up
 - **AND** the security model's paragraph on the writable git common directory names what the close check refuses, in place of the `extensions.worktreeConfig` route it calls known-open, which decision 0164 now refuses
 
