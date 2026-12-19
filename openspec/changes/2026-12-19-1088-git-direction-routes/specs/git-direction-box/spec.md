@@ -16,7 +16,7 @@ In the namespace workspace box, the following SHALL be pinned by a mount, wherev
 The box SHALL pin nothing else of this class. The close check alone SHALL hold:
 
 - every other route component: a directory that is no pinned object's parent, a symlink, and an absent path;
-- every configuration-named object outside a git directory's leaves: an included file, a `core.hooksPath` directory, and a global or system configuration file;
+- every configuration-named object outside a git directory's leaves: an included file, a `core.hooksPath` directory, a template directory (clarify Q58), and a global or system configuration file;
 - every `objects/info/alternates` file. Binding one would refuse any checkout whose `objects` is a symlink.
 
 The mounts SHALL be ordered so that no later mount, a declared bind included, uncovers an earlier one. The box SHALL take the tree as the call that builds it finds it, by the resolver the close check uses, and not from the span's arm. So a later call's box SHALL pin a supported repository an earlier call in the span made, as it pins any repository in scope. That narrows what the later call can do and weakens no refusal.
@@ -57,9 +57,14 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 - **AND** the host's `.git/config` is unchanged, no `.git/modules/lib` is made, and the span's close is clean
 - **AND** this rests on reading the box at `d089a694b3`, and the in-box test asserts it on Linux CI
 
-### Requirement: The box refuses what the arm refuses
+### Requirement: The box refuses what the arm refuses from the tree
 
-The box's build SHALL walk the checkout as the arm walks it, by the same regions and the same two data questions of each repository with a region (`git-direction-close-check`), and SHALL ask Git nothing else. It SHALL refuse, with the arm's variant and canonical path, every shape of the arm's refusals 1 to 6 that the close check's resolution finds in the tree as the call finds it. Every Git process it runs SHALL have the close check's deadline of 120 seconds and typed outcome, and every outcome but answered SHALL refuse the box, typed, naming the repository and the question. So a call cannot get a box over a shape an earlier call in the span made, and the span's close refuses that shape as well. Refusal 5's judgment of the operated repository's main worktree is the arm's alone, from Git's answers (clarify Q54). No call moves the main worktree without moving the common directory, which the close compares.
+The box's build SHALL walk the checkout as the arm walks it, by the same regions and the same two data questions of each repository with a region (`git-direction-close-check`), and SHALL ask Git nothing else. It SHALL refuse, with the arm's variant and canonical path, every shape of the arm's refusals 1, 2, 3, 5 and 6 that the close check's resolution finds in the tree as the call finds it, refusal 5 by each linked-worktree administration directory's `gitdir`. Every Git process it runs SHALL have the close check's deadline of 120 seconds and typed outcome, and every outcome but answered SHALL refuse the box, typed, naming the repository and the question. So a call cannot get a box over such a shape an earlier call in the span made, and the span's close refuses that shape as well.
+
+Two judgments SHALL be the arm's alone:
+
+- **Refusal 5's judgment of the operated repository's main worktree,** from Git's answers (clarify Q54, Q57). No call moves the main worktree without moving the common directory or changing its `config`. The close compares both, and the box shows that `config` read-only wherever it shows it.
+- **Refusal 4 (clarify Q59).** It needs Git's answer to the arm's worktree question, which the box does not ask, and no second parser of Git's configuration exists. A nested repository whose worktree lies elsewhere, made by an earlier call, came into scope. One whose configuration a call changed is a changed record. So the span's close refuses either, and until then the box pins its git directory as any repository's.
 
 #### Scenario: A linked worktree an earlier call added (clarify Q35)
 
@@ -71,6 +76,12 @@ The box's build SHALL walk the checkout as the arm walks it, by the same regions
 
 - **WHEN** a seat's boxed call creates in a walked directory a symlink `helpers` naming `.git/objects/x`, and the seat's next call needs a box
 - **THEN** the box's build refuses with refusal 6, naming the canonical `helpers`
+
+#### Scenario: A nested repository whose worktree lies elsewhere, made by an earlier call (clarify Q59)
+
+- **WHEN** a seat's boxed call makes `vendor/y`, a nested repository whose `config` sets `core.worktree` to the operated toplevel, in a directory the walk enters, and the seat's next call needs a box
+- **THEN** the box builds, pins `vendor/y/.git` and its leaves as any repository's, and asks Git only its two data questions
+- **AND** the span's close refuses, naming the canonical `vendor/y/.git`, a repository that came into scope, and the next span's arm would refuse it with refusal 4
 
 #### Scenario: A FIFO left by an earlier call (clarify Q2)
 
@@ -123,7 +134,7 @@ The box SHALL neither bind nor refuse a git directory, gitfile or default hooks 
 - the common directory's mount, where the box makes one;
 - every declared bind of mode `rw`.
 
-An overlay's writes go to its upper layer, not to the host, so an overlay is not a writable host path. An object of the pin table at a writable host path SHALL be pinned, never left alone. Beside the refusals it shares with the arm, decision 0164's and 1 to 6, and its own Git questions' outcomes, the box SHALL refuse only these (clarify Q47):
+An overlay's writes go to its upper layer, not to the host, so an overlay is not a writable host path. An object of the pin table at a writable host path SHALL be pinned, never left alone. Beside the refusals it shares with the arm, decision 0164's and 1, 2, 3, 5 and 6, and its own Git questions' outcomes, the box SHALL refuse only these (clarify Q47, Q59):
 
 - as U8k already does, a leaf that is a symlink, and a handle it cannot open beneath its sealed source as resolved;
 - the operated repository's store that no mount shows, as the last requirement below states.
