@@ -444,7 +444,7 @@ now hires or the adapter no longer maps.
 | `lanetally` | `fable-tallied`, `opus-tallied`, `sonnet-tallied` |
 | `muse` | `muse-ember-1-0`, `muse-ember-1-1`, `muse-spark-1-2`, `muse-spark-1-3`, `muse-wonder-1-0` |
 | `opencode` | `opencode-deepseek-flash`, `opencode-deepseek-v4-pro`, `opencode-glm54`, `opencode-qwen4-max` |
-| `pi` | `pi-deepseek-flash`, `pi-deepseek-v4-pro`, `pi-gemini4-carbon`, `pi-gemini4-hydrogen`, `pi-gemini4-neon`, `pi-glm54`, `pi-qwen4-max` |
+| `pi` | `pi-deepseek-flash`, `pi-deepseek-v4-pro`, `pi-gemini-helium`, `pi-gemini4-carbon`, `pi-gemini4-hydrogen`, `pi-gemini4-neon`, `pi-glm54`, `pi-qwen4-max` |
 | `grok` | `grok-47`, `grok-47-fast`, `grok-46`, `grok-45` |
 
 Adding an alias is therefore an edit to its adapter file and, until an
@@ -945,7 +945,7 @@ Level 1 adds an adapter and `brokkr driver pi`. Copy the
 [example adapter](../examples/adapters/pi.json) into your world's
 adapters directory. `brokkr init` leaves it to the operator to install.
 List the review or implement office under `provisional_offices` in
-`realms.json`. All seven models are provisional, and gates refuse them.
+`realms.json`. All eight models are provisional, and gates refuse them.
 The Google AI Ultra aliases require boxed hands.
 
 | Alias | Pinned model |
@@ -954,6 +954,7 @@ The Google AI Ultra aliases require boxed hands.
 | `pi-deepseek-v4-pro` | `deepseek/deepseek-v4-pro` |
 | `pi-glm54` | `qwen-token-plan/glm-5.4` |
 | `pi-qwen4-max` | `qwen-token-plan/qwen4-max` |
+| `pi-gemini-helium` | `google-ai-ultra/gemini-helium` |
 | `pi-gemini4-neon` | `google-ai-ultra/gemini-4-neon` |
 | `pi-gemini4-carbon` | `google-ai-ultra/gemini-4-carbon` |
 | `pi-gemini4-hydrogen` | `google-ai-ultra/gemini-4-hydrogen` |
@@ -1020,7 +1021,7 @@ Gemini seats are boxed by default. The compiler refuses an unboxed hire
 it can resolve, and the driver checks for boxed hands before staging the
 credential.
 
-Neon and Hydrogen accept `low`, `medium`, `high` and `xhigh`. Carbon
+Neon, Hydrogen and Helium accept `low`, `medium`, `high` and `xhigh`. Carbon
 accepts `low`, `medium` and `high`. The driver's model table refuses
 other levels before launch. The stream check compares pi's selected
 provider and model to the pin. Google's API supplies no served model
@@ -1039,7 +1040,8 @@ Google's third-party pilot ends 2027-01-09. The operator allows
 repository content for the wager and provisional seats. Any promotion
 requires a new decision on repository content. Google may log and review
 prompts and responses under its Unpaid Services terms.
-[Pi 1.9.0 Ultra measurements](../evidence/adapters/pi-cli-1-9-google-ai-ultra.md)
+[Pi 1.9.0 Ultra measurements](../evidence/adapters/pi-cli-1-9-google-ai-ultra.md);
+Gemini Helium is recorded in that file's 2026-12-18 pi 1.10.0 addendum.
 
 #### An unboxed pi seat’s retained session
 
