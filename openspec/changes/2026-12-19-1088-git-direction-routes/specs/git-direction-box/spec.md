@@ -116,7 +116,12 @@ The box SHALL neither bind nor refuse a git directory, gitfile or default hooks 
 - the common directory's mount, where the box makes one;
 - every declared bind of mode `rw`.
 
-An overlay's writes go to its upper layer, not to the host, so an overlay is not a writable host path. An object of the pin table at a writable host path SHALL be pinned, never left alone. Beside the arm's refusals, the box SHALL refuse only as U8k already does: a leaf that is a symlink, and a handle it cannot open beneath its sealed source as resolved. The close check SHALL record every route, whatever the box shows.
+An overlay's writes go to its upper layer, not to the host, so an overlay is not a writable host path. An object of the pin table at a writable host path SHALL be pinned, never left alone. Beside the refusals it shares with the arm, decision 0164's and 1 to 6, and its own Git questions' outcomes, the box SHALL refuse only these (clarify Q47):
+
+- as U8k already does, a leaf that is a symlink, and a handle it cannot open beneath its sealed source as resolved;
+- the operated repository's store that no mount shows, as the last requirement below states.
+
+The close check SHALL record every route, whatever the box shows.
 
 #### Scenario: A linked worktree's submodule in a private-common lane (round 19, correctness finding 2)
 
@@ -124,11 +129,18 @@ An overlay's writes go to its upper layer, not to the host, so an overlay is not
 - **THEN** the box builds, the seat's Git reads and writes only the private store's copy, and `git -C lib status` succeeds there
 - **AND** the host's module git directory is unchanged at the close, which is clean
 
-#### Scenario: A route outside every mount
+#### Scenario: A route outside every mount (clarify Q47)
 
-- **WHEN** a nested `.git` symlink resolves to a git directory outside every mount the box makes, as an Android `repo` nested project's does
-- **THEN** the box builds without binding that directory, and the close check records it
+- **WHEN** a nested `vendor/x/.git` gitfile names a git directory outside every mount the box makes, as `git clone --separate-git-dir=/srv/git/x.git` makes it
+- **THEN** the box builds, binds `vendor/x/.git` read-only, and neither binds that git directory nor refuses on its account, though Git in the box cannot use it
+- **AND** the close check records the gitfile and walks that git directory
 - **AND** `GitArmRefusal::NestedGitOutsideWorktree`, which no longer has a cause, is removed (decision 0071 ruling 6)
+
+#### Scenario: A nested repository whose store no mount shows (clarify Q47)
+
+- **WHEN** a nested repository's git directory lies in the worktree, and its `objects` is a symlink naming a directory outside every mount the box makes
+- **THEN** the box builds, pins that git directory and its leaves, and refuses nothing on the store's account, since the store refusal holds for the operated repository alone
+- **AND** the close check records the `objects` link and its target's identity
 
 #### Scenario: A route beneath a read-write declared bind
 
@@ -178,9 +190,14 @@ Every in-box test of this class SHALL assert, inside the box and before each pro
 
 ### Requirement: A checkout that shares another repository's store through a symlink is refused by the box
 
-A boxed seat over a checkout whose git directory's `config`, or another leaf the box binds read-only, is a symlink SHALL keep the refusal the sealed reach makes at box build, unchanged by this change (U8k). git-new-workdir and Android `repo`'s classic form make such a checkout. The box SHALL also refuse at build, typed and naming the symlink, a git directory in scope whose `objects` or `refs` is a symlink naming a directory the box does not mount, as `repo`'s current form makes, since Git in such a box could not reach the store. Such checkouts SHALL arm and close clean for unboxed and container seats, and the guide SHALL name the box's refusals and their follow-up.
+A boxed seat over a checkout whose git directory's `config`, or another leaf the box binds read-only, is a symlink SHALL keep the refusal the sealed reach makes at box build, unchanged by this change (U8k). git-new-workdir and Android `repo`'s classic form make such a checkout. That refusal predates rounds 17 to 19: the sealed reach already held `config` to one regular file when the crates split on 2026-12-01 (`170db98ecf`).
 
-The refusal predates rounds 17 to 19: the sealed reach already held `config` to one regular file when the crates split on 2026-12-01 (`170db98ecf`). Boxed support would mount another repository's object store and refs read-write into the box. That is decision 0138's shared-store question, for the operator to rule as a follow-up, and this change does not decide it.
+The box SHALL also refuse at build, typed and naming the symlink's canonical path, where the operated repository's git or common directory holds an `objects` or `refs` that is a symlink naming a directory no mount of the box shows, as `repo`'s current form makes. This refusal is new with this change (clarify Q47):
+
+- **Why.** The seat's own Git uses those directories. In such a box its store dangles, so the box would build and every Git command of the commission would fail. By reading, the box at `d089a694b3` builds over the current form: besides the system directories and its own views, it mounts only the worktree and that git directory.
+- **Its scope.** It SHALL hold for the operated repository's directories alone. For every other repository in scope, the box pins what it shows writable and leaves the rest alone, as the requirement above states, whatever that repository's `objects` or `refs` names.
+
+Such checkouts SHALL arm and close clean for unboxed and container seats, and the guide SHALL name the box's refusals and their follow-up. Boxed support would mount another repository's object store and refs read-write into the box. That is decision 0138's shared-store question, for the operator to rule as a follow-up, and this change does not decide it.
 
 #### Scenario: A boxed seat over git-new-workdir
 
@@ -191,5 +208,5 @@ The refusal predates rounds 17 to 19: the sealed reach already held `config` to 
 #### Scenario: A boxed seat over `repo`'s current form
 
 - **WHEN** a box is built for a seat over a `repo` project checkout whose `.git` is a symlink to `.repo/projects/<project>.git`, whose `objects` names `.repo/project-objects/`, outside every mount the box makes
-- **THEN** it refuses at build, typed, naming the canonical `objects` symlink
+- **THEN** it refuses at build, typed, naming the canonical `objects` symlink of the operated repository's git directory
 - **AND** an unboxed seat over the same checkout arms, commits and closes clean

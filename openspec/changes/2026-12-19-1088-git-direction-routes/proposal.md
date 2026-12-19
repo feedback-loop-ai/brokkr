@@ -7,8 +7,8 @@ Decision: [0166](../../../docs/decisions/0166-nested-git-indirections.md), amend
 
 ## Visits
 
-- **Runs `1088b21` and `1088b22` (2026-12-19).** The chief architect drafted the change and answered six clarify visits: 44 questions (Q1 to Q44), 48 decisions (S1 to S48) and 40 measurements, about 3,700 lines at `5c739554f3`. That text stays in the history (`git show 5c739554f3:openspec/changes/2026-12-19-1088-git-direction-routes/proposal.md`). The sixth visit stopped at the clarify limit with one question open.
-- **Run `commission-1088b23-1088-git-s-ro-6d9c3857` (2026-12-19), the spec round of commission `1088b23`.** The chief architect revised the change under the operator's two rulings of 2026-12-19.
+- **Runs `1088b21` and `1088b22` (2026-12-19).** The chief architect drafted the change and answered five clarify visits: 44 questions (Q1 to Q44), 48 decisions (S1 to S48) and 40 measurements, about 3,700 lines at `5c739554f3`. That text stays in the history (`git show 5c739554f3:openspec/changes/2026-12-19-1088-git-direction-routes/proposal.md`). The sixth visit stopped at the clarify limit with one question open, Q45, which the operator's ruling 1 of 2026-12-19 answers.
+- **Run `commission-1088b23-1088-git-s-ro-6d9c3857` (2026-12-19), the spec round of commission `1088b23`, at `0e71e4148c`.** The chief architect revised the change under the operator's two rulings of 2026-12-19.
   - **What it answers:**
     - the open question, by ruling 1 (Q45 below);
     - the whole change against ruling 2, "refuse by default", which the commission applies to the whole specification.
@@ -23,10 +23,14 @@ Decision: [0166](../../../docs/decisions/0166-nested-git-indirections.md), amend
     - the decisions are restated as D1 to D18, and S1 to S48 map to them (Supersession);
     - every question has a disposition (Clarifications);
     - every delta is rewritten to the smaller class.
+- **The same run's clarify visit, and this revision.** The visit read the change at `0e71e4148c` and returned eight findings, Q46 to Q53: one Medium, six Lows and one Info.
+  - **What this revision answers:** each of the eight, under Clarifications. D2, D3, D5, D6, D9, D10 and D14 are amended in place, each amendment naming its question, and every answer is encoded as scenarios marked `(clarify Qn)`.
+  - **What it measured:** Git 2.53.0, item 44.
+  - **What it read:** the arm's path from `resolve_pinned` to `arm_span_checkout`, the pins' discovery, and the box's mounts at `d089a694b3` (Measured, by reading).
 
 ## Why
 
-Brokkr's delta reads (#1088 slice 1) hold only if the engine's own Git reads are honest. So no seat may change what Git takes direction from for the operated repository or any repository nested in it. That holds for the engine's Git and for the operator's next plain Git command. Rounds 18 and 19 were specified one layout at a time, and each review found the next route. The spec rounds that followed grew to 48 decisions by supporting each rare layout with more rules. On 2026-12-19 the operator ruled to support the commission's ordinary layouts, and to refuse anything else that routes Git's direction through seat-writable paths, typed and naming the path. This change states the class once in that form.
+Brokkr's delta reads (#1088 slice 1) hold only if the engine's own Git reads are honest. So no seat may change what Git takes direction from for the operated repository or any repository nested in it. That holds for the engine's Git and for the operator's next plain Git command. Rounds 18 and 19 were specified one layout at a time, and each review found the next route. The spec rounds that followed grew to 48 decisions by supporting each rare layout with more rules. On 2026-12-19 the operator ruled to support the commission's ordinary layouts, and to refuse anything else that routes Git's direction through seat-writable paths, typed and naming the path. This change states the class once in that form. Its general rules hold the routes of every shape they can record, with the commission's layouts as the tested floor, and every shape whose routes they cannot hold is refused before a seat runs.
 
 ## What Changes
 
@@ -36,7 +40,7 @@ Brokkr's delta reads (#1088 slice 1) hold only if the engine's own Git reads are
   - **Configuration** is every scope Git reads under the engine's environment, present or absent, wherever it lies.
 - **The class is closed in two ways, never by a list of files.**
   - **Recorded and refused:** each span's arm records every route and everything it reaches. At the span's close, before any engine read, a change refuses, typed, naming the canonical path.
-  - **Refused by default:** the commission's ordinary layouts are supported, each under the boundaries named below. Any other shape in the checkout that routes direction refuses the arm, typed, naming the canonical path. The checkout is the operated toplevel and every git or common directory in scope.
+  - **Refused by default:** a shape is held by the general rules above, and the class adds no rule for any one shape. A shape that gives Git a route those rules cannot hold refuses the arm, typed, naming the canonical path: exactly refusals 1 to 11 below. Every other shape is supported by the general rules. The commission's ordinary layouts are the floor the measurement tests, each under the boundaries named below, and a plain nested clone is tested beside them (D2). The checkout is the operated toplevel and every git or common directory in scope.
 - **A refused arm runs no seat** (new; D3). The run parks before the seat launches, so no seat ever works over a layout the class refuses.
 - **The walk follows no symlink** (D4).
   - It enters, in each repository's region, every directory that is tracked, holds a tracked path, or is not ignored by that repository.
@@ -57,7 +61,7 @@ Brokkr's delta reads (#1088 slice 1) hold only if the engine's own Git reads are
   - it compares before it asks Git anything;
   - every Git question has a deadline of 120 seconds and a typed outcome, and any failure refuses;
   - it keeps budgets, canonical refusals and one resolver.
-- **The box** (`git-direction-box`) pins what it shows the seat writable. It binds no symlink, mounts only on what exists, and refuses what the arm refuses. It leaves alone what it does not show writable. It keeps its refusal of a symlinked `config`, and refuses a symlinked `objects` or `refs` naming a store it does not mount.
+- **The box** (`git-direction-box`) pins what it shows the seat writable. It binds no symlink, mounts only on what exists, and refuses what the arm refuses. It leaves alone what it does not show writable. It keeps its refusal of a symlinked `config`, and refuses an operated repository whose `objects` or `refs` is a symlink naming a store no mount shows (D10).
 - **Measurement** (`git-direction-measurement`):
   - a `strace` census on Linux and a mutation sweep on Linux and macOS;
   - ordinary work in every layout, and every refusal and reported route tested against round 19's code;
@@ -107,7 +111,7 @@ Verbatim. They bind the spec, the build and the review.
 
 ## The class, decided once
 
-One rule closes every supported route: the close check records it and refuses any change, at both boundaries. The namespace box pins each repository's own direction objects where the seat could write them, and claims nothing more (D1, D9). Every other shape is refused before a seat runs (D2, D3). By route element:
+One rule closes every supported route: the close check records it and refuses any change, at both boundaries. The namespace box pins each repository's own direction objects where the seat could write them, and claims nothing more (D1, D9). A shape whose routes these rules cannot hold is refused before a seat runs (D2, D3). By route element:
 
 | Route element | Recorded at arm, compared at close | Namespace box, where the seat could write it |
 |---|---|---|
@@ -125,11 +129,11 @@ One rule closes every supported route: the close check records it and refuses an
 | a directory the walk enters | entered at arm and close by its region's own answers; one that stands at the close outside the scope refuses | not pinned |
 | a symlink in a directory the walk enters, other than a `.git` entry | it must name a directory the walk enters, a path outside the checkout, or no directory; otherwise it refuses | not pinned |
 | an entry a seat creates | refused as an addition, unless it is data or ordinary work | not preventable; the close holds it |
-| a shape outside the supported layouts | refused at arm, and no seat runs | refused at the box's build |
+| a shape whose route the general rules cannot hold: refusals 1 to 11 | refused at arm, and no seat runs | shapes 1 to 6 refused at the box's build |
 
 ## The supported layouts, by boundary
 
-These are the commission's ordinary layouts. Each arms, works and closes clean under the boundaries marked, through the pins, through `Engine::drive`, and in the box where it builds (`git-direction-measurement`).
+These are the commission's ordinary layouts, the floor the measurement tests (D2). Each arms, works and closes clean under the boundaries marked, through the pins, through `Engine::drive`, and in the box where it builds (`git-direction-measurement`). A shape the list does not name, and no refusal names, is supported by the same general rules and by no rule of its own. The corpus tests a plain nested clone, and the other such shapes D2 names, beside these.
 
 | Layout | Unboxed | Container boundary | Namespace box |
 |---|---|---|---|
@@ -138,13 +142,13 @@ These are the commission's ordinary layouts. Each arms, works and closes clean u
 | git-lfs | yes | yes | yes |
 | linked worktrees outside the checkout; the operated repository as one; a linked worktree's submodule | yes | yes | yes, with or without a private common store (decision 0138) |
 | git-new-workdir | yes | yes | refused at build, naming the symlinked `config`, as since before round 17 (D10) |
-| Android `repo`: the classic form, whose `.git` directory symlinks `objects`, `refs` and the rest, and the current form, whose `.git` is a symlink into `.repo/projects/` | yes | yes | refused at build, naming the symlinked `config` of the classic form, or the current form's `objects` symlink to a store the box does not mount (D10) |
+| Android `repo`: the classic form, whose `.git` directory symlinks `objects`, `refs` and the rest, and the current form, whose `.git` is a symlink into `.repo/projects/` | yes | yes | refused at build, naming the symlinked `config` of the classic form, or, in the current form, the operated repository's `objects` symlink to a store no mount shows (D10) |
 | a shared hooks directory: `core.hooksPath` absolute or relative, or `.git/hooks` a symlink in or out of the worktree | yes | yes | yes; a symlinked `.git/hooks` gets no mount |
 | `git gc`, its prune of a stale worktree's administration directory included | yes | yes | yes |
 
 ## What the arm refuses
 
-Every refusal is a typed variant naming the canonical path in the third column. The arm refuses before any seat of the span runs (D3), and the box's build refuses shapes 1 to 6 alike (D9). A shape a seat makes during a span refuses at that span's close as a change or an addition, and again at the next arm.
+These, with decision 0164's, are exactly the shapes the class refuses (D2). Every refusal is a typed variant naming the canonical path in the third column. The arm refuses before any seat of the span runs (D3), and the box's build refuses shapes 1 to 6 alike (D9). A shape a seat makes during a span refuses at that span's close as a change or an addition, and again at the next arm.
 
 | # | Shape | Names | The guide's remedy |
 |---|---|---|---|
@@ -156,14 +160,14 @@ Every refusal is a typed variant naming the canonical path in the third column. 
 | 6 | a symlink in a directory the walk enters, other than a `.git` entry, that names a directory inside the checkout which the walk does not enter, whether Git ignores the symlink or not | the symlink | remove it, or point it outside the checkout |
 | 7 | a location variable of the engine's environment that is relative or holds a `.` or `..` component | the variable and its value | make it absolute |
 | 8 | an include path in any form but absolute, relative, or under `~/` with `HOME` set, such as `~user/` or `%(prefix)/` | the including file | spell it absolute, relative or under `~/` |
-| 9 | a destination Git reports that the manifest does not record | the destination | none: a resolver defect, to be reported |
-| 10 | a Git question whose outcome is not answered: failed, deadline reached, or not started | the repository and the question | repair what Git cannot read |
+| 9 | a destination Git reports that the manifest does not record: an answer about a repository's own git, common or worktree directory, hooks directory, configuration files or alternates, or a global location `git var` names, never a worktree `git worktree list` names (D6) | the destination | none: a resolver defect, to be reported |
+| 10 | a Git question whose outcome is not answered: failed, deadline reached, or not started, as where the Git program cannot start in a repository, or where a data question is left unasked because the repository's index is neither a regular file nor absent | the repository and the question, or that index | repair what Git cannot read, or make Git runnable |
 | 11 | a budget exceeded | the path | keep the flood out of the git directory |
 | — | decision 0164's: a primary `commondir`, `extensions.worktreeConfig`, a `.git` entry the pin cannot resolve | as today | as today |
 
 ## Measured
 
-On this host: Git 2.53.0, Linux, outside any namespace box, in scratch repositories under a per-call `/tmp` with an isolated `HOME`. Each item is asserted again by a CI test (`git-direction-measurement`); the claims rest on those tests. Items keep their numbers from `5c739554f3`. Items 27 and 31 went with the rules they supported (S34, S41). Items 41 to 43 are new.
+On this host: Git 2.53.0, Linux, outside any namespace box, in scratch repositories under a per-call `/tmp` with an isolated `HOME`. Each item is asserted again by a CI test (`git-direction-measurement`); the claims rest on those tests. Items keep their numbers from `5c739554f3`. Items 27 and 31 went with the rules they supported (S34, S41). Items 41 to 44 are new.
 
 1. **`commondir` is followed once.** With `A/commondir` naming `B` and `B/commondir` naming `C`, `git --git-dir=A rev-parse --git-common-dir` answered `B`.
 2. **Hooks run on the inspection path.** A `post-index-change` hook ran on `git status` and `git diff` when they refreshed the index, and not on `git log`.
@@ -212,6 +216,11 @@ On this host: Git 2.53.0, Linux, outside any namespace box, in scratch repositor
     - A linked worktree added at `feature/.wt/gone` and then deleted was listed with `prunable gitdir file points to non-existent location`.
 42. **Git passes a nested `.git` entry that names no directory.** From a subdirectory holding an empty `.git` directory, a dangling `.git` symlink, or a FIFO `.git`, `git rev-parse --show-toplevel` answered the enclosing repository. From one holding a gitfile naming a missing directory, Git answered `not a git repository`.
 43. **Git lists an inactive conditional include.** On `main`, `.git/config` held `includeIf.onbranch:feat/**.path` and `include.path`. `git config --list --show-origin --show-scope -z` listed both keys with origin `file:.git/config`.
+44. **`git var` answers that a variable has no value, and an unset `HOME` names no global location** (Q48).
+    - Under an empty `GIT_CONFIG_GLOBAL`, and with none of `HOME`, `XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL` set, `git var GIT_CONFIG_GLOBAL` exited 1 with nothing on either stream. For a variable Git does not know, it exited 129 with a usage line.
+    - With no `HOME`, `git status` probed `/etc/gitconfig` and `.git/config`, and no global location.
+    - With `XDG_CONFIG_HOME` set and `HOME` unset, `git var` named `$XDG_CONFIG_HOME/git/config` alone, `git status` probed it, and a `core.fsmonitor` in a file created there ran.
+    - With `HOME` set and `XDG_CONFIG_HOME` empty, `git var` named `$HOME/.config/git/config` and `$HOME/.gitconfig`, as with `XDG_CONFIG_HOME` unset.
 
 By reading, not run:
 
@@ -221,6 +230,11 @@ By reading, not run:
 - **Brokkr's own lanes lie outside every checkout.** `validate_worktree_root_with` refuses a managed worktree root inside a Git worktree (decision 0138 ruling 2).
 - **Bubblewrap follows a symlink at a tmpfs destination, and makes a missing one.** Its `ensure_dir` stats through a link and makes a missing destination. So the box's unconditional `--tmpfs <git>/hooks` lands on a link's target, or makes `hooks` on the host (D9).
 - **The close runs Git before it compares at `d089a694b3`.** `DirectionManifest::reobserve` runs both `ls-files` questions before `verify` compares an entry.
+- **At `d089a694b3`, only a resolution `NotFound` arms a span in a repository unchecked** (D3, Q49).
+  - `resolve_pinned` maps a `GitPinError::Io` of kind `NotFound` from `GitPins::resolve` to `ArmCheckoutError::Spawn`, and `arm_span_checkout` arms that span unchecked.
+  - That error comes from a path that vanishes between two of the resolution's reads, in `canonical_dir` or `GitEntryIdentity::observe`; no spawn makes it.
+  - A Git program that cannot start makes `discovery_output` answer nothing, so the pins resolve no repository. With a `.git` entry present, the arm then refuses without a typed reason, and the engine launches the seat all the same.
+- **At `d089a694b3`, the box builds over `repo`'s current form, and Git in it cannot reach the store** (D10, Q47). The box mounts the common directory outside the worktree read-write at its own path (`common_outside`), and besides only the system directories, the worktree and its own views. So the `objects` symlink there names nothing in the box.
 - **The attempt's tree ends before the close.**
   - `finish` (`brokkr-protocol`) ends the attempt's tree before it builds the report, and the close runs after the report.
   - One container call's group kill does not reach a `setsid` process, and the attempt's end does.
@@ -251,7 +265,7 @@ Not measured here: any namespace box, exact coverage, macOS, an HFS+ volume, a G
 
 ## Clarifications
 
-The six clarify visits returned Q1 to Q44, and the seventh left one question open, numbered Q45 here. Each answer is encoded as scenarios in the deltas, marked `(clarify Qn)`. Ruling 2 changes some answers and supersedes others. Where it does, the new answer is a refusal with a scenario of its own.
+Five clarify visits returned Q1 to Q44, each answered by the chief architect. The sixth left one question open, numbered Q45 here, which the operator's ruling 1 answers. This run's clarify visit returned Q46 to Q53 against the change at `0e71e4148c`, and this revision answers them. Each answer is encoded as scenarios in the deltas, marked `(clarify Qn)`. Ruling 2 changes some answers and supersedes others. Where it does, the new answer is a refusal with a scenario of its own.
 
 | Q | Finding | Rated | Disposition |
 |---|---|---|---|
@@ -299,7 +313,15 @@ The six clarify visits returned Q1 to Q44, and the seventh left one question ope
 | Q42 | relative-config-location-variables-unruled | Low | Kept: refusal 7. |
 | Q43 | nosystem-value-read-as-presence | Low | Kept. |
 | Q44 | region-boundary-for-entries-git-does-not-open | Low | Superseded by ruling 2. With refusals 1, 2 and 10, every region's entry is one Git opens. |
-| Q45 | the seventh visit's open question: a main worktree nested in an ignored directory of the operated linked worktree, where a seat could plant a hook the operator's `git status` runs | Medium | Ruling 1: refusal 5, and no seat runs (D3). |
+| Q45 | the sixth visit's open question: a main worktree nested in an ignored directory of the operated linked worktree, where a seat could plant a hook the operator's `git status` runs | Medium | Ruling 1: refusal 5, and no seat runs (D3). |
+| Q46 | refuse-by-default-predicate-is-a-deny-list | Medium | Answered: the predicate is stated (D2). A shape refuses the arm exactly when it gives Git a route the general rules cannot hold: refusals 1 to 11, with decision 0164's. Every other shape is supported by those rules alone, and the commission's layouts are the floor the measurement tests. "Every other shape SHALL refuse" is reworded, the unlisted shapes the rules hold are named, and a plain nested clone joins the corpus and its ordinary work. An allow-list of layouts is refused in D2, with its reason. |
+| Q47 | box-objects-refs-refusal-contradicts-leave-alone | Low | Answered: the store refusal holds for the operated repository's git and common directories alone, whose store the seat's own Git needs (D10). Every other repository is pinned where the box shows it writable, and left alone otherwise (D9). The box's "only" sentence lists the refusal, the class dates only the `config` refusal before round 17, and the route outside every mount is shown with a `--separate-git-dir` clone. |
+| Q48 | git-var-exit-1-empty-global-unruled | Low | Answered: `git var`'s exit 1 with nothing on standard output answers that the variable has no value, so the arm reads it as no global location (D6). An unset `HOME` gives no `$HOME` location, restoring the ruling the cut dropped, so an arm under it records none and parks on nothing (D5). Measured, item 44. |
+| Q49 | unchecked-arm-vs-not-started-refusal | Low | Answered: no Git question's outcome arms a span unchecked (D3). A span arms unchecked only where the operated directory lies in no repository, decided without Git. Not started refuses with refusal 10, whatever stopped the spawn, `EAGAIN` included. The resolution `NotFound` that `d089a694b3` mapped to an unchecked arm refuses, typed. |
+| Q50 | refusal-9-scope-over-worktree-list | Low | Answered: refusal 9's destinations are the answers about a repository's own direction, and the global locations `git var` names (D6). `git worktree list` serves refusal 5 alone. A worktree it names outside the checkout is item 5's and unrecorded, as the main worktree and the siblings are, and each linked worktree's administration directory is recorded with the common directory. |
+| Q51 | census-old-code-scenario-uses-refused-layout | Low | Answered: the census runs supported layouts only (D14). Its binding is a compiling mutation that drops a route's symlinks: it fails in the include layout whose route runs through the tracked symlink `conf`, naming `conf`. The reported route is refusal 6's own test. |
+| Q52 | refusal-9-test-has-no-trigger | Low | Answered: the arm observes, then one function with no I/O decides refusal 9 from the record's destinations and Git's typed report (D6). Its test calls that function with a report naming a destination the record lacks. No seam is threaded through the resolver or `Engine::drive`, whose park is one path for every arm refusal. The function does not exist at `d089a694b3`, so it binds by mutation (D14). |
+| Q53 | clarify-visit-provenance-misnumbered | Info | Fixed: five visits were answered, and the sixth left Q45 open (Visits, and above). |
 
 ## Outside the class, and why
 
@@ -372,6 +394,7 @@ Indicative; the design names modules and types.
 - **`crates/brokkr-runtime/src/engine`:**
   - `dispatch.rs` and `sequence.rs`: a refused arm parks before the seat launches (D3);
   - `heads.rs`, `heads/tree.rs`, `worktree.rs` and `gate_head_tests.rs`: the refusal's evidence, with no wildcard; one gitlink parser shared with the hands; the broken intra-doc link fixed; markers at `lib/M`;
+  - `worktree.rs` and `heads.rs`: only a directory in no repository arms unchecked, and the arm's mapping of a resolution `NotFound` to `ArmCheckoutError::Spawn` goes (D3);
   - the files on the coverage list.
 - **New test modules, split by responsibility:** the corpus builders, the census, the sweep, the refusals, the reported routes and the ordinary layouts. `git/tests.rs` is at 1,925 of 2,000 test code lines and does not grow past its ceiling.
 - **`crates/brokkr-cli`:** the opener inventory and doc truth stay true, and the errno tests match a typed kind.
@@ -416,11 +439,21 @@ Each object is recorded by the identity of its type:
 
 **The rulings.** On 2026-12-19 the operator ruled to support the commission's ordinary layouts and refuse anything else that routes Git's direction through seat-writable paths. The commission applies that to the whole specification.
 
-**The decision.**
+**The decision (amended for Q46).** The class is closed by one predicate, not by a list of layouts.
 
-- **Supported:** the layouts of the commission's list, under the boundaries the table above marks.
+- **Held:** a shape whose every route the general rules hold, recorded at arm and compared at close (D1, D4 to D8), is supported by those rules alone. The class adds no rule for any one shape.
+- **Refused:** a shape that gives Git a route those rules cannot hold refuses the arm, typed, naming its canonical path. Those shapes are exactly refusals 1 to 11, with decision 0164's. Refusal 9 holds the record to Git's own report at every arm, so a route kind no rule names cannot arm unrecorded where Git reports its destination.
+- **The floor:** the commission's ordinary layouts, under the boundaries the table above marks, are what the measurement must show supported.
+- **Beyond the floor**, the general rules hold, among other shapes:
+  - a plain nested clone;
+  - configuration includes and alternates;
+  - a symlinked `modules/` or `info/`;
+  - a git directory beneath `.git/objects/` that a nested gitfile names;
+  - a nested `.git` symlink, or a nested `commondir`, naming a git directory in a directory Git ignores.
+
+  The corpus tests each of them.
 - **The checkout** is the operated toplevel and every git or common directory in scope. A boxed seat writes the checkout under every boundary.
-- **Refused:** any other shape in the checkout that routes direction refuses the arm, typed, naming its canonical path: refusals 1 to 11. The class adds no rule to support a shape outside the list.
+- **The namespace box** refuses besides, under that boundary alone, what it cannot serve (D9, D10).
 
 **What each refusal replaces:**
 
@@ -432,12 +465,22 @@ Each object is recorded by the identity of its type:
 - **6:** S28's and S34's symlink following, their scope by tree and their test of discovery's way up, and S38's walk into build trees behind visible symlinks;
 - **10:** S43's tolerance of Git's failures.
 
-**Why this closes the class.** A refused shape is never operated (D3), and a seat that makes one is refused at the close as a change or an addition. So no route outside the supported shapes stands unrecorded while a seat runs.
+**Why this closes the class.**
+
+- Every route of a shape that arms is recorded, and a change to it refuses at the close.
+- Refusal 9 checks the record against Git's report at every arm, and the census and the sweep measure it over the corpus (D14).
+- A shape whose route the rules cannot hold is refused, and never operated (D3). A seat that makes one is refused at the close as a change or an addition.
+
+So no route stands unrecorded while a seat runs.
 
 **Refused:**
 
 - **(a) Keep supporting each rare layout with its own rules.** Ruling 2.
 - **(b) Refuse such a layout only at the close, after the seat ran.** D3.
+- **(c) An allow-list of the commission's layouts, refusing every other shape (Q46).** The clarify visit offered it.
+  - **What it would cost.** A refusal, a test and a remedy for each shape the general rules already hold, and a park for every run whose checkout holds a plain nested clone, or whose configuration uses an include or alternates. Those parks would close no route the class leaves open.
+  - **How the commission reads ruling 2.** It allows the spec to refuse a layout "where the current spec supports a rare layout at the cost of more rules", and a shape the general rules hold costs none.
+  - **For the operator.** If the operator reads ruling 2 as an allow-list of layouts, this decision is where the change differs, and it is recorded `proposed` for that ruling.
 
 **Cost.** An operator whose checkout holds a refused shape parks every run until the shape is moved, removed or ignored. The guide names each with its remedy. Embedded bare fixture repositories, linked worktrees inside the checkout, and visible symlinks into build trees are among them.
 
@@ -451,12 +494,19 @@ Each object is recorded by the identity of its type:
 - **An effect's span** ends before its attempt launches, and before the attempt's start is journaled wherever the span arms before that start, and the run parks.
 - **A sequence step's span** ends the step before its driver launches, and the run parks.
 - **The evidence.** The park carries the refusal's typed evidence and canonical path.
-- **Scope.** This holds for every arm refusal of this class, decision 0164's included. A span that arms unchecked, because the operated directory is no repository or Git cannot be spawned, is unchanged.
+- **Scope.** This holds for every arm refusal of this class, decision 0164's included.
+- **The unchecked arm (amended for Q49).** A span arms unchecked only where the operated directory lies in no repository: it does not exist, or neither it nor any ancestor holds a `.git` entry. The arm decides that without Git, before any Git question, as `resolve_pinned` does at `d089a694b3`.
+- **Nothing else arms unchecked.**
+  - Not started refuses with refusal 10, whatever stopped the spawn: a missing program, `EAGAIN`, `EACCES` or any other error.
+  - An I/O error while the arm resolves the checkout refuses, typed, `NotFound` included. At `d089a694b3`, that `NotFound` became `ArmCheckoutError::Spawn` and an unchecked arm (Measured, by reading), and that mapping goes.
+
+  So the carve-out cannot widen into a seat that runs unwatched.
 
 **Refused:**
 
 - **(a) Keep the close-time park.** A seat could change direction in the refused region unseen.
 - **(b) Arm what can be armed and run.** That is support for the refused layout, which ruling 2 declines.
+- **(c) Keep "Git cannot be spawned" as an unchecked arm (Q49).** At `d089a694b3` the only such arm came from a filesystem race, not a spawn, and a Git program that cannot start already armed refused there. An unchecked arm in a repository would let a seat run over an arm that recorded nothing.
 
 **Cost.** A run whose checkout holds a refused shape parks before its first seat. The operator's resume arms again.
 
@@ -511,6 +561,15 @@ So the scope cannot depend on the walk's order (Q28), and discovery's way up fro
 
 **The engine's environment** is the Git the engine runs and its process environment: the location variables, the command scope, and every variable not named `GIT_`.
 
+**Empty and unset values (amended for Q48)** name what Git names (Measured, items 38 and 44):
+
+- an empty `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` names no location for its scope;
+- an empty `XDG_CONFIG_HOME` is unset;
+- an empty `HOME` gives `/.config/git/config` and `/.gitconfig`;
+- an unset `HOME` gives no `$HOME` location. With neither `XDG_CONFIG_HOME` nor `GIT_CONFIG_GLOBAL` set, the global scope then has none, and an arm records none and parks on nothing.
+
+`5c739554f3` ruled the unset `HOME` so, and the cut to `0e71e4148c` dropped the ruling. It is restored.
+
 **Refused at arm:**
 
 - a location variable that is relative, or holds a `.` or `..` component (refusal 7): Git reads such a value from different directories, or reads another file than `git var` reports (measured item 38);
@@ -537,14 +596,23 @@ So the scope cannot depend on the walk's order (Q28), and discovery's way up fro
 - its configuration files, with their origins and keys;
 - its alternates.
 
-It asks from the directory holding the repository's entry, with `GIT_CEILING_DIRECTORIES` naming that directory's parent. It asks under the engine's environment and with the ownership trust of the span's boundary. The program-running keys of decision 0164 ruling 4 are pinned off, except `core.hooksPath`, which is a question asked. It uses only commands that run no hook. Every destination Git reports must be recorded, or the arm refuses (refusal 9), so every run measures Brokkr's resolver against Git on the operator's own layout. It asks nothing of a held repository. It asks `git var GIT_CONFIG_GLOBAL` once, where `git version` reports 2.42 or later, and otherwise its evidence says the question went unasked.
+It asks from the directory holding the repository's entry, with `GIT_CEILING_DIRECTORIES` naming that directory's parent. It asks under the engine's environment and with the ownership trust of the span's boundary. The program-running keys of decision 0164 ruling 4 are pinned off, except `core.hooksPath`, which is a question asked. It uses only commands that run no hook. Every destination Git reports must be recorded, or the arm refuses (refusal 9), so every run measures Brokkr's resolver against Git on the operator's own layout. It asks nothing of a held repository. It asks `git var GIT_CONFIG_GLOBAL` once, where `git version` reports 2.42 or later, and otherwise its evidence says the question went unasked. Its exit 1 with nothing on standard output is Git's answer that the global scope has no location (Q48).
+
+**The destinations (amended for Q50).** Refusal 9's destinations are exactly these answers:
+
+- the answers about a repository's own direction: its git, common and worktree directories, its hooks directory, the configuration files it reports reading, and its alternates;
+- the global locations `git var` names.
+
+`git worktree list` is asked for refusal 5 alone, and the worktrees it names are no destinations. One inside the checkout refuses with refusal 5. One outside is item 5's, as an operated linked worktree's main worktree and its siblings are. Each linked worktree's administration directory is recorded with the walked common directory.
+
+**Observe, then decide (amended for Q52).** The arm records the manifest, and parses Git's answers at the edge into a typed report (decision 0071 ruling 3). Then one function with no I/O decides refusal 9 from the record's destinations and that report (ruling 10). A committed test reaches refusal 9 by calling it with a report naming a destination the record lacks, so no seam is threaded through the resolver or the engine.
 
 **The two data questions** are asked of each repository with a region, through the pinned invocation:
 
 - its index's gitlinks and tracked paths;
 - its ignored paths.
 
-They are asked at arm, and at close only after every recorded route compared clean. The repository's index is first held to a regular file or absent.
+They are asked at arm, and at close only after every recorded route compared clean. The repository's index is first held to a regular file or absent, and anything else refuses, at arm as refusal 10.
 
 **The deadline.**
 
@@ -559,7 +627,7 @@ They are asked at arm, and at close only after every recorded route compared cle
 - deadline reached;
 - not started.
 
-Brokkr decides by the outcome, never by Git's text. Every outcome but answered refuses (refusal 10).
+A question answers by its exit status: zero, and for `git var` alone, 1 with nothing on standard output (Q48). Brokkr decides by the outcome, never by Git's text. Every outcome but answered refuses (refusal 10).
 
 **Why every failure refuses.** S43 tolerated each failure on the reasoning that Git, failing there, takes no direction there. That reasoning had to be made failure by failure. Git stops at a gitfile it cannot read (measured item 33), but passes an empty `.git` directory, a dangling `.git` symlink or a FIFO and takes the enclosing repository's direction (measured item 42), and S48 then needed regions that answer for nothing. Refusing needs no such reading, and costs only layouts Git cannot use, which no commission lists.
 
@@ -647,7 +715,7 @@ Each bind is made from a handle.
 
 **Where it mounts.** Only on what exists, with the type it expects, never on or through a symlink, and it creates nothing on the host.
 
-**What it leaves alone.** It neither binds nor refuses what it does not show writable: a private store's shadow, or an unmounted path. So a private-common lane's linked-worktree submodule builds. `GitArmRefusal::NestedGitOutsideWorktree` loses its cause and goes (decision 0071 ruling 6).
+**What it leaves alone.** It neither binds nor refuses what it does not show writable: a private store's shadow, or an unmounted path. So a private-common lane's linked-worktree submodule builds. `GitArmRefusal::NestedGitOutsideWorktree` loses its cause and goes (decision 0071 ruling 6). Beside the refusals it shares with the arm, the box refuses only where U8k does, and where the operated repository's store is a symlink no mount shows (D10, amended for Q47).
 
 **What it refuses.** Its build walks as the arm walks, under the same deadline, and refuses refusals 1 to 6 alike. So a later call in a span cannot get a box over a shape an earlier call made, and the close refuses that shape as well. It pins the tree as the call finds it, so a later call's box pins a supported repository an earlier call made.
 
@@ -663,12 +731,15 @@ Each bind is made from a handle.
 **The decision.**
 
 - **Unboxed and container seats:** both layouts are supported.
-- **The namespace box:** it keeps the refusal it makes at build where a direction leaf is a symlink (U8k), typed and naming the leaf. git-new-workdir's `config` is such a leaf, and so is `repo`'s classic `config`. It also refuses at build, typed and naming the symlink, a git directory whose `objects` or `refs` names a store the box does not mount, as `repo`'s current form does. Git in such a box could not reach the store, and a typed refusal is ruling 2's form for what the box does not serve.
+- **The namespace box:** it keeps the refusal it makes at build where a direction leaf is a symlink (U8k), typed and naming the leaf. git-new-workdir's `config` is such a leaf, and so is `repo`'s classic `config`.
+- **The operated store (amended for Q47).** The box also refuses at build, typed and naming the symlink, where the operated repository's git or common directory holds an `objects` or `refs` that is a symlink naming a store no mount shows, as `repo`'s current form does.
+  - **Why.** The seat's own Git uses those directories, and could not reach its store. By reading, the box at `d089a694b3` builds over that form, and every Git command in it fails (Measured, by reading). A typed refusal is ruling 2's form for what the box does not serve.
+  - **Its scope.** The operated repository's directories alone. Every other repository in scope is pinned where the box shows it writable, and left alone otherwise (D9), whatever its store names. So the box keeps one rule for what it does not show.
 - **The follow-up.** Boxed support for checkouts that share another repository's store is the operator's to rule. The guide names the refusal and the follow-up.
 
 **Why that reading meets the commission:**
 
-- **No regression.** The refusal predates rounds 17 to 19: the sealed reach held `config` to one regular file when the crates split on 2026-12-01 (`170db98ecf`). These layouts broke in rounds 18 and 19 in the close check, which this change repairs for every boundary they ran under before.
+- **No regression.** The `config` refusal predates rounds 17 to 19: the sealed reach held `config` to one regular file when the crates split on 2026-12-01 (`170db98ecf`). The store refusal is new, and names the path where a box built that could not run Git. These layouts broke in rounds 18 and 19 in the close check, which this change repairs for every boundary they ran under before.
 - **Refusal by default.** The box's refusal is typed and names the path, which is the form ruling 2 asks of everything it does not support.
 - **A trust question, not a class rule.** Supporting them boxed would mount another repository's object store and refs read-write into the box. That is decision 0138's shared-store question, not a rule of this class.
 
@@ -716,9 +787,13 @@ Each bind is made from a handle.
 ### D14 — The evidence is a census, a sweep, ordinary work and every refusal
 
 - **The census (Linux CI, where `strace` is required).** It traces every path Git touches in every supported corpus layout, between an arm and a close that must be clean. Classes are defined by where a path lies, and the first that fits wins. A route the manifest does not record fails it, and so does a program in no class.
+  - **It runs supported layouts only (amended for Q51).** A refused layout arms nothing for it to trace.
+  - **Its binding** is a compiling mutation that records a route's resolution and drops the symlinks on it. Under it the census fails in the include layout whose route runs through the tracked symlink `conf`, naming `conf`.
 - **The sweep (Linux and macOS CI).** It mutates every recorded component, every probed or layout path, the walk's scope and every refused shape. Each object it puts in place is a marker object. Git's own answers and the markers are its oracle: a change that moved Git's direction or ran a marker must refuse. It fits within 15 minutes per host.
 - **Ordinary work** closes clean in every layout, through the pins, in the box where it builds, and through `Engine::drive`.
 - **Each refusal** has a test: its typed variant and canonical path, and through `Engine::drive` no seat launched. Each reported route has a test that fails on `d089a694b3`.
+  - **Refusal 9 (amended for Q52)** has no layout, since it refuses a defect of Brokkr's own resolver. It is tested through its deciding function (D6), and binds by mutation, since that function does not exist at `d089a694b3`.
+  - **Refusal 10's not started (amended for Q49)** is tested with a Git program that cannot start, which the test supplies as it supplies the engine's environment.
 - **The evidence names** what each instrument cannot show, what ran where, and the binding mutation of every new test.
 
 ### D15 — What lies outside the class
