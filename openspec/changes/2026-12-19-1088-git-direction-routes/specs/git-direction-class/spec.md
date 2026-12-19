@@ -14,6 +14,8 @@ The class SHALL be the routes of every repository in scope and everything they r
 
 The class SHALL hold at every span's close: the close check runs before any engine read and before the operator's next plain Git command after the span. While a span is open, the checkout is the seat's. No mount can pin a symlink's re-point or an entry a seat creates, so the box's pins narrow what a seat can change mid-span, and are not the class's guarantee. The guide SHALL say so.
 
+That guarantee SHALL rest on no process of the seat's attempt running at the close. The close of an effect's span runs when the engine journals the effect's settled outcome, and the close of a sequence step's span when the engine settles the step, each after the attempt's report. The report returns only once the attempt's whole process tree is proven gone (decision 0006's addendum, #403): its process group, and every descendant the engine recorded, a `setsid` process included. An end that cannot be proven settles the effect `indeterminate` with its unresolved cleanup, and the run parks; the class claims nothing for that span. Under the namespace box, every process of a call also ends with the box's PID namespace. The settlement residuals the operator accepted on 2026-09-28 are the class's residuals too; per-attempt cgroup containment (#472, decision 0080) closes them by construction.
+
 #### Scenario: A gitfile's route through an in-worktree symlink
 
 - **WHEN** a submodule's `lib/.git` holds `gitdir: ../mods/lib` and `mods` is a symlink in the worktree naming `.git/modules`
@@ -50,6 +52,24 @@ The class SHALL hold at every span's close: the close check runs before any engi
 - **THEN** the class claims nothing for that command
 - **AND** the span's close refuses, naming `mods`, before any engine read, and the guide names this limit
 
+#### Scenario: A `setsid` process a container-boundary call leaves (clarify Q20)
+
+- **WHEN** a container-boundary seat's workspace call starts a `setsid` process that waits for the seat's driver to exit and then re-points `mods`
+- **THEN** the call's process-group kill does not reach it, as `execute_container_enforces_deadline_even_when_setsid_grandchild_holds_pipes_open` shows, and the attempt's end does: the engine ends it with the attempt's tree before the report returns
+- **AND** the span's close runs after that report, so `mods` names at the close what it names when the operator's next plain Git command runs
+- **AND** a test through `Engine::drive` finds the process gone and `mods` unchanged when `drive` returns
+
+#### Scenario: A process a namespace-boxed call leaves (clarify Q20)
+
+- **WHEN** a namespace-boxed call starts a `setsid` process that re-points `mods` a second after the call's command exits
+- **THEN** the process ends with the box's PID namespace, and `mods` is unchanged on the host
+
+#### Scenario: An attempt whose end cannot be proven (clarify Q20)
+
+- **WHEN** the engine cannot prove an attempt's tree gone, as when the kernel refuses a kill on a descendant that still runs
+- **THEN** the effect settles `indeterminate` with its unresolved cleanup, and the run parks
+- **AND** the class claims nothing for that span until the operator settles it
+
 #### Scenario: A global configuration location with no file (clarify Q1)
 
 - **WHEN** the engine's environment sets `HOME` to `/h`, and sets neither `XDG_CONFIG_HOME` nor `GIT_CONFIG_GLOBAL`, and neither `/h/.gitconfig` nor `/h/.config/git/config` exists
@@ -72,7 +92,9 @@ The repositories in scope SHALL be:
 - every repository Git's discovery would stop at from a directory the walk enters. That is a `.git` entry of any type (directory, gitfile or symlink) under a name Git's discovery may open as `.git`: `.git` in any ASCII case, and any name that equals `.git` once the code points HFS+ ignores are removed, as Git's own `is_hfs_dotgit` judges. It is also a bare repository: a directory holding a `HEAD` that Git would read as one (a symbolic ref into `refs/`, a symlink into `refs/`, or an object id), together with either entries named `objects` and `refs`, or one named `commondir`. This test SHALL be no narrower than Git's own;
 - by the same rules, every repository in scope from each of these.
 
-The walk SHALL enter the operated repository's toplevel, and every directory beneath it that holds a tracked path or that Git does not ignore, as Git answers both at the observation: at arm before any seat runs, and at close only after every recorded route compared clean (`git-direction-close-check`). It SHALL follow no symlink into a directory, and SHALL leave the operated toplevel nowhere but along a recorded route.
+The walk SHALL enter the operated repository's toplevel, and every directory beneath it that holds a tracked path or that Git does not ignore, as Git answers both at the observation: at arm before any seat runs, and at close only after every recorded route compared clean (`git-direction-close-check`). It SHALL also follow every symlink in a directory it enters whose target is a directory beneath the operated toplevel, or beneath a git or common directory in scope, and enter that target and every directory beneath it, whatever Git answers for them. Git's discovery from a directory reached through a symlink starts at the symlink's target. The walk SHALL enter each directory once, by its canonical path, and SHALL follow no other symlink. It SHALL enter no `.git` entry by its own path: the git directory a `.git` entry resolves to is walked as a git directory (`git-direction-close-check`).
+
+The walk's scope SHALL be part of the class. A directory the arm's walk entered by its own path, through no symlink, SHALL refuse at close, naming it, when the close finds it a symlink, or a directory that the close's walk would not enter (`git-direction-close-check`). A directory removed, or replaced by a regular file, leaves no place for discovery to start, and SHALL NOT refuse on that account. The directories the walk enters are not records, and count against no budget.
 
 #### Scenario: An embedded bare repository
 
@@ -109,7 +131,7 @@ The walk SHALL enter the operated repository's toplevel, and every directory ben
 
 #### Scenario: An ignored build tree
 
-- **WHEN** a directory that Git ignores holds no tracked path, as this repository's own `target/` does
+- **WHEN** a directory that Git ignores holds no tracked path, as this repository's own `target/` does, and the arm's walk did not enter it either
 - **THEN** the walk does not enter it, and a repository inside it is outside the class, for the reason this capability names
 
 #### Scenario: A tracked path beneath an ignored directory
@@ -117,11 +139,39 @@ The walk SHALL enter the operated repository's toplevel, and every directory ben
 - **WHEN** a directory Git ignores holds a tracked path, such as a submodule's gitlink
 - **THEN** the walk enters it, and every directory on the way to the tracked path
 
-#### Scenario: A symlink to a directory
+#### Scenario: A walked directory untracked and ignored (clarify Q19)
 
-- **WHEN** a walked directory holds a symlink to a directory
-- **THEN** the walk does not descend through it
-- **AND** the symlink is recorded where it lies on a route, and the directory it names is entered only where it is itself a walked directory
+- **WHEN**, after arm, a seat untracks every path in a tracked `src/`, adds `src/` to `.gitignore`, and creates in `src` a repository whose configuration sets `core.fsmonitor`
+- **THEN** the close refuses, naming the canonical `src`: the arm's walk entered it, and the close's walk would not
+- **AND** measured on Git 2.53.0, the ignored listing then names `src/`, and a plain `git status` run in `src` runs that fsmonitor
+
+#### Scenario: A walked directory replaced by a symlink (clarify Q19)
+
+- **WHEN**, after arm, a seat moves a tracked `sub/` aside and puts in its place a symlink to `.git/objects/evil`, which holds a repository whose configuration sets `core.fsmonitor`
+- **THEN** the close refuses, naming the canonical `sub`, a directory the arm's walk entered that is now a symlink
+- **AND** measured on Git 2.53.0, `git rev-parse --absolute-git-dir` run in `sub` answers `.git/objects/evil/.git`, and a plain `git status` there runs that fsmonitor
+
+#### Scenario: A new symlink into a git directory's data (clarify Q19)
+
+- **WHEN**, after arm, a seat creates in a walked directory a symlink `helpers` to `.git/objects/evil`, which holds a `.git` entry
+- **THEN** the walk follows `helpers` and enters `.git/objects/evil`, and the close refuses, naming the canonical `.git/objects/evil/.git`, a repository that came into scope
+- **AND** measured on Git 2.53.0, `git rev-parse --absolute-git-dir` run through a symlink answers for the symlink's target, not for the directory holding the link
+
+#### Scenario: A symlink to a directory the walk already enters
+
+- **WHEN** a walked directory holds a symlink to another walked directory, or to one of its own ancestors
+- **THEN** the walk enters no directory twice, and nothing refuses on that account
+
+#### Scenario: A directory a build creates and ignores (clarify Q19)
+
+- **WHEN** a seat's build creates, during the span, a directory that Git ignores at close, as pytest makes `.pytest_cache` with a `.gitignore` of `*`
+- **THEN** the arm's walk did not enter it, and the close neither enters it nor refuses it
+
+#### Scenario: A commission that ignores a directory the arm entered (clarify Q19)
+
+- **WHEN** a commission's work adds to `.gitignore` an untracked directory `out/` that existed, unignored, at arm, or a build writes a `.gitignore` of `*` into it
+- **THEN** the close refuses, naming the canonical `out`, and the run parks for the operator, which is a cost this change accepts
+- **AND** measured on Git 2.53.0, a `.gitignore` of `*` inside `out/` makes the ignored listing name `out/`
 
 ### Requirement: A class member is direction whether or not it is tracked
 
@@ -166,10 +216,12 @@ The class SHALL leave out exactly the following. Decision 0166 SHALL name each, 
    - Under the container boundary, which builds no mount namespace (decision 0142), the outer container is what bounds a seat's writes to the installation and to every home directory in it.
 
    This item covers no configuration file Git reads under the engine's environment, and no global location it probes there: those are in the class, wherever they lie.
-5. **Discovery started from a directory the walk does not enter:** a directory Git ignores that holds no tracked path, and any directory outside the operated toplevel, a sibling linked worktree among them.
-   - The operator's plain Git, run from the toplevel, neither lists nor enters an ignored directory. Walking ignored build trees at every arm and close is not affordable, and build tools create repositories there in ordinary work, such as CMake's `FetchContent` and npm's Git dependencies.
-   - Under the namespace box, a sibling worktree is not mounted, and a private-common lane shows the seat only a private copy of the shared store (decision 0138).
-   - Under the container boundary, the outer container bounds a seat's writes outside the operated checkout. A seat that can write a sibling worktree can rewrite every program that worktree's own builds and tests run, so holding only its Git direction would close nothing.
+5. **Discovery started from a directory the walk does not enter:** a directory Git ignores that holds no tracked path and that the arm's walk did not enter either; a directory beneath a `.git` entry, reached by its own path; and any directory outside the operated toplevel and every git or common directory in scope, however it is reached, a sibling linked worktree among them.
+   - The operator's plain Git, run from the toplevel, neither lists nor enters an ignored directory. Walking ignored build trees at every arm and close is not affordable, and build tools create repositories there in ordinary work, such as CMake's `FetchContent` and npm's Git dependencies. A directory the arm's walk entered cannot leave the walk without the close refusing it, and a symlink that leads from a walked directory into an ignored one is followed.
+   - No operator command starts inside a `.git` directory by its own path. A symlink that leads into one from a walked directory is followed, and a bare repository in the worktree is walked like any other directory.
+   - A directory outside the operated toplevel and every git or common directory in scope belongs to neither the operated repository nor a repository nested in it, which is what the class covers.
+   - Under the namespace box, a seat writes outside the checkout only through a bind the operator declared read-write, or not at all. A sibling worktree is not mounted, and a private-common lane shows the seat only a private copy of the shared store (decision 0138).
+   - Under the container boundary, the outer container bounds a seat's writes outside the operated checkout. A seat that can write there can already rewrite the container user's shell startup files and every program in a directory of that user's `PATH` it can write, and a seat that can write a sibling worktree can rewrite every program that worktree's own builds and tests run. Holding only Git's direction there would close nothing.
    - A sibling worktree that a Brokkr run operates is armed and closed by that run's own manifest.
    - The common directory is walked whole, so every sibling's administration directory under its `worktrees/` is recorded with it, as at `d089a694b3`.
 6. **Which file a configuration condition selects,** since every file any condition names is in the class.
@@ -221,9 +273,15 @@ The class SHALL leave out exactly the following. Decision 0166 SHALL name each, 
 - **AND** a namespace-boxed seat cannot reach that sibling, because the box mounts no sibling worktree
 - **AND** a seat that changes the sibling's administration directory under the common directory's `worktrees/` is refused at close, naming it, since the common directory is walked whole
 
+#### Scenario: A symlink that leaves the operated toplevel (clarify Q19)
+
+- **WHEN** a walked directory holds a symlink to a directory outside the operated toplevel and every git or common directory in scope
+- **THEN** the walk does not follow it, and a repository behind it is outside the class, under item 5
+- **AND** a seat that replaces a directory the arm's walk entered by such a symlink is still refused, naming that directory, as a walked directory that is now a symlink
+
 #### Scenario: A repository inside an ignored tree
 
-- **WHEN** a seat creates a repository inside a directory that Git ignores and that holds no tracked path
+- **WHEN** a seat creates a repository inside a directory that Git ignores, that holds no tracked path, and that the arm's walk did not enter
 - **THEN** no refusal of this class follows
 - **AND** the reason is that the operator's plain Git, run from the toplevel, neither lists nor enters that directory, that walking ignored build trees at every arm and close is not affordable, and that build tools create repositories there in ordinary work
 - **AND** the guide names this as a limit: an operator who runs Git inside an ignored build tree takes direction from whatever repository a build or a seat left there
@@ -243,7 +301,13 @@ Decision 0166 SHALL be amended in place, keeping its number and its `proposed` s
 - the close check's rules;
 - the box's claims.
 
-It SHALL supersede its own rulings 2 and 3 where they claim more than this change delivers. Decisions 0164 and 0165 SHALL stay consistent with it. Four further records SHALL say the same:
+It SHALL supersede its own rulings 2 and 3 where they claim more than this change delivers. Decisions 0164 and 0165 SHALL be amended in place where they say otherwise, each amendment saying so and naming decision 0166, each decision keeping `proposed`, and decision 0164 ruling 4 keeping verbatim the operator's words of 2026-12-15 it opens with:
+
+- decision 0164 ruling 4's box bullet: the default `hooks` is on a tmpfs only where it is a directory and not a symlink. An absent or symlinked `hooks` gets no mount, and decision 0166's close check holds it;
+- decision 0165 ruling 2: a nested git directory's `hooks` is bound read-only only where it is a directory and not a symlink, under the same rule;
+- decision 0165 ruling 4: a symlink entry records its link bytes, and what it names is recorded in its own right, a regular file by its bytes' digest and executable bit and never by its inode.
+
+Four further records SHALL say the same:
 
 - the decision index row;
 - the direction paragraph of `docs/guides/journal-and-verification.md`;
@@ -257,6 +321,8 @@ The guide SHALL also name the costs and limits this change accepts:
 - the operator's own edit of a global configuration file during a span is refused;
 - configuration read under another environment, and a sibling worktree, are outside the class;
 - discovery from inside an ignored build tree is outside it too;
+- a commission that ignores a directory the arm's walk entered, or replaces one by a symlink, parks;
+- a Git question that reaches its deadline of 120 seconds parks the run;
 - a Git older than 2.42 cannot name the global locations at arm.
 
 This round SHALL take no new decision number.
@@ -268,3 +334,9 @@ This round SHALL take no new decision number.
 - **AND** the journal guide no longer says that a box refuses every nested indirection outside its mounts, and names the git-new-workdir and `repo` box refusal with its follow-up
 - **AND** the security model's paragraph on the writable git common directory names what the close check refuses, in place of the `extensions.worktreeConfig` route it calls known-open, which decision 0164 now refuses
 - **AND** the guide names each cost and limit above
+
+#### Scenario: The amended neighbours (clarify Q27)
+
+- **WHEN** this change lands
+- **THEN** decision 0164 ruling 4 and decision 0165 rulings 2 and 4 each carry, in place, an amendment that names decision 0166 and states the rule above
+- **AND** decision 0164 ruling 4 still opens with the operator's words of 2026-12-15, and both decisions keep `proposed`
