@@ -1,42 +1,57 @@
 ## ADDED Requirements
 
-### Requirement: The box pins each route component a mount can pin, where the seat could write it
+### Requirement: The box pins each repository's own direction objects where the seat could write them
 
-In the namespace workspace box, the following SHALL be pinned by a mount, wherever it exists when the box is built and lies at a host path the box shows the seat writable.
+In the namespace workspace box, the following SHALL be pinned by a mount, wherever they exist when the box is built and lie at a host path the box shows the seat writable:
 
-- **Every repository in scope:** its git or common directory, which Git writes, by a read-write self bind. Beneath it, these are read-only where they exist:
+- **Every repository in scope:** its git or common directory, which Git writes, by a read-write self bind, which makes it a mountpoint. Beneath it, these are read-only where they exist:
   - `config`, `config.worktree`, `commondir`, `gitdir` and `info/`;
   - every `worktrees/*/{commondir,config.worktree,gitdir}`.
 
-  Its default hooks directory is an empty tmpfs for the operated repository. For any other repository in scope, it is read-only where it exists and an empty tmpfs where it does not.
-
   A leaf that is a symlink SHALL keep the refusal the box makes for it today, because each leaf is held to the type the box expects there (U8k).
+- **Its default hooks directory, where it is a directory and not a symlink:** an empty tmpfs for the operated repository, and read-only for any other repository.
 - **Every gitfile:** by a read-only self bind.
-- **Every file or directory that configuration names as an include or as a hooks directory:** the object its path resolves to, by a read-only bind. A symlink on that path is held by the close check.
 - **Every pinned object's parent chain inside a writable mount:** self-bound before it.
 
-The mounts SHALL be ordered so that no later mount uncovers an earlier one. An `objects/info/alternates` file is not pinned by the box: the close check records it, and binding it would refuse any checkout whose `objects` is a symlink.
+The box SHALL pin nothing else of this class. The close check alone SHALL hold:
+
+- every other route component: a directory that is no pinned object's parent, a symlink, and an absent path;
+- every configuration-named object outside a git directory's leaves: an included file, a `core.hooksPath` directory and a global configuration file;
+- every `objects/info/alternates` file. Binding one would refuse any checkout whose `objects` is a symlink.
+
+The mounts SHALL be ordered so that no later mount, a declared bind included, uncovers an earlier one.
 
 #### Scenario: Pinned directories are immovable
 
 - **WHEN** a boxed command renames or removes any of these:
   - a nested git directory, a bare repository in scope, or a module git directory;
-  - the parent of a pinned gitfile, or of a pinned included file
+  - the parent of a pinned gitfile
 - **THEN** it fails with `EBUSY` for a mountpoint, or `EXDEV` for a rename out of a bound parent, and the host directory is unchanged
 
-#### Scenario: Direction files are read-only
+#### Scenario: Direction leaves are read-only
 
-- **WHEN** a boxed command writes any of these:
-  - a nested gitfile, or a nested `config`;
-  - an included configuration file in the worktree;
-  - a file in a `core.hooksPath` directory in the worktree
+- **WHEN** a boxed command writes a nested gitfile, or the `config` of a nested git directory, of a module git directory or of a bare repository in scope
 - **THEN** it fails with `EROFS`, and the host file is unchanged
+
+#### Scenario: Configuration-named worktree content stays writable (clarify Q3)
+
+- **WHEN** `core.hooksPath = .githooks` names a tracked directory, and `include.path = ../tools/git.config` names a tracked file
+- **THEN** the box emits no mount for `.githooks` or `tools/git.config`
+- **AND** a boxed command that writes a hook into `.githooks`, or changes `tools/git.config`, succeeds, and the span's close refuses, naming the canonical path it wrote
+- **AND** a boxed `git switch` to a branch whose `.githooks/pre-commit` differs exits zero, and the span's close refuses, naming that file
+- **AND** a boxed rewrite of every file in `.githooks` with the bytes and modes they had exits zero, and the span's close is clean
 
 #### Scenario: A configured path through a symlink
 
 - **WHEN** `core.hooksPath = .githooks`, and `.githooks` is a symlink to `tools/hooks` in the worktree
-- **THEN** the box binds `tools/hooks` read-only, and emits no bind for `.githooks`
+- **THEN** the box emits no mount for `.githooks` or `tools/hooks`
 - **AND** a boxed command that re-points `.githooks` succeeds, and the span's close refuses, naming the canonical `.githooks`
+
+#### Scenario: A route directory that is no pinned object's parent (clarify Q10)
+
+- **WHEN** a nested gitfile holds `gitdir: ../x/y/../../.git/modules/lib`
+- **THEN** the box builds, and emits no mount for `x` or `x/y`
+- **AND** a boxed command that replaces `x/y` with a symlink succeeds, and the span's close refuses, naming the canonical `x/y`
 
 #### Scenario: A leaf that is a symlink
 
@@ -48,6 +63,43 @@ The mounts SHALL be ordered so that no later mount uncovers an earlier one. An `
 - **WHEN** a boxed command runs `git add`, `git commit` and `git gc` in the operated repository and in an initialized submodule
 - **THEN** each exits zero, and the span closes clean
 - **AND** `git gc` reports the `info/refs` it cannot write beneath the read-only `info/`, and exits zero: measured on Git 2.53.0 with a non-writable `info/`
+
+### Requirement: The box mounts only on what exists, and never on or through a symlink
+
+The box SHALL place a mount of this class only on a host path that exists when the box is built, has the type the mount expects (a directory for a self bind or a tmpfs, a regular file for a file bind), and is not a symlink. It SHALL create no file or directory on the host to mount on.
+
+A default hooks directory that is absent or a symlink SHALL get no mount. The close check holds what a seat can then do: create the directory, re-point the link, or change the directory the link names, wherever it lies. Inside the box, such a link resolves to whatever the box shows at its target, or to nothing.
+
+#### Scenario: A symlinked default hooks directory outside the worktree (clarify Q4)
+
+- **WHEN** the operated repository's `.git/hooks` is a symlink to an absolute directory outside every mount the box makes
+- **THEN** the box builds, and emits no mount for `.git/hooks`
+- **AND** inside the box the link names nothing, and a boxed `git commit` exits zero and runs no hook
+- **AND** the host's target directory is unchanged, and the span's close is clean
+- **AND** at `d089a694b3` the box's `--tmpfs` on that link would fail the box with an untyped error; this rests on reading bubblewrap's `ensure_dir` and mount(2), which follow the link, and was not measured
+
+#### Scenario: A symlinked default hooks directory inside the worktree (clarify Q4)
+
+- **WHEN** `.git/hooks` is a symlink to the tracked directory `../.githooks`
+- **THEN** the box emits no mount for `.git/hooks` or `.githooks`, so the tracked hooks stay visible in the box and a boxed `git status` shows none of them deleted
+- **AND** a boxed write of `.githooks/post-index-change` succeeds, and the span's close refuses, naming it
+
+#### Scenario: A default hooks directory that does not exist (clarify Q18)
+
+- **WHEN** the box is built over an operated repository with no `.git/hooks`, a tracked bare repository with no `hooks`, and a module git directory made with `--template=`
+- **THEN** the box builds, and a boxed `true` exits zero
+- **AND** no `hooks` directory exists on the host afterwards, and the span's close is clean
+- **AND** a boxed command that creates `.git/hooks/post-commit` succeeds, and the span's close refuses, naming the canonical `.git/hooks`
+
+### Requirement: The box's own Git questions have the close check's deadline
+
+The box's build asks Git about the checkout: its directories, and its nested entries through the index and the ignored directories. A seat's earlier call in the same span may have left a FIFO in that checkout's data. So every Git process the box's build runs SHALL have the deadline of `git-direction-close-check`, and one that reaches it SHALL refuse the box, typed, naming the repository and the question.
+
+#### Scenario: A FIFO left by an earlier call (clarify Q2)
+
+- **WHEN** a seat's boxed call leaves a FIFO named `.gitignore` in a walked directory, and the seat's next call needs a box
+- **THEN** the box's build refuses with the typed deadline reason once the deadline passes, and does not wait without bound
+- **AND** the span's close then refuses the same way, as `git-direction-close-check` requires
 
 ### Requirement: The box claims no pin a mount cannot make
 
@@ -73,7 +125,13 @@ The box SHALL emit no bind for a symlink, because mount(2), and so bubblewrap, f
 
 ### Requirement: What the box does not show the seat writable is neither bound nor refused
 
-The box SHALL neither bind nor refuse a route component or direction source that it shows the seat at no writable host path: one the box does not mount, mounts read-only, or shadows with a private store. A component beneath a read-write declared bind SHALL be pinned as this capability requires, or refuse; it SHALL NOT be left alone. A component the box shows writable, which is not a symlink and which no mount can pin, SHALL refuse the box with a typed reason naming its canonical path. The close check SHALL record every route, whatever the box shows.
+The box SHALL neither bind nor refuse a git directory, gitfile or default hooks directory that it shows the seat at no writable host path. That means one the box does not mount, mounts read-only, or shadows with a private store. The writable host paths SHALL be:
+
+- the worktree's mount;
+- the common directory's mount, where the box makes one;
+- every declared bind of mode `rw`.
+
+An overlay's writes go to its upper layer, not to the host, so an overlay is not a writable host path. An object of the pin table at a writable host path SHALL be pinned, never left alone. The box SHALL refuse only as U8k already does: a leaf that is a symlink, and a handle it cannot open beneath its sealed source as resolved. The close check SHALL record every route, whatever the box shows.
 
 #### Scenario: A linked worktree's submodule in a private-common lane (round 19, correctness finding 2)
 
@@ -86,35 +144,38 @@ The box SHALL neither bind nor refuse a route component or direction source that
 
 - **WHEN** a nested gitfile's route resolves to a git directory outside every mount the box makes
 - **THEN** the box builds without binding that directory, and the close check records it
+- **AND** `GitArmRefusal::NestedGitOutsideWorktree`, which no longer has a cause, is removed (decision 0071 ruling 6)
 
 #### Scenario: A route beneath a read-write declared bind
 
 - **WHEN** a nested gitfile's route resolves beneath a declared bind of mode `rw`
-- **THEN** the git directory it reaches is pinned beneath that bind, or the box refuses typed, naming it; it is never left writable unpinned
+- **THEN** the git directory it reaches is pinned beneath that bind, from a handle opened beneath the bind's sealed source, and its pins come after that bind's mount
+- **AND** it is never left writable and unpinned
 
 ### Requirement: The box binds from handles and follows no seat-writable symlink
 
-Every bind the box makes for this class beneath a seat-writable mount SHALL be made from a handle opened beneath its sealed source, following no symlink (U8k). So bubblewrap SHALL never resolve a path that a seat could have re-pointed.
+Every bind the box makes for this class beneath a seat-writable mount SHALL be made from a handle opened beneath its sealed source, following no symlink (U8k). A tmpfs, which bubblewrap takes only by path, SHALL be placed only on a path the box observed to hold no symlink. So bubblewrap SHALL never resolve a path that a seat could have re-pointed.
 
 #### Scenario: The argv of every corpus layout
 
 - **WHEN** the box's argv is built for each corpus layout the box builds
-- **THEN** every mount of this class beneath the worktree, or beneath a writable git directory, is made from a handle the box holds, and none is path-based
+- **THEN** every bind of this class beneath the worktree, or beneath a writable git directory, is made from a handle the box holds, and none is path-based
+- **AND** every tmpfs of this class lies on a path whose every component the box observed as a directory
 
 ### Requirement: The box and the close check treat the same routes
 
-For every corpus layout the box builds, the box SHALL pin, as this capability requires, every one of the following that the close check records at a host path the box shows the seat writable, and that is not a symlink:
+For every corpus layout the box builds, the box SHALL pin, as this capability requires, every one of the following that the close check records at a host path the box shows the seat writable:
 
-- every git directory;
+- every git directory of a repository in scope, with its leaves;
 - every gitfile;
-- every configuration-named file and hooks directory.
+- every default hooks directory that is a directory.
 
-The box SHALL pin nothing the close check does not record. The rest of a writable git directory's content is held by the close check alone. The box and the close check SHALL read one resolution of the routes.
+The box SHALL pin nothing the close check does not record. The rest of a writable git directory's content, and every configuration-named object in the worktree, is held by the close check alone. The box and the close check SHALL read one resolution of the routes.
 
 #### Scenario: Agreement over the corpus
 
 - **WHEN** each corpus layout's box is built, and its manifest armed
-- **THEN** every such object the manifest records at a writable host path is among the box's held handles
+- **THEN** every such object the manifest records at a writable host path is among the box's held handles, or under its tmpfs
 - **AND** every handle the box holds for this class is one of an object the manifest records
 
 ### Requirement: In-box evidence states and checks its own preconditions
@@ -130,7 +191,9 @@ The evidence SHALL record which runner each in-box result came from. It SHALL al
 
 ### Requirement: A git directory whose `config` is a symlink keeps the box's refusal
 
-A boxed seat over a checkout whose git directory's `config` is a symlink, as git-new-workdir and Android `repo` make, SHALL keep the refusal the sealed reach makes today at box build because `config` is not one regular file (U8k), unchanged by this change. Such a checkout SHALL arm and close clean for unboxed and container seats. The guide SHALL name the box's refusal and its follow-up.
+A boxed seat over a checkout whose git directory's `config` is a symlink, as git-new-workdir and Android `repo` make, SHALL keep the refusal the sealed reach makes at box build because `config` is not one regular file (U8k), unchanged by this change. Such a checkout SHALL arm and close clean for unboxed and container seats. The guide SHALL name the box's refusal and its follow-up.
+
+That refusal predates rounds 18 and 19: the sealed reach already held `config` to one regular file when the crates split on 2026-12-01 (`170db98ecf`). The commission asks that runs not park because a checkout uses these layouts, and this change holds that for every boundary the layouts worked under before. Boxed support would mount another repository's object store and refs read-write into the box, which is decision 0138's shared-refs question. It is the operator's to rule as a follow-up, and this change does not decide it.
 
 #### Scenario: A boxed seat over git-new-workdir
 
