@@ -15,7 +15,8 @@ At a span's arm, the direction manifest SHALL record the following, for every re
 - **The direction content of every hooks directory in scope:** walked whole.
 - **Every location of the global configuration scope**, present or absent: the file `GIT_CONFIG_GLOBAL` names where the engine's environment sets it, and otherwise `$XDG_CONFIG_HOME/git/config` (or `$HOME/.config/git/config` where `XDG_CONFIG_HOME` is unset or empty) and `$HOME/.gitconfig`, as git-config(1) documents them. Where `HOME` is unset and nothing else names one, the scope has no location.
 - **The system configuration file Git reports reading**, where one is there, with every file it includes. The system location where no file is there is outside the class (`git-direction-class`, item 4).
-- **The walk's scope:** the paths of the directories the walk entered by their own path, through no symlink, which the close compares (`git-direction-class`). They are not records.
+- **Every file the command scope of the engine's environment includes**, with every file it includes in turn, and every hooks directory that scope names, present or absent. Git refuses a relative include there, so each such file is named by an absolute path or one under `~/`.
+- **The walk's scope, and what the walk entered:** the paths that qualify by their own path and are a directory or a symlink the walk follows, and the paths of every other directory the walk entered and symlink it followed, which the close compares (`git-direction-class`). They are not records.
 
 A route SHALL be resolved as the kernel resolves the path Git spells: component by component, following each symlink where it stands, and resolving `..` against the directory actually reached, never lexically.
 
@@ -59,14 +60,14 @@ Only a span's arm SHALL record the manifest and only its close SHALL check it, a
 
 ### Requirement: The close resolves every route again and refuses any change, naming the canonical path
 
-At the span's close, the manifest SHALL be observed again by the same resolution, before the close asks Git anything. That observation SHALL read no file through a symlink it does not record. The walk the close makes after the Git questions SHALL follow only the symlinks the walk's rule follows (`git-direction-class`). Neither SHALL open a file that can block.
+At the span's close, the manifest SHALL be observed again by the same resolution, before the close asks Git anything. That observation SHALL read no file through a symlink it does not record. The walk the close makes after the Git questions SHALL follow only the symlinks the walk's rules follow (`git-direction-class`). Neither SHALL open a file that can block.
 
 The close SHALL refuse with `GitPinError::DirectionChanged` when any of the following holds. The two cases decision 0164 already refuses keep their own refusals, and are checked first: a change to the operated repository's own `.git` entry (`EntryChanged`), and a `.git` entry that appears between the operated directory and the toplevel (`NearerGit`).
 
 - a recorded object was added, removed, retyped, re-pointed or changed;
 - a route resolves to another object;
 - a repository came into scope;
-- a directory the arm's walk entered by its own path is a symlink, or a directory the close's walk would not enter.
+- a path of the arm's walk's scope, or another directory the arm's walk entered or symlink it followed, changed as `git-direction-class` refuses.
 
 The changes the data and ordinary-work requirements allow SHALL NOT refuse. The close SHALL compare in one fixed order and name the first change it finds. It compares in two phases, since the walk needs Git's answers and no Git runs before every recorded route compared clean. Without Git:
 
@@ -78,10 +79,10 @@ The changes the data and ordinary-work requirements allow SHALL NOT refuse. The 
 2. the global configuration scope, its locations in the order above, each with its includes at the point Git reads them, and then the system file with its includes;
 3. every addition found without Git: a new object in a walked git, common or hooks directory, by canonical path.
 
-Then the hold on the index and the two Git questions. With Git's answers:
+Then, for each repository whose worktree the walk enters, the operated one first and the others in the order of step 1, the hold on its index and its two Git questions. With Git's answers:
 
-4. the walk's scope: each directory the arm's walk entered by its own path that is now a symlink or that the close's walk would not enter, and each gitlink added or removed at a nested entry, by canonical path;
-5. every addition the walk finds: a repository that came into scope, by the canonical path of its entry.
+4. the walk's scope and what the walk entered: each path the walk's rules refuse (`git-direction-class`), and each gitlink added or removed at a nested entry, by canonical path;
+5. every addition the walk finds: a repository that came into scope, in a directory the walk enters or at an ancestor it tests, by the canonical path of its entry.
 
 #### Scenario: The reported gitfile route, re-pointed (round 19, adversarial finding 1)
 
@@ -121,6 +122,12 @@ Then the hold on the index and the two Git questions. With Git's answers:
 - **WHEN**, after arm, a seat adds a walked, untracked directory `scratch/` to `.gitignore`, and creates a repository in it
 - **THEN** the close refuses with `DirectionChanged`, naming the canonical `scratch`, though its own walk no longer enters `scratch` and never sees the repository
 
+#### Scenario: The walk's scope before what the walk adds (clarify Q28)
+
+- **WHEN**, after arm, a seat untracks and ignores a walked `src/`, and also plants a repository at `.git/objects/ab/.git` behind a new symlink `helpers` naming `.git/objects/ab/cd`
+- **THEN** the close names the canonical `src`: step 4, the walk's scope, comes before step 5, a repository that came into scope at an ancestor the walk tests
+- **AND** with `src` left as it was, the close names the canonical `.git/objects/ab/.git`
+
 #### Scenario: Routes in their order of kind (clarify Q22)
 
 - **WHEN**, after arm, a seat changes both a nested repository's `commondir` and a file its configuration includes
@@ -138,12 +145,12 @@ Then the hold on the index and the two Git questions. With Git's answers:
 
 ### Requirement: The close asks Git only after the comparison, and every Git question has a deadline
 
-Besides the arm's check against Git, the arm and the close SHALL ask Git only two questions, of the operated repository, through the engine's pinned invocation (decision 0164): the index's gitlinks and tracked paths, and the directories Git ignores. These are data that ordinary work changes, so the close SHALL ask them afresh, not reuse the arm's answers:
+Besides the arm's check against Git, the arm and the close SHALL ask Git only two questions of each repository whose worktree the walk enters: the operated repository, and each entered repository whose worktree lies beneath the operated toplevel (`git-direction-class`). They SHALL be asked through the engine's pinned invocation (decision 0164), with that repository's git, common and worktree directories: its index's gitlinks and tracked paths, and the paths Git ignores in its worktree, an empty ignored directory included. These are data that ordinary work changes, so the close SHALL ask them afresh, not reuse the arm's answers:
 
 - a gitlink or tracked path a seat adds under an ignored directory must be seen;
 - a build tree a build creates during the span must stay unwalked.
 
-The close SHALL ask them only after every recorded route and walked directory compared clean. Before either question, at arm and at close, the operated repository's index SHALL be held to a regular file or absent; anything else refuses, typed and naming it.
+The close SHALL ask them only after every recorded route and walked directory compared clean. It SHALL ask nothing of a repository the arm did not record: that repository came into scope, and refuses. Before either question of a repository, at arm and at close, its index SHALL be held to a regular file or absent; anything else refuses, typed and naming it. A question of the operated repository that Git answers with a failure status refuses, typed. A question of a nested repository that Git answers with a failure status, short of the deadline, leaves the walk taking nothing in that repository's worktree as ignored, and the evidence names the repository and Git's first diagnostic line; the operator's Git cannot list that repository either.
 
 Every Git process the arm, the close or the namespace box's build runs, the arm's check against Git included, SHALL have a deadline of 120 seconds, the same everywhere. The deadline SHALL be a constant, not a setting an operator can change. A test that needs a shorter one SHALL pass it through a closure seam (decision 0071 ruling 2), and another test SHALL pin the constant. At the deadline, Git and every process it started SHALL be killed and reaped, and the arm, the close or the box's build SHALL refuse with a typed reason naming the repository's canonical toplevel (or a bare repository's directory) and the question. The first question to reach the deadline SHALL end the observation, so one observation waits out at most one deadline. No Git question SHALL pass, or wait without bound.
 
@@ -176,17 +183,23 @@ Every Git process the arm, the close or the namespace box's build runs, the arm'
 - **THEN** every Git question finishes within the deadline, and the test prints each question's duration
 - **AND** measured on this host with Git 2.53.0 and a warm cache, the index question took 0.044 seconds and the ignored-directory question 0.19 seconds
 
+#### Scenario: Each submodule answers for its own worktree (clarify Q33)
+
+- **WHEN** a checkout with 24 initialized submodules arms and closes
+- **THEN** the arm and the close ask the two questions of the operated repository, then of each submodule, and the test prints their durations
+- **AND** measured on this host with Git 2.53.0, warm, the 48 questions of 24 submodules of 50 tracked files each took 0.11 seconds together
+
 #### Scenario: Why the close asks Git afresh (clarify Q2)
 
 - **WHEN**, after arm, a seat places a repository in an ignored `target/sub` and stages it with `git add -f target/sub`
 - **THEN** the close's own listing sees the new gitlink, enters `target`, and refuses, naming the canonical `target/sub/.git`
-- **AND** a build that clones a repository into an ignored `build/_deps/x-src` during the span closes clean
+- **AND** a build that clones a repository into an ignored `build/_deps/x-src` during the span closes clean, where no symlink the walk follows leads into `build/`
 
 ### Requirement: The arm checks its own resolution against Git's
 
 At arm, the manifest SHALL ask the host's Git the following:
 
-- for every repository in scope:
+- for every entered repository (`git-direction-class`):
   - its git directory, common directory and worktree;
   - its hooks directory;
   - its configuration files, with their origins;
@@ -195,14 +208,16 @@ At arm, the manifest SHALL ask the host's Git the following:
 
 It SHALL ask as the operator's plain Git would run there:
 
-- under the engine's environment, keeping its `HOME`, `XDG_CONFIG_HOME` and `GIT_CONFIG_*` variables, and dropping every other `GIT_*` variable;
+- under the engine's environment (`git-direction-class`). Of the variables whose names begin `GIT_`, it keeps exactly `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT`, each `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` below that count, and `GIT_CONFIG_PARAMETERS`, and drops every other. It keeps `HOME`, `XDG_CONFIG_HOME` and every variable whose name does not begin `GIT_`. That is what the `HostGlobal` scope keeps, plus the command scope, which `HostGlobal` drops;
 - with the program-running keys of decision 0164 ruling 4 pinned off, except `core.hooksPath`, which is a question asked;
 - only through commands that run no hook: `git rev-parse`, `git config`, `git var` and `git count-objects`;
-- from the repository's own toplevel, or a bare repository's own directory, with `GIT_CEILING_DIRECTORIES` naming its parent, so discovery passes through the repository's own entry and stops there.
+- from the directory that holds the repository's `.git` entry, or a bare repository's own directory, with `GIT_CEILING_DIRECTORIES` naming that directory's parent, so discovery passes through the repository's own entry and stops there.
 
-Every destination Git reports SHALL be one the manifest records, wherever it lies; that includes a system or global configuration file, and every path such a file names. One it does not record SHALL refuse the arm with a typed reason naming the destination and the repository's entry. The manifest MAY record more than Git reports, and SHALL NOT record less.
+Every destination Git reports for an entered repository SHALL be one the manifest records, wherever it lies. That includes a system, global or command-scope configuration file, every path such a file names, and a path in a sibling worktree that the repository's own configuration names; no destination is exempt. One the manifest does not record SHALL refuse the arm with a typed reason naming the destination and the repository's entry. The manifest MAY record more than Git reports, and SHALL NOT record less.
 
-Git may answer a question for a repository with a failure status. It may refuse the repository's ownership, refuse an implicit bare repository under `safe.bareRepository=explicit`, or reject its configuration or an unknown repository extension. An older Git may not know the question, as `git var GIT_CONFIG_GLOBAL` before Git 2.42. In each case the arm SHALL record what that question covers by the manifest's own resolution alone, and SHALL succeed. Its evidence SHALL name the repository, the question and Git's first diagnostic line. A question that reaches its deadline SHALL refuse the arm. The close SHALL ask Git for no route.
+The arm SHALL ask nothing of a held repository. It SHALL record a held repository by the manifest's own resolution: its git directory, its `commondir`, the files its configuration includes, its alternates, its `core.worktree` route, and a hooks path its configuration names. A relative hooks path resolves against the worktree its `core.worktree` names, or, for an administration directory, the worktree whose gitfile its `gitdir` names. A path that resolves inside a worktree outside the operated toplevel, a sibling's or a stale one's, is item 5's, and is not recorded.
+
+Git may answer a question for an entered repository with a failure status. It may refuse the repository's ownership, refuse an implicit bare repository under `safe.bareRepository=explicit`, reject its configuration or an unknown repository extension, or find no repository there, answering `not a git repository` for a `.git` entry that names nothing it can use. An older Git may not know the question, as `git var GIT_CONFIG_GLOBAL` before Git 2.42. In each case the arm SHALL record what that question covers by the manifest's own resolution alone, and SHALL succeed. Its evidence SHALL name the repository, the question and Git's first diagnostic line. A question that reaches its deadline SHALL refuse the arm. The close SHALL ask Git for no route.
 
 #### Scenario: A resolver that misses a route
 
@@ -247,6 +262,39 @@ Git may answer a question for a repository with a failure status. It may refuse 
 - **WHEN** a nested repository's `.git` is a gitfile naming a directory that does not exist
 - **THEN** the arm's question from that repository's toplevel fails, and never answers with the enclosing repository's directories
 - **AND** the arm records the gitfile and its absent target
+- **AND** that failure, `not a git repository`, is one the arm tolerates (clarify Q29)
+
+#### Scenario: A sibling linked worktree with a relative hooks path (clarify Q29)
+
+- **WHEN** the shared configuration sets `core.hooksPath = .githooks`, and a sibling linked worktree lies outside the operated toplevel
+- **THEN** the arm asks Git from the operated toplevel, and records `.githooks` in the operated worktree
+- **AND** it asks nothing of the sibling's administration directory, which is held: the manifest records that directory with the common directory, records nothing in the sibling's worktree, and the arm succeeds
+- **AND** measured on Git 2.53.0, `git rev-parse --git-path hooks` answered `.githooks` in both worktrees, and `--show-toplevel` answered the sibling in the sibling
+
+#### Scenario: A submodule after `git submodule deinit` (clarify Q29)
+
+- **WHEN** `git submodule deinit -f lib` left `lib` an empty directory and `.git/modules/lib` in place
+- **THEN** the arm asks Git nothing of `.git/modules/lib`, which is held, records it by its own resolution, and succeeds
+- **AND** measured on Git 2.53.0, Git run in `lib` under `GIT_CEILING_DIRECTORIES` naming the toplevel answered `fatal: not a git repository`, exit 128
+
+#### Scenario: A stale worktree's administration directory (clarify Q29)
+
+- **WHEN** `.git/worktrees/gone` remains after its worktree was deleted
+- **THEN** the arm asks Git nothing of it, since it is held, records it, and succeeds
+- **AND** measured on Git 2.53.0, Git could not start in the deleted worktree: it answered `cannot change to`, exit 128
+
+#### Scenario: A command-scope include in the engine's environment (clarify Q30)
+
+- **WHEN** the engine's environment sets `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=include.path`, and `GIT_CONFIG_VALUE_0` to the canonical path of `tools/git.config` in the worktree
+- **THEN** the arm records that file, and the close refuses a seat's change to it, naming it
+- **AND** the same holds for that include carried in `GIT_CONFIG_PARAMETERS`
+- **AND** measured on Git 2.53.0, `git config --show-origin --show-scope --list` reported the key in the `command` scope with origin `command line:`, and the included file's keys with origin `file:<path>`. A `core.fsmonitor` in that file ran on `git status`, and Git refused a relative path there, from either variable or from `git -c`, with `relative config includes must come from files`
+
+#### Scenario: The variables the arm keeps (clarify Q30)
+
+- **WHEN** the engine's process environment sets `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_COUNT` with its pairs, and `GIT_CONFIG_PARAMETERS`
+- **THEN** the arm's questions run with the command scope's variables, and without `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`
+- **AND** one test pins the exact set of `GIT_*` variables the arm keeps
 
 ### Requirement: Data Git writes in ordinary work is skipped by its name, a symlink included
 
@@ -330,9 +378,10 @@ Beside data, the close SHALL allow only:
 - a recorded regular file rewritten with the bytes and executable bit it had, whatever its inode, and a recorded symlink rewritten with the link it had;
 - a changed gitlink object id, for a nested `.git` entry and git directory that are otherwise unchanged;
 - a new linked-worktree administration directory under `worktrees/`, whose `commondir` resolves to this repository's common directory and whose `gitdir` names a gitfile that resolves back to it;
-- a new `.git` gitfile in a walked directory, where it is the gitfile such a new administration directory names.
+- a new `.git` gitfile in a walked directory, where it is the gitfile such a new administration directory names;
+- the removal of a linked-worktree administration directory that `git worktree prune`, and so `git gc`, removes: one with no `locked` file, whose `gitdir` file was absent or empty at arm, or named a path that did not exist at arm.
 
-Every other added or removed repository SHALL refuse, as SHALL every added or removed gitlink at a nested entry and every added or removed worktree administration directory.
+Every other added or removed repository SHALL refuse, as SHALL every added or removed gitlink at a nested entry and every other added or removed worktree administration directory.
 
 #### Scenario: A worktree added outside the worktree
 
@@ -367,6 +416,13 @@ Every other added or removed repository SHALL refuse, as SHALL every added or re
 - **WHEN** a seat removes another worktree's administration directory
 - **THEN** the close refuses, naming it
 
+#### Scenario: `git gc` prunes a stale worktree (clarify Q29)
+
+- **WHEN** the worktree of `.git/worktrees/gone` did not exist at arm, and a seat's `git gc` prunes `gone` once `gc.worktreePruneExpire` has passed
+- **THEN** the close is clean
+- **AND** measured on Git 2.53.0, `git -c gc.worktreePruneExpire=now gc` removed `.git/worktrees/gone`
+- **AND** a seat that removes the administration directory of a worktree that exists is still refused, naming it
+
 #### Scenario: An identical rewrite (clarify Q3)
 
 - **WHEN** a tool deletes and recreates every file of a `core.hooksPath` directory with the bytes and executable bits they had, and keeps the directory
@@ -400,11 +456,11 @@ Each of the following SHALL have its own budget of 512 recorded entries and 8 Mi
   - its routes' components and resolutions, its worktree's route (`core.worktree`) among them;
   - the files its configuration names;
   - the routes of the object directories its alternates name;
-- the global and system configuration scopes together: the global locations, present or absent, the system file, the files they include, and their routes.
+- the global, system and command configuration scopes together: the global locations, present or absent, the system file, the files any of them includes, and their routes.
 
 A budget exceeded SHALL refuse the arm, naming the path, with `DirectionManifestTooLarge`, `DirectionManifestBytesTooLarge` or `DirectionEntryTooLarge`. A symlinked data name SHALL count one entry and no bytes.
 
-The directories the walk enters are not records, and SHALL count against no budget; a repository it finds counts against its own. The walk SHALL be bounded by the tree it walks. It enters each directory once, by canonical path, so no symlink can loop it. It opens only the small files a discovery test reads, under the per-file cap and without blocking. A path the kernel will not resolve refuses typed. Its time, and the walk's scope the arm keeps, grow linearly with the directories present, as decision 0142's full-tree snapshot does with every entry of the same tree. A seat that floods the worktree with directories slows its own close in proportion to what it created, and SHALL NOT make the close pass.
+The directories the walk enters, and the ancestors it tests, are not records, and SHALL count against no budget; a repository it finds counts against its own. The walk SHALL be bounded by the tree it walks. It enters each directory once, by canonical path, so no symlink can loop it. It opens only the small files a discovery test reads, under the per-file cap and without blocking. A path the kernel will not resolve refuses typed. Its time, and the walk's scope the arm keeps, grow linearly with the directories present, as decision 0142's full-tree snapshot does with every entry of the same tree. A seat that floods the worktree with directories slows its own close in proportion to what it created, and SHALL NOT make the close pass.
 
 #### Scenario: Many submodules
 
@@ -489,7 +545,7 @@ Brokkr SHALL resolve each of the following with one resolver:
 - a linked worktree's back-pointers;
 - every configuration-named path;
 - every alternates file;
-- every global configuration location.
+- every global configuration location, and the command scope of the engine's environment.
 
 The pins, the direction manifest and the namespace box SHALL all consume that resolver's typed result (decision 0071 ruling 5). One function SHALL make every canonical path a refusal names. Within a git directory, one reader SHALL read a small file, and one constructor SHALL make an I/O failure. One parser SHALL parse the index's gitlinks for the hands and the runtime. The nested walk SHALL map each error it meets by its variant, with no wildcard arm that decides the error (rulings 2 and 8).
 
