@@ -98,7 +98,7 @@ The box SHALL ask Git none of the arm's questions at its build, and SHALL judge 
 
 The box SHALL keep decision 0164's refusals at build, in every box it builds, inside a span or not (analyze Q80):
 
-- **The checks.** A primary `commondir` is read without Git. `extensions.worktreeConfig` is read by Git's listing of the common directory's `config`.
+- **The checks.** A primary `commondir` is read without Git. `extensions.worktreeConfig` is read by Git's listing of the common directory's `config`. Both are the operated repository's. The arm alone judges the extension in the other repositories it records (`git-direction-close-check`, clarify Q115): the box pins no nested repository, and a seat's change to one's `config` is refused at the close.
 - **Why the box keeps them.** The box is also built where no arm runs, for `brokkr exec` and the doctor's probe, so no arm's record can stand in for them.
 - **Their one Git process.** That listing is the only Git the build runs. It SHALL run under the deadline and the typed outcomes of `git-direction-close-check`, and any outcome but answered SHALL refuse the build, typed.
 
