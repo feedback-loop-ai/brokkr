@@ -50,9 +50,16 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 - **THEN** each exits zero, and the span closes clean
 - **AND** `git gc` reports the `info/refs` it cannot write beneath the read-only `info/`, and exits zero
 
+#### Scenario: A boxed submodule initialization (clarify Q56)
+
+- **WHEN** a boxed seat runs `git submodule update --init` for a gitlink the operator left uninitialized, in a box with or without a private common store
+- **THEN** the command fails: `git submodule init` writes the operated repository's `config` by lock and rename before it clones, and that `config` is a read-only mount
+- **AND** the host's `.git/config` is unchanged, no `.git/modules/lib` is made, and the span's close is clean
+- **AND** this rests on reading the box at `d089a694b3`, and the in-box test asserts it on Linux CI
+
 ### Requirement: The box refuses what the arm refuses
 
-The box's build SHALL walk the checkout as the arm walks it, by the same regions and the same two data questions of each repository with a region (`git-direction-close-check`), and SHALL ask Git nothing else. It SHALL refuse, with the arm's variant and canonical path, every shape of the arm's refusals 1 to 6 that the close check's resolution finds in the tree as the call finds it. Every Git process it runs SHALL have the close check's deadline of 120 seconds and typed outcome, and every outcome but answered SHALL refuse the box, typed, naming the repository and the question. So a call cannot get a box over a shape an earlier call in the span made, and the span's close refuses that shape as well.
+The box's build SHALL walk the checkout as the arm walks it, by the same regions and the same two data questions of each repository with a region (`git-direction-close-check`), and SHALL ask Git nothing else. It SHALL refuse, with the arm's variant and canonical path, every shape of the arm's refusals 1 to 6 that the close check's resolution finds in the tree as the call finds it. Every Git process it runs SHALL have the close check's deadline of 120 seconds and typed outcome, and every outcome but answered SHALL refuse the box, typed, naming the repository and the question. So a call cannot get a box over a shape an earlier call in the span made, and the span's close refuses that shape as well. Refusal 5's judgment of the operated repository's main worktree is the arm's alone, from Git's answers (clarify Q54). No call moves the main worktree without moving the common directory, which the close compares.
 
 #### Scenario: A linked worktree an earlier call added (clarify Q35)
 
@@ -173,11 +180,12 @@ The box SHALL pin nothing such a manifest does not record. That manifest is arme
 - **THEN** every such object the manifest records at a writable host path is among the box's held handles, or under its tmpfs
 - **AND** every handle the box holds for this class is one of an object the manifest records
 
-#### Scenario: A module git directory an earlier call made
+#### Scenario: A module git directory an earlier call made (clarify Q56)
 
-- **WHEN** a seat's first boxed call in a span initializes a submodule, and the seat's second call needs a box
+- **WHEN** the operator registered a submodule's `url` with `git submodule init` and never cloned it, a seat's first boxed call in a span runs `git submodule update`, making `.git/modules/lib` and `lib/.git`, and the seat's second call needs a box
 - **THEN** the second box pins `.git/modules/lib` and its leaves, and `lib/.git` by a read-only self bind
-- **AND** the span's close refuses, naming the canonical `.git/modules/lib`, whatever the second call did
+- **AND** the span's close refuses, naming the canonical `.git/modules/lib`, a repository that came into scope, whatever the second call did with it
+- **AND** measured on Git 2.53.0, after `git submodule init` alone, `git submodule update` wrote nothing to `.git/config`
 
 ### Requirement: In-box evidence states and checks its own preconditions
 
