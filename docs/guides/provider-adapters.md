@@ -1121,11 +1121,15 @@ adapter), and named `agy-neon` and `agy-carbon` its judges, recorded
 in decision 0021's
 [addendum](../decisions/0021-model-policy.md#addendum--2026-11-22-operator-ruled-agy-is-trusted-its-four-models-are-promoted-and-neon-and-carbon-are-its-judges)
 (#1252). `agy-claude-opus` and `agy-claude-sonnet` are work models
-(#1382), and promoting either needs its own ruling after an eval. None of
-the five is held to `provisional_offices`; which offices a seat holds is
-ruled by its gates, realms and capabilities, and a gate refuses
-`agy-hydrogen`, `agy-claude-opus` and `agy-claude-sonnet`,
-which are not in `judges`. A judge's seat may be boxed or unboxed, and
+(#1382), and promoting either needs its own ruling after an eval.
+`agy-helium` is a provisional work model (decision 0075 ruling 5): it holds
+only the offices `realms.json` lists in `provisional_offices`, never a
+gate, and is not in `judges`; promoting it needs its own ruling after a
+wager and eval. The five other models are not held to
+`provisional_offices`; which offices a seat holds is ruled by its gates,
+realms and capabilities, and a gate refuses `agy-hydrogen`,
+`agy-claude-opus` and `agy-claude-sonnet` as outside `judges`, and
+`agy-helium` because a provisional model never holds a gate. A judge's seat may be boxed or unboxed, and
 unboxed, agy's write tools are on and an edit it leaves uncommitted is not
 caught, as for a claude gate under `acceptEdits`
 ([#1260](https://github.com/feedback-loop-ai/brokkr/issues/1260)). Its route is class `contracted`, the operator's
@@ -1140,30 +1144,39 @@ stdin. Which fact is from which version is
 
 The adapter ships as an example, `docs/examples/adapters/agy.json`, for
 the reason Qoder's does: `brokkr init` does not write it, and a world
-copies it into its adapters directory. It maps the three Gemini 4 models
-and the two Claude 5.5 models to their base slugs (Antigravity CLI 1.5.30
-no longer lists Argon):
+copies it into its adapters directory. It maps the three Gemini 4 models,
+the two Claude 5.5 models and the provisional Gemini Helium model to their
+base slugs (Antigravity CLI 1.5.30 no longer lists Argon):
 
 | Alias | Agy model | Efforts |
 |---|---|---|
 | `agy-neon` | `gemini-4-neon` | `low`, `medium`, `high`, `xhigh` |
 | `agy-carbon` | `gemini-4-carbon` | `low`, `medium`, `high` |
 | `agy-hydrogen` | `gemini-4-hydrogen` | `low`, `medium`, `high`, `xhigh` |
+| `agy-helium` | `gemini-helium` | `low`, `medium`, `high`, `xhigh` |
 | `agy-claude-opus` | `claude-opus-5-5` | `low`, `medium`, `high` |
 | `agy-claude-sonnet` | `claude-sonnet-5-5` | `low`, `medium`, `high` |
 
 `agy-claude-opus` and `agy-claude-sonnet` are work models, not judges,
 and promotion is a separate ruling under decision
 [0021](../decisions/0021-model-policy.md) after an eval (#1382).
+`agy-helium` is a provisional work model, not a judge (decision
+[0075](../decisions/0075-harness-onboarding-in-a-day.md) ruling 5): it
+compiles only in the offices `realms.json` lists in `provisional_offices`,
+holds no gate, and its Antigravity CLI 1.6.1 measurement is the 2026-12-18
+addendum in
+[`docs/evidence/adapters/agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md)
+(Seventeenth measurement).
 
 The model flag is `--model` and the effort flag `--effort`. The adapter
 declares `low`, `medium`, `high` and `xhigh`, because an adapter's
 efforts are one list for all its models. Carbon, Claude Opus and
 Claude Sonnet have no `xhigh`: the CLI refuses it with exit 1, and the
-seat is refused as a launch refusal. A slug that already names an effort,
-such as `gemini-4-neon-high`, beside a different `--effort`, is refused
-by the CLI too, so the aliases name the base slugs. The GPT-OSS and
-orchestrator slugs agy also serves are not mapped.
+seat is refused as a launch refusal. Gemini Helium takes all four declared
+levels; Antigravity CLI 1.6.1 refuses `max` for it with exit 1. A slug that
+already names an effort, such as `gemini-4-neon-high`, beside a different
+`--effort`, is refused by the CLI too, so the aliases name the base slugs.
+The GPT-OSS and orchestrator slugs agy also serves are not mapped.
 
 **The launch.** The driver runs `agy --input-format stream-json
 --output-format stream-json`, then, unboxed, `--mode accept-edits`, then `--model`, the
@@ -1381,9 +1394,12 @@ office's grants.
 The boxed seat stands as the unboxed one does since decision 0021's
 [addendum](../decisions/0021-model-policy.md#addendum--2026-11-22-operator-ruled-agy-is-trusted-its-four-models-are-promoted-and-neon-and-carbon-are-its-judges):
 trusted, the Gemini 4 aliases (`agy-neon`, `agy-carbon` and
-`agy-hydrogen`) promoted (while `agy-claude-opus` and
-`agy-claude-sonnet` are work models whose promotion needs its own ruling
-after an eval, #1382), and a gate open to Neon and Carbon alone. Like the unboxed work seat, the boxed work seat (`boundary: "namespace"`,
+`agy-hydrogen`) promoted, `agy-helium` provisional (held to the listed
+`provisional_offices` and barred from a gate, decision 0075 ruling 5),
+while `agy-claude-opus` and `agy-claude-sonnet` are work models whose
+promotion needs its own ruling after an eval (#1382), and a gate open to
+Neon and Carbon alone. Like the unboxed work seat, the boxed work seat
+(`boundary: "namespace"`,
 `hands: "boxed"`) rejoins on 1.5.20 under its
 own shape (`stream-work-site-boxed`), as the paragraph on kept transcripts and
 rejoin state says; any third standing — or a boxed seat whose adapter does not
@@ -1812,6 +1828,7 @@ turn. Each shape names the version its recordings are from:
 
 | Fact | Version |
 |---|---|
+| Gemini Helium catalogue (`gemini-helium-low`, `-medium`, `-high`, `-xhigh`), its base slug `gemini-helium`, and the four-effort grammar with `max` refused (2026-12-18 addendum, seventeenth measurement) | 1.6.1 |
 | Each `PLANNER_RESPONSE` transcript row's `model` slug naming the applied effort (`<base>-<effort>`), default effort when `--effort` is omitted, and a rejoined transcript carrying earlier turns' rows before the new turn's (`l2-neon-effort`, seventh measurement; `effort-01` through `effort-05`, thirteenth measurement) | 1.5.14, 1.5.23 |
 | Live boxed work-seat rejoin through `brokkr driver agy` (`stream-work-site-boxed`: `--conversation <id>`, fresh HOME with gate hook and `brokkr` alone, same `agy-conversation` root, `l4-14` native-tool denials, `/proc` and journal denial, and `l4-09`/`l4-10` cold control; `l4-03` to `l4-10`, `l4-13` and `l4-14`, twelfth measurement) | 1.5.20 |
 | Live unboxed work-seat rejoin through `brokkr driver agy`, repeated for the version the example's `stream-work-site` shape declares (`l4-01`, `l4-02`, `l4-11` and `l4-12`, eleventh measurement) | 1.5.20 |

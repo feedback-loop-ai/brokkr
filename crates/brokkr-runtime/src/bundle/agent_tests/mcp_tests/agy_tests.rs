@@ -788,6 +788,7 @@ fn the_guide_table_names_every_agy_model_and_its_measured_efforts() {
         ("agy-neon", "`low`, `medium`, `high`, `xhigh`"),
         ("agy-carbon", "`low`, `medium`, `high`"),
         ("agy-hydrogen", "`low`, `medium`, `high`, `xhigh`"),
+        ("agy-helium", "`low`, `medium`, `high`, `xhigh`"),
         ("agy-claude-opus", "`low`, `medium`, `high`"),
         ("agy-claude-sonnet", "`low`, `medium`, `high`"),
     ];
