@@ -17,7 +17,7 @@ At each span's arm, the direction manifest SHALL record the following, for every
   - a symlink whose name is not on the data list, by its link, with its target walked in the scope that name has in place: `modules` and `worktrees` as those containers, `info` as `info/`, any other name whole. A common directory's `hooks` is the first component of the default hooks directory's route, compared as that route and walked where it resolves, never again at the arm's canonical path (clarify Q104, Q111).
 - **Every hooks directory and template directory in scope** (`git-direction-class`), with its route, every component and its resolution, as a configuration file's (clarify Q104): walked whole where the route resolves, or recorded absent. Its route SHALL start at the path Git spells for it: an absolute value as written, a `~/` one beneath `HOME`, a relative `core.hooksPath` beneath the canonical toplevel of each repository that reads it, and a default hooks directory at `<common directory>/hooks`, which Git takes in a linked worktree too (clarify Q111), so a symlinked `hooks` continues the route through its link. A hooks directory a `core.hooksPath` value names SHALL be recorded whatever the condition of the include that names its file (clarify Q61). A template directory SHALL be walked whole, with no name taken as data, and SHALL follow no symlink in it: each is recorded by its link alone, and refusal 8 refuses it (clarify Q58, Q114). Git copies a template's content into each new git directory as written, so an entry there takes a git directory's meaning only in each copy.
 - **Every configuration file and location of `git-direction-class`,** present or absent, with its route, each by the identity of its type. The include keys and `core.hooksPath` keys of each recorded configuration file that is a regular file, a held module's and a template's own among them, the `init.templateDir` keys of the shared configuration, and the `core.worktree` keys of a template's configuration (clarify Q110), SHALL be found by Git's own listing of that file's keys, with their raw values, so no second parser of Git's configuration syntax exists (clarify Q61, Q64). Every other recorded location names no keys. Each file, hooks directory or template directory they name SHALL be recorded in turn.
-- **Every `core.worktree` route:** for each repository with a region whose own `config` sets `core.worktree`, found by the configuration question's listing of that file, the value's route from the git directory, every component and its resolution (analyze Q84). A held module's `core.worktree` is no route: `git submodule deinit` unsets it, and Git writes it anew, for the path the index and `.gitmodules` give, when it activates the module (clarify Q110).
+- **Every `core.worktree` route:** for each repository with a region whose own `config` sets `core.worktree`, found by the configuration question's listing of that file, the value's route from the git directory, every component and its resolution (analyze Q84). Git takes the key from that `config` alone wherever the repository's `config` enables no `extensions.worktreeConfig`, and the arm refuses every repository it records whose `config` enables it (clarify Q115). A held module's `core.worktree` is no route: `git submodule deinit` unsets it in the module's `config`, and Git writes it anew, for the path the index and `.gitmodules` give, when it activates the module (clarify Q110). Git reads the module's `config.worktree` only where that `config` enables the extension, which refuses the arm (clarify Q116).
 - **The walk's scope:** the directories the arm's walk entered, kept for the close and counted as no record.
 
 A route SHALL resolve as the kernel resolves the path Git spells: component by component, following each symlink where it stands, and `..` against the directory actually reached, never lexically. Git takes a relative value's base from the path it read the file by, where a symlink on it stands and never where its target lies (`git-direction-class`, clarify Q65). At close every route SHALL be resolved again from the path Git spells and compared whole, components and resolution, before the content at its end is walked, so no directory is walked again at a canonical path the route no longer reaches (clarify Q104). Only a span's arm SHALL record the manifest, and only its close SHALL check it (decision 0165).
@@ -128,18 +128,25 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
 
 - where the operated repository is not a linked worktree, its toplevel is its main worktree;
 - where it is a linked worktree, and Git's main entry is the common directory itself and not marked `bare`, nothing names the main worktree but its own `.git` entry, which may lie in a directory the walk does not enter. The arm SHALL refuse with refusal 5, naming the common directory's canonical path.
-- where it is a linked worktree whose common directory's own `config` sets `core.worktree`, Git's main entry still names the directory holding a common directory named `.git`. Git run in the main repository instead takes the worktree `core.worktree` names, wherever that lies (clarify Q57). The arm SHALL refuse with refusal 5, naming that `config`'s canonical path, whatever the value names. It SHALL find the key by its configuration question, whose listing gives that file as the key's origin, and SHALL read no other file for it: Git takes `core.worktree` from that file alone.
+- where it is a linked worktree whose common directory's own `config` sets `core.worktree`, Git's main entry still names the directory holding a common directory named `.git`. Git run in the main repository instead takes the worktree `core.worktree` names, wherever that lies (clarify Q57). The arm SHALL refuse with refusal 5, naming that `config`'s canonical path, whatever the value names. It SHALL find the key by its configuration question, whose listing gives that file as the key's origin, and SHALL read no other file for it: Git takes `core.worktree` from that file alone wherever `extensions.worktreeConfig` is not enabled, and decision 0164 refuses the operated repository where it is (clarify Q115).
 
 The main worktree SHALL be judged at arm alone. A seat moves it only by moving the common directory or by changing its `config`, and the close refuses either as a change. The two checks above of a main worktree SHALL apply only where the operated repository is a linked worktree, so a nested repository's own main worktree, and a module whose `config` sets `core.worktree`, refuse nothing on their account (analyze Q100).
 
 Decision 0164's refusals keep their own variants: a primary `commondir`, `extensions.worktreeConfig`, and a `.git` entry the pin cannot resolve. These, with 1 to 11, SHALL be exactly the shapes the class refuses (`git-direction-class`). Every other shape SHALL arm, held by the general rules, and a route those rules miss is refused by refusal 9 where Git reports its destination.
+
+**Per-worktree configuration (decision 0164 ruling 4, widened; clarify Q115, Q116).** Git reads a repository's `config.worktree`, or a linked worktree's `worktrees/<id>/config.worktree`, only where that repository's own `config` enables `extensions.worktreeConfig`, and there it takes `core.worktree` from that file ahead of `config` (measured on Git 2.53.0). The arm SHALL refuse with decision 0164's `WorktreeConfigEnabled` in every repository it records, not in the operated repository alone:
+
+- **the file judgement:** where a repository's own `config` enables the extension, read from that file's own listing with decision 0164's boolean, which reads a bare key, and any value it does not know, as enabled — naming that `config`. A value set in a file that `config` includes, in the shared configuration or in the command scope SHALL refuse nothing on this account, since Git takes the extension from the repository's own `config` alone (measured on Git 2.53.0);
+- **Git's report:** where Git's listing for a repository with a region gives any entry the scope `worktree`, whatever the file judgement found — naming the file Git read at that scope.
+
+The operated repository SHALL be judged in step 2, by decision 0164's check, unchanged, whose listing reads the files its `config` includes too. Every other repository with a region, and every held module git directory, SHALL be judged in step 4. A template directory is no repository: its `config.worktree` SHALL be listed whether or not its `config` sets the extension (`git-direction-class`). So in every layout that arms, Git reads no per-worktree configuration for any repository the arm records, and takes `core.worktree` from a repository's own `config` alone.
 
 The arm SHALL stop at its first refusal, in this one order (analyze Q81; clarify Q105, Q108):
 
 1. refusal 7, judged on the inherited environment before any file is read and any Git runs, several variables taken by name;
 2. refusal 3 at the operated directory, or at an ancestor of it nearer than any `.git` entry, found without Git as the arm looks for that entry (clarify Q105); then decision 0164's refusals;
 3. refusals 10 and 11, as observation meets them;
-4. refusals 1, 2, 3, 6, 4, 5 and 8, in that order of kinds, and within one kind by canonical path, refusal 8's command-scope variables following its files and template entries, in the order Git lists them (clarify Q108, Q114);
+4. refusals 1, 2, 3, 6, 4, 5 and 8, in that order of kinds, and within one kind by canonical path, refusal 8's command-scope variables following its files and template entries, in the order Git lists them (clarify Q108, Q114); then decision 0164's `WorktreeConfigEnabled` for every repository but the operated one, by the canonical path it names (clarify Q115);
 5. refusal 9, which needs the whole record.
 
 The namespace box's build SHALL judge none of refusals 1 to 11 and SHALL ask Git none of the arm's questions (`git-direction-box`, design DD12), so the arm and the close are their one home. It keeps decision 0164's refusals at build, in every box (analyze Q80). A shape a seat makes during a span SHALL refuse at the close as a change or an addition, and at the next arm by this requirement.
@@ -198,6 +205,38 @@ The namespace box's build SHALL judge none of refusals 1 to 11 and SHALL ask Git
 - **AND** where `/srv/tpl/objects` is instead a symlink to a store of more than 512 loose objects, the arm refuses with refusal 8, naming `/srv/tpl/objects`, and walks none of the store
 - **AND** where the template holds instead a symlinked `hooks/post-commit`, a `commondir`, an `objects/info/alternates`, or a `modules` or `worktrees` directory, the arm refuses with refusal 8, naming that entry's canonical path
 - **AND** under the mutation that decides no template entry, each of these arms, and the test fails; under the mutation that follows a symlink in a template, the store layout refuses with refusal 11 instead, and the test fails
+
+#### Scenario: A submodule after a sparse checkout (clarify Q115)
+
+- **WHEN** a span arms over a superproject whose initialized submodule `lib` had `git sparse-checkout set d1` run in it, so `.git/modules/lib/config` enables `extensions.worktreeConfig` and its `config.worktree` sets `core.worktree = ../../../lib`
+- **THEN** the arm refuses with decision 0164's `WorktreeConfigEnabled`, naming the canonical `.git/modules/lib/config`, and through `Engine::drive` no seat launches
+- **AND** a plain nested clone `vendor/x` whose own `.git/config` enables the extension refuses the same way, naming the canonical `vendor/x/.git/config`
+- **AND** on `d089a694b3`'s code each arms, and the seat runs
+- **AND** under the mutation that judges the operated repository alone, each arms, and the test fails
+- **AND** measured on Git 2.53.0, the sparse checkout removed `core.worktree` from the module's `config`, wrote it to its `config.worktree` and enabled the extension in `config`. With `core.worktree = ../../../w/lib` there, re-pointing only a tracked symlink `w` moved the module's toplevel and the hooks `git commit` ran, with `lib/.git`, `config` and `config.worktree` unchanged
+
+#### Scenario: A held module after a sparse checkout and a deinit (clarify Q116)
+
+- **WHEN** the submodule `lib` of the scenario above is then deinit'ed with `git submodule deinit -f lib`
+- **THEN** the arm refuses with decision 0164's `WorktreeConfigEnabled`, naming the canonical `.git/modules/lib/config`, and no seat runs
+- **AND** under the mutation that leaves held modules out of the judgement, it arms, and the test fails
+- **AND** measured on Git 2.53.0, deinit warned that it could not unset `core.worktree`, and left the extension in the module's `config` and `core.worktree` in its `config.worktree`. After a seat's `git mv lib lib2`, the operator's `git submodule update --init` wrote `core.worktree = ../../../lib2` into `config`, and Git still took `lib` as the module's toplevel, the value `config.worktree` named
+
+#### Scenario: The extension where Git does not take it (clarify Q115)
+
+- **WHEN** a plain nested clone holds a `config.worktree` that sets `core.fsmonitor`, and its `.git/config` enables no `extensions.worktreeConfig` but includes a file that sets it, or the engine's global configuration or command scope sets it
+- **THEN** the arm refuses nothing on that account, and arms
+- **AND** where the operated repository's own `.git/config` includes such a file, decision 0164's check, which reads included files, refuses with `WorktreeConfigEnabled` in step 2, as it did before this change
+- **AND** under the mutation that judges every recorded configuration file, the nested layouts refuse, and the test fails
+- **AND** measured on Git 2.53.0, Git read no `config.worktree` under any of these, and ran no `core.fsmonitor` from it
+
+#### Scenario: A per-worktree scope in Git's listing (clarify Q115)
+
+- **WHEN** the arm's configuration listing for a repository with a region, as a test's canned answer gives it through the closure seam, holds an entry of the scope `worktree`, while that repository's own `config` enables no extension
+- **THEN** the arm refuses with decision 0164's `WorktreeConfigEnabled`, naming the canonical path of the file that entry's origin gives
+- **AND** where a canned answer gives an entry a scope Git does not print, the arm refuses with refusal 10, naming the repository and the question
+- **AND** under the mutation that drops the scope check, the first arms, and the test fails
+- **AND** measured on Git 2.53.0, Git listed each entry at one of five scopes, `system`, `global`, `local`, `worktree` and `command`, and an included file at its includer's
 
 #### Scenario: A command-scope key in another case (analyze Q91)
 
@@ -633,7 +672,7 @@ At arm, the manifest SHALL ask the host's Git, for every repository with a regio
 
 - its git directory, common directory and worktree;
 - its hooks directory;
-- its configuration files, with their origins and keys;
+- its configuration files, with their scopes, origins and keys;
 - its alternates.
 
 Once per arm, where `git version` reports 2.42 or later, it SHALL also ask `git var GIT_CONFIG_GLOBAL` for the global locations. Its answer of no value SHALL mean that the global scope has no location (clarify Q48). On an older Git it SHALL record the locations git-config(1) documents, and its evidence SHALL say the question went unasked.
@@ -654,6 +693,8 @@ Each answer SHALL be read in the framing Git gives it (analyze Q89, measured on 
 - the configuration listings, `git worktree list --porcelain` and the two `ls-files` questions with `-z`;
 - `git count-objects -v` and `git version`, which take no `-z`, by line, an alternate decoded from Git's C quoting;
 - `git var`, by line, which refusal 7's newline form keeps unambiguous.
+
+Each entry's scope SHALL be one of the five Git prints: `system`, `global`, `local`, `worktree` and `command` (measured on Git 2.53.0). Any other is an answer the arm cannot read, refusal 10. An entry of the scope `worktree` refuses with decision 0164's `WorktreeConfigEnabled`, as the requirement on refusals states (clarify Q115).
 
 Its configuration question SHALL list the keys of each recorded configuration file that is a regular file by that file alone, with their raw values, and the command scope's keys by their origin `command line:` (clarify Q61). A listing of the repository's configuration would omit the keys of a file whose include's condition does not hold at arm. A listing of resolved values would hide a value the `:(optional)` prefix guards, since Git gives none while the path after it is absent.
 
@@ -867,7 +908,7 @@ A seat's initialization of a submodule SHALL refuse at close, where its boundary
 
 - **What it writes.** It adds the submodule's `url` and `active` to the superproject's recorded `config`. It also makes a module git directory whose `config` and hooks the seat's process wrote, from which the operator's next `git status` in the superproject takes direction.
 - **Why it is not allowed.** Allowing it would need the close to judge that content harmless: a rule for one shape, which the class declines.
-- **The guide** SHALL name this cost and its remedy: before the run, the operator runs `git submodule update --init --recursive` for every submodule a commission needs. After that, `git submodule update`, with `--init` and `--recursive` too, closes clean.
+- **The guide** SHALL name this cost and its remedy: before the run, the operator runs `git submodule update --init --recursive` for every submodule a commission needs. After that, `git submodule update`, with `--init` and `--recursive` too, closes clean. A submodule whose own `config` enables `extensions.worktreeConfig` refuses at arm instead, and the guide SHALL name that remedy too: in the submodule, `git sparse-checkout disable`, then `git config --unset extensions.worktreeConfig` (clarify Q115, Q117).
 
 #### Scenario: A worktree added outside the checkout
 
@@ -904,7 +945,14 @@ A seat's initialization of a submodule SHALL refuse at close, where its boundary
 
 - **WHEN** the operator initialized every submodule before the run, and a seat's build step runs `git submodule update --init --recursive`
 - **THEN** the close is clean
-- **AND** measured on Git 2.53.0, the command left `.git/config` and `lib/.git` as they were, inode included, and rewrote `.git/modules/lib/config` with the bytes it had, under a new inode
+- **AND** measured on Git 2.53.0, the command left `.git/config` and `lib/.git` as they were, inode included, and rewrote `.git/modules/lib/config` with the bytes it had, under a new inode, where that `config` set `core.worktree`
+
+#### Scenario: A sparse checkout the operator undid before the run (clarify Q117)
+
+- **WHEN** the operator ran `git sparse-checkout disable` and then `git config --unset extensions.worktreeConfig` in the submodule `lib` before the run, and a seat runs `git submodule update`, then `git submodule update --init --recursive`
+- **THEN** the arm arms, and the close is clean
+- **AND** where the operator ran neither, the arm refuses before any seat runs (clarify Q115), so no seat's first update meets its rewrite of the module's `config` with new bytes
+- **AND** measured on Git 2.53.0, after those two commands neither update touched `.git/modules/lib/config`, inode included, since no file Git read for the module then set `core.worktree`. Before them, the first update wrote `core.worktree` back into that `config`, new bytes, and later ones rewrote it with the bytes it had
 
 #### Scenario: `git gc` prunes a stale worktree (clarify Q29)
 

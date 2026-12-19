@@ -81,8 +81,8 @@ The class SHALL be the routes of every repository in scope and everything they r
 
 Configuration SHALL mean, under the engine's environment:
 
-- every configuration file Git reads for a repository with a region: its local and worktree files, the system and global files, and every file the command scope includes;
-- every configuration file Git reads for a repository only once it activates or creates one (clarify Q110): a held module git directory's own `config` and `config.worktree`, which Git reads once it activates the module, as the operator's `git submodule update --init` does, the second where the first sets `extensions.worktreeConfig`; and a template directory's `config` and `config.worktree`, which Git copies into every repository it creates as that repository's own. Both files are listed wherever each is a regular file, which may record more than Git reads;
+- every configuration file Git reads for a repository with a region: its local file; its worktree file, where its own `config` enables `extensions.worktreeConfig`, which refuses the arm in every repository the arm records (`git-direction-close-check`, decision 0164, clarify Q115); the system and global files; and every file the command scope includes;
+- every configuration file Git reads for a repository only once it activates or creates one (clarify Q110): a held module git directory's own `config` and `config.worktree`, which Git reads once it activates the module, as the operator's `git submodule update --init` does, the second where the first sets `extensions.worktreeConfig`, which refuses the arm (clarify Q116); and a template directory's `config` and `config.worktree`, which Git copies into every repository it creates as that repository's own. Both files are listed wherever each is a regular file, which may record more than Git reads. A repository Git creates may enable the extension itself, as `git clone --sparse` does, and then reads the `config.worktree` its template gave it (measured on Git 2.53.0; design DD23);
 - every file an include key in a recorded configuration file names, whatever its condition answers, recursively;
 - every location of the global scope, whether or not a file is there: the file `GIT_CONFIG_GLOBAL` names, or else `$XDG_CONFIG_HOME/git/config` (or `$HOME/.config/git/config`) and `$HOME/.gitconfig`, as git-config(1) documents them;
 - the location `GIT_CONFIG_SYSTEM` names, where the environment sets it to a non-empty value, whether or not a file is there and whatever `GIT_CONFIG_NOSYSTEM` holds.
@@ -183,6 +183,19 @@ Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a
 - **AND** where `/srv/tpl/config` sets a relative `include.path`, a relative `core.hooksPath` or any `core.worktree` instead, the arm refuses with refusal 8, naming the canonical `/srv/tpl/config`
 - **AND** measured on Git 2.53.0, `git submodule update --init` copied the absolute include into the module it made, and the superproject's next `git status` ran the `core.fsmonitor` a seat set in `tools/x.cfg`. A relative include was read from each new git directory, and a `core.worktree` became the toplevel of every repository `git init` and `git clone` made
 
+#### Scenario: Per-worktree configuration in a nested repository (clarify Q115, Q116)
+
+- **WHEN** a repository the arm records other than the operated one, nested with a region or a held module git directory, has a `config` that enables `extensions.worktreeConfig`
+- **THEN** the arm refuses with decision 0164's refusal, naming that `config` (`git-direction-close-check`), so in every layout that arms Git takes `core.worktree` from a repository's own `config` alone
+- **AND** measured on Git 2.53.0, Git read a repository's `config.worktree` only under the extension set in its own `config`, and took `core.worktree` from it ahead of `config`
+
+#### Scenario: A template's per-worktree configuration (design DD23)
+
+- **WHEN** the engine's global configuration sets `init.templateDir` to an absolute `/srv/tpl` whose `config.worktree` sets `include.path` to the absolute path of the tracked `tools/x.cfg`, and whose `config` sets no `extensions.worktreeConfig`
+- **THEN** `tools/x.cfg` is in the class, and a seat's change to it is refused at close, naming it
+- **AND** under the mutation that lists a template's `config.worktree` only where its `config` enables the extension, that close is clean, and the test fails
+- **AND** measured on Git 2.53.0, `git clone --sparse` made a repository that enabled the extension and read the `config.worktree` the template gave it, running the `core.fsmonitor` that file set
+
 #### Scenario: A template's content that names the next step (clarify Q114)
 
 - **WHEN** the engine's global configuration sets `init.templateDir` to an absolute `/srv/tpl`, outside the checkout, whose `hooks` is a symlink to `../../../hk`, and the superproject's submodule `lib` is deinit'ed
@@ -240,7 +253,7 @@ The class SHALL support these layouts, the commission's ordinary layouts, as the
 
 - **Under every boundary:**
   - a plain repository;
-  - submodules: many, nested, with slashed names, uninitialized or deinit'ed. A seat's initialization of one refuses at close, so before the run the operator runs `git submodule update --init` for any submodule a commission needs (`git-direction-close-check`, clarify Q56);
+  - submodules: many, nested, with slashed names, uninitialized or deinit'ed. A seat's initialization of one refuses at close, so before the run the operator runs `git submodule update --init` for any submodule a commission needs (`git-direction-close-check`, clarify Q56). A submodule, or any nested repository, whose own `config` enables `extensions.worktreeConfig`, as `git sparse-checkout` and `scalar clone` leave one, refuses the arm, as an operated one does (decision 0164, clarify Q115);
   - git-lfs;
   - linked worktrees whose worktrees lie outside the checkout, of a repository whose main worktree Git names or that is bare: the operated repository as one of them, and a linked worktree's submodule, with or without a private common store (decision 0138). A linked worktree of a repository whose main worktree nothing names, or whose common directory's `config` sets `core.worktree`, refuses the arm (`git-direction-close-check`, clarify Q54, Q57);
   - a shared hooks directory, by an absolute `core.hooksPath`, a relative one in the repository's own configuration, or a symlinked `.git/hooks`. A relative one that a repository with no region reads refuses the arm (`git-direction-close-check`, refusal 8, clarify Q110);
@@ -483,6 +496,7 @@ It SHALL supersede its own ruling 2 where it claimed a pinned link and a refusal
 Decisions 0164 and 0165 SHALL be amended in place where they say otherwise. Each amendment says so and names decision 0166, both keep `proposed`, and decision 0164 ruling 4 keeps verbatim the operator's words of 2026-12-15 it opens with. The amendments:
 
 - decision 0164 ruling 4's box bullet: the default `hooks` gets a tmpfs only where it is a directory and not a symlink, and `modules/*/config` leaves its list of read-only binds, since the box binds no nested repository (analyze Q79);
+- decision 0164 ruling 4's refusal of `extensions.worktreeConfig`: the arm refuses it in every repository it records, judged on that repository's own `config` and on the scopes Git lists, while the box's check at build stays the operated repository's (clarify Q115);
 - decision 0165 ruling 2: the box binds no nested repository, whose direction the close check holds at both boundaries (design DD12);
 - decision 0165 ruling 4: a symlink entry records its link bytes, and what it names is recorded in its own right, a regular file by its digest and executable bit, never its inode.
 
@@ -513,6 +527,7 @@ The decision index row, the direction paragraph of `docs/guides/journal-and-veri
 - an include path or a `core.hooksPath` Git cannot expand, `~user/` for a user that does not exist or `~/` with `HOME` unset, refuses by refusal 10 wherever Git reads it, since Git fails there first, and takes refusal 8's remedy (clarify Q108);
 - a relative `core.hooksPath` in the system, global or command scope parks every run until it is set in the operated repository's own configuration or spelled absolute. So does a held module's own relative one, until the module is initialized before the run or the key or the module's git directory is removed, and a template's relative include or `core.worktree` (clarify Q110);
 - a configured template directory that holds a symlink, or a `commondir`, `objects/info/alternates`, `modules` or `worktrees` entry at its root, parks every run, a dot-named symlink Git does not copy among them, until each symlink is replaced by a copy of what it names, or the template directory itself is linked, and each other entry is removed (clarify Q114);
+- a submodule, nested clone or held module whose own `config` enables `extensions.worktreeConfig`, as `git sparse-checkout` and `scalar clone` leave one, parks every run, as an operated one does. The remedy, in its worktree, is `git sparse-checkout disable`, then `git config --unset extensions.worktreeConfig`, a held module first initialized with `git submodule update --init <path>` or its git directory removed. No `git submodule update` is needed after it (clarify Q115 to Q117);
 - the class claims nothing for a span whose attempt's end could not be proven.
 
 This round SHALL take no new decision number.
