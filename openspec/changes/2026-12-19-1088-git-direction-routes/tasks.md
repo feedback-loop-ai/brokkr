@@ -77,12 +77,13 @@ Build to the four deltas amended at `ff7ffa729f` and `design.md` (DD1–DD27) re
 
 ## 0. The tree the work starts from (checks: reconcile `git status --short` and `git diff --stat d089a694b3 HEAD -- crates docs quality .github` against the ledger)
 
-- [ ] 0.1 Reconcile the worktree before the first edit.
+- [x] 0.1 Reconcile the worktree before the first edit.
   - Verify the history with `git log --oneline -12`. Read the current proposal, four deltas, design and task ledger. Verify the inert amendments at `ff7ffa729f` and reconciliation at `f3fd0e2f26`. Reconcile intervening edits and existing ticks against the current worktree and their evidence (Q113).
   - `git status --short` shows nothing, or else each surviving edit is read against the design. One that matches is kept, never erased because it is unremembered. Anything else is named in `notes`.
   - `git diff --stat d089a694b3 HEAD -- crates docs quality .github` is empty, so "round 19's code" is the tree as it stands. If it is not empty, the difference is named here, and group 1 runs in an export of `d089a694b3` instead (1.3).
   - Serves: MS6 (the base every "fails on round 19's code" claim is measured on).
-- [ ] 0.2 Create `openspec/changes/2026-12-19-1088-git-direction-routes/evidence.md`, the change's evidence (MS7). It has these sections:
+  - Evidence 0.1: At `8f01b456e9`, `git log --oneline -12` showed the task revisions above `f3fd0e2f26` and `ff7ffa729f`. From the change directory, `git diff --exit-code ff7ffa729f -- proposal.md specs` and `git diff --exit-code f3fd0e2f26 -- design.md` were empty. Reviewed the requirement and decision inventory across the seven files. `grep -nF "[x]" tasks.md` found no prior ticks. Before edits both `git status --short` and `git diff --stat d089a694b3 HEAD -- crates docs quality .github` were empty. Use the worktree for 1.3.
+- [x] 0.2 Create `openspec/changes/2026-12-19-1088-git-direction-routes/evidence.md`, the change's evidence (MS7). It has these sections:
   - **Ran locally:** host, Git version, no namespace box.
   - **Round-19 baseline:** group 1.
   - **Binding:** one row per new test with the test path, compiling mutation, command and failing assertion, and restored result. Keep an unrun CI observation pending.
@@ -92,6 +93,7 @@ Build to the four deltas amended at `ff7ffa729f` and `design.md` (DD1–DD27) re
   - **The in-box `ENOENT`:** D18.
 
   Serves: MS7.
+  - Evidence 0.2: `grep "^## " evidence.md` listed all seven sections. `uname -sm`, `git --version` and `printenv BROKKR_HANDS_BOX` returned Linux x86_64, Git 2.53.0 and 1.
 
 ## 1. Corpus builders and the round-19 baseline
 
