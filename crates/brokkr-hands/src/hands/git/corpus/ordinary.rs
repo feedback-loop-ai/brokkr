@@ -1,6 +1,6 @@
 use super::{link, name, observation, write, Fixture};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Hooks {
@@ -455,7 +455,7 @@ impl Activation {
 }
 
 impl<C: Copy + Eq + std::fmt::Debug> ActivationControl<C> {
-    fn activate(&self) -> std::path::PathBuf {
+    fn activate(&self) -> PathBuf {
         use std::os::unix::fs::MetadataExt;
         let f = &self.fixture;
         let case = self.case;
@@ -568,5 +568,80 @@ impl<C: Copy + Eq + std::fmt::Debug> ActivationControl<C> {
 fn activation_selects_the_entry_under_the_actual_module_top() {
     for case in [Activation::MoveGlobal, Activation::MoveOwn, Activation::Add] {
         case.control(()).check();
+    }
+}
+
+/// Discovery starts taken from the disposable layout before an arm.
+/// The spelling of a directory link is a start of its own. Its physical
+/// target determines the answer, never the spelling's enclosing region.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiscoveryStart {
+    pub spelling: PathBuf,
+    pub expected: Discovery,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Discovery {
+    Repository { top: PathBuf, git: PathBuf },
+    Outside { target: PathBuf },
+}
+
+impl DiscoveryStart {
+    pub fn plan(f: &Fixture) -> Vec<DiscoveryStart> {
+        let mut starts = Vec::new();
+        let mut pending = vec![f.repo.clone()];
+        while let Some(dir) = pending.pop() {
+            let expected = Discovery::at(f, &dir);
+            for item in dir.read_dir().unwrap() {
+                let item = item.unwrap();
+                if item.file_name() == ".git" {
+                    continue;
+                }
+                let path = item.path();
+                let kind = item.file_type().unwrap();
+                if kind.is_symlink() && path.is_dir() {
+                    starts.push(DiscoveryStart {
+                        expected: Discovery::at(f, &path),
+                        spelling: path,
+                    });
+                } else if kind.is_dir() && !f.ignored.contains(&path) {
+                    pending.push(path);
+                }
+            }
+            starts.push(DiscoveryStart {
+                spelling: dir,
+                expected,
+            });
+        }
+        starts.sort_by(|a, b| a.spelling.as_os_str().cmp(b.spelling.as_os_str()));
+        starts
+    }
+}
+impl Discovery {
+    fn at(f: &Fixture, start: &Path) -> Self {
+        let target = start.canonicalize().unwrap();
+        assert!(target.starts_with(&f.root));
+        let mut top = target.clone();
+        while top != f.root {
+            let entry = top.join(".git");
+            if entry.try_exists().unwrap() {
+                // All supported fixture gitfiles are single UTF-8 lines.
+                // Keep the entry's parent as the base even for a link.
+                let git = if entry.is_dir() {
+                    entry
+                } else {
+                    let text = fs::read_to_string(entry).unwrap();
+                    top.join(text.trim_end().strip_prefix("gitdir: ").unwrap())
+                };
+                return Discovery::Repository {
+                    top,
+                    git: git.canonicalize().unwrap(),
+                };
+            }
+            assert!(top.pop());
+        }
+        assert_eq!(start, f.repo.join("mods"));
+        assert_eq!(target, f.root.join("old"));
+        Discovery::Outside { target }
     }
 }

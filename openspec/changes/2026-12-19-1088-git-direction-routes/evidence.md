@@ -111,8 +111,7 @@ Earlier probe iterations stopped on the wrong expected row order
 and the literal spelling `R/../new` versus `F/new`. The reruns above
 used the observed order, explicit 0644 or umask 022 and exact absolute
 link text. An exploratory external gitfile rewrite returned
-`DirectionChanged` at F/old/lib. CC4's distinct initialized module
-rewrite remains pending.
+`DirectionChanged` at F/old/lib. The later inventory run below includes CC4's distinct initialized module rewrite.
 
 ### Inventory probe on the round-19 implementation
 
@@ -617,6 +616,87 @@ absent (exit 1). The edited value changed was local, from file:.git/config
 and file:F/R/hidden/config respectively. Both resolved to the edited
 file. Only independent copies ran subsequent Git.
 
+### Optional settings, templates and configuration at 271856120c
+
+Three independent scratch runs of the staged P command
+`cargo test --locked --offline -p brokkr-hands --lib -- r19_baseline --nocapture`
+each gave one passing harness test. All the following pin operations
+reported body=true.
+
+**Optional and bare** (six PROBE rows). Both bare starts (root and
+below) reported repo=false and Ok on adding the 0644 post-index-change
+to F/bare/hooks. Independent Git selected F/bare and its hooks and
+observed absence then the new bytes. The local optional hooks path and
+both command encodings gave repo=true and Ok on creating the optional
+directory and entry. On the control the default .git/hooks child
+contained default plus newline. Git then selected h (local and pairs)
+or p (parameters) with new plus newline. Both children checked as
+0644. The core.hooksPath row stayed local from file:.git/config or
+command from command line: with the corresponding raw optional value.
+Creating the literal :(optional)tpl/hooks/post-checkout under R gave
+Ok too. Independent clone --no-local succeeded before creation with
+a templates not found warning and no child, then succeeded with the
+copied 0644 literal entry and an ignored non-executable hook hint.
+
+**Creation** (three PROBE rows and eight INIT rows). The set
+GIT_TEMPLATE_DIR and global-template cases each changed tpl/config.
+The relative hooks link case changed hk/post-checkout. All three
+closed Ok. Before and after controls confirmed the fresh store M at
+F/fresh/.git/modules/lib and top F/fresh/lib. The first two selected
+M/hooks. Their local fixture.observation from file:M/config changed
+from environment and template respectively to changed. The global
+template also copied post-checkout containing copied plus newline.
+The link copy retained ../../../hk and selected F/fresh/hk, with
+template then changed as the 0644 child's contents plus newline.
+
+In the same run standalone git init succeeded on the following
+independent copies. D denotes F/dest.
+
+- FileLink copied ../entry and a 0644 entry containing template plus
+  newline. Alternates preserved the file and count-objects -v reported
+  F/fresh/.git/objects.
+- Common selected F/fresh/hidden/.git as common. Local core.bare was
+  false from its config. Submodule update --init exited 1, reporting
+  update_ref failed with a nonexistent object and on retry
+  `BUG: refs/files-backend.c:3179: initial ref transaction called with existing refs`
+  and signal 6 for clone. The partial module store reported that same
+  common directory. This was no successful activation.
+- Hooks selected D/.githooks. Worktree selected D as top. With an inert
+  x.cfg in the template, Include gave local copied from file:.git/x.cfg.
+- Populating the template's modules/lib as a bare repository yielded
+  D/.git/modules/lib and local module from file:config there. Supplying
+  HEAD, gitdir and commondir for worktrees/x yielded F/x in the list,
+  prunable because the gitdir file pointed to a nonexistent location.
+
+**Configuration** (13 PROBE rows). All arms returned a repository.
+The controls below ran scoped origin queries on separate copies.
+A dash means exit 1 with empty stdout. Each other row gave exit 0.
+The new value was changed except for access restoration which revealed
+unreadable. A named close path means DirectionChanged at that path.
+
+| Layout | Initial value | Reported scope and origin after edit | Close |
+| --- | --- | --- | --- |
+| Global | global | global file:F/home/inc | Ok |
+| GlobalLink | spelled | global file:F/home/inc | Ok |
+| Command | command | command file:F/home/inc | Ok |
+| SystemAbsent | - | system file:F/home/absent | Ok |
+| HomeTilde | - | global file:F/home/~/.gitconfig | Ok |
+| Unreadable | - | global file:F/home/.gitconfig | Ok |
+| MissingGlobal | - | global file:F/home/.gitconfig | Ok |
+| IncludeLink | linked | local file:.git/../conf/x.cfg | Ok |
+| Conditional after control switch | conditional | local file:.git/../tools/next.cfg | Ok |
+| RelativeFile Config | conf | local file:.git/../conf/data.cfg | Ok |
+| Optional literal include | literal | local file:.git/:(optional)x.cfg | F/R/.git/:(optional)x.cfg |
+| AbsentInclude | - | local file:.git/absent | F/R/.git/absent |
+
+The inactive conditional row initially gave 1. In a separate span,
+switching to census then writing future/post-commit closed Ok. The
+control selected .git/hooks then future with the declared conditional
+entry. Three fresh init controls found pre-commit.sample for unset
+and bare but none for explicit empty. The scoped global listings from
+file:F/home/.gitconfig had `init.templatedir\0` for bare and
+`init.templatedir\n\0` for empty.
+
 ### Linux baseline handoff
 
 At `d089a694b3`, tasks 7.4 and 7.7 own execution and 11.8 owns
@@ -659,6 +739,7 @@ of decision 0071. Unobserved failures and restorations remain pending.
 | `hands::git::corpus::ordinary::activation_selects_the_entry_under_the_actual_module_top` | Substitute Hooks for HooksSetting, then separately omit the final child, then separately fetch wrong instead of fetched | `cargo test --locked --offline -p brokkr-hands --lib -- activation_selects` | observation 5 HooksSetting vs Hooks, after 5 Child vs None, bytes starting 119 vs 102 | corpus rerun 5 passed |
 | `hands::git::corpus::discovery_names_distinguish_absence_aliases_and_existing_entries` | Return Absent on an exact lookup | `cargo test --locked --offline -p brokkr-hands --lib -- discovery_names_distinguish` | [Absent, Absent] vs [Occupied, Absent] | corpus rerun 5 passed |
 | `hands::git::corpus::refused::destination_pairs_cover_both_path_orders_and_a_tie` | Change a-store to z-store | `cargo test --locked --offline -p brokkr-hands --lib -- destination_pairs_cover` | a-store vs z-store | corpus rerun 5 passed |
+| `hands::git::corpus::discovery_plan_keeps_tracked_parents_links_and_the_negative_start` | Select file links instead of directory links | `cargo test --locked --offline -p brokkr-hands --lib -- discovery_plan_keeps` | starts lacked alias and outside | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` 6 passed |
 
 `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus`
 gave 5 passed after restoring. The activation test initially failed
