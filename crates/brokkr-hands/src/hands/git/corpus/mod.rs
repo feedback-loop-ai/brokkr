@@ -35,6 +35,7 @@ pub enum Layout {
 pub struct Fixture {
     _owner: tempfile::TempDir,
     ignored: Vec<PathBuf>,
+    gitfiles: BTreeMap<PathBuf, PathBuf>,
     pub root: PathBuf,
     pub repo: PathBuf,
     pub program: PathBuf,
@@ -63,6 +64,7 @@ impl Fixture {
         let fixture = Self {
             _owner: owner,
             ignored: Vec::new(),
+            gitfiles: BTreeMap::new(),
             repo: root.join("R"),
             program: "git".into(),
             root,

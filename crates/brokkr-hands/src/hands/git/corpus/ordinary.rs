@@ -64,6 +64,8 @@ pub(super) fn sibling(f: &Fixture, branch: &str) {
 
 pub(super) fn linked(f: &mut Fixture) {
     sibling(f, "linked");
+    let admin = f.repo.join(".git/worktrees/linked");
+    f.gitfiles.insert(f.root.join("linked"), admin);
     f.repo = f.root.join("linked");
 }
 
@@ -618,6 +620,29 @@ impl DiscoveryStart {
     }
 }
 impl Discovery {
+    // Custom gitfile layouts declare the intended destination when
+    // building it. Ordinary module stores nest under their parent's
+    // administrative root, including slashed names and linked parents.
+    // Never use the gitfile under test to predict what Git should read.
+    fn store(f: &Fixture, top: &Path) -> PathBuf {
+        if let Some(store) = f.gitfiles.get(top) {
+            return store.clone();
+        }
+        let entry = top.join(".git");
+        if entry.is_dir() {
+            return entry;
+        }
+        let parent = top
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(&f.root))
+            .find(|dir| dir.join(".git").try_exists().unwrap())
+            .expect("module has an enclosing checkout");
+        Self::store(f, parent)
+            .join("modules")
+            .join(top.strip_prefix(parent).unwrap())
+    }
+
     fn at(f: &Fixture, start: &Path) -> Self {
         let target = start.canonicalize().unwrap();
         assert!(target.starts_with(&f.root));
@@ -625,14 +650,7 @@ impl Discovery {
         while top != f.root {
             let entry = top.join(".git");
             if entry.try_exists().unwrap() {
-                // All supported fixture gitfiles are single UTF-8 lines.
-                // Keep the entry's parent as the base even for a link.
-                let git = if entry.is_dir() {
-                    entry
-                } else {
-                    let text = fs::read_to_string(entry).unwrap();
-                    top.join(text.trim_end().strip_prefix("gitdir: ").unwrap())
-                };
+                let git = Self::store(f, &top);
                 return Discovery::Repository {
                     top,
                     git: git.canonicalize().unwrap(),
