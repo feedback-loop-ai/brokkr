@@ -88,7 +88,7 @@ A route SHALL resolve as the kernel resolves the path Git spells: component by c
 
 - **WHEN** the engine's environment sets `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=include.path`, and `GIT_CONFIG_VALUE_0` to the canonical path of `tools/git.config` in the worktree, or carries that include in `GIT_CONFIG_PARAMETERS`
 - **THEN** the arm records that file, and the close refuses a seat's change to it, naming it
-- **AND** measured on Git 2.53.0, Git reported the key with origin `command line:` and the file's keys with `file:<path>`, ran its `core.fsmonitor` on `git status`, and refused a relative path there
+- **AND** measured on Git 2.53.0, Git reported the key with origin `command line:` and the file's keys with `file:<path>`, ran its `core.fsmonitor` on `git status`, and rejected an active relative command include (clarify Q156)
 
 #### Scenario: A symlinked `info` in a git-new-workdir checkout (clarify Q9)
 
@@ -117,6 +117,7 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
    - set to any value, one of the six that name where Git takes a repository's direction besides configuration: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_TEMPLATE_DIR` (clarify Q63);
 8. a route value the class does not resolve: in configuration, a value in a form it does not resolve — the file that sets it, or the command scope's variable that carries it; or, in a template directory's content, an entry that names the next step from each new git directory — that entry (clarify Q114):
    - an include path in any form but absolute, relative, or under `~/` with `HOME` set, such as `~user/` or `%(prefix)/`. A relative one resolves from the directory of the path Git opened the including file by (clarify Q65). One that begins `:(optional)` is relative, since Git reads the prefix as part of the path (clarify Q61);
+   - a relative include with origin `command line:`, even when its condition is inactive. There is no including file. Never resolve it against the current directory. This restriction applies to the command entry itself. Includes inside a file it names still use that file’s base (clarify Q156).
    - a `core.hooksPath` in any form but absolute, relative and not empty, or under `~/` with `HOME` set, such as an empty value, `~user/` or `%(prefix)/` (clarify Q61);
    - an explicit nonempty shared `init.templateDir` in any form but absolute or under `~/` with `HOME` set, a relative one included (clarify Q58). A bare key and an explicit empty value both arm without a configured route from that occurrence. They retain their distinct meanings under Git (analyze Q76, clarify Q146)
    - a `core.hooksPath`, or an `init.templateDir` of the shared configuration, that carries the `:(optional)` prefix, which Git reads as a condition on the existence of the path after it (clarify Q61);
@@ -148,8 +149,8 @@ Every arm of an operated repository SHALL make this check in step 2, regardless 
 The arm SHALL stop at its first refusal, in this one order (analyze Q81; clarify Q105, Q108):
 
 1. refusal 7, judged on the inherited environment before any file is read and any Git runs, several variables taken by name;
-2. refusal 3 at the operated directory, or at an ancestor of it nearer than any `.git` entry, found without Git as the arm looks for that entry (clarify Q105); then decision 0164’s pin checks and the mandatory operated check above. An unanswered question needed here stops the arm immediately with refusal 10.
-3. refusals 10 and 11, as the remaining observation meets them;
+2. refusal 3 at the operated directory, or at an ancestor of it nearer than any `.git` entry, found without Git as the arm looks for that entry (clarify Q105); then decision 0164’s pin checks, starting Git discovery with `GitDir` under the route environment, and the mandatory operated check above. An unanswered question needed here stops the arm immediately with refusal 10 (clarify Q156).
+3. refusals 10 and 11, as the remaining observation meets them. This includes `HooksPath`, which asks for the absolute hooks directory even when a raw setting is empty (clarify Q151).
 4. refusals 1, 2, 3, 6, 4, 5 and 8, in that order of kinds, and within one kind by canonical path, refusal 8's command-scope variables following its files and template entries, in the order Git lists them (clarify Q108, Q114); then decision 0164's `WorktreeConfigEnabled` for every repository but the operated one, by the canonical path it names (clarify Q115);
 5. refusal 9, which needs the whole record.
 
@@ -404,11 +405,30 @@ The namespace box's build SHALL judge none of refusals 1 to 11 and SHALL run no 
 - **AND** a seat that creates `.git/:(optional)inc.cfg` is refused at close, naming it
 - **AND** measured on Git 2.53.0, Git included `.git/:(optional)inc.cfg` in both forms
 
-#### Scenario: An empty hooks path (clarify Q61)
+#### Scenario: An effective empty hooks path (clarify Q61, Q151)
 
-- **WHEN** a recorded configuration file sets `core.hooksPath` to an empty value
-- **THEN** the arm refuses with refusal 8, naming that file
-- **AND** measured on Git 2.53.0, `git rev-parse --git-path hooks/post-commit` then answered `/post-commit`, at the filesystem's root
+- **WHEN** on `main` in `/repo` the only `core.hooksPath` is explicitly empty in `.git/config`
+- **THEN** the plain Git control `rev-parse --git-path hooks/post-commit` answers `/post-commit` at exit 0. The arm’s `rev-parse --path-format=absolute --git-path hooks` exits 128 with empty stdout (item 94). Step 2 succeeds and step 3 stops at that question
+- **AND** the pin returns `GitPinError::Arm` with `ArmRefusal::Question` at canonical `/repo`, `Route(HooksPath)` and `Failed(Code(128))`. The initial engine park carries `{"arm_refused":"/repo","cause":{"refusal":10,"question":"hooks-path","outcome":{"failed":{"code":128}},"diagnostic":"fatal: The empty string is not a valid path"}}` under item 94’s Git and locale. Step 4 never runs
+
+#### Scenario: An empty hooks path in an inactive file (clarify Q151)
+
+- **WHEN** instead `.git/config` includes `../tools/empty.cfg` only on branch `inactive-clarify-example` and that file holds the empty setting while on `main`
+- **THEN** the same two queries both exit 0, answering `.git/hooks/post-commit` and `/repo/.git/hooks` respectively. The scoped listing omits the setting. The separate file listing contains `core.hookspath\n\0`
+- **AND** in step 4 the pin returns `GitPinError::Arm` with `ArmRefusal::UnsupportedRoute` and `EmptyHooksPath` at canonical `/repo/tools/empty.cfg` (refusal 8). The initial engine park carries `{"arm_refused":"/repo/tools/empty.cfg","cause":{"refusal":8}}`
+
+#### Scenario: Relative command includes without a file base (clarify Q156)
+
+- **WHEN** on `main` in `/repo` the only command pair has `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=includeIf.onbranch:inactive-clarify-example.path` and `GIT_CONFIG_VALUE_0=settings.cfg`
+- **THEN** `GitDir` and `HooksPath` succeed with `/repo/.git` and `/repo/.git/hooks`. Assert the exact scoped entry `command\0command line:\0includeif.onbranch:inactive-clarify-example.path\nsettings.cfg\0`. Record no route from that value. Step 4 returns `GitPinError::Arm` with `ArmRefusal::UnsupportedRoute` and `RelativeCommandInclude` at count pair 0 (refusal 8). The initial park carries `{"arm_refused":{"variable":"GIT_CONFIG_KEY_0"},"cause":{"refusal":8}}`
+- **AND** repeat with just `GIT_CONFIG_PARAMETERS` carrying `'includeIf.onbranch:inactive-clarify-example.path'='settings.cfg'`. The listing agrees and the pin and park name `GIT_CONFIG_PARAMETERS` in place of `GIT_CONFIG_KEY_0`
+- **AND** replacing the key by unconditional `include.path` in either encoding gives exit 128 and empty stdout for all three independent Git controls, with no origin row (item 95). The arm stops in step 2 on its first `GitDir` query. The pin returns `GitPinError::Arm` with `ArmRefusal::Question` at `/repo`, `Route(GitDir)` and `Failed(Code(128))`. The initial park carries `{"arm_refused":"/repo","cause":{"refusal":10,"question":"git-dir","outcome":{"failed":{"code":128}},"diagnostic":"error: relative config includes must come from files"}}` under item 95’s Git and locale. No later question runs
+
+#### Scenario: Initial parks for the configuration cases (clarify Q151, Q156)
+
+- **WHEN** `Engine::drive` attempts each preceding hooks and command include fixture at its initial arm
+- **THEN** assert exactly one ruled `RunParked` with the corresponding complete evidence and the same park on replay. There is no attempt start, seat launch, marker or `EffectIndeterminate`
+- **AND** substitute actual canonical fixture paths for `/repo`. Use the independent Git control’s first stderr line for diagnostic display on the host. Assert typed causes before checking serialization. Neither Git’s wording nor a hook-file answer decides a refusal
 
 #### Scenario: Empty location variables (clarify Q42)
 
@@ -515,9 +535,11 @@ The close SHALL name the first change it finds, in this fixed order. Without Git
 3. Every addition found without Git, by canonical path. Complete the bounded scan below, apply the data and ordinary-work allowances and name the first remaining addition, including a newly created parent before any child (clarify Q147).
 4. Every directory of the walk's scope that now stands as a symlink, by canonical path (clarify Q60).
 
+**Changed route** (clarify Q150). Compare each route from its starting point. Only its first changed component competes in the canonical ordering. A tail that the route no longer reaches supplies no missing keys of its own. Objects also reached independently still have their own comparisons.
+
 **Observation limits** (clarify Q148). Compare the armed records in steps 1 and 2 before charging additions. A changed record ends the comparison at its key. A limit reached while observing that key stops there with the corresponding budget error. Step 3 charges additions in canonical order under CC9 before reporting any disallowed addition. Crossing a cap ends the scan immediately with that typed error. No incomplete set is compared, no later step runs and no Git question launches. The same order applies through the pins, the engine and the box.
 
-Then the hold on each repository's index and its two data questions, in step 1's order. With Git's answers:
+Then inspect each region’s index and ask `IndexStage` followed by `Ignored`, in step 1’s repository order. Stop at the first unanswered question (clarify Q154). With Git's answers:
 
 5. Every directory of the walk's scope that stands as a directory and no longer qualifies, by canonical path.
 6. Every shape the arm refuses that stands in a directory the walk enters, a new or re-pointed symlink among them, by canonical path.
@@ -529,14 +551,13 @@ Then the hold on each repository's index and its two data questions, in step 1's
 - **THEN** step 3 gives `DirectionChanged` at the canonical `.git/worktrees` or `.git/modules`. With an existing parent and live sibling it names the new child, as specified under ordinary work
 - **AND** an eligible first external worktree and its real parent are both allowed. An unregistered module’s earlier config change still wins in step 1
 
-#### Scenario: The reported route, its symlink re-pointed (round 19, adversarial finding 1; analyze Q98)
+#### Scenario: The external gitfile route changes at its link (round 19, analyze Q98, clarify Q150)
 
-- **WHEN** a span arms over a checkout whose worktree symlink `mods` names a directory outside the checkout that holds the module git directory `lib`, with no `core.worktree` there, and whose `lib/.git` holds `gitdir: ../mods/lib`
-- **AND**, after arm, a seat re-points only `mods`, to a copy of that directory whose `config` sets `core.fsmonitor`, leaving `lib/.git` as it was
-- **THEN** the close refuses with `DirectionChanged`, naming the canonical `mods`, a component of `lib`'s route, in step 1
-- **AND** it refuses so through `GitPins::verify_entry`, through `Engine::drive` for an unboxed `ContainsWork` seat and an unboxed `AllGate` seat, and in the box, where the re-point succeeds
-- **AND** on `d089a694b3`'s code that close is clean, which is the miss round 19's adversarial member reported
-- **AND** measured on Git 2.53.0, after that re-point the superproject's `git status` wrote `lib/M`
+- **WHEN** `R = F/repo`, `R/lib/.git` holds `gitdir: ../mods/lib` and `R/mods` names `F/old` outside the checkout. The module at `F/old/lib` has no `core.worktree`, common indirection or other route to it. An independent copy at `F/new/lib` already has item 68’s marker configuration
+- **AND** only `R/mods` changes to name `F/new`. Both stores remain in place and the gitfile stays identical
+- **THEN** on the implementation head require `GitPins::arm_direction` to return `Ok(())` before the link moves and `verify_entry` to return `Err(GitPinError::DirectionChanged { path: R/mods })` at close. Step 1 names the first changed link itself. A tail no longer reached because that link moved is no independent change, even if its old canonical name sorts earlier
+- **AND** unboxed `ContainsWork` and `AllGate` spans and the Linux boxed span each confirm the successful link change and `{"direction_changed":"<canonical R/mods>"}`. Assert that `lib/M` is absent until the subsequent plain Git positive control writes it
+- **AND** MS6 compares the old refusal predicted at `F/old/lib` with this one at `R/mods`. The in-tree `mods -> .git/modules` fixture instead gives refusal 6 at arm
 
 #### Scenario: A hooks directory's route, its symlink re-pointed (clarify Q104)
 
@@ -557,14 +578,18 @@ Then the hold on each repository's index and its two data questions, in step 1's
 - **AND** on `d089a694b3`'s code, which resolves no configuration key, that close is clean, and the operator's next `git init` copies `evil/tpl`
 - **AND** measured on Git 2.53.0, after that re-point `git init` copied `evil/tpl`'s hook and `config`, and `git status` in the new repository ran its `core.fsmonitor`
 
-#### Scenario: A held module's own include changed (clarify Q110)
+#### Scenario: A held module’s included file and new hook (clarify Q110, analyze Q131, clarify Q155)
 
-- **WHEN** a span arms over a checkout whose deinit'ed submodule's `.git/modules/lib/config` sets `include.path = ../../../tools/x.cfg` and an absolute `core.hooksPath`
-- **AND** in separate fresh runs a seat writes the tracked `tools/x.cfg` or creates `post-checkout` in that existing absolute hooks directory
-- **THEN** the close refuses with `DirectionChanged`, naming the canonical path it wrote, in step 1, among the held module's records
-- **AND** each write succeeds and its bytes are verified through the pins, through `Engine::drive` for an unboxed work seat and in the Linux box. Each path checks the canonical file changed, including the hook itself (analyze Q131)
-- **AND** on `d089a694b3`'s code that close is clean, and the operator's `git submodule update --init` runs the hook and the fsmonitor, and the next `git status` the fsmonitor again
-- **AND** under the mutation that lists configuration only for repositories with a region, that close is clean, and the test fails
+- **WHEN** a deinitialized module’s retained `.git/modules/lib/config` includes tracked `../../../tools/x.cfg` and names an existing writable absolute hooks directory `H` inside the worktree. No separate route names the initially missing `H/post-checkout`
+- **AND** in separate fresh runs a seat edits the include or creates the hook
+- **THEN** the include gives `DirectionChanged` at canonical `tools/x.cfg` in step 1. The hook gives `DirectionChanged` at canonical `H/post-checkout` in step 3. The directory itself has the same identity
+- **AND** through the pins, an unboxed work seat under `Engine::drive` and the Linux box, check the successful write, host bytes and exact refusal for each. Check the activation control for that write only after settlement (item 75). Omitting the held reader loses those records and fails the assertions
+
+#### Scenario: Shared configuration competes with a held hook (clarify Q155)
+
+- **WHEN** in the preceding layout a span also edits the existing global configuration `S` recorded only in step 2
+- **THEN** creating `H/post-checkout` alongside that edit gives `DirectionChanged` at canonical `S` before the addition scan
+- **AND** in a fresh copy with a regular `H/post-checkout` already present at arm, editing it alongside the same shared edit gives `DirectionChanged` at canonical `H/post-checkout` before `S`. Assert both writes, exact first paths and zero close Git calls in both cases. Changing a recorded absence on a separate route still follows its own key
 
 #### Scenario: A linked worktree's default hooks route, its symlink re-pointed (clarify Q111)
 
@@ -660,6 +685,8 @@ Every Git process the arm or the close runs SHALL have a deadline of 120 seconds
 - **The decision.** Brokkr SHALL decide by the outcome and never by Git's text, which Git translates and changes between versions. Every outcome but answered SHALL refuse, typed, naming the repository and the question.
 - **A whole answer (analyze Q88, Q90).** Brokkr SHALL read each answer whole. A read error, an incomplete last record, or an answer over 64 MiB SHALL refuse, and no answer SHALL be read as a shorter one. An answer that exits 0 but does not parse into the typed report SHALL refuse: an unknown origin, an unparsable version, an incomplete record, or a line of no known form. Measured, this repository's index question answered 574,541 bytes for 5,329 entries, so 100,000 paths take about 11 MiB.
 
+**At close** (clarify Q154). For an unanswered data question, the pin SHALL return `GitPinError::CloseQuestion` carrying the region’s canonical toplevel, `IndexStage` or `Ignored`, the typed failure and any first diagnostic line for display. This includes launch, process, deadline, settlement, read, bound and parse failures. Stop before any later question, region or engine read. Keep pre-launch index inspection distinct (CC10).
+
 #### Scenario: A FIFO at an include path (clarify Q2)
 
 - **WHEN**, after arm, a seat replaces the file an `include.path` in `.git/config` names with a FIFO
@@ -674,13 +701,19 @@ Every Git process the arm or the close runs SHALL have a deadline of 120 seconds
 
 #### Scenario: A FIFO `.gitignore` (clarify Q2)
 
-- **WHEN**, after arm, a seat creates a FIFO named `.gitignore` in a walked directory
-- **THEN** the close's ignored-path question reaches its deadline, its process group is killed, and the close refuses with the typed deadline reason, naming the operated repository's toplevel and that question
+- **WHEN** a seat creates a FIFO named `.gitignore` at the operated toplevel after arm
+- **THEN** in the operated region `IndexStage` succeeds, then `Ignored` reaches the short test deadline. Kill and reap the tree. Assert `CloseQuestion` with the canonical operated toplevel, `Ignored` and `Deadline`, and CC10’s settlement
 - **AND** measured on Git 2.53.0, the ignored listing blocks on such a file even with `core.excludesFile=/dev/null`
+
+#### Scenario: A failed listing after successful index inspection (clarify Q154)
+
+- **WHEN** a seat leaves the three bytes `bad` in the operated repository’s previously valid regular index
+- **THEN** inspection accepts its kind. The pinned stage listing exits 128 with empty stdout (item 99). Assert `CloseQuestion` with the canonical operated toplevel, `IndexStage` and `Failed(Code(128))`. The close never launches `Ignored`. CC10 preserves the failure
+- **AND** repeat with the invalid file in an initialized module only. Both operated questions succeed. The next `IndexStage` failure names the module’s canonical toplevel. No subsequent question runs
 
 #### Scenario: A FIFO left before a span arms (clarify Q2)
 
-- **WHEN** a FIFO `.gitignore` is in a walked directory when a span arms
+- **WHEN** a FIFO `.gitignore` is at the operated toplevel when a span arms
 - **THEN** the arm refuses with the typed deadline reason, and no seat of the span runs
 
 #### Scenario: A large ordinary layout stays within the deadline (clarify Q24)
@@ -1058,6 +1091,12 @@ Count records before listing charges, then charge listings in canonical (file, b
 
 **At close** (clarify Q148). Reapply the same caps per owner, retaining the armed listing charges without relisting. Charge each surviving record once at its current size and charge each addition once. Respect the comparison order in CC4. An overflow keeps `DirectionManifestTooLarge`, `DirectionManifestBytesTooLarge` or `DirectionEntryTooLarge` with the offending path and limit. CC10 preserves the existing close evidence.
 
+#### Scenario: Owners in the held slashed module (clarify Q152)
+
+- **WHEN** CL5’s two `vendor/lib` fixtures arm with `G = R/.git`, module root `M` and no competing reader
+- **THEN** `GitDir(G)` pays for `G/modules` and `G/modules/vendor`. `GitDir(M)` pays for the module root, its content, the configuration link if present, its regular target, the included `R/tools/x.cfg` and both listing pairs. Charge each regular file’s bytes once. Neither a prefix nor the linked file’s parent becomes a module
+- **AND** the hooks route outside the git directories belongs to `Repository(M)` and the content under `H` to `HooksOrTemplate(H)`. Deduplicate shared components. No listing is charged for `config.worktree` when absent. Check the same owners and no additional listings on a clean close
+
 #### Scenario: Convergent includes with one entry left (clarify Q141)
 
 - **WHEN** the held and inactive global includes of Q126 converge on `z/a.cfg`, which includes `z/b.cfg` selecting a template, both files lie outside separately budgeted content, and these are the final two listing keys in the shared budget
@@ -1130,6 +1169,14 @@ A refusal that names a question SHALL name it from a closed set.
 - **THEN** the pin returns `GitPinError::NonRegularIndex` at that path. The close launches neither data question. It reports the inspection without a process outcome
 - **AND** in a quiet `Engine::drive` fixture with one body launch, one `EffectIndeterminate` carries exactly `GATE-CHANGED-TREE {"non_regular_index":"/repo/.git/index"}` as its reason. The subsequent `RunParked` has reason `GATE-CHANGED-TREE`, ruled cause and evidence `{"non_regular_index":"/repo/.git/index"}`. There is no effect success. Replay yields the same park
 - **AND** with the FIFO already present at the initial arm, one ruled `RunParked` carries the preceding `arm_refused` evidence. Replay gives the same park. There is no attempt start, body launch, data question or `EffectIndeterminate`. Neither case includes a question, errno, diagnostic or exit status
+
+#### Scenario: A close question survives settlement and replay (clarify Q154)
+
+- **WHEN** a quiet work effect under `Engine::drive` arms successfully at canonical `/repo` and its one body leaves CC5’s FIFO `.gitignore` in the operated root or the invalid regular index in a separate run
+- **THEN** the FIFO case has exactly one close launch of each data question, in order, and a reaped tree. The complete evidence is `{"close_question":"/repo","cause":{"question":"ignored","outcome":"deadline"}}`
+- **AND** the index case has one close launch of `IndexStage` and zero of `Ignored`. Under item 99’s Git and locale the evidence is `{"close_question":"/repo","cause":{"question":"index-stage","outcome":{"failed":{"code":128}},"diagnostic":"fatal: /repo/.git/index: index file smaller than expected"}}`. Substitute the fixture paths and the independently observed first line as in CC2
+- **AND** in each run, one `EffectIndeterminate` has reason `GATE-CHANGED-TREE`, one space and that compact JSON. The subsequent ruled `RunParked` carries reason `GATE-CHANGED-TREE` and the identical structured evidence. Assert no success, generic unreadable evidence or numbered arm refusal. Replay parks on the same evidence without another Git call
+- **AND** the same FIFO already present at initial arm gives `{"arm_refused":"/repo","cause":{"refusal":10,"question":"ignored","outcome":"deadline"}}` with no start, launch of a body or settlement. An inspection failure before either data question retains Q149’s evidence
 
 #### Scenario: Evidence for a close that cannot finish scanning additions (clarify Q148)
 
