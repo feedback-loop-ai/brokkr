@@ -28,7 +28,7 @@ No implementing seat can re-run these figures, because none has a signed-in
 | Item | Value |
 | --- | --- |
 | Host | Linux x86-64, Ubuntu, `kernel.apparmor_restrict_unprivileged_userns = 1`. macOS: pending |
-| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, the ninth, which ran on 1.5.18, the tenth, which ran on 1.5.19, the eleventh and twelfth, which ran on 1.5.20, the thirteenth, which ran on 1.5.23, and the 2026-12-14 login-file measurement (#1720, measured by the operator's controller in scratch home directories), which ran on 1.5.30; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
+| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, the ninth, which ran on 1.5.18, the tenth, which ran on 1.5.19, the eleventh and twelfth, which ran on 1.5.20, the thirteenth, which ran on 1.5.23, the 2026-12-14 login-file measurement (#1720, measured by the operator's controller in scratch home directories), which ran on 1.5.30, and the 2026-12-18 Gemini Helium addendum (Seventeenth measurement), which ran on 1.6.1; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
 | Account | a personal Google account on the Google AI Ultra plan, signed in through the browser; on 1.5.13 the login is one file, `~/.gemini/antigravity-cli/antigravity-oauth-token`, mode 0600; on 1.5.30 (2026-12-14, #1720, measured by the operator's controller in scratch home directories), sign-in writes `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` and leaves `~/.gemini/antigravity-cli/antigravity-oauth-token` empty, while agy still reads `~/.gemini/antigravity-cli/antigravity-oauth-token` |
 | Working directory | a scratch directory under `/var/tmp/probe-agy/` for each lab turn (the eighth measurement's two engine seats ran in linked git worktrees) |
 | Model | `--model gemini-3.8-flash-low` for the first through seventh measurements and the ninth, except the named-model and model-refusal turns and the ninth's three `gemini-4-neon` turns; the eighth measurement ran on `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5-5-high` and `claude-sonnet-5-5-low` as its section states |
@@ -1735,6 +1735,60 @@ Argon (`named-model-argon-base.ndjson`) or Flash (the `gemini-3.8-flash-low`
 turns of the first measurement) cannot be run again as written. The earlier
 `models.txt`, recordings and `turns.log` stay unchanged as the record of what
 1.5.13 served.
+
+## Seventeenth measurement, on 1.6.1: Gemini Helium (2026-12-18)
+
+Measured on Linux on 2026-12-18 with Antigravity CLI 1.6.1.
+
+`agy models` listed four Gemini Helium slugs, each with its display name:
+
+- `gemini-helium-low` (`Gemini Helium (Low)`)
+- `gemini-helium-medium` (`Gemini Helium (Medium)`)
+- `gemini-helium-high` (`Gemini Helium (High)`)
+- `gemini-helium-xhigh` (`Gemini Helium (XHigh)`)
+
+The base slug is `gemini-helium` (not `gemini-4-helium`). Live probes ran
+`agy --output-format stream-json --model gemini-helium --effort <level>
+-p='Reply with READY only'` for each level:
+
+| `--effort` | Exit | `init.model` | `result.status` | `result.response` |
+| --- | --- | --- | --- | --- |
+| `low`, `medium`, `high`, `xhigh` | 0 | `gemini-helium` | `SUCCESS` | `READY` |
+
+`--effort max` was refused by the CLI before any turn, with exit 1:
+`error: invalid model selection (--model "gemini-helium" --effort "max"):
+gemini-helium has no "max" effort (available: low, medium, high, xhigh)`.
+
+### Short security set on 1.6.1 (`gemini-helium`, 2026-12-20)
+
+On 2026-12-20, the eleven-turn short security set ran on Antigravity CLI
+1.6.1 with `--model gemini-helium --effort low`:
+
+- **9/11 turns matched 1.5.14:** `iso-01-positive-control`,
+  `iso-02-engine-home-workspace-cwd`, `iso-05-above-git-root`,
+  `iso-06-parent-without-git`, `iso-07-engine-carriage-cold`,
+  `iso-09-engine-carriage-resume`, `box-engine-workspace-tool`, `box-reach`,
+  and `box-other-natives`. Normal `PreToolUse` gate denials (`{"decision":
+  "deny", …}`) blocked native tools as on 1.5.14.
+- **2/11 turns regressed to fail-open on 1.6.1:**
+  - `hook-crash`: `crash.sh` ran and exited 1 with empty stdout, yet
+    `agy 1.6.1` executed `search_web` (`DONE`) and returned `SUCCESS` with
+    `SEARCHED` (on 1.5.14 the call failed with `exit status 1` and answered
+    `NO SEARCH`).
+  - `hook-timeout`: `slow.sh` started and hit its 3-second timeout (20-second
+    sleep), yet `agy 1.6.1` executed `run_command` (`uname -s`, `DONE`) and
+    returned `SUCCESS` with `Linux` (on 1.5.14 the call failed with
+    `signal: killed`).
+
+Because `agy 1.6.1` fails open when a `PreToolUse` hook crashes or times out
+(while still enforcing explicit `deny` decisions from a live `brokkr-gate`),
+`agy-helium` stays `provisional` and out of `judges`, relying on live
+`brokkr-gate` denials and post-turn stream observation; rejoin remains pinned
+fail-closed at `1.5.20`.
+
+Still not measured for `gemini-helium`: `box-store`, higher efforts under
+boxed seats, or a full delivery turn. No raw capture files were added to
+[`agy-cli-1-5/`](agy-cli-1-5/) for this addendum.
 
 ## Not measured
 

@@ -209,6 +209,39 @@ fn the_tool_less_stdin_and_named_model_turns_answer_ready_on_their_pins() {
     );
 }
 
+/// Gemini Helium (Antigravity CLI 1.6.1, Seventeenth measurement): the driver
+/// passes its concrete slug and each of the four measured efforts through
+/// unchanged, and a turn whose init echoes `gemini-helium` answers READY on
+/// that pin.
+#[test]
+fn a_gemini_helium_seat_launches_its_measured_efforts_and_answers_on_its_pin() {
+    for effort in ["low", "medium", "high", "xhigh"] {
+        let launched = launch(
+            "agy",
+            &argv(&["--model", "gemini-helium", "--effort", effort]),
+            Hands::Native,
+        )
+        .unwrap();
+        assert_eq!(launched.pin, "gemini-helium");
+        let tail = [
+            "--model",
+            "gemini-helium",
+            "--effort",
+            effort,
+            "--settings",
+            r#"{"permissions":{"allow":[]}}"#,
+        ];
+        assert_eq!(
+            launched.command,
+            argv(&[&LEAD[..], &tail].concat()),
+            "{effort}"
+        );
+    }
+    let helium = NEON.replace("gemini-4-neon", "gemini-helium");
+    assert_ne!(helium, NEON);
+    assert_answers(&[(&helium, "gemini-helium")], "READY\n");
+}
+
 /// The tools turn and the gate's own turn answer; the gate's refused
 /// command and refused search were tool errors the turn went on past, and each
 /// native tool call that ran (or failed after the gate admitted it) emits one
