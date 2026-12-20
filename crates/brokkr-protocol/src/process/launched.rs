@@ -3,7 +3,7 @@
 //! attempts, so the tracker neither reaps it nor takes it for a stray, and
 //! its tree ends as a driver's does.
 
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::time::Instant;
 
 use super::attempts::Attempt;
@@ -33,11 +33,14 @@ impl Launched {
 
     /// End the tree now: the group and every descendant recorded under
     /// it killed, the leader reaped, and the table read settled. The
-    /// leader's exit code, `None` for a signal.
-    pub fn end(mut self) -> Result<Option<i32>, Unsettled> {
-        let (now, bounds) = (Instant::now(), &Bounds::DEFAULT);
-        tree::end(&mut self.child, &self.attempt, now, bounds, Host::REAL)?;
-        let status = self.child.wait().ok();
-        Ok(status.as_ref().and_then(std::process::ExitStatus::code))
+    /// leader's status preserves signal termination as well as a code.
+    pub fn end(mut self) -> Result<ExitStatus, Unsettled> {
+        tree::end(
+            &mut self.child,
+            &self.attempt,
+            Instant::now(),
+            &Bounds::DEFAULT,
+            Host::REAL,
+        )
     }
 }
