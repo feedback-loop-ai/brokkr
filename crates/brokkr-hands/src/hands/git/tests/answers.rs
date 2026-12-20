@@ -73,3 +73,33 @@ fn git_boolean_is_conservative_for_bare_and_unknown_values() {
         assert_eq!(scoped.refuses_worktree_config(), enabled, "{value:?}");
     }
 }
+
+#[test]
+fn stage_and_ignored_require_complete_raw_paths() {
+    let record = format!("160000 {} 0\tdir/with\ttab\0", "f".repeat(64));
+    let stage = IndexStage::parse(record.as_bytes()).unwrap();
+    assert_eq!(stage.gitlinks, BTreeSet::from([b"dir/with\ttab".to_vec()]));
+    assert_eq!(
+        stage.tracked,
+        BTreeSet::from([b"dir".to_vec(), b"dir/with\ttab".to_vec()])
+    );
+    assert_eq!(
+        IndexStage::parse(record.trim_end_matches('\0').as_bytes()),
+        Err(AnswerShape::IncompleteRecord)
+    );
+    assert_eq!(
+        IndexStage::parse(b"160000 invalid 0\tpath\0"),
+        Err(AnswerShape::UnknownLine)
+    );
+    assert_eq!(
+        Ignored::parse(b"dir/\0file-\xff\0"),
+        Ok(Ignored(BTreeSet::from([
+            b"dir".to_vec(),
+            b"file-\xff".to_vec()
+        ])))
+    );
+    assert_eq!(
+        Ignored::parse(b"dir/\0file"),
+        Err(AnswerShape::IncompleteRecord)
+    );
+}

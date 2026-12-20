@@ -1,9 +1,14 @@
 //! Whole Git answers. Parse framing before interpreting any values.
 
+use std::collections::BTreeSet;
+
 use super::ask::Listing;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum AnswerShape {
+    #[error("unknown record")]
+    UnknownLine,
     #[error("unknown configuration scope")]
     UnknownScope,
     #[error("incomplete record")]
@@ -127,6 +132,80 @@ impl ConfigListing {
 
     pub fn refuses_worktree_config(&self) -> bool {
         self.enables_worktree_config() || self.worktree_row().is_some()
+    }
+}
+
+/// A NUL terminator belongs to every record, including the last.
+fn records(bytes: &[u8]) -> impl Iterator<Item = Result<&[u8], AnswerShape>> {
+    bytes.split_inclusive(|&byte| byte == 0).map(|record| {
+        record
+            .strip_suffix(b"\0")
+            .filter(|record| !record.is_empty())
+            .ok_or(AnswerShape::IncompleteRecord)
+    })
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct IndexStage {
+    pub gitlinks: BTreeSet<Vec<u8>>,
+    pub(super) tracked: BTreeSet<Vec<u8>>,
+}
+
+impl IndexStage {
+    pub fn parse(bytes: &[u8]) -> Result<Self, AnswerShape> {
+        let mut stage = Self::default();
+        for record in records(bytes) {
+            let record = record?;
+            let tab = record
+                .iter()
+                .position(|&b| b == b'\t')
+                .ok_or(AnswerShape::IncompleteRecord)?;
+            let path = &record[tab + 1..];
+            let mut fields = record[..tab].split(|&b| b == b' ');
+            let (Some(mode), Some(oid), Some(number)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                return Err(AnswerShape::IncompleteRecord);
+            };
+            if path.is_empty() || oid.is_empty() || number.is_empty() {
+                return Err(AnswerShape::IncompleteRecord);
+            }
+            if fields.next().is_some() || !valid_header(mode, oid, number) {
+                return Err(AnswerShape::UnknownLine);
+            }
+            if mode == b"160000" {
+                stage.gitlinks.insert(path.to_vec());
+            }
+            for (at, &byte) in path.iter().enumerate() {
+                if byte == b'/' {
+                    stage.tracked.insert(path[..at].to_vec());
+                }
+            }
+            stage.tracked.insert(path.to_vec());
+        }
+        Ok(stage)
+    }
+}
+
+fn valid_header(mode: &[u8], oid: &[u8], number: &[u8]) -> bool {
+    mode.len() == 6
+        && mode.iter().all(|byte| matches!(byte, b'0'..=b'7'))
+        && matches!(oid.len(), 40 | 64)
+        && oid.iter().all(u8::is_ascii_hexdigit)
+        && matches!(number, [b'0'..=b'3'])
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Ignored(pub(super) BTreeSet<Vec<u8>>);
+
+impl Ignored {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, AnswerShape> {
+        let mut paths = BTreeSet::new();
+        for record in records(bytes) {
+            let path = record?;
+            paths.insert(path.strip_suffix(b"/").unwrap_or(path).to_vec());
+        }
+        Ok(Self(paths))
     }
 }
 

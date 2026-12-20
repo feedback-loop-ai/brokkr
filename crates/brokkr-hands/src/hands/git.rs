@@ -24,9 +24,9 @@ mod nested;
 mod pins;
 mod refusal;
 pub(in crate::hands) mod route;
-pub use answers::{AnswerShape, ConfigListing};
+pub use answers::{AnswerShape, ConfigListing, IndexStage};
 pub(in crate::hands) use ask::{config_file_enables_worktree_config, Listing};
-pub use ask::{guard_listing, ExitStatusKind, Unanswered};
+pub use ask::{guard_listing, DataQuestion, EngineQuestion, ExitStatusKind, Unanswered};
 pub use env::GitEnvironment;
 pub use filter::{classify_content_filters, ContentFilterCheck};
 pub(in crate::hands) use nested::{
@@ -379,18 +379,22 @@ pub(crate) fn scoped_git_command(worktree: &Path) -> Command {
 /// environment variables, disable system and global Git configuration, and
 /// pin discovery, diff, status, and program-running configuration.
 pub fn git_command_for(pins: &GitPins, trust: GitPinTrust) -> Command {
-    let cwd = pins.cwd();
-    let mut cmd = match trust {
-        GitPinTrust::Namespace => base_git_command(cwd),
-        GitPinTrust::Container => scoped_git_command(cwd),
-        GitPinTrust::VerifySnapshot => {
-            let mut cmd = base_git_command(cwd);
-            apply_verify_safe_directories(&mut cmd, cwd);
-            cmd
-        }
-    };
+    pinned_command(scrubbed_git_command("git"), pins, trust)
+}
+
+fn pinned_command(mut cmd: Command, pins: &GitPins, trust: GitPinTrust) -> Command {
+    apply_trust(&mut cmd, pins.cwd(), trust);
     pins.pin(&mut cmd);
     cmd
+}
+
+fn apply_trust(cmd: &mut Command, cwd: &Path, trust: GitPinTrust) {
+    cmd.current_dir(cwd);
+    match trust {
+        GitPinTrust::Namespace => {}
+        GitPinTrust::Container => apply_safe_directory(cmd, cwd),
+        GitPinTrust::VerifySnapshot => apply_verify_safe_directories(cmd, cwd),
+    }
 }
 
 /// Add exact literal `safe.directory` entries for an opt-in verify snapshot

@@ -47,9 +47,10 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::ask::Stage;
 use super::nested::observe_worktree_git;
 use super::route::{gitfile_target, read_small_file, read_small_line, NextStepFile};
-use super::{ArmRefusal, GitPinError, GitPinTrust};
+use super::{ArmRefusal, GitEnvironment, GitPinError, GitPinTrust};
 #[cfg(test)]
 use observe::MetadataReader;
 use observe::{DirectionEntry, Observer};
@@ -64,6 +65,7 @@ struct WorktreeWatch {
     git_dir: PathBuf,
     common_dir: PathBuf,
     trust: GitPinTrust,
+    git: GitEnvironment,
     nested_git: BTreeSet<PathBuf>,
 }
 
@@ -72,6 +74,7 @@ fn watch_of(
     git_dir: &Path,
     common_dir: &Path,
     trust: GitPinTrust,
+    git: &GitEnvironment,
     nested_git: &[PathBuf],
 ) -> WorktreeWatch {
     WorktreeWatch {
@@ -79,6 +82,7 @@ fn watch_of(
         git_dir: git_dir.to_path_buf(),
         common_dir: common_dir.to_path_buf(),
         trust,
+        git: git.clone(),
         nested_git: nested_git.iter().cloned().collect(),
     }
 }
@@ -90,7 +94,7 @@ pub(super) struct DirectionManifest {
     roots: Vec<PathBuf>,
     worktree: Option<WorktreeWatch>,
     entries: BTreeMap<PathBuf, DirectionEntry>,
-    gitlinks: BTreeMap<Vec<u8>, Vec<u8>>,
+    gitlinks: BTreeSet<Vec<u8>>,
 }
 
 impl DirectionManifest {
@@ -108,7 +112,7 @@ impl DirectionManifest {
             roots: kept,
             worktree: None,
             entries: observer.entries,
-            gitlinks: BTreeMap::new(),
+            gitlinks: BTreeSet::new(),
         })
     }
 
@@ -120,25 +124,28 @@ impl DirectionManifest {
         common_dir: &Path,
         worktree: Option<&Path>,
         trust: GitPinTrust,
+        git: &GitEnvironment,
     ) -> Result<Self, GitPinError> {
         let roots = dedup_roots(&[git_dir, common_dir]);
         let mut observer = Observer::new(&|path| std::fs::symlink_metadata(path));
         observer.walk_roots(&roots)?;
-        let mut gitlinks = BTreeMap::new();
+        let mut gitlinks = BTreeSet::new();
         let watch = match worktree {
             Some(worktree) => {
-                let observed = observe_worktree_git(worktree, git_dir, common_dir, trust)?;
+                let observed =
+                    observe_worktree_git(worktree, git_dir, common_dir, trust, git, Stage::Arm)?;
                 if let Some(path) =
                     observer.observe_nested(worktree, &roots, &observed.nested_git)?
                 {
                     return Err(ArmRefusal::InvalidNestedEntry { path }.into());
                 }
-                gitlinks = observed.gitlinks.clone();
+                gitlinks = observed.gitlinks;
                 Some(watch_of(
                     worktree,
                     git_dir,
                     common_dir,
                     trust,
+                    git,
                     &observed.nested_git,
                 ))
             }
@@ -161,6 +168,8 @@ impl DirectionManifest {
                 &watch.git_dir,
                 &watch.common_dir,
                 watch.trust,
+                &watch.git,
+                Stage::Close,
             ) {
                 Ok(observed) => {
                     if let Some(path) = observer.observe_nested(
@@ -177,6 +186,7 @@ impl DirectionManifest {
                         &watch.git_dir,
                         &watch.common_dir,
                         watch.trust,
+                        &watch.git,
                         &observed.nested_git,
                     ));
                     (watch_now, observed.gitlinks, None)
@@ -184,9 +194,9 @@ impl DirectionManifest {
                 // Git refuses to read the index of a repository whose HEAD
                 // vanished; still compare the recorded direction entries
                 // first, then return this typed refusal if they all hold.
-                Err(error) => (None, BTreeMap::new(), Some(error)),
+                Err(error) => (None, BTreeSet::new(), Some(error)),
             },
-            None => (None, BTreeMap::new(), None),
+            None => (None, BTreeSet::new(), None),
         };
         Ok((
             Self {
@@ -366,23 +376,10 @@ impl DirectionManifest {
         let Some(now_watch) = &now.worktree else {
             return Ok(());
         };
-        for (path, oid) in &self.gitlinks {
-            match now.gitlinks.get(path) {
-                Some(after) if after == oid => {}
-                // A changed object id for an unchanged nested entry is
-                // ordinary submodule work: the entry and git dir carry which
-                // configuration or program Git runs.
-                Some(_) => {}
-                None if enters_nested_git(watch, now_watch, path) => {
-                    return Err(GitPinError::DirectionChanged {
-                        path: watch.worktree.join(OsStr::from_bytes(path)),
-                    });
-                }
-                None => {}
-            }
-        }
-        for path in now.gitlinks.keys() {
-            if !self.gitlinks.contains_key(path) && enters_nested_git(watch, now_watch, path) {
+        // A changed object id for an unchanged nested entry is ordinary
+        // submodule work. Only membership in the gitlink set matters.
+        for path in self.gitlinks.symmetric_difference(&now.gitlinks) {
+            if enters_nested_git(watch, now_watch, path) {
                 return Err(GitPinError::DirectionChanged {
                     path: watch.worktree.join(OsStr::from_bytes(path)),
                 });

@@ -2046,17 +2046,20 @@ fn nested_git_resolver_and_stage_parser_handle_gitfile_and_stage_edges() {
     assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(!super::nested::is_git_dir(root).unwrap());
 
-    let malformed = super::nested::parse_stage(b"no-tab\0", &entry).unwrap_err();
-    assert!(
-        matches!(malformed, GitPinError::Refused { path, .. } if path == entry.join(".git/index"))
-    );
-    let malformed = super::nested::parse_stage(b"160000\tpath\0", &entry).unwrap_err();
-    assert!(matches!(malformed, GitPinError::Refused { .. }));
-    let (links, tracked) =
-        super::nested::parse_stage(b"100644 oid\t\x00100644 oid\tdir/file\0".as_slice(), &entry)
-            .unwrap();
-    assert!(links.is_empty());
-    assert!(tracked.contains(b"dir".as_slice()));
+    for record in [
+        b"no-tab\0".as_slice(),
+        b"160000\tpath\0",
+        b"100644 oid 0\t\0",
+    ] {
+        assert_eq!(
+            IndexStage::parse(record),
+            Err(AnswerShape::IncompleteRecord)
+        );
+    }
+    let stage =
+        IndexStage::parse(format!("100644 {} 0\tdir/file\0", "a".repeat(40)).as_bytes()).unwrap();
+    assert!(stage.gitlinks.is_empty());
+    assert!(stage.tracked.contains(b"dir".as_slice()));
 }
 
 /// Refuse the invalid entries by location at arm. Multiple gitfiles

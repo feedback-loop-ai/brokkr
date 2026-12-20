@@ -311,11 +311,21 @@ fn pin_error_evidence(error: GitPinError) -> String {
         | GitPinError::DirectionManifestBytesTooLarge { path, .. } => {
             tree::encode_direction_manifest_too_large(&path)
         }
+        GitPinError::CloseQuestion {
+            repository,
+            question,
+            cause,
+            diagnostic,
+        } => tree::encode_close_question(
+            repository.as_path(),
+            question,
+            &cause,
+            diagnostic.as_deref(),
+        ),
         GitPinError::PrimaryCommonDir { .. }
         | GitPinError::WorktreeConfigEnabled { .. }
         | GitPinError::UnresolvableEntry { .. }
         | GitPinError::Arm(_)
-        | GitPinError::Refused { .. }
         | GitPinError::Io { .. } => tree::encode_tree_unreadable(tree::Unreadable::End),
     }
 }
@@ -672,3 +682,7 @@ impl Engine {
             .map(Some)
     }
 }
+
+#[cfg(test)]
+#[path = "direction_tests.rs"]
+mod direction_tests;

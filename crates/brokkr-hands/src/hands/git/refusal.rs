@@ -3,11 +3,19 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::ask::{DataQuestion, EngineQuestion, Unanswered};
 use super::route::{entry_io, CanonicalPath};
 use crate::hands::snapshot::SnapshotError;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ArmRefusal {
+    #[error("git question {question} at '{}': {cause}", .repository.as_path().display())]
+    Question {
+        repository: CanonicalPath,
+        question: EngineQuestion,
+        cause: Unanswered,
+        diagnostic: Option<String>,
+    },
     #[error("git direction cannot be pinned with {}={}", .variable.name(), .value.to_string_lossy())]
     Environment {
         variable: super::env::RefusedVariable,
@@ -57,8 +65,13 @@ pub enum GitPinError {
     },
     #[error(transparent)]
     Arm(#[from] ArmRefusal),
-    #[error("git repository pin refused at '{}': {detail}", .path.display())]
-    Refused { path: PathBuf, detail: String },
+    #[error("git close question {question} at '{}': {cause}", .repository.as_path().display())]
+    CloseQuestion {
+        repository: CanonicalPath,
+        question: DataQuestion,
+        cause: Unanswered,
+        diagnostic: Option<String>,
+    },
     #[error("git repository pin I/O failure at '{}': {detail}", .path.as_path().display())]
     Io {
         path: CanonicalPath,

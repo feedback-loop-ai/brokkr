@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use brokkr_protocol::process::{Launched, Unsettled};
 
-use super::answers::{AnswerShape, ConfigListing};
+use super::answers::{AnswerShape, ConfigListing, Ignored, IndexStage};
 use super::env::EngineReadEnv;
-use super::{GitEnvironment, GitPinTrust, GitPins};
+use super::{ArmRefusal, CanonicalPath, GitEnvironment, GitPinError, GitPinTrust, GitPins};
 
 const GIT_QUESTION_DEADLINE: Duration = Duration::from_secs(120);
 const GIT_ANSWER_BOUND: usize = 64 * 1024 * 1024;
@@ -32,7 +32,8 @@ impl Limits {
     };
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ExitStatusKind {
     #[error("exit code {0}")]
     Code(i32),
@@ -49,18 +50,19 @@ impl From<ExitStatus> for ExitStatusKind {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Unanswered {
     #[error("git failed with {0}")]
     Failed(ExitStatusKind),
     #[error("git question reached its deadline")]
     Deadline,
     #[error("git could not start: {0}")]
-    NotStarted(io::ErrorKind),
+    NotStarted(#[serde(serialize_with = "serialize_kind")] io::ErrorKind),
     #[error("git process tree unsettled: {0}")]
     Unsettled(Unsettled),
     #[error("git answer could not be read: {0}")]
-    ReadFailed(io::ErrorKind),
+    ReadFailed(#[serde(serialize_with = "serialize_kind")] io::ErrorKind),
     #[error("git answer exceeds the byte limit")]
     OverBound,
     #[error("malformed git answer: {0}")]
@@ -81,8 +83,9 @@ pub(super) enum Ran {
     OverBound,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub(in crate::hands) enum Listing {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Listing {
     #[error("guard")]
     Guard,
     #[error("own file")]
@@ -91,7 +94,53 @@ pub(in crate::hands) enum Listing {
     IncludingFile,
 }
 
+fn serialize_kind<S: serde::Serializer>(
+    kind: &io::ErrorKind,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(kind)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DataQuestion {
+    #[error("index-stage")]
+    IndexStage,
+    #[error("ignored")]
+    Ignored,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
+#[serde(untagged)]
+pub enum EngineQuestion {
+    #[error(transparent)]
+    Data(DataQuestion),
+    #[error(transparent)]
+    Decision0164(Listing),
+}
+
+pub(super) enum Stage {
+    Arm,
+    Close,
+}
+
+pub(super) struct Region<'a> {
+    pub(super) git: &'a GitEnvironment,
+    pub(super) pins: &'a GitPins,
+    pub(super) trust: GitPinTrust,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct DataAnswers {
+    pub(super) stage: IndexStage,
+    pub(super) ignored: Ignored,
+}
+
 pub(super) enum Invocation<'a> {
+    Data {
+        region: &'a Region<'a>,
+        question: DataQuestion,
+    },
     Guard {
         pins: &'a GitPins,
         trust: GitPinTrust,
@@ -104,10 +153,11 @@ pub(super) enum Invocation<'a> {
 }
 
 impl Invocation<'_> {
-    fn listing(&self) -> Listing {
+    fn question(&self) -> EngineQuestion {
         match self {
-            Self::Guard { .. } => Listing::Guard,
-            Self::File { listing, .. } => *listing,
+            Self::Data { question, .. } => EngineQuestion::Data(*question),
+            Self::Guard { .. } => EngineQuestion::Decision0164(Listing::Guard),
+            Self::File { listing, .. } => EngineQuestion::Decision0164(*listing),
         }
     }
 }
@@ -116,17 +166,38 @@ fn engine_argv(invocation: &Invocation<'_>) -> Command {
     let mut cmd = match invocation {
         Invocation::Guard { pins, trust } => super::git_command_for(pins, *trust),
         Invocation::File { git, .. } => EngineReadEnv(&git.inherited).command(&git.program),
+        Invocation::Data { region, .. } => {
+            let cmd = EngineReadEnv(&region.git.inherited).command(&region.git.program);
+            super::pinned_command(cmd, region.pins, region.trust)
+        }
     };
-    cmd.arg("config");
-    if let Invocation::File { path, .. } = invocation {
-        cmd.arg("--file").arg(path);
+    match invocation.question() {
+        EngineQuestion::Decision0164(listing) => {
+            cmd.arg("config");
+            if let Invocation::File { path, .. } = invocation {
+                cmd.arg("--file").arg(path);
+            }
+            cmd.arg(match listing {
+                Listing::OwnFile => "--no-includes",
+                Listing::IncludingFile => "--includes",
+                Listing::Guard => "--show-scope",
+            })
+            .args(["--null", "--list"]);
+        }
+        EngineQuestion::Data(DataQuestion::IndexStage) => {
+            cmd.args(["ls-files", "--stage", "-z"]);
+        }
+        EngineQuestion::Data(DataQuestion::Ignored) => {
+            cmd.args([
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ]);
+        }
     }
-    cmd.arg(match invocation.listing() {
-        Listing::OwnFile => "--no-includes",
-        Listing::IncludingFile => "--includes",
-        Listing::Guard => "--show-scope",
-    })
-    .args(["--null", "--list"]);
     cmd
 }
 
@@ -191,16 +262,20 @@ impl<T: Send + 'static> Drain<T> {
 }
 
 fn launch_question(invocation: &Invocation<'_>, limits: Limits) -> Ran {
-    launch(engine_argv(invocation), limits)
+    launch_with(engine_argv(invocation), limits, Launched::spawn)
 }
 
-fn launch(mut command: Command, limits: Limits) -> Ran {
+fn launch_with(
+    mut command: Command,
+    limits: Limits,
+    spawn: impl FnOnce(&mut Command) -> io::Result<Launched>,
+) -> Ran {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let started = Instant::now();
-    let mut launched = match Launched::spawn(&mut command) {
+    let mut launched = match spawn(&mut command) {
         Ok(child) => child,
         Err(error) => return Ran::NotStarted(error.kind()),
     };
@@ -240,29 +315,105 @@ fn launch(mut command: Command, limits: Limits) -> Ran {
     outcome().unwrap_or_else(|failure| failure)
 }
 
-fn ask_with(
+#[derive(Debug, PartialEq, Eq)]
+struct Failure {
+    cause: Unanswered,
+    diagnostic: Option<String>,
+}
+
+impl From<Unanswered> for Failure {
+    fn from(cause: Unanswered) -> Self {
+        Self {
+            cause,
+            diagnostic: None,
+        }
+    }
+}
+
+fn ask_with<T>(
+    invocation: &Invocation<'_>,
+    limits: Limits,
+    launch: impl FnOnce(&Invocation<'_>, Limits) -> Ran,
+    parse: impl FnOnce(&[u8]) -> Result<T, AnswerShape>,
+) -> Result<T, Failure> {
+    match launch(invocation, limits) {
+        Ran::Exited {
+            status: ExitStatusKind::Code(0),
+            stdout,
+            first_line,
+        } => parse(&stdout).map_err(|shape| Failure {
+            cause: Unanswered::Malformed(shape),
+            diagnostic: first_line,
+        }),
+        Ran::Exited {
+            status, first_line, ..
+        } => Err(Failure {
+            cause: Unanswered::Failed(status),
+            diagnostic: first_line,
+        }),
+        Ran::Deadline => Err(Unanswered::Deadline.into()),
+        Ran::NotStarted(kind) => Err(Unanswered::NotStarted(kind).into()),
+        Ran::Unsettled(reason) => Err(Unanswered::Unsettled(reason).into()),
+        Ran::ReadFailed(kind) => Err(Unanswered::ReadFailed(kind).into()),
+        Ran::OverBound => Err(Unanswered::OverBound.into()),
+    }
+}
+
+pub(super) fn data(region: &Region<'_>, stage: Stage) -> Result<DataAnswers, GitPinError> {
+    data_with(region, stage, Limits::PRODUCTION, launch_question)
+}
+
+fn data_with(
+    region: &Region<'_>,
+    stage: Stage,
+    limits: Limits,
+    launch: impl Fn(&Invocation<'_>, Limits) -> Ran,
+) -> Result<DataAnswers, GitPinError> {
+    let repository = CanonicalPath::of(region.pins.cwd())?;
+    let error = |question, Failure { cause, diagnostic }| match stage {
+        Stage::Arm => GitPinError::Arm(ArmRefusal::Question {
+            repository: repository.clone(),
+            question: EngineQuestion::Data(question),
+            cause,
+            diagnostic,
+        }),
+        Stage::Close => GitPinError::CloseQuestion {
+            repository: repository.clone(),
+            question,
+            cause,
+            diagnostic,
+        },
+    };
+    let ask = |question| Invocation::Data { region, question };
+    let index = DataQuestion::IndexStage;
+    let ignored = DataQuestion::Ignored;
+    let stage = ask_with(&ask(index), limits, &launch, IndexStage::parse)
+        .map_err(|failure| error(index, failure))?;
+    let ignored = ask_with(&ask(ignored), limits, launch, Ignored::parse)
+        .map_err(|failure| error(ignored, failure))?;
+    Ok(DataAnswers { stage, ignored })
+}
+
+fn listing_with(
     invocation: &Invocation<'_>,
     limits: Limits,
     launch: impl FnOnce(&Invocation<'_>, Limits) -> Ran,
 ) -> Result<ConfigListing, Unanswered> {
-    let stdout = match launch(invocation, limits) {
-        Ran::Exited {
-            status: ExitStatusKind::Code(0),
-            stdout,
-            ..
-        } => stdout,
-        Ran::Exited { status, .. } => return Err(Unanswered::Failed(status)),
-        Ran::Deadline => return Err(Unanswered::Deadline),
-        Ran::NotStarted(kind) => return Err(Unanswered::NotStarted(kind)),
-        Ran::Unsettled(reason) => return Err(Unanswered::Unsettled(reason)),
-        Ran::ReadFailed(kind) => return Err(Unanswered::ReadFailed(kind)),
-        Ran::OverBound => return Err(Unanswered::OverBound),
-    };
-    Ok(ConfigListing::parse(&stdout, invocation.listing())?)
+    ask_with(invocation, limits, launch, |bytes| {
+        ConfigListing::parse(
+            bytes,
+            if matches!(invocation, Invocation::Guard { .. }) {
+                Listing::Guard
+            } else {
+                Listing::OwnFile
+            },
+        )
+    })
+    .map_err(|failure| failure.cause)
 }
 
 pub fn guard_listing(pins: &GitPins, trust: GitPinTrust) -> Result<ConfigListing, Unanswered> {
-    ask_with(
+    listing_with(
         &Invocation::Guard { pins, trust },
         Limits::PRODUCTION,
         launch_question,
@@ -290,7 +441,7 @@ fn check_file_with(
             path: config,
             listing,
         };
-        let report = ask_with(&invocation, Limits::PRODUCTION, &launch).map_err(|cause| {
+        let report = listing_with(&invocation, Limits::PRODUCTION, &launch).map_err(|cause| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 GitArmRefusal::ConfigUnanswered {

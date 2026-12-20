@@ -110,13 +110,36 @@ pub(super) fn classify_env(key: &OsStr) -> GitEnvVar {
     GitEnvVar::CommandScope(var)
 }
 
+#[derive(Eq, PartialEq)]
 pub(super) struct InheritedEnv {
     variables: BTreeMap<OsString, OsString>,
 }
 
+#[derive(Clone, Eq, PartialEq)]
 pub struct GitEnvironment {
     pub(super) program: OsString,
-    pub(super) inherited: InheritedEnv,
+    pub(super) inherited: std::sync::Arc<InheritedEnv>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl From<&super::corpus::Fixture> for GitEnvironment {
+    fn from(fixture: &super::corpus::Fixture) -> Self {
+        Self {
+            program: fixture.program.clone().into_os_string(),
+            inherited: InheritedEnv {
+                variables: fixture.env.clone(),
+            }
+            .into(),
+        }
+    }
+}
+
+impl std::fmt::Debug for GitEnvironment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitEnvironment")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GitEnvironment {
@@ -125,7 +148,8 @@ impl GitEnvironment {
             program: "git".into(),
             inherited: InheritedEnv {
                 variables: std::env::vars_os().collect(),
-            },
+            }
+            .into(),
         }
     }
 }

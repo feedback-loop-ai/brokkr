@@ -1073,6 +1073,36 @@ gave no diff, `bash quality/ratchet.sh files` reported file size holds,
 and `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`
 finished.
 
+### Group 2 data questions
+
+The first run of A with the new cases gave eight passes and one failure.
+The failed index diagnostic used the absolute path where Git without
+explicit directory pins named .git/index. Supplying the independently
+expected git directory and worktree to the control gave nine passes.
+A combined mutation compiled and gave four failures (101), including
+the previous file deadline test. T is
+`cargo test --offline --locked -p brokkr-runtime --lib -- close_question_evidence_carries`
+and failed with exit 101 under the diagnostic mutation.
+
+| Test | Compiling mutation | Command | Failing assertion | Restored |
+| --- | --- | --- | --- | --- |
+| `hands::git::answers::tests::stage_and_ignored_require_complete_raw_paths` | Select 100644 instead of 160000 | A | empty link set | pass |
+| `hands::git::ask::tests::data_stops_at_a_malformed_stage_and_keeps_the_first_git_diagnostic` | Drop the failed answer's first line | A | None vs the index diagnostic under exit 128 | pass |
+| `hands::git::ask::tests::fifo_ignore_deadline_reaps_the_git_that_followed_the_stage` | Map real deadlines to OverBound | A | CloseQuestion for Ignored with OverBound vs Deadline | pass |
+| `engine::heads::direction_tests::close_question_evidence_carries_the_outcome_and_only_a_present_diagnostic` | Filter out every diagnostic at serialization | T | missing fatal: invalid index in the index-stage cause | pass |
+
+The FIFO test requires IndexStage then Ignored and checks waitpid for
+ECHILD at both collected process IDs. This is a question-pair test.
+Engine settlement and replay remain pending. Under umask 022
+`cargo test --offline --locked -p brokkr-hands --lib -- --test-threads=4`
+listed the nine question and reader tests ok, 798 passed and 11 ignored.
+`cargo test --offline --locked -p brokkr-runtime --lib -- engine::worktree::tests snapshot::tests engine::heads::direction_tests --test-threads=4`
+listed the evidence test ok, 65 passed.
+`cargo fmt --all -- --check` and `git diff --check` gave no diff.
+`bash quality/ratchet.sh files` reported file size holds, and
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`
+finished.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

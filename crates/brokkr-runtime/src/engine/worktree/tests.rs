@@ -1417,11 +1417,14 @@ fn guard_pin_refusals_stay_typed_through_io_and_snapshot_errors() {
 
     // Non-primary pin refusals stay the typed SnapshotError::Pin variant.
     assert!(matches!(
-        guard_pin_error(GitPinError::Refused {
-            path: repo.join(".git"),
-            detail: "x".into(),
+        guard_pin_error(GitPinError::UnresolvableEntry {
+            path: brokkr_hands::hands::CanonicalPath::of(&repo.join(".git")).unwrap(),
+            cause: brokkr_hands::hands::EntryCause::WrongKind,
         }),
-        SnapshotError::Pin(GitPinError::Refused { .. })
+        SnapshotError::Pin(GitPinError::UnresolvableEntry {
+            cause: brokkr_hands::hands::EntryCause::WrongKind,
+            ..
+        })
     ));
 }
 
