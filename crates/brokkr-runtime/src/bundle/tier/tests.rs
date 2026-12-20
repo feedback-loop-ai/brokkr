@@ -929,11 +929,7 @@ fn pi_admits_cold_isolation_with_and_without_boxed_hands() {
 
 #[cfg(target_os = "linux")]
 fn boxed_pi_office(workspace: &Workspace) -> Bundle {
-    let office = workspace.path("agents/researcher.json");
-    let mut body: Value = serde_json::from_slice(&std::fs::read(&office).unwrap()).unwrap();
-    body["hands"] = json!("workspace");
-    std::fs::write(office, body.to_string()).unwrap();
-    si2(workspace).unwrap()
+    si2(boxed_office(workspace)).unwrap()
 }
 
 #[cfg(target_os = "linux")]
