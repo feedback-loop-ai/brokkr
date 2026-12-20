@@ -1352,20 +1352,16 @@ fn pinned_checkout_helpers_cover_error_and_edge_branches() {
     std::fs::create_dir(&repo).unwrap();
     let head = git_commit(&repo, "base");
 
-    // `classify_ro_guard_config`: IO error, non-zero exit, enabled, disabled.
-    let fail_cfg = Command::new("sh").args(["-c", "exit 1"]).output().unwrap();
-    assert!(matches!(
-        classify_ro_guard_config(
-            &repo,
-            &repo.join(".git"),
-            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-        ),
-        Err(SnapshotError::Io { .. })
-    ));
-    assert!(matches!(
-        classify_ro_guard_config(&repo, &repo.join(".git"), Ok(fail_cfg)),
-        Err(SnapshotError::Io { .. })
-    ));
+    for failure in [
+        Unanswered::NotStarted(std::io::ErrorKind::NotFound),
+        Unanswered::Failed(brokkr_hands::hands::ExitStatusKind::Code(1)),
+    ] {
+        assert!(matches!(
+            classify_ro_guard_config(&repo, &repo.join(".git"), Err(failure.clone())),
+            Err(SnapshotError::Io { path, source }) if path == repo
+                && source.get_ref().and_then(|err| err.downcast_ref::<Unanswered>()) == Some(&failure)
+        ));
+    }
 
     // `populated_submodule`: regular file at gitlink path produces Err(()) (ENOTDIR).
     std::fs::write(repo.join("not-a-dir"), "x\n").unwrap();

@@ -1047,6 +1047,32 @@ failed with Some(0) vs Some(7) and exit 101. Restored, the test passed.
 gave 99 passed. Regenerating quality/public-api/brokkr-protocol.txt is
 pending under 11.4 (public-api tool unavailable, see Group 1).
 
+### Group 2 question launch and file listings
+
+A is `cargo test --offline --locked -p brokkr-hands --lib -- hands::git::ask hands::git::answers --test-threads=4`.
+It gave 6 passed, then 6 failed under the first combined mutation and
+2 failed under the second. Both mutations compiled and exited 101.
+
+| Test under hands::git | Compiling mutation | Command | Failing assertion | Restored |
+| --- | --- | --- | --- | --- |
+| `answers::tests::config_fields_preserve_bare_empty_and_multiline_values` | Read bare as explicit empty | A | Explicit([]) vs Bare | pass |
+| `answers::tests::git_boolean_is_conservative_for_bare_and_unknown_values` | Same bare mutation, separately disable unknown | A | false vs true for bare and for unknown | pass |
+| `ask::tests::answers_are_whole_and_only_a_success_can_supply_them` | Reject at the exact answer bound | A | OverBound vs the listing | pass |
+| `ask::tests::a_killed_git_retains_its_signal` | Encode the signal as 128 plus its number | A | Code(137) vs Signal(9) | pass |
+| `ask::tests::own_config_enable_cannot_be_masked_by_an_include` | Drop the own listing | A | masked enable returned false | pass |
+| `ask::tests::file_deadlines_identify_the_listing_and_stop_at_first_failure` | Drop own, separately misreport real deadline as overrun | A | IncludingFile vs OwnFile, then ConfigUnanswered with OverBound vs Deadline for IncludingFile | pass |
+
+The file test supplied Deadline for the first question and separately
+used a 500 ms deadline on real Git reading an included FIFO. This does
+not measure a seat's span close. After restoration under umask 022
+`cargo test --offline --locked -p brokkr-hands --lib -- --test-threads=4`
+listed all six ok, 795 passed and 11 ignored.
+`cargo test --offline --locked -p brokkr-runtime --lib -- engine::worktree::tests snapshot::tests --test-threads=4`
+gave 64 passed. `cargo fmt --all -- --check` and `git diff --check`
+gave no diff, `bash quality/ratchet.sh files` reported file size holds,
+and `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`
+finished.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

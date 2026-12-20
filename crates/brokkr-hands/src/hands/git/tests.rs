@@ -442,17 +442,21 @@ fn pin_git_dirs_overrides_planted_commondir_and_hardening_blocks_fsmonitor_hook(
 
 #[test]
 fn worktree_config_enabled_classifies_booleans_scopes_and_config_files() {
-    assert!(!worktree_config_enabled(b"", false));
-    assert!(!worktree_config_enabled(b"core.bare\nfalse\0", false));
-    assert!(worktree_config_enabled(
-        b"extensions.worktreeconfig\0",
-        false
-    ));
-    assert!(worktree_config_enabled(
-        b"extensions.worktreeconfig\ntrue\0",
-        false
-    ));
-    assert!(!worktree_config_enabled(
+    let enabled = |bytes: &[u8], scoped| {
+        let listing = if scoped {
+            Listing::Guard
+        } else {
+            Listing::OwnFile
+        };
+        ConfigListing::parse(bytes, listing)
+            .unwrap()
+            .refuses_worktree_config()
+    };
+    assert!(!enabled(b"", false));
+    assert!(!enabled(b"core.bare\nfalse\0", false));
+    assert!(enabled(b"extensions.worktreeconfig\0", false));
+    assert!(enabled(b"extensions.worktreeconfig\ntrue\0", false));
+    assert!(!enabled(
         b"extensions.worktreeconfig\ntrue\0extensions.worktreeconfig\nfalse\0",
         false
     ));
@@ -460,19 +464,13 @@ fn worktree_config_enabled_classifies_booleans_scopes_and_config_files() {
         let mut buf = b"extensions.worktreeconfig\n".to_vec();
         buf.extend_from_slice(falsy);
         buf.push(0);
-        assert!(!worktree_config_enabled(&buf, false), "falsy={falsy:?}");
+        assert!(!enabled(&buf, false), "falsy={falsy:?}");
     }
 
-    assert!(!worktree_config_enabled(b"local\0core.bare\nfalse\0", true));
-    assert!(worktree_config_enabled(
-        b"local\0extensions.worktreeconfig\ntrue\0",
-        true
-    ));
-    assert!(worktree_config_enabled(
-        b"worktree\0custom.key\nval\0",
-        true
-    ));
-    assert!(!worktree_config_enabled(
+    assert!(!enabled(b"local\0core.bare\nfalse\0", true));
+    assert!(enabled(b"local\0extensions.worktreeconfig\ntrue\0", true));
+    assert!(enabled(b"worktree\0custom.key\nval\0", true));
+    assert!(!enabled(
         b"local\0extensions.worktreeconfig\ntrue\0local\0extensions.worktreeconfig\nfalse\0",
         true
     ));

@@ -529,7 +529,12 @@ fn refresh_blocked_by_content_filter(program: &str, scope: &GitScope) -> Result<
             "--list",
         ],
     )?;
-    if crate::hands::worktree_config_enabled(&listed, true) {
+    let listed =
+        crate::hands::ConfigListing::guard(&listed).map_err(|shape| StoreError::GitFailed {
+            args: vec!["config".into()],
+            stderr: shape.to_string(),
+        })?;
+    if listed.refuses_worktree_config() {
         return Ok(true);
     }
     Ok(!matches!(

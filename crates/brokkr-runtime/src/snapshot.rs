@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use brokkr_core::canonical::sha256_bytes;
-use brokkr_hands::hands::{classify_content_filters, ContentFilterCheck, GitPinTrust, GitPins};
+use brokkr_hands::hands::{
+    classify_content_filters, ConfigListing, ContentFilterCheck, GitPinTrust, GitPins,
+};
 use thiserror::Error;
 
 use crate::bundle::Bundle;
@@ -470,10 +472,14 @@ pub(crate) fn refuse_active_content_filters(
     let mut cmd = git();
     cmd.args(["config", "--show-scope", "--null", "--list"]);
     let stdout = git_stdout(cmd, "config")?;
-    if brokkr_hands::hands::worktree_config_enabled(&stdout, true) {
+    let listing =
+        ConfigListing::guard(&stdout).map_err(|shape| SnapshotError::HostConfigUnreadable {
+            detail: shape.to_string(),
+        })?;
+    if listing.refuses_worktree_config() {
         return Err(SnapshotError::WorktreeConfigEnabled);
     }
-    match classify_content_filters(&stdout) {
+    match classify_content_filters(&listing) {
         ContentFilterCheck::Clear => Ok(()),
         ContentFilterCheck::Refuse(key) => Err(SnapshotError::ContentFilterConfigured { key }),
         ContentFilterCheck::CheckAmbient(ambient) => match bound_ambient_filter(&git, &ambient)? {
@@ -583,7 +589,11 @@ fn refuse_bound_host_content_filters_with(
             detail: stderr_text(&out),
         });
     }
-    match classify_content_filters(&out.stdout) {
+    let listing =
+        ConfigListing::guard(&out.stdout).map_err(|shape| SnapshotError::HostConfigUnreadable {
+            detail: shape.to_string(),
+        })?;
+    match classify_content_filters(&listing) {
         ContentFilterCheck::Clear => Ok(()),
         ContentFilterCheck::Refuse(key) => Err(SnapshotError::ContentFilterConfigured { key }),
         ContentFilterCheck::CheckAmbient(ambient) => {

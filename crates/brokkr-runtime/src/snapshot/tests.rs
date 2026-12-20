@@ -1203,6 +1203,8 @@ fn verify_temp_dir_preserves_non_utf8_and_absolutizes_relative_roots() {
 
 #[test]
 fn classify_content_filters_handles_scopes_sentinels_and_non_utf8_keys() {
+    let classify_content_filters =
+        |bytes: &[u8]| classify_content_filters(&ConfigListing::guard(bytes).unwrap());
     assert_eq!(classify_content_filters(b""), ContentFilterCheck::Clear);
     assert_eq!(
         classify_content_filters(
