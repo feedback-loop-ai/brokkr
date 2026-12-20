@@ -322,10 +322,10 @@ fn pin_error_evidence(error: GitPinError) -> String {
             &cause,
             diagnostic.as_deref(),
         ),
+        GitPinError::Arm(refusal) => tree::encode_arm_refused(&refusal),
         GitPinError::PrimaryCommonDir { .. }
         | GitPinError::WorktreeConfigEnabled { .. }
         | GitPinError::UnresolvableEntry { .. }
-        | GitPinError::Arm(_)
         | GitPinError::Io { .. } => tree::encode_tree_unreadable(tree::Unreadable::End),
     }
 }

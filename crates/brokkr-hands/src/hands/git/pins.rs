@@ -10,6 +10,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::ask::{RouteQuestion, Routes};
 use super::direction::DirectionManifest;
 use super::env::{EngineReadEnv, GitEnvironment, ObservedEnv};
 use super::refusal::{EntryCause, GitPinError};
@@ -91,8 +92,7 @@ impl GitPins {
     /// wrapper so Git itself still answers "not a repository".
     pub fn resolve(repo: &Path, trust: GitPinTrust) -> Result<Self, GitPinError> {
         let git = GitEnvironment::capture();
-        let isolated = EngineReadEnv(&git.inherited);
-        Self::resolve_with(repo, trust, |_| isolated.command(&git.program))
+        Self::resolve_with(repo, trust, &git, None)
     }
 
     /// Judge inherited direction before inspecting any checkout entry.
@@ -102,13 +102,7 @@ impl GitPins {
         git: &GitEnvironment,
     ) -> Result<Self, GitPinError> {
         let observed = ObservedEnv::judge(&git.inherited)?;
-        let mut pins = Self::resolve_with(repo, trust, |ceiling| {
-            let mut command = observed.command(&git.program);
-            if let Some(parent) = ceiling {
-                pin_unresolved_ceiling(&mut command, parent);
-            }
-            command
-        })?;
+        let mut pins = Self::resolve_with(repo, trust, git, Some(&observed))?;
         pins.arm_direction_in(git)?;
         Ok(pins)
     }
@@ -116,26 +110,34 @@ impl GitPins {
     fn resolve_with(
         repo: &Path,
         trust: GitPinTrust,
-        command: impl Fn(Option<&Path>) -> Command,
+        git: &GitEnvironment,
+        observed: Option<&ObservedEnv<'_>>,
     ) -> Result<Self, GitPinError> {
         let Some(expected) = expected_checkout(repo)? else {
             return Ok(Self::unresolved(repo, trust));
         };
-        // Discover up to the enclosing checkout so Git can report its own
-        // refusal (for example dubious ownership), but never past it into an
-        // enclosing repository.
+        let routes = observed.map(|observed| Routes {
+            git,
+            observed,
+            entry: &expected.toplevel,
+            trust,
+        });
         let ceiling = expected.toplevel.parent().map(Path::to_path_buf);
-        let ask = |question: &str| {
+        let ask = |question: RouteQuestion, flag: &str| {
+            if let Some(routes) = &routes {
+                return routes.directory(question).map(Some);
+            }
+            let command = EngineReadEnv(&git.inherited).command(&git.program);
             let out = discovery_output(
-                command(ceiling.as_deref()),
+                command,
                 repo,
                 trust,
-                &["rev-parse", "--path-format=absolute", question],
+                &["rev-parse", "--path-format=absolute", flag],
             );
-            out.and_then(|out| super::parse_git_directory(&out.stdout))
+            Ok(out.and_then(|out| super::parse_git_directory(&out.stdout)))
         };
-        let git_dir = ask("--git-dir");
-        let common_dir = ask("--git-common-dir");
+        let git_dir = ask(RouteQuestion::GitDir, "--git-dir")?;
+        let common_dir = ask(RouteQuestion::CommonDir, "--git-common-dir")?;
         let (Some(git_dir), Some(common_dir)) = (git_dir, common_dir) else {
             return Ok(Self::unresolved_with_ceiling(repo, ceiling, trust));
         };
@@ -144,11 +146,17 @@ impl GitPins {
         {
             return Err(GitPinError::entry(repo, EntryCause::DirectoryMismatch));
         }
-        let worktree = match ask("--show-toplevel") {
-            Some(top) if same_canonical(&top, &expected.toplevel) => Some(expected.toplevel),
+        let worktree = match ask(RouteQuestion::Toplevel, "--show-toplevel")? {
+            Some(top) if same_canonical(&top, &expected.toplevel) => {
+                Some(expected.toplevel.clone())
+            }
             Some(_) => return Err(GitPinError::entry(repo, EntryCause::WorktreeMismatch)),
             None => None,
         };
+        if let Some(routes) = routes {
+            routes.check_operated(&expected.common_dir)?;
+            routes.check_report()?;
+        }
         let dirs = (canonical_or(&git_dir), canonical_or(&common_dir));
         Ok(Self {
             cwd: repo.to_path_buf(),
@@ -322,7 +330,7 @@ fn unresolved_ceiling(cwd: &Path) -> Option<PathBuf> {
 /// boundary if the layout changes after resolution. `GIT_CEILING_DIRECTORIES`
 /// splits on ':', so a path containing one cannot be spelled losslessly; no
 /// truncated ceiling is set there.
-fn pin_unresolved_ceiling(cmd: &mut Command, ceiling: &Path) {
+pub(super) fn pin_unresolved_ceiling(cmd: &mut Command, ceiling: &Path) {
     if !ceiling.as_os_str().as_encoded_bytes().contains(&b':') {
         cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
     }

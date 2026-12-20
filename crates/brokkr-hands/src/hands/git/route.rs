@@ -20,7 +20,7 @@ impl SpelledPath {
         Self(path.as_os_str().to_owned())
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         Path::new(&self.0)
     }
 }

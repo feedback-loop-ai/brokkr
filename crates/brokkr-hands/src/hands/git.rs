@@ -26,7 +26,10 @@ mod refusal;
 pub(in crate::hands) mod route;
 pub use answers::{AnswerShape, ConfigListing, IndexStage};
 pub(in crate::hands) use ask::{config_file_enables_worktree_config, Listing};
-pub use ask::{guard_listing, DataQuestion, EngineQuestion, ExitStatusKind, Unanswered};
+pub use ask::{
+    guard_listing, DataQuestion, EngineQuestion, ExitStatusKind, Question, RouteQuestion,
+    Unanswered,
+};
 pub use env::GitEnvironment;
 pub use filter::{classify_content_filters, ContentFilterCheck};
 pub(in crate::hands) use nested::{

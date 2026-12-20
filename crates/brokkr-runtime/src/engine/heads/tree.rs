@@ -9,7 +9,9 @@ use std::process::Command;
 
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_moved_head;
-use brokkr_hands::hands::{DataQuestion, EngineQuestion, Unanswered};
+use brokkr_hands::hands::{
+    ArmRefusal, CanonicalPath, DataQuestion, EngineQuestion, Question, Unanswered,
+};
 use serde::Serialize;
 
 use super::super::worktree::{command_from_pins, resolve_pins, GitTrust};
@@ -377,7 +379,7 @@ pub(crate) enum Unreadable {
 
 #[derive(Serialize)]
 pub(crate) struct QuestionEvidence<'a> {
-    question: EngineQuestion,
+    question: Question,
     outcome: &'a Unanswered,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic: Option<&'a str>,
@@ -385,7 +387,63 @@ pub(crate) struct QuestionEvidence<'a> {
 
 #[derive(Serialize)]
 #[serde(untagged)]
+pub(crate) enum RefusalLocation<'a> {
+    Path(#[serde(serialize_with = "serialize_path")] &'a CanonicalPath),
+    Variable { variable: &'a str },
+}
+
+fn serialize_path<S: serde::Serializer>(
+    path: &CanonicalPath,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&show(path.as_path().as_os_str().as_bytes()))
+}
+
+#[derive(Serialize)]
+pub(crate) struct ArmCause<'a> {
+    refusal: u8,
+    #[serde(flatten)]
+    question: Option<QuestionEvidence<'a>>,
+}
+
+pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> String {
+    let (arm_refused, refusal, question) = match reason {
+        ArmRefusal::InvalidNestedEntry { path } => (RefusalLocation::Path(path), 1, None),
+        ArmRefusal::Environment { variable, .. } => (
+            RefusalLocation::Variable {
+                variable: variable.name(),
+            },
+            7,
+            None,
+        ),
+        ArmRefusal::Question {
+            repository,
+            question,
+            cause,
+            diagnostic,
+        } => (
+            RefusalLocation::Path(repository),
+            10,
+            Some(QuestionEvidence {
+                question: question.clone(),
+                outcome: cause,
+                diagnostic: diagnostic.as_deref(),
+            }),
+        ),
+    };
+    encode(&TreeEvidence::ArmRefused {
+        arm_refused,
+        cause: ArmCause { refusal, question },
+    })
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
 pub(crate) enum TreeEvidence<'a> {
+    ArmRefused {
+        arm_refused: RefusalLocation<'a>,
+        cause: ArmCause<'a>,
+    },
     CloseQuestion {
         close_question: String,
         cause: QuestionEvidence<'a>,
@@ -421,7 +479,7 @@ pub(super) fn encode_close_question(
     encode(&TreeEvidence::CloseQuestion {
         close_question: show(repository.as_os_str().as_bytes()),
         cause: QuestionEvidence {
-            question: EngineQuestion::Data(question),
+            question: Question::Engine(EngineQuestion::Data(question)),
             outcome,
             diagnostic,
         },

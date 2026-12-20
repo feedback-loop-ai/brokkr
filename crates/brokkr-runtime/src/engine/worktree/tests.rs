@@ -1538,16 +1538,16 @@ fn unpinnable_entry_refuses_and_unborn_repository_still_pins() {
     );
     let sub = corrupt.join("sub");
     std::fs::create_dir(&sub).unwrap();
-    assert_eq!(
-        arm_checkout_pin(&corrupt, GitTrust::Ownership),
-        Err(ArmCheckoutError::Refused),
-        "a corrupt repository's own arm must refuse"
-    );
-    assert_eq!(
-        arm_checkout_pin(&sub, GitTrust::Ownership),
-        Err(ArmCheckoutError::Refused),
-        "a subdirectory under a corrupt `.git` entry must refuse, never arm unchecked"
-    );
+    use brokkr_hands::hands::{ArmRefusal, ExitStatusKind, Question, RouteQuestion, Unanswered};
+    for start in [&corrupt, &sub] {
+        assert!(matches!(
+            arm_checkout_pin(start, GitTrust::Ownership),
+            Err(ArmCheckoutError::Pin(GitPinError::Arm(ArmRefusal::Question {
+                repository, question: Question::Route(RouteQuestion::GitDir),
+                cause: Unanswered::Failed(ExitStatusKind::Code(128)), diagnostic: Some(_)
+            }))) if repository.as_path() == corrupt.canonicalize().unwrap()
+        ));
+    }
     let plain = dir.path().join("plain");
     std::fs::create_dir(&plain).unwrap();
     assert_eq!(
