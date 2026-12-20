@@ -2,7 +2,7 @@
 
 use super::super::answers::{ConfigEntry, ConfigSource, ConfigValue};
 use super::super::corpus::observe::{Observation, Plain, Probe};
-use super::super::corpus::{observation, write, Hooks, Include, Layout, Ordinary, Route};
+use super::super::corpus::{observation, write, Fixture, Hooks, Include, Layout, Ordinary, Route};
 use super::super::ConfigListing;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -128,7 +128,6 @@ fn conditional_include_selects_the_feature_hook_only_after_switch() {
 #[test]
 fn command_scope_preserves_subsections_and_pins_the_effective_monitor() {
     use super::super::answers::{ConfigOrigin, ListedScope};
-    use super::super::corpus::Fixture;
     use super::super::env::{EngineReadEnv, ObservedEnv};
     use super::super::GitEnvironment;
 
@@ -395,12 +394,7 @@ fn failed_line(out: &std::process::Output, partial: bool) -> &str {
         .unwrap()
 }
 
-fn bad_index_control(
-    f: &super::super::corpus::Fixture,
-    top: &Path,
-    git: &Path,
-    questions: &[&[&str]],
-) {
+fn bad_index_control(f: &Fixture, top: &Path, git: &Path, questions: &[&[&str]]) {
     let index = git.join("index");
     assert_eq!(image(&index).1, b"bad");
     for question in questions {
@@ -410,7 +404,7 @@ fn bad_index_control(
             .arg(git)
             .arg("--work-tree")
             .arg(top);
-        let output = super::super::corpus::Fixture::output_command(cmd, question);
+        let output = Fixture::output_command(cmd, question);
         let line = failed_line(&output, false);
         assert!(
             line.contains(index.to_str().unwrap()),
@@ -949,11 +943,11 @@ fn command_includes_without_a_file_base_only_list_while_inactive() {
     }
 }
 
-fn probe_start(f: &super::super::corpus::Fixture, start: &Path, expected: Option<&Path>) {
+fn probe_start(f: &Fixture, start: &Path, expected: Option<&Path>) {
     for args in [ABS_GIT, &["status", "--porcelain"]] {
         let mut cmd = f.command(&f.root);
         cmd.arg("-C").arg(start);
-        let out = super::super::corpus::Fixture::output_command(cmd, args);
+        let out = Fixture::output_command(cmd, args);
         if let Some(dir) = expected {
             assert_eq!(out.status.code(), Some(0), "{start:?} {args:?}");
             if args == ABS_GIT {
@@ -1400,4 +1394,402 @@ fn sparse_clone_reads_the_included_template_worktree_entry() {
             "{list:?}"
         );
     }
+}
+
+#[test]
+fn newline_and_nul_framing_keeps_the_whole_path() {
+    use super::super::answers::{Ignored, IndexStage, Worktree, WorktreeList};
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let top = f.root.join("two\nlines");
+    fs::rename(&f.repo, &top).unwrap();
+    let dir = top.join(".git");
+    let single = f.output(&top, ABS_GIT);
+    assert_eq!(single.status.code(), Some(0));
+    assert_eq!(single.stdout, format!("{}\n", dir.display()).as_bytes());
+    assert_eq!(
+        super::super::answers::directory(&single.stdout).unwrap(),
+        dir
+    );
+    let combined = f.run(
+        &top,
+        &[
+            "rev-parse",
+            "-z",
+            "--absolute-git-dir",
+            "--git-common-dir",
+            "--show-toplevel",
+        ],
+    );
+    assert_eq!(
+        combined,
+        format!("-z\n{}\n.git\n{}\n", dir.display(), top.display())
+    );
+    assert_eq!(
+        f.run(&top, &["rev-parse", "--git-path", "hooks"]),
+        ".git/hooks\n"
+    );
+    for command in [
+        &["version", "-z"][..],
+        &["count-objects", "-v", "-z"],
+        &["var", "-z"],
+    ] {
+        let out = f.output(&top, command);
+        assert_eq!(out.status.code(), Some(129), "{command:?}");
+        assert!(out.stdout.is_empty());
+    }
+    let raw = f.output(&top, &["worktree", "list", "--porcelain", "-z"]);
+    assert_eq!(raw.status.code(), Some(0));
+    assert!(raw.stdout.ends_with(b"branch refs/heads/main\0\0"));
+    assert_eq!(
+        WorktreeList::parse(&raw.stdout).unwrap().0,
+        [Worktree {
+            path: top.clone(),
+            bare: false
+        }]
+    );
+    write(top.join("tracked\nfile"), "file\n");
+    write(top.join(".gitignore"), "ignored*\n");
+    write(top.join("ignored\nfile"), "ignored\n");
+    f.run(&top, &["add", "tracked\nfile"]);
+    let stage = f.output(&top, STAGE);
+    assert_eq!(stage.status.code(), Some(0));
+    assert!(stage.stdout.ends_with(b"\ttracked\nfile\0"));
+    assert!(IndexStage::parse(&stage.stdout)
+        .unwrap()
+        .tracked
+        .contains(b"tracked\nfile".as_slice()));
+    let ignored = f.output(&top, IGNORED);
+    assert_eq!(ignored.status.code(), Some(0));
+    assert_eq!(ignored.stdout, b"ignored\nfile\0");
+    assert_eq!(
+        Ignored::parse(&ignored.stdout).unwrap().0,
+        std::collections::BTreeSet::from([b"ignored\nfile".to_vec()])
+    );
+}
+
+#[test]
+fn alternates_accept_git_quoting_and_follow_the_object_link() {
+    let f = Layout::Route(Route::PrimaryStoreLink).build();
+    let info = f.repo.join(".git/objects/info/alternates");
+    let first = f.root.join("mir\"é");
+    let second = f.root.join("another");
+    for dir in [&first, &second] {
+        f.run(&f.repo, &["init", "--template=", dir.to_str().unwrap()]);
+    }
+    let first = first.join(".git/objects");
+    let second = second.join(".git/objects");
+    let quote = format!("\"{}/mir\\\"\\303\\251/.git/objects\"", f.root.display());
+    write(
+        &info,
+        format!("{}\n{}\n", first.display(), second.display()),
+    );
+    let raw = f.run(&f.repo, &["count-objects", "-v"]);
+    assert!(
+        raw.lines()
+            .any(|line| line == format!("alternate: {quote}")),
+        "{raw}"
+    );
+    write(&info, format!("{quote}\n{}\n", second.display()));
+    let control = Plain::at(&f, &f.repo);
+    control.check(
+        Probe::CountObjects,
+        Observation::Alternates(vec![first, second]),
+    );
+}
+
+#[test]
+fn reference_requires_its_mirror_until_repacked_and_detached() {
+    let mut f = Layout::Route(Route::Reference).build();
+    let mirror = f.root.join("mirror");
+    // Item 56 requires no objects of our own. A local clone can hardlink them.
+    f.run(
+        &f.root,
+        &[
+            "clone",
+            "--no-local",
+            "--reference",
+            "mirror",
+            "R",
+            "borrower",
+        ],
+    );
+    f.repo = f.root.join("borrower");
+    let counts = f.run(&f.repo, &["count-objects", "-v"]);
+    for key in ["count: 0", "in-pack: 0"] {
+        assert!(counts.lines().any(|line| line == key), "{counts}");
+    }
+    let hidden = f.root.join("hidden");
+    let alt = f.repo.join(".git/objects/info/alternates");
+    Plain::at(&f, &f.repo).check(
+        Probe::CountObjects,
+        Observation::Alternates(vec![mirror.join("objects")]),
+    );
+    for detached in [false, true] {
+        if detached {
+            fs::rename(&hidden, &mirror).unwrap();
+            f.run(&f.repo, &["repack", "-a", "-d"]);
+            fs::remove_file(&alt).unwrap();
+        }
+        fs::rename(&mirror, &hidden).unwrap();
+        for args in [
+            &["status"][..],
+            &["commit", "--allow-empty", "-m", "fixture"],
+        ] {
+            let out = f.output(&f.repo, args);
+            assert_eq!(
+                out.status.code(),
+                Some(if detached { 0 } else { 128 }),
+                "{args:?} {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_common_directory_is_followed_once_even_when_it_names_another() {
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let first = f.repo.join(".git");
+    for name in ["B", "C"] {
+        f.run(&f.root, &["init", "--bare", "--template=", name]);
+    }
+    write(first.join("commondir"), "../../B\n");
+    write(f.root.join("B/commondir"), "../C\n");
+    let out = f.run(
+        &f.repo,
+        &[
+            "--git-dir=.git",
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+    );
+    assert_eq!(out, format!("{}/B\n", f.root.display()));
+}
+
+#[test]
+fn ignored_directories_and_symlinks_are_listed_by_the_owning_region() {
+    use super::super::answers::Ignored;
+    let f = Layout::Route(Route::DirectoryLinks).build();
+    let lib = f.repo.join("lib");
+    write(f.repo.join("untracked/.gitignore"), "*\n");
+    write(f.repo.join("untracked/data"), "file\n");
+    write(f.repo.join(".gitignore"), "empty/\nalias2\n");
+    std::os::unix::fs::symlink("src", f.repo.join("alias2")).unwrap();
+    let ignored = |cwd: &Path, args: &[&str]| {
+        let out = f.output(cwd, args);
+        assert_eq!(out.status.code(), Some(0));
+        Ignored::parse(&out.stdout).unwrap().0
+    };
+    let expected = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.as_bytes().to_vec())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let top = ignored(&f.repo, IGNORED);
+    assert_eq!(
+        top,
+        expected(&[
+            "alias2",
+            "by-excludes",
+            "empty",
+            "untracked",
+            "untracked/.gitignore",
+            "untracked/data"
+        ])
+    );
+    assert_eq!(ignored(&lib, IGNORED), expected(&["build"]));
+    let nonempty = [IGNORED, &["--no-empty-directory"]].concat();
+    assert_eq!(
+        ignored(&f.repo, &nonempty),
+        expected(&["alias2", "untracked"])
+    );
+    let stage = f.output(&f.repo, STAGE);
+    assert_eq!(stage.status.code(), Some(0));
+    let stage = super::super::IndexStage::parse(&stage.stdout).unwrap();
+    assert_eq!(stage.gitlinks, expected(&["lib"]));
+    assert!(!stage.tracked.iter().any(|path| path.starts_with(b"lib/")));
+}
+
+fn global_locations(f: &Fixture, locations: &[&Path]) {
+    use super::super::answers::{global_paths, GitVersion};
+    let version = f.run(&f.root, &["version"]);
+    if !GitVersion::parse(version.as_bytes())
+        .unwrap()
+        .reports_global()
+    {
+        eprintln!("Skipping git var GIT_CONFIG_GLOBAL on {version}");
+        return;
+    }
+    let out = f.output(&f.repo, &["var", "GIT_CONFIG_GLOBAL"]);
+    assert_eq!(out.status.code(), Some(i32::from(locations.is_empty())));
+    assert_eq!(global_paths(&out.stdout).unwrap(), locations);
+}
+
+fn markers(f: &Fixture) -> Vec<ConfigValue> {
+    let report = Plain::at(f, &f.repo).listing(Probe::Scoped);
+    values(&report, "fixture.observation")
+}
+
+#[test]
+fn global_locations_track_creation_absence_and_literal_tildes() {
+    use super::super::corpus::Environment;
+    use std::ffi::OsStr;
+    let mut f = Layout::Route(Route::Environment(Environment::HomeTilde)).build();
+    let home = f.root.join("home/~");
+    let file = home.join(".gitconfig");
+    let default = home.join(".config/git/config");
+    global_locations(&f, &[&default, &file]);
+    assert!(markers(&f).is_empty());
+    write(&file, observation("literal"));
+    assert_eq!(markers(&f), [explicit("literal")]);
+    let xdg = f.root.join("xdg");
+    let other = xdg.join("git/config");
+    write(&other, observation("xdg"));
+    f.set("XDG_CONFIG_HOME", &xdg);
+    global_locations(&f, &[&other, &file]);
+    assert_eq!(markers(&f), [explicit("xdg"), explicit("literal")]);
+    f.set("GIT_CONFIG_GLOBAL", "");
+    global_locations(&f, &[]);
+    assert!(markers(&f).is_empty());
+    f.run(&f.repo, &["status"]);
+    f.env.remove(OsStr::new("GIT_CONFIG_GLOBAL"));
+    f.env.remove(OsStr::new("HOME"));
+    global_locations(&f, &[&other]);
+    assert_eq!(markers(&f), [explicit("xdg")]);
+    f.env.remove(OsStr::new("XDG_CONFIG_HOME"));
+    global_locations(&f, &[]);
+    assert!(markers(&f).is_empty());
+    f.run(&f.repo, &["status"]);
+}
+
+#[test]
+fn system_and_global_dot_dot_have_different_bases() {
+    let mut f = Layout::Ordinary(Ordinary::Plain).build();
+    fs::create_dir_all(f.root.join("target/b")).unwrap();
+    std::os::unix::fs::symlink("target/b", f.root.join("link")).unwrap();
+    let spelling = f.root.join("link/../cfg");
+    let lexical = f.root.join("cfg");
+    write(&lexical, observation("lexical"));
+    write(f.root.join("target/cfg"), observation("physical"));
+    f.set("GIT_CONFIG_GLOBAL", &spelling);
+    f.set("GIT_CONFIG_SYSTEM", &spelling);
+    global_locations(&f, &[&lexical]);
+    for value in ["0", "false", ""] {
+        f.set("GIT_CONFIG_NOSYSTEM", value);
+        assert_eq!(markers(&f), [explicit("lexical"), explicit("physical")]);
+    }
+    for value in ["1", "yes", "2", "0x1"] {
+        f.set("GIT_CONFIG_NOSYSTEM", value);
+        assert_eq!(markers(&f), [explicit("physical")]);
+    }
+    f.set("GIT_CONFIG_NOSYSTEM", "maybe");
+    let out = f.output(&f.repo, REPORT);
+    assert_eq!(out.status.code(), Some(128));
+}
+
+#[test]
+fn relative_global_paths_are_literal_at_each_start() {
+    let mut f = Layout::Ordinary(Ordinary::Plain).build();
+    f.set("GIT_CONFIG_GLOBAL", "~/relative.cfg");
+    write(f.root.join("home/relative.cfg"), observation("expanded"));
+    for (start, value) in [(&f.root, "outer"), (&f.repo, "inner")] {
+        write(start.join("~/relative.cfg"), observation(value));
+        let list = Plain::at(&f, start).listing(Probe::Scoped);
+        assert_eq!(values(&list, "fixture.observation"), [explicit(value)]);
+    }
+}
+
+#[test]
+fn file_and_command_include_rows_keep_their_distinct_origins() {
+    use super::super::answers::{ConfigOrigin, ListedScope};
+    use super::super::corpus::Environment;
+    use super::super::route::SpelledPath;
+    let f = Layout::Route(Route::Environment(Environment::Command)).build();
+    let included = f.root.join("home/inc");
+    let report = Plain::at(&f, &f.repo).listing(Probe::Scoped);
+    let command = |origin, key: &str, value| ConfigEntry {
+        source: ConfigSource::Report(ListedScope::Command, origin),
+        key: key.as_bytes().to_vec(),
+        value,
+    };
+    assert!(report.0.ends_with(&[
+        command(
+            ConfigOrigin::CommandLine,
+            "include.path",
+            explicit(included.to_str().unwrap())
+        ),
+        command(
+            ConfigOrigin::File(SpelledPath::observed(&included)),
+            "fixture.observation",
+            explicit("command")
+        ),
+    ]));
+}
+
+#[test]
+fn file_queries_and_data_queries_wait_for_each_fifo() {
+    use super::super::corpus::Refusal;
+    use std::os::unix::net::UnixListener;
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let fifo = f.repo.join("settings");
+    let file = [
+        "config",
+        "--file",
+        "settings",
+        "--no-includes",
+        "--list",
+        "-z",
+    ];
+    for (args, code) in [
+        (&file, 128),
+        (
+            &[
+                "config",
+                "--file",
+                "/dev/null",
+                "--no-includes",
+                "--list",
+                "-z",
+            ],
+            0,
+        ),
+    ] {
+        assert_eq!(f.output(&f.repo, args).status.code(), Some(code));
+    }
+    fs::create_dir(&fifo).unwrap();
+    assert_eq!(f.output(&f.repo, &file).status.code(), Some(128));
+    fs::remove_dir(&fifo).unwrap();
+    let listener = UnixListener::bind(&fifo).unwrap();
+    assert_eq!(f.output(&f.repo, &file).status.code(), Some(128));
+    drop(listener);
+    fs::remove_file(&fifo).unwrap();
+    f.config("include.path", "../settings");
+    let wait = |f: &Fixture, args: &[&str]| {
+        use brokkr_protocol::process::Launched;
+        use std::time::{Duration, Instant};
+        let mut command = f.command(&f.repo);
+        command
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let git = Launched::spawn(&mut command).unwrap();
+        let start = Instant::now();
+        while !git.exited() && start.elapsed() < Duration::from_millis(500) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let status = git.end().unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{args:?} {status}");
+    };
+    let make_fifo =
+        |path: &Path| rustix::fs::mkfifoat(rustix::fs::CWD, path, rustix::fs::Mode::RUSR).unwrap();
+    make_fifo(&fifo);
+    wait(&f, &file);
+    wait(&f, STAGE);
+    fs::remove_file(&fifo).unwrap();
+    make_fifo(&f.repo.join(".gitignore"));
+    wait(&f, IGNORED);
+    wait(&Layout::Refusal(Refusal::FifoIndex).build(), STAGE);
 }

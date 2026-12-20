@@ -1259,6 +1259,40 @@ initially reported cloned_ref_to_slice_refs. After std::slice::from_ref
 it finished. `bash quality/ratchet.sh files` reported file size holds,
 `cargo fmt --all -- --check` and `git diff --check` had no diff.
 
+### Group 2 host controls for framing, object stores and locations
+
+Under umask 022, `cargo test --offline --locked -p brokkr-hands --lib -- hands::git::tests::git_behaviour --test-threads=2`
+first gave 34 passed, two failed. The ignored listing included
+untracked/.gitignore and untracked/data alongside untracked itself.
+The ordinary local reference clone still returned 0 for status despite
+"unable to normalize alternate object path". Item 56 requires zero
+objects in the borrower. A separate clone with --no-local --reference
+had count and in-pack both zero. Against that control status and commit
+gave 128 without the mirror and 0 after repack and detaching. The
+repeat with the full ignored set and the separate borrower gave 36
+passed. Adding the location and FIFO controls gave 41 passed and an
+unused_mut warning on Launched. Removed mut. The first five mutations
+below under --nocapture gave 31 passed and 5 failed, and the last five
+gave 35 passed and 6 failed including the earlier command order test.
+After exit trap restoration all 41 passed.
+
+| Test | Removed behaviour and observed failure |
+| --- | --- |
+| `a_common_directory_is_followed_once_even_when_it_names_another` | Start at the second link destination. C instead of B. |
+| `alternates_accept_git_quoting_and_follow_the_object_link` | Bypass C decoding. UnknownLine. |
+| `ignored_directories_and_symlinks_are_listed_by_the_owning_region` | Retain directory slash. Extra 47 at the end of directory bytes. |
+| `newline_and_nul_framing_keeps_the_whole_path` | Take first line. Path stopped after two. |
+| `reference_requires_its_mirror_until_repacked_and_detached` | Drop --no-local. Zero-object assertion failed. |
+| `file_and_command_include_rows_keep_their_distinct_origins` | Treat command as a file. Ordered suffix failed. |
+| `file_queries_and_data_queries_wait_for_each_fifo` | Use a regular settings file. Exit 0 instead of signal 9. |
+| `global_locations_track_creation_absence_and_literal_tildes` | Use HOME for XDG. First path had home/~/git/config instead of xdg/git/config. |
+| `relative_global_paths_are_literal_at_each_start` | Expand tilde. Got expanded instead of outer. |
+| `system_and_global_dot_dot_have_different_bases` | Substitute the null device for the system location. Missing lexical row. |
+
+`git diff --check` gave no diff, `bash quality/ratchet.sh files` reported
+file size holds and `cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings`
+finished.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git
