@@ -8,6 +8,8 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
+mod creation;
+
 #[test]
 fn same_hooks_base_and_later_value_do_not_hide_earlier_changes() {
     let f = Layout::Ordinary(Ordinary::Plain).build();
