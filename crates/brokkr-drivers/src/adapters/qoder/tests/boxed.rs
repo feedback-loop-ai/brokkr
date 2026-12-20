@@ -559,3 +559,44 @@ fn a_boxed_users_blocks_other_than_a_text_result_show_no_lost_server() {
     });
     assert_eq!(breach_of(&lost_turn), Some(Breach::Lost));
 }
+
+/// Boxed row-type and block-field shape guards: a row without a string
+/// `type`, a `tool_use` block with a non-string `input.toolName`, and a
+/// `tool_result` block with a non-boolean `is_error` all breach as
+/// `Unshaped`; an unknown row `type` passes over cleanly.
+#[test]
+fn boxed_row_type_and_block_field_shape_guards() {
+    let hands = boxed();
+    let mut shown = super::super::hands::Shown::default();
+    assert_eq!(
+        hands.check(json!({}).as_object().unwrap(), &mut shown),
+        Err(Breach::Unshaped)
+    );
+    assert_eq!(
+        hands.check(json!({"type": "progress"}).as_object().unwrap(), &mut shown),
+        Ok(())
+    );
+
+    let recorded = record("box-engine-workspace-tool.ndjson");
+    let bad_tool_name = with_rows(&recorded, "assistant", |row| {
+        row["message"]["content"] = json!([{
+            "type": "tool_use",
+            "id": "call_bad_tool_name",
+            "name": "mcp_call",
+            "input": {"toolName": 123}
+        }]);
+        true
+    });
+    assert_eq!(breach_of(&bad_tool_name), Some(Breach::Unshaped));
+
+    let bad_is_error = with_rows(&recorded, "user", |row| {
+        row["message"]["content"] = json!([{
+            "type": "tool_result",
+            "tool_use_id": "call_ab049c44a92c4ea6a640590c",
+            "is_error": "yes",
+            "content": "ok"
+        }]);
+        true
+    });
+    assert_eq!(breach_of(&bad_is_error), Some(Breach::Unshaped));
+}
