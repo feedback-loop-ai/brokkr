@@ -1,0 +1,438 @@
+//! Disposable layouts shared by pins, engine and namespace tests (DD15).
+//! Builders specify paths before observation. No production resolver supplies
+//! expected destinations, and every copy owns a separate home and store.
+
+mod ordinary;
+mod refused;
+mod routes;
+
+pub use ordinary::{Hooks, Ordinary, Store};
+pub use refused::{
+    Bare, CommandValue, Encoding, Entry, Main, Refusal, Setting, Special, Template, Variable,
+};
+pub use routes::{
+    CopyTemplate, Environment, Held, Include, Intermediate, ModuleRoute, NestedKind, RelativeFile,
+    Route,
+};
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Layout {
+    Ordinary(Ordinary),
+    Route(Route),
+    Refusal(Refusal),
+}
+
+/// F is canonical even where the system temporary directory has an alias.
+/// R may be a linked worktree, submodule or separate checkout within F.
+pub struct Fixture {
+    _owner: tempfile::TempDir,
+    pub root: PathBuf,
+    pub repo: PathBuf,
+    pub env: BTreeMap<OsString, OsString>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let owner = tempfile::tempdir().unwrap();
+        let root = owner.path().canonicalize().unwrap();
+        let home = root.join("home");
+        fs::create_dir(&home).unwrap();
+        let env = [
+            ("HOME", home.into_os_string()),
+            ("GIT_CONFIG_NOSYSTEM", "1".into()),
+            ("GIT_AUTHOR_NAME", "Fixture".into()),
+            ("GIT_AUTHOR_EMAIL", "fixture@example.invalid".into()),
+            ("GIT_COMMITTER_NAME", "Fixture".into()),
+            ("GIT_COMMITTER_EMAIL", "fixture@example.invalid".into()),
+            ("GIT_TERMINAL_PROMPT", "0".into()),
+            ("LC_ALL", "C".into()),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.into(), value))
+        .collect();
+        let fixture = Self {
+            _owner: owner,
+            repo: root.join("R"),
+            root,
+            env,
+        };
+        let discovery = fixture.output(&fixture.root, &["rev-parse", "--git-dir"]);
+        assert_eq!(
+            discovery.status.code(),
+            Some(128),
+            "fixture inside a repository"
+        );
+        fixture.init(&fixture.repo);
+        fixture
+    }
+
+    pub fn command(&self, cwd: &Path) -> Command {
+        let mut git = Command::new("git");
+        git.current_dir(cwd).env_clear().envs(&self.env);
+        git
+    }
+
+    /// Capture into regular files so a large answer cannot fill a pipe
+    /// while the parent watches the deadline.
+    pub fn output(&self, cwd: &Path, args: &[&str]) -> std::process::Output {
+        use std::io::{Read, Seek};
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+        let mut stdout = tempfile::tempfile().unwrap();
+        let mut stderr = tempfile::tempfile().unwrap();
+        let mut command = self.command(cwd);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(stdout.try_clone().unwrap())
+            .stderr(stderr.try_clone().unwrap());
+        let mut child = crate::process::spawned::spawn(&mut command).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= until {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("Git deadline at {cwd:?} for {args:?}");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let collect = |file: &mut fs::File| {
+            file.rewind().unwrap();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            bytes
+        };
+        std::process::Output {
+            status,
+            stdout: collect(&mut stdout),
+            stderr: collect(&mut stderr),
+        }
+    }
+
+    pub fn run(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = self.output(cwd, args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{cwd:?} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn git(&self, args: &[&str]) {
+        self.run(&self.repo, args);
+    }
+
+    fn init(&self, dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        self.run(dir, &["init", "--template=", "-b", "main"]);
+        write(dir.join("src/one"), "one\n");
+        self.run(dir, &["add", "src/one"]);
+        self.run(dir, &["commit", "-m", "initial"]);
+    }
+
+    fn track(&self, paths: &[&str]) {
+        let mut args = vec!["add", "--"];
+        args.extend(paths);
+        self.git(&args);
+        self.git(&["commit", "-m", "fixture"]);
+    }
+
+    fn config(&self, key: &str, value: &str) {
+        self.git(&["config", "--local", key, value]);
+    }
+
+    fn set(&mut self, key: &str, value: impl AsRef<OsStr>) {
+        self.env.insert(key.into(), value.as_ref().to_owned());
+    }
+
+    fn global(&self, content: &str) {
+        write(self.root.join("home/.gitconfig"), content);
+    }
+}
+
+fn name(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
+    let path = path.as_ref();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, data).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+fn link(target: impl AsRef<Path>, entry: impl AsRef<Path>) {
+    let entry = entry.as_ref();
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    symlink(target, entry).unwrap();
+}
+
+fn observation(value: &str) -> String {
+    format!("[fixture]\n\tobservation = {value}\n")
+}
+
+impl Layout {
+    pub const ALL: &'static [Self] = &[
+        Self::Ordinary(Ordinary::Plain),
+        Self::Ordinary(Ordinary::Module),
+        Self::Ordinary(Ordinary::ManyModules),
+        Self::Ordinary(Ordinary::Uninitialized),
+        Self::Ordinary(Ordinary::OutsideWorktree),
+        Self::Ordinary(Ordinary::Linked),
+        Self::Ordinary(Ordinary::LinkedModule),
+        Self::Ordinary(Ordinary::Shallow),
+        Self::Ordinary(Ordinary::Lfs { seeded: false }),
+        Self::Ordinary(Ordinary::Lfs { seeded: true }),
+        Self::Ordinary(Ordinary::Shared(Store::NewWorkdir)),
+        Self::Ordinary(Ordinary::Shared(Store::Classic)),
+        Self::Ordinary(Ordinary::Shared(Store::Current)),
+        Self::Ordinary(Ordinary::Hooks(Hooks::ExternalLink)),
+        Self::Ordinary(Ordinary::Hooks(Hooks::TrackedLink)),
+        Self::Ordinary(Ordinary::Hooks(Hooks::Absolute)),
+        Self::Ordinary(Ordinary::Hooks(Hooks::Relative)),
+        Self::Route(Route::Held {
+            module: Held::Lib,
+            hook: false,
+        }),
+        Self::Route(Route::Held {
+            module: Held::Lib,
+            hook: true,
+        }),
+        Self::Route(Route::Held {
+            module: Held::Vendor,
+            hook: false,
+        }),
+        Self::Route(Route::Held {
+            module: Held::Vendor,
+            hook: true,
+        }),
+        Self::Route(Route::Held {
+            module: Held::LinkedVendor,
+            hook: false,
+        }),
+        Self::Route(Route::Held {
+            module: Held::LinkedVendor,
+            hook: true,
+        }),
+        Self::Route(Route::ExternalMods),
+        Self::Route(Route::NestedKind(NestedKind::Nested)),
+        Self::Route(Route::NestedKind(NestedKind::ExternalNested)),
+        Self::Route(Route::NestedKind(NestedKind::ExternalObjects)),
+        Self::Route(Route::NestedKind(NestedKind::UnderObjects)),
+        Self::Route(Route::NestedKind(NestedKind::IgnoredLink)),
+        Self::Route(Route::NestedKind(NestedKind::IgnoredCommon)),
+        Self::Route(Route::Separate),
+        Self::Route(Route::BareLinked),
+        Self::Route(Route::ModuleRoute(ModuleRoute::OperatedModule)),
+        Self::Route(Route::ModuleRoute(ModuleRoute::WorktreeLink)),
+        Self::Route(Route::ModuleRoute(ModuleRoute::ModulesLink)),
+        Self::Route(Route::InfoLink),
+        Self::Route(Route::Intermediate(Intermediate::ConfiguredHooks)),
+        Self::Route(Route::Intermediate(Intermediate::DefaultHooks)),
+        Self::Route(Route::Intermediate(Intermediate::LinkedHooks)),
+        Self::Route(Route::Intermediate(Intermediate::TemplateLink)),
+        Self::Route(Route::Include(Include::TrackedInclude)),
+        Self::Route(Route::Include(Include::IncludeLink)),
+        Self::Route(Route::Include(Include::Conditional)),
+        Self::Route(Route::Include(Include::Optional)),
+        Self::Route(Route::Reference),
+        Self::Route(Route::SplitIndex),
+        Self::Route(Route::Environment(Environment::Global)),
+        Self::Route(Route::Environment(Environment::GlobalLink)),
+        Self::Route(Route::Environment(Environment::GlobalNull)),
+        Self::Route(Route::Environment(Environment::Command)),
+        Self::Route(Route::Environment(Environment::SystemAbsent)),
+        Self::Route(Route::Environment(Environment::SystemNull)),
+        Self::Route(Route::Environment(Environment::HomeTilde)),
+        Self::Route(Route::Environment(Environment::Unreadable)),
+        Self::Route(Route::BareTemplate),
+        Self::Route(Route::EmptyTemplate),
+        Self::Route(Route::CopyTemplate(CopyTemplate::Template)),
+        Self::Route(Route::CopyTemplate(CopyTemplate::TemplateTree)),
+        Self::Route(Route::CopyTemplate(CopyTemplate::TemplateInclude)),
+        Self::Route(Route::CopyTemplate(CopyTemplate::TemplateWorktree)),
+        Self::Route(Route::SparseRestored { update: false }),
+        Self::Route(Route::SparseRestored { update: true }),
+        Self::Route(Route::IncludedExtension),
+        Self::Route(Route::Stale { sibling: false }),
+        Self::Route(Route::Stale { sibling: true }),
+        Self::Route(Route::Relative { added: false }),
+        Self::Route(Route::Relative { added: true }),
+        Self::Route(Route::DirectoryLinks),
+        Self::Refusal(Refusal::Entry(Entry::EmptyDir)),
+        Self::Refusal(Refusal::Entry(Entry::EmptyFile)),
+        Self::Refusal(Refusal::Entry(Entry::Invalid)),
+        Self::Refusal(Refusal::Entry(Entry::Missing)),
+        Self::Refusal(Refusal::Entry(Entry::Loop)),
+        Self::Refusal(Refusal::Entry(Entry::Fifo)),
+        Self::Refusal(Refusal::Entry(Entry::MissingHead)),
+        Self::Refusal(Refusal::Alias),
+        Self::Refusal(Refusal::Bare(Bare::Root)),
+        Self::Refusal(Refusal::Bare(Bare::Below)),
+        Self::Refusal(Refusal::Bare(Bare::Between)),
+        Self::Refusal(Refusal::Bare(Bare::Walked)),
+        Self::Refusal(Refusal::Bare(Bare::Competing)),
+        Self::Refusal(Refusal::WrongTop),
+        Self::Refusal(Refusal::Main(Main::Inside)),
+        Self::Refusal(Refusal::Main(Main::Separate)),
+        Self::Refusal(Refusal::Main(Main::Configured)),
+        Self::Refusal(Refusal::InnerGitfile),
+        Self::Refusal(Refusal::InnerCommon),
+        Self::Refusal(Refusal::WalkedLink),
+        Self::Refusal(Refusal::WalkedCommon),
+        Self::Refusal(Refusal::Variable(Variable::GitDir)),
+        Self::Refusal(Refusal::Variable(Variable::EmptyDir)),
+        Self::Refusal(Refusal::Variable(Variable::WorkTree)),
+        Self::Refusal(Refusal::Variable(Variable::CommonDir)),
+        Self::Refusal(Refusal::Variable(Variable::Objects)),
+        Self::Refusal(Refusal::Variable(Variable::Alternates)),
+        Self::Refusal(Refusal::Variable(Variable::Template)),
+        Self::Refusal(Refusal::Variable(Variable::Relative)),
+        Self::Refusal(Refusal::Variable(Variable::Dot)),
+        Self::Refusal(Refusal::Variable(Variable::Parent)),
+        Self::Refusal(Refusal::Variable(Variable::Newline)),
+        Self::Refusal(Refusal::Variable(Variable::Both)),
+        Self::Refusal(Refusal::Setting(Setting::IncludePrefix)),
+        Self::Refusal(Refusal::Setting(Setting::IncludeUser)),
+        Self::Refusal(Refusal::Setting(Setting::IncludeMissingHome)),
+        Self::Refusal(Refusal::Setting(Setting::InactiveUser)),
+        Self::Refusal(Refusal::Setting(Setting::HooksPrefix)),
+        Self::Refusal(Refusal::Setting(Setting::HooksUser)),
+        Self::Refusal(Refusal::Setting(Setting::HooksOptional)),
+        Self::Refusal(Refusal::Setting(Setting::HooksEmpty { effective: true })),
+        Self::Refusal(Refusal::Setting(Setting::HooksEmpty { effective: false })),
+        Self::Refusal(Refusal::Setting(Setting::RelativeTemplate)),
+        Self::Refusal(Refusal::Setting(Setting::OptionalTemplate)),
+        Self::Refusal(Refusal::Setting(Setting::GlobalRelativeHooks)),
+        Self::Refusal(Refusal::Setting(Setting::HeldRelativeHooks)),
+        Self::Refusal(Refusal::Template(Template::Hooks)),
+        Self::Refusal(Refusal::Template(Template::Include)),
+        Self::Refusal(Refusal::Template(Template::Worktree)),
+        Self::Refusal(Refusal::Template(Template::HooksLink)),
+        Self::Refusal(Refusal::Template(Template::FileLink)),
+        Self::Refusal(Refusal::Template(Template::ObjectsLink)),
+        Self::Refusal(Refusal::Template(Template::Common)),
+        Self::Refusal(Refusal::Template(Template::Alternates)),
+        Self::Refusal(Refusal::Template(Template::Modules)),
+        Self::Refusal(Refusal::Template(Template::Worktrees)),
+        Self::Refusal(Refusal::Command(
+            Encoding::Pairs,
+            CommandValue::OptionalHooks,
+        )),
+        Self::Refusal(Refusal::Command(
+            Encoding::Pairs,
+            CommandValue::RelativeInclude { active: true },
+        )),
+        Self::Refusal(Refusal::Command(
+            Encoding::Pairs,
+            CommandValue::RelativeInclude { active: false },
+        )),
+        Self::Refusal(Refusal::Command(
+            Encoding::Parameters,
+            CommandValue::OptionalHooks,
+        )),
+        Self::Refusal(Refusal::Command(
+            Encoding::Parameters,
+            CommandValue::RelativeInclude { active: true },
+        )),
+        Self::Refusal(Refusal::Command(
+            Encoding::Parameters,
+            CommandValue::RelativeInclude { active: false },
+        )),
+        Self::Refusal(Refusal::FileInclude {
+            active: true,
+            bare: true,
+        }),
+        Self::Refusal(Refusal::FileInclude {
+            active: true,
+            bare: false,
+        }),
+        Self::Refusal(Refusal::FileInclude {
+            active: false,
+            bare: true,
+        }),
+        Self::Refusal(Refusal::FileInclude {
+            active: false,
+            bare: false,
+        }),
+        Self::Refusal(Refusal::Special(Special::Directory)),
+        Self::Refusal(Refusal::Special(Special::Socket)),
+        Self::Refusal(Refusal::Special(Special::Fifo)),
+        Self::Refusal(Refusal::TruncatedIndex),
+        Self::Refusal(Refusal::UnknownExtension),
+        Self::Refusal(Refusal::MissingGit),
+        Self::Refusal(Refusal::FifoIndex),
+        Self::Refusal(Refusal::ModuleBudget),
+        Self::Refusal(Refusal::Sparse { held: true }),
+        Self::Refusal(Refusal::Sparse { held: false }),
+        Self::Refusal(Refusal::NestedExtension),
+        Self::Refusal(Refusal::Masked { linked: true }),
+        Self::Refusal(Refusal::Masked { linked: false }),
+        Self::Route(Route::RelativeFile(RelativeFile::Gitfile)),
+        Self::Route(Route::RelativeFile(RelativeFile::Common)),
+        Self::Route(Route::RelativeFile(RelativeFile::Alternates)),
+        Self::Route(Route::RelativeFile(RelativeFile::Config)),
+        Self::Route(Route::Registered { sibling: true }),
+        Self::Route(Route::Registered { sibling: false }),
+        Self::Route(Route::Converging),
+        Self::Route(Route::Inactive(Special::Socket)),
+        Self::Route(Route::Inactive(Special::Fifo)),
+        Self::Route(Route::Inactive(Special::Directory)),
+        Self::Route(Route::AbsentInclude),
+        Self::Route(Route::DanglingGlobal),
+        Self::Route(Route::IncludeLoop),
+        Self::Route(Route::SharedOrdering),
+        Self::Route(Route::HooksSubdir),
+        Self::Route(Route::HooksGenerated),
+        Self::Route(Route::FsMonitor),
+        Self::Route(Route::Component { common: false }),
+        Self::Route(Route::Component { common: true }),
+        Self::Route(Route::NestedClone),
+        Self::Route(Route::ModuleEmptyTemplate),
+        Self::Route(Route::PrimaryStoreLink),
+        Self::Route(Route::MissingGlobal),
+        Self::Route(Route::InsideHooks),
+        Self::Route(Route::Ipc(Special::Socket)),
+        Self::Route(Route::Ipc(Special::Fifo)),
+    ];
+
+    pub fn build(self) -> Fixture {
+        let mut f = Fixture::new();
+        match self {
+            Self::Ordinary(case) => ordinary::build(&mut f, case),
+            Self::Route(case) => routes::build(&mut f, case),
+            Self::Refusal(case) => refused::build(&mut f, case),
+        }
+        f
+    }
+}
+
+#[test]
+fn supported_layouts_are_git_checkouts() {
+    let mut cases = std::collections::HashSet::new();
+    for &layout in Layout::ALL {
+        eprintln!("{layout:?}");
+        assert!(cases.insert(layout), "duplicate fixture {layout:?}");
+        let fixture = layout.build();
+        if !matches!(layout, Layout::Refusal(_)) {
+            fixture.git(&["status"]);
+            if layout == Layout::Route(Route::ExternalMods) {
+                let lib = fixture.repo.join("lib");
+                let selected = fixture.run(&lib, &["rev-parse", "--absolute-git-dir"]);
+                assert_eq!(selected.trim_end(), name(&fixture.root.join("old/lib")));
+            }
+        }
+    }
+}

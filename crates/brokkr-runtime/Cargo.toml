@@ -70,6 +70,7 @@ uuid = { workspace = true }
 time = { workspace = true }
 
 [dev-dependencies]
+brokkr-hands = { workspace = true, features = ["test-support"] }
 brokkr-store = { workspace = true, features = ["test-support"] }
 # The engine runs no driver's code (decision 0129 ruling 8): its tests read
 # the drivers' launches and serve them, so this edge is development-only,
