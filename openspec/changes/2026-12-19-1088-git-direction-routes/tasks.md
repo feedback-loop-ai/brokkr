@@ -246,6 +246,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
   Serves: CL1, CL2, CL6, MS2, MS4, CC2, CC5, CC6.
   - Evidence 2.4 (partial). Linux Git 2.53.0 passed the ten controls in evidence.md under Group 2 host controls for selection and configuration. Sharing these controls with the subsequent engine and namespace suites, the remaining MS2 behaviours and the complete ordered plans remain pending.
+  - Evidence 2.4 (continued). 21 passed with the DD27 question controls, stale parent checks, four relative bases, the external store and intermediate symlink cases in evidence.md under Group 2 host controls for failed questions and moved links. Remaining MS2 controls include framing, templates, sparse histories, discovery and the addition matrix.
 - [ ] 2.5 Commit group 2.
   - Check: `cargo fmt --all -- --check`, and `cargo clippy -p brokkr-hands --all-targets --all-features --locked -- -D warnings`.
   - After `Launched::end` changes, regenerate `quality/public-api/brokkr-protocol.txt` with the pinned tools, or name that file as pending under 11.4 (Q140).
