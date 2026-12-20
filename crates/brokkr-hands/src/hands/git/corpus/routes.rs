@@ -74,6 +74,7 @@ pub(super) fn build(f: &mut Fixture, case: Route) {
                 &["clone", "--separate-git-dir=store", "R", "separate"],
             );
             f.repo = f.root.join("separate");
+            f.gitfiles.insert(f.repo.clone(), f.root.join("store"));
         }
         BareLinked => bare_linked(f),
         ModuleRoute(kind) => module_route(f, kind),
@@ -204,6 +205,8 @@ fn external(f: &mut Fixture) {
     }
     write(f.repo.join("lib/.git"), "gitdir: ../mods/lib\n");
     link(f.root.join("old"), f.repo.join("mods"));
+    f.gitfiles
+        .insert(f.repo.join("lib"), f.root.join("old/lib"));
 }
 
 pub(super) fn nested(f: &mut Fixture, case: NestedKind) {
@@ -221,6 +224,7 @@ pub(super) fn nested(f: &mut Fixture, case: NestedKind) {
             let entry = f.repo.join("vendor/x/.git");
             fs::create_dir_all(f.repo.join("vendor")).unwrap();
             fs::rename(repo, entry.parent().unwrap()).unwrap();
+            f.gitfiles.insert(f.repo.join("vendor/x"), target.clone());
             write(entry, format!("gitdir: {}\n", target.display()));
             return;
         }
@@ -242,6 +246,7 @@ pub(super) fn nested(f: &mut Fixture, case: NestedKind) {
         write(git.join("HEAD"), fs::read(store.join("HEAD")).unwrap());
         write(git.join("commondir"), "../../hidden\n");
     } else if case == NestedKind::UnderObjects {
+        f.gitfiles.insert(repo, store);
         write(git, "gitdir: ../.git/objects/nested\n");
     } else {
         link(store, git);
@@ -548,6 +553,8 @@ fn bare_linked(f: &mut Fixture) {
     f.run(&f.root, &["clone", "--bare", "R", "bare"]);
     f.run(&f.root, &["--git-dir=bare", "worktree", "add", "linked"]);
     f.repo = f.root.join("linked");
+    f.gitfiles
+        .insert(f.repo.clone(), f.root.join("bare/worktrees/linked"));
 }
 
 fn restored(f: &mut Fixture, update: bool) {
@@ -581,6 +588,7 @@ fn relative_file(f: &mut Fixture, kind: RelativeFile) {
             fs::remove_file(&git).unwrap();
             write(f.repo.join("d1/d2/gf"), "gitdir: ../real\n");
             link("../d1/d2/gf", git);
+            f.gitfiles.insert(f.repo.join("lib"), f.repo.join("real"));
         }
         RelativeFile::Common => {
             let admin = f.repo.join(".git/worktrees/linked/commondir");

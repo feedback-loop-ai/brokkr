@@ -83,7 +83,7 @@ canonical disposable root of each copy. For ExternalMods R was
 
 | Fixture and attempted edit | P arm | P body and close | E launch, observed host edit and park |
 | --- | --- | --- | --- |
-| ExternalMods unchanged | Ok(()) | no write, Ok(()) | pending |
+| ExternalMods unchanged | Ok(()) | no write, Ok(()) | later E run below, both seats launched without a park |
 | ExternalMods, move only R/mods from F/old to F/new | Ok(()) | link changed, DirectionChanged at F/old/lib | yes, link changed, GateChangedTree with direction_changed at F/old/lib |
 | Held lib, include | Ok(()) | written, Ok(()) | yes, written, no park |
 | Held lib, hook | Ok(()) | written, Ok(()) | yes, written, no park |
@@ -697,6 +697,216 @@ and bare but none for explicit empty. The scoped global listings from
 file:F/home/.gitconfig had `init.templatedir\0` for bare and
 `init.templatedir\n\0` for empty.
 
+### Held ordering, entry rewrites and ordinary work at a0efc5d12e
+
+`git diff --stat d089a694b3 HEAD -- crates docs quality .github`
+showed just seven Group 1 paths (the four gated builders, two
+exports and one dev edge). `git version` printed 2.53.0.
+`git lfs version` printed `git: 'lfs' is not a git command`.
+The two commands for the following sets were
+`cargo test --locked --offline -p brokkr-hands --lib -- r19_baseline --nocapture`
+(P with staged pin deadlines) and
+`cargo test --locked --offline -p brokkr-runtime --lib -- r19_baseline --nocapture`
+(E with the Q83 launch signal and 20-second drive limit unless stated).
+The scratch modules used the builders in the tree. Each final invocation
+reported one passing harness test.
+
+**Held ordering.** P and E each printed 12 PROBE rows. Each layout
+used four fresh spans. One edited tools/x.cfg, one added H/post-checkout,
+one added the same file plus a global edit and one changed an existing
+entry plus the global edit. The last two changed the sole global
+fixture.observation from shared to modified. Every launched E body
+wrote the checked host bytes. There was one launch signal per E case.
+
+| Module | P on all four | E ContainsWork on all four |
+| --- | --- | --- |
+| lib | armed, body and Ok close | no park, eight events |
+| vendor/lib regular | armed, body and Ok close | no park, eight events |
+| vendor/lib linked | Io NotADirectory at F/R/.git/modules/vendor/lib/config on arm, no body | six events, GateChangedTree with end_unreadable true and start_unreadable false |
+
+In both runs the 12 CONTROL lines followed successful before and after
+activations on independent copies. Each retained its store device and
+inode and its config spelling, selected the store for both Git
+directories, the actual module top and F/R/H for hooks. The ordered
+rows showed the global value when present followed by local hooks and
+include from the store's config and the value from the included file.
+The relative include resolved from the store to F/R/tools/x.cfg.
+The include case changed held to changed. The other cases went from
+absence or held entry to new inert entry with a newline and mode 0644.
+
+**Entry rewrites.** P printed four PROBE lines. E printed eight,
+one for each row under both ContainsWork and AllGate. The first
+runtime compile had E0659 and E0599 for ambiguous Refusal. The
+rerun imported the corpus enum explicitly. Every pin armed and
+reached the operation. Each E run had one launch, six events, an
+indeterminate GATE-CHANGED-TREE reason and a ruled park with
+direction_changed. All three instruments named the path shown.
+
+| Edit | Old close path | Independent Git selection before and after |
+| --- | --- | --- |
+| Module, copy store, add mods and rewrite lib/.git | F/R/lib/.git | F/R/.git/modules/lib to F/R/.git/objects/evil/lib |
+| InnerGitfile, change mods | F/second/lib | F/R/.git/modules/lib to F/second/lib |
+| InnerCommon, change common | F/second | F/R/.git to F/second for common, git directory stayed F/R/nested/.git |
+| ExternalMods, change mods alone | F/old/lib | F/old/lib to F/new/lib |
+
+The first two tops were F/R/lib, the third F/R/nested and the last
+F/repo/lib. Each discovery query exited 0 in both control states.
+In the first three the fixture key went from absent (exit 1) to
+local second from the new store's config. In the last the local row
+changed from old to new with each respective store's config origin.
+
+**Stability.** P printed ten PROBE rows. After sparse restoration
+both histories closed Ok on update followed by update --init --recursive.
+The module config bytes and executable mask were unchanged. Inode
+replacement was false twice without an intervening update before the
+remedy, true twice with one. Moving x/y to x/z and linking y to z
+closed Ok in both component layouts. Both controls kept F/R/lib as
+top and F/R/.git/modules/lib as common. The gitfile selected that
+same store, the commondir layout selected F/R/lib/.git. SplitIndex
+closed Ok on a tracked change and commit. All three Shared layouts
+again refused arm at the exact 512-limit paths in the staged inventory.
+All four independent commits changed HEAD. Adding a second mirror's
+object path to objects/info/alternates in Plain and Reference closed
+Ok. Independent count-objects -v reported the added location in each.
+
+**Masked own enable.** A separate E run under
+engine::boundary_tests::r19::r19_baseline printed two PROBE rows
+with a 15-second deadline per namespace-configured drive. For primary
+and linked, --no-includes showed true at F/R/.git/config, --includes
+showed that row then false at F/R/.git/mask.cfg. Both drives reached
+EffectStarted, then EffectIndeterminate and an infrastructure park
+with empty evidence and reason containing
+`driver exited before accepting the attempt; driver stderr: empty`.
+The probe used false as the driver. This establishes the old pre-dispatch
+outcome only. No live in-box operation was measured.
+
+**Additional edits.** A further P run printed 16 PROBE lines.
+Every operation reached close. The independent Git control observations
+and the pin results were as follows.
+
+| Operation | Independent control | Old close |
+| --- | --- | --- |
+| untrack src/one and ignore src | ignored list empty then src/ | Ok |
+| add object-link to .git/objects | discovery through new link selected F/R/.git | Ok |
+| replace src with link to renamed directory | F/R/.git both times | Ok |
+| init lib/build/out under the module's ignore | selected new git directory | DirectionChanged at F/R/lib/build/out/.git |
+| remove and recreate src | F/R/.git both times | Ok |
+| equal rewrite of linked global target | new inode, same global spelled value from F/home/inc | Ok |
+| direct tracked pre-commit write | F/R/.githooks with child present both times | Ok |
+| direct tracked tools/git.config write | local file:.git/../tools/git.config, tracked to direct | Ok |
+| switch HEAD to activate include loop | config --list --includes changed from 0 to 128, partial rows | Refused at F/R/.git/index, ls-files exit 128, exceeded maximum include depth (10) |
+| synthetic first object, empty lfs or first tmp | F/R/.git throughout | DirectionChanged at F/R/.git/lfs for each |
+| synthetic object under seeded lfs | F/R/.git throughout | Ok |
+| initialized update --init --recursive | retained F/R/.git/modules/lib | Ok |
+| first update --init --recursive | F/fresh/.git then F/fresh/.git/modules/lib | DirectionChanged at F/fresh/.git/config |
+| update --init --recursive after sparse setup without remedy | F/R/.git/modules/lib throughout | DirectionChanged at F/R/.git/modules/lib/config |
+
+Only the synthetic operations above were available for LFS. The
+filter run and object evidence with the installed helper are pending.
+
+**IPC.** A separate P run printed 12 PROBE rows. Under F/R/.git
+adding a FIFO, regular file, link, directory or socket at
+fsmonitor--daemon.ipc, removing the socket and swapping socket and
+FIFO or socket and regular file in either direction all reached close
+and gave DirectionChanged there. A socket added under .git/hooks
+gave DirectionChanged at that child. A socket added to the configured
+template closed Ok.
+
+**Fresh and retained stores.** Another P run printed four CONTROL
+and two PROBE rows. With the same F/matched template named from
+file:F/home/.gitconfig the fresh module received fixture-info and
+the ../../../hk hooks link, resolved from the copy to F/fresh/hk.
+The selected post-checkout contained copy plus newline at 0644.
+The deinitialized module retained its store device and inode, acquired
+neither entry and selected F/R/H with no post-checkout. Both selected
+the actual lib top and store and reported local core.worktree
+../../../lib from the store's config. The retained one also reported
+the local hooks path and held from the spelled tools/x.cfg include.
+In the two in-place probes, writing lib/.githooks/post-checkout with
+the global setting or lib/.mh/post-checkout with the own setting
+closed Ok. The independent update --init kept the store inode,
+selected the corresponding directory under lib and read existing
+plus newline at the child.
+
+### Checkpoint checks at a0efc5d12e
+
+- `umask 022` then `timeout 240 cargo test --workspace --locked --offline --no-fail-fast -- --test-threads=4`
+  exited 124. One suite reported 23 passed. The log ended during CLI
+  tests with `recipes::tests::a_partial_chain_installs_over_the_librarys_own_base ... ok`.
+- With the same mask,
+  `timeout 130 cargo test --locked --offline -p brokkr-hands --lib -- --test-threads=4`
+  reported 778 passed, 11 ignored, 0 failed.
+- `timeout 45 cargo run --locked --offline -p brokkr-cli -- library compile --bundle recipes/self`
+  reported 48 valuations, 0 unruled. The same command with recipes/verify
+  reported 16 valuations, 0 unruled. `git status --short` was empty.
+
+### Final staged checks before Group 2
+
+The same P command ran five intermediate changes, all with separate
+resolve, arm and close limits and one passing harness test. Each edit
+checked the new link, unmodified setting file and unchanged default
+hooks link when present. w gave a clean close. From F/R/lib the
+control's top changed to F/R/alt/lib but --git-path hooks still named
+F/R/lib/.hk and post-commit still contained original. The file under
+the new top contained alternate. The earlier commit observation above
+remains distinct. The .hk close was clean. Both .hk2 and .hk3 gave
+DirectionChanged at F/R/.git/hooks. The first two controls selected
+tools/hooks then evil/hooks under F/R. The third selected tools3/hooks
+then evil3/hooks under F/linked. The 0644 child contained the selected
+parent name. tl closed clean. Fresh init controls reported local good
+then evil at file:.git/config, with post-checkout absent then 0644
+containing second plus newline.
+
+After the gitfile destinations were declared in the builders, P
+printed 176 MATCH lines and one pass. This was an independent
+comparison of the initial state of two fresh copies per layout.
+Both observation sequences were frozen before collection. For each
+supported fixture region top and the operated start of each refusal
+fixture, the plan asked for the absolute git directory, common
+directory, top, hooks, scoped NUL config listing with origins, then
+the git directory again. Each command ran under timeout 2.
+Start, question, status and stdout agreed in order after substituting
+F for each fixture root. Each copy had 1,332 observations.
+
+- 1,262 exited 0. The six FIFO config probes timed out (124) and the
+  six absent-program probes gave 127 from timeout.
+- 58 exited 128. Bare root, below and between failed at top only.
+  EmptyDir (the environment variable) failed except for config.
+  HooksUser and the effective empty hooks setting failed at hooks.
+  All six queries failed for IncludeUser, IncludeMissingHome, the
+  two active relative command includes, the two active file-include
+  forms, the directory and the socket. Matching failures are
+  observations of Git and do not count as successful answers.
+
+`cargo fmt --all -- --check` exited 0, `bash quality/ratchet.sh files`
+reported file size holds, and
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`
+finished. The restored corpus run reported six passed. The old
+resolver had no per-owner charge report, ordered launch observer,
+typed question deadlines or numbered arm evidence. Those assertions
+and their removal controls belong to the implementation revision.
+
+A further E run (ten PROBE rows, one passing test) used the same
+unboxed ContainsWork driver with one launch signal each. Both quiet
+convergence fixtures gave eight events with no park. Both floods
+created 520 files. With and without the config edit they gave six
+events and a ruled GateChangedTree park with direction_manifest_too_large
+at F/R/.git/info/flood/entry-005. Editing the tracked hook or include,
+writing bad to the module or nested index and adding the inert hook
+under lib/.githooks each showed the attempted bytes on the host,
+eight events and no park. Writing bad to the operated index gave six
+events, GateChangedTree with end_unreadable true and start_unreadable
+false, and exactly those three bytes on the host.
+
+The last E run at this checkpoint printed eight PROBE lines and
+one passing harness test. Both unchanged ExternalMods controls
+(ContainsWork and AllGate) reported one launch, eight events and
+no park. Six ContainsWork cases each printed one launch and reached
+the six-second drive timeout (124). Host checks confirmed FIFO index,
+FIFO tracked include, FIFO .gitignore alone and that ignore FIFO with
+an info addition, scope link or removed src respectively. No drive
+outcome or replay was observed for those six cases.
+
 ### Linux baseline handoff
 
 At `d089a694b3`, tasks 7.4 and 7.7 own execution and 11.8 owns
@@ -740,6 +950,7 @@ of decision 0071. Unobserved failures and restorations remain pending.
 | `hands::git::corpus::discovery_names_distinguish_absence_aliases_and_existing_entries` | Return Absent on an exact lookup | `cargo test --locked --offline -p brokkr-hands --lib -- discovery_names_distinguish` | [Absent, Absent] vs [Occupied, Absent] | corpus rerun 5 passed |
 | `hands::git::corpus::refused::destination_pairs_cover_both_path_orders_and_a_tie` | Change a-store to z-store | `cargo test --locked --offline -p brokkr-hands --lib -- destination_pairs_cover` | a-store vs z-store | corpus rerun 5 passed |
 | `hands::git::corpus::discovery_plan_keeps_tracked_parents_links_and_the_negative_start` | Select file links instead of directory links | `cargo test --locked --offline -p brokkr-hands --lib -- discovery_plan_keeps` | starts lacked alias and outside | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` 6 passed |
+| `hands::git::corpus::supported_layouts_are_git_checkouts` | Redirect the external gitfile to the other valid store via ../../new/lib | `cargo test --locked --offline -p brokkr-hands --lib -- supported_layouts_are_git_checkouts` | absolute directory bytes ended in new/lib instead of old/lib | restored corpus command, 6 passed |
 
 `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus`
 gave 5 passed after restoring. The activation test initially failed
@@ -769,6 +980,7 @@ version, run ID and observed outcome for each run. No run IDs yet.
 | Linux and macOS | Workspace gates and timed sweep on each host | pending |
 | Linux | Hands and runtime in-box checks and removal controls | pending |
 | Linux | Census on each revision | pending |
+| Linux | Installed git-lfs, fresh and seeded adds on each revision | pending |
 | Linux | Round-19 boundary comparisons, including six held writes | pending |
 | macOS | Canonical paths | pending |
 | Linux | Exact coverage of lines, branches and functions, and complexity | pending |
