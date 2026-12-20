@@ -110,11 +110,17 @@ The environment's own values, and the installation's own system location where n
 
 **Multiple readers** (analyze Q126). A listed file at a given base SHALL inherit the union of all its readers along every include chain, whatever the conditions and discovery order. This applies transitively to descendants already visited. A shared reader makes `init.templateDir` effective. A held module, template or shared reader makes a relative hooks path refuse. The restrictions on a template's own files apply to the files copied from the template. An absolute include reached from one still resolves relative includes at its own base.
 
-A template directory SHALL be a directory named by an `init.templateDir` of the configuration the repositories share (clarify Q58). That configuration is the system, global and command scopes, and every file they include, whatever its condition. Git reads the key from those scopes alone when it creates a repository: a repository's own `init.templateDir` names nothing. A template directory whose value is absolute, or under `~/` with `HOME` set, SHALL be in the class, present or absent, wherever it lies, with its route from the path the value spells, every component and its resolution, and walked whole where the route resolves (clarify Q104). Re-pointing only a symlink on that path moves the template Git copies, while the value is unchanged (measured on Git 2.53.0). An empty value names none. A value in any other form, a relative one among them, refuses the arm (`git-direction-close-check`, refusal 8). A template's own configuration files are configuration of every repository Git creates (clarify Q110). Git reads a relative include there from each new git directory, so such an include SHALL refuse the arm (refusal 8). So SHALL a `core.worktree` there, whatever its value, which Git makes the toplevel of every repository `git init` or `git clone` creates (measured on Git 2.53.0). A template's walk SHALL record its content where it lies, taking no name as data, and SHALL follow no symlink in it, recording each by its link alone (clarify Q114). Of that content, an entry that names the next step from each new git directory SHALL refuse the arm (refusal 8), naming the entry: a symlink at any depth beneath the directory the route resolves to, and at its root a `commondir`, an `objects/info/alternates`, or an entry named `modules` or `worktrees`, whatever its type. Git copies each as written, so a relative one resolves from each new git directory, and each, relative or absolute, names in each copy a common directory, object directories, a store, configuration or repositories in scope that the template's walk does not record (measured on Git 2.53.0). A directory, a regular file and a special file there are held by the general rules, and a `gitdir` at the root names nothing. A symlink on the template directory's route is a route component, as above. The installation's own templates, which no configuration names, are outside the class (item 4).
+A template directory SHALL be a directory named by an `init.templateDir` of the configuration the repositories share (clarify Q58). That configuration is the system, global and command scopes, and every file they include, whatever its condition. Git reads the key from those scopes alone when it creates a repository: a repository's own `init.templateDir` names nothing. A template directory whose value is absolute, or under `~/` with `HOME` set, SHALL be in the class, present or absent, wherever it lies, with its route from the path the value spells, every component and its resolution, and walked whole where the route resolves (clarify Q104). Re-pointing only a symlink on that path moves the template Git copies, while the value is unchanged (measured on Git 2.53.0). A bare key leaves the installation default available. An explicit empty value disables copying. Neither supplies a configured path (clarify Q146). An explicit nonempty value in any other form, a relative one among them, refuses the arm (`git-direction-close-check`, refusal 8). A template's own configuration files are configuration of every repository Git creates (clarify Q110). Git reads a relative include there from each new git directory, so such an include SHALL refuse the arm (refusal 8). So SHALL a `core.worktree` there, whatever its value, which Git makes the toplevel of every repository `git init` or `git clone` creates (measured on Git 2.53.0). A template's walk SHALL record its content where it lies, taking no name as data, and SHALL follow no symlink in it, recording each by its link alone (clarify Q114). Of that content, an entry that names the next step from each new git directory SHALL refuse the arm (refusal 8), naming the entry: a symlink at any depth beneath the directory the route resolves to, and at its root a `commondir`, an `objects/info/alternates`, or an entry named `modules` or `worktrees`, whatever its type. Git copies each as written, so a relative one resolves from each new git directory, and each, relative or absolute, names in each copy a common directory, object directories, a store, configuration or repositories in scope that the template's walk does not record (measured on Git 2.53.0). A directory, a regular file and a special file there are held by the general rules, and a `gitdir` at the root names nothing. A symlink on the template directory's route is a route component, as above. The installation's own templates, which no configuration names, are outside the class (item 4).
 
 A hooks directory SHALL be the default hooks directory of each repository in scope, `<common directory>/hooks`, which Git takes in a linked worktree too (clarify Q111), and every directory a `core.hooksPath` value names in a recorded configuration file, whatever the condition of the include that names the file (clarify Q61). Git takes a `core.hooksPath` from a conditionally included file once its condition holds, and an `onbranch:` condition follows HEAD, which ordinary work changes. A value that is absolute, or under `~/` with `HOME` set, names that path. A relative one names the path it gives beneath the toplevel of each repository with a region that reads it, as Git resolves it. A relative one that a repository with no region reads SHALL refuse the arm instead (refusal 8, clarify Q110): one in the shared configuration, which every repository Git creates or activates reads, or in a held module's or a template's configuration, or in a file one of them includes. Git resolves it beneath a worktree it places only when it creates or activates that repository, and data chooses that worktree: the index and `.gitmodules` place a held module's, and the URL `.gitmodules` names fills a new module's (measured on Git 2.53.0). Each such directory SHALL be in the class, present or absent, wherever it lies, with its route, every component and its resolution, and walked whole where the route resolves (clarify Q104). The route starts at the path Git spells: an absolute value as written, a `~/` one beneath `HOME`, a relative one beneath the canonical toplevel of each repository that reads it, and a default hooks directory at `<common directory>/hooks`, so a symlinked `hooks` continues the route through its link. Re-pointing only a symlink on that path moves the hooks Git runs, while every configured value is unchanged (measured on Git 2.53.0). A value in any other form, an empty one among them, refuses the arm (`git-direction-close-check`, refusal 8).
 
 Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a condition on the existence of the path after it (clarify Q61). While that path is absent, Git takes the default hooks directory for the first. For the second, it reads the value whole as a path relative to where it creates a repository. A `core.hooksPath` value, or an `init.templateDir` of the shared configuration, that carries the prefix SHALL refuse the arm (refusal 8), and no rule SHALL hold its condition. An include key and `core.worktree` read the prefix as part of a literal path, and the class holds them as written.
+
+#### Scenario: A bare shared template key (clarify Q146)
+
+- **WHEN** the only template setting in the isolated global file is a bare `templateDir` under `[init]`
+- **THEN** the setting file stays recorded and the span arms with no configured template directory from that key
+- **AND** the installation templates used by `git init` are outside the class under item 4. A separate configured template route stays in the record even if a bare key also occurs
 
 #### Scenario: An empty template value names none (analyze Q76)
 
@@ -178,7 +184,7 @@ Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a
 
 - **WHEN** a held module's config and an inactive include in global config name the same `a.cfg` at the same base, `a.cfg` includes `b.cfg`, and `b.cfg` names an absolute template directory
 - **THEN** the arm records the template route and its contents whether the module or the shared file is visited first, with one listing per file and base
-- **AND** changing a template file refuses at close in both orders
+- **AND** changing a template file refuses at close in both orders. The shared budget pays for both listings exactly once under CC9 (clarify Q141)
 - **AND** without the shared reader that template setting names no route, while a relative hooks path in `b.cfg` still refuses the held module with refusal 8
 
 #### Scenario: A relative hooks path a repository with no region reads (clarify Q110)
@@ -267,7 +273,7 @@ The class SHALL support these layouts, the commission's ordinary layouts, as the
 - **Under every boundary:**
   - a plain repository;
   - submodules: many, nested, with slashed names, uninitialized or deinit'ed. A seat's initialization of one refuses at close, so before the run the operator runs `git submodule update --init` for any submodule a commission needs (`git-direction-close-check`, clarify Q56). A submodule, or any nested repository, whose own `config` enables `extensions.worktreeConfig`, as `git sparse-checkout` and `scalar clone` leave one, refuses the arm, as an operated one does (decision 0164, clarify Q115);
-  - git-lfs;
+  - git-lfs with a global filter, including its first add with no `lfs/` directory and a subsequent add to an existing store (clarify Q143),
   - linked worktrees whose worktrees lie outside the checkout, of a repository whose main worktree Git names or that is bare: the operated repository as one of them, and a linked worktree's submodule, with or without a private common store (decision 0138). A linked worktree of a repository whose main worktree nothing names, or whose common directory's `config` sets `core.worktree`, refuses the arm (`git-direction-close-check`, clarify Q54, Q57);
   - a shared hooks directory, by an absolute `core.hooksPath`, a relative one in the repository's own configuration, or a symlinked `.git/hooks`. A relative one that a repository with no region reads refuses the arm (`git-direction-close-check`, refusal 8, clarify Q110);
   - `git gc`. In the namespace box, a stale worktree's administration directory stays: the box pins its leaves, so Git cannot remove it, and `git gc` exits 0 and closes clean (`git-direction-box`, analyze Q75).
@@ -335,7 +341,7 @@ The walk SHALL enter, in each region, every directory reached from the region's 
 - the bare-repository shape;
 - a symlink, other than a `.git` entry, that names a directory inside the checkout which the walk does not enter.
 
-The walk's scope, the directories the arm's walk entered, SHALL be part of the class. At close, a directory of that scope that stands as a symlink, or as a directory that no longer qualifies, SHALL refuse, naming it. The close SHALL find the first without Git, before it asks Git anything, and the second by the region's answers (`git-direction-close-check`, clarify Q60). A directory removed leaves no place for discovery to start, and refuses nothing on that account. One made again in a later span is new to that span, whose arm records the checkout as it finds it. The directories the walk enters are not records, and count against no budget.
+The walk's scope, the directories the arm's walk entered, SHALL be part of the class. At close, a directory of that scope that stands as a symlink, or as a directory that no longer qualifies, SHALL refuse, naming it. The close SHALL find the first without Git, before it asks Git anything, and the second by the region's answers (`git-direction-close-check`, clarify Q60). A directory removed leaves no place for discovery to start, and refuses nothing on that account. One made again in a later span is new to that span, whose arm records the checkout as it finds it. Membership in the walk alone costs no record. If the directory is also a route component or recorded content, that obligation still applies (clarify Q145).
 
 #### Scenario: A held repository (clarify Q29)
 
@@ -363,6 +369,12 @@ The walk's scope, the directories the arm's walk entered, SHALL be part of the c
 
 - **WHEN** a directory Git ignores holds a tracked path, such as a gitlink a seat staged with `git add -f`
 - **THEN** the walk enters it, and every directory on the way to the tracked path
+
+#### Scenario: Walk scope and a recorded hooks directory (clarify Q145)
+
+- **WHEN** separate work spans remove an ordinary tracked `src` and a tracked `.githooks` named by the operated repository’s `core.hooksPath`, with no other changes
+- **THEN** removal of `src` closes clean if nothing in its subtree is independently recorded
+- **AND** removing `.githooks` loses a recorded component and refuses in step 1 at the canonical `.githooks`, even though no directory remains to walk
 
 #### Scenario: A walked directory untracked and ignored (clarify Q19)
 
@@ -481,7 +493,7 @@ The class SHALL leave out exactly the following, and decision 0166 SHALL name ea
 
 #### Scenario: A directory deleted in one span and made again, ignored, in the next (clarify Q36)
 
-- **WHEN**, in one span, a seat untracks every path in a walked `src/`, adds `src/` to `.gitignore`, and removes `src`, and in the next span makes `src` again holding a repository whose configuration sets `core.fsmonitor`
+- **WHEN**, in one span, a seat untracks every path in a walked `src/` with no independent records at or below it, adds `src/` to `.gitignore`, and removes `src`, and in the next span makes `src` again holding a repository whose configuration sets `core.fsmonitor`
 - **THEN** the first span's close does not refuse on `src`'s account, since nothing stands there, and the second span's close does not refuse, under item 5
 - **AND** measured on Git 2.53.0, a new `src/gen/` ignored by a new `src/.gitignore` and holding such a repository reached the same in one span: the ignored listing named it, and `git status` there ran the fsmonitor
 - **AND** a seat that does both steps in one span is refused at its close, naming the canonical `src`, a directory of the scope that stands outside it
@@ -501,7 +513,7 @@ Decision 0166 SHALL be amended in place, keeping its number and its `proposed` s
 - the supported layouts by boundary;
 - the shapes the arm refuses;
 - what lies outside the class;
-- the close check's rules;
+- the close check’s rules, including first creation of the LFS data directories, the ownership of merged includes and the precedence of limits at close (clarify Q141, Q143, Q148),
 - the box's claims.
 
 It SHALL supersede its own ruling 2 where it claimed a pinned link and a refusal of every out-of-root indirection, and its ruling 3 where it walked a symlinked data name's target.
@@ -522,6 +534,7 @@ The decision index row, the direction paragraph of `docs/guides/journal-and-veri
 - a commission that ignores a directory of the walk's scope, or replaces one by a symlink, parks;
 - so does a directory Git names ignored at close because only ignored entries remain in it;
 - a directory only the operator's global or configured excludes ignore is walked, so a repository a tool makes there parks;
+- how to read the first disallowed administration path and distinguish a refused arm from an index inspection or budget failure at close (clarify Q147–Q149),
 - a Git question that reaches its deadline of 120 seconds parks the run, and so does a Git program that cannot start in a repository;
 - a Git older than 2.42 skips the arm's check of the global locations;
 - the namespace box refuses git-new-workdir and `repo` checkouts at build, and any operated repository whose pinned leaf is a symlink, such as a symlinked `.git/info` (analyze Q82); boxed support is a follow-up;

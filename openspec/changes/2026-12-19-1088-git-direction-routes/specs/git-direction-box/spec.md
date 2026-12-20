@@ -69,6 +69,12 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 - **AND** `git gc` reports the `info/refs` it cannot write beneath the read-only `info/`, and exits zero
 - **AND** measured on Git 2.53.0, `git submodule update` rewrote the module's `config` under a new inode. Wherever it could not write that file, it failed with `fatal: could not set 'core.worktree'`, exit 128 (design DD12)
 
+#### Scenario: A boxed filtered add creates the store (clarify Q143)
+
+- **WHEN** the LFS operation from MS5 runs with the fixture’s global filter in the private home, once with no host `.git/lfs` at arm and once with a prepopulated store
+- **THEN** each command succeeds, the host has the expected pointer in its index and the exact payload in the object store, and both spans close clean
+- **AND** in separate fresh runs a successful write of `lfs/extra` beside the data reaches the host and the close gives `DirectionChanged` at the canonical `.git/lfs/extra`
+
 #### Scenario: A stale worktree's administration directory in the box (analyze Q75)
 
 - **WHEN** the operated repository's `.git/worktrees/gone` names a worktree outside the checkout that no longer exists, past `gc.worktreePruneExpire`, and a boxed command runs `git gc`
@@ -110,7 +116,8 @@ The box SHALL keep decision 0164's refusals at build, in every box it builds, in
 
 - **WHEN** a seat's first boxed call in a span runs `git worktree add wt2` inside the worktree, and the seat's second call needs a box
 - **THEN** the second box builds, pins `wt2`'s administration leaves as the operated repository's, and mounts nothing in `wt2`
-- **AND** the span's close refuses, naming the canonical `.git/worktrees/wt2`
+- **AND** the host has the new administration entry and unchanged config. With ordinary absolute paths the close gives `DirectionChanged` at the canonical `.git/worktrees` if new or `.git/worktrees/wt2` beside a live external sibling (clarify Q147)
+- **AND** repeat under ignored `build/wt`. Only the sibling case changes its diagnostic, to `.git/worktrees/wt`. Assert the exact pin path and `direction_changed` evidence in each case
 
 #### Scenario: A symlink an earlier call made into a git directory (clarify Q19)
 
@@ -158,7 +165,7 @@ The box SHALL keep decision 0164's refusals at build, in every box it builds, in
 
 - **WHEN** the operator registered a submodule's `url` with `git submodule init` and never cloned it, a seat's first boxed call in a span runs `git submodule update`, making `.git/modules/lib` and `lib/.git`, and the seat's second call needs a box
 - **THEN** the second box mounts nothing of `.git/modules/lib` or `lib/.git`
-- **AND** the span's close refuses, naming the canonical `.git/modules/lib`, a repository that came into scope
+- **AND** the host has both new entries and unchanged config. The close gives `DirectionChanged` at the canonical `.git/modules` when the parent was absent, or `.git/modules/lib` beside an initialized sibling. Assert the same exact path through the pins and in the boxed span’s `direction_changed` evidence (clarify Q147)
 - **AND** measured on Git 2.53.0, after `git submodule init` alone, `git submodule update` wrote nothing to `.git/config`
 
 #### Scenario: The argv over every corpus layout
@@ -258,7 +265,7 @@ Every bind the box makes for this class beneath a seat-writable mount SHALL be m
 
 ### Requirement: In-box evidence states and checks its own preconditions
 
-Every in-box test of this class SHALL assert, inside the box and before each probe, that the path it probes exists as its fixture made it. When a probe answers otherwise, the test SHALL print the box's mount entries for the probed paths. An `ENOENT` SHALL never be an accepted answer for a path the fixture made. The evidence SHALL record the runner of each in-box result, and say whether the `ENOENT`s that `a_box_cannot_rename_direction_parent_chains` measured at `15f516cb3e` (run 50321555167) are explained. If they are not, it SHALL say why the asserted precondition makes the box's claim hold regardless.
+Every in-box test of this class SHALL assert the fixture state inside the box before each probe. Check existence and kind for existing paths. For creation cases assert the intended absence and the nearest existing parent’s kind, then verify the created paths on the host (clarify Q143, Q147). When a probe answers otherwise, the test SHALL print the box's mount entries for the probed paths. An `ENOENT` SHALL never be an accepted answer for a path the fixture made. The evidence SHALL record the runner of each in-box result, and say whether the `ENOENT`s that `a_box_cannot_rename_direction_parent_chains` measured at `15f516cb3e` (run 50321555167) are explained. If they are not, it SHALL say why the asserted precondition makes the box's claim hold regardless.
 
 #### Scenario: A box that hides a probed path
 

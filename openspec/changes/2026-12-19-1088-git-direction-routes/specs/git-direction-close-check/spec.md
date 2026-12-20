@@ -9,7 +9,7 @@ Require a complete record before a seat runs and a comparison before subsequent 
 At each span's arm, the direction manifest SHALL record the following, for every repository in scope and for the configuration the engine's environment names (`git-direction-class`):
 
 - **Every route component, and every object a symlink names,** each by the identity of its type:
-  - a directory, by its device and inode;
+  - a directory, including `/` on an absolute route, by its device and inode (clarify Q144),
   - a regular file, by its bytes' digest and its executable bit, never by its inode, since Git and the tools around it rewrite files by lock and rename;
   - a symlink, by its link bytes alone, with what it names recorded in its own right: on a route, as the route's next component; elsewhere, as the object at its target's canonical path;
   - a special file, by its type;
@@ -118,7 +118,7 @@ The arm SHALL refuse, typed (decision 0071 ruling 8), naming the canonical path 
 8. a route value the class does not resolve: in configuration, a value in a form it does not resolve — the file that sets it, or the command scope's variable that carries it; or, in a template directory's content, an entry that names the next step from each new git directory — that entry (clarify Q114):
    - an include path in any form but absolute, relative, or under `~/` with `HOME` set, such as `~user/` or `%(prefix)/`. A relative one resolves from the directory of the path Git opened the including file by (clarify Q65). One that begins `:(optional)` is relative, since Git reads the prefix as part of the path (clarify Q61);
    - a `core.hooksPath` in any form but absolute, relative and not empty, or under `~/` with `HOME` set, such as an empty value, `~user/` or `%(prefix)/` (clarify Q61);
-   - an `init.templateDir` of the shared configuration that is not empty, in any form but absolute or under `~/` with `HOME` set, a relative one included (clarify Q58). An empty one names no template directory, and arms (analyze Q76);
+   - an explicit nonempty shared `init.templateDir` in any form but absolute or under `~/` with `HOME` set, a relative one included (clarify Q58). A bare key and an explicit empty value both arm without a configured route from that occurrence. They retain their distinct meanings under Git (analyze Q76, clarify Q146)
    - a `core.hooksPath`, or an `init.templateDir` of the shared configuration, that carries the `:(optional)` prefix, which Git reads as a condition on the existence of the path after it (clarify Q61);
    - a relative `core.hooksPath` that a repository with no region reads: one in the shared configuration, which every repository Git creates or activates reads, or in a held module's or a template's configuration, or in a file one of them includes. Git resolves it beneath a worktree it places only when it activates or creates that repository, and data chooses that worktree (`git-direction-class`, clarify Q110);
    - in a template's configuration, a relative include, which Git reads from each new git directory, and a `core.worktree` of any value, which Git makes the toplevel of every repository it creates (clarify Q110);
@@ -174,6 +174,12 @@ The namespace box's build SHALL judge none of refusals 1 to 11 and SHALL run no 
 - **WHEN** a walked directory `a` has the bare-repository shape, and a walked directory `z` holds an entry named `.GIT`
 - **THEN** the arm refuses with refusal 2, naming the canonical `z/.GIT`, though `a` comes first by canonical path, since refusal 2's kind comes first in step 4
 - **AND** without `z/.GIT`, where a walked directory `b` has the bare-repository shape too, the arm refuses with refusal 3, naming the canonical `a`, the first of that kind by canonical path
+
+#### Scenario: Bare and empty shared template settings (clarify Q146)
+
+- **WHEN** the global file’s own listing contains `init.templatedir\0` in one fixture and `init.templatedir\n\0` in another
+- **THEN** the former is a bare key, the latter an explicit empty value. Neither gives refusal 8. Both arms record the configuration file and no template route for that entry
+- **AND** plain `git init` uses the installation default for the first and copies no templates for the second. Changing either setting file during a span still refuses at its canonical path
 
 #### Scenario: A path Git cannot expand where it reads it (clarify Q108)
 
@@ -486,7 +492,7 @@ No other outcome SHALL arm a span unchecked, so the carve-out cannot widen into 
 
 ### Requirement: The close resolves every route again and refuses any change, naming the canonical path
 
-At the span's close, the manifest SHALL be observed again by the same resolution before the close asks Git anything. That observation SHALL read no file through a symlink it does not record, and SHALL open no file that can block. The close SHALL refuse with `GitPinError::DirectionChanged` when any of these holds:
+At the span's close, the manifest SHALL be observed again by the same resolution before the close asks Git anything. That observation SHALL read no file through a symlink it does not record, and SHALL open no file that can block. Subject to the budget order below, the close SHALL refuse with `GitPinError::DirectionChanged` when any of these holds:
 
 - a recorded object was added, removed, retyped, re-pointed or changed;
 - a route resolves to another object;
@@ -506,14 +512,22 @@ The close SHALL name the first change it finds, in this fixed order. Without Git
 
    An object two places record is compared where this order first reaches it.
 2. The configuration the repositories share, by canonical path: the system, global and command-scope records, the template directories they name, and their routes.
-3. Every addition found without Git, by canonical path, a new linked-worktree administration directory the ordinary-work requirement does not allow among them.
+3. Every addition found without Git, by canonical path. Complete the bounded scan below, apply the data and ordinary-work allowances and name the first remaining addition, including a newly created parent before any child (clarify Q147).
 4. Every directory of the walk's scope that now stands as a symlink, by canonical path (clarify Q60).
+
+**Observation limits** (clarify Q148). Compare the armed records in steps 1 and 2 before charging additions. A changed record ends the comparison at its key. A limit reached while observing that key stops there with the corresponding budget error. Step 3 charges additions in canonical order under CC9 before reporting any disallowed addition. Crossing a cap ends the scan immediately with that typed error. No incomplete set is compared, no later step runs and no Git question launches. The same order applies through the pins, the engine and the box.
 
 Then the hold on each repository's index and its two data questions, in step 1's order. With Git's answers:
 
 5. Every directory of the walk's scope that stands as a directory and no longer qualifies, by canonical path.
 6. Every shape the arm refuses that stands in a directory the walk enters, a new or re-pointed symlink among them, by canonical path.
 7. Every repository that came into scope in a directory the walk enters, and every gitlink added or removed at a nested entry, by canonical path.
+
+#### Scenario: The first administration container is itself an addition (clarify Q147)
+
+- **WHEN** the first linked worktree inside the checkout or the first checkout of a registered module creates both an administration container and its child, with unchanged superproject config
+- **THEN** step 3 gives `DirectionChanged` at the canonical `.git/worktrees` or `.git/modules`. With an existing parent and live sibling it names the new child, as specified under ordinary work
+- **AND** an eligible first external worktree and its real parent are both allowed. An unregistered module’s earlier config change still wins in step 1
 
 #### Scenario: The reported route, its symlink re-pointed (round 19, adversarial finding 1; analyze Q98)
 
@@ -864,16 +878,16 @@ The arm SHALL observe first and decide after (decision 0071 ruling 10). It recor
 
 #### Scenario: An include loop (clarify Q70)
 
-- **WHEN** `.git/config` sets `includeIf.onbranch:feat/**.path = a.cfg` while HEAD names `main`, and `.git/a.cfg` sets `include.path = d/../a.cfg`, where `.git/d` is a directory
+- **WHEN** `.git/config` sets `includeIf.onbranch:feat/**.path = a.cfg` while HEAD names `main`, and `.git/a.cfg` sets `include.path = d/../a.cfg`, where `.git/d` is a directory and only the operated repository supplies listing roots
 - **THEN** the arm lists `.git/a.cfg` once for the base `.git`, since the pair of its canonical path and the base directory as the kernel resolves it repeats, and the arm arms
 - **AND** the test counts the configuration-file questions through the `ask_with` seam, and asserts that one listing of `.git/a.cfg` (analyze Q78)
-- **AND** under the mutation that keys the pair on spelled text, each round is a new pair charged one entry, the arm refuses with refusal 11 once 512 are charged, and both assertions fail; the test's timeout guards only against a hang
+- **AND** under the mutation that keys the pair on spelled text, each round reserves one new entry, the arm refuses with refusal 11 when the single owner’s 512 slots are exhausted (clarify Q141), and both assertions fail; the test's timeout guards only against a hang
 - **AND** where `include.path = a.cfg` is set too, Git's route questions fail, and the arm refuses with refusal 10
 - **AND** measured on Git 2.53.0, `git status` exited 0 while the include was inactive. Once it was active, every command failed with `exceeded maximum include depth (10)`, exit 128
 
 ### Requirement: Data Git writes in ordinary work is skipped by its name, a symlink included
 
-Within a git or common directory, the walk SHALL skip as data exactly:
+The walk SHALL skip the following data names relative to the root of a git or common directory. Only explicitly listed subpaths match below that root.
 
 - **the directories** `objects/` (except its `info/alternates`), `refs/`, `logs/`, `rr-cache/`, `sequencer/`, `rebase-merge/`, `rebase-apply/`, `lfs/objects/`, `lfs/tmp/` and `fsmonitor--daemon/`;
 - **the files** `packed-refs`, `index`, `HEAD`, `ORIG_HEAD`, `COMMIT_EDITMSG`, `AUTO_MERGE`, `FETCH_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `SQUASH_MSG`, `shallow`, `gc.pid`, `gc.log`, `info/refs` and the socket `fsmonitor--daemon.ipc`;
@@ -881,6 +895,8 @@ Within a git or common directory, the walk SHALL skip as data exactly:
 - every `*.lock` file.
 
 An entry with one of those names that is a symlink SHALL be recorded by its link, and, where its target is a directory, that directory by its identity in its own right. Its target SHALL NOT be walked, except that a symlinked `objects` keeps what `objects` keeps in place, its target's `info/alternates` (clarify Q55). A directory SHALL never match a file's name on the list, nor a file a directory's. `info/grafts` is not data: no ordinary Git command writes it.
+
+**First use of LFS** (clarify Q143). The parent `lfs` remains recorded by presence. When absent at arm, its creation as a real directory with at least one real data directory named `objects` or `tmp` SHALL be allowed. Skip data beneath those real children as usual. Judge every other direct child as a separate addition, including a link or file using either data name. Creating only an empty parent, changing its kind, introducing a parent link or removing a recorded parent gets no allowance. An independent route at or below it always retains its check.
 
 The object directories in scope SHALL be each git or common directory's `objects`, wherever a symlink there leads, and every directory an alternates file in scope names, recursively. Each one's `info/alternates` SHALL be recorded, present or absent, with its route, and with the route and identity of every directory it names. The rest of each is data. An alternates file behind a symlinked `objects` SHALL count against the budget of the git directory holding the link, as it would in place.
 
@@ -890,6 +906,13 @@ The object directories in scope SHALL be each git or common directory's `objects
 - **AND** the object store holds at least 600 loose objects and a pack over 1 MiB, and an ordinary `git add` and `git commit` run in it
 - **THEN** the arm records `objects`, `refs` and `packed-refs` by their links, and the two directories' identities, without walking them
 - **AND** no budget refuses, and the close is clean
+
+#### Scenario: First and subsequent LFS adds (clarify Q143)
+
+- **WHEN** a real global LFS filter stages a new payload, once starting without `.git/lfs` and once with a populated store
+- **THEN** a fresh real `lfs` with a new object under real `objects` and optionally a real `tmp` closes clean, as does a new object in the existing store. The next arm records the parent
+- **AND** in separate runs adding `lfs/extra` alongside this data refuses with `DirectionChanged` naming the canonical `.git/lfs/extra` in both layouts. An edit to an existing `extra` also refuses there
+- **AND** creating only an empty `lfs` or introducing it as a link refuses at `.git/lfs`. Introducing `tmp` as a link beside real `objects` refuses at `.git/lfs/tmp`. A configured absent route at `lfs` that becomes present still refuses in step 1 or 2
 
 #### Scenario: A real object directory (analyze Q138)
 
@@ -941,7 +964,7 @@ Beside data, the close SHALL allow only:
 - a new linked-worktree administration directory under the operated repository's `worktrees/` that holds nothing but data, its `commondir` and its `gitdir`, whose `commondir` resolves to the operated repository's common directory, and whose `gitdir` names a gitfile that lies outside the checkout and resolves back to it, a relative `gitdir` resolving from the administration directory (clarify Q68); and `worktrees/` itself, where it is new and holds only such directories;
 - the removal of a linked-worktree administration directory that `git worktree prune`, and so `git gc`, removes: one with no `locked` file, whose `gitdir` was absent or empty at arm, or named a path that did not exist at arm. The real `worktrees/` directory itself MAY disappear only when all its arm-time children are removed administration directories satisfying that same predicate. This includes an initially empty directory. Any other child blocks the parent allowance. The allowance never covers a replacement or excuses a separately recorded route (analyze Q121).
 
-Every other added or removed repository, gitlink at a nested entry, or worktree administration directory SHALL refuse. A linked worktree a seat adds inside the checkout SHALL refuse, whether Git ignores the directory that holds it or not, naming its new administration directory in step 3.
+Every other added or removed repository, gitlink at a nested entry, or worktree administration directory SHALL refuse. A linked worktree a seat adds inside the checkout SHALL refuse, even where Git ignores the containing directory. Step 3 names the first disallowed addition under the rule above (clarify Q147).
 
 A seat's initialization of a submodule SHALL refuse at close, where its boundary lets it run; in the namespace box it fails (`git-direction-box`, clarify Q56):
 
@@ -957,7 +980,7 @@ A seat's initialization of a submodule SHALL refuse at close, where its boundary
 #### Scenario: A worktree added inside the checkout (clarify Q35)
 
 - **WHEN** a seat runs `git worktree add wt2` inside the worktree, or `git worktree add build/wt` where `.gitignore` names `build/`
-- **THEN** the close refuses with `DirectionChanged`, naming the canonical `.git/worktrees/wt2` or `.git/worktrees/wt`, before any Git runs
+- **THEN** for absolute worktree paths, with no `worktrees/` at arm, `DirectionChanged` names the canonical `.git/worktrees`. Beside an existing live external sibling it names `.git/worktrees/wt2` or `.git/worktrees/wt` respectively. Each refusal precedes any Git question (clarify Q147)
 - **AND** measured on Git 2.53.0, a hook a seat wrote into `wt2/.githooks` ran on `git status` there, and `git worktree list` named `build/wt` while the operated status showed only `!! build/`
 
 #### Scenario: A worktree added with relative paths (clarify Q68)
@@ -972,10 +995,16 @@ A seat's initialization of a submodule SHALL refuse at close, where its boundary
 - **WHEN** a submodule's checked-out commit changes and the superproject commits the gitlink
 - **THEN** the close is clean
 
+#### Scenario: A registered module without a store (clarify Q147)
+
+- **WHEN** the operator ran `git submodule init lib` before arm and the seat’s `git submodule update lib` creates `.git/modules/lib` and `lib/.git` without changing the registered config
+- **THEN** the close refuses without Git in step 3. Through the pins and in the box it gives `DirectionChanged` at the canonical `.git/modules` when that parent is new, or `.git/modules/lib` beside an existing initialized sibling
+- **AND** the tests verify both new entries and unchanged config bytes in each fixture
+
 #### Scenario: A submodule the operator had not initialized (clarify Q56)
 
 - **WHEN** an unboxed seat runs `git submodule update --init` for a gitlink `lib` the operator left uninitialized
-- **THEN** the close refuses with `DirectionChanged`, naming the canonical `.git/config`, which step 1 reaches before the new `.git/modules/lib`, and the run parks: a cost the guide names, with its remedy
+- **THEN** the close refuses with `DirectionChanged`, naming the canonical `.git/config`, which step 1 reaches before additions under `.git/modules`, and the run parks: a cost the guide names, with its remedy
 - **AND** measured on Git 2.53.0, the command added a `submodule "lib"` section with `active` and `url` to `.git/config`, made `.git/modules/lib` with Git's template hooks and `core.worktree`, and wrote `lib/.git`
 - **AND** measured on Git 2.53.0, a `core.fsmonitor` then set in `.git/modules/lib/config` ran on the superproject's `git status`, writing its marker in `lib`
 - **AND** in the namespace box the command fails, since `git submodule init` cannot write the read-only `config` (`git-direction-box`)
@@ -1021,7 +1050,26 @@ Each of the following SHALL have its own budget of 512 recorded entries and 8 Mi
 - each repository in scope, for its records outside every git and hooks directory: its entry, its routes' components and resolutions, its hooks directories' routes among them (clarify Q104), the files its configuration names, and the routes of the directories its alternates name;
 - the configuration the repositories share, together: the global and system locations, the files the command scope includes, the files any of them includes, and their routes, the routes of the template directories they name among them (clarify Q104).
 
-A budget exceeded SHALL refuse the arm with refusal 11, as `DirectionManifestTooLarge`, `DirectionManifestBytesTooLarge` or `DirectionEntryTooLarge`, naming the path. A symlinked data name SHALL count one entry and no bytes, and the alternates file behind a symlinked `objects` counts as it would in place. The directories the walk enters SHALL count against no budget. The walk SHALL enter each directory once, by its canonical path, and open nothing that can block, so its time and the scope the arm keeps grow linearly with the directories present. A seat that floods the worktree with directories slows its own close, and SHALL NOT make it pass.
+A budget exceeded SHALL refuse the arm with refusal 11, as `DirectionManifestTooLarge`, `DirectionManifestBytesTooLarge` or `DirectionEntryTooLarge`, naming the path. A symlinked data name SHALL count one entry and no bytes, and the alternates file behind a symlinked `objects` counts as it would in place. Membership in walk scope alone SHALL count against no budget (clarify Q145). The walk SHALL enter each directory once, by its canonical path, and open nothing that can block, so its time and the scope the arm keeps grow linearly with the directories present. A seat that floods the worktree with directories slows its own close, and SHALL NOT make it pass.
+
+**Ownership of include charges** (clarify Q141). A regular file’s listing costs one entry for each distinct pair of canonical file and kernel-resolved base, with no second byte charge. Use all readers after propagation, including readers through inactive includes. Charge `SharedConfig` if any reader is shared or a template, otherwise the first held module’s `GitDir` by canonical path, otherwise the first reading `Repository` by canonical path. A held module’s own files remain its git directory’s content. A template’s own files keep their content budget, even when `SharedConfig` pays for their listings. Apply the same priority to deduplicated include files and route components outside separately owned content. Distinct routes remain recorded. Each canonical regular file costs one record entry and its bytes once. Neither reader arrival nor the comparison key chooses the payer.
+
+Count records before listing charges, then charge listings in canonical (file, base) order per owner. The first charge beyond a limit names its canonical path. Bound pending discovery by the combined capacities of the possible owners, with the per-file cap enforced before reading. Final checks still apply separately to every owner. A pending listing cannot consume another reader’s final allocation or trigger refusal against a provisional owner.
+
+**At close** (clarify Q148). Reapply the same caps per owner, retaining the armed listing charges without relisting. Charge each surviving record once at its current size and charge each addition once. Respect the comparison order in CC4. An overflow keeps `DirectionManifestTooLarge`, `DirectionManifestBytesTooLarge` or `DirectionEntryTooLarge` with the offending path and limit. CC10 preserves the existing close evidence.
+
+#### Scenario: Convergent includes with one entry left (clarify Q141)
+
+- **WHEN** the held and inactive global includes of Q126 converge on `z/a.cfg`, which includes `z/b.cfg` selecting a template, both files lie outside separately budgeted content, and these are the final two listing keys in the shared budget
+- **AND** the fixture accounts for 508 shared entries excluding those two file records and listings but including every other charge, and 511 entries in the held module. All byte counts are below their limits. The directory `z` already contributes its one component record
+- **THEN** visiting either root first, including propagating the shared reader after visiting `b.cfg`, lists each pair once. Shared pays two file entries, the sum of the two file lengths and two listing entries. Totals are 512 shared and 511 held. Both arms succeed and record the template
+- **AND** with one extra earlier shared entry, both orders still list each pair once. The `a.cfg` listing fills slot 512 and `b.cfg` crosses the limit. Both arms give refusal 11, `DirectionManifestTooLarge { limit: 512, path: <canonical z/b.cfg> }`. Neither charges the module for either file or listing
+
+#### Scenario: A post-arm flood and an earlier config change (clarify Q148)
+
+- **WHEN** a single repository arms with 510 charges in its git directory including any listings charged there, an existing `info` and no `info/flood`, and a seat creates the real `info/flood` and 520 small files `entry-000` through `entry-519` in reverse order
+- **THEN** step 3 charges the directory as 511 and `entry-000` as 512. The pins give `DirectionManifestTooLarge { limit: 512, path: <canonical .git/info/flood/entry-001> }` before reporting an addition
+- **AND** with the same flood and a same-length change to the operated `.git/config` in a fresh span, step 1 gives `DirectionChanged` at that canonical config. Neither close runs Git. The engine carries the exact evidence below
 
 #### Scenario: Many submodules
 
@@ -1075,6 +1123,19 @@ A refusal that names a question SHALL name it from a closed set.
 
 - **WHEN** inspection observes a FIFO at the canonical `/repo/.git/index` during arm
 - **THEN** the evidence is `{"arm_refused":"/repo/.git/index","cause":{"refusal":10,"precondition":"non-regular-index"}}`, with no question, errno, diagnostic or exit status
+
+#### Scenario: The seat leaves a FIFO index (clarify Q149)
+
+- **WHEN** the index was regular at arm and an unboxed work seat replaces it with a FIFO at the canonical `/repo/.git/index` during its effect
+- **THEN** the pin returns `GitPinError::NonRegularIndex` at that path. The close launches neither data question. It reports the inspection without a process outcome
+- **AND** in a quiet `Engine::drive` fixture with one body launch, one `EffectIndeterminate` carries exactly `GATE-CHANGED-TREE {"non_regular_index":"/repo/.git/index"}` as its reason. The subsequent `RunParked` has reason `GATE-CHANGED-TREE`, ruled cause and evidence `{"non_regular_index":"/repo/.git/index"}`. There is no effect success. Replay yields the same park
+- **AND** with the FIFO already present at the initial arm, one ruled `RunParked` carries the preceding `arm_refused` evidence. Replay gives the same park. There is no attempt start, body launch, data question or `EffectIndeterminate`. Neither case includes a question, errno, diagnostic or exit status
+
+#### Scenario: Evidence for a close that cannot finish scanning additions (clarify Q148)
+
+- **WHEN** the two 520-file cases above run under `Engine::drive` with a quiet work seat and canonical toplevel `/repo`
+- **THEN** the flood alone gives `{"direction_manifest_too_large":"/repo/.git/info/flood/entry-001"}` and the combined case gives `{"direction_changed":"/repo/.git/config"}`
+- **AND** for each, exactly one `EffectIndeterminate` has reason `GATE-CHANGED-TREE`, one space and that compact JSON. The ruled `RunParked` carries that marker and the identical structured evidence. Neither case emits `arm_refused` or an effect success. Replay parks on the same defect
 
 #### Scenario: A location beneath a directory without search permission (clarify Q107)
 
