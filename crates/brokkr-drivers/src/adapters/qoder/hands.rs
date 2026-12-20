@@ -417,52 +417,56 @@ fn block(value: &Value) -> Result<Block<'_>, Breach> {
         .and_then(Value::as_str)
         .ok_or(Breach::Unshaped)?;
     match kind {
-        "tool_use" => {
-            let id = object
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or(Breach::Unshaped)?;
-            let name = object
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or(Breach::Unshaped)?;
-            let input = object
-                .get("input")
-                .and_then(Value::as_object)
-                .ok_or(Breach::Unshaped)?;
-            let tool_name = match input.get("toolName") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(text)) => Some(text.as_str()),
-                Some(_) => return Err(Breach::Unshaped),
-            };
-            Ok(Block::ToolUse {
-                id,
-                name,
-                tool_name,
-            })
-        }
-        "tool_result" => {
-            let tool_use_id = object
-                .get("tool_use_id")
-                .and_then(Value::as_str)
-                .ok_or(Breach::Unshaped)?;
-            let is_error = match object.get("is_error") {
-                None => false,
-                Some(Value::Bool(flag)) => *flag,
-                Some(_) => return Err(Breach::Unshaped),
-            };
-            let text = match object.get("content") {
-                Some(Value::String(text)) => Some(text.as_str()),
-                _ => None,
-            };
-            Ok(Block::ToolResult {
-                tool_use_id,
-                is_error,
-                text,
-            })
-        }
+        "tool_use" => tool_use_block(object),
+        "tool_result" => tool_result_block(object),
         _ => Ok(Block::Other),
     }
+}
+
+fn tool_use_block(object: &Map<String, Value>) -> Result<Block<'_>, Breach> {
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or(Breach::Unshaped)?;
+    let name = object
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or(Breach::Unshaped)?;
+    let input = object
+        .get("input")
+        .and_then(Value::as_object)
+        .ok_or(Breach::Unshaped)?;
+    let tool_name = match input.get("toolName") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.as_str()),
+        Some(_) => return Err(Breach::Unshaped),
+    };
+    Ok(Block::ToolUse {
+        id,
+        name,
+        tool_name,
+    })
+}
+
+fn tool_result_block(object: &Map<String, Value>) -> Result<Block<'_>, Breach> {
+    let tool_use_id = object
+        .get("tool_use_id")
+        .and_then(Value::as_str)
+        .ok_or(Breach::Unshaped)?;
+    let is_error = match object.get("is_error") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return Err(Breach::Unshaped),
+    };
+    let text = match object.get("content") {
+        Some(Value::String(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    Ok(Block::ToolResult {
+        tool_use_id,
+        is_error,
+        text,
+    })
 }
 
 impl Shown {
