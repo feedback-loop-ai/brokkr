@@ -1003,6 +1003,40 @@ gave 52 passed under umask 022.
 finished, `bash quality/ratchet.sh files` reported file size holds,
 and `cargo fmt --all -- --check` and `git diff --check` gave no diff.
 
+### Group 2 environment
+
+`git --version` reported 2.53.0. A local Python check took
+`GIT_[A-Z0-9_]+` from programs with execute bits directly under
+`git --exec-path` and from decompressed git*.gz manuals. It gave
+217 names from ELF programs and 148 from manuals after excluding
+the documentation shorthand prefix in GIT_CONFIG_{COUNT,KEY,VALUE}.
+That union had 234 names. The three shell helpers git-mergetool,
+git-web--browse and git-difftool--helper added GIT_OK and GIT_DIFFTOOL.
+Both classify as OtherGit. The program and manual counts differ
+from D15's 215 and 148. The table keeps the two helper rows separately.
+The inventory test checks executables by inode, including scripts.
+
+E is `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::env`
+under umask 022. The combined mutation compiled and gave five failures
+(exit 101). Restoring both files gave five passes.
+
+| Test under hands::git::env::tests | Compiling mutation | Command | Failing assertion | Restored |
+| --- | --- | --- | --- | --- |
+| `every_reviewed_name_has_its_expected_class` | Append an underscore to the objects variable in the classifier | E | OtherGit vs Direction(Objects) | pass |
+| `arm_retains_locations_and_command_pairs_and_refuses_six_direction_names` | Same objects mutation | E | empty value gave no refusal | pass |
+| `installed_git_programs_use_only_reviewed_names` | Replace GIT_INDEX_FILE in the table | E | unreviewed GIT_INDEX_FILE | pass |
+| `nonempty_locations_must_be_absolute_without_dot_components_or_newlines` | Refuse byte 126 anywhere | E | Location(Home) at the literal tilde | pass |
+| `first_variable_precedes_the_primary_commondir` | Judge keys in reverse order | E | WorkTree vs Dir | pass |
+
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`
+initially reported chunks_exact_to_as_chunks in git.rs. After using
+as_chunks it finished. `bash quality/ratchet.sh files` reported file size
+holds. `cargo fmt --all -- --check` and `git diff --check` gave no diff.
+Under umask 022, `cargo test --locked --offline -p brokkr-hands --lib -- --test-threads=4`
+gave 789 passed and 11 ignored.
+`cargo test --locked --offline -p brokkr-runtime --lib -- engine::worktree::tests --test-threads=4`
+gave 27 passed.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

@@ -8,6 +8,11 @@ use crate::hands::snapshot::SnapshotError;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ArmRefusal {
+    #[error("git direction cannot be pinned with {}={}", .variable.name(), .value.to_string_lossy())]
+    Environment {
+        variable: super::env::RefusedVariable,
+        value: std::ffi::OsString,
+    },
     #[error("nested .git entry names no git directory with HEAD at '{}'", .path.as_path().display())]
     InvalidNestedEntry { path: CanonicalPath },
 }
