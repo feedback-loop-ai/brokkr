@@ -109,7 +109,7 @@ impl GitPins {
             }
             command
         })?;
-        pins.arm_direction()?;
+        pins.arm_direction_in(git)?;
         Ok(pins)
     }
 
@@ -214,6 +214,10 @@ impl GitPins {
     /// walk or hash the manifest, so a manifest over its cap never blocks
     /// them.
     pub fn arm_direction(&mut self) -> Result<(), GitPinError> {
+        self.arm_direction_in(&GitEnvironment::capture())
+    }
+
+    fn arm_direction_in(&mut self, git: &GitEnvironment) -> Result<(), GitPinError> {
         let Some((git_dir, common_dir)) = &self.dirs else {
             return Ok(());
         };
@@ -222,6 +226,7 @@ impl GitPins {
             common_dir,
             self.worktree.as_deref(),
             self.trust,
+            git,
         )?);
         Ok(())
     }
@@ -350,12 +355,7 @@ fn discovery_output(
     trust: GitPinTrust,
     args: &[&str],
 ) -> Option<std::process::Output> {
-    cmd.current_dir(repo);
-    match trust {
-        GitPinTrust::Namespace => {}
-        GitPinTrust::Container => super::apply_safe_directory(&mut cmd, repo),
-        GitPinTrust::VerifySnapshot => super::apply_verify_safe_directories(&mut cmd, repo),
-    }
+    super::apply_trust(&mut cmd, repo, trust);
     let out = crate::process::spawned::output(cmd.args(args)).ok()?;
     out.status.success().then_some(out)
 }

@@ -273,15 +273,6 @@ pub(super) fn arm_pinned_checkout_result(
     arm_checkout_pin(repo, trust)
 }
 
-/// Extract gitlink (`160000`) paths from `git ls-files --stage -z --full-name`.
-fn stage_gitlink_paths(stdout: &[u8]) -> impl Iterator<Item = &[u8]> {
-    stdout.split(|&byte| byte == 0).filter_map(|record| {
-        let entry = record.strip_prefix(b"160000 ")?;
-        let tab = entry.iter().position(|&b| b == b'\t')?;
-        Some(&entry[tab + 1..])
-    })
-}
-
 /// Resolve a gitlink path to its populated submodule directory (`Ok(None)` when
 /// uninitialized, `Err(())` when metadata cannot be inspected).
 pub(super) fn populated_submodule(toplevel: &Path, rel: &[u8]) -> Result<Option<PathBuf>, ()> {
@@ -319,7 +310,9 @@ fn preflight_pinned_tree(
     if !out.status.success() {
         return Err(CheckoutError::Refused);
     }
-    for rel in stage_gitlink_paths(&out.stdout) {
+    let index =
+        brokkr_hands::hands::IndexStage::parse(&out.stdout).map_err(|_| CheckoutError::Refused)?;
+    for rel in &index.gitlinks {
         let Some(submodule) =
             populated_submodule(toplevel, rel).map_err(|()| CheckoutError::Refused)?
         else {

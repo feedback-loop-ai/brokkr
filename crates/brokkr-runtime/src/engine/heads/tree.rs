@@ -9,6 +9,7 @@ use std::process::Command;
 
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_moved_head;
+use brokkr_hands::hands::{DataQuestion, EngineQuestion, Unanswered};
 use serde::Serialize;
 
 use super::super::worktree::{command_from_pins, resolve_pins, GitTrust};
@@ -375,8 +376,20 @@ pub(crate) enum Unreadable {
 }
 
 #[derive(Serialize)]
+pub(crate) struct QuestionEvidence<'a> {
+    question: EngineQuestion,
+    outcome: &'a Unanswered,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<&'a str>,
+}
+
+#[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum TreeEvidence<'a> {
+    CloseQuestion {
+        close_question: String,
+        cause: QuestionEvidence<'a>,
+    },
     Changed {
         omitted: usize,
         paths: &'a [String],
@@ -397,6 +410,22 @@ pub(crate) enum TreeEvidence<'a> {
     DirectionManifestTooLarge {
         direction_manifest_too_large: String,
     },
+}
+
+pub(super) fn encode_close_question(
+    repository: &Path,
+    question: DataQuestion,
+    outcome: &Unanswered,
+    diagnostic: Option<&str>,
+) -> String {
+    encode(&TreeEvidence::CloseQuestion {
+        close_question: show(repository.as_os_str().as_bytes()),
+        cause: QuestionEvidence {
+            question: EngineQuestion::Data(question),
+            outcome,
+            diagnostic,
+        },
+    })
 }
 
 pub(crate) fn encode_tree_unreadable(unreadable: Unreadable) -> String {

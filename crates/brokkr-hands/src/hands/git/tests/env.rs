@@ -130,12 +130,7 @@ fn arm_retains_locations_and_command_pairs_and_refuses_six_direction_names() {
 }
 
 fn arm(f: &Fixture) -> Result<GitPins, GitPinError> {
-    let git = GitEnvironment {
-        program: f.program.clone().into_os_string(),
-        inherited: InheritedEnv {
-            variables: f.env.clone(),
-        },
-    };
+    let git = GitEnvironment::from(f);
     GitPins::arm_in(&f.repo, GitPinTrust::Namespace, &git)
 }
 
