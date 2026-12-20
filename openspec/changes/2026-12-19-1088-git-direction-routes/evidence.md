@@ -16,6 +16,40 @@ Group 1 checkpoint checks were `cargo fmt --all -- --check` (exit 0),
 and too_many_lines (124/100). Both were corrected before this run.
 These are interim checks. Group 11 remains pending.
 
+### Checkpoint validation and limits
+
+- `cargo test --workspace --all-features --locked --offline --no-fail-fast`
+  returned `timed out awaiting tools/call after 300s`. Several calls
+  queued behind it also timed out. The workspace recovered. No full
+  workspace test outcome was captured.
+- `umask` reported 0002. `cargo test --locked --offline --all-features -p brokkr-hands --lib`
+  initially reported 740 passed, 33 failed, 11 ignored. Failures
+  included Writable and Exposed with mode 509, a startup UnexpectedEof
+  and path_writes_tests reporting corpus/refused.rs:186. The latter
+  matched the fixture's private map setter. MissingGit now chooses
+  an absent executable as in DD8. The baseline above used an isolated
+  child search path because the old pins took no program argument.
+- With `umask 022` and that change, the same command gave 772 passed,
+  1 failed, 11 ignored. The startup test
+  `a_launch_starts_within_the_startup_or_never_runs_and_is_settled`
+  failed at entry.rs:303 with UnexpectedEof, then passed as the sole
+  test selected by that name. Adding `-- --test-threads=4` to the
+  library command gave 773 passed, 0 failed, 11 ignored.
+- Under the same umask,
+  `cargo run --locked --offline -p brokkr-cli -- library compile --bundle recipes/self`
+  reported 48 valuations, 0 unruled. The same command for
+  `recipes/verify` reported 16 valuations, 0 unruled.
+- `cargo test --locked --offline --all-features -p brokkr-cli --test it -- layering path_writes suppressions ratchets opener --test-threads=4`
+  reported 64 passed, 1 failed, 1 ignored. The failing test
+  `machine_proof::run_state_opener::no_production_code_but_the_opener_opens_a_run_states_folder`
+  reported unlisted calls starting with corpus/mod.rs, init,
+  create_dir_all. Its is_test path filter recognizes tests and
+  *_tests, excluding neither the corpus path nor its individual files
+  (see `head -102 crates/brokkr-cli/tests/machine_proof/run_state_opener.rs`).
+  Task 9.5 must account for the gated builders and retain the
+  production opener check. That inventory is outside task 1.4's
+  path list.
+
 ## Round-19 baseline
 
 `git diff --name-status d089a694b3 HEAD` at `8f01b456e9` listed only
@@ -311,6 +345,72 @@ On inactive conditions discovery and both include-aware lists
 succeeded. On active conditions discovery exited 128 with empty stdout,
 and both lists exited 128 with partial output.
 
+### Additional post-arm probes
+
+On checkpoint `47189259f2` the hands P command with post-arm scratch
+cases printed 25 PROBE rows. Each reported arm=true and write=true.
+Deadline here means the five-second outer limit expired after the
+body and before a close result. It is not a typed Git deadline.
+The two flood cases used a plain repository, 520 entries in reverse
+order and, for both, a config edit. The exact CC9 precharge is pending.
+The LFS rows are synthetic extra-file writes only. The invalid cases
+replace the index with three bytes. The ignore variants leave a FIFO
+.gitignore alone, with an info addition, with src replaced by a link
+or with src removed. Dir-link adds a link to .git/objects. Untrack
+removes src/one from the index and ignores src. Template edits changed
+the included file, template config, or inert hook as applicable.
+
+| Layout and operation | Close |
+| --- | --- |
+| `Ordinary(Module) module-invalid` | `Ok(())` |
+| `Ordinary(Module) module` | `Err(DirectionChanged { path: "F/R/.git/modules/lib/config" })` |
+| `Route(Include(TrackedInclude)) include-fifo` | `deadline` |
+| `Route(Include(TrackedInclude)) tracked` | `Ok(())` |
+| `Ordinary(Hooks(Relative)) tracked-hook` | `Ok(())` |
+| `Ordinary(Lfs { seeded: false }) extra` | `Err(DirectionChanged { path: "F/R/.git/lfs" })` |
+| `Ordinary(Lfs { seeded: true }) extra` | `Err(DirectionChanged { path: "F/R/.git/lfs/extra" })` |
+| `Route(CopyTemplate(TemplateInclude)) template` | `Ok(())` |
+| `Route(CopyTemplate(TemplateWorktree)) template` | `Ok(())` |
+| `Refusal(Variable(Template)) template-env` | `Ok(())` |
+| `Refusal(Setting(GlobalRelativeHooks)) relative-hooks` | `Ok(())` |
+| `Refusal(Template(HooksLink)) template-link` | `Ok(())` |
+| `Route(SharedOrdering) global` | `Ok(())` |
+| `Route(NestedClone) nested` | `Err(DirectionChanged { path: "F/R/vendor/x/.git/config" })` |
+| `Route(NestedClone) hook` | `Err(DirectionChanged { path: "F/R/vendor/x/.git/hooks/post-checkout" })` |
+| `Ordinary(Plain) flood` | `Err(DirectionManifestTooLarge { path: "F/R/.git/info/flood/entry-509", limit: 512 })` |
+| `Ordinary(Plain) both` | `Err(DirectionManifestTooLarge { path: "F/R/.git/info/flood/entry-509", limit: 512 })` |
+| `Ordinary(Plain) invalid` | `Err(Refused { path: "F/R/.git/index", detail: "git ls-files answered exit status: 128: fatal: F/R/.git/index: index file smaller than expected" })` |
+| `Ordinary(Plain) fifo` | `deadline` |
+| `Ordinary(Plain) ignore` | `deadline` |
+| `Ordinary(Plain) ignore-add` | `deadline` |
+| `Ordinary(Plain) ignore-link` | `deadline` |
+| `Ordinary(Plain) ignore-remove` | `deadline` |
+| `Ordinary(Plain) dir-link` | `Ok(())` |
+| `Ordinary(Plain) untrack` | `Ok(())` |
+
+A separate P control run with umask 022 reported the following.
+
+- Effective empty hooks gave exit 128 and `fatal: The empty string is not a valid path`
+  for the absolute base but /post-commit for the child. Inactive empty
+  hooks retained the default locations and a raw explicit empty value.
+  Both command encodings gave three exit-128 answers with empty stdout
+  for active relative includes and three successes for inactive includes
+  (git directory, hooks and scoped configuration).
+- The truncated nested index left all four directory answers, both
+  configuration listings and count-objects successful. Both separately
+  pinned ls-files calls exited 128 with empty stdout and
+  `fatal: F/R/nested/.git/index: index file smaller than expected`.
+  With the unknown extension both config listings still exited 0.
+  The four directory answers, count-objects and both data questions
+  exited 128, the latter with no stdout and the first diagnostic
+  `fatal: unknown repository extension found:`. This differs from
+  CC2's historical all-questions report.
+- Fresh module update --init selected F/fresh/.git/modules/lib and
+  reported environment or template from its config for GIT_TEMPLATE_DIR
+  and a global template respectively. TemplateInclude reported
+  template-include from F/fresh/tools/x.cfg. HooksLink copied
+  ../../../hk and resolved to F/fresh/hk.
+
 ### Quiet unboxed baseline
 
 The temporary runtime probe under E above ran
@@ -408,8 +508,9 @@ of decision 0071. Unobserved failures and restorations remain pending.
 | Test path | Compiling mutation | Command | Failing assertion | Restored result |
 | --- | --- | --- | --- | --- |
 | `hands::git::corpus::supported_layouts_are_git_checkouts` | In external(), replace ../mods/lib with ../missing/lib in the gitfile | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` | From repo/lib, rev-parse --absolute-git-dir returned Some(128), expected Some(0) | 1 passed, 0 failed |
+| `hands::git::corpus::supported_layouts_are_git_checkouts` | Select real git instead of absent-git for MissingGit | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` | Expected NotFound, got exit 0 and git version 2.53.0 | 1 passed, 0 failed |
 
-The first run with this mutation passed the top-level status test.
+The first run with the external gitfile mutation passed the top-level status test.
 Adding the independent module-directory query exposed the broken
 gitfile. Both runs compiled.
 

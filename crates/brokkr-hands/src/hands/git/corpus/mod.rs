@@ -35,6 +35,7 @@ pub struct Fixture {
     _owner: tempfile::TempDir,
     pub root: PathBuf,
     pub repo: PathBuf,
+    pub program: PathBuf,
     pub env: BTreeMap<OsString, OsString>,
 }
 
@@ -60,6 +61,7 @@ impl Fixture {
         let fixture = Self {
             _owner: owner,
             repo: root.join("R"),
+            program: "git".into(),
             root,
             env,
         };
@@ -74,7 +76,7 @@ impl Fixture {
     }
 
     pub fn command(&self, cwd: &Path) -> Command {
-        let mut git = Command::new("git");
+        let mut git = Command::new(&self.program);
         git.current_dir(cwd).env_clear().envs(&self.env);
         git
     }
@@ -426,7 +428,12 @@ fn supported_layouts_are_git_checkouts() {
         eprintln!("{layout:?}");
         assert!(cases.insert(layout), "duplicate fixture {layout:?}");
         let fixture = layout.build();
-        if !matches!(layout, Layout::Refusal(_)) {
+        if layout == Layout::Refusal(Refusal::MissingGit) {
+            let error =
+                crate::process::spawned::output(fixture.command(&fixture.repo).arg("version"))
+                    .unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        } else if !matches!(layout, Layout::Refusal(_)) {
             fixture.git(&["status"]);
             if layout == Layout::Route(Route::ExternalMods) {
                 let lib = fixture.repo.join("lib");
