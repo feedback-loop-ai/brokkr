@@ -47,13 +47,13 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 
 - **WHEN** `core.hooksPath = .githooks` names a tracked directory, and `include.path = ../tools/git.config` names a tracked file
 - **THEN** the box emits no mount for `.githooks` or `tools/git.config`
-- **AND** a boxed command that writes a hook into `.githooks`, or changes `tools/git.config`, succeeds, and the span's close refuses, naming the canonical path it wrote
+- **AND** in separate spans a boxed command writes a mode-0644 `.githooks/pre-commit` or changes `fixture.observation` in `tools/git.config`. Each write succeeds. Verify the host bytes and the close refusal at the exact canonical file
 - **AND** a boxed rewrite of every file in `.githooks` with the bytes and modes they had exits zero, and the span's close is clean
 
 #### Scenario: The external module link remains writable (clarify Q150)
 
 - **WHEN** a Linux boxed span arms on CC4’s external layout and a command replaces only `R/mods` with a link to the second prepared store
-- **THEN** the box builds without a nested mount. The command succeeds even without a mount for either external directory. Check the link bytes on the host and the unchanged gitfile and stores. The host close returns `DirectionChanged` at canonical `R/mods`
+- **THEN** the box builds without a nested mount. The command succeeds even without a mount for either external directory. Check the link bytes on the host and the unchanged gitfile and stores. The host close returns `DirectionChanged` at canonical `R/mods`. CC4 checks the module selection and configuration on a separate control
 - **AND** keep this separate from the operator’s in-tree link, which refusal 6 stops before any seat box builds
 
 #### Scenario: A route directory that is no pinned object's parent (clarify Q10)
@@ -67,6 +67,7 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 - **WHEN** `core.hooksPath = .hk/hooks` reaches its hooks directory through the tracked symlink `.hk`; `.git/hooks` is a symlink to `../.hk2/hooks` through the tracked symlink `.hk2` (clarify Q112); an operated linked worktree's common `hooks` is a symlink to `<worktree>/.hk3/hooks` through the tracked symlink `.hk3` (clarify Q111); or the engine's global configuration sets `init.templateDir` to `<worktree>/tl/tpl` through the worktree symlink `tl`
 - **THEN** the box builds, and emits no mount for `.hk`, `.hk2`, `.hk3`, `tl`, a symlinked `hooks`, or the directories they name
 - **AND** a boxed command that re-points `.hk`, `.hk2`, `.hk3` or `tl` succeeds, and the span's close refuses, naming the canonical link
+- **AND** check the changed host link itself. Use CC4’s separate controls for the selected hooks base and child or the fresh template copy
 
 #### Scenario: Ordinary work in the box
 
@@ -91,8 +92,9 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 
 #### Scenario: A nested repository's direction changed in the box (design DD12)
 
-- **WHEN** a boxed command sets `core.fsmonitor` in `.git/modules/lib/config`, or writes a hook into the `.git/hooks` of a nested clone `vendor/x`
+- **WHEN** a boxed command edits `fixture.observation` in `.git/modules/lib/config` or writes a mode-0644 `vendor/x/.git/hooks/post-checkout` in a nested clone
 - **THEN** the command succeeds, and the span's close refuses with `DirectionChanged`, naming the canonical path it changed, before any engine read
+- **AND** verify the exact host bytes and MS6’s early stop. From the corresponding nested top on the control check the configuration row or the declared child at the selected hooks base
 
 #### Scenario: A boxed submodule initialization (clarify Q56)
 
@@ -164,8 +166,9 @@ The box SHALL keep decision 0164's refusals at build, in every box it builds, in
 
 #### Scenario: A held module's two independent files (analyze Q131)
 
-- **WHEN** a deinitialized module retains its store, its included `tools/x.cfg` and a writable absolute hooks directory inside the checkout, and a boxed command writes the included file or creates `post-checkout` there in separate spans
+- **WHEN** a deinitialized module retains its store, its included `tools/x.cfg` and a writable absolute hooks directory inside the checkout, and a boxed command changes the included `fixture.observation` or creates a mode-0644 `post-checkout` there in separate spans
 - **THEN** each write succeeds, the host sees the written bytes, and the close refuses with `DirectionChanged` naming exactly that canonical file. CC4 compares the include edit in step 1 and the new hook in step 3 (clarify Q155)
+- **AND** cover both CL5 spellings of the slashed module. Check activation, included origin and value or selected entry on independent controls after settlement (MS2)
 
 #### Scenario: A module git directory an earlier call made (clarify Q56)
 
@@ -187,20 +190,20 @@ The box SHALL place a mount of this class only on a host path that exists when t
 #### Scenario: A symlinked default hooks directory outside the worktree (clarify Q4)
 
 - **WHEN** the operated repository's `.git/hooks` is a symlink to an absolute directory outside every mount the box makes
-- **THEN** the box builds, emits no mount for `.git/hooks`, and a boxed `git commit` exits zero and runs no hook
+- **THEN** the box builds and emits no mount for `.git/hooks`. Verify the link and its unreachable target inside the box. A boxed `git commit` exits zero with no hook invocation
 - **AND** the host's target directory is unchanged, and the span's close is clean
 
 #### Scenario: A symlinked default hooks directory inside the worktree (clarify Q4)
 
 - **WHEN** `.git/hooks` is a symlink to the tracked directory `../.githooks`
 - **THEN** the box emits no mount for `.git/hooks` or `.githooks`, so the tracked hooks stay visible in the box
-- **AND** a boxed write of `.githooks/post-index-change` succeeds, and the span's close refuses, naming it
+- **AND** a boxed write of a mode-0644 `.githooks/post-index-change` succeeds. Check the host entry and the close refusal naming it
 
 #### Scenario: A default hooks directory that does not exist (clarify Q18)
 
 - **WHEN** the box is built over an operated repository with no `.git/hooks`, and a module git directory made with `--template=`
 - **THEN** the box builds, a boxed `true` exits zero, and no `hooks` directory exists on the host afterwards
-- **AND** a boxed command that creates `.git/hooks/post-commit` succeeds, and the span's close refuses, naming the canonical `.git/hooks`
+- **AND** a boxed command that creates `.git/hooks/post-commit` at mode 0644 succeeds. Check the new host directory and file. The close refuses, naming the canonical `.git/hooks`
 
 ### Requirement: The box claims no pin a mount cannot make
 
@@ -208,9 +211,9 @@ The box SHALL emit no bind for a symlink, because mount(2), and so bubblewrap, f
 
 #### Scenario: A symlinked nested `.git` re-pointed in the box (round 19, adversarial finding 3 and correctness finding 3)
 
-- **WHEN** a boxed command removes a symlinked nested `lib/.git`, and links it to a copied git directory with a seat-written `config`
+- **WHEN** a boxed command removes a symlinked nested `lib/.git`, and links it to a copied git directory with a distinct `fixture.observation` in `config`
 - **THEN** the box answers success, and the span's close refuses with `DirectionChanged`, naming the canonical `lib/.git`
-- **AND** the in-box test asserts both answers
+- **AND** verify both answers, the new link bytes on the host and the copied configuration. Check Git’s new directory selection and configuration origin and value on the separate control
 
 #### Scenario: No bind for a symlinked nested `.git`
 
@@ -258,7 +261,7 @@ The close check SHALL record every route, whatever the box shows.
 
 - **WHEN** a nested gitfile's route resolves beneath a declared bind of mode `rw`
 - **THEN** the box mounts nothing of the git directory it reaches beyond that bind
-- **AND** a boxed change to that git directory's `config` succeeds, and the span's close refuses, naming it
+- **AND** a boxed edit to `fixture.observation` in that git directory’s `config` succeeds. Check the host bytes and the close refusal naming it
 
 ### Requirement: The box binds from handles and follows no seat-writable symlink
 
@@ -270,6 +273,13 @@ Every bind the box makes for this class beneath a seat-writable mount SHALL be m
 - **THEN** every bind of this class beneath the worktree, or beneath a writable git directory, is made from a handle the box holds, and none is path-based
 
 ### Requirement: In-box evidence states and checks its own preconditions
+
+Use MS1’s inert inputs for direction writes. For each probe separate
+the in-box result and host state from plain Git’s selection on the
+independent control. Before crediting a successful change verify the
+exact host bytes, mode or link text and destination as applicable. A
+blocked change requires the specified denial and unchanged host state.
+Use MS6’s launch counts and settlement checks for measured spans.
 
 Every in-box test of this class SHALL assert the fixture state inside the box before each probe. Check existence and kind for existing paths. For creation cases assert the intended absence and the nearest existing parent’s kind, then verify the created paths on the host (clarify Q143, Q147). When a probe answers otherwise, the test SHALL print the box's mount entries for the probed paths. An `ENOENT` SHALL never be an accepted answer for a path the fixture made. The evidence SHALL record the runner of each in-box result, and say whether the `ENOENT`s that `a_box_cannot_rename_direction_parent_chains` measured at `15f516cb3e` (run 50321555167) are explained. If they are not, it SHALL say why the asserted precondition makes the box's claim hold regardless.
 

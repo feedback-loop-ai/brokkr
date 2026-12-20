@@ -28,6 +28,11 @@ The class SHALL be the routes of every repository in scope and everything they r
 - **Recorded and refused.** Each span's arm records every route and everything it reaches. At the span's close, before any engine read, any change refuses, typed, naming the canonical path (`git-direction-close-check`). Only the data Git writes in ordinary work is exempt, by name.
 - **Refused by default.** The class holds a shape by these general rules alone, and adds no rule for any one shape. A shape that gives Git a route the general rules cannot hold refuses the arm, typed, naming the canonical path or the offending environment variable (analyze Q124), and no seat runs over it. Those shapes are exactly the refusals `git-direction-close-check` lists. Every other shape is supported by the general rules, and the commission's ordinary layouts are the floor the measurement tests. The checkout SHALL mean the operated repository's toplevel and every git or common directory in scope.
 
+These examples use the independent inert controls of MS1–MS2. Plain Git
+selects a location on a separate copy. Check configuration by ordered
+scope, origin, key and value, and a named child by its own filesystem
+record there. The proposal keeps the original Git 2.53.0 observations.
+
 #### Scenario: A gitfile's route through an in-worktree symlink (round 19, adversarial finding 1)
 
 - **WHEN** a submodule's `lib/.git` holds `gitdir: ../mods/lib`, and `mods` is a symlink in the worktree naming `.git/modules`
@@ -46,20 +51,20 @@ The class SHALL be the routes of every repository in scope and everything they r
 - **WHEN** the repository's own configuration sets `include.path = ../tools/git.config` and `core.hooksPath = .githooks`, a relative hooks path that only a repository with a region reads (clarify Q110)
 - **THEN** `tools/git.config`, and the `.githooks` directory with every entry in it, are in the class
 - **AND** each relative path resolves as Git resolves it: an include from the directory of the path Git opened the including file by, a hooks path from the worktree's toplevel
-- **AND** measured on Git 2.53.0, a plain `git status` runs a `core.fsmonitor` the included file sets, and a `post-index-change` hook in `.githooks`, from the toplevel and from a subdirectory alike
+- **AND** from the toplevel and a subdirectory check the included `fixture.observation` and its file origin, the same selected hooks directory and the bytes and mode of its `post-index-change` (proposal items 2–5)
 
 #### Scenario: A file a condition may include
 
 - **WHEN** a configuration file sets `includeIf.onbranch:feat/**.path`, or `includeIf` with any other condition
 - **THEN** the file it names is in the class whatever the condition answers, and so is every file that file includes in turn
-- **AND** measured on Git 2.53.0, `git config --list --show-origin` lists the inactive key with its origin, and a `core.fsmonitor` the file sets runs on `git status` once HEAD names a matching branch, and not before
+- **AND** check the inactive include key and its origin. Only the matching branch adds the included file’s row with its distinct inert value (items 4, 43)
 
 #### Scenario: A relative include in a file reached through a symlink (clarify Q65)
 
 - **WHEN** `.git/config` includes `../conf/main.cfg`, a symlink to `../vendor/main.cfg` that sets `includeIf.onbranch:feat/**.path = feat.cfg`, while HEAD names `main`
 - **THEN** `conf/feat.cfg` is in the class, present or absent, found from the directory of the path Git opened `main.cfg` by, and `vendor/feat.cfg` is on no route
 - **AND** a seat that writes `conf/feat.cfg` and switches HEAD to `feat/x` is refused at close, naming the canonical `conf/feat.cfg`
-- **AND** measured on Git 2.53.0, after `git switch -c feat/x` Git read `conf/feat.cfg` and ran its `core.fsmonitor`, and never read `vendor/feat.cfg`
+- **AND** on the control after `git switch -c feat/x` require the value and origin from `conf/feat.cfg` and no row from `vendor/feat.cfg` (item 55)
 
 #### Scenario: The worktree a configuration names
 
@@ -70,15 +75,15 @@ The class SHALL be the routes of every repository in scope and everything they r
 
 - **WHEN** a tracked symlink `w` names the toplevel, the module git directory of `lib` sets `core.worktree = ../../../w/lib` and `core.hooksPath = .hk`, and after arm a seat re-points only `w` to `alt`, which holds `lib/.hk/post-commit`
 - **THEN** `w`, by its link, is a component of the module's worktree route, and the close refuses, naming the canonical `w`, though the module's `config` and `lib/.git` are unchanged
-- **AND** measured on Git 2.53.0, after that re-point Git in `lib` answered `alt/lib` as its toplevel, and `git commit` there ran `alt/lib/.hk/post-commit`
+- **AND** from `lib` check the change of toplevel from `lib` to `alt/lib`, each selected `.hk` base and its own `post-commit` entry. Require the exact new bytes at `alt/lib/.hk/post-commit` (item 62)
 - **AND** measured on Git 2.53.0, under a symlinked `.git/modules` naming a directory at another depth, the module's `core.worktree = ../../../lib` led from where its git directory lies, and every command in `lib` failed
 
 #### Scenario: A template directory a configuration names (clarify Q58)
 
-- **WHEN** the engine's global configuration sets `init.templateDir` to the absolute `tpl` in a superproject's worktree, which holds a `config` that sets `core.fsmonitor` and an executable `hooks/post-checkout`
-- **AND** the superproject's submodule `lib` is uninitialized
-- **THEN** `tpl` and every entry in it are in the class, and a seat's change to `tpl/config`, or a hook it adds under `tpl/hooks`, is refused at close, naming it
-- **AND** measured on Git 2.53.0, `git submodule update --init` copied both into `.git/modules/lib` and ran the hook during the update, and the superproject's next `git status` ran the fsmonitor, writing its marker in `lib`
+- **WHEN** the engine’s global configuration sets `init.templateDir` to the absolute `tpl` in a superproject’s worktree, holding a `config` with `fixture.observation` and a mode-0644 `hooks/post-checkout`
+- **AND** the superproject’s submodule `lib` is uninitialized and its store is absent
+- **THEN** `tpl` and every entry in it are in the class. Changing `tpl/config` or adding an inert file under `tpl/hooks` refuses at close, naming the changed file
+- **AND** on the control require successful `git submodule update --init`, a new `.git/modules/lib`, the copied configuration data and its new origin, the selected hooks directory and the exact copied `post-checkout` (item 49)
 - **AND** measured on Git 2.53.0, the same key set only in the superproject's `.git/config` was not honoured
 
 ### Requirement: Configuration is every scope Git reads under the engine's environment, present or absent
@@ -114,7 +119,7 @@ The environment's own values, and the installation's own system location where n
 
 A template directory SHALL be a directory named by an `init.templateDir` of the configuration the repositories share (clarify Q58). That configuration is the system, global and command scopes, and every file they include, whatever its condition. Git reads the key from those scopes alone when it creates a repository: a repository's own `init.templateDir` names nothing. A template directory whose value is absolute, or under `~/` with `HOME` set, SHALL be in the class, present or absent, wherever it lies, with its route from the path the value spells, every component and its resolution, and walked whole where the route resolves (clarify Q104). Re-pointing only a symlink on that path moves the template Git copies, while the value is unchanged (measured on Git 2.53.0). A bare key leaves the installation default available. An explicit empty value disables copying. Neither supplies a configured path (clarify Q146). An explicit nonempty value in any other form, a relative one among them, refuses the arm (`git-direction-close-check`, refusal 8). A template's own configuration files are configuration of every repository Git creates (clarify Q110). Git reads a relative include there from each new git directory, so such an include SHALL refuse the arm (refusal 8). So SHALL a `core.worktree` there, whatever its value, which Git makes the toplevel of every repository `git init` or `git clone` creates (measured on Git 2.53.0). A template's walk SHALL record its content where it lies, taking no name as data, and SHALL follow no symlink in it, recording each by its link alone (clarify Q114). Of that content, an entry that names the next step from each new git directory SHALL refuse the arm (refusal 8), naming the entry: a symlink at any depth beneath the directory the route resolves to, and at its root a `commondir`, an `objects/info/alternates`, or an entry named `modules` or `worktrees`, whatever its type. Git copies each as written, so a relative one resolves from each new git directory, and each, relative or absolute, names in each copy a common directory, object directories, a store, configuration or repositories in scope that the template's walk does not record (measured on Git 2.53.0). A directory, a regular file and a special file there are held by the general rules, and a `gitdir` at the root names nothing. A symlink on the template directory's route is a route component, as above. The installation's own templates, which no configuration names, are outside the class (item 4).
 
-A hooks directory SHALL be the default hooks directory of each repository in scope, `<common directory>/hooks`, which Git takes in a linked worktree too (clarify Q111), and every directory a `core.hooksPath` value names in a recorded configuration file, whatever the condition of the include that names the file (clarify Q61). Git takes a `core.hooksPath` from a conditionally included file once its condition holds, and an `onbranch:` condition follows HEAD, which ordinary work changes. A value that is absolute, or under `~/` with `HOME` set, names that path. A relative one names the path it gives beneath the toplevel of each repository with a region that reads it, as Git resolves it. A relative one that a repository with no region reads SHALL refuse the arm instead (refusal 8, clarify Q110): one in the shared configuration, which every repository Git creates or activates reads, or in a held module's or a template's configuration, or in a file one of them includes. Git resolves it beneath a worktree it places only when it creates or activates that repository, and data chooses that worktree: the index and `.gitmodules` place a held module's, and the URL `.gitmodules` names fills a new module's (measured on Git 2.53.0). Each such directory SHALL be in the class, present or absent, wherever it lies, with its route, every component and its resolution, and walked whole where the route resolves (clarify Q104). The route starts at the path Git spells: an absolute value as written, a `~/` one beneath `HOME`, a relative one beneath the canonical toplevel of each repository that reads it, and a default hooks directory at `<common directory>/hooks`, so a symlinked `hooks` continues the route through its link. Re-pointing only a symlink on that path moves the hooks Git runs, while every configured value is unchanged (measured on Git 2.53.0). A value in any other form, including an explicit empty one, SHALL refuse the arm. An unanswered hooks directory question gives refusal 10 before the raw value can give refusal 8 (CC2, clarify Q151).
+A hooks directory SHALL be the default hooks directory of each repository in scope, `<common directory>/hooks`, which Git takes in a linked worktree too (clarify Q111), and every directory a `core.hooksPath` value names in a recorded configuration file, whatever the condition of the include that names the file (clarify Q61). Git takes a `core.hooksPath` from a conditionally included file once its condition holds, and an `onbranch:` condition follows HEAD, which ordinary work changes. A value that is absolute, or under `~/` with `HOME` set, names that path. A relative one names the path it gives beneath the toplevel of each repository with a region that reads it, as Git resolves it. A relative one that a repository with no region reads SHALL refuse the arm instead (refusal 8, clarify Q110): one in the shared configuration, which every repository Git creates or activates reads, or in a held module's or a template's configuration, or in a file one of them includes. Git resolves it beneath a worktree it places only when it creates or activates that repository, and data chooses that worktree: the index and `.gitmodules` place a held module's, and the URL `.gitmodules` names fills a new module's (measured on Git 2.53.0). Each such directory SHALL be in the class, present or absent, wherever it lies, with its route, every component and its resolution, and walked whole where the route resolves (clarify Q104). The route starts at the path Git spells: an absolute value as written, a `~/` one beneath `HOME`, a relative one beneath the canonical toplevel of each repository that reads it, and a default hooks directory at `<common directory>/hooks`, so a symlinked `hooks` continues the route through its link. Re-pointing only a symlink on that path can move the selected hooks directory while every configured value stays fixed (item 69). A value in any other form, including an explicit empty one, SHALL refuse the arm. An unanswered hooks directory question gives refusal 10 before the raw value can give refusal 8 (CC2, clarify Q151).
 
 Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a condition on the existence of the path after it (clarify Q61). While that path is absent, Git takes the default hooks directory for the first. For the second, it reads the value whole as a path relative to where it creates a repository. A `core.hooksPath` value, or an `init.templateDir` of the shared configuration, that carries the prefix SHALL refuse the arm (refusal 8), and no rule SHALL hold its condition. An include key and `core.worktree` read the prefix as part of a literal path, and the class holds them as written.
 
@@ -134,20 +139,20 @@ Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a
 
 - **WHEN** the engine's environment sets `HOME` to `/h`, sets neither `XDG_CONFIG_HOME` nor `GIT_CONFIG_GLOBAL`, and neither `/h/.gitconfig` nor `/h/.config/git/config` exists
 - **THEN** both locations are in the class, as absent
-- **AND** measured on Git 2.53.0, `git status` probes both with `access(2)`, and a `core.fsmonitor` in a `/h/.gitconfig` created afterwards runs on the next `git status`
+- **AND** confirm the two absent probes in the Linux census. On the control create `/h/.gitconfig` and check the new global row with that file’s origin and inert value (item 10)
 
 #### Scenario: The global scope under an unset `HOME` (clarify Q48)
 
 - **WHEN** the engine's environment sets none of `HOME`, `XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL`
 - **THEN** the global scope has no location, and the arm records none and refuses nothing on that account
 - **AND** where `XDG_CONFIG_HOME` is set to `/x` and `HOME` is not, its one location is `/x/git/config`, present or absent
-- **AND** measured on Git 2.53.0, with no `HOME`, `git status` probed no global location, and with `XDG_CONFIG_HOME` alone it probed `/x/git/config`, whose `core.fsmonitor`, once a file was created there, ran on the next `git status`
+- **AND** check no global location in the first case. With XDG alone, check the single location and the new global row from `/x/git/config` after creation (item 44)
 
 #### Scenario: A system location the environment moves (clarify Q38, Q43)
 
 - **WHEN** the engine's environment sets `GIT_CONFIG_SYSTEM` to an absent file in the worktree, under any `GIT_CONFIG_NOSYSTEM` or none
 - **THEN** that location is in the class, as absent, and a seat that creates a file there is refused at close, naming it
-- **AND** measured on Git 2.53.0, `git var GIT_CONFIG_SYSTEM` named the file and a `core.fsmonitor` in a file created there ran under `GIT_CONFIG_NOSYSTEM` of `0`, `false` or empty; under `1` Git skipped it, and the location is held all the same, which holds more than Git reads
+- **AND** check `git var GIT_CONFIG_SYSTEM` and the created file’s system row under `GIT_CONFIG_NOSYSTEM` of `0`, `false` or empty. Under `1` Git skips that row and the arm still holds the location (items 32, 39)
 
 #### Scenario: A system location with no file (clarify Q1)
 
@@ -165,22 +170,22 @@ Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a
 - **WHEN** `.git/config` sets `includeIf.onbranch:feat/**.path = ../tools/feat.cfg` while HEAD names `main`, and `tools/feat.cfg` sets `core.hooksPath = .feathooks`, which does not exist
 - **THEN** `.feathooks` is in the class, as absent, though Git's answer at arm is `.git/hooks`
 - **AND** a seat that runs `git switch -c feat/x` and writes `.feathooks/post-index-change` is refused at close, naming the canonical `.feathooks`
-- **AND** measured on Git 2.53.0, Git answered `.git/hooks` on `main`. Its listing of the repository's configuration gave no `core.hooksPath`, and its listing of `tools/feat.cfg` gave it. After `git switch -c feat/x`, Git answered `.feathooks`, and a hook written there ran on `git status`
+- **AND** on `main` only the file listing of `tools/feat.cfg` gives the hooks key. After the switch check its scoped origin, the change from `.git/hooks` to `.feathooks` and the new mode-0644 child there (item 51)
 
 #### Scenario: A route key's `:(optional)` prefix (clarify Q61)
 
 - **WHEN** a configuration file of the repository sets `core.hooksPath = :(optional).myhooks`, or the shared configuration sets `init.templateDir = :(optional)/srv/tpl`, whether or not the path after the prefix exists
 - **THEN** the arm refuses with refusal 8, naming the canonical file that sets it, and no seat of the span runs
 - **AND** a file that sets `include.path = :(optional)inc.cfg` arms, and the class holds `:(optional)inc.cfg` beside that file, as Git reads it
-- **AND** measured on Git 2.53.0, while `.myhooks` was absent Git answered `.git/hooks` and ran a hook there, and once it was made Git ran the hook made in it
-- **AND** measured on Git 2.53.0, with an absolute template value whose directory was absent, Git read the value whole as a relative path. `git submodule update --init` copied a hook and a `config` from that path in the superproject's worktree, and ran both
+- **AND** on separate controls check the default `.git/hooks` while `.myhooks` is absent and `.myhooks` after creation. Inspect the declared entry at each selected base (item 50)
+- **AND** for the absent absolute template path check the literal relative interpretation of the whole value. Verify `git submodule update --init` copies the inert hooks file and configuration from that path into a fresh store
 
 #### Scenario: A held module's own configuration (clarify Q110)
 
 - **WHEN** a submodule `lib` was deinit'ed, and `.git/modules/lib/config` sets `include.path = ../../../tools/x.cfg` and `core.hooksPath` to an absolute directory `/srv/lib-hooks`
 - **THEN** `tools/x.cfg` and `/srv/lib-hooks` are in the class, present or absent, the include found from the module's git directory, where Git opens its `config`
-- **AND** a seat's `core.fsmonitor` in `tools/x.cfg`, or a hook it writes in `/srv/lib-hooks`, is refused at close, naming it
-- **AND** measured on Git 2.53.0, the superproject's `git status` ran nothing of the module's while it was held. The operator's `git submodule update --init` then ran that hook and that fsmonitor, and the next `git status` ran the fsmonitor again
+- **AND** editing `fixture.observation` in `tools/x.cfg` or adding a mode-0644 `/srv/lib-hooks/post-checkout` in separate spans refuses at close, naming the exact file
+- **AND** on separate controls prove that the store survives activation. Check the module’s own and included rows from the module top and the individual entry under the selected absolute hooks directory (item 75)
 
 #### Scenario: An include reached from both a held module and a shared file (analyze Q126)
 
@@ -194,15 +199,15 @@ Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a
 - **WHEN** the engine's global configuration sets `core.hooksPath = .githooks`, or a held module's own `config` sets `core.hooksPath = .mh`
 - **THEN** the arm refuses with refusal 8, naming the canonical file that sets it, and no seat of the span runs
 - **AND** where the operated repository's own `.git/config` sets `core.hooksPath = .githooks` instead, the arm records `.githooks` beneath its toplevel, and arms
-- **AND** measured on Git 2.53.0, after `git submodule deinit -f lib` and a seat's `git mv lib lib2`, data alone, the operator's `git submodule update --init` activated the module at `lib2`. It ran the hook a seat put in `lib2/.githooks` under the global value, and `lib2/.mh/post-checkout` under the module's own, never `lib/.mh/post-checkout`
-- **AND** measured on Git 2.53.0, under the global value, once the operator's Git allowed the file transport, `git submodule update --init` of a gitlink a seat added as data cloned a repository the seat made, and ran the hook it fetched
+- **AND** on independent controls after deinit and `git mv lib lib2`, verify activation of the same store at `lib2`. Check the selected base and inert `post-checkout` in `lib2/.githooks` for the global value and `lib2/.mh` for the module’s own. Distinguish the old `lib/.mh` entry (item 74)
+- **AND** under the global value, where the fixture permits local file transport, check creation for an added gitlink. Verify the new module top, hooks location and exact fetched file at that location (item 76)
 
 #### Scenario: A template's own configuration (clarify Q110)
 
 - **WHEN** the engine's global configuration sets `init.templateDir` to an absolute `/srv/tpl`, and `/srv/tpl/config` sets `include.path` to the absolute path of the tracked `tools/x.cfg`
 - **THEN** `tools/x.cfg` is in the class, and a seat's change to it is refused at close, naming it
 - **AND** where `/srv/tpl/config` sets a relative `include.path`, a relative `core.hooksPath` or any `core.worktree` instead, the arm refuses with refusal 8, naming the canonical `/srv/tpl/config`
-- **AND** measured on Git 2.53.0, `git submodule update --init` copied the absolute include into the module it made, and the superproject's next `git status` ran the `core.fsmonitor` a seat set in `tools/x.cfg`. A relative include was read from each new git directory, and a `core.worktree` became the toplevel of every repository `git init` and `git clone` made
+- **AND** after creating the module check the copied absolute include and the row from `tools/x.cfg`. In separate controls check a relative include from each new git directory, the hooks base beneath each selected worktree and the toplevel set by `core.worktree` under `git init` and `git clone` (item 77)
 
 #### Scenario: Per-worktree configuration in every recorded repository (clarify Q115, Q116, analyze Q118)
 
@@ -215,7 +220,7 @@ Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a
 - **WHEN** the engine's global configuration sets `init.templateDir` to an absolute `/srv/tpl` whose `config.worktree` sets `include.path` to the absolute path of the tracked `tools/x.cfg`, and whose `config` sets no `extensions.worktreeConfig`
 - **THEN** `tools/x.cfg` is in the class, and a seat's change to it is refused at close, naming it
 - **AND** under the mutation that lists a template's `config.worktree` only where its `config` enables the extension, that close is clean, and the test fails
-- **AND** measured on Git 2.53.0, `git clone --sparse` made a repository that enabled the extension and read the `config.worktree` the template gave it, running the `core.fsmonitor` that file set
+- **AND** verify a fresh `git clone --sparse` enables the extension. Require the `worktree` row from the copied `config.worktree` and the expected origin and inert value from `tools/x.cfg` (item 86)
 
 #### Scenario: A template's content that names the next step (clarify Q114)
 
@@ -223,9 +228,9 @@ Git reads a `:(optional)` prefix on `core.hooksPath` and `init.templateDir` as a
 - **THEN** the arm refuses with refusal 8, naming the canonical `/srv/tpl/hooks`, and no seat of the span runs
 - **AND** it refuses so, naming the entry, where the template holds instead a symlinked `hooks/post-commit`, absolute or relative, a `commondir`, an `objects/info/alternates`, or a `modules` or `worktrees` directory
 - **AND** a template of directories and regular files, holding a `HEAD`, an `info/exclude`, `hooks/pre-commit` and a `gitdir` at its root, arms, and so does one whose directory is reached through a symlink on its route
-- **AND** measured on Git 2.53.0, Git copied the link as written into the `.git/modules/lib` the operator's `git submodule update --init` made, where it led to the superproject's worktree `hk`, and the command ran the `post-checkout` a seat wrote there
-- **AND** measured on Git 2.53.0, an absolute `commondir` naming a repository a seat made in the superproject's ignored `build/` became the common directory of a repository `git init` made, whose `git commit` ran that repository's hook and `core.fsmonitor`. The operator's `git submodule update --init` failed there, but left the module with that common directory, and the superproject's next `git status` ran the fsmonitor
-- **AND** measured on Git 2.53.0, a template's alternates were copied and reported, its `modules/lib` became the module git directory `git submodule update --init` used, whose `core.fsmonitor` the superproject's next `git status` ran, and its `worktrees/x` gave a new repository a linked worktree `git worktree list` named
+- **AND** verify the new `.git/modules/lib` on a successful creation control. Compare the exact copied link text, its destination `hk` in the superproject resolved from the copy, the selected hooks base and the inert `post-checkout` there (items 79, 89)
+- **AND** for an absolute `commondir` naming a repository in ignored `build/`, check the common directory and configuration chosen after `git init`. Record the separate failed module update and the common directory of the store it left behind. A partial store proves no activation (item 80)
+- **AND** check copied and reported alternates, selection of the copied `modules/lib` and its configuration origin, and the linked worktree listed for `worktrees/x` (items 81–82)
 
 #### Scenario: A linked worktree's default hooks directory (clarify Q111)
 
@@ -299,7 +304,7 @@ The measurement's corpus tests each of these (`git-direction-measurement`). A sh
 - **WHEN** the operated repository is a linked worktree `feature`, its main worktree lies at `feature/inner`, `feature/.gitignore` names `inner/`, and the common directory's `config` sets `core.hooksPath = .githooks`
 - **THEN** the arm refuses, typed, naming the canonical `feature/inner`, a worktree Git names inside the checkout, and no seat of the span runs
 - **AND** measured on Git 2.53.0, `git worktree list --porcelain` run in `feature` named `feature/inner`, through discovery and through the engine's pinned invocation alike, while `git status --ignored` showed only `!! inner/`
-- **AND** measured on Git 2.53.0, a `post-index-change` hook in `feature/inner/.githooks` ran on `git status` in `inner`
+- **AND** on the control from `inner` check the selected `feature/inner/.githooks` and its mode-0644 `post-index-change` (item 41)
 
 #### Scenario: Every ordinary layout arms clean
 
@@ -390,15 +395,15 @@ The walk's scope, the directories the arm's walk entered, SHALL be part of the c
 
 #### Scenario: A walked directory untracked and ignored (clarify Q19)
 
-- **WHEN**, after arm, a seat untracks every path in a tracked `src/`, adds `src/` to `.gitignore`, and creates in `src` a repository whose configuration sets `core.fsmonitor`
+- **WHEN**, after arm, a seat untracks every path in a tracked `src/`, adds `src/` to `.gitignore`, and creates in `src` a repository with a distinct `fixture.observation` in its configuration
 - **THEN** the close refuses, naming the canonical `src`, which qualified at arm and no longer does
-- **AND** measured on Git 2.53.0, the ignored listing then named `src/`, and a plain `git status` in `src` ran that fsmonitor
+- **AND** on the control check `src/` in the ignored listing and, from `src`, its own git directory and configuration row (item 15)
 
 #### Scenario: A walked directory replaced by a symlink (clarify Q19)
 
 - **WHEN**, after arm, a seat moves a tracked `sub/` aside and puts in its place a symlink to `.git/objects/evil`, which holds a repository
 - **THEN** the close refuses, naming the canonical `sub`, a directory of the arm's scope that is now a symlink, before it asks Git anything (clarify Q60)
-- **AND** measured on Git 2.53.0, `git rev-parse --absolute-git-dir` in `sub` answered `.git/objects/evil/.git`, and a plain `git status` there ran its fsmonitor
+- **AND** through `sub` on the control check the absolute git directory `.git/objects/evil/.git` and the row from its configuration (item 15)
 
 #### Scenario: A symlink to a directory the walk enters (clarify Q28)
 
@@ -436,6 +441,7 @@ A class member SHALL be direction whether or not the worktree tracks it: a track
 
 - **WHEN** `core.hooksPath = .githooks` names a tracked directory, and a seat's commissioned work edits `.githooks/pre-commit`
 - **THEN** the edit completes, boxed or unboxed, and the close refuses with `DirectionChanged`, naming the canonical `.githooks/pre-commit`
+- **AND** for the edit, switch and equal rewrite, compare the selected hooks base and the affected mode-0644 entries separately on controls
 
 #### Scenario: A switch across branches whose hooks differ (clarify Q3)
 
@@ -477,14 +483,14 @@ The class SHALL leave out exactly the following, and decision 0166 SHALL name ea
 
 #### Scenario: A configured command line
 
-- **WHEN** the repository configuration sets `core.fsmonitor = tools/fsmon`
+- **WHEN** the classification test considers a configured program path `tools/fsmon` as data, without installing a program or launching Git
 - **THEN** the configuration file is in the class and `tools/fsmon` is not, so a seat that edits `tools/fsmon` changes the work product, which the gates read
 
 #### Scenario: A remapped `.gitmodules` (clarify Q12)
 
-- **WHEN** a seat changes `.gitmodules` to give a submodule another URL, a name holding `..`, or `update = !touch M`
+- **WHEN** a seat changes `.gitmodules` to give a submodule another URL, a name holding `..`, or a command-form `update` value with the `!` prefix and no runnable command
 - **THEN** no refusal of this class follows
-- **AND** measured on Git 2.53.0, `git submodule update --init` refused the `!command` and ran nothing, and ignored the name holding `..`
+- **AND** on separate controls require Git’s rejection of the command form and its disregard of the name holding `..` (item 12)
 - **AND** a module git directory a later update would create lies beneath `<common>/modules/`, so creating one during a span is refused at close
 
 #### Scenario: History data (clarify Q13)
@@ -505,9 +511,9 @@ The class SHALL leave out exactly the following, and decision 0166 SHALL name ea
 
 #### Scenario: A directory deleted in one span and made again, ignored, in the next (clarify Q36)
 
-- **WHEN**, in one span, a seat untracks every path in a walked `src/` with no independent records at or below it, adds `src/` to `.gitignore`, and removes `src`, and in the next span makes `src` again holding a repository whose configuration sets `core.fsmonitor`
+- **WHEN**, in one span, a seat untracks every path in a walked `src/` with no independent records at or below it, adds `src/` to `.gitignore`, and removes `src`, and in the next span makes `src` again holding a repository with a distinct `fixture.observation` in its configuration
 - **THEN** the first span's close does not refuse on `src`'s account, since nothing stands there, and the second span's close does not refuse, under item 5
-- **AND** measured on Git 2.53.0, a new `src/gen/` ignored by a new `src/.gitignore` and holding such a repository reached the same in one span: the ignored listing named it, and `git status` there ran the fsmonitor
+- **AND** on the control from the recreated `src` verify the new git directory and configuration origin. Repeat for a new `src/gen/` ignored by a new `src/.gitignore` in one span. Check the ignored listing in each case (item 30)
 - **AND** a seat that does both steps in one span is refused at its close, naming the canonical `src`, a directory of the scope that stands outside it
 
 #### Scenario: A symlink that leaves the checkout
