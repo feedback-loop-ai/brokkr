@@ -19,12 +19,12 @@ use std::sync::{Arc, Mutex};
 use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
 use brokkr_core::EventEnvelope;
-use brokkr_hands::hands::{GitPinError, GitScope, SeatGitStore, SnapshotError};
+use brokkr_hands::hands::{GitEnvironment, GitPinError, GitScope, SeatGitStore, SnapshotError};
 
 use crate::container::ReadOnlyStart;
 
 use super::worktree::{
-    arm_checkout_pin, git_head_pinned_trust, git_head_scoped, ArmCheckoutError, GitTrust,
+    arm_checkout_pin_in, git_head_pinned_trust, git_head_scoped, ArmCheckoutError, GitTrust,
     PinnedCheckout,
 };
 use super::{Engine, EngineError};
@@ -92,6 +92,7 @@ type ReadTree = dyn Fn(&Path) -> Option<tree::Snapshot> + Send + Sync;
 pub(super) enum TreeReads {
     Git {
         trust: GitTrust,
+        git: GitEnvironment,
     },
     #[cfg(test)]
     Scripted(Box<ReadTree>),
@@ -103,6 +104,7 @@ impl TreeReads {
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
         Self::Git {
             trust: GitTrust::for_bundle(bundle),
+            git: GitEnvironment::capture(),
         }
     }
 
@@ -337,7 +339,9 @@ impl Engine {
             HeadReads::Git { .. } => match self.span_pin() {
                 SpanPinRef::Refused => None,
                 SpanPinRef::Pinned(pinned) => match &self.trees {
-                    TreeReads::Git { trust } => git_head_pinned_trust(&self.repo, *trust, pinned),
+                    TreeReads::Git { trust, .. } => {
+                        git_head_pinned_trust(&self.repo, *trust, pinned)
+                    }
                     #[cfg(test)]
                     TreeReads::Scripted(_) => None,
                 },
@@ -362,7 +366,7 @@ impl Engine {
     /// The host repository's tracked tree, whatever store is staged.
     pub(in crate::engine) fn host_tree(&self) -> Option<tree::Snapshot> {
         match &self.trees {
-            TreeReads::Git { trust } => match self.span_pin() {
+            TreeReads::Git { trust, .. } => match self.span_pin() {
                 SpanPinRef::Pinned(pinned) => tree::read_pinned(&self.repo, *trust, pinned),
                 SpanPinRef::Refused => None,
                 SpanPinRef::Unchecked => tree::read(&self.repo, *trust),
@@ -388,7 +392,9 @@ impl Engine {
     /// scripts), read against the private store's index and objects so files
     /// added and committed by earlier work steps are tracked by gate checks.
     fn current_tree(&self, head_oid: &str) -> Option<tree::Snapshot> {
-        if let (TreeReads::Git { trust }, Some((scope, store))) = (&self.trees, &self.private_git) {
+        if let (TreeReads::Git { trust, .. }, Some((scope, store))) =
+            (&self.trees, &self.private_git)
+        {
             let index_bytes = store.read_worktree_index()?;
             let objects_dir = store.verified_objects_dir()?;
             let ctx = tree::PrivateTreeContext {
@@ -410,7 +416,7 @@ impl Engine {
     /// a later swap cannot close unchecked.
     fn arm_span_checkout(&self) -> SpanPin {
         match &self.trees {
-            TreeReads::Git { trust } => match arm_checkout_pin(&self.repo, *trust) {
+            TreeReads::Git { trust, git } => match arm_checkout_pin_in(&self.repo, *trust, git) {
                 Ok(Some(pinned)) => SpanPin::Pinned(Box::new(pinned)),
                 Ok(None) | Err(ArmCheckoutError::Spawn) => SpanPin::Unchecked,
                 Err(ArmCheckoutError::Refused) => SpanPin::Refused(None),

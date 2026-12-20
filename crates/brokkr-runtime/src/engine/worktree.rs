@@ -8,7 +8,8 @@ use std::process::Command;
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
     expected_git_dirs, git_command_for, refuse_primary_commondir, worktree_config_enabled,
-    GitPinError, GitPinTrust, GitPins, HandsBoundary, SnapshotError, SnapshotGitScope,
+    GitEnvironment, GitPinError, GitPinTrust, GitPins, HandsBoundary, SnapshotError,
+    SnapshotGitScope,
 };
 use serde::{Deserialize, Serialize};
 
@@ -191,7 +192,14 @@ pub(super) fn resolve_checkout_pin(
     repo: &Path,
     trust: GitTrust,
 ) -> Result<Option<PinnedCheckout>, CheckoutError> {
-    match resolve_pinned(repo, trust, false) {
+    let result = resolve_pins(repo, trust).map_err(|err| match err {
+        GitPinError::Io {
+            kind: std::io::ErrorKind::NotFound,
+            ..
+        } => ArmCheckoutError::Spawn,
+        other => ArmCheckoutError::Pin(other),
+    });
+    match resolve_pinned(repo, result) {
         Ok(pinned) => Ok(pinned),
         Err(ArmCheckoutError::Spawn) => Err(CheckoutError::Spawn),
         Err(ArmCheckoutError::Refused | ArmCheckoutError::Pin(_)) => Err(CheckoutError::Refused),
@@ -205,21 +213,25 @@ pub(super) fn arm_checkout_pin(
     repo: &Path,
     trust: GitTrust,
 ) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
-    resolve_pinned(repo, trust, true)
+    arm_checkout_pin_in(repo, trust, &GitEnvironment::capture())
+}
+
+pub(super) fn arm_checkout_pin_in(
+    repo: &Path,
+    trust: GitTrust,
+    git: &GitEnvironment,
+) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
+    resolve_pinned(
+        repo,
+        GitPins::arm_in(repo, pin_trust(trust), git).map_err(ArmCheckoutError::Pin),
+    )
 }
 
 fn resolve_pinned(
     repo: &Path,
-    trust: GitTrust,
-    arm: bool,
+    result: Result<GitPins, ArmCheckoutError>,
 ) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
-    let mut pins = resolve_pins(repo, trust).map_err(|err| match err {
-        GitPinError::Io {
-            kind: std::io::ErrorKind::NotFound,
-            ..
-        } => ArmCheckoutError::Spawn,
-        other => ArmCheckoutError::Pin(other),
-    })?;
+    let pins = result?;
     if !pins.is_repository() {
         // A `.git` entry anywhere between the operated directory and the
         // filesystem root while Git resolves no repository (for example a
@@ -233,9 +245,6 @@ fn resolve_pinned(
     }
     if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none() {
         return Err(ArmCheckoutError::Refused);
-    }
-    if arm {
-        pins.arm_direction().map_err(ArmCheckoutError::Pin)?;
     }
     Ok(Some(PinnedCheckout { pins }))
 }

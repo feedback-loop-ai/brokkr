@@ -16,18 +16,20 @@ use crate::process::spawned::output;
 #[cfg(any(test, feature = "test-support"))]
 pub mod corpus;
 mod direction;
+mod env;
 mod filter;
 mod nested;
 mod pins;
 mod refusal;
-pub use refusal::{ArmRefusal, EntryCause, GitPinError};
-pub use route::CanonicalPath;
 pub(in crate::hands) mod route;
+pub use env::GitEnvironment;
 pub use filter::{classify_content_filters, ContentFilterCheck};
 pub(in crate::hands) use nested::{
     is_git_dir, nested_git_entries, resolve_commondir, resolve_nested_git,
 };
 pub use pins::{expected_git_dirs, refuse_primary_commondir, GitPinTrust, GitPins};
+pub use refusal::{ArmRefusal, EntryCause, GitPinError};
+pub use route::CanonicalPath;
 
 /// What the host knows about the worktree's git that the box must be
 /// told, gathered OUTSIDE the box before it is built (decision 0043
@@ -254,7 +256,7 @@ const SCRUBBED_GIT_CONFIG_ARGS: [&str; 98] = [
     "-c",
     "core.fsmonitor=false",
     "-c",
-    "core.hooksPath=/dev/null",
+    DISABLED_HOOKS,
     "-c",
     "core.quotePath=true",
     "-c",
@@ -454,29 +456,24 @@ fn empty_git_home() -> &'static Path {
 }
 
 fn keep_inherited_env(key: &OsStr, scope: ConfigScope) -> bool {
-    let bytes = key.as_bytes();
-    if matches!(bytes, b"HOME" | b"XDG_CONFIG_HOME") {
-        return scope == ConfigScope::HostGlobal;
+    match env::classify_env(key) {
+        env::GitEnvVar::NotGit => true,
+        env::GitEnvVar::Location(_) => scope == ConfigScope::HostGlobal,
+        env::GitEnvVar::CommandScope(_)
+        | env::GitEnvVar::Direction(_)
+        | env::GitEnvVar::OtherGit => false,
     }
-    if !bytes.starts_with(b"GIT_") {
-        return true;
-    }
-    scope == ConfigScope::HostGlobal
-        && matches!(
-            bytes,
-            b"GIT_CONFIG_NOSYSTEM" | b"GIT_CONFIG_SYSTEM" | b"GIT_CONFIG_GLOBAL"
-        )
 }
 
 fn scrubbed_git_command_with_env(
-    program: &str,
-    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+    program: impl AsRef<OsStr>,
+    inherited: impl IntoIterator<Item = (impl AsRef<OsStr>, impl AsRef<OsStr>)>,
     scope: ConfigScope,
 ) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear();
     for (key, value) in inherited {
-        if keep_inherited_env(&key, scope) {
+        if keep_inherited_env(key.as_ref(), scope) {
             cmd.env(key, value);
         }
     }
@@ -487,6 +484,17 @@ fn scrubbed_git_command_with_env(
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
     }
+    pin_programs(cmd, Hooks::Disable)
+}
+
+const DISABLED_HOOKS: &str = "core.hooksPath=/dev/null";
+
+enum Hooks {
+    Disable,
+    Observe,
+}
+
+fn pin_programs(mut cmd: Command, hooks: Hooks) -> Command {
     cmd.env("GIT_ATTR_NOSYSTEM", "1");
     // Environment variables outrank repository config: no engine read ever
     // lazily fetches a missing promised object, and no transport protocol is
@@ -495,7 +503,12 @@ fn scrubbed_git_command_with_env(
     // `SCRUBBED_GIT_CONFIG_ARGS`).
     cmd.env("GIT_NO_LAZY_FETCH", "1");
     cmd.env("GIT_ALLOW_PROTOCOL", "");
-    cmd.args(SCRUBBED_GIT_CONFIG_ARGS);
+    for pair in SCRUBBED_GIT_CONFIG_ARGS.as_chunks::<2>().0 {
+        if matches!(hooks, Hooks::Observe) && pair[1] == DISABLED_HOOKS {
+            continue;
+        }
+        cmd.args(pair);
+    }
     cmd
 }
 

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::direction::DirectionManifest;
+use super::env::{EngineReadEnv, GitEnvironment, ObservedEnv};
 use super::refusal::{EntryCause, GitPinError};
 use super::route::{entry_io, gitfile_target, read_small_line, CanonicalPath, NextStepFile};
 use crate::hands::HandsBoundary;
@@ -89,6 +90,34 @@ impl GitPins {
     /// A path outside any Git repository resolves to an unpinned command
     /// wrapper so Git itself still answers "not a repository".
     pub fn resolve(repo: &Path, trust: GitPinTrust) -> Result<Self, GitPinError> {
+        let git = GitEnvironment::capture();
+        let isolated = EngineReadEnv(&git.inherited);
+        Self::resolve_with(repo, trust, |_| isolated.command(&git.program))
+    }
+
+    /// Judge inherited direction before inspecting any checkout entry.
+    pub fn arm_in(
+        repo: &Path,
+        trust: GitPinTrust,
+        git: &GitEnvironment,
+    ) -> Result<Self, GitPinError> {
+        let observed = ObservedEnv::judge(&git.inherited)?;
+        let mut pins = Self::resolve_with(repo, trust, |ceiling| {
+            let mut command = observed.command(&git.program);
+            if let Some(parent) = ceiling {
+                pin_unresolved_ceiling(&mut command, parent);
+            }
+            command
+        })?;
+        pins.arm_direction()?;
+        Ok(pins)
+    }
+
+    fn resolve_with(
+        repo: &Path,
+        trust: GitPinTrust,
+        command: impl Fn(Option<&Path>) -> Command,
+    ) -> Result<Self, GitPinError> {
         let Some(expected) = expected_checkout(repo)? else {
             return Ok(Self::unresolved(repo, trust));
         };
@@ -96,10 +125,17 @@ impl GitPins {
         // refusal (for example dubious ownership), but never past it into an
         // enclosing repository.
         let ceiling = expected.toplevel.parent().map(Path::to_path_buf);
-        let trust_repo = repo;
-        let ask = |question: &str| ask_absolute(trust_repo, trust, question);
-        let git_dir = ask("--git-dir")?;
-        let common_dir = ask("--git-common-dir")?;
+        let ask = |question: &str| {
+            let out = discovery_output(
+                command(ceiling.as_deref()),
+                repo,
+                trust,
+                &["rev-parse", "--path-format=absolute", question],
+            );
+            out.and_then(|out| super::parse_git_directory(&out.stdout))
+        };
+        let git_dir = ask("--git-dir");
+        let common_dir = ask("--git-common-dir");
         let (Some(git_dir), Some(common_dir)) = (git_dir, common_dir) else {
             return Ok(Self::unresolved_with_ceiling(repo, ceiling, trust));
         };
@@ -108,7 +144,7 @@ impl GitPins {
         {
             return Err(GitPinError::entry(repo, EntryCause::DirectoryMismatch));
         }
-        let worktree = match ask("--show-toplevel")? {
+        let worktree = match ask("--show-toplevel") {
             Some(top) if same_canonical(&top, &expected.toplevel) => Some(expected.toplevel),
             Some(_) => return Err(GitPinError::entry(repo, EntryCause::WorktreeMismatch)),
             None => None,
@@ -308,46 +344,29 @@ fn pin_git_dirs(cmd: &mut Command, worktree: Option<&Path>, git_dir: &Path, comm
     cmd.env("GIT_COMMON_DIR", common_dir);
 }
 
-fn discovery_command(repo: &Path, trust: GitPinTrust, extra: &[&str]) -> Command {
-    let mut cmd = super::scrubbed_git_command("git");
+fn discovery_output(
+    mut cmd: Command,
+    repo: &Path,
+    trust: GitPinTrust,
+    args: &[&str],
+) -> Option<std::process::Output> {
     cmd.current_dir(repo);
     match trust {
         GitPinTrust::Namespace => {}
         GitPinTrust::Container => super::apply_safe_directory(&mut cmd, repo),
         GitPinTrust::VerifySnapshot => super::apply_verify_safe_directories(&mut cmd, repo),
     }
-    cmd.args(extra);
-    cmd
-}
-
-fn discovery_output(
-    repo: &Path,
-    trust: GitPinTrust,
-    args: &[&str],
-) -> Option<std::process::Output> {
-    let mut command = discovery_command(repo, trust, args);
-    let out = crate::process::spawned::output(&mut command).ok()?;
+    let out = crate::process::spawned::output(cmd.args(args)).ok()?;
     out.status.success().then_some(out)
 }
 
-fn ask_absolute(
-    repo: &Path,
-    trust: GitPinTrust,
-    question: &str,
-) -> Result<Option<PathBuf>, GitPinError> {
-    let out = discovery_output(
-        repo,
-        trust,
-        &["rev-parse", "--path-format=absolute", question],
-    );
-    Ok(out.and_then(|out| super::parse_git_directory(&out.stdout)))
-}
-
 fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitPinError> {
+    let discover =
+        |args: &[&str]| discovery_output(super::scrubbed_git_command("git"), repo, trust, args);
     let probe = ["-c", "safe.bareRepository=all"];
     let mut git_args = probe.to_vec();
     git_args.extend(["rev-parse", "--path-format=absolute", "--git-dir"]);
-    let Some(out) = discovery_output(repo, trust, &git_args) else {
+    let Some(out) = discover(&git_args) else {
         return Ok(None);
     };
     let Some(reported) = super::parse_git_directory(&out.stdout) else {
@@ -361,7 +380,7 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
     }
     let mut bare_args = probe.to_vec();
     bare_args.extend(["rev-parse", "--is-bare-repository"]);
-    let Some(bare) = discovery_output(repo, trust, &bare_args) else {
+    let Some(bare) = discover(&bare_args) else {
         return Ok(None);
     };
     if bare.stdout.trim_ascii() != b"true" {
