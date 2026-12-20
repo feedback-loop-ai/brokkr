@@ -1225,6 +1225,40 @@ Moving it to the outer loop resolved this. The repeat finished.
 `bash quality/ratchet.sh files` reported file size holds,
 `cargo fmt --all -- --check` and `git diff --check` had no diff.
 
+### Group 2 host controls for registration and sparse histories
+
+Under umask 022, `cargo test --offline --locked -p brokkr-hands --lib -- hands::git::tests::git_behaviour --test-threads=2`
+gave 26, then 31 passed on Linux Git 2.53.0. The registration table
+covered three operations, with and without a sibling. Both updates
+preserved module config bytes after the sparse remedy and replaced
+the inode only with an intervening update before that remedy. The
+masked-extension checks kept the included false last while changing
+only the own setting. The scope row was present for true and bare
+and absent for false and explicit empty.
+
+With --nocapture, a compiling removal run gave 21 passed and 5 failed.
+The second gave 25 passed and 6 failed including the earlier bare
+include control. Exit traps restored the changes. The repeat without
+--nocapture gave 31 passed.
+
+| Test | Removed behaviour and observed failure |
+| --- | --- |
+| `bare_template_keeps_installation_samples_but_empty_suppresses_them` | Disable installed templates. Missing default hooks directory. |
+| `command_includes_without_a_file_base_only_list_while_inactive` | Keep the include inactive. Got 0 instead of 128. |
+| `discovery_distinguishes_directory_file_lost_and_external_starts` | Use the top for every -C. Got 0 instead of 128. |
+| `empty_hooks_distinguish_the_child_query_and_the_absolute_base` | Drop post-commit. Got .git/hooks instead of .git/hooks/post-commit. |
+| `first_admin_additions_make_only_the_planned_child_and_gitfile` | List instead of adding. Missing gitfile. |
+| `disabling_sparse_checkout_preserves_both_module_update_histories` | List instead of disabling sparse checkout. NotFound on the restored file. |
+| `held_sparse_module_retains_the_extension_and_reactivates_sparse` | Same omission. NotFound on the restored file. |
+| `raw_configuration_keeps_entry_boundaries_in_all_three_framings` | Parse bare as empty. Got Explicit([]) instead of Bare. |
+| `own_extension_wins_even_when_the_include_or_command_disables_it` | Map worktree to local. Got None instead of .git/config.worktree. |
+| `sparse_clone_reads_the_included_template_worktree_entry` | Map worktree to local. The expected worktree row assertion failed. |
+
+`cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings`
+initially reported cloned_ref_to_slice_refs. After std::slice::from_ref
+it finished. `bash quality/ratchet.sh files` reported file size holds,
+`cargo fmt --all -- --check` and `git diff --check` had no diff.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git
