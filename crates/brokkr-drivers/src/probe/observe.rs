@@ -518,7 +518,10 @@ fn wait(launched: Launched, deadline: Duration) -> Result<Option<i32>, ProbeErro
     while !launched.exited() && started.elapsed() < deadline {
         std::thread::sleep(POLL);
     }
-    launched.end().map_err(ProbeError::Unended)
+    launched
+        .end()
+        .map(|status| status.code())
+        .map_err(ProbeError::Unended)
 }
 
 /// Every transcript under `root` and its bytes, decompressed where it is

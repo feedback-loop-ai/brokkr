@@ -130,7 +130,7 @@
 //! Nothing is ever chosen by working directory or repository, so a
 //! concurrent run in the same checkout is never touched.
 
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
@@ -267,7 +267,7 @@ pub(super) fn end(
     grace: Instant,
     bounds: &Bounds,
     host: Host,
-) -> Result<(), Unsettled> {
+) -> Result<ExitStatus, Unsettled> {
     let group = Pid::from_child(child);
     while !exited(group) && Instant::now() < grace {
         std::thread::sleep(POLL);
@@ -276,14 +276,18 @@ pub(super) fn end(
     let settle = Instant::now() + bounds.settle;
     let reaped = reap(child, settle);
     closed?;
-    reaped?;
+    let status = reaped?;
     wait(settle, || attempt.survivors(host))?;
-    attempt.doubts((host.missing)())
+    attempt.doubts((host.missing)())?;
+    Ok(status)
 }
 
 /// Reap the killed leader, waiting no later than `until`.
-fn reap(child: &mut Child, until: Instant) -> Result<(), Unsettled> {
-    while !matches!(child.try_wait(), Ok(Some(_))) {
+fn reap(child: &mut Child, until: Instant) -> Result<ExitStatus, Unsettled> {
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Ok(status);
+        }
         if Instant::now() >= until {
             return Err(Unsettled::Reap {
                 pid: Pid::from_child(child).as_raw_pid(),
@@ -291,7 +295,6 @@ fn reap(child: &mut Child, until: Instant) -> Result<(), Unsettled> {
         }
         std::thread::sleep(POLL);
     }
-    Ok(())
 }
 
 /// Look until `until` for `settled` to hold, and return what it last

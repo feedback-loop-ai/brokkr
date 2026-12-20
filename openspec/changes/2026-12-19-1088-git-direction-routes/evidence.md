@@ -1037,6 +1037,16 @@ gave 789 passed and 11 ignored.
 `cargo test --locked --offline -p brokkr-runtime --lib -- engine::worktree::tests --test-threads=4`
 gave 27 passed.
 
+### Group 2 process status
+
+`cargo test --locked --offline -p brokkr-protocol --lib -- a_launch_left_a_zombie`
+compiled with nonzero statuses mapped to success in reap. The existing
+`process::tests::a_launch_left_a_zombie_while_the_tracker_reads_keeps_its_exit_code`
+failed with Some(0) vs Some(7) and exit 101. Restored, the test passed.
+`cargo test --locked --offline -p brokkr-drivers --lib -- probe:: --test-threads=4`
+gave 99 passed. Regenerating quality/public-api/brokkr-protocol.txt is
+pending under 11.4 (public-api tool unavailable, see Group 1).
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

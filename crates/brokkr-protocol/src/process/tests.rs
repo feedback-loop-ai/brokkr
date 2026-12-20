@@ -1868,7 +1868,7 @@ fn a_launch_left_a_zombie_while_the_tracker_reads_keeps_its_exit_code() {
     // The tracker reads every 100ms while an attempt is live, and reaps
     // every zombie of the engine outside its group but a live leader.
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(launched.end(), Ok(Some(7)));
+    assert_eq!(launched.end().unwrap().code(), Some(7));
 }
 
 #[test]
