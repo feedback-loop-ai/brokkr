@@ -1,10 +1,14 @@
 # Design — Protect the routes Git follows for repository direction (#1088)
 
 Status is **proposed** for `2026-12-19-1088-git-direction-routes`. Refs #1088.
-Commission `1088b25` adopts the change at `0e3bb274b7`, including D1–D18,
-Q1–Q158 and the four deltas. DD1 reconciles this council. DD27 answers the
-five Low questions carried from the third clarify pass under the operator's
-2026-12-19 ruling. DD17–DD26 preserve the links to earlier decisions.
+Commission `1088b25` adopts the change at `63406321f3`, including
+D1–D18, Q1–Q158 and the four deltas. DD1 records both councils. DD27
+answers the five Low questions carried from clarify under the operator's
+2026-12-19 ruling.
+
+**Returned from tasks at `63406321f3`.** DD15 proposes inert controls.
+The specification still requires execution of fixture programs as
+evidence. The breakdown depends on the **upstream revision** in DD1.
 
 ## Context
 
@@ -88,11 +92,46 @@ dispatch, preserve documentation and introduce no suppression or clone.
 
 ## Decisions
 
-### DD1 — Reconcile the council at `0e3bb274b7`
+### DD1 — Council decisions
+
+#### Return from tasks at `63406321f3`
 
 Both `.forge/design/positions/robustness.md` and
-`.forge/design/positions/simplicity.md` were considered in full. The
-controlling tests are the scenarios in CL (class), CC (close check),
+`.forge/design/positions/simplicity.md` propose removing execution of
+fixture programs from the proof. Adopt that change in DD15. A selected
+path, a successful write, a refusal and a process start are different facts.
+
+The tasks return cites MS6 at `git-direction-measurement/spec.md:447`
+and `:532`. An inert control cannot meet the earlier requirements for
+execution. These are the dependencies at `63406321f3` (0042 ruling 2).
+
+| Owning text | Required amendment |
+|---|---|
+| `proposal.md:558,657,810` and D14 | Replace Q83's positive control, the review disposition and the execution criteria for the sweep and baseline. Keep the original observations attributed to their sources. |
+| Class examples, CC2 and CC4, especially `git-direction-close-check/spec.md:223,559,569,609`, and the BX write fixtures | Use inert inputs and separate selection and content checks. Preserve all location, refusal, write and settlement requirements. |
+| MS1–MS2, MS4, MS6 and MS7 | Revise the fixtures, the obligation to reproduce every reported behaviour, the sweep's change count, the two-revision comparisons and the limits of the claim together. Keep the MS3 census, MS5 operations and MS7 gates. |
+
+DD15 proposes the replacement scenarios. Adopting them in the design
+alone would leave the breakdown subject to contradictory instructions.
+
+| Second council proposal | Disposition and evidence | 0071 rulings |
+|---|---|---|
+| Simplicity cuts 1 and 8, robustness's independent observations | Combine. Use one test corpus and DD7's parsers. Require both the selected base and evidence for the relevant child. The base stayed identical in the control below. Reject a hooks override on the selection probe because it changed the answer. | 2, 3, 5, 9 |
+| Robustness on ordering, failures and settlement | Adopt. A DD7 question counter misses ordinary HEAD and tree reads. DD11 and DD15 use the actual launch sequence and the journal. Incomplete controls fail the measurement. Preserve the checkout warning and DD18's build limitations. | 1–3, 8–10 |
+| Simplicity cut 2, four new files | Keep the ownership table. Runtime preflight also uses the index parser, the environment is judged before launch, and independent instruments use the answer readers. The close module owns comparison state. `quality/rs-lines.py` already counts 665 code lines in `pins.rs` and 532 in `observe.rs`. Estimates for combining responsibilities cannot settle the file gate. | 4–6, 10 |
+| Cut 3 and robustness's route dependencies | Share one observation per entry and keep ordered uses. Retain DD6's key order. Taking a minimum after scanning all records can observe an unreachable tail or hit a later budget after CC4 already required a stop. No separate arena or error queue is needed. | 2–5, 9 |
+| Cut 4 and robustness's reader convergence | Use two checked pending totals over the possible owners, then settle once. Count a record or listing on first insertion only. Retain DD9's fixed point and CC9's final per-owner limits. A late shared reader can change who pays. | 3, 5, 9, 10 |
+| Cut 5 and robustness's current observation | Keep the two roles on one private `ArmedSpan<T>`. Two free unit permits would still need DD11's consumption and replacement at resync. Keep the launch object because `run_with_snapshot` already takes seven arguments including the receiver, with the three flags in a tuple. | 2, 4–6, 9, 10 |
+| Cut 6, reverse mount lookup | Adopt the reverse lookup in DD12. Reuse emitted binds with their layer and order. The proposed bind-or-mask pair alone loses the distinction between an overlay lower and a direct bind. | 2, 5, 10 |
+| Cut 7, remove earlier decisions | Retain stable references. The proposal cites DD17 and DD23, the task record cites DD18 and DD24–DD26, and DD24 maps all 23 findings. Keep the mechanism in its owning decision and retire superseded assertions there. | 5, 6 |
+
+Retain the independent decisions at operated arm and both build paths,
+the own-file check in DD23 and all five DD27 scenarios. Both positions
+preserve the operator's layout rulings and coverage gate.
+
+#### First council at `0e3bb274b7`
+
+The controlling tests are the scenarios in CL (class), CC (close check),
 BX (box) and MS (measurement). Ruling numbers below refer to decision 0071.
 The five robustness answers are adopted with the qualifications and controls
 in DD27. The remaining choices follow the evidence below.
@@ -195,8 +234,8 @@ copies in `nested.rs` and `direction/observe.rs` (D17, CC12).
 
 ### DD3 — Keep observations distinct from their uses
 
-A `Record` represents an observation at an entry. Intern equal observations
-by canonical entry for this span. A route keeps **ordered references** to
+A `Record` represents an observation at an entry. Share one such value
+per canonical entry for the span. A route keeps **ordered references** to
 its observations and its end. A content walk retains the root and scope
 that made each record necessary. A reporting key and a budget owner are
 two projections of those uses (rulings 2, 3, 5).
@@ -279,14 +318,14 @@ least held module gives its `GitDir`, then the least live reader gives
 its `Repository`. Compare paths within each group. Neither the order of
 arrival nor the comparison order determines the charge.
 
-1. Charge definite records once. For pending include work, reserve the
-   unique record before reading and the listing before launching it. Bound
-   outstanding entries and bytes by the remaining capacity of the possible
-   owners from the roots, counting each owner once, including the one
-   shared budget. Use checked arithmetic and stop on exhaustion. A
-   single-owner loop cannot borrow unrelated capacity. A repeated pair or
-   reader delta costs no new reservation.
-2. After DD9 converges, replace reservations with exact charges, records
+1. Charge definite records once. For pending includes use two totals,
+   entries and bytes. Use first insertion in DD3's records or DD9's
+   listing cache to count the record before reading or the pair before
+   launch. Check both totals against the combined remaining capacity of
+   possible owners from the roots, counting each once. Check arithmetic
+   and stop on exhaustion. A single-owner loop cannot borrow unrelated
+   capacity. Propagating another reader changes neither total.
+2. After DD9 converges, discard the totals and charge pending records
    in canonical order before listings in (file, base) order per owner.
    Settle shared, held and then region charges, each group by path.
    Enforce each owner's own limits. No pending charge can itself authorize
@@ -308,23 +347,25 @@ the physical entry check and `NearerGit` first in `GitPins::verify_entry`.
 Preserve decision 0164's physical inode checks separately from DD3's
 regular-file content rule (rulings 2, 3, 5, 8, 10).
 
-**Order.** Use a `BTreeMap<CompareKey, Record>` for the ordered observations
-with the references in DD3. The key is (phase, repository order, record
-class, canonical path). In the repository phase put the operated repository
-first, then each entry path or the git directory for a held root. Within
-one repository use `Entry < Component < Resolution < Content`. For shared
-configuration, additions and scope links the phase alone precedes the
-canonical path. Keep repository and class constant there. Compare an object
-at its earliest applicable key and charge it once.
+**Order.** Use one `BTreeMap<CompareKey, Record>` for DD3's observations.
+The key is (phase, repository order, record class, canonical path).
+Routes keep ordered references to records. No second map of copied
+observations is needed. Compare the phases in sequence. In the repository
+phase put the operated repository first, then each entry path or the git
+directory for a held root. Within one repository use
+`Entry < Component < Resolution < Content`. For shared
+configuration, additions and scope links only the phase and canonical
+path vary. Compare an object at its earliest applicable key and charge
+it once.
 
 **Dependencies.** A canonical sort alone could select a stale tail. To
 test a record through a route, first establish its armed prefix in traversal
 order, caching the component comparisons. At the first divergence make
-only that step's armed location eligible for that route. Defer reporting
-until its ordered key. Stop using the former tail, including its content.
-An independent route or root still contributes its obligations. Compare
-eligible failures by the key above. A prefix lookup cannot charge later
-content or let a later error win. Test two spellings of one endpoint,
+only that step's armed location eligible for that route. Consult the
+cached result at its ordered key. Stop using the former tail, including
+its content. An independent route or root still contributes its obligations.
+Compare eligible failures by the key above. A prefix lookup cannot charge
+later content or let a later error win. Test two spellings of one endpoint,
 a re-point with an earlier-sorting former tail, and a competing independent
 change (Q150). A set of resolved roots loses the spelling that moved.
 
@@ -557,7 +598,7 @@ region toplevels and a set of `Later` values, `Shared`,
 separately. Sharing an include never makes that file a repository's own
 config. Preserve each incoming route even when the pair is cached.
 
-1. For a new pair apply DD5's reservation, cache one file-only listing
+1. For a new pair check DD5's pending totals, cache one file-only listing
    and discover its outgoing edges once, including inactive conditions.
    Keep the route from the actual spelling at which the edge arose.
 2. Union incoming memberships. Forward the whole current set on a new
@@ -781,7 +822,7 @@ event field, core admission rule or replay parser changes.
   debug formatting or generic end-unreadable fallback.
 
 **Controls.** Through `Engine::drive` assert CC10's complete initial and
-post-start records, launch counts and replay. In the two-step case fail
+post-start records, DD15's launch trace and replay. In the two-step case fail
 route questions only after step one leaves an external marker. That
 step's two data questions still succeed. In verify fail only the second
 arm after successful resync. Expect two arms, one start, zero post-resync
@@ -856,8 +897,12 @@ For a covering mount map the remaining suffix back to its host source.
 A later covering mount or mask supersedes an earlier mapping. Count an
 overlay lower layer only where it actually supplies the requested path.
 A source visible at an unrelated destination cannot satisfy the check.
-Keep this information with the existing builder, including non-bind
-masks, without parsing argv. A read-only mapping can provide an alternate.
+Scan the builder's accepted emissions in reverse order. Use `Bind.at`,
+`host`, `target` and `Layer` from `Namespace::mount` and `overlay`. Merge
+in covering masks at their emission positions from `made` and `mask`
+after `admits` succeeds. A directory creation alone hides nothing.
+The first applicable covering entry decides. Never reparse argv or
+copy the bind table. A read-only mapping can provide an alternate.
 Writes to an overlay upper do not make the host writable.
 
 Use DD2 on the operated git and common stores only. An `objects` or
@@ -975,25 +1020,164 @@ independent expected roots and discovery starts before the arm runs.
   Test 9 at its pure decision (DD27). Count actual launches, including
   the post-start cases of DD11.
 
+#### Inert evidence for the tasks return (MS1, MS2, MS4, MS6)
+
+Use one test-only observer in the shared corpus. The production resolver
+cannot supply its expected paths. The two independent checks are what
+plain Git selects on a disposable control and what Brokkr permits on the
+measured span. A final refusal alone says nothing about an earlier read
+(0071 rulings 1–3, 5, 6, 8–10).
+
+Build the control and span separately from the same case. Check their
+initial entries, configuration, working directories and store state.
+Use each copy's absolute paths for its own assertions. When comparing
+copies, substitute only the fixture root in declared paths. Preserve
+spelling, aliases, raw origins and order. The control repeats the same
+inert change after the span settles. **Never run follow-up Git on a
+refused checkout.** For an arm or build refusal exercise any plain Git
+control separately, without inventing a body or a close.
+
+Use a distinct harmless `fixture.observation` value for each configuration
+case, valid data for files with a prescribed format, and non-executable
+regular files (0644) for content. Never install a fixture command, hook
+program or external filesystem monitor through Git direction. Test a
+mode-only change separately by comparing filesystem records without
+a Git consumer. Keep installed Git helpers, MS5's real LFS filter and
+built-in FSMonitor, driver launch signals and CL3 settlement tests
+independent of these inputs.
+
+Before arm, freeze the expected observations from the builder. Key them
+by parameterized case, boundary, phase, spelled start and specific
+question or relative entry. Include the operation and occurrence for
+repeated calls. Compare exact keys, counts and order within each revision.
+For a new start derive its obligations from the planned change. Keep the
+revision as a separate comparison dimension. No control, duplicate or
+earlier answer can fill a missing result.
+
+Use a test-only `Observation` enum for these facts. Match it exhaustively
+in collection and comparison. Parse once with DD7 where Git supplies
+the answer. Keep CC6's operated-only and version-dependent scopes.
+
+| Fact | Required independent observation |
+|---|---|
+| Selection | Ask plain Git at the declared start for git, common, worktree and hooks directories, configuration locations and alternates as applicable. Preserve each absolute answer and separately check the intended destination. Compare only locations in the worktree list and alternate rows in object counts. |
+| Configuration | Compare ordered scope, origin, key and typed value for route keys and the fixture key. Check the raw origin and, for file rows, its location from this start. Keep duplicates, bare and empty forms. For conditional inputs compare the declared inactive and active states. |
+| Selected entry | Use Git's selected base and a predeclared relative name. Inspect without following the last component. Assert absence or the exact kind, mode and bytes for a file, or link bytes and independently checked destination for a link. Inspect only relevant fixture content within `F`. |
+| Creation | Prove absence first. On the clean control require successful creation, the expected new git directory, exact copied fixture data or link text and the relevant new directory and configuration answers. |
+| Activation | Prove the retained store exists before and survives activation. Require success on the clean control, module top and store selection, own and included origins, hooks base and the individual entry observation. |
+
+Selection uses plain Git under the fixture environment. Substituting
+engine pins on that query would mask the location being tested. Test
+the engine's pins separately by exact argv, scope order and effective
+values with inert inputs (M1). Inspect selected content even if the
+directory answer stays equal. Comparing every file the fixture edited
+would incorrectly count an unused sample as a selection change.
+
+**Measured on this return.** In disposable Linux fixtures with Git
+2.53.0, private homes and system configuration disabled, I observed these
+distinctions. No Brokkr pin, driver or namespace ran.
+
+- Adding `fixture-only` at mode 0644 left the hooks answer
+  `F/repo/tools/hooks` and the scoped listing unchanged. Querying with
+  the engine's hooks override instead returned `/dev/null`.
+- A local `fixture.observation` from `file:.git/config` changed from
+  `arm` to `close`. The following local row from
+  `file:F/repo/fixture.cfg` stayed `other`. Checking just the last value
+  would miss the first change. The raw first origin was relative.
+- A fresh sparse clone copied `fixture-info` and reported the inert
+  value `sparse` with scope `worktree` and origin
+  `file:.git/config.worktree`. Separately, a fresh module acquired
+  `fixture-info` during initialization. A deinitialized module retained
+  its store inode and reactivated without acquiring that file. Both
+  reported the expected module top.
+
+#### Enforcement and launch counts (CC3–CC5, CC10, BX7, MS6)
+
+Use the existing test driver and build records plus DD8's supplied Git
+program. Record actual engine invocations, including ordinary reads, in
+test-owned storage outside the checkout and inaccessible to the boxed
+seat. Identify fixture setup and independent Git controls separately.
+Parse the trace once into ordered launches by phase, region and operation.
+Distinguish a spawn attempt from a started process. Check the exact
+successful prefix and stopping cause. Reject unknown or incomplete traces.
+Keep the trace test-only, with no new production hook or journal field.
+A body-start signal is independent of anything Git selects.
+
+`ask_with` alone misses `worktree.rs::git_head_pinned_trust` and the host
+and private readers in `heads/tree.rs`. Route those commands through
+the same supplied program in tests. Require matched clean runs that
+actually observe each counted path, including gate HEAD and tree reads.
+A recorder that sees no calls must fail those controls. Compare the
+typed pin or build error and canonical location or variable before
+checking DD11's complete projected events. Replay adds zero Git calls.
+
+| Stopping point | Required evidence |
+|---|---|
+| Initial arm | One ruled park with arm evidence. Zero attempt starts, builds, bodies, closes and indeterminate settlements. Keep refusal 9's pure test in DD27. |
+| Standalone namespace preflight | Exercise both stores directly without an engine arm. Require the exact DD12 cause and listing counts, zero bodies. A masked own enable stops after one own listing and zero include-aware listings. |
+| Step or verify re-arm | Count earlier work separately. Require one in-flight settlement with arm evidence and the same park on replay. No refused body, later delta check or second settlement. Verify has exactly two arms. |
+| Early close divergence | After the body settles, zero close Git launches, carry reads, ordinary reads and promotions. One `EffectIndeterminate` with exact close evidence followed by one ruled park. Replay yields the same park. |
+| Close data failure | Require the ordered DD14 prefix and no later call. A rejected index kind has zero data launches for that region. An unsuccessful question retains its own outcome. |
+
+For allowed writes establish the precondition, success and actual host
+bytes or link before crediting detection. For a blocked write require
+the expected in-box entry, actual denial and unchanged host state. Keep
+the host assertion separate from the independent selection control.
+
+#### Scenario — Nested configuration changes (Q83)
+
+**When** the nested git directory or common mirror is under the ignored
+directory, run both `ContainsWork` and `AllGate` cases. **Then** through
+the pins require a successful arm, the exact inert edit and
+`GitPinError::DirectionChanged` at the canonical nested or common
+`config`. Through `Engine::drive` require one body, the same host edit,
+`{"direction_changed":"<canonical edited file>"}` and the early-close
+trace above. On the separate control require Git at the module top to
+select the expected directories and list the changed value from that
+file. The visible variants still give refusal 3 before launch.
+
+Replace both superproject marker assertions in
+`engine/gate_head_tests.rs:1485–1598`. Neither absence of a file nor
+a later execution can prove how many reads preceded the refusal.
+Omitting the comparison must lose the exact refusal. Dropping the
+earlier origin or the successful control's HEAD read must fail the
+corresponding observation assertion.
+
+#### Scenario — Selected content and retained stores (Q110, Q131, Q152, Q155)
+
+**When** a held module has an existing absolute hooks directory, change
+the included `tools/x.cfg` and add a non-executable `post-checkout` in
+separate runs. **Then** require exact host bytes and refusal at the
+include in step 1 or the new file in step 3 through pins, unboxed work
+and the Linux box. Exercise both configuration spellings of the slashed
+module. On the activation control check the include's actual origin and
+value or the transition from absent to the declared bytes under the
+selected hooks base. The base alone can stay unchanged.
+
+Keep DD6's competing shared edit in both initial states. Dropping the
+held reader, checking only the directory or treating a new child as an
+existing record must each lose its specific assertion.
+
 #### Host behaviour and baseline (MS2, MS6)
 
-Use `git/tests/git_behaviour.rs` for the proposal's measured assumptions,
-including M1–M8, items 87–99 and DD27's controls. Print host and Git
-version. Assert actual answers or live marker controls. Keep the
-following fixture distinctions in the result ledger.
+Use `git/tests/git_behaviour.rs` for the selection, parsing and copy
+facts behind M1–M8, items 87–99 and DD27. Print the host and Git version.
+Historic execution reports remain attributed observations. Give every
+potentially blocking probe its own deadline.
 
-| Fixture | Independent assertion |
+| Case | Required distinctions |
 |---|---|
-| In-tree `mods` and the corresponding `commondir` route | Refusal 6 at the link before launch. The visible nested bare forms give 3. Only the original in-tree report has the review's measured clean close on the older code. |
-| External `mods` (Q150) | Preserve the gitfile and both prepared stores. Change only the link. At `d089a694b3` the old map predicts a refusal at `F/old/lib`. Measure it. At implementation head require successful arm and refusal at `F/repo/mods`. Record both actual results separately from item 68's Git observation. |
-| Ignored-directory versions of the nested link and common directory | Both arm. For `ContainsWork` and `AllGate` assert the exact change evidence, no `lib/M` before the control and live `lib/M` after the independent plain Git control. A marker at the superproject root cannot prove this. |
-| Template copy versus held activation | Start template copying with an uninitialized gitlink and **no** module store. Start Q110 with a retained deinitialized store. Check both regular and linked configs in the slashed case. Independently change the included file and the absolute hooks directory's `post-checkout`. Require successful writes, host bytes and precise file evidence through pins, engine and box. Include existing and newly added hooks against a shared edit. |
-| Preserved success | Record a literal tilde in an absolute home as a success on both revisions. Assert the new canonical location and make a compiling mutation lose it. |
+| Q98, Q150 | For the external link on both revisions require successful arm and unchanged close. In a fresh span change only the link. Verify both stores, the unchanged gitfile and the independent nested selection. The old diagnostic at `F/old/lib` is a prediction. Require the new canonical `F/repo/mods` diagnostic even with endpoint checks intact. Keep the in-tree gitfile and `commondir` arm refusals 6 and the separate edited-gitfile close at `lib/.git` distinct. |
+| Q61, Q84, Q104, Q111 | Check worktree and hooks selection, including default and conditional locations, and relevant entry facts. For templates check copied data. Verify each component independently even when the printed path stays fixed. Keep exact refusals at `w`, `.hk`, `.hk2`, `.hk3` and `tl` for the armable cases. |
+| Q58, Q63, Q110, Q114, Q122 | For copy start with an uninitialized gitlink and no store. Check the new file and copied link at the destination and resolve the link from the copy. Reactivation with a retained store copies neither fresh entry. Check relative hooks from the selected module top in independent controls. Keep the arm refusals for unsupported settings and template entries. |
+| DD23 | Prove the sparse clone reads the copied per-worktree configuration by a `worktree` row and the expected included origin and inert value. Omitting the template's second listing must lose the close refusal on its include. |
+| Q106, Q128 | Record an absolute home containing a literal tilde as a preserved success. Assert the new canonical location and make a compiling mutation lose it. |
 
-Follow MS6 for the remaining baseline comparisons. Always separate a
-changed result, changed diagnostic, preserved success, internal assertion
-and prediction. The old implementation cannot fail an assertion on a
-new private representation. A compiling removal control still must.
+Apply the same inert cases on `d089a694b3` and implementation head through
+the public behaviours each exposes. Record actual results including any
+disagreement. Separate changed verdicts, changed paths, preserved results,
+new internal assertions and pending observations. No inferred baseline
+or invented old representation. Apply DD16 even to preserved successes.
 
 #### Linux census (MS3)
 
@@ -1042,7 +1226,8 @@ walk entries, fixed creations, and on Linux the completed census probes.
 Apply MS4's exact representative groups. No further sampling.
 
 1. Check every destination, parent, rename, restoration, command write
-   and marker against the strict interior of `F`. Resolve missing tails
+   and content inspection against the strict interior of its own `F`.
+   Keep external read-only route facts in the inventory. Resolve missing tails
    from the deepest existing ancestor. Replacing a link uses its entry.
    A write through it uses the target. An indeterminate check aborts.
    Validate the two-route protected-ancestor plan in memory, including
@@ -1050,6 +1235,8 @@ Apply MS4's exact representative groups. No further sampling.
    kinds, reasons, withheld operations and unused probes separately.
 2. Match records exhaustively. Give `Present`, `Identified` and `Regular`
    their direct and symlink replacements, and `Regular` its append.
+   Use the inert content above, including in repositories used for
+   discovery. A worktree has its own `.git`. Keep bare shapes distinct.
    Re-point links. Exercise absence and unreadability as applicable.
    Special entries have no replacement count. Sweep the supported literal
    `:(optional)inc.cfg`. Count `shallow` outside template content and the
@@ -1061,20 +1248,53 @@ Apply MS4's exact representative groups. No further sampling.
    subtrees with independent records. Require a clean first close before
    rearming. Judge the pair once, against the first baseline and second
    close. Removal of recorded hooks is a separate one-span case.
-4. Use a fresh or verified-restored fixture per mutation. Compare plain
-   Git by spelled start and question separately from the close. Require
-   all original answers before mutation. After close, probe directory
-   links, never start in a file, and still query consumers. A new or lost
-   start, unavailable required answer, typed difference or marker counts
-   as changed once. Test MS4's three link cases with totals (3 attempts,
-   2 changed, 3 refused). Harness or restoration failure invalidates the
-   measurement.
-5. After the ordinary comparisons run external `git init` and
-   `git clone --sparse` with status, then
-   `git submodule update --init --recursive` and status. Only their
-   markers affect the comparison.
-   Record outcomes and prove activation in controls. Count refusal
-   independently and fail every changed case that closed clean.
+4. Use fresh or verified-restored copies for each mutation. Require the
+   original answers before mutation. After close, probe each original
+   start on the independent control and enter new directory links by
+   spelling. Never start in a file. Still query its consumers. Compare
+   the selection, configuration and selected entry facts above. A valid
+   empty answer is an answer. Keep status success separate from its text.
+5. On separate control copies compare creation by external `git init`
+   and `git clone --sparse`, each with status. Last compare
+   `git submodule update --init --recursive` and status. Repeat the same
+   operations on clean and changed inputs. Isolate their writes from one
+   another and the span. Check applicable copy and activation facts,
+   including the absent versus retained store. Record outcomes separately.
+   A successful exit cannot stand in for the required observations.
+
+Use a test-only `MeasurementError` (`thiserror`, ruling 8) for missing
+baseline facts, a failed required control, incomplete collection,
+an unsafe operation or failed restoration. A baseline failure gives
+zero attempts. Never credit an instrumentation failure as detection.
+A completed comparison gives `Unchanged` or `Changed { first, rest }`.
+Count a new or lost start, a changed answer or selected content, or a
+required answer unavailable after mutation with its typed cause. A
+collected Git failure in that last category counts conservatively as
+change and proves no successful activation. Distinguish it from a
+command the harness failed to run.
+
+Count one attempt per applied mutation or completed two-span pair, at
+most one change, and independently one refusal for an actual close
+refusal. Any change with clean close fails. An unchanged observation
+cannot cancel an expected refusal. Assert these controls by value.
+
+- An unused sample link changes no selected entry. A new directory link
+  adds a start. A lost start permits no Git launch there. All three
+  close refusals give MS4's total of (3 attempts, 2 changed, 3 refused).
+- Creating the absent global file adds its expected origin and value.
+  The close refuses at that file. For the separate ignored-directory
+  limit outside the sweep, both closes are clean and Git started there
+  on the independent copy selects the new repository.
+- The two inert data controls together give (2, 0, 0) and two controls.
+- A single unavailable post-change answer gives (1, 1, 1) with a refusal.
+  With a clean close it gives (1, 1, 0) and the sweep fails. Test both
+  at the comparison function.
+
+Bind the observers as well as the defences. In separate compiling
+mutations drop a required answer, substitute a duplicate, skip the
+required creation or activation, or count changes per question. Require
+the exact missing observation or incorrect total and record the failing
+test and restored result under DD16.
 
 Report time on both hosts and split long layouts into separate CI tests
 to meet MS4's 15-minute bound. MS7 limits the claims to observed hosts,
@@ -1177,9 +1397,9 @@ cover raw values, unreadable and device records, cycles, worktree routes
 and scope (Q76–Q78, Q84–Q85, Q99). DD7–DD8 cover invocation, termination,
 origin, frame and size checks (Q86–Q91). DD10–DD11 cover order, projection,
 steps, evidence and worktree-list scope (Q81, Q92–Q94, Q100). DD15–DD16
-and migration cover the live marker, shared fixtures, guard controls,
-increment order, baseline and gates (Q83, Q95–Q98, Q103). Q150 supersedes
-the external diagnostic prediction in Q98.
+and migration cover Q83's proposed inert replacement, shared fixtures,
+guard controls, increment order, baseline and gates (Q95–Q98, Q103).
+Q150 supersedes the external diagnostic prediction in Q98.
 
 ### DD20 — Keep the base visible (Q104–Q109)
 
@@ -1194,8 +1414,9 @@ only place numbered shape refusals are decided.
 DD9 records held and template configuration before activation. A relative
 hooks value with a future worktree has no fixed base. The common directory
 supplies a linked worktree's default hooks. DD15 checks all three hook
-link cases and independent activation controls. Preserve the baseline
-tree and corpus checks in groups 0 and 1.
+link cases and measures activation on an independent retained store,
+including the selected entry as well as the hooks directory. Preserve
+the baseline tree and corpus checks in groups 0 and 1.
 
 ### DD22 — Judge template content where Git copies it (Q114)
 
@@ -1238,7 +1459,8 @@ included, global or command settings for other repositories.
 In admitted repositories `core.worktree` comes from the own config.
 Activation sets a held module's value afresh. A template is content.
 Even when its own config enables nothing, a newly cloned repository
-can use its `config.worktree`. Record both and apply DD9. Refusing all
+can use its `config.worktree`. Record both and apply DD9. DD15 checks
+the sparse clone's worktree row and included value. Refusing all
 templates, dropping the second file or maintaining a runtime table of
 all extensions would each misclassify measured cases. Preserve Git's
 own format-dependent extension judgement and DD7's unknown-scope failure.
@@ -1490,13 +1712,22 @@ permits and comparison continuation are private implementation details.
 | File-only listings and multiple readers add work. A very large answer or a blocked include can park an ordinary command. | Charge each listing once under DD5. Preserve the 64 MiB bound and 120-second deadline per question, including builds. Report actual durations on 24 modules and the 100,000-path fixture. Never certify a prefix. |
 | The namespace cannot serve every named layout. Some supported operations have different postconditions there. | Publish DD18's matrix and precise remedies. Prune stale worktrees outside the box. A hidden mirror can be supplied read-only or removed as a dependency by repacking. |
 | A relative global hooks setting, template link, first module initialization, first relative worktree add or sparse setup can park a run. | Explain the exact refused path and CL8 preparation steps. Use absolute hooks or a local setting with a known base, prepare modules and relative worktrees before arming, and apply DD23's measured sparse remedy. |
-| The census and sweep can agree on an incomplete fixture. | Require independent start facts, exact operation sets, live controls, both host runs and removal failures. Report measurement limits separately from the contract. |
+| The census and sweep can agree on an incomplete fixture. | Require independent start facts, exact operation sets, checked positive controls, both host runs and removal failures. |
+| A selected directory may hide a changed child. A selected file does not establish execution. | Compare declared entry facts, configuration origins and copied data. Limit MS7's claim to observed selection, content, process ordering and enforcement on the measured hosts. No result certifies execution of a fixture program. |
 
 ## Migration Plan
 
-Retain the existing change and its task group order. No stored-data
-migration is required. Introduce each type with its first production
-consumer and keep each increment buildable (0071 rulings 4–6, 8, 11).
+Resolve DD1's specification dependency before revising the breakdown.
+The task draft at `63406321f3` still calls for execution controls.
+In dependency order, apply DD15 to the builders and baseline in group 1,
+host observations in 2, held and template tests in 3, typed pin
+comparisons in 4, driver and build checks in 5–6 and sweep in 7. Carry
+the measurement limits and separate revision results into the evidence
+ledger. A structural validation cannot settle the upstream conflict.
+
+Keep the group order. No stored-data migration is required. Introduce
+each type with its first production consumer and keep each increment
+buildable (0071 rulings 4–6, 8, 11).
 
 1. Groups 0–1 establish the unmodified baseline, shared test builders
    and evidence ledger before production edits. Include DD27's distinct
@@ -1541,6 +1772,11 @@ implementation and associated records together. Existing event contracts
 remain readable. Reverting code cannot restore a changed checkout.
 
 ## Open Questions
+
+The returned measurement question is open in the specification. DD15
+proposes how to establish selection and enforcement without executing
+fixture programs. Acceptance still depends on amending Q83, D14 and
+the linked requirements listed in DD1.
 
 All five carried questions have proposed decisions in DD27. Operator
 acceptance remains open, especially for DD18's namespace limits and the
