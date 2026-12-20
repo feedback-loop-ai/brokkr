@@ -1185,6 +1185,46 @@ restored the originals. The 10 tests passed again after restoration.
 `bash quality/ratchet.sh files` reported file size holds.
 `cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings` finished.
 
+### Group 2 host controls for failed questions and moved links
+
+Under umask 022, `cargo test --offline --locked -p brokkr-hands --lib -- hands::git::tests::git_behaviour --nocapture --test-threads=2`
+on Linux Git 2.53.0 gave 14 then 17 passed. The first lines named
+R/.git/index and R/.git/modules/lib/index for stage, and
+R/nested/.git/index for both data questions, each ending in
+"index file smaller than expected". All seven nested route probes
+passed. Each active bare case gave "error: missing value for
+'include.path'". Explicit empty gave "warning: unable to access
+'.git/': Is a directory". Both listings failed with partial output
+and discovery failed with empty output. Inactive listings preserved
+bare versus explicit empty. The same test command without --nocapture
+gave 21 passed before and after the last removal run. The worktree-link
+case checks both the fixed hooks query and the changed worktree and
+its inert child, plus the ignored hook diagnostic at commit. The
+earlier independent trace in this file distinguishes those bases.
+
+Compiling mutations and repeating the --nocapture command gave 4,
+3 and 5 failures respectively. Restored through exit traps.
+
+| Test | Removed behaviour and observed failure |
+| --- | --- |
+| `truncated_nested_index_breaks_both_data_queries_after_seven_complete_route_answers` | Substitute version for the data query. Got 0 instead of 128. |
+| `bad_operated_and_module_indexes_name_their_respective_stores` | Same substitution. Got 0 instead of 128. |
+| `unknown_extension_already_fails_directory_discovery` | Start in the outer repository. Got 0 instead of 128. |
+| `include_value_and_condition_distinguish_success_from_partial_output` | Collapse Bare to Explicit([]). Got the latter instead of Bare. |
+| `each_relative_next_step_starts_from_the_name_git_read` | Discard alternate rows. Missing mirror/objects. |
+| `stale_administration_disappears_only_if_the_prune_can_remove_it` | Leave the stale directory writable. NotFound after gc. |
+| `hooks_selection_follows_the_intermediate_link_including_the_linked_common_store` | Point to the original target. Got tools instead of evil. Also failed under the next run's omitted repoint. |
+| `external_module_link_alone_moves_both_stores_and_the_local_origin` | Omit repoint. Got old instead of new. |
+| `worktree_link_moves_the_commit_base_while_the_hooks_query_stays_at_the_start` | Omit repoint. Got . instead of alt. |
+| `module_dot_dot_leaves_the_store_at_the_depth_reached_through_modules` | Replace modules target with missing. NotFound at parent resolution. |
+| `template_link_controls_the_content_copied_at_each_init` | Omit repoint. Got good instead of evil. |
+
+`cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings`
+initially reported excessive_nesting at the diagnostic conditional.
+Moving it to the outer loop resolved this. The repeat finished.
+`bash quality/ratchet.sh files` reported file size holds,
+`cargo fmt --all -- --check` and `git diff --check` had no diff.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

@@ -11,7 +11,11 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::hands::git) enum Probe<'a> {
+    GitDir,
+    CommonDir,
+    Toplevel,
     Hooks,
+    CountObjects,
     Scoped,
     Own(&'a Path),
     Child(&'a Path, &'a str),
@@ -20,6 +24,7 @@ pub(in crate::hands::git) enum Probe<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::hands::git) enum Observation {
     Directory(PathBuf),
+    Alternates(Vec<PathBuf>),
     Listing(ConfigListing),
     Absent,
     Regular { mode: u32, bytes: Vec<u8> },
@@ -60,12 +65,20 @@ impl<'a> Plain<'a> {
         out.stdout
     }
 
+    fn directory(&self, flags: &[&str]) -> Observation {
+        let args = [&["rev-parse", "--path-format=absolute"][..], flags].concat();
+        Observation::Directory(answers::directory(&self.answer(&args)).unwrap())
+    }
+
     fn collect(&self, probe: Probe<'_>) -> Observation {
         match probe {
-            Probe::Hooks => {
-                let bytes =
-                    self.answer(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
-                Observation::Directory(answers::directory(&bytes).unwrap())
+            Probe::GitDir => self.directory(&["--absolute-git-dir"]),
+            Probe::CommonDir => self.directory(&["--git-common-dir"]),
+            Probe::Toplevel => self.directory(&["--show-toplevel"]),
+            Probe::Hooks => self.directory(&["--git-path", "hooks"]),
+            Probe::CountObjects => {
+                let bytes = self.answer(&["count-objects", "-v"]);
+                Observation::Alternates(answers::CountObjects::parse(&bytes).unwrap().0)
             }
             Probe::Scoped => {
                 let bytes =
@@ -115,7 +128,10 @@ impl<'a> Plain<'a> {
     pub(in crate::hands::git) fn listing(&self, probe: Probe<'_>) -> ConfigListing {
         match self.collect(probe) {
             Observation::Listing(list) => list,
-            Observation::Absent | Observation::Regular { .. } | Observation::Directory(_) => {
+            Observation::Absent
+            | Observation::Regular { .. }
+            | Observation::Directory(_)
+            | Observation::Alternates(_) => {
                 panic!("expected listing from {probe:?}")
             }
         }
