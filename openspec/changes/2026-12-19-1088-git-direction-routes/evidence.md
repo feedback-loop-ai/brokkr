@@ -471,6 +471,106 @@ was never reached. Private-common Masked linked built with RO G/objects,
 F/linked/.git, A/HEAD, A/gitdir, A/commondir and masks at A/config and
 A/config.worktree, staged bind at A and tmpfs at A/hooks.
 
+### Staged pin comparison at 1fa43c1844 with the pending budget fixtures
+
+`git diff --stat d089a694b3 HEAD -- crates docs quality .github`
+listed the four corpus files, the two two-line exports and the runtime
+dev edge. `git status --short` before the probes showed edits to
+corpus/mod.rs and routes.rs only. `uname -sm` gave Linux x86_64 and
+`git version` gave 2.53.0. All runs below used `umask 022` and
+`cargo test --locked --offline -p brokkr-hands --lib -- r19_baseline --nocapture`
+with temporary modules removed on exit. Output went to
+`.forge/scratch/1088b25r2/hands.log` during each command.
+`ls .forge/scratch` after the calls was empty.
+
+The parent created the layout and passed the fixture environment and
+absolute checkout to a separate test process. It watched resolve, arm
+and close separately with five seconds per phase, using a ready signal
+after arm and a continuation signal after the operation. Expiry killed
+the probe process group. Control Git used the builder's per-command
+timeout except for the three-second data probes. No expiry below is a
+typed Git outcome.
+
+**Inventory** (one passed, 176 PROBE lines). 156 reported repo=true
+and Ok on unchanged close. Both Absolute and Converging variants were
+among them. The other 20 rows were as follows.
+
+- Special(Fifo) timed out in resolve. FifoIndex timed out in arm.
+- Variable(Both) and RelativeFile(Common) failed resolution with
+  PrimaryCommonDir at F/R/.git/commondir and
+  F/R/.git/worktrees/linked/commondir respectively.
+- Both LinkedVendor arms gave Io NotADirectory at
+  F/R/.git/modules/vendor/lib/config. Entry(Loop) gave Io FilesystemLoop
+  at F/R/vendor/bad/.git.
+- Four arms gave DirectionManifestTooLarge at 512. The observed paths
+  were F/R/.git/modules/lib/info/entry-494 for ModuleBudget,
+  F/wd/.git/objects/97/c7dbde01ca62f85e03e78a9e6110cb0d72c4ca for
+  NewWorkdir, F/wd/.git/objects/95/3b8e4a08e007dd8eabfec3f55ad70efc66fd43
+  for Classic and F/.repo/projects/project.git/objects/97 for Current.
+- Bare Root, Below and Between, IncludeUser, both active FileInclude
+  forms, Special Directory and Socket and MissingGit gave repo=false
+  and Ok on close. MissingGit used a child search path containing only F.
+
+**Budgets and administration** (one passed, 16 PROBE and 12 CONTROL
+lines). A preparatory run of the same command listed 14 sample hooks,
+description and info/exclude for lib. The converging fixture disables
+installation templates, supplies both own config files and adds 501
+info files. Its planned 511 charges count seven administrative entries
+(root, config, hooks, info, objects, objects/info, absent alternates),
+config.worktree and both listings in addition to those files.
+Shared counts the ancestors through F including root, home, two global
+locations, one global listing, z and the template route. Distinct
+missing includes fill to 508 or 509 before the two z files and their
+listings. Both old arms and unchanged closes succeeded. These are fixture
+counts. Verification against the new ownership logic awaits 3.3–3.4.
+
+The plain fixture uses 503 info files and those seven administrative
+entries, assuming the live listing belongs to Repository under DD5.
+Creating info/flood then entry-519 down through entry-000 gave
+DirectionManifestTooLarge at F/R/.git/info/flood/entry-005, limit 512,
+both alone and with the same-length first to other config edit.
+
+All administration arms and operations succeeded. On separate copies
+before the span and after settlement the same operations checked
+administration entry presence, config bytes and the worktree list.
+For additions the control checked the new gitfile and Git's selected
+directory and top. Absolute additions also selected the new top's
+.githooks and pre-commit contained tracked followed by newline.
+Ignored status was exactly `!! build/`. G denotes F/R/.git except
+for the registered module where it denotes F/fresh/.git. A path in
+the table is the old DirectionChanged result. Each pair used fresh
+fixtures without and with a sibling, respectively.
+
+| Operation | First | With sibling |
+| --- | --- | --- |
+| submodule update lib after registration | G/modules | G/modules/lib |
+| worktree add wt2 | F/R/wt2/.git | F/R/wt2/.git |
+| worktree add build/wt | Ok | Ok |
+| worktree add ../other | Ok | Ok |
+| relative worktree add ../o2 | G/config | Ok |
+| gc with worktreePruneExpire=now | G/worktrees | G/worktrees/stale |
+
+**Data** (one passed, nine PROBE lines). A FIFO replacing the index,
+a FIFO replacing tracked tools/git.config, and FIFO .gitignore alone
+or beside a new .git/info/new, a link replacing src or removal of src
+all reached the close deadline. The corresponding independent ls-files
+or config --list --includes commands gave 124 with empty stdout and
+stderr under `timeout 3`. Replacing the regular index with three bytes
+`bad` at F/R/vendor/x in NestedClone gave a clean close.
+
+A separate three-case data run checked each module or repository's
+canonical top, git directory and nonempty stage output before editing.
+The three-byte edit in F/R gave Refused at F/R/.git/index with
+`git ls-files answered exit status: 128: fatal: F/R/.git/index: index file smaller than expected`.
+The same edit to F/R/.git/modules/lib/index or F/R/nested/.git/index
+closed clean. On independent controls with ceiling F/R, explicit git,
+common and worktree coordinates, hooks disabled, fsmonitor false and
+no alternate index variable, both DD7 data commands separately returned
+128, empty stdout and `fatal: <index>: index file smaller than expected`
+at each respective path. One test passed. Earlier iterations hit E0382
+(moved git path), then included the FIFO removal case among these three
+and failed with Some(124) versus Some(128). The rerun excluded that case.
+
 ### Linux baseline handoff
 
 At `d089a694b3`, tasks 7.4 and 7.7 own execution and 11.8 owns
@@ -509,6 +609,7 @@ of decision 0071. Unobserved failures and restorations remain pending.
 | --- | --- | --- | --- | --- |
 | `hands::git::corpus::supported_layouts_are_git_checkouts` | In external(), replace ../mods/lib with ../missing/lib in the gitfile | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` | From repo/lib, rev-parse --absolute-git-dir returned Some(128), expected Some(0) | 1 passed, 0 failed |
 | `hands::git::corpus::supported_layouts_are_git_checkouts` | Select real git instead of absent-git for MissingGit | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` | Expected NotFound, got exit 0 and git version 2.53.0 | 1 passed, 0 failed |
+| `hands::git::corpus::budget_inputs_count_real_entries_and_declared_missing_locations` | Invert the extra shared charge flag | `cargo test --locked --offline -p brokkr-hands --lib -- budget_inputs_count` | left 509, right 508 | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` 2 passed |
 
 The first run with the external gitfile mutation passed the top-level status test.
 Adding the independent module-directory query exposed the broken
