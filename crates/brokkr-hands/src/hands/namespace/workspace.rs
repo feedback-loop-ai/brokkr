@@ -474,6 +474,12 @@ fn git_entry_mounts(
 /// (decision 0164 ruling 4).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(in crate::hands) enum GitArmRefusal {
+    #[error("git config could not read '{}': {listing}: {cause}", .path.display())]
+    ConfigUnanswered {
+        path: PathBuf,
+        listing: super::super::git::Listing,
+        cause: super::super::git::Unanswered,
+    },
     #[error(
         "workspace box refused because primary Git directory carries a commondir file at '{}'",
         path.display()

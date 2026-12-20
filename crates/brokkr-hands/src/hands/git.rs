@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 
 use crate::process::spawned::output;
 
+mod answers;
+mod ask;
 #[cfg(any(test, feature = "test-support"))]
 pub mod corpus;
 mod direction;
@@ -22,6 +24,9 @@ mod nested;
 mod pins;
 mod refusal;
 pub(in crate::hands) mod route;
+pub use answers::{AnswerShape, ConfigListing};
+pub(in crate::hands) use ask::{config_file_enables_worktree_config, Listing};
+pub use ask::{guard_listing, ExitStatusKind, Unanswered};
 pub use env::GitEnvironment;
 pub use filter::{classify_content_filters, ContentFilterCheck};
 pub(in crate::hands) use nested::{
@@ -665,89 +670,6 @@ pub(super) fn parse_git_dirs(git: &[u8], common: &[u8]) -> (Option<PathBuf>, Opt
         (Some(git), Some(common)) => (Some(git), Some(common)),
         _ => (None, None),
     }
-}
-
-fn config_record_key(record: &[u8]) -> &[u8] {
-    match record.iter().position(|&b| b == b'\n') {
-        Some(pos) => &record[..pos],
-        None => record,
-    }
-}
-
-fn is_git_bool_enabled(record: &[u8]) -> bool {
-    let Some(pos) = record.iter().position(|&b| b == b'\n') else {
-        return true;
-    };
-    let value = &record[pos + 1..];
-    !(value.is_empty()
-        || value.eq_ignore_ascii_case(b"false")
-        || value.eq_ignore_ascii_case(b"no")
-        || value.eq_ignore_ascii_case(b"off")
-        || value == b"0")
-}
-
-/// Whether `git config --null --list` output (with or without `--show-scope`)
-/// enables `extensions.worktreeConfig` or already loaded any `worktree`-scoped
-/// entry (decision 0164 ruling 4).
-///
-/// Measured on Git 2.53.0: when `extensions.worktreeConfig` is absent or false
-/// in repository config, Git ignores `.git/config.worktree` completely
-/// (neither `git config --show-scope --list` nor `git status --porcelain`
-/// reads it). When enabled (including as a bare key or with
-/// `core.repositoryformatversion = 0`), `-c extensions.worktreeConfig=false`
-/// does not stop Git from loading `config.worktree`, so engine reads refuse
-/// whenever it is enabled.
-pub fn worktree_config_enabled(config_null_list: &[u8], with_scope: bool) -> bool {
-    let mut enabled = false;
-    let fields: Vec<&[u8]> = config_null_list.split(|&b| b == 0).collect();
-    if with_scope {
-        for &[scope, record] in fields.as_chunks::<2>().0 {
-            if scope == b"worktree" {
-                return true;
-            }
-            if config_record_key(record) == b"extensions.worktreeconfig" {
-                enabled = is_git_bool_enabled(record);
-            }
-        }
-        return enabled;
-    }
-    for record in fields {
-        if config_record_key(record) == b"extensions.worktreeconfig" {
-            enabled = is_git_bool_enabled(record);
-        }
-    }
-    enabled
-}
-
-/// Whether repository `config` enables `extensions.worktreeConfig`
-/// (decision 0164 ruling 4). A missing file returns `Ok(false)`; an
-/// unreadable or syntactically invalid config fails closed.
-pub(super) fn config_file_enables_worktree_config(config: &Path) -> std::io::Result<bool> {
-    if matches!(
-        std::fs::symlink_metadata(config),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound
-    ) {
-        return Ok(false);
-    }
-    let out = output(scrubbed_git_command("git").args([
-        OsStr::new("config"),
-        OsStr::new("--file"),
-        config.as_os_str(),
-        OsStr::new("--includes"),
-        OsStr::new("--null"),
-        OsStr::new("--list"),
-    ]))?;
-    if !out.status.success() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "git config could not read '{}': {}",
-                config.display(),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        ));
-    }
-    Ok(worktree_config_enabled(&out.stdout, false))
 }
 
 #[cfg(test)]

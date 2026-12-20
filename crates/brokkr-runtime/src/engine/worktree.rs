@@ -7,9 +7,9 @@ use std::process::Command;
 
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
-    expected_git_dirs, git_command_for, refuse_primary_commondir, worktree_config_enabled,
+    expected_git_dirs, git_command_for, guard_listing, refuse_primary_commondir, ConfigListing,
     GitEnvironment, GitPinError, GitPinTrust, GitPins, HandsBoundary, SnapshotError,
-    SnapshotGitScope,
+    SnapshotGitScope, Unanswered,
 };
 use serde::{Deserialize, Serialize};
 
@@ -879,16 +879,11 @@ fn expected_enclosing_git_dir(enclosing: &Path) -> Result<(PathBuf, PathBuf), Sn
 fn classify_ro_guard_config(
     toplevel: &Path,
     common_dir: &Path,
-    out: std::io::Result<std::process::Output>,
+    listing: Result<ConfigListing, Unanswered>,
 ) -> Result<(), SnapshotError> {
-    let out = guard_io(toplevel, out)?;
-    if !out.status.success() {
-        return Err(guard_git_error(
-            toplevel,
-            std::io::Error::other("git config unreadable at guard arm"),
-        ));
-    }
-    if worktree_config_enabled(&out.stdout, true) {
+    let listing =
+        listing.map_err(|cause| guard_git_error(toplevel, std::io::Error::other(cause)))?;
+    if listing.refuses_worktree_config() {
         return Err(SnapshotError::WorktreeConfigEnabled {
             path: common_dir.join("config"),
         });
@@ -902,9 +897,11 @@ fn refuse_ro_guard_worktree_config(
     common_dir: &Path,
 ) -> Result<(), SnapshotError> {
     let pins = GitPins::from_dirs(toplevel, Some(toplevel), git_dir, common_dir);
-    let mut cmd = git_command_for(&pins, GitPinTrust::Container);
-    cmd.args(["config", "--show-scope", "--null", "--list"]);
-    classify_ro_guard_config(toplevel, common_dir, cmd.output())
+    classify_ro_guard_config(
+        toplevel,
+        common_dir,
+        guard_listing(&pins, GitPinTrust::Container),
+    )
 }
 
 fn git_dirs_for_ro_guard_with(
