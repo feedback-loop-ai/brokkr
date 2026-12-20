@@ -6,7 +6,7 @@ mod ordinary;
 mod refused;
 mod routes;
 
-pub use ordinary::{Activation, Hooks, Ordinary, Store};
+pub use ordinary::{Activation, Discovery, DiscoveryStart, Hooks, Ordinary, Store};
 pub use refused::{
     Bare, CommandValue, DestinationPair, Encoding, Entry, Main, Refusal, Setting, Special,
     Template, Variable,
@@ -34,6 +34,7 @@ pub enum Layout {
 /// R may be a linked worktree, submodule or separate checkout within F.
 pub struct Fixture {
     _owner: tempfile::TempDir,
+    ignored: Vec<PathBuf>,
     pub root: PathBuf,
     pub repo: PathBuf,
     pub program: PathBuf,
@@ -61,6 +62,7 @@ impl Fixture {
         .collect();
         let fixture = Self {
             _owner: owner,
+            ignored: Vec::new(),
             repo: root.join("R"),
             program: "git".into(),
             root,
@@ -490,10 +492,23 @@ fn supported_layouts_are_git_checkouts() {
             assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         } else if !matches!(layout, Layout::Refusal(_)) {
             fixture.git(&["status"]);
-            if layout == Layout::Route(Route::ExternalMods) {
-                let lib = fixture.repo.join("lib");
-                let selected = fixture.run(&lib, &["rev-parse", "--absolute-git-dir"]);
-                assert_eq!(selected.trim_end(), name(&fixture.root.join("old/lib")));
+            for start in DiscoveryStart::plan(&fixture) {
+                let answer = fixture.output(&start.spelling, &["rev-parse", "--absolute-git-dir"]);
+                match start.expected {
+                    Discovery::Repository { ref git, .. } => {
+                        assert_eq!(answer.status.code(), Some(0), "{start:?}");
+                        assert_eq!(
+                            answer.stdout,
+                            format!("{}\n", git.display()).as_bytes(),
+                            "{:?}",
+                            start.spelling
+                        );
+                    }
+                    Discovery::Outside { .. } => {
+                        assert_eq!(answer.status.code(), Some(128));
+                        assert!(answer.stdout.is_empty());
+                    }
+                }
             }
         }
     }
@@ -663,5 +678,48 @@ fn discovery_names_distinguish_absence_aliases_and_existing_entries() {
         write(child.join(".git"), "one");
         fs::hard_link(child.join(".git"), child.join(".GIT")).unwrap();
         assert_eq!(f.discovery_names(&child), [Occupied, Occupied]);
+    }
+}
+
+#[test]
+fn discovery_plan_keeps_tracked_parents_links_and_the_negative_start() {
+    let f = Layout::Route(Route::DirectoryLinks).build();
+    let starts = DiscoveryStart::plan(&f);
+    let paths = starts
+        .iter()
+        .map(|s| name(s.spelling.strip_prefix(&f.repo).unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            "",
+            "alias",
+            "lib",
+            "lib/d1",
+            "lib/src",
+            "outside",
+            "src",
+            "untracked"
+        ]
+    );
+    let external = Layout::Route(Route::ExternalMods).build();
+    let expected = vec![
+        DiscoveryStart {
+            spelling: external.repo.join("lib"),
+            expected: Discovery::Repository {
+                top: external.repo.join("lib"),
+                git: external.root.join("old/lib"),
+            },
+        },
+        DiscoveryStart {
+            spelling: external.repo.join("mods"),
+            expected: Discovery::Outside {
+                target: external.root.join("old"),
+            },
+        },
+    ];
+    let starts = DiscoveryStart::plan(&external);
+    for start in expected {
+        assert!(starts.contains(&start), "{start:?} missing in {starts:?}");
     }
 }

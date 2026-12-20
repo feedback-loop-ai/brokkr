@@ -157,6 +157,7 @@ pub(super) fn build(f: &mut Fixture, case: Refusal) {
             };
             routes::nested(f, layout);
             fs::remove_file(f.repo.join(".gitignore")).unwrap();
+            f.ignored.clear();
         }
         Refusal::Variable(var) => variable(f, var),
         Refusal::Setting(value) => setting(f, value),

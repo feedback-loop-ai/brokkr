@@ -206,7 +206,7 @@ fn external(f: &mut Fixture) {
     link(f.root.join("old"), f.repo.join("mods"));
 }
 
-pub(super) fn nested(f: &Fixture, case: NestedKind) {
+pub(super) fn nested(f: &mut Fixture, case: NestedKind) {
     let repo = f.repo.join("nested");
     f.run(
         &f.root,
@@ -233,6 +233,7 @@ pub(super) fn nested(f: &Fixture, case: NestedKind) {
         NestedKind::UnderObjects => f.repo.join(".git/objects/nested"),
         NestedKind::IgnoredLink | NestedKind::IgnoredCommon => {
             write(f.repo.join(".gitignore"), "hidden/\n");
+            f.ignored.push(f.repo.join("hidden"));
             f.repo.join("hidden")
         }
     };
@@ -438,10 +439,13 @@ fn template(f: &mut Fixture, case: CopyTemplate) {
     configure_template(f, &dir);
 }
 
-fn directories(f: &Fixture) {
+fn directories(f: &mut Fixture) {
     ordinary::module(f, "lib");
     for dir in ["untracked", "empty", "lib/build", "by-excludes"] {
         fs::create_dir_all(f.repo.join(dir)).unwrap();
+    }
+    for dir in ["empty", "by-excludes", "lib/build"] {
+        f.ignored.push(f.repo.join(dir));
     }
     link("src", f.repo.join("alias"));
     link(f.root.join("source"), f.repo.join("outside"));
@@ -572,6 +576,7 @@ fn relative_file(f: &mut Fixture, kind: RelativeFile) {
                 &["clone", "--separate-git-dir=R/real", "R", "R/lib"],
             );
             write(f.repo.join(".gitignore"), "real/\n");
+            f.ignored.push(f.repo.join("real"));
             let git = f.repo.join("lib/.git");
             fs::remove_file(&git).unwrap();
             write(f.repo.join("d1/d2/gf"), "gitdir: ../real\n");
