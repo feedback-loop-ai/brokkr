@@ -6,7 +6,46 @@ Require reproducible evidence for Git's actual routing behaviour, ordinary opera
 
 ### Requirement: One corpus holds the ordinary layouts, the refused shapes, the reported routes and every route kind
 
-The measurement SHALL build its layouts with one set of shared test builders (decision 0071 ruling 9). Every layout SHALL run its Git under an engine environment the test supplies, with its own `HOME` and its own command scope or none, never the developer's or the runner's. The corpus SHALL hold at least:
+The measurement SHALL build its layouts with one set of shared test builders (decision 0071 ruling 9). Every layout SHALL run its Git under an engine environment the test supplies, with its own `HOME` and its own command scope or none, never the developer's or the runner's.
+
+**Independent fixtures (DD15).** Build each span and its plain Git
+control separately from the same parameterized case. Each has a canonical
+disposable root `F` outside any enclosing repository. Place all writable
+inputs under that root, including the home and external stores. Paths
+such as `/h` and `/srv/tpl` in examples stand for fixture locations.
+Verify corresponding initial entries, configuration, working directories
+and store state. Assert absolute paths within each copy. Across copies
+substitute only the fixture root in declared paths. Keep spellings,
+aliases, raw origins and order distinct.
+
+For all direction examples, controls, writes and both revision probes,
+use case-specific harmless `fixture.observation` values, valid data for
+prescribed formats and non-executable regular content (mode 0644).
+Account for the creating process’s mask when checking exact copy modes.
+For example, a Git child with umask 0022 copies regular template data
+at mode 0644. Keep explicit permission fixtures such as unreadable files.
+Compare an executable-bit change alone using filesystem records without
+a Git consumer. Never install a fixture command, hook program or external
+filesystem monitor through Git direction. Installed Git helpers, MS5’s
+real LFS filter and built-in FSMonitor, driver signals and CL3 process
+settlement tests keep their separate roles.
+
+Before arm the builder SHALL declare the expected roots, starts and
+observations independently of the production resolver. Key each fact by
+case including parameters, boundary, phase, absolute start spelling and
+question or relative entry. Include operation and occurrence for repeated
+calls. Derive new-start obligations from the planned change. Compare
+exact keys, counts and order within each revision. Keep revision and
+instrument distinct. Missing, extra, duplicate or substituted observations
+fail even if an earlier phase or another copy gave the expected value.
+
+Record the clean control before mutation. After the measured span settles,
+repeat the same inert change on an independent control. Isolate all
+control writes from the span. Never run follow-up Git on a refused
+checkout. For an arm or build refusal exercise plain Git separately with
+no invented span body or close.
+
+The corpus SHALL include at least the following cases.
 
 - **The commission's ordinary layouts:**
   - a plain repository;
@@ -27,7 +66,7 @@ The measurement SHALL build its layouts with one set of shared test builders (de
   - `core.worktree` of a module git directory, its route running through a tracked symlink `w` that names the toplevel (analyze Q84);
   - alternates: the operated repository is a `git clone --reference` of a mirror that lies outside the checkout. Its boxed ordinary work declares a read-only bind of the mirror's object directory, and the same box without that bind refuses at build (clarify Q66);
   - a git directory beneath `.git/objects/` that a nested gitfile names;
-  - an engine environment with no global configuration file, one whose global configuration includes a file and names an absolute hooks directory, one whose global configuration is a dotfile symlink holding a relative include (clarify Q65), one whose command scope includes a file, one whose `GIT_CONFIG_SYSTEM` names an absent file, under `GIT_CONFIG_NOSYSTEM=0`, one whose global configuration sets `init.templateDir` to an absolute directory in the worktree holding a `config` and a hook (clarify Q58), and one whose `GIT_CONFIG_GLOBAL` is `/dev/null` (clarify Q64), one whose `GIT_CONFIG_SYSTEM` is `/dev/null` (clarify Q71), one whose `~/.gitconfig` is a regular file at mode 000 beside a `~/.config/git` without search permission (clarify Q69), and one with a bare global `init.templateDir` and one with an explicit empty value (analyze Q76, clarify Q146), and one whose absolute `HOME` holds a `~` (clarify Q106);
+  - an engine environment with no global configuration file, one whose global configuration includes a file and names an absolute hooks directory, one whose global configuration is a dotfile symlink holding a relative include (clarify Q65), one whose command scope includes a file, one whose `GIT_CONFIG_SYSTEM` names an absent file, under `GIT_CONFIG_NOSYSTEM=0`, one whose global configuration sets `init.templateDir` to an absolute directory in the worktree holding a `config` with the fixture key and a mode-0644 `hooks/post-checkout` (clarify Q58), and one whose `GIT_CONFIG_GLOBAL` is `/dev/null` (clarify Q64), one whose `GIT_CONFIG_SYSTEM` is `/dev/null` (clarify Q71), one whose `~/.gitconfig` is a regular file at mode 000 beside a `~/.config/git` without search permission (clarify Q69), and one with a bare global `init.templateDir` and one with an explicit empty value (analyze Q76, clarify Q146), and one whose absolute `HOME` holds a `~` (clarify Q106);
   - an operated repository with no `.git/hooks`, and a module git directory made with `--template=`;
   - a tracked `core.hooksPath` directory containing a real subdirectory with no independent route, and one a tool regenerates;
   - a hooks or template route through a symlink: `core.hooksPath = .hk/hooks` through a tracked symlink `.hk` naming the walked directory `tools`, a `.git/hooks` symlink to `../.hk2/hooks` through a tracked symlink `.hk2`, and a global `init.templateDir` of `<worktree>/tl/tpl` through a worktree symlink `tl` naming the walked directory `good` (clarify Q104); and an operated linked worktree whose common directory's `hooks` is a symlink to `<worktree>/.hk3/hooks` through a tracked symlink `.hk3` naming the walked directory `tools3` (clarify Q111);
@@ -53,13 +92,38 @@ The measurement SHALL build its layouts with one set of shared test builders (de
 
 - **WHEN** the corpus is built
 - **THEN** `git status` succeeds at each supported layout's toplevel, so no layout Git cannot read is taken as evidence
+- **AND** an arm refusal supplies no clean observation to MS3 or MS4. A namespace build refusal retains the supported unboxed case in both instruments
 
 ### Requirement: The Git behaviour the class rests on is asserted against the host's Git
 
-Every behaviour of Git that the class states as measured SHALL be asserted by a test run with the operator's plain Git on every CI host, which prints its Git version. Each test SHALL observe the behaviour through a marker program or Git's own answer. The behaviours SHALL include:
+On each CI host the tests SHALL record the host and Git version and
+assert the routing, parsing, copying, activation and ordinary operation
+facts below. Include M1–M8, items 87–99 and the applicable DD27 controls.
+Give each potentially blocking probe its own deadline. Keep historical
+reports of program execution attributed to the proposal’s measurements
+and the round 19 reviewers. Supply inert observations for those routes.
+Git must never execute a fixture program.
+
+Use plain Git at the declared start under the fixture environment without
+engine overrides. Parse each answer once with CC6’s readers. Match the
+observation kinds exhaustively in collection and comparison (0071 rulings 2, 3, 5 and 9).
+
+| Observation | Evidence |
+|---|---|
+| Selection | Keep each absolute answer and separately verify the intended destination for git, common, worktree and hooks directories, configuration locations and alternates. For direction comparisons take only locations from worktree lists and alternate rows from object counts. Keep CC6’s operated-only and version-dependent scopes. |
+| Configuration | Compare ordered scope, raw origin, key and typed value for route keys and `fixture.observation`. Resolve each file origin from this start as a separate check. Preserve duplicates and distinguish bare, empty and explicit values. Check conditional inputs both inactive and active. |
+| Selected entry | Use Git’s selected base and a predeclared relative name. Inspect the final component without following it. Require absence or the exact kind, mode and bytes for a file, or link bytes and an independently checked destination for a link. Inspect only relevant fixture content within `F`. |
+| Creation | Prove absence first. On the clean control require command success, the intended new git directory, exact copied fixture data or link text at the destination, and the applicable new directory and configuration answers. |
+| Activation | Establish identity of the retained store before activation and its survival afterwards. Require control success, the expected module top and store selection, own and included configuration origins and values, selected hooks base and individual entry. |
+
+Check the engine’s pins separately by exact argv, environment, scope
+order and effective values with inert inputs. In particular a hooks
+override on a selection query would hide the location being checked.
+Location and content checks do not establish that Git opened or ran the
+individual file. Keep the following host checks.
 
 - `commondir` is followed once, not as a chain;
-- a `post-index-change` hook runs on `git status` and `git diff` when they refresh the index;
+- verify the selected hooks directory and its inert `post-index-change` entry for the index refresh cases with `git status` and `git diff` (proposal item 2),
 - an included worktree file is configuration, and an `includeIf.onbranch:` include applies once HEAD matches, while `git config --list --show-origin` lists the inactive key;
 - a relative `core.hooksPath` resolves against the toplevel, from a subdirectory too, and in a sibling linked worktree against that sibling;
 - discovery through a symlink starts at its target and walks up its ancestors, and an embedded bare repository captures discovery under the default `safe.bareRepository`;
@@ -71,7 +135,7 @@ Every behaviour of Git that the class states as measured SHALL be asserted by a 
 - Git reads a relative `GIT_CONFIG_GLOBAL` from more than one directory and expands no `~` there, reads a `..` in it as the kernel resolves it while `git var` names it lexically, and reads `GIT_CONFIG_SYSTEM` lexically;
 - a command-scope include is read and reported with its origins. For a relative value distinguish an active failure from an inactive listing (clarify Q156),
 - `git ls-files --stage` blocks on a FIFO index and on a FIFO include target, and the ignored listing on a FIFO `.gitignore`, until a short deadline kills them;
-- `git submodule update --init` refuses `update = !command` from `.gitmodules`, and ignores a name holding `..`;
+- `git submodule update --init` rejects the command form of `update` in `.gitmodules` using the inert CL7 input and ignores a name holding `..`,
 - `git fetch --deepen 1` rewrites `shallow`; `git config` rewrites a file by lock and rename; a split index writes `sharedindex.<hex>`; where Git has the built-in FSMonitor, it writes `fsmonitor--daemon.ipc` and `fsmonitor--daemon/`;
 - the ignored listing names a directory a `.gitignore` of `*` empties of untracked entries, an empty ignored directory only without `--no-empty-directory`, and a symlink a pattern without a trailing slash names;
 - the superproject's listings name nothing beneath an initialized submodule, whose own ignored listing names its ignored directories;
@@ -83,35 +147,41 @@ Every behaviour of Git that the class states as measured SHALL be asserted by a 
 - where the common directory is named `.git`, `git worktree list` gives the directory holding it as its main entry even where its `config` sets `core.worktree`. Git run in that main repository takes the worktree `core.worktree` names. Git takes the key from a repository's own `config` alone, not from a file it includes, the global scope or the command scope, where that `config` enables no `extensions.worktreeConfig` (clarify Q57, Q115);
 - Git copies the template directory named by an `init.templateDir` of the system, global or command scope into the git directory of every repository `git init`, `git clone` or `git submodule update --init` creates, its `config` and hooks included. It reads no `init.templateDir` from a repository's own `config` then. It resolves a relative one against the new repository's own directory, copies nothing under an empty one, and `git worktree add` copies none (clarify Q58);
 - `git submodule update --init` of an uninitialized gitlink adds the submodule's `url` and `active` to the superproject's `config`. Over initialized submodules it leaves that `config` and the gitfile as they were, and rewrites the module's `config` with the bytes it had where that `config` sets `core.worktree` (clarify Q56, Q117);
-- on `core.hooksPath`, Git reads a `:(optional)` prefix as git-config(1) documents it: while the path after it is absent, Git answers and runs the default hooks directory, setting aside an earlier scope's value, and once the path exists Git takes it. On `init.templateDir`, while the path is absent, Git reads the value whole as a relative path where it creates the repository. On `include.path`, `includeIf.<condition>.path` and `core.worktree`, it reads the prefix literally. Under an empty `core.hooksPath`, Git looks for each hook at the filesystem's root (clarify Q61);
+- for `core.hooksPath` with a `:(optional)` prefix, check selection of the default hooks directory while the path is absent even with an earlier setting. Once the path exists check its selection. On `init.templateDir`, while the path is absent, Git reads the value whole as a relative path where it creates the repository. On `include.path`, `includeIf.<condition>.path` and `core.worktree`, it reads the prefix literally. For the empty setting compare CC2’s child answer and failed absolute directory question without inspecting any child outside `F` (clarify Q61, Q151).
 - Git takes a `core.hooksPath` from a file an `includeIf.onbranch:` include names once HEAD meets the condition. Until then, its listing of the repository's configuration omits the key, and its listing of that file gives it (clarify Q61).
-- `GIT_TEMPLATE_DIR` names a template Git copies into every repository it creates, ahead of `init.templateDir`, and no listing Git gives names it; an empty one copies nothing, and a relative one is read beneath each new repository. Git takes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`, while `GIT_CONFIG` changes only `git config`. Git sets `GIT_EXEC_PATH` for what it starts, and `GIT_INDEX_FILE` for a commit's hooks (clarify Q63);
+- `GIT_TEMPLATE_DIR` names a template Git copies into every repository it creates, ahead of `init.templateDir`, and no listing Git gives names it. An empty value copies nothing. Git reads a relative value beneath each new repository. Git takes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`, while `GIT_CONFIG` changes only `git config`. For the inherited `GIT_EXEC_PATH` and `GIT_INDEX_FILE` cases supply the environment directly and check the arm’s exact filtering in CC6 (clarify Q63).
 - `git config --file <path> --list` answers for a regular file and for `/dev/null`, fails for an absent path, a directory and a socket, and blocks on a FIFO. Git's own reading skips an absent location, reads `/dev/null` as empty, fails on a directory or a socket and blocks on a FIFO where it reads one, and reads none of them through an inactive include (clarify Q64);
 - Git takes the base of a relative include, gitfile, `commondir` and alternates entry from the path it read the file by, where a symlink on it stands, never where its target lies (clarify Q65);
 - with a `--reference` clone's mirror hidden, `git status` and `git commit` fail, and after `git repack -a -d` and the removal of `objects/info/alternates` they succeed (clarify Q66);
-- Git reads the command scope as `GIT_CONFIG_COUNT`'s pairs, then `GIT_CONFIG_PARAMETERS`, then `-c`, so a `-c core.fsmonitor=false` runs no fsmonitor either variable, or a file either includes, sets (design DD8);
+- check the ordered `GIT_CONFIG_COUNT` pairs, `GIT_CONFIG_PARAMETERS` and final `-c` entries with distinct inert values. Check the engine’s final `-c core.fsmonitor=false` and effective false value for both command encodings and included values (DD8, item 57),
 - `git submodule update` over an initialized submodule whose own `config` sets `core.worktree` rewrites the module's `config`, and fails, exit 128, where it cannot write it (design DD12);
 - the first linked worktree added with relative paths rewrites `.git/config`, setting `extensions.relativeWorktrees`, and later adds do not. A relative `gitdir` in an administration directory names the worktree's gitfile from that directory (clarify Q68);
 - Git skips an unreadable global configuration file, and one beneath a directory without search permission, and reads it once it is readable. An include loop is no failure while its include is inactive, and fails every command once it is active (clarify Q69, Q70);
-- in a linked worktree, Git sets `GIT_DIR` for a `!` alias's command and for a hook, and in a main worktree it does not (clarify Q73);
+- for the linked and main worktree environments reported in item 61, supply `GIT_DIR` directly and require refusal 7. Check that removing it clears that refusal. The earlier alias and hook observations remain historical (clarify Q73),
 - a module's relative `core.worktree` resolves from its git directory as the kernel reaches it, through a symlink on its route, so re-pointing that symlink alone moves the module's worktree and the hooks a relative `core.hooksPath` names there (analyze Q84);
 - `git rev-parse` prints a literal `-z` line and newline-ended answers when asked several directories with `-z`, and one directory asked alone ends in exactly one newline; `git version` and `git count-objects` refuse `-z`; `git var` prints one location a line; the configuration listings, `git worktree list --porcelain` and the `ls-files` questions frame their records as the arm reads them; `git count-objects -v` C-quotes an alternate (analyze Q89);
 - Git lists a command-scope key with its section and name lower-cased and its subsection as written (analyze Q91);
 - `git gc` and `git worktree prune` exit 0 when they cannot remove a stale worktree's administration directory, and the directory stays (analyze Q75);
-- re-pointing only a worktree symlink on a submodule's gitfile route, one naming a directory outside the checkout, moves Git's direction for the superproject's `git status` (analyze Q98);
-- re-pointing only a symlink on a relative `core.hooksPath`'s path, on a symlinked `.git/hooks`'s target path, or on an absolute `init.templateDir`'s path moves the hooks Git runs or the template it copies, with every configured value unchanged, and `git rev-parse --path-format=absolute --git-path hooks` answers the resolution alone (clarify Q104);
-- Git's discovery takes a bare repository, or a directory of `HEAD` and `commondir`, nearer than any `.git` entry, from that directory and from beneath it, and runs its hooks there, while a `.git` entry nearer than a bare ancestor wins (clarify Q105);
+- re-pointing only `mods` in CC4’s external layout changes the module’s selected store and inert value. Check the raw configuration origin and its resolved location for each. Verify successful superproject status independently (analyze Q98, clarify Q150),
+- for `.hk` and `.hk2` check the selected hooks directory and the `post-commit` entry before and after each re-point. Check the absolute resolution separately from the unchanged settings or default link. For `tl` compare fresh template copies including configuration and hooks content (clarify Q104),
+- check discovery and selected hooks content from the bare repository and beneath it. Include the `HEAD` and `commondir` shape and the case where a nearer `.git` wins (clarify Q105),
 - Git expands no `~` inside an absolute `HOME` (clarify Q106);
 - `git submodule deinit -f` unsets a module's `core.worktree`. A `git mv` of a deinit'ed gitlink moves the index entry and the `.gitmodules` path alone, and `git submodule update --init` then activates the module at the moved path, writes its `core.worktree` for it, and resolves a relative `core.hooksPath`, the module's own or a global one, beneath it (clarify Q110);
 - Git reads a held module's own configuration once it activates the module, an include from the module's git directory, and `git config --file` lists that file run in the superproject (clarify Q110);
-- with Git's default `protocol.file.allow`, a submodule clone over the file transport fails. Once it is `always`, `git submodule update --init` of a gitlink added as data clones the repository its `.gitmodules` URL names, and runs the hooks a global relative `core.hooksPath` finds in it (clarify Q110);
+- with Git's default `protocol.file.allow`, a submodule clone over the file transport fails. Once it is `always`, `git submodule update --init` of a gitlink added as data clones the repository its `.gitmodules` URL names, and selects the global relative hooks directory beneath the new module top. Inspect the fetched inert entry there (clarify Q110).
 - Git copies a template's `config` and `config.worktree` into every repository it creates: an include there resolves from each new git directory, a relative `core.hooksPath` beneath each new worktree, and a `core.worktree` becomes each new repository's toplevel, under `git init` and `git clone` alike (clarify Q110);
 - Git copies a template's content into each new git directory as written: a symlink by its link, resolved from the copy, and a `config` link that `git init` writes through; a `commondir`, which becomes each new repository's common directory; `objects/info/alternates`; and `modules/` and `worktrees/`, whose module git directory `git submodule update --init` uses. It copies no entry whose name begins with `.`, ignores a special file, keeps a template `HEAD`, and reads no `gitdir` at a git directory's root (clarify Q114);
-- in a linked worktree, `git rev-parse --git-path hooks` answers the common directory's `hooks`, and re-pointing a symlink on that link's target path moves the hooks Git runs (clarify Q111);
+- in a linked worktree check that Git selects the common directory’s `hooks`. Re-point only `.hk3` and verify both resolutions and their inert `post-commit` files while the common link stays fixed (clarify Q111),
 - where Git reads an include path of `~user/` for a user that does not exist, or of `~/` with `HOME` unset, every command in the repository exits 128, a single file's listing run there included, and such a `core.hooksPath` fails `git rev-parse --git-path hooks`, `git status` and `git commit`. Git reads neither in an include whose condition does not hold, expands `%(prefix)/` and an existing user's `~user/`, and expands `init.templateDir` only where it creates a repository (clarify Q108);
 - Git takes `extensions.worktreeConfig` from a repository's own `config` alone, at format 0 or 1 and as a bare key, and not from a file it includes, the global scope or the command scope. Under it, Git reads `config.worktree`, or a linked worktree's `worktrees/<id>/config.worktree`, at the scope `worktree`, and takes `core.worktree` from it ahead of `config`, and a `-c extensions.worktreeConfig=false` does not stop it. A repository's listing gives each entry one of five scopes, `system`, `global`, `local`, `worktree` and `command` (clarify Q115);
 - `git sparse-checkout set` moves the module's `core.worktree` to `config.worktree` and enables the extension. The next update writes the key back into `config`. Deinit retains the extension. After the remedy each later update preserves bytes, replacing the inode only in the history with a prior update (clarify Q116, Q117, analyze Q132).
-- `git clone --sparse` enables the extension in the repository it makes, which then reads the `config.worktree` its template gave it (design DD23).
+- `git clone --sparse` enables the extension in the repository it makes. Check the `worktree` row from the copied `config.worktree` and the expected origin and inert value of its absolute include. Dropping the template’s second listing must lose the close refusal on that include (DD23).
+
+#### Scenario: An unchanged answer can hide a changed child or earlier row (DD15)
+
+- **WHEN** a control adds only `fixture-only` at mode 0644 in the selected `F/repo/tools/hooks`
+- **THEN** the hooks answer and scoped listing remain equal. Require absence then exact file kind, mode and bytes under that same base
+- **AND** independently change the first local `fixture.observation` from `arm` to `close` at `file:.git/config`. Keep the later included value `other` at `file:F/repo/fixture.cfg` unchanged. Check both raw origins and the two ordered values on each side. Keeping just the last value or just the directory must fail its respective control
 
 #### Scenario: Compare plain Git with the questions that can refuse (clarify Q151, Q154, Q156)
 
@@ -122,7 +192,7 @@ Every behaviour of Git that the class states as measured SHALL be asserted by a 
 #### Scenario: Git reads the retained configuration through either spelling (clarify Q152)
 
 - **WHEN** Git lists and activates CL5’s retained slashed module after deinit, once per configuration form
-- **THEN** assert item 96’s prefix and root, raw relative include, actual included value and file origin reached from the module base, success of `submodule update --init vendor/lib` and the absolute hooks answer. Verify the link survives in the linked case. Run activation outside the measured span
+- **THEN** assert item 96’s prefix and root, raw relative include, actual included value and file origin reached from the module base, success of `submodule update --init vendor/lib` and the absolute hooks answer. Verify store identity and module top, and preservation of the link in the linked case. For each spelling check the changed include and the newly present `post-checkout` separately as in CC4, on activation controls outside the measured span
 
 #### Scenario: Plain Git distinguishes starting directories (clarify Q142)
 
@@ -149,7 +219,8 @@ Every behaviour of Git that the class states as measured SHALL be asserted by a 
 #### Scenario: Activation and creation use separate stores (analyze Q122)
 
 - **WHEN** `git submodule update --init` uses the same template on a fresh gitlink and on a deinitialized module with its store retained
-- **THEN** the fresh store alone gains the new marker file and the exact hooks link, and the fresh case verifies the template hook ran at the intended location
+- **THEN** establish initial absence for the fresh case and the existing store’s identity for the other. Require both commands to succeed. Only the new store acquires the declared inert file and exact hooks link. Resolve the link from the copy and check the selected base and mode-0644 child there
+- **AND** the retained store keeps its identity and acquires neither fresh entry. Verify the actual module top, selected store, configuration and hooks observations on both controls (item 89). Skipping creation or activation must leave a missing observation
 
 #### Scenario: A Git that behaves otherwise
 
@@ -281,57 +352,114 @@ Any other execution SHALL fail naming its path and ancestry. A matching basename
 
 ### Requirement: A mutation sweep shows every change to Git's direction is refused
 
-On every CI host, Linux and macOS, a mutation sweep SHALL work through every supported corpus layout. For each mutation it SHALL take a fresh copy of the layout, or a copy restored and checked equal to its armed state, arm it, apply that one mutation, and close it. The mutations SHALL be generated from the layout itself:
+On every CI host, Linux and macOS, a mutation sweep SHALL work through every supported corpus layout. For each mutation it SHALL take a fresh copy of the layout, or a copy restored and checked equal to its armed state, arm it, apply that one mutation, and close it. Use the independent controls of MS1 and MS2. Generate the following mutations from the layout itself and, on Linux, only a complete MS3 census.
 
 - re-pointing each symlink the manifest records;
-- replacing each eligible recorded directory and regular file directly with a marker object and separately with a symlink to one.
-- appending marker configuration to each recorded regular file;
+- replacing each eligible recorded directory and regular file directly with an inert object and separately with a symlink to one.
+- appending a distinct inert configuration row to each recorded regular file, using valid data where the file requires a specific format,
 - on Linux, creating each path the census saw Git probe and find absent, except those this requirement excludes below;
 - in every git, common and template directory in scope, creating `commondir`, `config.worktree`, `gitdir`, `hooks/post-index-change`, `info/attributes`, `info/grafts`, `objects/info/alternates` (also through symlinked `objects`) and `shallow`. Create missing names only. For `shallow` apply the content or control rule below (clarify Q55, Q114, analyze Q133).
 - creating each configuration location, hooks directory and template directory the manifest records as absent, the hooks directory a conditional include names among them (clarify Q61);
-- in every directory the walk enters: creating a `.git` gitfile, directory and symlink, each in two ASCII cases, the bare-repository shape, and a symlink to a marker repository beneath the operated repository's `objects/` and beneath a directory Git ignores;
-- for every directory the walk enters by its own path: untracking every path in it and adding it to `.gitignore`, then creating a marker repository in it; and moving it aside and putting a symlink to a marker repository in its place;
+- creating a `.git` gitfile, directory and symlink in each of two ASCII cases in each walked directory. Include the bare shape and links to inert repositories under the operated repository’s `objects/` and under an ignored directory.
+- for every directory entered by its own path, untracking its contents and ignoring it before creating an inert repository there. Separately move it aside and put a symlink to an inert repository in its place.
 - adding a linked worktree inside the checkout, in a walked directory and in an ignored one;
 - for every held module git directory, creating the gitfile its submodule's path would hold;
-- for each eligible walk representative below, removing it in one span and making it again, unignored and holding a marker worktree with its own `.git` directory, after a second span arms (clarify Q145).
+- for each eligible walk representative below, removing it in one span and making it again, unignored and holding an inert worktree with its own `.git` directory, after a second span arms (clarify Q145).
 
-**Write boundary** (clarify Q144). Each layout SHALL own a canonical disposable directory `F` containing its checkout, home and all writable fixtures. Before generating any operation require every write, replacement, rename, creation and marker destination to be strictly beneath `F`. Check the resolved parent and final entry, treating a link replacement as a write at the link and a write through a link at the resolved target. Check missing tails from the deepest existing ancestor. Never replace `F`, a host ancestor, or any other external object. Apply the same boundary to restoration, auxiliary commands and both data controls. Abort on an indeterminate boundary. This restriction on the test leaves CC1’s records intact.
+**Write boundary** (clarify Q144). Each layout SHALL own a canonical disposable directory `F` containing its checkout, home and all writable fixtures. Before generating any operation require every write, replacement, rename, creation and control destination to be strictly beneath `F`. Check the resolved parent and final entry, treating a link replacement as a write at the link and a write through a link at the resolved target. Check missing tails from the deepest existing ancestor. Never replace `F`, a host ancestor, or any other external object. Apply the same boundary to restoration, auxiliary commands, both data controls and selected-content inspection in each copy. Abort on an indeterminate boundary. This restriction on the test leaves CC1’s records intact.
 
-Deduplicate record candidates by layout, canonical entry and operation. List each excluded path with its kind, reason and omitted operations. Count unique excluded record paths and withheld operations separately, outside attempts, changes, refusals and controls. A special object has no file or directory operation. Still identify it in the inventory. List uncreated census probes separately.
+Deduplicate record candidates by layout, canonical entry and operation. List each excluded path with its kind, reason and omitted operations. Count unique excluded record paths and withheld operations separately, outside attempts, changes, refusals and controls. A special object has no file or directory operation. Still identify it in the inventory. List uncreated census probes separately. For discovery creations keep the spelling in the key and apply DD27 scenario 5’s occupancy checks before any write.
 
 **Two spans** (clarify Q145). Select proper walked subdirectories whose removal only affects walk scope. Exclude region roots, the operated working directory and its ancestors, and any subtree containing an independent record, repository entry or needed route component. List the ineligible paths and reasons. Use the existing tracked, untracked and nested-region representative groups, choosing an eligible example from each group that has one. Exercise removal of an independently recorded hooks directory separately as a single-span refusal. An unexpected first refusal on an eligible path fails the test. Never start a second span after refusal.
 
 For the `:(optional)` prefix, exclude only the forms refused at arm on `core.hooksPath` and shared `init.templateDir`. The sweep SHALL visit the supported literal `:(optional)inc.cfg` include and its recorded route just like any other. Appends already cover changes to a recorded setting (clarify Q61, analyze Q134).
 
-Apart from the two data controls below, each object a mutation puts in place SHALL be a marker object, distinct per mutation, so a marker that runs names its mutation:
+**Inert mutations.** Give each change distinct data. Keep Git’s required
+formats, including the gitfile that names a held store. Use MS1’s key
+for configuration and include cases and distinct bytes in regular files
+at mode 0644 for other content. Where a replacement names hooks or an
+include, prepare the declared inert entries. For discovery put repository
+contents inside its own `.git`. For the bare shape and other directory
+replacements place them directly in the directory. Keep `HEAD` naming
+`refs/heads/main`, empty `objects` and `refs`, inert configuration and
+non-executable files at the hook names relevant to the swept commands.
 
-- a file whose name gives it a format in Git's layout SHALL hold that format, naming a marker repository, or the held directory a held module's gitfile names;
-- any other file SHALL hold marker configuration: a `core.fsmonitor` that runs the marker, a `core.hooksPath` naming a marker hooks directory, and an `include.path` naming a marker configuration file, and SHALL be executable, running the marker;
-- a directory SHALL hold a marker repository. For a worktree used to test discovery, put its repository contents inside `.git`. For the bare shape and all other directory replacements, put them directly in the directory. Use a `HEAD` naming `refs/heads/main`, empty `objects` and `refs`, marker configuration as its `config`, and an executable marker hook for every hook the swept commands run.
+**Comparisons** (clarify Q142, Q145). The sweep SHALL use the following
+schedule on separate clean and changed controls. Require a complete
+baseline before mutation and repeat the probes only after close. For a
+two-span pair compare the first arm’s baseline with the second close’s
+result. Make no comparison in the gap.
 
-**Git comparisons** (clarify Q142). The oracle SHALL run separately from the close. Use the layout’s environment and plain Git without engine overrides. Record the baseline on the clean layout before mutation and repeat only after close. Isolate any writes from baseline probes from the span. For a two-span case use the first arm’s baseline and the second close’s result. No comparison runs in the gap. A standalone removal of a recorded route is a separate one-span comparison.
+1. Probe the operated top, every region top and every directory entered
+   at arm, once per absolute spelling. Compare MS2’s selected directories,
+   configuration locations, ordered rows, alternates and selected entries.
+   Ask the applicable global location and worktree questions once per
+   observation at the operated top. Compare `git status` success at each
+   start. Ignore status text, ordinary object counts and diagnostics.
+   A valid empty answer, including CC6’s no-location result, is complete.
+2. Repeat each original start. Record each new or changed link by its
+   own spelling. If it resolves to an enterable directory, probe that
+   spelling against its original answers or count a new start and require
+   its planned observations. A file or dangling link adds no start.
+   Launch nothing from a file or lost start. Still query its consumers.
+   Identify failure to enter a directory separately from a Git exit.
+3. On fresh copies compare external `git init` and `git clone --sparse`
+   of the operated repository, each followed by status at the new
+   destination. Last compare `git submodule update --init --recursive`
+   and status in the operated repository. Isolate each operation from
+   the others and from the span. Repeat the same operations on both
+   inputs. Record outcomes separately. Compare the applicable creation
+   and activation facts in MS2, including selected content and the
+   distinction between an absent and a retained store. Success alone
+   cannot prove a copy or activation.
 
-- Index results by the spelled absolute start and question. Use the operated toplevel, each region top and each directory entered at arm, once per spelling. At each start ask for Git’s absolute git, common, worktree and hooks directories, configuration origins and route settings, and alternates as in CC6. Compare typed destinations and route values, preserving config order. Use only the alternate entries from `count-objects`. Ask the applicable global location and worktree questions once per observation at the operated top. Compare global locations. Use the worktree list for the location check only, ignoring branch and commit changes (CC6). Run `git status` at each start, comparing success and markers only. Ordinary status text, object counts and diagnostics do not identify direction.
-- A required original start or answer missing at baseline fails the measurement before mutation. A valid empty answer, including CC6’s no-location result, is an answer. Record every new or changed link by its own spelling. If it resolves to an enterable directory, probe through that spelling. If the spelling was already a start, compare with its original answers. Otherwise record a new start, a change from no start. A new file link or dangling link contributes no start and no query. If the link resolves to a directory but entry fails, record an unavailable start and require refusal. Still probe every original start, including those whose Git reads the link as a file.
-- A lost original start, a required answer lost after mutation, a new start, a different typed answer or a marker run SHALL count as changed and require refusal. Treat failure to enter a former start separately from a Git exit. A failing Git exit, signal, deadline or malformed reply at a probed start after mutation is an unavailable answer. Keep its typed cause and count it conservatively as changed. A harness failure such as a missing executable, failed restoration or uncollected process fails the measurement. Never compare two errors or empty failure outputs as equal.
-- After those probes, exercise creation with `git init` and `git clone --sparse` of the operated repository in fresh directories outside the checkout, with `git status` in each (clarify Q58, DD23). Last run `git submodule update --init --recursive` and `git status` in the operated repository (clarify Q110). These commands create or activate direction. Only their markers contribute to the comparison. Record command outcomes and prove each claimed activation on a working control.
-- Count each applied mutation once, including a complete two-span pair. Increment changed at most once regardless of differences, missing answers or markers. Increment refused independently once for an actual close refusal. Track lost starts and unavailable answers separately by start and question as applicable. A refusal with unchanged answers and no markers is allowed except where an explicit control requires success.
+**Accounting.** A missing baseline start or answer fails measurement
+before mutation with zero attempts. A failed required control, unsafe
+operation, failed restoration, omitted or duplicate observation, launch
+failure of the harness or incomplete collection is a typed measurement
+failure. Give no credit for detection. Never treat two failures or empty
+failure outputs as equal.
 
-Within `F`, the sweep SHALL exclude paths outside the class as mutation targets except for the two data controls below and a marker reached by a symlink that the same mutation creates or changes. The evidence SHALL list each absent path the census saw that the sweep did not create, with its item or reason. One representative SHALL stand for each group of objects the close check treats alike, and the evidence SHALL list them: the sample hooks of one hooks directory, the modules of the many-submodules layout other than the first, the slashed, the nested and the deinit'ed, and in each layout one tracked, one untracked and one nested-region directory for the walk's mutations. The sweep SHALL print its duration and fit within 15 minutes on each CI host; a layout that does not fit is split into a test of its own, never sampled further. Print attempts, changes, refusals, controls and exclusions, and fail by mutation name on any case counted as changed that closed clean.
+A complete comparison SHALL retain either `Unchanged` or `Changed` with
+the first difference and all remaining differences. Count any new, lost
+or unavailable start, a difference in an answer or selected entry, or
+the loss of a required post-change answer as changed. Compare copy and
+activation observations too. A collected Git failure that makes a
+required answer unavailable counts conservatively with its typed cause.
+Preserve the exit, signal, deadline or malformed reply. Such a failure
+proves no successful activation.
+Record lost starts and unavailable answers separately by spelling and
+question where applicable.
 
-**Negative controls** (analyze Q133). Use valid inert data for missing `shallow` in git and common directories and for a missing worktree `.gitattributes`. Exercise both in a plain fixture. Deduplicate by layout and path across the fixed list and census probes. Each creation SHALL count once in total attempts and once in a separate data control subtotal. Assert unchanged direction answers, zero markers and clean close, counting it in none of the changed, refused or skipped totals. Where a path is itself direction, including `shallow` in a template, apply the marker rule instead. No broader excluded path becomes a mutation target.
+Count one attempt per applied mutation or completed two-span pair, at
+most one change, and independently one refusal for an actual close
+refusal. Any change with clean close fails. An unchanged comparison
+cannot cancel an expected refusal. An unchanged case may refuse unless
+an explicit control requires success.
+
+Within `F`, the sweep SHALL exclude paths outside the class as mutation targets except for the two data controls below and an inert fixture reached by a symlink that the same mutation creates or changes. The evidence SHALL list each absent path the census saw that the sweep did not create, with its item or reason. The evidence SHALL list one representative per group that the close check treats alike. The groups are the sample hooks of one hooks directory, the modules of the many-submodules layout other than the first, the slashed, the nested and the deinit'ed, and in each layout one tracked, one untracked and one nested-region directory for the walk's mutations. The sweep SHALL print its duration and fit within 15 minutes on each CI host. Split a layout that does not fit into a test of its own. Never sample further. Print attempts, changes, refusals, controls and exclusions, and fail by mutation name on any case counted as changed that closed clean.
+
+**Negative controls** (analyze Q133). Use valid inert data for missing `shallow` in git and common directories and for a missing worktree `.gitattributes`. Exercise both in a plain fixture. Deduplicate by layout and path across the fixed list and census probes. Each creation SHALL count once in total attempts and once in a separate data control subtotal. Assert unchanged direction and selected content with clean close, counting it in none of the changed, refused or skipped totals. Where a path is itself direction, including `shallow` in a template, compare the selected or copied data under the ordinary direction rule. No broader excluded path becomes a mutation target.
 
 #### Scenario: A file link, a directory link and a lost start (clarify Q142)
 
-- **WHEN** three fresh cases in a plain fixture respectively replace an unused recorded `.git/hooks/unused.sample` with a link to a regular marker file, add a link from a walked directory to a marker worktree under an ignored directory, and replace an empty walked `src` with a link to a regular file as a lost-start control
-- **THEN** the first adds no start, runs no query from the file link and keeps every answer with no marker. The second probes the new spelling and observes the marker worktree’s git directory. The third loses the original `src` start, with no Git launched from the file. Each close refuses
-- **AND** the respective counts as `(attempted, changed, refused)` are `(1,0,1)`, `(1,1,1)` and `(1,1,1)`, totaling `(3,2,3)`. There is one new start, one lost start and no failed query from a file link. A second difference or marker in a changed case adds nothing
+- **WHEN** three fresh cases in a plain fixture respectively replace an unused recorded `.git/hooks/unused.sample` with a link to an inert regular file, add a link from a walked directory to an inert worktree under an ignored directory, and replace an empty walked `src` with a link to a regular file as a lost-start control
+- **THEN** the unused sample adds no start or selected entry. Every answer remains equal. The directory link introduces its own spelling and selects the inert worktree’s git directory. The third case loses `src`. Neither file link starts Git. Each close refuses
+- **AND** the respective counts as `(attempted, changed, refused)` are `(1,0,1)`, `(1,1,1)` and `(1,1,1)`, totaling `(3,2,3)`. There is one new start, one lost start and no failed query from a file link. Additional changed answers or entries in one case add nothing
 
 #### Scenario: A required Git answer is unavailable (clarify Q142)
 
 - **WHEN** the baseline at a walked directory lacks a required answer, even if a later call could also fail
 - **THEN** the measurement fails naming the start, question and cause, with zero attempts, changes or refusals for that case
 - **AND** with a good baseline and a single failed post-mutation `rev-parse` (exit 128) at a still-enterable directory, assert one unavailable answer. With a refusing close the counts are `(1,1,1)`. With a clean close they are `(1,1,0)` and the sweep fails naming that mutation. Exercise both outcomes at the comparison function
+- **AND** suppress the result entirely or substitute a duplicate in separate compiling mutations. Each fails measurement at the exact missing or duplicate key. Neither counts as an unavailable answer
+
+#### Scenario: Selection, copying and activation contribute to the count (DD15)
+
+- **WHEN** the comparison runs on CC4’s held module and only its declared mode-0644 `post-checkout` appears, with no change to the selected hooks directory
+- **THEN** require activation of the retained store on the controls and the transition from absence to the exact content at that base. CC4’s step 3 refusal gives `(1,1,1)`. Reading only the directory loses the change
+- **AND** separately edit a template’s `config.worktree` and check the copied data at fresh destinations and the `worktree` row in the sparse clone. Multiple differences with a refusing close still give `(1,1,1)`
+- **AND** skipping required creation or activation fails at that operation’s missing observation. Counting per question instead of per mutation must fail the exact total
 
 #### Scenario: Recorded host ancestors remain untouched (clarify Q144)
 
@@ -343,13 +471,13 @@ Within `F`, the sweep SHALL exclude paths outside the class as mutation targets 
 #### Scenario: A directory recorded by presence and a literal prefix (analyze Q127, Q134)
 
 - **WHEN** a supported fixture records a subdirectory inside hooks by presence alone, and a literal `:(optional)inc.cfg` as a regular included file
-- **THEN** each has two distinct replacements, directly by a marker object and by a symlink to one. The file also has its append mutation
+- **THEN** each has two distinct replacements, directly by an inert object and by a symlink to one. The file also has its append mutation
 - **AND** the generator test compares the exact cases by path and kind before the sweep runs. Omitting presence-only directories or filtering every prefixed key makes it fail
 
 #### Scenario: The sweep on round 19's code
 
-- **WHEN** the sweep runs on `d089a694b3`'s code
-- **THEN** it fails, naming at least the untrack-and-ignore pair and the new symlink into `.git/objects`
+- **WHEN** the same inert sweep cases run on `d089a694b3`
+- **THEN** check for the predicted changes with clean closes on the untrack-and-ignore pair and the new symlink into `.git/objects`. Record the actual observations and verdicts under MS6, including any disagreement
 
 #### Scenario: The sweep after this change
 
@@ -358,27 +486,27 @@ Within `F`, the sweep SHALL exclude paths outside the class as mutation targets 
 
 #### Scenario: A created global configuration file (clarify Q7)
 
-- **WHEN** the sweep creates the absent `~/.gitconfig` of a layout's engine environment with marker configuration
-- **THEN** Git's `git status` runs that mutation's marker, and the close refuses, naming the file
+- **WHEN** the sweep creates the absent `~/.gitconfig` with a distinct `fixture.observation` under the layout’s environment
+- **THEN** require the new global row with its expected origin and value and the close refusal at the canonical file. Count `(1,1,1)`
 
-#### Scenario: A marker the mutation reaches through its own symlink (clarify Q34)
+#### Scenario: An inert repository reached through the mutation’s own symlink (clarify Q34)
 
-- **WHEN** the sweep creates, in a walked directory, a symlink naming a marker repository beneath a directory Git ignores
-- **THEN** it creates that marker repository, though item 5 names its directory, and the close refuses the symlink
-- **AND** it creates no marker in such a directory that no symlink of the mutation leads to
+- **WHEN** the sweep creates, in a walked directory, a symlink naming an inert repository beneath a directory Git ignores
+- **THEN** it creates that inert repository, though item 5 names its directory, and the close refuses the symlink
+- **AND** it creates no such repository in an ignored directory without the mutation’s own link to it
 
 #### Scenario: Only walk scope is lost in span one (clarify Q36, Q145)
 
 - **WHEN** a tracked `src` holds only ordinary files and is selected for two spans
-- **THEN** removing it closes clean. With `src` absent at the second arm, recreating it unignored with a marker worktree changes discovery from the original start
+- **THEN** removing it closes clean. With `src` absent at the second arm, recreating it unignored with an inert worktree changes discovery from the original start
 - **AND** the second close gives `DirectionChanged` at the canonical `src/.git`. The pair contributes `(1,1,1)`
-- **AND** a test outside the sweep pins the limit item 5 names: where the directory is ignored when made again, both closes are clean, and `git status` run in it runs the marker
+- **AND** outside the sweep reproduce item 5’s limit. If the recreated directory is ignored, both closes are clean. From that directory on the independent copy check selection of its new repository and the inert configuration row
 
 #### Scenario: A tracked hooks directory is also a route (clarify Q145)
 
 - **WHEN** the same generator sees tracked `.githooks` selected by the operated repository’s `core.hooksPath`
 - **THEN** it lists the independent route as the reason for exclusion from the two-span set. The separate removal closes with `DirectionChanged` at the canonical `.githooks` in step 1 and there is no second arm
-- **AND** in a separate fixture with that route absent at arm, creating the directory with a marker worktree refuses at `.githooks` before the nested `.git` can be reported
+- **AND** in a separate fixture with that route absent at arm, creating the directory with an inert worktree refuses at `.githooks` before the nested `.git` can be reported
 
 #### Scenario: A path the class leaves out (clarify Q21)
 
@@ -388,7 +516,7 @@ Within `F`, the sweep SHALL exclude paths outside the class as mutation targets 
 #### Scenario: A created data file (clarify Q7)
 
 - **WHEN** the sweep creates each of the two data controls of the plain fixture in a separate fresh span
-- **THEN** both spans close clean with unchanged answers and zero markers, adding two attempts and two controls, zero changes and zero refusals
+- **THEN** both spans close clean with unchanged answers and selected content, giving `(2,0,0)` and two controls
 
 ### Requirement: Ordinary work in every ordinary layout closes clean
 
@@ -446,15 +574,73 @@ A seat's `git submodule update --init` of a gitlink the operator left uninitiali
 
 ### Requirement: Each refusal, reported route and new rule has a binding test
 
-Each arm refusal of `git-direction-close-check` SHALL have a test that asserts its typed variant and exact location (canonical path or variable) through the pins. Each SHALL also be tested through `Engine::drive`, where the run parks before the seat launches and a marker the seat's command would write does not exist. For a changed outcome record what `d089a694b3` actually did, bounding any wait. A launcher denied by a later check does not demonstrate a refusal before attempt start. Ruling 1's layout SHALL be among them, in each of its three forms (clarify Q54, Q57). So SHALL a Git program that cannot start, which the test supplies as it supplies the engine's environment (clarify Q49). So SHALL refusal 8's `:(optional)` forms: on `core.hooksPath` in a repository's own `config` and in the command scope, and on `init.templateDir` in the global configuration. On `d089a694b3`'s code each arms, and a seat that makes the path Git then reads closes clean (clarify Q61). So SHALL refusal 7's `GIT_TEMPLATE_DIR` form: on `d089a694b3`'s code it arms, and a seat that writes the template's hook closes clean while the operator's `git submodule update --init` runs it (clarify Q63). So SHALL refusal 3's operated form, an operated bare repository and a subdirectory of one: on `d089a694b3`'s code the span arms unchecked and the seat runs (clarify Q105). So SHALL refusal 8's form of a relative `core.hooksPath` in the global configuration: on `d089a694b3`'s code it arms, and the operator's `git submodule update --init` runs the hook a seat placed beneath a deinit'ed gitlink's path (clarify Q110). So SHALL refusal 8's template form: on `d089a694b3`'s code it arms, and the operator's `git submodule update --init` runs the hook a seat wrote in the superproject's worktree, where the template’s relative `hooks` link leads from the fresh module store Git creates (clarify Q114, analyze Q122).
+**Enforcement (DD15).** For every arm refusal in
+`git-direction-close-check` other than refusal 9, the tests SHALL assert
+the typed pin variant and exact canonical path or variable and verify the
+corresponding initial park through `Engine::drive`. Check each build
+error directly too, with its typed cause and canonical location. For
+allowed changes verify initial state, success and actual host bytes or
+link. For blocked changes verify the in-box entry,
+actual denial and unchanged host state (BX7). Keep these facts separate
+from the independent Git controls in MS2.
 
-Refusal 9 SHALL be the one exception to both, since it refuses a defect of Brokkr's own resolver and no layout makes it (clarify Q52):
+Use the test driver, build records and supplied Git program to capture
+actual invocations in test storage outside the checkout and inaccessible
+to the boxed seat. Distinguish setup and plain Git controls from the
+engine. Record body starts independently of Git direction. Parse the
+trace once. Distinguish a spawn attempt from a started process. Compare
+the exact ordered prefix by phase, region and operation, including the
+first stopping cause.
+Counting only route and data questions misses ordinary gate HEAD and
+host and private tree reads. Require matched clean runs that observe
+each counted path. An empty recorder must fail those controls. Reject
+unknown or incomplete traces. Add no production hook or journal field.
+
+The tests SHALL compare the complete CC3 and CC10 events and evidence
+after verifying the typed error and location. Replay must reproduce the
+same park with zero Git calls. For a refusal after attempt start in a quiet
+fixture, require exactly one `EffectIndeterminate` with `GATE-CHANGED-TREE`, a
+space and the compact evidence, followed by one ruled park with the same
+structured evidence. No in-flight park or success may intervene.
+
+| Stopping point | Required result |
+|---|---|
+| Initial arm | One ruled park with arm evidence. Zero attempt starts, builds, bodies, closes and indeterminate settlements. No driver signal. A later refusal cannot satisfy this check. |
+| Standalone namespace preflight | Exercise both stores directly without an engine arm. Check the exact build cause and listing counts, with zero bodies. A masked own enable stops after one own listing and zero include-aware listings. |
+| Step or verify re-arm | Count earlier work separately. Require one settlement with arm evidence, no refused body, later delta check or second settlement. Verify has exactly two arms and one attempt start. |
+| Early close in steps 1–4 | Once the body settles, zero close Git launches, carry reads, ordinary reads and promotions. Require the exact close evidence and settlement. |
+| Close data failure | Require CC5’s exact ordered prefix and no later call. A rejected index kind has zero data launches for its region. An unsuccessful question retains its own outcome. Check the close evidence and settlement. |
+
+**Required arm cases.** Include all three forms of ruling 1 (Q54, Q57)
+and a supplied Git program that cannot start (Q49). Compare these further
+cases against the old behaviour using only inert inputs. The old outcomes
+describe expectations to check, never substitutes for measured results.
+
+- For refusal 8’s `:(optional)` forms use `core.hooksPath` in the repository and command scope and global `init.templateDir`. Check the predicted old arm and clean close on path creation. Independently compare default and selected hooks entries or copied template data (Q61).
+- For refusal 7’s `GIT_TEMPLATE_DIR` check the predicted old arm and clean close on the inert template write. Prove the copy into a new module store (Q63).
+- For refusal 3 at an operated bare repository and beneath it check the old unchecked arm and seat launch. Verify the selected hooks directory and inert entry independently (Q105).
+- For refusal 8 at a global relative hooks path beside a deinitialized module check the old arm and write. Verify the selected module top, hooks directory and file after activation. For a template’s relative `hooks` link check the old arm and write at `hk/post-checkout`. Verify the exact copied link from the fresh module store, its destination and the selected entry there (Q110, Q114, Q122).
+
+Refusal 9 SHALL be tested directly at the pure decision, since only a defect in the resolver produces it (clarify Q52, DD27).
 
 - **Its test** calls the deciding function of the arm's check against Git directly. It gives that function Git's report from an arm over the corpus's include layout, and the destinations that arm's manifest records without the included file. It asserts refusal 9's variant and the file's canonical path.
 - **No closure seam** is threaded through the resolver or `Engine::drive` for it. The park before launch is one path for every arm refusal, which the other refusals' `Engine::drive` tests bind.
 - **Its binding.** The function does not exist at `d089a694b3`, so its binding is the compiling mutation that makes the function return without comparing.
 
-Each route round 19’s review reported SHALL have a test of the precise change from `d089a694b3`. Distinguish a changed path on an existing refusal from a changed verdict (clarify Q150).
+**Two revisions.** Exercise the same parameterized inert cases on
+`d089a694b3` and the implementation head through the public behaviours
+each exposes. For every reported route record the actual revision, host,
+Git version, initial state, attempted operations, independent controls
+and exact results including disagreement. Separate changed verdicts,
+changed paths on existing refusals, preserved results, new internal
+assertions and pending observations. Never infer an old result from
+source, historical execution, an unrun probe or a representation absent
+on that revision. Keep both revisions’ records separate (Q128, Q150).
+
+The old code is expected to close clean on `w`, `.hk` and `tl` and
+on the independent held-file and template-include edits. Measure each,
+including `.hk2` and `.hk3` whose old results are open. Check the
+following round 19 routes.
 
 - **The gitfile route through an in-worktree symlink (adversarial finding 1):**
   - as the operator's layout, in its gitfile and `commondir` forms, refused at arm through the pins and through `Engine::drive`;
@@ -467,7 +653,7 @@ Every changed close-check outcome SHALL have a round 19 comparison where the bas
 
 - an included file, an `includeIf` include's own include, a `core.hooksPath` directory, a template directory (clarify Q58), an alternates file, a global location created after arm, a system location `GIT_CONFIG_SYSTEM` names, and a command-scope include;
 - a hooks directory a conditional include names, written after a seat's `git switch` meets the condition (clarify Q61);
-- a module's `core.worktree` route, with only its symlink `w` re-pointed: refused at close, naming `w`, through the pins and in the box, where the re-point succeeds; on `d089a694b3` that close is clean while the operator's `git commit` in `lib` runs a hook the seat placed (analyze Q84);
+- a module’s `core.worktree` route with only `w` re-pointed. Through the pins and in the box require successful replacement and refusal at `w`. Compare the old close and separately check the change of module top, relative hooks base and inert `post-commit` with configuration and gitfile unchanged (Q84),
 - the FIFO at an include path, in place of the index and as a `.gitignore`, each refused typed within the deadline at close. A box built over the `.gitignore` one builds at once, since the two decision 0164 file checks read no ignore data (DD12).
 - independently test the ordinary and private builds outside any arm and for a seat call. Both must fail on an own enable masked by a later included false. Assert the exact typed cause and listing for each timeout, including an included FIFO (analyze Q80, Q118, Q120).
 - a refused sequence step: no driver of the second step launches, and the journal replays to the park (analyze Q93);
@@ -493,14 +679,16 @@ Every changed close-check outcome SHALL have a round 19 comparison where the bas
 - in the box, boxed `git submodule update` over an initialized submodule, which closes clean, and a boxed change to a module's `config`, which succeeds and is refused at close (design DD12);
 - the first relative worktree, refused at close naming `.git/config`, and a later one, which closes clean (clarify Q68);
 - an unreadable configuration location made readable, refused at close (clarify Q69), and an include loop, which arms while inactive and refuses with refusal 10 once active (clarify Q70);
-- a hooks directory's route and a template directory's route, each with only its symlink re-pointed, `.hk`, `.hk2` and `tl`: refused at close, naming the link, through the pins and in the box, where the re-point succeeds. On `d089a694b3`, `.hk`'s and `tl`'s closes are clean while the operator's `git commit` runs the new hook, or `git init` copies the new template, and the evidence records what that code does with `.hk2` (clarify Q104);
+- `.hk`, `.hk2` and `tl` re-pointed separately through the pins and in the box. Each replacement succeeds and close refuses at the link. Compare all three old closes. Verify the selected bases and children on both hooks controls and exact copied content on fresh `git init` controls (Q104),
 - the records of an unreadable `~/.gitconfig` and of a location beneath an unsearchable `~/.config/git`, asserted at exactly `/h/.gitconfig` and `/h/.config/git` (clarify Q107);
 - a bare shape between an operated subdirectory and its `.git` ancestor, refused with refusal 3, and one beyond the `.git` entry, which arms (clarify Q105);
 - an absolute `HOME` containing `~`, which already arms on round 19. Assert the exact new literal global location and show the preserved success fails under a mutation refusing any tilde (clarify Q106, analyze Q128),
-- a held module's own configuration: its include and its absolute hooks directory, each changed, refused at close through the pins, `Engine::drive` and the box. On `d089a694b3` that close is clean while the operator's `git submodule update --init` activates the retained store and runs the corresponding marker in each independent case. A relative `core.hooksPath` that a repository with no region reads, refused at arm: in the global configuration beside the deinit'ed submodule, in that module's own `config` and in a template's. On `d089a694b3` the global form arms, and that command runs the hook a seat placed beneath the gitlink path, or one a repository a seat added as a gitlink fetched. A template's absolute include changed, refused at close, and its relative include and `core.worktree`, refused at arm (clarify Q110);
-- in separate runs for that held module, confirm the changed bytes at `tools/x.cfg` and at the absolute hooks directory's `post-checkout` and the exact canonical refusal for each across all three paths (analyze Q131),
+- a held module’s included file and its absolute hooks directory, changed independently through the pins, unboxed `Engine::drive` and the Linux box. Compare the old closes. Verify the retained store and the applicable changed configuration row or selected child on separate activation controls (Q110),
+- refusal 8 for relative `core.hooksPath` in global configuration beside the held module, in its own `config` and in a template. Include the moved gitlink and a gitlink added as data. Verify each hooks base and inert file from the actual module top, including fetched content on creation (Q110),
+- a template’s changed absolute include refused at close, and its relative include and `core.worktree` refused at arm. Verify origin, inert value and destination in the new repository on the creation control (Q110),
+- for each held write check the exact host bytes and canonical refusal through all three instruments, `tools/x.cfg` in step 1 and a new `post-checkout` in step 3. Include both CL5 configuration spellings for `vendor/lib` and repeat CC4’s competing shared edit with the child absent and present (Q131, Q152, Q155),
 - a template's content: a symlink, a `commondir`, an `objects/info/alternates`, and a `modules` or `worktrees` entry, each refused at arm naming the entry; a symlinked `objects` refused with refusal 8 before any budget; and a template of directories and regular files, which arms (clarify Q114);
-- a linked worktree's default hooks route, with only `.hk3` re-pointed: refused at close, naming `.hk3`, through the pins and in the box. The evidence records what `d089a694b3` does with it (clarify Q111);
+- the linked worktree’s default hooks route with only `.hk3` re-pointed through the pins and in the box. Check the old result, the successful write and new refusal at `.hk3`, plus the selected base and child independently (Q111),
 - step 4's order, a bare shape at `a` beside a `.GIT` at `z` refused with refusal 2, and refusal 8's and refusal 10's forms of a path Git cannot expand (clarify Q108);
 - decision 0164's `extensions.worktreeConfig` in every repository the arm records: a submodule after a sparse checkout, that submodule deinit'ed, and a plain nested clone, each refused at arm through the pins and `Engine::drive`, where on `d089a694b3` each arms and the seat runs; an extension that only a file the nested clone's `config` includes sets, which arms; and, through the closure seam, a `worktree` scope and a scope Git does not print in Git's listing (clarify Q115, Q116);
 - a template's `config.worktree` whose absolute include a seat changes, refused at close, while the template's `config` sets no extension (design DD23).
@@ -514,14 +702,15 @@ The premise that no seat process runs at the close SHALL have tests, which hold 
 - through `Engine::drive`, a seat's `setsid` process waits for the driver to exit and then changes a recorded route, and when `drive` returns the process is gone and the route unchanged. A mutation that leaves an attempt's recorded descendants running makes the test fail.
 - in the box, on Linux CI, a call's `setsid` process changes a recorded route a second after the call exits, and the host is unchanged. A mutation that drops `--unshare-pid` makes the test fail, recorded as pending until a CI run of it exists.
 
-Any potentially blocking arm, close or build test SHALL have its own timeout, so on `d089a694b3`'s code it fails rather than hangs. A marker program SHALL be checked where Git runs it: a submodule's `core.fsmonitor` in the submodule's worktree, `lib/M`.
+Every potentially blocking probe, including arm, build, close and control commands on either revision, SHALL have its own timeout.
 
 #### Scenario: Compare the two gitfile fixtures by verdict and path (clarify Q150)
 
 - **WHEN** the same builder exercises CC4’s external layout on `d089a694b3` and on the implementation head, with one route to `F/old/lib` and unchanged `R/lib/.git`, `R = F/repo`
 - **THEN** record each revision, actual canonical paths, exact `arm_direction` and `verify_entry` results before and after the link change. Both arms and unchanged closes must be `Ok(())`. Use a fresh span for the change. The old code is expected by inspection to return `Err(GitPinError::DirectionChanged { path: F/old/lib })`. Require `Err(GitPinError::DirectionChanged { path: R/mods })` on the new code. An assertion of refusal alone would pass on both
-- **AND** record actual results even on disagreement. Leave unrun results pending. Never attribute a pin result to item 68. Drop the recorded intermediate link while retaining endpoint checks in a compiling mutation. The exact `R/mods` assertion must fail
-- **AND** separately compare the operator’s `mods -> .git/modules` fixture. Round 19’s review reports a successful arm and clean close there. Recheck it through the old pins. On the new code assert refusal 6 at canonical `R/mods` and no close or body. This comparison tests a new refusal
+- **AND** verify both stores, unchanged gitfile and exact changed link on the host. On independent controls at `R/lib` require the corresponding store selections and ordered configuration rows before and after the edit. Record actual results even on disagreement. Leave unrun results pending. Item 68 measured plain Git alone. Drop the intermediate link from the record while retaining endpoint checks in a compiling mutation. The exact `R/mods` assertion must fail
+- **AND** separately compare the operator’s `mods -> .git/modules` fixture. Round 19’s review reports a successful arm and clean close there. Recheck it through the old pins with inert data. On the new code assert refusal 6 at canonical `R/mods` and no close or body. Check the in-tree `commondir` form for the same refusal
+- **AND** compare CC4’s separate rewrite of `lib/.git` at both revisions. Require the refusal at that file, keeping this preserved result distinct from either link-only comparison
 
 #### Scenario: Bind both stages of the configuration and data checks (clarify Q151, Q152, Q154–Q156)
 
@@ -529,31 +718,41 @@ Any potentially blocking arm, close or build test SHALL have its own timeout, so
 - **THEN** compare the complete CC2 and CC10 results, launch counts and replay. A premature raw-value verdict, an invented command base or a generic end-unreadable projection must each fail its assertion
 - **AND** verify CL5’s roots, CC9’s owners and the exact listings in both held forms. Requiring a regular no-follow `config` again must lose the linked case. Separately test CC4’s two combined writes and their opposite first paths. Classifying all new children as existing records must fail the creation case
 
-#### Scenario: The fsmonitor marker (round 19, correctness finding 4; analyze Q83)
+#### Scenario: An inert nested configuration edit stops all later reads (round 19 correctness finding 4, Q83)
 
-- **WHEN** `nested_symlinked_git_dir_change_refuses_for_work_and_gate_seats` and `nested_commondir_change_refuses_for_work_and_gate_seats` check the fsmonitor marker
-- **THEN** they run over the armable variants of their layouts, the git directory and the mirror in a directory Git ignores, since the visible ones are refusal 3's at arm
-- **AND** they check `lib/M`, where Git runs the program, and show the check live by a positive control: after the engine's assertions, the test runs the operator's plain `git status` in the superproject, with no pin, and asserts that `lib/M` now exists
-- **AND** each binds by the mutation that removes the close's comparison, under which its `direction_changed` assertion fails. Removing the engine's `core.fsmonitor=false` pin alone changes nothing they see, since the close refuses before any engine read
+- **WHEN** `nested_symlinked_git_dir_change_refuses_for_work_and_gate_seats` and `nested_commondir_change_refuses_for_work_and_gate_seats` each run with the nested git directory or common mirror under an ignored directory
+- **THEN** through the pins require a successful arm, the exact `fixture.observation` edit on disk and `GitPinError::DirectionChanged` at the canonical nested or common `config`
+- **AND** through unboxed `Engine::drive` run both `ContainsWork` and `AllGate` for each. Check one body, the same host edit, `{"direction_changed":"<canonical edited file>"}` and the early-close trace, settlement and replay above. The visible variants give refusal 3 before launch
+- **AND** at the module top on the independent control require the expected git, common and worktree directories and the changed row from that exact file, with its scope, origin and value. Replace both superproject file-absence assertions. The round 19 reviewer’s `lib/M` observation is historical
+- **AND** removing the comparison must lose the exact refusal. Dropping the earlier configuration origin or the successful control’s gate HEAD call must fail the corresponding observation. Verify the engine’s `core.fsmonitor=false` pin separately under MS2. This early stop cannot exercise a later read
 
 #### Scenario: Changed behaviour and preserved successes on round 19 (analyze Q128)
 
-- **WHEN** baseline probes exercise the outside-box cases on `d089a694b3`
-- **THEN** each claimed regression records the exact failing behaviour, each preserved verdict records its baseline result including the exact location of any refusal, and every new test records the compiling mutation that made it fail or the CI run still pending
+- **WHEN** baseline probes exercise the same outside-box cases on `d089a694b3` and the implementation head
+- **THEN** report each regression or preserved result with the actual verdict and any exact refusal location on each revision. Every new test records the compiling mutation, failing assertion and restored pass, or the CI result still pending
 - **AND** an in-box test, which the seat cannot run, records the compiling mutation that removes its behaviour, and its failure under that mutation is recorded as pending until a CI run of it exists
 
 ### Requirement: Every new test binds, and the evidence says what ran where and what each instrument cannot show
 
-The change SHALL record, for every new test, a compiling mutation of the behaviour the test proves, and the failure it produced (decision 0071 ruling 9). The evidence SHALL say what ran where:
+The change SHALL record, for every new test, a compiling mutation of the behaviour the test proves, the failing assertion, the test name and the restored pass (decision 0071 ruling 9). Include the observers themselves. Drop a required answer, substitute a duplicate, omit creation or activation and count per question in separate compiling mutations. Require the precise missing or duplicate observation or wrong total. Report what ran where.
 
 - **Locally:** Linux with Git 2.53.0 and no namespace box, so no in-box test, no exact coverage and no macOS run.
 - **In CI,** each with its run id once it exists and the Git version it printed: the in-box tests and the census on Linux, the sweep on Linux and macOS, and exact coverage.
 
-It SHALL name what each instrument cannot show:
+Limit claims to the hosts, versions, fixtures, conditions and commands
+actually observed. Distinguish Git’s selection and selected content,
+copy and activation from Brokkr’s write outcomes, typed enforcement,
+launch order and replay. No observation certifies execution of a fixture
+program. Keep historical reports, predictions, measurements on each
+revision and pending results separate. A refused checkout remains on
+disk. Inspect or restore it before plain Git. After unproven cleanup
+follow CL3 before release. Only a fresh arm can establish another claim.
 
-- **the census:** Linux only, CI’s Git versions, the supported corpus layouts and case-sensitive volumes. Record the installed scripts and utilities observed, predeclared negative starts and completion status. Completeness holds for the scheduled commands and captured events (Q153, Q157–Q158). Of the commands that create a repository, it runs `git init` alone (clarify Q58). It activates no held module, since `git submodule update --init` writes the superproject's recorded `config`, which its clean close forbids; the sweep's oracle runs that command after each close (clarify Q110). Of `includeIf` conditions, it brings into effect only those its own commands meet, as `git switch -c census` does (clarify Q61). Outside every git directory it finds a destination only where Git reports it or spells a path to it, which the sweep covers. It names a symlink on a route only where the path Git spelled crosses it, not one a symlink's target crosses, such as `.hk2` behind a symlinked `.git/hooks`, which the route tests bind (clarify Q104). Its close measures over-refusal only for its own commands;
-- **the sweep:** only the corpus layouts. On macOS the layout's names stand in for the census's probe list, since macOS has no `strace`, and Git is its oracle only for the questions it asks and the hooks the swept commands run. List the protected host ancestors, omitted operations, ineligible two-span representatives, lost starts and unavailable answers. The changed count conservatively includes unavailable comparisons (clarify Q142, Q144, Q145),
-- **the in-box tests:** Linux CI only;
+The evidence SHALL state each instrument’s limits.
+
+- **The census** covers the scheduled commands and captured events in supported layouts on Linux CI’s Git versions and case-sensitive volumes. Record observed installed scripts and utilities, predeclared negative starts and completion status (Q153, Q157–Q158). Its clean close tests over-refusal only for those commands. It creates a repository with `git init` alone (Q58). Activating a held module would change the superproject’s recorded `config`, so MS4 tests activation separately (Q110). Only conditions reached by those commands are observed, including the `census` branch switch (Q61). Outside git directories the census sees only destinations Git reports or spells. It can miss links reached while following another link. Direct tests cover `.hk2` and `.hk3` (Q104, Q111).
+- **The sweep** measures only the corpus and the declared starts, questions, entries and creation or activation operations. On macOS fixture names stand in for the Linux probe list. There is no macOS syscall trace. List protected host ancestors, omitted operations, ineligible two-span representatives, lost starts and unavailable answers. The change count includes collected losses of required answers. A failed measurement establishes no protection (Q142, Q144, Q145).
+- **The in-box tests** establish only the Linux CI observations with BX7’s preconditions. Keep the namespace build limits in CL4 and BX8 explicit. A refused build supplies no successful boxed operation.
 - **volumes:** macOS CI's default volume shows case; no host has an HFS+ volume, so refusal 2's HFS+ half rests on reading Git's `is_hfs_dotgit`;
 - **older Git:** no CI host runs a Git older than 2.42, so that path is shown through a closure seam;
 - **`repo`:** both forms are built by hand, not by the `repo` tool;
