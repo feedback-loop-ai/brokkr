@@ -1,3 +1,7 @@
+## Purpose
+
+Define which operated Git paths the namespace box protects, which layouts it refuses independently at build, and which remaining changes the span must detect at close.
+
 ## ADDED Requirements
 
 ### Requirement: The box pins the operated repository's own direction objects, and no nested repository's
@@ -89,7 +93,7 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 
 Every mount of this class SHALL be one of the operated repository's own, opened beneath the box's sealed reach (U8k). The box SHALL mount nothing for a nested repository, a symlink, or any other entry the tree holds, so nothing a seat makes in the tree steers a mount.
 
-The box SHALL ask Git none of the arm's questions at its build, and SHALL judge none of refusals 1 to 11 there (design DD12, superseding clarify Q59 and the box's half of clarify Q35):
+The box SHALL run no route or region walk at build, and SHALL judge none of refusals 1 to 11 there (design DD12, superseding clarify Q59 and the box's half of clarify Q35):
 
 - a shape a call makes during a span is refused at that span's close, as a change or an addition, and again at the next arm (`git-direction-close-check`);
 - a later call's box over such a shape gives the seat only direction the seat itself wrote;
@@ -98,9 +102,9 @@ The box SHALL ask Git none of the arm's questions at its build, and SHALL judge 
 
 The box SHALL keep decision 0164's refusals at build, in every box it builds, inside a span or not (analyze Q80):
 
-- **The checks.** A primary `commondir` is read without Git. `extensions.worktreeConfig` is read by Git's listing of the common directory's `config`. Both are the operated repository's. The arm alone judges the extension in the other repositories it records (`git-direction-close-check`, clarify Q115): the box pins no nested repository, and a seat's change to one's `config` is refused at the close.
+- **The checks** (analyze Q118, Q120). Before choosing the private or ordinary mount path the build SHALL check for a primary `commondir` without Git. For a sealed repository it SHALL check the sealed git and common directories and judge the host common `config` alone with `--no-includes`, then separately with `--includes`. An enabled last value in either listing refuses immediately with `GitArmRefusal::WorktreeConfigEnabled` naming the canonical common `config`. The private overlay receives that host file. A staged copy cannot answer for it. Other repositories are judged only by the arm.
 - **Why the box keeps them.** The box is also built where no arm runs, for `brokkr exec` and the doctor's probe, so no arm's record can stand in for them.
-- **Their one Git process.** That listing is the only Git the build runs. It SHALL run under the deadline and the typed outcomes of `git-direction-close-check`, and any outcome but answered SHALL refuse the build, typed.
+- **Bounded reads.** These file listings are the only Git processes this build runs. Each SHALL meet the deadline and typed outcomes of `git-direction-close-check`. Any unanswered listing SHALL stop the build with `ConfigUnanswered` naming the file, listing and cause.
 
 #### Scenario: A linked worktree an earlier call added (clarify Q35)
 
@@ -117,13 +121,13 @@ The box SHALL keep decision 0164's refusals at build, in every box it builds, in
 #### Scenario: A nested repository whose worktree lies elsewhere, made by an earlier call (clarify Q59)
 
 - **WHEN** a seat's boxed call makes `vendor/y`, a nested repository whose `config` sets `core.worktree` to the operated toplevel, in a directory the walk enters, and the seat's next call needs a box
-- **THEN** the box builds, mounts nothing of `vendor/y`, and asks Git none of the arm's questions
+- **THEN** the box builds, mounts nothing of `vendor/y`, and asks no Git question about `vendor/y`
 - **AND** the span's close refuses, naming the canonical `vendor/y/.git`, a repository that came into scope, and the next span's arm would refuse it with refusal 4
 
 #### Scenario: A FIFO left by an earlier call (clarify Q2)
 
 - **WHEN** a seat's boxed call leaves a FIFO named `.gitignore` in a walked directory, and the seat's next call needs a box
-- **THEN** the box builds without waiting, since its build asks Git none of the arm's questions, and decision 0164's listing reads no `.gitignore`
+- **THEN** the box builds without waiting, since neither decision 0164 listing reads `.gitignore`
 - **AND** the span's close refuses with the typed deadline reason once its ignored listing reaches the deadline
 
 #### Scenario: Decision 0164's refusals at build (analyze Q80)
@@ -131,11 +135,24 @@ The box SHALL keep decision 0164's refusals at build, in every box it builds, in
 - **WHEN** a box is built over an operated repository whose common directory's `config` sets `extensions.worktreeConfig = true`, or whose `.git` directory holds a primary `commondir`, for a seat's call or for `brokkr exec`
 - **THEN** the build refuses with `GitArmRefusal::WorktreeConfigEnabled`, naming the canonical `config`, or with `GitArmRefusal::PrimaryCommonDir`, naming the canonical `commondir`
 
+#### Scenario: An independent check before the private mount (analyze Q118, Q120)
+
+- **WHEN** a linked worktree's sealed host common `config` enables the extension before including a file setting it false, with no `config.worktree`, and a box is built directly without a span arm
+- **THEN** the private-common and ordinary builds each refuse with `GitArmRefusal::WorktreeConfigEnabled` naming the canonical host `config` before emitting the store mounts or launching a command
+- **AND** the private fixture proves a clean build with the extension disabled and the same staged store and host metadata layout. A bare enable refuses as well
+- **AND** a later enabled included value alone still triggers the supplementary check. With both listings reporting false the build proceeds
+
 #### Scenario: A FIFO an include names, at build (analyze Q80)
 
 - **WHEN** the operated repository's `config` sets `include.path` to a file a seat replaced with a FIFO, and a box is built
-- **THEN** decision 0164's listing reaches its deadline, its tree is ended, and the build refuses, typed, naming the question
+- **THEN** the independent own-file listing succeeds, the include-aware listing reaches its deadline, its tree is ended, and the build refuses, typed, naming the question
 - **AND** the test passes a short deadline through the closure seam; where the box serves a seat's call, the span's close also refuses the FIFO, a changed recorded object
+- **AND** forcing the first listing to time out instead gives `ConfigUnanswered` for the own file and zero include-aware launches (analyze Q118)
+
+#### Scenario: A held module's two independent files (analyze Q131)
+
+- **WHEN** a deinitialized module retains its store, its included `tools/x.cfg` and a writable absolute hooks directory inside the checkout, and a boxed command writes the included file or creates `post-checkout` there in separate spans
+- **THEN** each write succeeds, the host sees the written bytes, and the close refuses with `DirectionChanged` naming exactly that canonical file
 
 #### Scenario: A module git directory an earlier call made (clarify Q56)
 

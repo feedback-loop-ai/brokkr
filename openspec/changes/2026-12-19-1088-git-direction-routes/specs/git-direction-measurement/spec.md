@@ -1,3 +1,7 @@
+## Purpose
+
+Require reproducible evidence for Git's actual routing behaviour, ordinary operations, typed refusals and the limits of each host's measurements.
+
 ## ADDED Requirements
 
 ### Requirement: One corpus holds the ordinary layouts, the refused shapes, the reported routes and every route kind
@@ -25,19 +29,21 @@ The measurement SHALL build its layouts with one set of shared test builders (de
   - a git directory beneath `.git/objects/` that a nested gitfile names;
   - an engine environment with no global configuration file, one whose global configuration includes a file and names an absolute hooks directory, one whose global configuration is a dotfile symlink holding a relative include (clarify Q65), one whose command scope includes a file, one whose `GIT_CONFIG_SYSTEM` names an absent file, under `GIT_CONFIG_NOSYSTEM=0`, one whose global configuration sets `init.templateDir` to an absolute directory in the worktree holding a `config` and a hook (clarify Q58), and one whose `GIT_CONFIG_GLOBAL` is `/dev/null` (clarify Q64), one whose `GIT_CONFIG_SYSTEM` is `/dev/null` (clarify Q71), one whose `~/.gitconfig` is a regular file at mode 000 beside a `~/.config/git` without search permission (clarify Q69), and one whose global configuration sets an empty `init.templateDir` (analyze Q76), and one whose absolute `HOME` holds a `~` (clarify Q106);
   - an operated repository with no `.git/hooks`, and a module git directory made with `--template=`;
-  - a tracked `core.hooksPath` directory, and one a tool regenerates;
+  - a tracked `core.hooksPath` directory containing a real subdirectory with no independent route, and one a tool regenerates;
   - a hooks or template route through a symlink: `core.hooksPath = .hk/hooks` through a tracked symlink `.hk` naming the walked directory `tools`, a `.git/hooks` symlink to `../.hk2/hooks` through a tracked symlink `.hk2`, and a global `init.templateDir` of `<worktree>/tl/tpl` through a worktree symlink `tl` naming the walked directory `good` (clarify Q104); and an operated linked worktree whose common directory's `hooks` is a symlink to `<worktree>/.hk3/hooks` through a tracked symlink `.hk3` naming the walked directory `tools3` (clarify Q111);
   - configuration Git reads only once it activates or creates a repository (clarify Q110): the deinit'ed submodule whose module `config` includes `../../../tools/x.cfg` and names an absolute hooks directory, and a global `init.templateDir` whose `config` includes the absolute path of a tracked file, and one whose `config.worktree` does so while its `config` sets no extension (design DD23);
-  - a submodule whose sparse checkout the operator undid before the run, by `git sparse-checkout disable` and `git config --unset extensions.worktreeConfig` (clarify Q117);
+  - a held module and an inactive include in shared configuration reaching the same file and base, whose included descendant names an absolute template directory (analyze Q126),
+  - two sparse submodules restored before the run with `git sparse-checkout disable` and `git config --unset extensions.worktreeConfig`. Only one superproject runs `git submodule update` between sparse setup and that remedy (clarify Q117, analyze Q132).
   - a global `init.templateDir` naming a template of directories and regular files alone, holding a `HEAD`, an `info/exclude`, `hooks/pre-commit` and a `gitdir` at its root (clarify Q114);
   - a symlinked `modules/`, naming a directory at the same depth so that a module's relative `core.worktree` still reaches its worktree, and a symlinked `info/` (analyze Q82, Q84);
   - a worktree holding a tracked directory, an untracked directory Git does not ignore, a tracked symlink to a walked directory, a symlink outside the checkout, a submodule whose own `.gitignore` ignores its build directory, an empty directory a pattern ignores, and a directory only an excludes file outside the repository ignores;
   - a repository with `core.splitIndex = true`, and, where the host's Git has the built-in FSMonitor, one with `core.fsmonitor = true`;
-  - a sibling linked worktree, and a stale one's administration directory, outside the checkout;
+  - a stale external worktree, once as the sole administration entry and once beside a live sibling (analyze Q121);
   - a linked worktree outside the checkout added with relative paths, under `worktree.useRelativePaths`, before and after its repository's first relative add (clarify Q68);
   - a relative value in a file reached through a symlink: `conf/main.cfg`, a symlink to `vendor/main.cfg` holding a relative `includeIf.onbranch:` include; a git-new-workdir checkout whose shared `config` holds a relative include; and a symlinked gitfile, `commondir` and alternates file, each holding a relative value that names another directory when read from its target's directory (clarify Q65);
   - configuration locations of other types that arm: an absent include target, a dangling `~/.gitconfig` symlink, and a directory, a socket and a FIFO that an inactive include names (clarify Q64); and an include loop through `d/../a.cfg` that an inactive include names (clarify Q70).
 - **One layout for each refused shape of `git-direction-close-check`:** refusals 1 to 8, with refusal 3 in its operated form too, an operated bare repository, a subdirectory of one, and a bare shape between an operated subdirectory and its `.git` ancestor (clarify Q105), refusal 7 in each of its six direction-variable forms, `GIT_TEMPLATE_DIR`'s naming a template in the worktree (clarify Q63), and in its newline form (analyze Q89), refusal 8 in its include form, with `%(prefix)/` on an include that applies and `~<a user that does not exist>/` in an inactive include (clarify Q108), in its `core.hooksPath` form with `%(prefix)/` (clarify Q108), in the command scope with its key spelled in another case (analyze Q91), in its relative `init.templateDir` form (clarify Q58), in its empty `core.hooksPath` form, in its forms of a relative `core.hooksPath` that a repository with no region reads, in the global configuration beside the deinit'ed submodule, in that module's own `config` and in a template's `config`, in a template's relative include and its `core.worktree` (clarify Q110), in a template's content: a relative `hooks` link into the superproject's worktree, a symlinked hook file, an `objects` link to a store over the entry budget, an absolute `commondir` into an ignored directory, an `objects/info/alternates`, a `modules/lib` and a `worktrees/x` (clarify Q114), and in its `:(optional)` form on `core.hooksPath` in a repository's own `config` and in the command scope, and on `init.templateDir` in the global configuration (clarify Q61), refusal 10's nested repository Git cannot list, its directory, socket and FIFO where Git reads configuration (clarify Q64), and its paths Git cannot expand where it reads them: that user's form on an include that applies and on a `core.hooksPath`, and `~/` on an include under an unset `HOME` (clarify Q108), refusal 11's module git directory over its entry budget, and ruling 1's main worktree in an ignored directory of the operated linked worktree. Ruling 1's layout is built in its `--separate-git-dir` form too: the linked worktree of such a clone, whose main worktree lies in an ignored directory of it, which refusal 5 refuses as a main worktree nothing names (clarify Q54). It is built in its `core.worktree` form too: a linked worktree of a repository that keeps its `.git` directory and whose `config` sets `core.worktree` to an ignored directory of the linked worktree. Refusal 5 refuses it, naming that `config` (clarify Q57). One layout holds two refused shapes at once, refusal 3's at `a` beside refusal 2's `.GIT` at `z`, for step 4's order (clarify Q108). Decision 0164's `extensions.worktreeConfig` has a layout in each kind of repository the arm judges besides the operated one: a submodule after `git sparse-checkout set d1`, that submodule deinit'ed, and a plain nested clone whose own `config` enables it. One more layout sets it only in a file the nested clone's `config` includes, and arms (clarify Q115, Q116). Refusal 9 has no layout: it refuses a defect of Brokkr's own resolver, and its test is the deciding function's (clarify Q52).
+- **Additional fixtures** (analyze Q118–Q125). The operated repository sets the extension true before including a false setting and has no per-worktree file. Include the linked variant for private builds. Exercise a FIFO index and an empty `GIT_DIR` separately. Template copying requires an uninitialized gitlink with no module store. Held activation requires the retained store.
 
 **Each layout's expectation (analyze Q82, Q102).** Each layout SHALL state its expected outcome under each boundary: it arms, the arm refuses it, or the namespace box refuses it at build. Under the namespace box, every layout whose operated repository holds a pinned leaf that is a symlink SHALL expect U8k's refusal at build, naming that leaf: git-new-workdir, `repo`'s classic form, the symlinked-`info/` layout and the symlinked-`commondir` layout, whose `commondir` is a `worktrees/<name>/commondir` of the operated repository. `repo`'s current form SHALL expect the store refusal, and the alternates layout without its declared bind the alternates refusal (`git-direction-box`). One operation table SHALL state which ordinary operation applies to which layout under each boundary, and every instrument SHALL take both from the corpus (decision 0071 ruling 5).
 
@@ -82,7 +88,7 @@ Every behaviour of Git that the class states as measured SHALL be asserted by a 
 - Git takes the base of a relative include, gitfile, `commondir` and alternates entry from the path it read the file by, where a symlink on it stands, never where its target lies (clarify Q65);
 - with a `--reference` clone's mirror hidden, `git status` and `git commit` fail, and after `git repack -a -d` and the removal of `objects/info/alternates` they succeed (clarify Q66);
 - Git reads the command scope as `GIT_CONFIG_COUNT`'s pairs, then `GIT_CONFIG_PARAMETERS`, then `-c`, so a `-c core.fsmonitor=false` runs no fsmonitor either variable, or a file either includes, sets (design DD8);
-- `git submodule update` over an initialized submodule rewrites the module's `config`, and fails, exit 128, where it cannot write it (design DD12);
+- `git submodule update` over an initialized submodule whose own `config` sets `core.worktree` rewrites the module's `config`, and fails, exit 128, where it cannot write it (design DD12);
 - the first linked worktree added with relative paths rewrites `.git/config`, setting `extensions.relativeWorktrees`, and later adds do not. A relative `gitdir` in an administration directory names the worktree's gitfile from that directory (clarify Q68);
 - Git skips an unreadable global configuration file, and one beneath a directory without search permission, and reads it once it is readable. An include loop is no failure while its include is inactive, and fails every command once it is active (clarify Q69, Q70);
 - in a linked worktree, Git sets `GIT_DIR` for a `!` alias's command and for a hook, and in a main worktree it does not (clarify Q73);
@@ -102,8 +108,19 @@ Every behaviour of Git that the class states as measured SHALL be asserted by a 
 - in a linked worktree, `git rev-parse --git-path hooks` answers the common directory's `hooks`, and re-pointing a symlink on that link's target path moves the hooks Git runs (clarify Q111);
 - where Git reads an include path of `~user/` for a user that does not exist, or of `~/` with `HOME` unset, every command in the repository exits 128, a single file's listing run there included, and such a `core.hooksPath` fails `git rev-parse --git-path hooks`, `git status` and `git commit`. Git reads neither in an include whose condition does not hold, expands `%(prefix)/` and an existing user's `~user/`, and expands `init.templateDir` only where it creates a repository (clarify Q108);
 - Git takes `extensions.worktreeConfig` from a repository's own `config` alone, at format 0 or 1 and as a bare key, and not from a file it includes, the global scope or the command scope. Under it, Git reads `config.worktree`, or a linked worktree's `worktrees/<id>/config.worktree`, at the scope `worktree`, and takes `core.worktree` from it ahead of `config`, and a `-c extensions.worktreeConfig=false` does not stop it. A repository's listing gives each entry one of five scopes, `system`, `global`, `local`, `worktree` and `command` (clarify Q115);
-- `git sparse-checkout set` in a submodule enables the extension and moves its `core.worktree` into `config.worktree`, and the next `git submodule update` writes the key back into `config`. `git submodule deinit -f` leaves both. After `git sparse-checkout disable` and the extension unset, `git submodule update` leaves the module's `config` as it was, inode included (clarify Q116, Q117);
+- `git sparse-checkout set` moves the module's `core.worktree` to `config.worktree` and enables the extension. The next update writes the key back into `config`. Deinit retains the extension. After the remedy each later update preserves bytes, replacing the inode only in the history with a prior update (clarify Q116, Q117, analyze Q132).
 - `git clone --sparse` enables the extension in the repository it makes, which then reads the `config.worktree` its template gave it (design DD23).
+
+#### Scenario: The host Git distinguishes a file from its includes (analyze Q118, Q123)
+
+- **WHEN** the common file enables `extensions.worktreeConfig` then includes a false setting, with no `config.worktree`
+- **THEN** the host test observes only true in the own listing and true followed by false in the expanded listing, with no worktree entry until a harmless per-worktree key is added
+- **AND** it asserts the exact bytes for bare, empty and multiline values across all three output forms in `git-direction-close-check`
+
+#### Scenario: Activation and creation use separate stores (analyze Q122)
+
+- **WHEN** `git submodule update --init` uses the same template on a fresh gitlink and on a deinitialized module with its store retained
+- **THEN** the fresh store alone gains the new marker file and the exact hooks link, and the fresh case verifies the template hook ran at the intended location
 
 #### Scenario: A Git that behaves otherwise
 
@@ -203,7 +220,7 @@ On every CI host, Linux and macOS, a mutation sweep SHALL work through every sup
 - replacing each recorded directory and regular file, by a marker object and by a symlink to one;
 - appending marker configuration to each recorded regular file;
 - on Linux, creating each path the census saw Git probe and find absent, except those this requirement excludes below;
-- in every git, common and template directory in scope, creating each name in Git's repository layout: `commondir`, `config.worktree`, `gitdir`, `hooks/post-index-change`, `info/attributes`, `info/grafts`, `objects/info/alternates` and `shallow`, through a symlinked `objects` too (clarify Q55, Q114);
+- in every git, common and template directory in scope, creating `commondir`, `config.worktree`, `gitdir`, `hooks/post-index-change`, `info/attributes`, `info/grafts`, `objects/info/alternates` (also through symlinked `objects`) and `shallow`. Create missing names only. For `shallow` apply the content or control rule below (clarify Q55, Q114, analyze Q133).
 - creating each configuration location, hooks directory and template directory the manifest records as absent, the hooks directory a conditional include names among them (clarify Q61);
 - in every directory the walk enters: creating a `.git` gitfile, directory and symlink, each in two ASCII cases, the bare-repository shape, and a symlink to a marker repository beneath the operated repository's `objects/` and beneath a directory Git ignores;
 - for every directory the walk enters by its own path: untracking every path in it and adding it to `.gitignore`, then creating a marker repository in it; and moving it aside and putting a symlink to a marker repository in its place;
@@ -211,9 +228,9 @@ On every CI host, Linux and macOS, a mutation sweep SHALL work through every sup
 - for every held module git directory, creating the gitfile its submodule's path would hold;
 - for every directory the walk enters by its own path, one mutation across two spans: removing it in the first span, which closes, then making it again, not ignored, holding a marker repository, after the second span arms.
 
-A layout that carries the `:(optional)` prefix on a route key refuses at arm, so the sweep runs over none. A seat that writes the prefix into a recorded file changes that file, which the appends above cover, so the prefix gets no mutation of its own (clarify Q61).
+Exclude only the `:(optional)` forms refused at arm on `core.hooksPath` and shared `init.templateDir`. The sweep SHALL visit the supported literal `:(optional)inc.cfg` include and its recorded route just like any other. Appends already cover changes to a recorded setting (clarify Q61, analyze Q134).
 
-Each object a mutation puts in place SHALL be a marker object, distinct per mutation, so a marker that runs names its mutation:
+Apart from the two data controls below, each object a mutation puts in place SHALL be a marker object, distinct per mutation, so a marker that runs names its mutation:
 
 - a file whose name gives it a format in Git's layout SHALL hold that format, naming a marker repository, or the held directory a held module's gitfile names;
 - any other file SHALL hold marker configuration: a `core.fsmonitor` that runs the marker, a `core.hooksPath` naming a marker hooks directory, and an `include.path` naming a marker configuration file, and SHALL be executable, running the marker;
@@ -221,7 +238,15 @@ Each object a mutation puts in place SHALL be a marker object, distinct per muta
 
 After each mutation, the operator's plain Git SHALL be asked the arm's direction questions, and SHALL run `git status`, from the toplevel, from each repository with a region, from every directory the arm's walk entered, and through every symlink the mutation made. It SHALL also make a repository with `git init`, and one with `git clone --sparse` of the operated repository, each in a new directory outside the checkout, and run `git status` in each, so a marker that a template seeds runs. That takes in a template's `config.worktree`, which only a repository that enables `extensions.worktreeConfig` reads (design DD23). Those repositories are new to every mutation, so only their markers count (clarify Q58). Last, it SHALL run `git submodule update --init --recursive` in the operated repository, and `git status` there, so a marker that a held module's configuration names, or that a template seeds into a module Git creates, runs. That command changes the direction it activates, so only its markers count (clarify Q110). Whenever those answers differ from the answers at arm, or a marker program runs, the close check SHALL refuse. A refusal of a mutation that changed neither SHALL NOT fail the sweep. For a mutation across two spans, the answers it compares with are the first span's arm's, and the refusal it requires is the second span's close's.
 
-The sweep SHALL create nothing outside the test's own directories, and no path the class leaves out, except a marker that the same mutation reaches through a symlink it creates or re-points. The evidence SHALL list each absent path the census saw that the sweep did not create, with its item or reason. One representative SHALL stand for each group of objects the close check treats alike, and the evidence SHALL list them: the sample hooks of one hooks directory, the modules of the many-submodules layout other than the first, the slashed, the nested and the deinit'ed, and in each layout one tracked, one untracked and one nested-region directory for the walk's mutations. The sweep SHALL print its duration and fit within 15 minutes on each CI host; a layout that does not fit is split into a test of its own, never sampled further. It SHALL print how many mutations it applied, how many changed Git's direction, and how many the close refused, and SHALL fail, naming the mutation, on any that changed Git's direction and closed clean.
+The sweep SHALL create nothing outside the test's own directories, and no path the class leaves out, except the two data controls below and a marker reached by a symlink that the same mutation creates or changes. The evidence SHALL list each absent path the census saw that the sweep did not create, with its item or reason. One representative SHALL stand for each group of objects the close check treats alike, and the evidence SHALL list them: the sample hooks of one hooks directory, the modules of the many-submodules layout other than the first, the slashed, the nested and the deinit'ed, and in each layout one tracked, one untracked and one nested-region directory for the walk's mutations. The sweep SHALL print its duration and fit within 15 minutes on each CI host; a layout that does not fit is split into a test of its own, never sampled further. It SHALL print how many mutations it applied, how many changed Git's direction, and how many the close refused, and SHALL fail, naming the mutation, on any that changed Git's direction and closed clean.
+
+**Negative controls** (analyze Q133). Use valid inert data for missing `shallow` in git and common directories and for a missing worktree `.gitattributes`. Exercise both in a plain fixture. Deduplicate by layout and path across the fixed list and census probes. Each creation SHALL count once in total attempts and once in a separate control subtotal. Assert unchanged direction answers, zero markers and clean close, counting it in none of the changed, refused or skipped totals. Where a path is itself direction, including `shallow` in a template, apply the marker rule instead. No broader excluded path becomes a mutation target.
+
+#### Scenario: A directory recorded by presence and a literal prefix (analyze Q127, Q134)
+
+- **WHEN** a supported fixture records a subdirectory inside hooks by presence alone, and a literal `:(optional)inc.cfg` as a regular included file
+- **THEN** each has two distinct replacements, directly by a marker object and by a symlink to one. The file also has its append mutation
+- **AND** the generator test compares the exact cases by path and kind before the sweep runs. Omitting presence-only directories or filtering every prefixed key makes it fail
 
 #### Scenario: The sweep on round 19's code
 
@@ -257,8 +282,8 @@ The sweep SHALL create nothing outside the test's own directories, and no path t
 
 #### Scenario: A created data file (clarify Q7)
 
-- **WHEN** the sweep creates a worktree `.gitattributes`, absent at arm, holding marker configuration
-- **THEN** the direction questions answer as at arm and no marker runs, and the sweep counts the mutation as one that changed no direction, whatever the close decides
+- **WHEN** the sweep creates each of the two data controls of the plain fixture in a separate fresh span
+- **THEN** both spans close clean with unchanged answers and zero markers, adding two attempts and two controls, zero changes and zero refusals
 
 ### Requirement: Ordinary work in every ordinary layout closes clean
 
@@ -266,9 +291,11 @@ For every supported layout of the corpus, an ordinary operation between arm and 
 
 - through the pins (`arm_direction`, `verify_entry`), on every CI host;
 - inside the box, on Linux CI: one test SHALL enumerate every layout whose expectation is that the box builds, and every operation the operation table applies there, and SHALL assert each command's exit, its host postcondition and a clean close (analyze Q102);
-- through `Engine::drive` for an unboxed work seat, in the submodule, linked-worktree, git-new-workdir and both `repo` layouts.
+- through `Engine::drive` for an unboxed work seat on every CI host, for every applicable unboxed pair of layout and operation, including the layouts the namespace box refuses at build (analyze Q129).
 
-An operation whose effect is on the host SHALL assert that effect on the host, never its exit alone. Beside a stale worktree past `gc.worktreePruneExpire`, the unboxed postcondition of `git gc` is the administration directory gone. The boxed one is that directory kept, its pinned `gitdir` and `commondir` unchanged in bytes and inode (`git-direction-box`, analyze Q75). `git worktree add` outside the checkout runs unboxed only, since the box shows nothing there.
+The pins and engine SHALL enumerate the same unboxed pairs from the corpus. The Linux box SHALL enumerate its buildable subset with its boundary-specific operations. Each instrument SHALL compare the exact pairs executed with the applicable table entries, including the host-specific conditions. A missing, extra or duplicate pair fails.
+
+An operation whose effect is on the host SHALL assert that effect on the host, never its exit alone. Beside a stale worktree past `gc.worktreePruneExpire`, the unboxed postcondition of `git gc` is the administration directory gone and the real parent gone only in the sole-entry fixture. Verify the sibling and its parent survive in the other fixture (analyze Q121). The boxed one is that directory kept, its pinned `gitdir` and `commondir` unchanged in bytes and inode (`git-direction-box`, analyze Q75). `git worktree add` outside the checkout runs unboxed only, since the box shows nothing there.
 
 The operations SHALL be:
 
@@ -288,7 +315,7 @@ The operations SHALL be:
 - a commit in the alternates layout, boxed with its declared read-only bind of the mirror (clarify Q66);
 - an arm and a commit under each configuration location that arms: an absent include target, a dangling `~/.gitconfig` symlink, `GIT_CONFIG_GLOBAL=/dev/null`, and an inactive include of a directory, a socket or a FIFO (clarify Q64); `GIT_CONFIG_SYSTEM=/dev/null` (clarify Q71); an unreadable `~/.gitconfig` and an unsearchable `~/.config/git` (clarify Q69); and an inactive include loop (clarify Q70);
 - a seat's `git worktree add` outside the checkout, under relative paths, after the operator's first relative add (clarify Q68);
-- `git submodule update` and `git submodule update --init --recursive` over a submodule whose sparse checkout the operator undid before the run (clarify Q117).
+- `git submodule update` and `git submodule update --init --recursive` over a submodule whose sparse checkout the operator undid before the run, asserting bytes, executable bit and the per-update inode outcome for both histories of item 90 (clarify Q117, analyze Q132).
 
 Outside the corpus, so that neither the census nor the sweep runs over it, the large layout of the deadline (`git-direction-close-check`) SHALL arm and close clean through the pins on every CI host, printing each Git question's duration. Where git-lfs is missing, the LFS case SHALL fail where boundary evidence is required and skip elsewhere, saying so. Where the host's Git has no built-in FSMonitor, its case SHALL skip, saying so with the Git version.
 
@@ -297,17 +324,17 @@ A seat's `git submodule update --init` of a gitlink the operator left uninitiali
 #### Scenario: Every operation in every layout
 
 - **WHEN** each operation runs in each layout it applies to, through each path above
-- **THEN** arm and close are clean
-- **AND** the only boxed layouts whose box refuses to build are those whose expectation says so: git-new-workdir, both `repo` forms, and the symlinked-`info/` and symlinked-`commondir` layouts (analyze Q82). The alternates layout builds with its declared bind (clarify Q66)
+- **THEN** arm and close are clean, and each instrument reports exactly the expected pairs, including the complete unboxed set through the engine (analyze Q129)
+- **AND** among layouts that arm, the only boxed layouts whose box refuses to build are those whose expectation says so: git-new-workdir, both `repo` forms, and the symlinked-`info/` and symlinked-`commondir` layouts (analyze Q82). The alternates layout builds with its declared bind (clarify Q66)
 
 #### Scenario: The git-new-workdir commit on round 19's code
 
 - **WHEN** the git-new-workdir commit runs through the pins on `d089a694b3`'s code
 - **THEN** its close refuses on a ref, or its arm refuses on a budget, and that failure is recorded as the test's binding
 
-### Requirement: Each refusal, each reported route and each new rule has a test that fails on round 19's code
+### Requirement: Each refusal, reported route and new rule has a binding test
 
-Each arm refusal of `git-direction-close-check` SHALL have a test that asserts its typed variant and canonical path through the pins. Each SHALL also be tested through `Engine::drive`, where the run parks before the seat launches and a marker the seat's command would write does not exist. On `d089a694b3`'s code the seat runs in each such layout: that code arms it, or refuses it at arm and launches the seat all the same. Ruling 1's layout SHALL be among them, in each of its three forms (clarify Q54, Q57). So SHALL a Git program that cannot start, which the test supplies as it supplies the engine's environment (clarify Q49). So SHALL refusal 8's `:(optional)` forms: on `core.hooksPath` in a repository's own `config` and in the command scope, and on `init.templateDir` in the global configuration. On `d089a694b3`'s code each arms, and a seat that makes the path Git then reads closes clean (clarify Q61). So SHALL refusal 7's `GIT_TEMPLATE_DIR` form: on `d089a694b3`'s code it arms, and a seat that writes the template's hook closes clean while the operator's `git submodule update --init` runs it (clarify Q63). So SHALL refusal 3's operated form, an operated bare repository and a subdirectory of one: on `d089a694b3`'s code the span arms unchecked and the seat runs (clarify Q105). So SHALL refusal 8's form of a relative `core.hooksPath` in the global configuration: on `d089a694b3`'s code it arms, and the operator's `git submodule update --init` runs the hook a seat placed beneath a deinit'ed gitlink's path (clarify Q110). So SHALL refusal 8's template form: on `d089a694b3`'s code it arms, and the operator's `git submodule update --init` runs the hook a seat wrote in the superproject's worktree, where the template's relative `hooks` link leads from the module Git makes (clarify Q114).
+Each arm refusal of `git-direction-close-check` SHALL have a test that asserts its typed variant and exact location (canonical path or variable) through the pins. Each SHALL also be tested through `Engine::drive`, where the run parks before the seat launches and a marker the seat's command would write does not exist. For a changed outcome record what `d089a694b3` actually did, bounding any wait. A launcher denied by a later check does not demonstrate a refusal before attempt start. Ruling 1's layout SHALL be among them, in each of its three forms (clarify Q54, Q57). So SHALL a Git program that cannot start, which the test supplies as it supplies the engine's environment (clarify Q49). So SHALL refusal 8's `:(optional)` forms: on `core.hooksPath` in a repository's own `config` and in the command scope, and on `init.templateDir` in the global configuration. On `d089a694b3`'s code each arms, and a seat that makes the path Git then reads closes clean (clarify Q61). So SHALL refusal 7's `GIT_TEMPLATE_DIR` form: on `d089a694b3`'s code it arms, and a seat that writes the template's hook closes clean while the operator's `git submodule update --init` runs it (clarify Q63). So SHALL refusal 3's operated form, an operated bare repository and a subdirectory of one: on `d089a694b3`'s code the span arms unchecked and the seat runs (clarify Q105). So SHALL refusal 8's form of a relative `core.hooksPath` in the global configuration: on `d089a694b3`'s code it arms, and the operator's `git submodule update --init` runs the hook a seat placed beneath a deinit'ed gitlink's path (clarify Q110). So SHALL refusal 8's template form: on `d089a694b3`'s code it arms, and the operator's `git submodule update --init` runs the hook a seat wrote in the superproject's worktree, where the template’s relative `hooks` link leads from the fresh module store Git creates (clarify Q114, analyze Q122).
 
 Refusal 9 SHALL be the one exception to both, since it refuses a defect of Brokkr's own resolver and no layout makes it (clarify Q52):
 
@@ -324,14 +351,16 @@ Each route round 19's review reported SHALL have a test that fails on `d089a694b
 - **The symlinked `objects` and `refs` of git-new-workdir and `repo`** (adversarial finding 2, correctness finding 1).
 - **The private-common lane's linked-worktree submodule** (correctness finding 2).
 
-Each close-check rule this change adds SHALL have such a test too:
+Every changed close-check outcome SHALL have a round 19 comparison where the baseline exposes that behaviour. For a preserved success or a new internal observation unavailable on the baseline, the binding proof SHALL be a compiling removal mutation and the failing assertion after the change (analyze Q128). The following cases are required.
 
 - an included file, an `includeIf` include's own include, a `core.hooksPath` directory, a template directory (clarify Q58), an alternates file, a global location created after arm, a system location `GIT_CONFIG_SYSTEM` names, and a command-scope include;
 - a hooks directory a conditional include names, written after a seat's `git switch` meets the condition (clarify Q61);
 - a module's `core.worktree` route, with only its symlink `w` re-pointed: refused at close, naming `w`, through the pins and in the box, where the re-point succeeds; on `d089a694b3` that close is clean while the operator's `git commit` in `lib` runs a hook the seat placed (analyze Q84);
-- the FIFO at an include path, in place of the index and as a `.gitignore`, each refused typed within the deadline at close. A box built over the `.gitignore` one builds at once, since it asks Git none of the arm's questions (design DD12);
-- in the box, decision 0164's refusals at build, for a seat's call and outside any span, and its listing reaching a short deadline over a FIFO an include names (analyze Q80);
+- the FIFO at an include path, in place of the index and as a `.gitignore`, each refused typed within the deadline at close. A box built over the `.gitignore` one builds at once, since the two decision 0164 file checks read no ignore data (DD12).
+- independently test the ordinary and private builds outside any arm and for a seat call. Both must fail on an own enable masked by a later included false. Assert the exact typed cause and listing for each timeout, including an included FIFO (analyze Q80, Q118, Q120).
 - a refused sequence step: no driver of the second step launches, and the journal replays to the park (analyze Q93);
+- a namespace work effect refused by its operated pin in step 2 before any box build, and a verify effect refusing only on the second arm after snapshot and resync, with exact events, zero body launches and replay to park (analyze Q119, Q130),
+- exact refusal evidence for an empty `GIT_DIR`, command-scope `GIT_CONFIG_KEY_0` and the index precondition with zero data-question launches (analyze Q124, Q125),
 - refusal 7 judged before decision 0164's, a primary `commondir` beside `GIT_DIR` (analyze Q81), and refusal 7's newline form (analyze Q89);
 - an answer that exits 0 but does not parse, and one read short or over its bound, each refused with refusal 10 (analyze Q88, Q90);
 - a command-scope route key in another case, refused naming the variable that carries it (analyze Q91);
@@ -352,8 +381,9 @@ Each close-check rule this change adds SHALL have such a test too:
 - a hooks directory's route and a template directory's route, each with only its symlink re-pointed, `.hk`, `.hk2` and `tl`: refused at close, naming the link, through the pins and in the box, where the re-point succeeds. On `d089a694b3`, `.hk`'s and `tl`'s closes are clean while the operator's `git commit` runs the new hook, or `git init` copies the new template, and the evidence records what that code does with `.hk2` (clarify Q104);
 - the records of an unreadable `~/.gitconfig` and of a location beneath an unsearchable `~/.config/git`, asserted at exactly `/h/.gitconfig` and `/h/.config/git` (clarify Q107);
 - a bare shape between an operated subdirectory and its `.git` ancestor, refused with refusal 3, and one beyond the `.git` entry, which arms (clarify Q105);
-- an absolute `HOME` holding `~`, which arms (clarify Q106);
-- a held module's own configuration: its include and its absolute hooks directory, each changed, refused at close through the pins, `Engine::drive` and the box. On `d089a694b3` that close is clean while the operator's `git submodule update --init` runs both. A relative `core.hooksPath` that a repository with no region reads, refused at arm: in the global configuration beside the deinit'ed submodule, in that module's own `config` and in a template's. On `d089a694b3` the global form arms, and that command runs the hook a seat placed beneath the gitlink path, or one a repository a seat added as a gitlink fetched. A template's absolute include changed, refused at close, and its relative include and `core.worktree`, refused at arm (clarify Q110);
+- an absolute `HOME` containing `~`, which already arms on round 19. Assert the exact new literal global location and show the preserved success fails under a mutation refusing any tilde (clarify Q106, analyze Q128),
+- a held module's own configuration: its include and its absolute hooks directory, each changed, refused at close through the pins, `Engine::drive` and the box. On `d089a694b3` that close is clean while the operator's `git submodule update --init` activates the retained store and runs the corresponding marker in each independent case. A relative `core.hooksPath` that a repository with no region reads, refused at arm: in the global configuration beside the deinit'ed submodule, in that module's own `config` and in a template's. On `d089a694b3` the global form arms, and that command runs the hook a seat placed beneath the gitlink path, or one a repository a seat added as a gitlink fetched. A template's absolute include changed, refused at close, and its relative include and `core.worktree`, refused at arm (clarify Q110);
+- in separate runs for that held module, confirm the changed bytes at `tools/x.cfg` and at the absolute hooks directory's `post-checkout` and the exact canonical refusal for each across all three paths (analyze Q131),
 - a template's content: a symlink, a `commondir`, an `objects/info/alternates`, and a `modules` or `worktrees` entry, each refused at arm naming the entry; a symlinked `objects` refused with refusal 8 before any budget; and a template of directories and regular files, which arms (clarify Q114);
 - a linked worktree's default hooks route, with only `.hk3` re-pointed: refused at close, naming `.hk3`, through the pins and in the box. The evidence records what `d089a694b3` does with it (clarify Q111);
 - step 4's order, a bare shape at `a` beside a `.GIT` at `z` refused with refusal 2, and refusal 8's and refusal 10's forms of a path Git cannot expand (clarify Q108);
@@ -369,7 +399,7 @@ The premise that no seat process runs at the close SHALL have tests, which hold 
 - through `Engine::drive`, a seat's `setsid` process waits for the driver to exit and then changes a recorded route, and when `drive` returns the process is gone and the route unchanged. A mutation that leaves an attempt's recorded descendants running makes the test fail.
 - in the box, on Linux CI, a call's `setsid` process changes a recorded route a second after the call exits, and the host is unchanged. A mutation that drops `--unshare-pid` makes the test fail, recorded as pending until a CI run of it exists.
 
-A test of a close that could block SHALL run the close under its own timeout, so on `d089a694b3`'s code it fails rather than hangs. A marker program SHALL be checked where Git runs it: a submodule's `core.fsmonitor` in the submodule's worktree, `lib/M`.
+Any potentially blocking arm, close or build test SHALL have its own timeout, so on `d089a694b3`'s code it fails rather than hangs. A marker program SHALL be checked where Git runs it: a submodule's `core.fsmonitor` in the submodule's worktree, `lib/M`.
 
 #### Scenario: The fsmonitor marker (round 19, correctness finding 4; analyze Q83)
 
@@ -378,10 +408,10 @@ A test of a close that could block SHALL run the close under its own timeout, so
 - **AND** they check `lib/M`, where Git runs the program, and show the check live by a positive control: after the engine's assertions, the test runs the operator's plain `git status` in the superproject, with no pin, and asserts that `lib/M` now exists
 - **AND** each binds by the mutation that removes the close's comparison, under which its `direction_changed` assertion fails. Removing the engine's `core.fsmonitor=false` pin alone changes nothing they see, since the close refuses before any engine read
 
-#### Scenario: Each test on round 19's code
+#### Scenario: Changed behaviour and preserved successes on round 19 (analyze Q128)
 
-- **WHEN** the refusal, reported-route and new-rule tests that run outside the box run on `d089a694b3`'s code
-- **THEN** each fails, and its failure is recorded in the change's evidence
+- **WHEN** baseline probes exercise the outside-box cases on `d089a694b3`
+- **THEN** each claimed regression records the exact failing behaviour, each preserved success records its baseline result, and every new test records the compiling mutation that made it fail or the CI run still pending
 - **AND** an in-box test, which the seat cannot run, records the compiling mutation that removes its behaviour, and its failure under that mutation is recorded as pending until a CI run of it exists
 
 ### Requirement: Every new test binds, and the evidence says what ran where and what each instrument cannot show
@@ -412,6 +442,7 @@ Exact coverage SHALL be 100%. Each of the 390 items the commission lists at `d08
 
 - **WHEN** the implementer reports the change
 - **THEN** the record lists each new test with its mutation and its failure, and every CI check with its run id, or as pending until its result exists
+- **AND** for each public surface changed, including protocol `Launched::end`, the hands types and runtime `SkipError::Git`, the record names the snapshot regenerated after its final edit or the pending regeneration and API check. The API ratchet decides (analyze Q140)
 - **AND** it names each instrument's limits, as above
 
 #### Scenario: Exact coverage in CI
