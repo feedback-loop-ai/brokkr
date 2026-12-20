@@ -50,6 +50,12 @@ The mounts SHALL be ordered so that no later mount, a declared bind included, un
 - **AND** a boxed command that writes a hook into `.githooks`, or changes `tools/git.config`, succeeds, and the span's close refuses, naming the canonical path it wrote
 - **AND** a boxed rewrite of every file in `.githooks` with the bytes and modes they had exits zero, and the span's close is clean
 
+#### Scenario: The external module link remains writable (clarify Q150)
+
+- **WHEN** a Linux boxed span arms on CC4’s external layout and a command replaces only `R/mods` with a link to the second prepared store
+- **THEN** the box builds without a nested mount. The command succeeds even without a mount for either external directory. Check the link bytes on the host and the unchanged gitfile and stores. The host close returns `DirectionChanged` at canonical `R/mods`
+- **AND** keep this separate from the operator’s in-tree link, which refusal 6 stops before any seat box builds
+
 #### Scenario: A route directory that is no pinned object's parent (clarify Q10)
 
 - **WHEN** a nested gitfile holds `gitdir: ../x/y/../../.git/modules/lib`
@@ -133,9 +139,9 @@ The box SHALL keep decision 0164's refusals at build, in every box it builds, in
 
 #### Scenario: A FIFO left by an earlier call (clarify Q2)
 
-- **WHEN** a seat's boxed call leaves a FIFO named `.gitignore` in a walked directory, and the seat's next call needs a box
+- **WHEN** a seat's boxed call leaves a FIFO named `.gitignore` at the operated toplevel, and the seat's next call needs a box
 - **THEN** the box builds without waiting, since neither decision 0164 listing reads `.gitignore`
-- **AND** the span's close refuses with the typed deadline reason once its ignored listing reaches the deadline
+- **AND** the span’s close refuses with `CloseQuestion` at the operated top for `Ignored` with `Deadline`. CC10 preserves that failure in the settlement and park (clarify Q154)
 
 #### Scenario: Decision 0164's refusals at build (analyze Q80)
 
@@ -159,7 +165,7 @@ The box SHALL keep decision 0164's refusals at build, in every box it builds, in
 #### Scenario: A held module's two independent files (analyze Q131)
 
 - **WHEN** a deinitialized module retains its store, its included `tools/x.cfg` and a writable absolute hooks directory inside the checkout, and a boxed command writes the included file or creates `post-checkout` there in separate spans
-- **THEN** each write succeeds, the host sees the written bytes, and the close refuses with `DirectionChanged` naming exactly that canonical file
+- **THEN** each write succeeds, the host sees the written bytes, and the close refuses with `DirectionChanged` naming exactly that canonical file. CC4 compares the include edit in step 1 and the new hook in step 3 (clarify Q155)
 
 #### Scenario: A module git directory an earlier call made (clarify Q56)
 
