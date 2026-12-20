@@ -39,6 +39,7 @@ pub enum Route {
     SparseRestored { update: bool },
     IncludedExtension,
     Stale { sibling: bool },
+    Absolute { sibling: bool },
     Relative { added: bool },
     DirectoryLinks,
     Component { common: bool },
@@ -50,7 +51,7 @@ pub enum Route {
     Ipc(super::Special),
     RelativeFile(RelativeFile),
     Registered { sibling: bool },
-    Converging,
+    Converging { overflow: bool },
     Inactive(super::Special),
     AbsentInclude,
     DanglingGlobal,
@@ -102,8 +103,16 @@ pub(super) fn build(f: &mut Fixture, case: Route) {
                 ordinary::sibling(f, "live");
             }
         }
+        Absolute { sibling } => {
+            ordinary::build(f, ordinary::Ordinary::Hooks(ordinary::Hooks::Relative));
+            write(f.repo.join(".gitignore"), "build/\n");
+            f.track(&[".gitignore"]);
+            if sibling {
+                ordinary::sibling(f, "live");
+            }
+        }
         Relative { added } => {
-            f.config("worktree.useRelativePaths", "true");
+            f.global("[worktree]\n useRelativePaths = true\n");
             if added {
                 ordinary::sibling(f, "relative");
             }
@@ -126,7 +135,7 @@ pub(super) fn build(f: &mut Fixture, case: Route) {
         Ipc(kind) => super::refused::special(&f.repo.join(".git/fsmonitor--daemon.ipc"), kind),
         RelativeFile(kind) => relative_file(f, kind),
         Registered { sibling } => registered(f, sibling),
-        Converging => converging(f),
+        Converging { overflow } => converging(f, overflow),
         Inactive(kind) => inactive(f, kind),
         AbsentInclude => f.config("include.path", "absent"),
         DanglingGlobal => link("absent", f.root.join("home/.gitconfig")),
@@ -609,7 +618,9 @@ fn registered(f: &mut Fixture, sibling: bool) {
     assert_eq!(f.repo.join(".git/modules").exists(), sibling);
 }
 
-fn converging(f: &Fixture) {
+fn converging(f: &Fixture, overflow: bool) {
+    // Suppress installation-dependent sample hooks and info/exclude.
+    f.global("[init]\n templateDir =\n");
     ordinary::module(f, "lib");
     let z = f.root.join("z");
     write(z.join("a.cfg"), "[include]\n path = b.cfg\n");
@@ -625,10 +636,23 @@ fn converging(f: &Fixture) {
         &["config", "include.path", name(&file)],
     );
     ordinary::deinit(f, "lib");
-    f.global(&format!(
+    let store = f.repo.join(".git/modules/lib");
+    write(store.join("config.worktree"), observation("held-worktree"));
+    // Both own files are listed. The converging files belong to shared.
+    super::fill_admin(&store, 511, 3);
+
+    // Every ancestor through F (including /), home, the two global
+    // locations (.config absent), the global listing, z and the template
+    // route. Absent includes cost just their first missing component.
+    let other = f.root.ancestors().count() + 6;
+    let mut global = format!(
         "[includeIf \"onbranch:inactive\"]\n path = {}\n",
         file.display()
-    ));
+    );
+    for n in other..508 + usize::from(overflow) {
+        global.push_str(&format!(" path = missing-{n:03}\n"));
+    }
+    f.global(&global);
 }
 
 fn inactive(f: &Fixture, kind: super::Special) {

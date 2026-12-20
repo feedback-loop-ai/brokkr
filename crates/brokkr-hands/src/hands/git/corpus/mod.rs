@@ -185,6 +185,46 @@ fn observation(value: &str) -> String {
     format!("[fixture]\n\tobservation = {value}\n")
 }
 
+// CC9. The administrative records are the root, config, hooks, info,
+// objects, objects/info and its absent alternates. The live repository
+// pays for its own listing outside this budget. A held module also pays
+// for config.worktree and the two own listings.
+fn fill_admin(store: &Path, total: usize, extra: usize) {
+    for name in ["hooks", "info"] {
+        fs::create_dir(store.join(name)).unwrap();
+    }
+    assert!(store.join("objects/info").is_dir());
+    assert!(!store.join("objects/info/alternates").try_exists().unwrap());
+    for slot in 7 + extra..total {
+        write(store.join(format!("info/base-{slot:03}")), b"x");
+    }
+}
+
+impl Fixture {
+    /// Apply to a plain checkout before the CC9 flood.
+    pub fn prepare_flood(&self) {
+        self.config("fixture.observation", "first");
+        fill_admin(&self.repo.join(".git"), 510, 0);
+    }
+
+    pub fn flood(&self, change_config: bool) {
+        let git = self.repo.join(".git");
+        if change_config {
+            let path = git.join("config");
+            let before = fs::read_to_string(&path).unwrap();
+            let after = before.replace("observation = first", "observation = other");
+            assert_ne!(before, after);
+            assert_eq!(before.len(), after.len());
+            write(path, after);
+        }
+        let flood = git.join("info/flood");
+        fs::create_dir(&flood).unwrap();
+        for n in (0..520).rev() {
+            write(flood.join(format!("entry-{n:03}")), b"x");
+        }
+    }
+}
+
 impl Layout {
     pub const ALL: &'static [Self] = &[
         Self::Ordinary(Ordinary::Plain),
@@ -270,6 +310,8 @@ impl Layout {
         Self::Route(Route::IncludedExtension),
         Self::Route(Route::Stale { sibling: false }),
         Self::Route(Route::Stale { sibling: true }),
+        Self::Route(Route::Absolute { sibling: false }),
+        Self::Route(Route::Absolute { sibling: true }),
         Self::Route(Route::Relative { added: false }),
         Self::Route(Route::Relative { added: true }),
         Self::Route(Route::DirectoryLinks),
@@ -388,7 +430,8 @@ impl Layout {
         Self::Route(Route::RelativeFile(RelativeFile::Config)),
         Self::Route(Route::Registered { sibling: true }),
         Self::Route(Route::Registered { sibling: false }),
-        Self::Route(Route::Converging),
+        Self::Route(Route::Converging { overflow: false }),
+        Self::Route(Route::Converging { overflow: true }),
         Self::Route(Route::Inactive(Special::Socket)),
         Self::Route(Route::Inactive(Special::Fifo)),
         Self::Route(Route::Inactive(Special::Directory)),
@@ -441,5 +484,53 @@ fn supported_layouts_are_git_checkouts() {
                 assert_eq!(selected.trim_end(), name(&fixture.root.join("old/lib")));
             }
         }
+    }
+}
+
+#[test]
+fn budget_inputs_count_real_entries_and_declared_missing_locations() {
+    let plain = Layout::Ordinary(Ordinary::Plain).build();
+    plain.prepare_flood();
+    let info = plain.repo.join(".git/info");
+    assert_eq!(info.read_dir().unwrap().count(), 503);
+    assert!(!info.join("flood").try_exists().unwrap());
+    plain.flood(true);
+    assert_eq!(info.join("flood").read_dir().unwrap().count(), 520);
+    assert_eq!(
+        plain.run(&plain.repo, &["config", "fixture.observation"]),
+        "other\n"
+    );
+    for overflow in [false, true] {
+        let f = Layout::Route(Route::Converging { overflow }).build();
+        let store = f.repo.join(".git/modules/lib");
+        assert_eq!(store.join("info").read_dir().unwrap().count(), 501);
+        assert!(store.join("config.worktree").is_file());
+        let global = fs::read_to_string(f.root.join("home/.gitconfig")).unwrap();
+        let missing: std::collections::BTreeSet<_> = global
+            .lines()
+            .filter_map(|row| row.strip_prefix(" path = missing-"))
+            .collect();
+        assert_eq!(
+            f.root.components().count() + 6 + missing.len(),
+            if overflow { 509 } else { 508 }
+        );
+        let file = f.root.join("z/a.cfg");
+        assert!(global
+            .lines()
+            .any(|line| line == format!(" path = {}", file.display())));
+        assert_eq!(
+            f.run(
+                &f.repo,
+                &[
+                    "config",
+                    "--file",
+                    name(&store.join("config")),
+                    "--includes",
+                    "init.templateDir"
+                ]
+            )
+            .trim_end(),
+            name(&f.root.join("tpl"))
+        );
     }
 }
