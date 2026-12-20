@@ -1103,6 +1103,54 @@ listed the evidence test ok, 65 passed.
 `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`
 finished.
 
+### Group 2 route questions
+
+Under umask 022, `cargo test --offline --locked -p brokkr-hands --lib -- hands::git::ask hands::git::answers --test-threads=4`
+gave 15 passed. Compiling six independent changes in one build and
+repeating the command gave 9 passed and 6 failed. The exit trap restored
+ask.rs and answers.rs. Each failure below is from that run.
+
+| Test | Removed behaviour and observed failure |
+| --- | --- |
+| `report_preserves_origins_scopes_and_complete_fields` | Read the report as a guard. Got Guard(Local) instead of Report(Local, File(.git/config)). |
+| `route_answers_keep_path_bytes_and_reject_partial_records` | Take only the first line. Got /a instead of /a with an embedded newline, b and a final newline. |
+| `alternates_decode_the_path_quoted_by_git` | Skip C unquoting. Got UnknownLine instead of the absolute alternate with a tab and a quote. |
+| `engine_questions_pin_hooks_and_isolate_files_from_the_checkout` | Request --deleted. Expected --stage. |
+| `route_questions_pin_programs_without_overriding_direction` | Request --git-dir. Expected --absolute-git-dir. |
+| `route_failures_name_the_question_and_only_var_accepts_empty_exit_one` | Admit code 2 in place of 1. Got VarGlobal Failed(Code(1)) instead of Ok. |
+
+`cargo test --locked --offline -p brokkr-runtime --lib -- engine::worktree::tests engine::gate_head_tests --test-threads=4`
+initially gave 60 passed and 7 failed. With a temporary arm error print,
+`cargo test --locked --offline -p brokkr-runtime --lib -- panel_span_close_refuses_a_replaced_dot_git_entry pinned_checkout_helpers_cover_error_and_edge_branches a_planted_git_directory_below container_read_only_span_refuses_planted_nested contains_work_seat_refused_arm --test-threads=1 --nocapture`
+gave two passes (panel and pinned helpers), two InvalidNestedEntry
+refusals for the pre-existing empty .git, and a close IndexStage code
+128 on a missing HEAD. The print was removed. The cause of the two
+non-reproductions is unconfirmed. Updated the corrupt entry check for
+the failed GitDir question. The subsequent two-thread run of the four
+runtime filters below gave 101 passed, 4 failed. Both nested cases
+still got generic end_unreadable. Both the missing HEAD and a bad
+index now had close_question instead of end_unreadable. Projected the
+first three ArmRefusal producers at this edge and checked the Git
+diagnostics and nested paths. This does not yet implement Group 5's
+before-launch settlement or its migration of the remaining evidence.
+
+`cargo test --offline --locked -p brokkr-runtime --lib -- engine::heads::direction_tests a_planted_git_directory_below container_read_only_span_refuses_planted_nested contains_work_seat_refused_arm unreadable_tree_readings_cannot_pass_a_gate unpinnable_entry --test-threads=2`
+gave 7 passed. Changing the arm question's number to 1 gave 6 passed
+and failed `arm_question_evidence_names_the_region_without_the_config_argument`
+with refusal 1 instead of 10 for config-file, signal 9. Restored tree.rs.
+
+`bash quality/ratchet.sh files` reported file size holds,
+`cargo fmt --all -- --check` and `git diff --check` had no diff.
+`cargo clippy --workspace --all-targets --locked --offline -- -D warnings`
+initially flagged two chunks_exact_to_as_chunks uses in tests/ask.rs.
+After the changes to as_chunks it finished.
+
+After restoration, under umask 022,
+`cargo test --offline --locked -p brokkr-hands --lib -- --test-threads=2`
+gave 804 passed and 11 ignored.
+`cargo test --offline --locked -p brokkr-runtime --lib -- engine::worktree::tests snapshot::tests engine::heads::direction_tests engine::gate_head_tests --test-threads=2`
+gave 106 passed.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

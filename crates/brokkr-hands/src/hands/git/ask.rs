@@ -3,15 +3,17 @@
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use brokkr_protocol::process::{Launched, Unsettled};
 
+use super::answers::{self, CountObjects, GitVersion, WorktreeList};
 use super::answers::{AnswerShape, ConfigListing, Ignored, IndexStage};
-use super::env::EngineReadEnv;
+use super::env::{EngineReadEnv, ObservedEnv};
+use super::route::{destination, entry_io};
 use super::{ArmRefusal, CanonicalPath, GitEnvironment, GitPinError, GitPinTrust, GitPins};
 
 const GIT_QUESTION_DEADLINE: Duration = Duration::from_secs(120);
@@ -119,6 +121,98 @@ pub enum EngineQuestion {
     Decision0164(Listing),
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RouteQuestion {
+    #[error("git-dir")]
+    GitDir,
+    #[error("common-dir")]
+    CommonDir,
+    #[error("toplevel")]
+    Toplevel,
+    #[error("hooks-path")]
+    HooksPath,
+    #[error("config-list")]
+    ConfigList,
+    #[error("config-file")]
+    ConfigFile(#[serde(skip)] CanonicalPath),
+    #[error("count-objects")]
+    CountObjects,
+    #[error("worktree-list")]
+    WorktreeList,
+    #[error("version")]
+    Version,
+    #[error("var-global")]
+    VarGlobal,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
+#[serde(untagged)]
+pub enum Question {
+    #[error(transparent)]
+    Route(RouteQuestion),
+    #[error(transparent)]
+    Engine(EngineQuestion),
+}
+
+impl Question {
+    fn answers(&self, status: ExitStatusKind, stdout: &[u8]) -> bool {
+        status == ExitStatusKind::Code(0)
+            || (matches!(self, Self::Route(RouteQuestion::VarGlobal))
+                && status == ExitStatusKind::Code(1)
+                && stdout.is_empty())
+    }
+}
+
+/// A route is asked from the directory of the entry, even when the
+/// operated directory is farther down in the checkout.
+pub(super) struct Routes<'a> {
+    pub(super) git: &'a GitEnvironment,
+    pub(super) observed: &'a ObservedEnv<'a>,
+    pub(super) entry: &'a Path,
+    pub(super) trust: GitPinTrust,
+}
+
+fn route_argv(routes: &Routes<'_>, question: &RouteQuestion) -> Command {
+    let mut cmd = routes.observed.command(&routes.git.program);
+    super::apply_trust(&mut cmd, routes.entry, routes.trust);
+    if let Some(parent) = routes.entry.parent() {
+        super::pins::pin_unresolved_ceiling(&mut cmd, parent);
+    }
+    let rev_parse = |cmd: &mut Command, args: &[&str]| {
+        cmd.args(["rev-parse", "--path-format=absolute"]).args(args);
+    };
+    match question {
+        RouteQuestion::GitDir => rev_parse(&mut cmd, &["--absolute-git-dir"]),
+        RouteQuestion::CommonDir => rev_parse(&mut cmd, &["--git-common-dir"]),
+        RouteQuestion::Toplevel => rev_parse(&mut cmd, &["--show-toplevel"]),
+        RouteQuestion::HooksPath => rev_parse(&mut cmd, &["--git-path", "hooks"]),
+        RouteQuestion::ConfigList => {
+            cmd.args(["config", "--list", "--show-origin", "--show-scope", "-z"]);
+        }
+        RouteQuestion::ConfigFile(path) => {
+            cmd.args(["config", "--file"]).arg(path.as_path()).args([
+                "--no-includes",
+                "--list",
+                "-z",
+            ]);
+        }
+        RouteQuestion::CountObjects => {
+            cmd.args(["count-objects", "-v"]);
+        }
+        RouteQuestion::WorktreeList => {
+            cmd.args(["worktree", "list", "--porcelain", "-z"]);
+        }
+        RouteQuestion::Version => {
+            cmd.arg("version");
+        }
+        RouteQuestion::VarGlobal => {
+            cmd.args(["var", "GIT_CONFIG_GLOBAL"]);
+        }
+    }
+    cmd
+}
+
 pub(super) enum Stage {
     Arm,
     Close,
@@ -137,6 +231,14 @@ pub(super) struct DataAnswers {
 }
 
 pub(super) enum Invocation<'a> {
+    Route {
+        routes: &'a Routes<'a>,
+        question: RouteQuestion,
+    },
+    Engine(EngineInvocation<'a>),
+}
+
+pub(super) enum EngineInvocation<'a> {
     Data {
         region: &'a Region<'a>,
         question: DataQuestion,
@@ -153,6 +255,22 @@ pub(super) enum Invocation<'a> {
 }
 
 impl Invocation<'_> {
+    fn question(&self) -> Question {
+        match self {
+            Self::Route { question, .. } => Question::Route(question.clone()),
+            Self::Engine(engine) => Question::Engine(engine.question()),
+        }
+    }
+
+    fn argv(&self) -> Command {
+        match self {
+            Self::Route { routes, question } => route_argv(routes, question),
+            Self::Engine(engine) => engine_argv(engine),
+        }
+    }
+}
+
+impl EngineInvocation<'_> {
     fn question(&self) -> EngineQuestion {
         match self {
             Self::Data { question, .. } => EngineQuestion::Data(*question),
@@ -162,11 +280,11 @@ impl Invocation<'_> {
     }
 }
 
-fn engine_argv(invocation: &Invocation<'_>) -> Command {
+fn engine_argv(invocation: &EngineInvocation<'_>) -> Command {
     let mut cmd = match invocation {
-        Invocation::Guard { pins, trust } => super::git_command_for(pins, *trust),
-        Invocation::File { git, .. } => EngineReadEnv(&git.inherited).command(&git.program),
-        Invocation::Data { region, .. } => {
+        EngineInvocation::Guard { pins, trust } => super::git_command_for(pins, *trust),
+        EngineInvocation::File { git, .. } => EngineReadEnv(&git.inherited).command(&git.program),
+        EngineInvocation::Data { region, .. } => {
             let cmd = EngineReadEnv(&region.git.inherited).command(&region.git.program);
             super::pinned_command(cmd, region.pins, region.trust)
         }
@@ -174,7 +292,7 @@ fn engine_argv(invocation: &Invocation<'_>) -> Command {
     match invocation.question() {
         EngineQuestion::Decision0164(listing) => {
             cmd.arg("config");
-            if let Invocation::File { path, .. } = invocation {
+            if let EngineInvocation::File { path, .. } = invocation {
                 cmd.arg("--file").arg(path);
             }
             cmd.arg(match listing {
@@ -262,7 +380,7 @@ impl<T: Send + 'static> Drain<T> {
 }
 
 fn launch_question(invocation: &Invocation<'_>, limits: Limits) -> Ran {
-    launch_with(engine_argv(invocation), limits, Launched::spawn)
+    launch_with(invocation.argv(), limits, Launched::spawn)
 }
 
 fn launch_with(
@@ -338,13 +456,15 @@ fn ask_with<T>(
 ) -> Result<T, Failure> {
     match launch(invocation, limits) {
         Ran::Exited {
-            status: ExitStatusKind::Code(0),
+            status,
             stdout,
             first_line,
-        } => parse(&stdout).map_err(|shape| Failure {
-            cause: Unanswered::Malformed(shape),
-            diagnostic: first_line,
-        }),
+        } if invocation.question().answers(status, &stdout) => {
+            parse(&stdout).map_err(|shape| Failure {
+                cause: Unanswered::Malformed(shape),
+                diagnostic: first_line,
+            })
+        }
         Ran::Exited {
             status, first_line, ..
         } => Err(Failure {
@@ -356,6 +476,97 @@ fn ask_with<T>(
         Ran::Unsettled(reason) => Err(Unanswered::Unsettled(reason).into()),
         Ran::ReadFailed(kind) => Err(Unanswered::ReadFailed(kind).into()),
         Ran::OverBound => Err(Unanswered::OverBound.into()),
+    }
+}
+
+impl Routes<'_> {
+    fn read<T>(
+        &self,
+        question: RouteQuestion,
+        parse: impl FnOnce(&[u8]) -> Result<T, AnswerShape>,
+    ) -> Result<T, GitPinError> {
+        self.read_with(
+            Invocation::Route {
+                routes: self,
+                question,
+            },
+            parse,
+            launch_question,
+        )
+    }
+
+    fn read_with<T>(
+        &self,
+        invocation: Invocation<'_>,
+        parse: impl FnOnce(&[u8]) -> Result<T, AnswerShape>,
+        launch: impl FnOnce(&Invocation<'_>, Limits) -> Ran,
+    ) -> Result<T, GitPinError> {
+        let repository = CanonicalPath::of(self.entry)?;
+        ask_with(&invocation, Limits::PRODUCTION, launch, parse).map_err(|failure| {
+            GitPinError::Arm(ArmRefusal::Question {
+                repository,
+                question: invocation.question(),
+                cause: failure.cause,
+                diagnostic: failure.diagnostic,
+            })
+        })
+    }
+
+    pub(super) fn directory(&self, question: RouteQuestion) -> Result<PathBuf, GitPinError> {
+        self.read(question, |bytes| {
+            let path = answers::directory(bytes)?;
+            path.is_absolute()
+                .then_some(path)
+                .ok_or(AnswerShape::UnknownLine)
+        })
+    }
+
+    pub(super) fn check_operated(&self, common: &Path) -> Result<(), GitPinError> {
+        let config = common.join("config");
+        if let Some((path, kind)) = destination(&config)? {
+            let path = CanonicalPath::of(&path)?;
+            if !kind.is_file() {
+                return Err(entry_io(path.as_path(), io::ErrorKind::InvalidData.into()));
+            }
+            let own = self.read(RouteQuestion::ConfigFile(path.clone()), |bytes| {
+                ConfigListing::parse(bytes, Listing::OwnFile)
+            })?;
+            if own.enables_worktree_config() {
+                return Err(GitPinError::WorktreeConfigEnabled { path });
+            }
+            let included = self.read_with(
+                Invocation::Engine(EngineInvocation::File {
+                    git: self.git,
+                    path: path.as_path(),
+                    listing: Listing::IncludingFile,
+                }),
+                |bytes| ConfigListing::parse(bytes, Listing::IncludingFile),
+                launch_question,
+            )?;
+            if included.enables_worktree_config() {
+                return Err(GitPinError::WorktreeConfigEnabled { path });
+            }
+        }
+        let report = self.read(RouteQuestion::ConfigList, ConfigListing::report)?;
+        if let Some(file) = report.reported_worktree_file() {
+            return Err(GitPinError::WorktreeConfigEnabled {
+                path: CanonicalPath::of(&self.entry.join(file))?,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_report(&self) -> Result<(), GitPinError> {
+        self.read(RouteQuestion::HooksPath, answers::directory)?;
+        self.read(RouteQuestion::CountObjects, CountObjects::parse)?;
+        self.read(RouteQuestion::WorktreeList, WorktreeList::parse)?;
+        if self
+            .read(RouteQuestion::Version, GitVersion::parse)?
+            .reports_global()
+        {
+            self.read(RouteQuestion::VarGlobal, answers::global_paths)?;
+        }
+        Ok(())
     }
 }
 
@@ -373,7 +584,7 @@ fn data_with(
     let error = |question, Failure { cause, diagnostic }| match stage {
         Stage::Arm => GitPinError::Arm(ArmRefusal::Question {
             repository: repository.clone(),
-            question: EngineQuestion::Data(question),
+            question: Question::Engine(EngineQuestion::Data(question)),
             cause,
             diagnostic,
         }),
@@ -384,7 +595,7 @@ fn data_with(
             diagnostic,
         },
     };
-    let ask = |question| Invocation::Data { region, question };
+    let ask = |question| Invocation::Engine(EngineInvocation::Data { region, question });
     let index = DataQuestion::IndexStage;
     let ignored = DataQuestion::Ignored;
     let stage = ask_with(&ask(index), limits, &launch, IndexStage::parse)
@@ -402,7 +613,10 @@ fn listing_with(
     ask_with(invocation, limits, launch, |bytes| {
         ConfigListing::parse(
             bytes,
-            if matches!(invocation, Invocation::Guard { .. }) {
+            if matches!(
+                invocation,
+                Invocation::Engine(EngineInvocation::Guard { .. })
+            ) {
                 Listing::Guard
             } else {
                 Listing::OwnFile
@@ -414,7 +628,7 @@ fn listing_with(
 
 pub fn guard_listing(pins: &GitPins, trust: GitPinTrust) -> Result<ConfigListing, Unanswered> {
     listing_with(
-        &Invocation::Guard { pins, trust },
+        &Invocation::Engine(EngineInvocation::Guard { pins, trust }),
         Limits::PRODUCTION,
         launch_question,
     )
@@ -436,11 +650,11 @@ fn check_file_with(
     }
     let git = GitEnvironment::capture();
     for listing in [Listing::OwnFile, Listing::IncludingFile] {
-        let invocation = Invocation::File {
+        let invocation = Invocation::Engine(EngineInvocation::File {
             git: &git,
             path: config,
             listing,
-        };
+        });
         let report = listing_with(&invocation, Limits::PRODUCTION, &launch).map_err(|cause| {
             io::Error::new(
                 io::ErrorKind::InvalidData,

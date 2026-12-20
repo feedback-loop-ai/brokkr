@@ -339,16 +339,25 @@ fn a_gate_that_replaces_head_with_its_staged_edit_parks() {
 
 #[test]
 fn a_planted_git_directory_below_the_root_does_not_hide_a_flagged_file() {
-    let (_dir, mut engine) = start_gate("printf edited > ../base.txt");
-    git(
-        &engine.repo,
-        &["update-index", "--assume-unchanged", "base.txt"],
-    );
-    let sub = engine.repo.join("sub");
-    std::fs::create_dir_all(sub.join(".git")).unwrap();
-    std::fs::copy(engine.repo.join("base.txt"), sub.join("base.txt")).unwrap();
-    engine.repo = sub;
-    drive_tree_park(&mut engine, json!({"omitted": 0, "paths": ["base.txt"]}));
+    for planted in [false, true] {
+        let (_dir, mut engine) = start_gate("printf edited > ../base.txt");
+        git(
+            &engine.repo,
+            &["update-index", "--assume-unchanged", "base.txt"],
+        );
+        let sub = engine.repo.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let expected = if planted {
+            let marker = sub.join(".git");
+            std::fs::create_dir(&marker).unwrap();
+            json!({"arm_refused":marker.canonicalize().unwrap(), "cause":{"refusal":1}})
+        } else {
+            json!({"omitted": 0, "paths": ["base.txt"]})
+        };
+        std::fs::copy(engine.repo.join("base.txt"), sub.join("base.txt")).unwrap();
+        engine.repo = sub;
+        drive_tree_park(&mut engine, expected);
+    }
 }
 
 #[test]
@@ -441,13 +450,40 @@ fn the_work_panel_may_edit_and_its_gate_chief_is_checked() {
     );
 }
 
+/// Compare with Git's own first line in the failed checkout. A failed
+/// close must preserve the data question and its canonical region.
+fn check_failed_index_close(engine: &mut Engine) {
+    let (_, parked) = parked_on(engine, ParkReason::GateChangedTree);
+    let top = engine.repo.canonicalize().unwrap();
+    let dir = top.join(".git");
+    let output = Command::new("git")
+        .current_dir(&top)
+        .env("GIT_COMMON_DIR", &dir)
+        .arg("--git-dir")
+        .arg(&dir)
+        .arg("--work-tree")
+        .arg(&top)
+        .args(["ls-files", "--stage", "-z"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(128));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        parked["evidence"],
+        json!({
+            "close_question":top,
+            "cause":{"question":"index-stage","outcome":{"failed":{"code":128}},
+                     "diagnostic":stderr.lines().next().unwrap()}
+        })
+    );
+    assert_eq!(parked["cause"]["kind"], "ruled");
+}
+
 #[test]
 fn unreadable_tree_readings_cannot_pass_a_gate() {
     let (_dir, mut engine) = start_gate("printf broken > .git/index");
-    drive_tree_park(
-        &mut engine,
-        json!({"end_unreadable": true, "start_unreadable": false}),
-    );
+    check_failed_index_close(&mut engine);
 
     for (start_unreadable, end_unreadable) in [(false, true), (true, false), (true, true)] {
         let (_dir, mut engine) = start_gate(":");
@@ -525,7 +561,12 @@ fn container_read_only_span_refuses_planted_nested_git_directories() {
         if parent_marker {
             std::fs::write(repo.join(".git/info/exclude"), "*.hidden\n").unwrap();
         }
-        let expected = json!({"nearer_git": marker.canonicalize().unwrap().display().to_string()});
+        let path = marker.canonicalize().unwrap();
+        let expected = if preexisting_empty {
+            json!({"arm_refused":path,"cause":{"refusal":1}})
+        } else {
+            json!({"nearer_git":path})
+        };
         assert_eq!(
             engine.check_gate_span(heads::Span::Effect, "nested-git"),
             Some(format!("GATE-CHANGED-TREE {expected}"))
@@ -810,12 +851,7 @@ fn contains_work_seat_refused_arm_cannot_replace_dot_git_and_commit() {
     engine.bundle.seats.get_mut("work").unwrap().body = SeatBody::Sequence {
         steps: vec![block_arm, swap],
     };
-    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
-    assert_eq!(
-        parked["evidence"],
-        json!({"end_unreadable": true, "start_unreadable": false}),
-        "a refused span arm must refuse the close, never close unchecked"
-    );
+    check_failed_index_close(&mut engine);
 }
 
 /// Commission 1088b16 review step-rearm-drops-effect-pin: a step's own arm

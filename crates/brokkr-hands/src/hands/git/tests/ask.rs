@@ -5,11 +5,11 @@ use std::cell::RefCell;
 use std::fs;
 
 fn file<'a>(git: &'a GitEnvironment, path: &'a Path) -> Invocation<'a> {
-    Invocation::File {
+    Invocation::Engine(EngineInvocation::File {
         git,
         path,
         listing: Listing::OwnFile,
-    }
+    })
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn a_killed_git_retains_its_signal() {
     rustix::fs::mkfifoat(rustix::fs::CWD, &path, rustix::fs::Mode::RUSR).unwrap();
     let git = GitEnvironment::capture();
     let result = listing_with(&file(&git, &path), Limits::PRODUCTION, |invocation, _| {
-        let launched = Launched::spawn(&mut engine_argv(invocation)).unwrap();
+        let launched = Launched::spawn(&mut invocation.argv()).unwrap();
         let status = launched.end().unwrap();
         Ran::Exited {
             status: status.into(),
@@ -150,6 +150,7 @@ fn file_deadlines_identify_the_listing_and_stop_at_first_failure() {
             expected
                 .into_iter()
                 .map(EngineQuestion::Decision0164)
+                .map(Question::Engine)
                 .collect::<Vec<_>>()
         );
         assert_eq!(
@@ -179,7 +180,7 @@ fn data_stops_at_a_malformed_stage_and_keeps_the_first_git_diagnostic() {
     let bad = |invocation: &Invocation<'_>, _: Limits| {
         assert_eq!(
             invocation.question(),
-            EngineQuestion::Data(DataQuestion::IndexStage)
+            Question::Engine(EngineQuestion::Data(DataQuestion::IndexStage))
         );
         Ran::Exited {
             status: ExitStatusKind::Code(0),
@@ -191,7 +192,7 @@ fn data_stops_at_a_malformed_stage_and_keeps_the_first_git_diagnostic() {
         data_with(&region, Stage::Arm, Limits::PRODUCTION, bad),
         Err(GitPinError::Arm(ArmRefusal::Question {
             repository: repository.clone(),
-            question: EngineQuestion::Data(DataQuestion::IndexStage),
+            question: Question::Engine(EngineQuestion::Data(DataQuestion::IndexStage)),
             cause: Unanswered::Malformed(AnswerShape::IncompleteRecord),
             diagnostic: None
         }))
@@ -229,7 +230,9 @@ fn data_stops_at_a_malformed_stage_and_keeps_the_first_git_diagnostic() {
     );
     assert_eq!(
         seen.into_inner(),
-        [EngineQuestion::Data(DataQuestion::IndexStage)]
+        [Question::Engine(EngineQuestion::Data(
+            DataQuestion::IndexStage
+        ))]
     );
     assert_eq!(
         result,
@@ -267,7 +270,7 @@ fn fifo_ignore_deadline_reaps_the_git_that_followed_the_stage() {
         ..Limits::PRODUCTION
     };
     let result = data_with(&region, Stage::Close, limits, |invocation, limits| {
-        launch_with(engine_argv(invocation), limits, |cmd| {
+        launch_with(invocation.argv(), limits, |cmd| {
             let child = Launched::spawn(cmd)?;
             seen.borrow_mut()
                 .push((invocation.question(), Pid::from_child(&child.child)));
@@ -278,11 +281,11 @@ fn fifo_ignore_deadline_reaps_the_git_that_followed_the_stage() {
     assert_eq!(
         calls
             .iter()
-            .map(|(question, _)| *question)
+            .map(|(question, _)| question.clone())
             .collect::<Vec<_>>(),
         [
-            EngineQuestion::Data(DataQuestion::IndexStage),
-            EngineQuestion::Data(DataQuestion::Ignored)
+            Question::Engine(EngineQuestion::Data(DataQuestion::IndexStage)),
+            Question::Engine(EngineQuestion::Data(DataQuestion::Ignored))
         ]
     );
     for (_, pid) in calls {
@@ -300,4 +303,246 @@ fn fifo_ignore_deadline_reaps_the_git_that_followed_the_stage() {
             diagnostic: None
         })
     );
+}
+
+fn with_routes<T>(f: &crate::hands::git::corpus::Fixture, run: impl FnOnce(&Routes<'_>) -> T) -> T {
+    let git = GitEnvironment::from(f);
+    let observed = ObservedEnv::judge(&git.inherited).unwrap();
+    run(&Routes {
+        git: &git,
+        observed: &observed,
+        entry: &f.repo,
+        trust: GitPinTrust::Namespace,
+    })
+}
+
+fn check_command(cmd: Command, args: &[&str], extra: &[(&str, &str)]) {
+    use std::collections::BTreeMap;
+    assert_eq!(cmd.get_program(), "git");
+    assert_eq!(cmd.get_args().collect::<Vec<_>>(), args);
+    let vars: BTreeMap<_, _> = cmd
+        .get_envs()
+        .filter_map(|(name, value)| {
+            let name = name.to_str()?;
+            name.starts_with("GIT_")
+                .then(|| (name, value.unwrap().to_str().unwrap()))
+        })
+        .collect();
+    let expected = [
+        ("GIT_ATTR_NOSYSTEM", "1"),
+        ("GIT_NO_LAZY_FETCH", "1"),
+        ("GIT_ALLOW_PROTOCOL", ""),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+    ];
+    assert_eq!(
+        vars,
+        expected.into_iter().chain(extra.iter().copied()).collect()
+    );
+}
+
+#[test]
+fn route_questions_pin_programs_without_overriding_direction() {
+    use crate::hands::git::corpus::Ordinary;
+    use crate::hands::git::SCRUBBED_GIT_CONFIG_ARGS;
+    use RouteQuestion::*;
+    let mut f = Layout::Ordinary(Ordinary::Plain).build();
+    f.env.insert(
+        "GIT_CONFIG_PARAMETERS".into(),
+        "'fixture.example=value'".into(),
+    );
+    let config = CanonicalPath::of(&f.repo.join(".git/config")).unwrap();
+    let path = config.as_path().to_str().unwrap();
+    let pins: Vec<_> = SCRUBBED_GIT_CONFIG_ARGS
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|pair| pair[1] != "core.hooksPath=/dev/null")
+        .flatten()
+        .copied()
+        .collect();
+    assert_eq!(pins.len(), 96);
+    for pair in pins.as_chunks::<2>().0 {
+        let key = pair[1].split_once('=').unwrap().0.to_ascii_lowercase();
+        assert!(
+            !matches!(
+                key.as_str(),
+                "include.path" | "core.hookspath" | "core.worktree" | "init.templatedir"
+            ) && !key.starts_with("includeif."),
+            "{key}"
+        );
+    }
+    let rev = |flag| vec!["rev-parse", "--path-format=absolute", flag];
+    with_routes(&f, |routes| {
+        for (question, tail) in [
+            (GitDir, rev("--absolute-git-dir")),
+            (CommonDir, rev("--git-common-dir")),
+            (Toplevel, rev("--show-toplevel")),
+            (
+                HooksPath,
+                vec!["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+            ),
+            (
+                ConfigList,
+                vec!["config", "--list", "--show-origin", "--show-scope", "-z"],
+            ),
+            (
+                ConfigFile(config.clone()),
+                vec!["config", "--file", path, "--no-includes", "--list", "-z"],
+            ),
+            (CountObjects, vec!["count-objects", "-v"]),
+            (WorktreeList, vec!["worktree", "list", "--porcelain", "-z"]),
+            (Version, vec!["version"]),
+            (VarGlobal, vec!["var", "GIT_CONFIG_GLOBAL"]),
+        ] {
+            let cmd = route_argv(routes, &question);
+            assert_eq!(cmd.get_current_dir(), Some(f.repo.as_path()));
+            check_command(
+                cmd,
+                &[pins.as_slice(), &tail].concat(),
+                &[
+                    ("GIT_CEILING_DIRECTORIES", f.root.to_str().unwrap()),
+                    ("GIT_CONFIG_PARAMETERS", "'fixture.example=value'"),
+                ],
+            );
+        }
+    });
+}
+
+#[test]
+fn engine_questions_pin_hooks_and_isolate_files_from_the_checkout() {
+    use crate::hands::git::corpus::Ordinary;
+    use crate::hands::git::SCRUBBED_GIT_CONFIG_ARGS;
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let git = GitEnvironment::from(&f);
+    let trust = GitPinTrust::Namespace;
+    let pins = GitPins::resolve(&f.repo, trust).unwrap();
+    let region = Region {
+        git: &git,
+        pins: &pins,
+        trust,
+    };
+    let dir = f.repo.join(".git");
+    let config = dir.join("config");
+    let common = dir.to_str().unwrap();
+    let dirs = ["--git-dir", common, "--work-tree", f.repo.to_str().unwrap()];
+    let fixed = SCRUBBED_GIT_CONFIG_ARGS.as_slice();
+    assert!(fixed.contains(&"core.hooksPath=/dev/null"));
+    let global = ("GIT_CONFIG_GLOBAL", "/dev/null");
+    let data = |question| EngineInvocation::Data {
+        region: &region,
+        question,
+    };
+    for (invocation, tail) in [
+        (
+            data(DataQuestion::IndexStage),
+            vec!["ls-files", "--stage", "-z"],
+        ),
+        (
+            data(DataQuestion::Ignored),
+            vec![
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+        ),
+        (
+            EngineInvocation::Guard { pins: &pins, trust },
+            vec!["config", "--show-scope", "--null", "--list"],
+        ),
+    ] {
+        let cmd = engine_argv(&invocation);
+        assert_eq!(cmd.get_current_dir(), Some(f.repo.as_path()));
+        check_command(
+            cmd,
+            &[fixed, &dirs, &tail].concat(),
+            &[global, ("GIT_COMMON_DIR", common)],
+        );
+    }
+    for (listing, flag) in [
+        (Listing::OwnFile, "--no-includes"),
+        (Listing::IncludingFile, "--includes"),
+    ] {
+        let cmd = engine_argv(&EngineInvocation::File {
+            git: &git,
+            path: &config,
+            listing,
+        });
+        let tail = [
+            "config",
+            "--file",
+            config.to_str().unwrap(),
+            flag,
+            "--null",
+            "--list",
+        ];
+        assert_eq!(cmd.get_current_dir(), None);
+        check_command(cmd, &[fixed, &tail].concat(), &[global]);
+    }
+}
+
+#[test]
+fn route_failures_name_the_question_and_only_var_accepts_empty_exit_one() {
+    use crate::hands::git::corpus::Ordinary;
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    with_routes(&f, |routes| {
+        let read = |question: RouteQuestion, code, stdout: &[u8]| {
+            let invocation = Invocation::Route {
+                routes,
+                question: question.clone(),
+            };
+            routes.read_with(
+                invocation,
+                |bytes| match question {
+                    RouteQuestion::Version => GitVersion::parse(bytes).map(drop),
+                    RouteQuestion::ConfigList => ConfigListing::report(bytes).map(drop),
+                    RouteQuestion::VarGlobal => answers::global_paths(bytes).map(drop),
+                    _ => panic!("unexpected question"),
+                },
+                |_, _| Ran::Exited {
+                    status: ExitStatusKind::Code(code),
+                    stdout: stdout.to_vec(),
+                    first_line: None,
+                },
+            )
+        };
+        use RouteQuestion::{ConfigList, VarGlobal, Version};
+        let malformed = |shape| Unanswered::Malformed(shape);
+        let one = Unanswered::Failed(ExitStatusKind::Code(1));
+        assert_eq!(read(VarGlobal, 1, b""), Ok(()));
+        for (question, code, stdout, cause) in [
+            (
+                Version,
+                0,
+                b"not a version\n".as_slice(),
+                malformed(AnswerShape::UnparsableVersion),
+            ),
+            (
+                ConfigList,
+                0,
+                b"local\0blob:HEAD:cfg\0x.y\0",
+                malformed(AnswerShape::UnknownOrigin),
+            ),
+            (
+                ConfigList,
+                0,
+                b"other\0file:a\0x.y\0",
+                malformed(AnswerShape::UnknownScope),
+            ),
+            (ConfigList, 1, b"", one.clone()),
+            (VarGlobal, 1, b"/config\n", one),
+        ] {
+            assert_eq!(
+                read(question.clone(), code, stdout),
+                Err(GitPinError::Arm(ArmRefusal::Question {
+                    repository: CanonicalPath::of(&f.repo).unwrap(),
+                    question: Question::Route(question),
+                    cause,
+                    diagnostic: None
+                }))
+            );
+        }
+    });
 }

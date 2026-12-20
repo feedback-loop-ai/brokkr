@@ -34,7 +34,10 @@ pub fn classify_content_filters(listing: &ConfigListing) -> ContentFilterCheck {
     for entry in &listing.0 {
         if filter_driver_name(&entry.key).is_some() {
             let active = !matches!(&entry.value, ConfigValue::Explicit(bytes) if bytes.is_empty());
-            let ambient = matches!(entry.scope, Some(ListedScope::System | ListedScope::Global));
+            let ambient = matches!(
+                entry.source.scope(),
+                Some(ListedScope::System | ListedScope::Global)
+            );
             effective.insert(entry.key.clone(), (active, ambient));
         }
     }

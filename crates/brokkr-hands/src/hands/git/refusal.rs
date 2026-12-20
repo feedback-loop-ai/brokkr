@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::ask::{DataQuestion, EngineQuestion, Unanswered};
+use super::ask::{DataQuestion, Question, Unanswered};
 use super::route::{entry_io, CanonicalPath};
 use crate::hands::snapshot::SnapshotError;
 
@@ -12,7 +12,7 @@ pub enum ArmRefusal {
     #[error("git question {question} at '{}': {cause}", .repository.as_path().display())]
     Question {
         repository: CanonicalPath,
-        question: EngineQuestion,
+        question: Question,
         cause: Unanswered,
         diagnostic: Option<String>,
     },
