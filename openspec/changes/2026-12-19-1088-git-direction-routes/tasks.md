@@ -250,6 +250,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - Evidence 2.4 (continued). 31 passed with the six additions, start distinctions, item 92 samples, empty hooks and command includes, three raw config framings and sparse histories. See Group 2 host controls for registration and sparse histories in evidence.md. MS2 remains open.
   - Evidence 2.4 (continued). 41 passed with the additional host controls for framing, object stores and locations in evidence.md. The zero-object borrower uses --no-local in addition to --reference. The local baseline layout remains distinct.
   - Evidence 2.4 (continued). 55 passed including the creation and activation controls in evidence.md. The new creation module under git/tests/git_behaviour owns template sources and held edits (rulings 2, 4 and 9). The tests share the corpus template configurator.
+  - Evidence 2.4 (continued). 96 focused tests passed including 70 host controls. The selection module owns the additional Git discovery and scope cases. Linux Git 2.53.0 reported the built-in monitor unsupported. See Group 2 host controls for selection in evidence.md for commands, output, removal controls and pending platform checks.
 - [ ] 2.5 Commit group 2.
   - Check: `cargo fmt --all -- --check`, and `cargo clippy -p brokkr-hands --all-targets --all-features --locked -- -D warnings`.
   - After `Launched::end` changes, regenerate `quality/public-api/brokkr-protocol.txt` with the pinned tools, or name that file as pending under 11.4 (Q140).
