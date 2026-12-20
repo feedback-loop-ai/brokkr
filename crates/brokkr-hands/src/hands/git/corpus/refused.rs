@@ -183,7 +183,7 @@ pub(super) fn build(f: &mut Fixture, case: Refusal) {
             f.run(&dir, &["config", "core.repositoryformatversion", "1"]);
             f.run(&dir, &["config", "extensions.unknown", "true"]);
         }
-        Refusal::MissingGit => f.set("PATH", f.root.join("empty")),
+        Refusal::MissingGit => f.program = f.root.join("absent-git"),
         Refusal::FifoIndex => special(&git.join("index"), Special::Fifo),
         Refusal::ModuleBudget => {
             ordinary::module(f, "lib");
