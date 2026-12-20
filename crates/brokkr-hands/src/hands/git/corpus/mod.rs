@@ -2,6 +2,8 @@
 //! Builders specify paths before observation. No production resolver supplies
 //! expected destinations, and every copy owns a separate home and store.
 
+#[cfg(test)]
+pub(super) mod observe;
 mod ordinary;
 mod refused;
 mod routes;
@@ -100,12 +102,18 @@ impl Fixture {
     /// Capture into regular files so a large answer cannot fill a pipe
     /// while the parent watches the deadline.
     pub fn output(&self, cwd: &Path, args: &[&str]) -> std::process::Output {
+        Self::output_command(self.command(cwd), args)
+    }
+
+    pub(in crate::hands::git) fn output_command(
+        mut command: Command,
+        args: &[&str],
+    ) -> std::process::Output {
         use std::io::{Read, Seek};
         use std::process::Stdio;
         use std::time::{Duration, Instant};
         let mut stdout = tempfile::tempfile().unwrap();
         let mut stderr = tempfile::tempfile().unwrap();
-        let mut command = self.command(cwd);
         command
             .args(args)
             .stdin(Stdio::null())
@@ -120,7 +128,10 @@ impl Fixture {
             if Instant::now() >= until {
                 let _ = child.kill();
                 child.wait().unwrap();
-                panic!("Git deadline at {cwd:?} for {args:?}");
+                panic!(
+                    "Git deadline at {:?} for {args:?}",
+                    command.get_current_dir()
+                );
             }
             std::thread::sleep(Duration::from_millis(2));
         };
@@ -167,11 +178,11 @@ impl Fixture {
         self.git(&["commit", "-m", "fixture"]);
     }
 
-    fn config(&self, key: &str, value: &str) {
+    pub(in crate::hands::git) fn config(&self, key: &str, value: &str) {
         self.git(&["config", "--local", key, value]);
     }
 
-    fn set(&mut self, key: &str, value: impl AsRef<OsStr>) {
+    pub(in crate::hands::git) fn set(&mut self, key: &str, value: impl AsRef<OsStr>) {
         self.env.insert(key.into(), value.as_ref().to_owned());
     }
 
@@ -184,7 +195,7 @@ fn name(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
-fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
+pub(in crate::hands::git) fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
     let path = path.as_ref();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, data).unwrap();
@@ -197,7 +208,7 @@ fn link(target: impl AsRef<Path>, entry: impl AsRef<Path>) {
     symlink(target, entry).unwrap();
 }
 
-fn observation(value: &str) -> String {
+pub(in crate::hands::git) fn observation(value: &str) -> String {
     format!("[fixture]\n\tobservation = {value}\n")
 }
 

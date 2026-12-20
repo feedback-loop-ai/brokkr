@@ -1151,6 +1151,40 @@ gave 804 passed and 11 ignored.
 `cargo test --offline --locked -p brokkr-runtime --lib -- engine::worktree::tests snapshot::tests engine::heads::direction_tests engine::gate_head_tests --test-threads=2`
 gave 106 passed.
 
+### Group 2 host controls for selection and configuration
+
+`uname -s` and `git --version` gave Linux and git version 2.53.0.
+Under umask 022, `cargo test --offline --locked -p brokkr-hands --lib -- hands::git::tests::git_behaviour --nocapture --test-threads=2`
+first gave E0505 on a borrowed listing. Explicit argument lifetimes
+through typed closure parameters fixed that. The first four controls
+passed, then the five including command scope. With the next five the
+first relative add failed the inode check (false vs true, 9 passed).
+Keeping the old descriptor open across the command prevents reuse.
+The repeat passed all 10, including the first and second registration
+bytes, inode and relative gitdir checks and code 128 with the module
+store unwritable.
+
+Compiling mutations under the same command gave 2 failures in the first
+run, 4 in the second, 1 in the third and 5 in the fourth. Exit traps
+restored the originals. The 10 tests passed again after restoration.
+
+| Test | Mutation and observed failure |
+| --- | --- |
+| `included_file_and_relative_hooks_have_one_base_from_both_starts` | Resolve from the start. NotFound on the subdirectory case. Also failed on missing refresh bytes. |
+| `command_scope_preserves_subsections_and_pins_the_effective_monitor` | Set the program pin to true. Got command bytes for true instead of false. |
+| `same_hooks_base_and_later_value_do_not_hide_earlier_changes` | Discard child bytes. Expected content at 0644. Separately keep only the last row. Got 1 instead of 2. |
+| `branch_switch_replaces_only_the_tracked_child_at_the_selected_base` | Discard child bytes. Expected tracked at 0644. |
+| `conditional_include_selects_the_feature_hook_only_after_switch` | Discard child bytes. Expected feature at 0644. |
+| `initialized_update_replaces_only_the_module_config_and_requires_write_access` | Discard inode. Got 0 equal to 0. |
+| `relative_registration_rewrites_config_once_and_names_each_gitfile` | Discard inode. Got false for first replacement. |
+| `direct_git_dir_refuses_both_the_main_and_linked_worktree` | Classify GIT_DIR as OtherGit. The Environment match failed. |
+| `global_rows_appear_only_when_the_file_and_parent_are_readable` | Leave the file unreadable. Got only xdg. |
+| `include_cycle_fails_discovery_and_both_data_queries_only_when_active` | Switch to a nonmatching branch. GitDir exited 0 instead of 128. |
+
+`cargo fmt --all -- --check` and `git diff --check` had no diff.
+`bash quality/ratchet.sh files` reported file size holds.
+`cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings` finished.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git
