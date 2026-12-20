@@ -294,3 +294,279 @@ fn shared(f: &mut Fixture, store: Store) {
         assert!(dot.join("config").is_symlink());
     }
 }
+
+/// Q110. The moved gitlink retains its store. The added gitlink must
+/// fetch the declared entry from a new repository.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Activation {
+    MoveGlobal,
+    MoveOwn,
+    Add,
+}
+
+impl Activation {
+    pub fn layout(self) -> super::Layout {
+        use super::{Layout, Refusal, Setting};
+        Layout::Refusal(Refusal::Setting(match self {
+            Self::MoveGlobal | Self::Add => Setting::GlobalRelativeHooks,
+            Self::MoveOwn => Setting::HeldRelativeHooks,
+        }))
+    }
+
+    fn destination(self) -> &'static str {
+        match self {
+            Self::MoveGlobal | Self::MoveOwn => "lib2",
+            Self::Add => "x",
+        }
+    }
+
+    fn hooks(self) -> &'static str {
+        match self {
+            Self::MoveGlobal | Self::Add => ".githooks",
+            Self::MoveOwn => ".mh",
+        }
+    }
+
+    pub fn prepare(self) -> Fixture {
+        let f = self.layout().build();
+        assert!(!f.repo.join(self.destination()).try_exists().unwrap());
+        let store = f.repo.join(".git/modules/lib");
+        assert!(store.join("config").is_file());
+        assert_eq!(
+            f.output(
+                &f.repo,
+                &[
+                    "config",
+                    "--file",
+                    name(&store.join("config")),
+                    "--get",
+                    "core.worktree"
+                ]
+            )
+            .status
+            .code(),
+            Some(1)
+        );
+        let config = match self {
+            Self::MoveOwn => store.join("config"),
+            Self::MoveGlobal | Self::Add => f.root.join("home/.gitconfig"),
+        };
+        assert_eq!(
+            f.run(
+                &f.repo,
+                &["config", "--file", name(&config), "core.hooksPath"]
+            )
+            .trim_end(),
+            self.hooks()
+        );
+        if self == Self::Add {
+            write(f.repo.join(".gitignore"), "build/\n");
+            f.track(&[".gitignore"]);
+            assert!(!f.repo.join(".git/modules/x").try_exists().unwrap());
+        }
+        f
+    }
+
+    pub fn edit(self, f: &Fixture) {
+        match self {
+            Self::MoveGlobal | Self::MoveOwn => {
+                f.git(&["mv", "lib", "lib2"]);
+                let child = Path::new(self.hooks()).join("post-checkout");
+                write(f.repo.join("lib2").join(&child), "moved\n");
+                write(f.repo.join("lib").join(child), "original\n");
+            }
+            Self::Add => {
+                let source = f.repo.join("build/source");
+                f.init(&source);
+                write(source.join(".githooks/post-checkout"), "fetched\n");
+                f.run(&source, &["add", ".githooks"]);
+                f.run(&source, &["commit", "-m", "inert entry"]);
+                let oid = f.run(&source, &["rev-parse", "HEAD"]);
+                f.git(&["config", "--file", ".gitmodules", "submodule.x.path", "x"]);
+                f.git(&[
+                    "config",
+                    "--file",
+                    ".gitmodules",
+                    "submodule.x.url",
+                    name(&source),
+                ]);
+                f.git(&["add", ".gitmodules"]);
+                f.git(&[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "160000",
+                    oid.trim_end(),
+                    "x",
+                ]);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Selection {
+    Git,
+    Common,
+    Top,
+    Hooks,
+    HooksSetting,
+    Child(&'static str),
+}
+
+/// The context identifies the comparison run. This instrument is plain
+/// Git on the independent copy after the gitlink edit.
+pub struct ActivationControl<C> {
+    case: Activation,
+    context: C,
+    fixture: Fixture,
+    plan: super::ObservationPlan<(C, Activation), Selection>,
+}
+
+impl Activation {
+    pub fn control<C: Copy + Eq + std::fmt::Debug>(self, context: C) -> ActivationControl<C> {
+        use Selection::*;
+        let fixture = self.prepare();
+        let top = fixture.repo.join(self.destination());
+        let queries = [
+            Git,
+            Common,
+            Top,
+            Hooks,
+            HooksSetting,
+            Child("post-checkout"),
+        ];
+        let keys = queries
+            .into_iter()
+            .map(|question| super::ObservationKey {
+                layout: self.layout(),
+                context: (context, self),
+                start: top.clone().into_os_string(),
+                question,
+            })
+            .collect();
+        ActivationControl {
+            case: self,
+            context,
+            fixture,
+            plan: super::ObservationPlan::freeze(keys),
+        }
+    }
+}
+
+impl<C: Copy + Eq + std::fmt::Debug> ActivationControl<C> {
+    fn activate(&self) -> std::path::PathBuf {
+        use std::os::unix::fs::MetadataExt;
+        let f = &self.fixture;
+        let case = self.case;
+        let top = f.repo.join(case.destination());
+        let store = f
+            .repo
+            .join(".git/modules")
+            .join(if case == Activation::Add { "x" } else { "lib" });
+        let identity = || {
+            let meta = store.symlink_metadata().unwrap();
+            assert!(meta.is_dir());
+            (meta.dev(), meta.ino())
+        };
+        let retained = (case != Activation::Add).then(identity);
+        case.edit(f);
+        if let Some(id) = retained {
+            assert_eq!(identity(), id);
+        } else {
+            assert!(!store.try_exists().unwrap());
+            assert!(!top.try_exists().unwrap());
+        }
+        f.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "--",
+            case.destination(),
+        ]);
+        if let Some(id) = retained {
+            assert_eq!(identity(), id);
+        }
+        store
+    }
+
+    pub fn check(mut self) {
+        use std::os::unix::fs::MetadataExt;
+        use Selection::*;
+        let store = self.activate();
+        let f = &self.fixture;
+        let case = self.case;
+        let top = f.repo.join(case.destination());
+        let mut observe = |question| {
+            self.plan.observe(super::ObservationKey {
+                layout: case.layout(),
+                context: (self.context, case),
+                start: top.clone().into_os_string(),
+                question,
+            })
+        };
+        for (question, arg, destination) in [
+            (Git, "--git-dir", &store),
+            (Common, "--git-common-dir", &store),
+            (Top, "--show-toplevel", &top),
+        ] {
+            let answer = f.run(&top, &["rev-parse", "--path-format=absolute", arg]);
+            observe(question);
+            assert_eq!(answer, format!("{}\n", destination.display()));
+        }
+        let answer = f.run(
+            &top,
+            &["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+        );
+        observe(Hooks);
+        let hooks = top.join(case.hooks());
+        assert_eq!(answer, format!("{}\n", hooks.display()));
+        let (scope, origin) = match case {
+            Activation::MoveOwn => ("local", store.join("config")),
+            Activation::Add | Activation::MoveGlobal => ("global", f.root.join("home/.gitconfig")),
+        };
+        let rows = f.run(
+            &top,
+            &[
+                "config",
+                "--show-origin",
+                "--show-scope",
+                "--get-all",
+                "core.hooksPath",
+            ],
+        );
+        observe(HooksSetting);
+        assert_eq!(
+            rows,
+            format!("{scope}\tfile:{}\t{}\n", origin.display(), case.hooks())
+        );
+        assert_eq!(origin.canonicalize().unwrap(), origin);
+        let child = "post-checkout";
+        let path = Path::new(answer.trim_end()).join(child);
+        let meta = path.symlink_metadata().unwrap();
+        observe(Child(child));
+        assert!(meta.is_file());
+        assert_eq!(meta.mode() & 0o7777, 0o644);
+        let expected = match case {
+            Activation::Add => "fetched\n",
+            Activation::MoveGlobal | Activation::MoveOwn => {
+                assert_eq!(
+                    fs::read(f.repo.join("lib").join(case.hooks()).join(child)).unwrap(),
+                    b"original\n"
+                );
+                "moved\n"
+            }
+        };
+        assert_eq!(fs::read(path).unwrap(), expected.as_bytes());
+        self.plan.finish();
+    }
+}
+
+#[test]
+fn activation_selects_the_entry_under_the_actual_module_top() {
+    for case in [Activation::MoveGlobal, Activation::MoveOwn, Activation::Add] {
+        case.control(()).check();
+    }
+}

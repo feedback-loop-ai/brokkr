@@ -419,3 +419,43 @@ pub(super) fn special(path: &Path, kind: Special) {
         }
     }
 }
+
+/// DD27 scenario 3. These are inputs to the pure report comparison.
+/// A repository with intentionally broken discovery cannot supply them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DestinationPair {
+    pub config: &'static str,
+    pub alternate: &'static str,
+    pub first_missing: &'static str,
+}
+
+impl DestinationPair {
+    pub const CASES: [Self; 3] = [
+        Self {
+            config: "a.cfg",
+            alternate: "z-store",
+            first_missing: "a.cfg",
+        },
+        Self {
+            config: "z.cfg",
+            alternate: "a-store",
+            first_missing: "a-store",
+        },
+        Self {
+            config: "same",
+            alternate: "same",
+            first_missing: "same",
+        },
+    ];
+}
+
+#[test]
+fn destination_pairs_cover_both_path_orders_and_a_tie() {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    let orders = DestinationPair::CASES.map(|pair| {
+        assert_eq!(pair.first_missing, pair.config.min(pair.alternate));
+        pair.config.cmp(pair.alternate)
+    });
+    assert_eq!(orders, [Less, Greater, Equal]);
+}

@@ -6,9 +6,10 @@ mod ordinary;
 mod refused;
 mod routes;
 
-pub use ordinary::{Hooks, Ordinary, Store};
+pub use ordinary::{Activation, Hooks, Ordinary, Store};
 pub use refused::{
-    Bare, CommandValue, Encoding, Entry, Main, Refusal, Setting, Special, Template, Variable,
+    Bare, CommandValue, DestinationPair, Encoding, Entry, Main, Refusal, Setting, Special,
+    Template, Variable,
 };
 pub use routes::{
     CopyTemplate, Environment, Held, Include, Intermediate, ModuleRoute, NestedKind, RelativeFile,
@@ -76,7 +77,18 @@ impl Fixture {
     }
 
     pub fn command(&self, cwd: &Path) -> Command {
+        use std::os::unix::process::CommandExt;
+
         let mut git = Command::new(&self.program);
+        // Keep template and checkout copies at the planned permissions
+        // without changing the concurrent test runner's mask.
+        // SAFETY: the child calls only the async-signal-safe umask.
+        unsafe {
+            git.pre_exec(|| {
+                libc::umask(0o022);
+                Ok(())
+            });
+        }
         git.current_dir(cwd).env_clear().envs(&self.env);
         git
     }
@@ -532,5 +544,124 @@ fn budget_inputs_count_real_entries_and_declared_missing_locations() {
             .trim_end(),
             name(&f.root.join("tpl"))
         );
+    }
+}
+
+/// A single copy, revision, instrument and phase own each plan. Callers
+/// supply their typed context and operation. The position in the frozen
+/// list is the occurrence, including when a question repeats verbatim.
+/// Use OsString because Path equality can conceal a changed spelling.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ObservationKey<C, Q> {
+    pub context: C,
+    pub layout: Layout,
+    pub start: OsString,
+    pub question: Q,
+}
+
+pub struct ObservationPlan<C, Q> {
+    expected: std::vec::IntoIter<ObservationKey<C, Q>>,
+    occurrence: usize,
+}
+
+impl<C: std::fmt::Debug + Eq, Q: std::fmt::Debug + Eq> ObservationPlan<C, Q> {
+    pub fn freeze(keys: Vec<ObservationKey<C, Q>>) -> Self {
+        assert!(!keys.is_empty());
+        for key in &keys {
+            assert!(Path::new(&key.start).is_absolute(), "{key:?}");
+        }
+        Self {
+            expected: keys.into_iter(),
+            occurrence: 0,
+        }
+    }
+
+    pub fn observe(&mut self, actual: ObservationKey<C, Q>) {
+        self.occurrence += 1;
+        assert_eq!(
+            self.expected.next(),
+            Some(actual),
+            "observation {}",
+            self.occurrence
+        );
+    }
+
+    pub fn finish(mut self) {
+        assert_eq!(
+            self.expected.next(),
+            None,
+            "after observation {}",
+            self.occurrence
+        );
+    }
+}
+
+/// DD27 scenario 5. Decide from directory entry bytes first. In
+/// particular two names of the same inode are two occupied entries.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Occupancy {
+    Absent,
+    Occupied,
+    Alias,
+}
+
+impl Fixture {
+    /// The caller plans the three creation kinds per absent spelling.
+    /// This read-only control never follows a discovery entry itself.
+    pub fn discovery_names(&self, parent: &Path) -> [Occupancy; 2] {
+        use std::os::unix::fs::MetadataExt;
+
+        assert!(parent.starts_with(&self.root));
+        assert_eq!(
+            parent.canonicalize().unwrap().as_os_str(),
+            parent.as_os_str()
+        );
+        let names = [".git", ".GIT"];
+        let entries = parent
+            .read_dir()
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>();
+        let lookup = names.map(|name| match parent.join(name).symlink_metadata() {
+            Ok(meta) => Some((meta.dev(), meta.ino())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("lookup at {parent:?}/{name}: {e}"),
+        });
+        let exact = names.map(|name| entries.iter().any(|entry| entry == name));
+        [0, 1].map(|i| match (exact[i], lookup[i]) {
+            (true, Some(_)) => Occupancy::Occupied,
+            (false, None) => Occupancy::Absent,
+            (false, Some(id)) => {
+                let other = 1 - i;
+                assert!(exact[other], "unaccounted alias at {parent:?}");
+                assert_eq!(lookup[other], Some(id));
+                Occupancy::Alias
+            }
+            (true, None) => panic!("missing listed entry at {parent:?}"),
+        })
+    }
+}
+
+#[test]
+fn discovery_names_distinguish_absence_aliases_and_existing_entries() {
+    use Occupancy::*;
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let child = f.repo.join("src");
+    assert_eq!(f.discovery_names(&child), [Absent, Absent]);
+
+    // Establish the volume's rule independently with a third spelling.
+    let git = f.repo.join(".git");
+    let folding = f.repo.join(".Git").try_exists().unwrap();
+    let second = if folding { Alias } else { Absent };
+    assert_eq!(f.discovery_names(&f.repo), [Occupied, second]);
+    link("missing", child.join(".git"));
+    assert_eq!(f.discovery_names(&child), [Occupied, second]);
+    assert!(git.is_dir());
+
+    if !folding {
+        fs::remove_file(child.join(".git")).unwrap();
+        write(child.join(".git"), "one");
+        fs::hard_link(child.join(".git"), child.join(".GIT")).unwrap();
+        assert_eq!(f.discovery_names(&child), [Occupied, Occupied]);
     }
 }
