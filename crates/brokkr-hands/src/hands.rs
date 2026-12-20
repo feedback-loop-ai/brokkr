@@ -66,6 +66,8 @@ pub use container::{
     ContainerHandsPolicy,
 };
 pub use evidence::UNPROTECTED_EVIDENCE;
+#[cfg(any(test, feature = "test-support"))]
+pub use git::corpus;
 use git::git_identity;
 #[cfg(test)]
 use git::parse_git_dirs;

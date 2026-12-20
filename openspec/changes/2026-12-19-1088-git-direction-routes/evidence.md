@@ -9,11 +9,396 @@ reported `git: 'lfs' is not a git command`. Real filter observations
 remain pending. `cargo metadata --locked --offline --format-version 1`
 exited 0.
 
+Group 1 checkpoint checks were `cargo fmt --all -- --check` (exit 0),
+`bash quality/ratchet.sh files` (file size holds) and
+`cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`
+(finished). Earlier focused clippy runs reported non_octal_unix_permissions
+and too_many_lines (124/100). Both were corrected before this run.
+These are interim checks. Group 11 remains pending.
+
 ## Round-19 baseline
 
 `git diff --name-status d089a694b3 HEAD` at `8f01b456e9` listed only
 the seven added OpenSpec files. The original implementation is the
-local comparison base. Task 1.3 measurements are pending.
+local comparison base. Task 1.3 measurements are partial.
+
+### Local comparison subset
+
+At `c26ad87f7a`, with the gated Group 1 builders in the worktree,
+`git diff --stat d089a694b3 -- crates` showed only two lines in
+each hands module and one in the runtime manifest outside the new
+untracked corpus. No production code change is part of these results.
+The following commands ran temporary test modules with disposable
+homes on the Linux and Git version above.
+
+- P ran `cargo test --offline --locked -p brokkr-hands --lib -- r19_baseline --nocapture`.
+  It printed `hands::git::r19::r19_baseline ... ok`, one passed.
+  The child ran resolve, arm, optional write and verify with a combined
+  15-second timeout. The control process had an outer 180-second limit.
+- E ran `cargo test --offline --locked -p brokkr-runtime --lib -- r19_baseline --nocapture`.
+  It printed `engine::gate_head_tests::r19::r19_baseline ... ok`, one
+  passed. It imported `brokkr_hands::hands::corpus`, ran an unboxed
+  ContainsWork seat with a 30-second limit per drive, and checked a
+  separate launch signal and host contents.
+
+These are partial observations. Individual stage deadlines, full
+ordered controls for each instrument, replay, the implementation
+comparison and all boxed outcomes remain pending. F denotes the
+canonical disposable root of each copy. For ExternalMods R was
+`F/repo`. In the held cases R was `F/R`.
+
+| Fixture and attempted edit | P arm | P body and close | E launch, observed host edit and park |
+| --- | --- | --- | --- |
+| ExternalMods unchanged | Ok(()) | no write, Ok(()) | pending |
+| ExternalMods, move only R/mods from F/old to F/new | Ok(()) | link changed, DirectionChanged at F/old/lib | yes, link changed, GateChangedTree with direction_changed at F/old/lib |
+| Held lib, include | Ok(()) | written, Ok(()) | yes, written, no park |
+| Held lib, hook | Ok(()) | written, Ok(()) | yes, written, no park |
+| Held vendor/lib regular, include | Ok(()) | written, Ok(()) | yes, written, no park |
+| Held vendor/lib regular, hook | Ok(()) | written, Ok(()) | yes, written, no park |
+| Held vendor/lib linked, include | Io at R/.git/modules/vendor/lib/config | neither reached | yes, written, GateChangedTree with start_unreadable false and end_unreadable true |
+| Held vendor/lib linked, hook | Io at R/.git/modules/vendor/lib/config | neither reached | yes, written, GateChangedTree with start_unreadable false and end_unreadable true |
+
+P printed `NotADirectory`, `Not a directory (os error 20)` at both
+early stops. P's independent controls printed `controlled external clean old`
+and `controlled external move new`. From R/lib, Git selected F/old/lib
+then F/new/lib as both git and common directory, with the corresponding
+local fixture.observation from each config and unchanged gitfile.
+For each held module P printed `controlled held` for clean, include
+and hook runs. The initially absent hook became a 0644 file with
+`new inert entry` and a newline, or the tracked tools/x.cfg value
+changed from held to changed. Independent `git submodule update --init`
+retained the module directory's device and inode. Checks matched the
+module top, store, R/H, and local hooks, include and fixture rows in
+that order. The linked config had the same spelled origin under the
+module directory.
+
+Earlier probe iterations stopped on the wrong expected row order
+(hooks preceded the include), a 0664 file (mode 33204 versus 33188)
+and the literal spelling `R/../new` versus `F/new`. The reruns above
+used the observed order, explicit 0644 or umask 022 and exact absolute
+link text. An exploratory external gitfile rewrite returned
+`DirectionChanged` at F/old/lib. CC4's distinct initialized module
+rewrite remains pending.
+
+### Inventory probe on the round-19 implementation
+
+`cargo test --offline --locked -p brokkr-hands --lib -- r19_baseline --nocapture`
+ran the temporary `hands::git::r19::r19_baseline` inventory probe.
+It emitted 173 PROBE lines and reported one passing harness test.
+Each case used its fixture environment, an eight-second outer timeout
+and a fresh process for GitPins::resolve with Namespace trust,
+is_repository, arm_direction and verify_entry. The first attempt
+failed to find the timeout program under MissingGit's empty search
+path. The rerun located the supervising program independently.
+
+In this table `clean` means exactly `repo=true arm=Ok(()) close=Ok(())`
+(150 cases). A false repository flag means no repository was pinned.
+Exit 124 is a timeout. The stage at expiry is unknown. Results below
+describe the probe only, with individual controls still pending.
+
+The Module case copied the module store beneath objects, updated
+the copy's worktree and inert value, added mods and rewrote lib/.git
+(CC4). The WorktreeLink, ConfiguredHooks, DefaultHooks, LinkedHooks
+and TemplateLink cases moved w, .hk, .hk2, .hk3 and tl respectively
+and checked the new link text. All other cases had no body edit in
+this invocation. The separate ExternalMods and Held edits are above.
+
+| Layout | Observed pin outcome |
+| --- | --- |
+| `Ordinary(Plain)` | `clean` |
+| `Ordinary(Module)` | `repo=true arm=Ok(()) close=Err(DirectionChanged { path: "F/R/lib/.git" })` |
+| `Ordinary(ManyModules)` | `clean` |
+| `Ordinary(Uninitialized)` | `clean` |
+| `Ordinary(OutsideWorktree)` | `clean` |
+| `Ordinary(Linked)` | `clean` |
+| `Ordinary(LinkedModule)` | `clean` |
+| `Ordinary(Shallow)` | `clean` |
+| `Ordinary(Lfs { seeded: false })` | `clean` |
+| `Ordinary(Lfs { seeded: true })` | `clean` |
+| `Ordinary(Shared(NewWorkdir))` | `repo=true arm=DirectionManifestTooLarge { path: "F/wd/.git/objects/97/c7dbde01ca62f85e03e78a9e6110cb0d72c4ca", limit: 512 }` |
+| `Ordinary(Shared(Classic))` | `repo=true arm=DirectionManifestTooLarge { path: "F/wd/.git/objects/95/3b8e4a08e007dd8eabfec3f55ad70efc66fd43", limit: 512 }` |
+| `Ordinary(Shared(Current))` | `repo=true arm=DirectionManifestTooLarge { path: "F/.repo/projects/project.git/objects/97", limit: 512 }` |
+| `Ordinary(Hooks(ExternalLink))` | `clean` |
+| `Ordinary(Hooks(TrackedLink))` | `clean` |
+| `Ordinary(Hooks(Absolute))` | `clean` |
+| `Ordinary(Hooks(Relative))` | `clean` |
+| `Route(Held { module: Lib, hook: false })` | `clean` |
+| `Route(Held { module: Lib, hook: true })` | `clean` |
+| `Route(Held { module: Vendor, hook: false })` | `clean` |
+| `Route(Held { module: Vendor, hook: true })` | `clean` |
+| `Route(Held { module: LinkedVendor, hook: false })` | `repo=true arm=Io { path: "F/R/.git/modules/vendor/lib/config", kind: NotADirectory, detail: "Not a directory (os error 20)" }` |
+| `Route(Held { module: LinkedVendor, hook: true })` | `repo=true arm=Io { path: "F/R/.git/modules/vendor/lib/config", kind: NotADirectory, detail: "Not a directory (os error 20)" }` |
+| `Route(ExternalMods)` | `clean` |
+| `Route(NestedKind(Nested))` | `clean` |
+| `Route(NestedKind(ExternalNested))` | `clean` |
+| `Route(NestedKind(ExternalObjects))` | `clean` |
+| `Route(NestedKind(UnderObjects))` | `clean` |
+| `Route(NestedKind(IgnoredLink))` | `clean` |
+| `Route(NestedKind(IgnoredCommon))` | `clean` |
+| `Route(Separate)` | `clean` |
+| `Route(BareLinked)` | `clean` |
+| `Route(ModuleRoute(OperatedModule))` | `clean` |
+| `Route(ModuleRoute(WorktreeLink))` | `clean` |
+| `Route(ModuleRoute(ModulesLink))` | `clean` |
+| `Route(InfoLink)` | `clean` |
+| `Route(Intermediate(ConfiguredHooks))` | `clean` |
+| `Route(Intermediate(DefaultHooks))` | `repo=true arm=Ok(()) close=Err(DirectionChanged { path: "F/R/.git/hooks" })` |
+| `Route(Intermediate(LinkedHooks))` | `repo=true arm=Ok(()) close=Err(DirectionChanged { path: "F/R/.git/hooks" })` |
+| `Route(Intermediate(TemplateLink))` | `clean` |
+| `Route(Include(TrackedInclude))` | `clean` |
+| `Route(Include(IncludeLink))` | `clean` |
+| `Route(Include(Conditional))` | `clean` |
+| `Route(Include(Optional))` | `clean` |
+| `Route(Reference)` | `clean` |
+| `Route(SplitIndex)` | `clean` |
+| `Route(Environment(Global))` | `clean` |
+| `Route(Environment(GlobalLink))` | `clean` |
+| `Route(Environment(GlobalNull))` | `clean` |
+| `Route(Environment(Command))` | `clean` |
+| `Route(Environment(SystemAbsent))` | `clean` |
+| `Route(Environment(SystemNull))` | `clean` |
+| `Route(Environment(HomeTilde))` | `clean` |
+| `Route(Environment(Unreadable))` | `clean` |
+| `Route(BareTemplate)` | `clean` |
+| `Route(EmptyTemplate)` | `clean` |
+| `Route(CopyTemplate(Template))` | `clean` |
+| `Route(CopyTemplate(TemplateTree))` | `clean` |
+| `Route(CopyTemplate(TemplateInclude))` | `clean` |
+| `Route(CopyTemplate(TemplateWorktree))` | `clean` |
+| `Route(SparseRestored { update: false })` | `clean` |
+| `Route(SparseRestored { update: true })` | `clean` |
+| `Route(IncludedExtension)` | `clean` |
+| `Route(Stale { sibling: false })` | `clean` |
+| `Route(Stale { sibling: true })` | `clean` |
+| `Route(Relative { added: false })` | `clean` |
+| `Route(Relative { added: true })` | `clean` |
+| `Route(DirectoryLinks)` | `clean` |
+| `Refusal(Entry(EmptyDir))` | `clean` |
+| `Refusal(Entry(EmptyFile))` | `clean` |
+| `Refusal(Entry(Invalid))` | `clean` |
+| `Refusal(Entry(Missing))` | `clean` |
+| `Refusal(Entry(Loop))` | `repo=true arm=Io { path: "F/R/vendor/bad/.git", kind: FilesystemLoop, detail: "Too many levels of symbolic links (os error 40)" }` |
+| `Refusal(Entry(Fifo))` | `clean` |
+| `Refusal(Entry(MissingHead))` | `clean` |
+| `Refusal(Alias)` | `clean` |
+| `Refusal(Bare(Root))` | `repo=false arm=Ok(()) close=Ok(())` |
+| `Refusal(Bare(Below))` | `repo=false arm=Ok(()) close=Ok(())` |
+| `Refusal(Bare(Between))` | `repo=false arm=Ok(()) close=Ok(())` |
+| `Refusal(Bare(Walked))` | `clean` |
+| `Refusal(Bare(Competing))` | `clean` |
+| `Refusal(WrongTop)` | `clean` |
+| `Refusal(Main(Inside))` | `clean` |
+| `Refusal(Main(Separate))` | `clean` |
+| `Refusal(Main(Configured))` | `clean` |
+| `Refusal(InnerGitfile)` | `clean` |
+| `Refusal(InnerCommon)` | `clean` |
+| `Refusal(WalkedLink)` | `clean` |
+| `Refusal(WalkedCommon)` | `clean` |
+| `Refusal(Variable(GitDir))` | `clean` |
+| `Refusal(Variable(EmptyDir))` | `clean` |
+| `Refusal(Variable(WorkTree))` | `clean` |
+| `Refusal(Variable(CommonDir))` | `clean` |
+| `Refusal(Variable(Objects))` | `clean` |
+| `Refusal(Variable(Alternates))` | `clean` |
+| `Refusal(Variable(Template))` | `clean` |
+| `Refusal(Variable(Relative))` | `clean` |
+| `Refusal(Variable(Dot))` | `clean` |
+| `Refusal(Variable(Parent))` | `clean` |
+| `Refusal(Variable(Newline))` | `clean` |
+| `Refusal(Variable(Both))` | `resolve=PrimaryCommonDir { path: "F/R/.git/commondir" }` |
+| `Refusal(Setting(IncludePrefix))` | `clean` |
+| `Refusal(Setting(IncludeUser))` | `repo=false arm=Ok(()) close=Ok(())` |
+| `Refusal(Setting(IncludeMissingHome))` | `clean` |
+| `Refusal(Setting(InactiveUser))` | `clean` |
+| `Refusal(Setting(HooksPrefix))` | `clean` |
+| `Refusal(Setting(HooksUser))` | `clean` |
+| `Refusal(Setting(HooksOptional))` | `clean` |
+| `Refusal(Setting(HooksEmpty { effective: true }))` | `clean` |
+| `Refusal(Setting(HooksEmpty { effective: false }))` | `clean` |
+| `Refusal(Setting(RelativeTemplate))` | `clean` |
+| `Refusal(Setting(OptionalTemplate))` | `clean` |
+| `Refusal(Setting(GlobalRelativeHooks))` | `clean` |
+| `Refusal(Setting(HeldRelativeHooks))` | `clean` |
+| `Refusal(Template(Hooks))` | `clean` |
+| `Refusal(Template(Include))` | `clean` |
+| `Refusal(Template(Worktree))` | `clean` |
+| `Refusal(Template(HooksLink))` | `clean` |
+| `Refusal(Template(FileLink))` | `clean` |
+| `Refusal(Template(ObjectsLink))` | `clean` |
+| `Refusal(Template(Common))` | `clean` |
+| `Refusal(Template(Alternates))` | `clean` |
+| `Refusal(Template(Modules))` | `clean` |
+| `Refusal(Template(Worktrees))` | `clean` |
+| `Refusal(Command(Pairs, OptionalHooks))` | `clean` |
+| `Refusal(Command(Pairs, RelativeInclude { active: true }))` | `clean` |
+| `Refusal(Command(Pairs, RelativeInclude { active: false }))` | `clean` |
+| `Refusal(Command(Parameters, OptionalHooks))` | `clean` |
+| `Refusal(Command(Parameters, RelativeInclude { active: true }))` | `clean` |
+| `Refusal(Command(Parameters, RelativeInclude { active: false }))` | `clean` |
+| `Refusal(FileInclude { active: true, bare: true })` | `repo=false arm=Ok(()) close=Ok(())` |
+| `Refusal(FileInclude { active: true, bare: false })` | `repo=false arm=Ok(()) close=Ok(())` |
+| `Refusal(FileInclude { active: false, bare: true })` | `clean` |
+| `Refusal(FileInclude { active: false, bare: false })` | `clean` |
+| `Refusal(Special(Directory))` | `repo=false arm=Ok(()) close=Ok(())` |
+| `Refusal(Special(Socket))` | `repo=false arm=Ok(()) close=Ok(())` |
+| `Refusal(Special(Fifo))` | `exit status: 124` |
+| `Refusal(TruncatedIndex)` | `clean` |
+| `Refusal(UnknownExtension)` | `clean` |
+| `Refusal(MissingGit)` | `repo=false arm=Ok(()) close=Ok(())` |
+| `Refusal(FifoIndex)` | `exit status: 124` |
+| `Refusal(ModuleBudget)` | `repo=true arm=DirectionManifestTooLarge { path: "F/R/.git/modules/lib/info/entry-494", limit: 512 }` |
+| `Refusal(Sparse { held: true })` | `clean` |
+| `Refusal(Sparse { held: false })` | `clean` |
+| `Refusal(NestedExtension)` | `clean` |
+| `Refusal(Masked { linked: true })` | `clean` |
+| `Refusal(Masked { linked: false })` | `clean` |
+| `Route(RelativeFile(Gitfile))` | `clean` |
+| `Route(RelativeFile(Common))` | `resolve=PrimaryCommonDir { path: "F/R/.git/worktrees/linked/commondir" }` |
+| `Route(RelativeFile(Alternates))` | `clean` |
+| `Route(RelativeFile(Config))` | `clean` |
+| `Route(Registered { sibling: true })` | `clean` |
+| `Route(Registered { sibling: false })` | `clean` |
+| `Route(Converging)` | `clean` |
+| `Route(Inactive(Socket))` | `clean` |
+| `Route(Inactive(Fifo))` | `clean` |
+| `Route(Inactive(Directory))` | `clean` |
+| `Route(AbsentInclude)` | `clean` |
+| `Route(DanglingGlobal)` | `clean` |
+| `Route(IncludeLoop)` | `clean` |
+| `Route(SharedOrdering)` | `clean` |
+| `Route(HooksSubdir)` | `clean` |
+| `Route(HooksGenerated)` | `clean` |
+| `Route(FsMonitor)` | `clean` |
+| `Route(Component { common: false })` | `clean` |
+| `Route(Component { common: true })` | `clean` |
+| `Route(NestedClone)` | `clean` |
+| `Route(ModuleEmptyTemplate)` | `clean` |
+| `Route(PrimaryStoreLink)` | `clean` |
+| `Route(MissingGlobal)` | `clean` |
+| `Route(InsideHooks)` | `clean` |
+| `Route(Ipc(Socket))` | `clean` |
+| `Route(Ipc(Fifo))` | `clean` |
+
+### Independent Git controls for the moved routes and file includes
+
+P's scratch control invocation with `umask 022` printed ten checked
+link states and four checked file-include cases, one test passed.
+For .hk and .hk2 plain Git selected tools/hooks then evil/hooks.
+For .hk3 it selected tools3/hooks then evil3/hooks. Each post-commit
+was regular, 0644 and contained the respective directory name. The
+config bytes and any default hooks link text were unchanged. For tl,
+fresh init copies returned fixture.observation good then evil, with
+post-checkout absent then 0644 containing second and a newline.
+Without the explicit umask the initial copied-mode check failed with
+436 versus 420 (0664 versus 0644).
+
+For w the plain `git rev-parse --path-format=absolute --show-toplevel`
+answer from R/lib moved to R/alt/lib. In both combined and separate
+queries `--git-path hooks` still answered R/lib/.hk. The expected
+R/alt/lib/.hk answer failed. The relative core.hooksPath remained
+.hk. For the changed control only, P also ran
+`strace -f -yy -e trace=chdir,access,faccessat,faccessat2 git commit --allow-empty -m fixture`
+with the resolved Git program (bare program lookup in the isolated
+environment had failed). It showed chdir to R/alt/lib, then
+`access(".hk/post-commit", X_OK) = -1 EACCES` and Git's ignored hook
+hint. Exit was 0. The inert entries contained original and alternate
+respectively. This distinguishes the query answer from the commit's
+working directory. The module config and gitfile remained unchanged.
+
+For the bare and empty file includes the raw no-includes listing
+exited 0 with distinct NUL suffixes (path alone or path and newline).
+On inactive conditions discovery and both include-aware lists
+succeeded. On active conditions discovery exited 128 with empty stdout,
+and both lists exited 128 with partial output.
+
+### Quiet unboxed baseline
+
+The temporary runtime probe under E above ran
+`cargo test --offline --locked -p brokkr-runtime --lib -- r19_baseline --nocapture`
+with a quiet ContainsWork driver, one separate launch signal per
+case and an eight-second process timeout. It printed 100 PROBE lines,
+one passing harness test. The inventory above identifies the cases.
+This run took all 79 Refusal cases and all 21 Route cases of NestedKind,
+Environment, SparseRestored, IncludedExtension and RelativeFile.
+
+- Entry Loop, Bare Between, Variable Both, Setting IncludeUser, both
+  active FileInclude forms, Special Directory and Socket, and RelativeFile
+  Common launched and parked on GateChangedTree with start_unreadable
+  false and end_unreadable true.
+- ModuleBudget launched and parked on GateChangedTree with
+  direction_manifest_too_large at F/R/.git/modules/lib/info/entry-494.
+- Special Fifo and FifoIndex gave exit 124 with no launch signal observed
+  at expiry. No settlement was observed.
+- MissingGit also hid the test driver's shell. The first run reported
+  no launch, driver did not spawn, os error 2. A separate rerun of E
+  with just sh and sed available to the child reported launch and the
+  same unreadable park as the first group. This scratch rerun printed
+  an unused Route import warning.
+- The other 87 rows printed `launched=true reason=None parked=None`.
+
+### Build and argv probes on the round-19 implementation
+
+The same hands command ran scratch tests under
+`hands::namespace::workspace::tests::r19::r19_baseline` (12 PROBE
+lines) and `hands::namespace::workspace::private_common_tests::r19::r19_baseline`
+(two). Both reported one passed. Each build had a 15-second process
+limit. A first compile lacked the describe_mounts import (E0425).
+The first build pass lost the hands marker in the isolated child
+environment and ten builds stopped at LoopUnread with cause NotFound
+for the system block directory. The recorded rerun forwarded the
+seat's hands marker so the suite's allow_boxed_without_sysfs applied.
+
+The table reports describe_mounts arguments under the worktree and
+common directory or a build error. Bind and RO mean --bind-fd and
+--ro-bind-fd. They do not prove any mount took effect. No body was
+launched. G denotes F/R/.git and A denotes G/worktrees/linked.
+
+| Ordinary build fixture | Observed outcome or selected arguments |
+| --- | --- |
+| Plain, Masked primary | Bind F/R and G, tmpfs G/hooks, RO G/config |
+| LinkedModule | Bind F/linked and G, RO F/linked/.git, G/config, A/commondir and A/gitdir. Bind G/modules/lib, F/linked/lib and A/modules/lib. RO F/linked/lib/.git and config, info and hooks under both module stores |
+| Shared NewWorkdir and Classic | Unheld at F/wd/.git/config |
+| Shared Current | Bind F/wd and F/.repo/projects/project.git, tmpfs hooks and RO config and info in that store |
+| ExternalMods | NestedGitOutsideWorktree at F/old/lib |
+| ExternalNested | NestedGitOutsideWorktree at F/external |
+| ExternalObjects | Bind F/R/nested and its .git, RO config, info and hooks there |
+| IgnoredLink and WalkedLink | Bind F/R/nested and F/R/hidden, RO config, info and hooks under hidden |
+| Masked linked | Bind F/linked and G, RO F/linked/.git and G/config, tmpfs G/hooks, bind G/worktrees and A, RO A/commondir and A/gitdir |
+
+The private-common LinkedModule probe stopped at build after staging,
+with NestedGitOutsideWorktree at A/modules/lib. The module operation
+was never reached. Private-common Masked linked built with RO G/objects,
+F/linked/.git, A/HEAD, A/gitdir, A/commondir and masks at A/config and
+A/config.worktree, staged bind at A and tmpfs at A/hooks.
+
+### Linux baseline handoff
+
+At `d089a694b3`, tasks 7.4 and 7.7 own execution and 11.8 owns
+acceptance. Preserve separate host and in-box observations for each
+case, including any earlier stop.
+
+| Case | Linux CI result and run ID |
+| --- | --- |
+| MS3 census of conf and its include | pending |
+| MS3 census of newly active hooks | pending |
+| Nested link command and close | pending |
+| Private-common module build and operation | pending |
+| Container process settlement | pending |
+| Namespace PID settlement | pending |
+| External mods | pending |
+| Gitfile via x/y | pending |
+| Commondir via x/y | pending |
+| Module worktree via w | pending |
+| Configured hooks via .hk | pending |
+| Default hooks via .hk2 | pending |
+| Linked hooks via .hk3 | pending |
+| Template via tl | pending |
+| lib included file | pending |
+| lib new hook | pending |
+| vendor/lib regular included file | pending |
+| vendor/lib regular new hook | pending |
+| vendor/lib linked included file | pending |
+| vendor/lib linked new hook | pending |
 
 ## Binding
 
@@ -22,6 +407,11 @@ of decision 0071. Unobserved failures and restorations remain pending.
 
 | Test path | Compiling mutation | Command | Failing assertion | Restored result |
 | --- | --- | --- | --- | --- |
+| `hands::git::corpus::supported_layouts_are_git_checkouts` | In external(), replace ../mods/lib with ../missing/lib in the gitfile | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` | From repo/lib, rev-parse --absolute-git-dir returned Some(128), expected Some(0) | 1 passed, 0 failed |
+
+The first run with this mutation passed the top-level status test.
+Adding the independent module-directory query exposed the broken
+gitfile. Both runs compiled.
 
 ## CI
 

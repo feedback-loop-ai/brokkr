@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 
 use crate::process::spawned::output;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod corpus;
 mod direction;
 mod filter;
 mod nested;
