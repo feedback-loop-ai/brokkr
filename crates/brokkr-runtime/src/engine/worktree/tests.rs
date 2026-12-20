@@ -780,8 +780,10 @@ fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
         std::fs::write(bad_wt.join(".git"), bad).unwrap();
         assert!(matches!(
             expected_enclosing_git_dir(&bad_wt),
-            Err(SnapshotError::Pin(GitPinError::Refused { detail, .. }))
-                if detail == "malformed or unreadable .git gitfile"
+            Err(SnapshotError::Pin(GitPinError::UnresolvableEntry {
+                cause: brokkr_hands::hands::EntryCause::MalformedGitfile,
+                ..
+            }))
         ));
     }
     let regular_target = root.join("not-a-dir.txt");
@@ -793,16 +795,20 @@ fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
     .unwrap();
     assert!(matches!(
         expected_enclosing_git_dir(&bad_wt),
-        Err(SnapshotError::Pin(GitPinError::Refused { detail, .. }))
-            if detail == "gitfile target is not a directory"
+        Err(SnapshotError::Pin(GitPinError::UnresolvableEntry {
+            cause: brokkr_hands::hands::EntryCause::TargetNotDirectory,
+            ..
+        }))
     ));
     let broken_wt = root.join("broken-wt");
     std::fs::create_dir(&broken_wt).unwrap();
     std::fs::write(broken_wt.join(".git"), "gitdir: ../does-not-exist\n").unwrap();
     assert!(matches!(
         expected_enclosing_git_dir(&broken_wt),
-        Err(SnapshotError::Pin(GitPinError::Refused { detail, .. }))
-            if detail == "malformed or unreadable .git gitfile"
+        Err(SnapshotError::Pin(GitPinError::UnresolvableEntry {
+            cause: brokkr_hands::hands::EntryCause::MalformedGitfile,
+            ..
+        }))
     ));
 
     let fifo_wt = root.join("fifo-wt");
@@ -814,8 +820,10 @@ fn expected_enclosing_git_dir_covers_gitfiles_fifo_and_missing_targets() {
     assert!(mkfifo.success());
     assert!(matches!(
         expected_enclosing_git_dir(&fifo_wt),
-        Err(SnapshotError::Pin(GitPinError::Refused { detail, .. }))
-            if detail == "'.git' entry is neither a directory nor a regular gitfile"
+        Err(SnapshotError::Pin(GitPinError::UnresolvableEntry {
+            cause: brokkr_hands::hands::EntryCause::WrongKind,
+            ..
+        }))
     ));
 
     let missing_git = root.join("missing-git-dir");
@@ -1076,7 +1084,7 @@ fn adversarial_commondir_fsmonitor_layout_refuses_and_never_runs() {
     );
     let ro_err = git_dirs_for_ro_guard(&repo).unwrap_err();
     assert!(
-        matches!(ro_err, SnapshotError::Pin(GitPinError::PrimaryCommonDir { ref path }) if path == &dot_git.canonicalize().unwrap().join("commondir")),
+        matches!(ro_err, SnapshotError::Pin(GitPinError::PrimaryCommonDir { ref path }) if path.as_path() == dot_git.canonicalize().unwrap().join("commondir")),
         "expected PrimaryCommonDir, got {ro_err:?}"
     );
     assert!(
@@ -1406,7 +1414,7 @@ fn guard_pin_refusals_stay_typed_through_io_and_snapshot_errors() {
             io_error
                 .get_ref()
                 .and_then(|source| source.downcast_ref::<GitPinError>()),
-            Some(GitPinError::PrimaryCommonDir { path }) if *path == expected
+            Some(GitPinError::PrimaryCommonDir { path }) if path.as_path() == expected
         ),
         "expected typed pin error inside io::Error, got {io_error:?}"
     );
@@ -1439,7 +1447,7 @@ fn separate_git_dir_commondir_refuses_in_pinned_checkout_and_ro_guard() {
     let err = git_dirs_for_ro_guard(&repo).unwrap_err();
     let expected = sep.canonicalize().unwrap().join("commondir");
     assert!(
-        matches!(err, SnapshotError::Pin(GitPinError::PrimaryCommonDir { ref path }) if *path == expected),
+        matches!(err, SnapshotError::Pin(GitPinError::PrimaryCommonDir { ref path }) if path.as_path() == expected),
         "expected PrimaryCommonDir pin at {expected:?}, got {err:?}"
     );
 }

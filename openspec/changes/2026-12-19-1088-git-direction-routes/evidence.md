@@ -970,6 +970,39 @@ The first run with the external gitfile mutation passed the top-level status tes
 Adding the independent module-directory query exposed the broken
 gitfile. Both runs compiled.
 
+### Group 2 route and refusal checks
+
+R is `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::route`.
+F uses `hands::git::refusal` in the same command. Both ran with umask 022.
+
+| Test under hands::git | Compiling mutation | Command | Failing assertion | Restored |
+| --- | --- | --- | --- | --- |
+| `route::tests::canonical_locations_stop_at_the_entry_or_first_missing_name` | Require an earlier link before following any link | R | NotADirectory at alias | pass |
+| `route::tests::search_denial_stops_the_route_and_refuses_a_directory_read` | Accept Unreadable as absence | R | expected PermissionDenied at the unsearchable parent | pass |
+| `route::tests::forty_links_resolve_and_the_next_hop_fails_at_the_link` | Raise hop limit to 41 | R | reached 0 instead of ELOOP at 1 | pass |
+| `route::tests::file_values_start_beside_the_spelled_link` | Canonicalize read_by before computing its base | R | next instead of reader/next for Gitfile | pass |
+| `refusal::tests::snapshot_errors_keep_their_own_paths_and_causes` | Map NotRegularFile to SnapshotDirectory | F | SnapshotDirectory instead of SnapshotRegularFile | pass |
+| `refusal::tests::nested_loop_and_missing_head_refuse_at_the_entry` | Match EBADF in place of ELOOP | F | Io with FilesystemLoop instead of Arm(InvalidNestedEntry) | pass |
+
+The combined first R mutation also prevented the other two link tests
+from reaching the intended comparisons (0 vs 40 links and ELOOP at the
+file). Repeating with link following restored gave the two specific
+failures above. F gave two failed. Both commands exited 101.
+`cargo test --offline --locked -p brokkr-hands --lib -- hands::git::route hands::git::refusal`
+passed all six after restoration. The macOS /var/tmp assertion under
+the first mutation is pending until a CI run id exists.
+
+`cargo check --offline --locked -p brokkr-hands` first reported E0603
+(private GitPinError import in observe.rs). The first all-target workspace
+check reported E0308 in keep_refs/tests.rs (expected CanonicalPath,
+found PathBuf) and an unused DirectionEntry::Absent. After migration
+`cargo check --locked --offline --workspace --all-targets` finished.
+`cargo test --locked --offline -p brokkr-hands --lib -- hands::git --test-threads=4`
+gave 52 passed under umask 022.
+`cargo clippy --locked --offline -p brokkr-hands --all-targets --all-features -- -D warnings`
+finished, `bash quality/ratchet.sh files` reported file size holds,
+and `cargo fmt --all -- --check` and `git diff --check` gave no diff.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

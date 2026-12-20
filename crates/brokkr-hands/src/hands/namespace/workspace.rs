@@ -504,7 +504,9 @@ fn path_exists(path: &Path) -> std::io::Result<bool> {
 fn refuse_commondir_in_primary(dir: &Path) -> std::io::Result<()> {
     super::super::git::refuse_primary_commondir(dir).map_err(|err| match err {
         super::super::git::GitPinError::PrimaryCommonDir { path } => {
-            std::io::Error::other(GitArmRefusal::PrimaryCommonDir { path })
+            std::io::Error::other(GitArmRefusal::PrimaryCommonDir {
+                path: path.into_path(),
+            })
         }
         other => std::io::Error::other(other),
     })

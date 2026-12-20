@@ -5,15 +5,13 @@
 //! build trees Git itself does not descend into.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
-use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::direction::DIRECTION_FILE_BYTE_LIMIT;
+use super::route::{
+    destination, entry_io, gitfile_target, read_small_file, read_small_line, NextStepFile,
+};
 use super::{git_command_for, GitPinError, GitPinTrust, GitPins};
-use crate::hands::snapshot::{nested_git_paths, parse_gitfile_target};
+use crate::hands::snapshot::nested_git_paths;
 
 type Gitlinks = BTreeMap<Vec<u8>, Vec<u8>>;
 type TrackedPaths = BTreeSet<Vec<u8>>;
@@ -26,62 +24,23 @@ pub(in crate::hands) struct NestedGitDirs {
     pub(in crate::hands) common_dir: PathBuf,
 }
 
-fn entry_io(path: &Path, error: std::io::Error) -> GitPinError {
-    GitPinError::Io {
-        path: path.to_path_buf(),
-        kind: error.kind(),
-        detail: error.to_string(),
-    }
-}
-
-/// Read a small regular file, following a symlink, with `O_NONBLOCK` so a
-/// FIFO never blocks the walk. `None` when absent, not a regular file, or
-/// larger than the direction file cap.
-fn read_small_file(path: &Path) -> Result<Option<Vec<u8>>, GitPinError> {
-    let mut file = match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(entry_io(path, error)),
-    };
-    let meta = file.metadata().map_err(|error| entry_io(path, error))?;
-    if !meta.file_type().is_file() || meta.len() > DIRECTION_FILE_BYTE_LIMIT {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| entry_io(path, error))?;
-    Ok(Some(bytes))
-}
-
 /// The common directory a git directory's `commondir` file names, resolved
 /// relative to the git directory, or the git directory itself when there is
 /// none.
 pub(in crate::hands) fn resolve_commondir(git_dir: &Path) -> Result<PathBuf, GitPinError> {
-    let path = git_dir.join("commondir");
-    let Some(bytes) = read_small_file(&path)? else {
+    let spelling = git_dir.join("commondir");
+    let Some((path, _)) = destination(&spelling)? else {
         return Ok(git_dir.to_path_buf());
     };
-    let trimmed = bytes.trim_ascii();
-    let line = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
-    if line.is_empty() {
+    let Some(line) = read_small_line(&path)? else {
         return Ok(git_dir.to_path_buf());
-    }
-    let raw = PathBuf::from(OsStr::from_bytes(line));
-    let resolved = if raw.is_absolute() {
-        raw
-    } else {
-        git_dir.join(raw)
     };
-    match std::fs::canonicalize(&resolved) {
-        Ok(dir) if dir.is_dir() => Ok(dir),
-        Ok(_) => Ok(git_dir.to_path_buf()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(git_dir.to_path_buf()),
-        Err(error) => Err(entry_io(&resolved, error)),
-    }
+    let resolved = NextStepFile::Commondir.target(&spelling, &line);
+    Ok(directory(&resolved)?.unwrap_or_else(|| git_dir.to_path_buf()))
+}
+
+fn directory(path: &Path) -> Result<Option<PathBuf>, GitPinError> {
+    Ok(destination(path)?.and_then(|(path, kind)| kind.is_dir().then_some(path)))
 }
 
 /// Resolve a nested `.git` entry (a symlink, gitfile or directory) to the
@@ -90,27 +49,7 @@ pub(in crate::hands) fn resolve_commondir(git_dir: &Path) -> Result<PathBuf, Git
 pub(in crate::hands) fn resolve_nested_git(
     entry: &Path,
 ) -> Result<Option<NestedGitDirs>, GitPinError> {
-    let meta = match std::fs::metadata(entry) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(entry_io(entry, error)),
-    };
-    let git_dir = if meta.is_dir() {
-        std::fs::canonicalize(entry).map_err(|error| entry_io(entry, error))?
-    } else if meta.is_file() {
-        let Some(bytes) = read_small_file(entry)? else {
-            return Ok(None);
-        };
-        let Some(raw) = parse_gitfile_target(entry.parent().unwrap_or(entry), &bytes) else {
-            return Ok(None);
-        };
-        match std::fs::canonicalize(&raw) {
-            Ok(dir) if dir.is_dir() => dir,
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(entry_io(&raw, error)),
-        }
-    } else {
+    let Some(git_dir) = nested_dir(entry)? else {
         return Ok(None);
     };
     let common_dir = resolve_commondir(&git_dir)?;
@@ -118,6 +57,28 @@ pub(in crate::hands) fn resolve_nested_git(
         git_dir,
         common_dir,
     }))
+}
+
+pub(super) fn nested_dir(entry: &Path) -> Result<Option<PathBuf>, GitPinError> {
+    let Some((path, kind)) = destination(entry)? else {
+        return Ok(None);
+    };
+    if kind.is_dir() {
+        return Ok(Some(path));
+    }
+    if kind.is_file() {
+        if let Some(bytes) = read_small_file(&path)? {
+            return gitfile_dir(entry, &bytes);
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn gitfile_dir(entry: &Path, bytes: &[u8]) -> Result<Option<PathBuf>, GitPinError> {
+    match gitfile_target(entry, bytes) {
+        Some(raw) => directory(&raw),
+        None => Ok(None),
+    }
 }
 
 /// Whether `path` is a git directory: `HEAD` and `config` are regular files.
@@ -162,11 +123,9 @@ fn command_output(
     let pins = GitPins::from_dirs(worktree, Some(worktree), git_dir, common_dir);
     let mut command = git_command_for(&pins, trust);
     command.args(args);
-    let out = command.output().map_err(|error| GitPinError::Io {
-        path: worktree.to_path_buf(),
-        kind: error.kind(),
-        detail: error.to_string(),
-    })?;
+    let out = command
+        .output()
+        .map_err(|error| entry_io(worktree, error))?;
     if !out.status.success() {
         return Err(GitPinError::Refused {
             path: worktree.join(".git/index"),

@@ -1320,7 +1320,7 @@ mod bundle_tests {
             matches!(
                 err,
                 BundleError::Pin(brokkr_hands::hands::GitPinError::PrimaryCommonDir { ref path })
-                    if *path == expected
+                    if path.as_path() == expected
             ),
             "expected typed commondir pin refusal, got {err:?}"
         );

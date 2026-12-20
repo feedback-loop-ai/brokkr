@@ -803,7 +803,7 @@ fn verify_refuses_poisoned_commondir_and_never_runs_gpg_program() {
         matches!(
             &outcome,
             Err(AnchorError::Pin(GitPinError::PrimaryCommonDir { path }))
-                if *path == expected
+                if path.as_path() == expected
         ),
         "expected typed commondir pin refusal, got {outcome:?}"
     );
@@ -820,7 +820,7 @@ fn verify_refuses_poisoned_commondir_and_never_runs_gpg_program() {
             spawn_error
                 .get_ref()
                 .and_then(|source| source.downcast_ref::<brokkr_hands::hands::GitPinError>()),
-            Some(GitPinError::PrimaryCommonDir { path }) if *path == expected
+            Some(GitPinError::PrimaryCommonDir { path }) if path.as_path() == expected
         ),
         "expected typed pin error inside io::Error, got {spawn_error:?}"
     );

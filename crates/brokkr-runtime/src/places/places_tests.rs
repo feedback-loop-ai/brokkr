@@ -1653,8 +1653,8 @@ fn git_ignored_refuses_unclassifiable_git_entry_and_poisoned_commondir() {
         matches!(
             outcome,
             Err(crate::places::SkipError::Pin(
-                brokkr_hands::hands::GitPinError::Refused { ref path, .. }
-            )) if *path == expected
+                brokkr_hands::hands::GitPinError::UnresolvableEntry { ref path, cause: brokkr_hands::hands::EntryCause::WrongKind }
+            )) if path.as_path() == expected
         ),
         "expected typed FIFO pin refusal, got {outcome:?}"
     );

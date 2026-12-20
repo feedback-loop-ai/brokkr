@@ -18,6 +18,7 @@ use super::{
     read_regular_file_with_mode, sha256_slice, sorted_dir_names, EntryDigest, SnapshotError,
     SnapshotKey, PERM_MODE_MASK,
 };
+use crate::hands::git::route::{parse_gitfile_target, strip_line_ending};
 
 /// Maximum number of symbolic-ref hops followed before failing closed on a
 /// cycle or excessive indirection depth (#1570).
@@ -326,30 +327,6 @@ fn snapshot_resolved_git_dir(
     } else {
         snapshot_primary_git_dir(git_dir, entries)
     }
-}
-
-fn strip_line_ending(mut bytes: &[u8]) -> &[u8] {
-    while let Some(&b'\n' | &b'\r') = bytes.last() {
-        bytes = &bytes[..bytes.len() - 1];
-    }
-    bytes
-}
-
-/// Parse a `.git` gitfile's `gitdir: <path>` target bytes relative to `base`,
-/// stripping trailing CR/LF bytes without touching the filesystem (decision
-/// 0071 ruling 5). Callers apply their own filesystem checks (existence,
-/// `is_dir`, or canonicalization).
-pub fn parse_gitfile_target(base: &Path, bytes: &[u8]) -> Option<PathBuf> {
-    let target = strip_line_ending(bytes).strip_prefix(b"gitdir: ")?;
-    if target.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(OsStr::from_bytes(target));
-    Some(if path.is_absolute() {
-        path
-    } else {
-        base.join(path)
-    })
 }
 
 pub(super) fn parse_gitdir_bytes(workdir: &Path, bytes: &[u8]) -> Option<PathBuf> {

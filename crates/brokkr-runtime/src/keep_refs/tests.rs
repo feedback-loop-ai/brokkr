@@ -471,7 +471,7 @@ fn keep_refs_refuses_poisoned_commondir_and_never_runs_gpg_program() {
             &outcome,
             Err(KeepRefsError::Pin(
                 brokkr_hands::hands::GitPinError::PrimaryCommonDir { path }
-            )) if *path == expected
+            )) if path.as_path() == expected
         ),
         "expected typed commondir pin refusal, got {outcome:?}"
     );

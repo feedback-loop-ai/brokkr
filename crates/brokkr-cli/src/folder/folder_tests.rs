@@ -665,9 +665,8 @@ fn a_repository_git_cannot_list_refuses_the_moves() {
     assert!(
         matches!(
             refusal,
-            FolderError::Pin(brokkr_hands::hands::GitPinError::Refused { ref path, ref detail })
-                if *path == root.join(".git")
-                    && detail == "malformed or unreadable .git gitfile"
+            FolderError::Pin(brokkr_hands::hands::GitPinError::UnresolvableEntry { ref path, cause: brokkr_hands::hands::EntryCause::MalformedGitfile })
+                if path.as_path() == root.join(".git")
         ),
         "{refusal:?}"
     );
@@ -694,7 +693,7 @@ fn a_repository_pin_refusal_refuses_the_moves() {
         matches!(
             refusal,
             FolderError::Pin(brokkr_hands::hands::GitPinError::PrimaryCommonDir { ref path })
-                if *path == root.join(".git/commondir")
+                if path.as_path() == root.join(".git/commondir")
         ),
         "{refusal:?}"
     );
