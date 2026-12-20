@@ -48,10 +48,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::nested::observe_worktree_git;
-use super::pins::{GitPinError, GitPinTrust};
+use super::route::{gitfile_target, read_small_file, read_small_line, NextStepFile};
+use super::{ArmRefusal, GitPinError, GitPinTrust};
 #[cfg(test)]
 use observe::MetadataReader;
-use observe::{read_small_file, read_small_line, DirectionEntry, Observer};
+use observe::{DirectionEntry, Observer};
 
 pub(in crate::hands) use observe::DIRECTION_FILE_BYTE_LIMIT;
 #[cfg(test)]
@@ -127,7 +128,11 @@ impl DirectionManifest {
         let watch = match worktree {
             Some(worktree) => {
                 let observed = observe_worktree_git(worktree, git_dir, common_dir, trust)?;
-                observer.observe_nested(worktree, &roots, &observed.nested_git)?;
+                if let Some(path) =
+                    observer.observe_nested(worktree, &roots, &observed.nested_git)?
+                {
+                    return Err(ArmRefusal::InvalidNestedEntry { path }.into());
+                }
                 gitlinks = observed.gitlinks.clone();
                 Some(watch_of(
                     worktree,
@@ -158,7 +163,15 @@ impl DirectionManifest {
                 watch.trust,
             ) {
                 Ok(observed) => {
-                    observer.observe_nested(&watch.worktree, &self.roots, &observed.nested_git)?;
+                    if let Some(path) = observer.observe_nested(
+                        &watch.worktree,
+                        &self.roots,
+                        &observed.nested_git,
+                    )? {
+                        return Err(GitPinError::DirectionChanged {
+                            path: path.into_path(),
+                        });
+                    }
                     let watch_now = Some(watch_of(
                         &watch.worktree,
                         &watch.git_dir,
@@ -199,7 +212,11 @@ impl DirectionManifest {
                 path,
                 kind: std::io::ErrorKind::NotFound,
                 ..
-            }) => return Err(GitPinError::DirectionChanged { path }),
+            }) => {
+                return Err(GitPinError::DirectionChanged {
+                    path: path.into_path(),
+                })
+            }
             Err(error) => return Err(error),
         };
         for (path, before) in &self.entries {
@@ -317,11 +334,7 @@ impl DirectionManifest {
         let Some(common) = read_small_line(&commondir_path)? else {
             return Ok(false);
         };
-        let common_target = if Path::new(OsStr::from_bytes(&common)).is_absolute() {
-            PathBuf::from(OsStr::from_bytes(&common))
-        } else {
-            admin.join(OsStr::from_bytes(&common))
-        };
+        let common_target = NextStepFile::Commondir.target(&commondir_path, &common);
         let Ok(common_target) = std::fs::canonicalize(common_target) else {
             return Ok(false);
         };
@@ -335,18 +348,11 @@ impl DirectionManifest {
         let Some(gitdir) = read_small_line(&gitdir_path)? else {
             return Ok(false);
         };
-        let gitfile = if Path::new(OsStr::from_bytes(&gitdir)).is_absolute() {
-            PathBuf::from(OsStr::from_bytes(&gitdir))
-        } else {
-            admin.join(OsStr::from_bytes(&gitdir))
-        };
+        let gitfile = NextStepFile::AdminGitdir.target(&gitdir_path, &gitdir);
         let Some(bytes) = read_small_file(&gitfile)? else {
             return Ok(false);
         };
-        let Some(target) = crate::hands::snapshot::parse_gitfile_target(
-            gitfile.parent().unwrap_or(&gitfile),
-            &bytes,
-        ) else {
+        let Some(target) = gitfile_target(&gitfile, &bytes) else {
             return Ok(false);
         };
         Ok(std::fs::canonicalize(target)

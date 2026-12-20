@@ -74,8 +74,8 @@ use git::parse_git_dirs;
 pub use git::{
     classify_content_filters, expected_git_dirs, git_command_for, git_facts, git_facts_for,
     has_git_entry, has_local_git, parse_git_directory, refuse_primary_commondir,
-    safe_directory_value, worktree_config_enabled, ContentFilterCheck, GitFacts, GitPinError,
-    GitPinTrust, GitPins,
+    safe_directory_value, worktree_config_enabled, ArmRefusal, CanonicalPath, ContentFilterCheck,
+    EntryCause, GitFacts, GitPinError, GitPinTrust, GitPins,
 };
 pub use snapshot::{
     parse_gitfile_target, snapshot_workspace, snapshot_workspace_excluding,

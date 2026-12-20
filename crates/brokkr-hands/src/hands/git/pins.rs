@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::direction::DirectionManifest;
+use super::refusal::{EntryCause, GitPinError};
+use super::route::{entry_io, gitfile_target, read_small_line, CanonicalPath, NextStepFile};
 use crate::hands::HandsBoundary;
 
 /// Which deployment boundary's ownership and `safe.directory` rules apply
@@ -33,33 +35,6 @@ impl From<HandsBoundary> for GitPinTrust {
             HandsBoundary::Container => Self::Container,
         }
     }
-}
-
-/// Why an engine Git invocation was refused before running.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum GitPinError {
-    #[error("primary git directory carries a commondir file at '{}'", .path.display())]
-    PrimaryCommonDir { path: PathBuf },
-    #[error("git repository pin refused at '{}': {detail}", .path.display())]
-    Refused { path: PathBuf, detail: String },
-    #[error("git repository pin I/O failure at '{}': {detail}", .path.display())]
-    Io {
-        path: PathBuf,
-        kind: std::io::ErrorKind,
-        detail: String,
-    },
-    #[error("checkout git entry changed since it was pinned at '{}'", .path.display())]
-    EntryChanged { path: PathBuf },
-    #[error("git direction entry changed since it was pinned at '{}'", .path.display())]
-    DirectionChanged { path: PathBuf },
-    #[error("a nearer .git entry appeared since the checkout was pinned at '{}'", .path.display())]
-    NearerGit { path: PathBuf },
-    #[error("git direction manifest at '{}' exceeds {} entries", .path.display(), .limit)]
-    DirectionManifestTooLarge { path: PathBuf, limit: usize },
-    #[error("git direction entry at '{}' exceeds {} bytes", .path.display(), .limit)]
-    DirectionEntryTooLarge { path: PathBuf, limit: usize },
-    #[error("git direction manifest at '{}' exceeds {} bytes", .path.display(), .limit)]
-    DirectionManifestBytesTooLarge { path: PathBuf, limit: usize },
 }
 
 /// Resolved repository coordinates pinned onto an engine Git command.
@@ -108,13 +83,6 @@ struct ExpectedCheckout {
     entry: GitEntryIdentity,
 }
 
-/// What a physical `.git` entry names: usable directories, or a regular
-/// gitfile whose content Git itself will refuse.
-enum ClassifiedGitDirs {
-    Dirs(PathBuf, PathBuf),
-    UnusableGitFile(&'static str),
-}
-
 impl GitPins {
     /// Resolve `repo`'s Git directories under `trust`, refusing a primary
     /// Git directory that carries a `commondir` file instead of following it.
@@ -138,19 +106,11 @@ impl GitPins {
         if !same_canonical(&git_dir, &expected.git_dir)
             || !same_canonical(&common_dir, &expected.common_dir)
         {
-            return Err(GitPinError::Refused {
-                path: repo.to_path_buf(),
-                detail: "Git resolved a directory other than the enclosing checkout's".into(),
-            });
+            return Err(GitPinError::entry(repo, EntryCause::DirectoryMismatch));
         }
         let worktree = match ask("--show-toplevel")? {
             Some(top) if same_canonical(&top, &expected.toplevel) => Some(expected.toplevel),
-            Some(_) => {
-                return Err(GitPinError::Refused {
-                    path: repo.to_path_buf(),
-                    detail: "Git discovery escaped its checkout boundary".into(),
-                })
-            }
+            Some(_) => return Err(GitPinError::entry(repo, EntryCause::WorktreeMismatch)),
             None => None,
         };
         let dirs = (canonical_or(&git_dir), canonical_or(&common_dir));
@@ -430,19 +390,9 @@ fn expected_checkout(repo: &Path) -> Result<Option<ExpectedCheckout>, GitPinErro
     else {
         return Ok(None);
     };
-    let (git_dir, common_dir) = match classify_git_dirs(&toplevel, true)? {
-        ClassifiedGitDirs::Dirs(git_dir, common_dir) => (git_dir, common_dir),
-        // A regular gitfile the resolver cannot classify must refuse, never
-        // fall back unpinned: Git stops at an embedded NUL and follows the
-        // path, so an unpinned command could read a redirected repository
-        // (commission 1088b15 item 3).
-        ClassifiedGitDirs::UnusableGitFile(detail) => {
-            return Err(GitPinError::Refused {
-                path: toplevel.join(".git"),
-                detail: detail.into(),
-            })
-        }
-    };
+    // A regular gitfile that cannot be classified must refuse. Git
+    // follows the path before an embedded NUL even when Rust rejects it.
+    let (git_dir, common_dir) = classify_git_dirs(&toplevel, true)?;
     let entry = GitEntryIdentity::observe(&toplevel.join(".git"), &git_dir, &common_dir)?;
     Ok(Some(ExpectedCheckout {
         toplevel,
@@ -459,13 +409,7 @@ fn expected_checkout(repo: &Path) -> Result<Option<ExpectedCheckout>, GitPinErro
 /// symlink, FIFO, socket, other non-regular file) and a primary git directory
 /// that carries a `commondir` file.
 pub fn expected_git_dirs(toplevel: &Path) -> Result<(PathBuf, PathBuf), GitPinError> {
-    match classify_git_dirs(toplevel, false)? {
-        ClassifiedGitDirs::Dirs(git_dir, common_dir) => Ok((git_dir, common_dir)),
-        ClassifiedGitDirs::UnusableGitFile(detail) => Err(GitPinError::Refused {
-            path: toplevel.join(".git"),
-            detail: detail.into(),
-        }),
-    }
+    classify_git_dirs(toplevel, false)
 }
 
 /// Open the physical `.git` entry once with `O_NONBLOCK` (and
@@ -498,7 +442,7 @@ fn open_git_entry_following(entry: &Path) -> std::io::Result<(std::fs::File, std
 fn classify_git_dirs(
     toplevel: &Path,
     follow_symlinks: bool,
-) -> Result<ClassifiedGitDirs, GitPinError> {
+) -> Result<(PathBuf, PathBuf), GitPinError> {
     let entry = toplevel.join(".git");
     // `has_local_git` already bounded discovery at this entry. An entry it
     // bounds that Git would skip and discover past (FIFO, socket, dangling
@@ -510,55 +454,39 @@ fn classify_git_dirs(
     } else {
         open_git_entry(&entry, false)
     };
-    let (mut file, meta) = match opened {
-        Ok(opened) => opened,
-        Err(error) => {
-            return Err(GitPinError::Refused {
-                path: entry,
-                detail: format!("cannot classify .git entry: {error}"),
-            })
-        }
-    };
+    let refuse = |cause| GitPinError::entry(&entry, cause);
+    let (mut file, meta) = opened.map_err(|error| {
+        refuse(EntryCause::Classify {
+            kind: error.kind(),
+            errno: error.raw_os_error(),
+            detail: error.to_string(),
+        })
+    })?;
     if meta.is_dir() {
         let dir = canonical_dir(&entry)?;
         refuse_commondir_entry(&dir)?;
-        return Ok(ClassifiedGitDirs::Dirs(dir.clone(), dir));
+        return Ok((dir.clone(), dir));
     }
     if !meta.is_file() {
-        return Err(GitPinError::Refused {
-            path: entry,
-            detail: "'.git' entry is neither a directory nor a regular gitfile".into(),
-        });
+        return Err(refuse(EntryCause::WrongKind));
     }
     let mut bytes = Vec::new();
-    if file.read_to_end(&mut bytes).is_err() {
-        return Ok(ClassifiedGitDirs::UnusableGitFile(
-            "malformed or unreadable .git gitfile",
-        ));
-    }
-    let Some(target_dir) = resolve_gitfile_target(&entry, &bytes) else {
-        return Ok(ClassifiedGitDirs::UnusableGitFile(
-            "malformed or unreadable .git gitfile",
-        ));
-    };
+    file.read_to_end(&mut bytes)
+        .map_err(|_| refuse(EntryCause::MalformedGitfile))?;
+    let target_dir = resolve_gitfile_target(&entry, &bytes)
+        .ok_or_else(|| refuse(EntryCause::MalformedGitfile))?;
     if !target_dir.is_dir() {
-        return Ok(ClassifiedGitDirs::UnusableGitFile(
-            "gitfile target is not a directory",
-        ));
+        return Err(refuse(EntryCause::TargetNotDirectory));
     }
     if let Some(common) = linked_worktree_common(&target_dir, &entry)? {
-        return Ok(ClassifiedGitDirs::Dirs(target_dir, common));
+        return Ok((target_dir, common));
     }
     refuse_commondir_entry(&target_dir)?;
-    Ok(ClassifiedGitDirs::Dirs(target_dir.clone(), target_dir))
+    Ok((target_dir.clone(), target_dir))
 }
 
 fn canonical_dir(path: &Path) -> Result<PathBuf, GitPinError> {
-    std::fs::canonicalize(path).map_err(|error| GitPinError::Io {
-        path: path.to_path_buf(),
-        kind: error.kind(),
-        detail: error.to_string(),
-    })
+    std::fs::canonicalize(path).map_err(|error| entry_io(path, error))
 }
 
 fn canonical_or(path: &Path) -> PathBuf {
@@ -573,50 +501,24 @@ fn refuse_commondir_entry(git_dir: &Path) -> Result<(), GitPinError> {
     let commondir = git_dir.join("commondir");
     match std::fs::symlink_metadata(&commondir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(GitPinError::PrimaryCommonDir { path: commondir }),
-        Err(error) => Err(GitPinError::Io {
-            path: commondir,
-            kind: error.kind(),
-            detail: error.to_string(),
+        Ok(_) => Err(GitPinError::PrimaryCommonDir {
+            path: CanonicalPath::of(&commondir)?,
         }),
+        Err(error) => Err(entry_io(&commondir, error)),
     }
 }
 
 fn read_regular_single_line(path: &Path) -> Option<Vec<u8>> {
-    let (mut file, meta) = open_git_entry(path, false).ok()?;
-    if !meta.file_type().is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    let trimmed = bytes.trim_ascii();
-    let line = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
-    if line.is_empty() || line.contains(&b'\n') || line.contains(&b'\r') {
-        return None;
-    }
-    Some(line.to_vec())
-}
-
-fn parse_backpointer(git_dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let path = PathBuf::from(text);
-    Some(if path.is_absolute() {
-        path
-    } else {
-        git_dir.join(path)
-    })
+    let line = read_small_line(path).ok()??;
+    (!line.contains(&b'\n') && !line.contains(&b'\r')).then_some(line)
 }
 
 /// The common directory of a directory laid out as Git's linked-worktree
 /// administrative git dir (`<common>/worktrees/<name>`), or `None`.
 fn linked_common_dir(git_dir: &Path) -> Option<PathBuf> {
-    let commondir_bytes = read_regular_single_line(&git_dir.join("commondir"))?;
-    let commondir = PathBuf::from(std::str::from_utf8(&commondir_bytes).ok()?);
-    let resolved = if commondir.is_absolute() {
-        commondir
-    } else {
-        git_dir.join(commondir)
-    };
+    let path = git_dir.join("commondir");
+    let commondir_bytes = read_regular_single_line(&path)?;
+    let resolved = NextStepFile::Commondir.target(&path, &commondir_bytes);
     let common = std::fs::canonicalize(&resolved).ok()?;
     let name = git_dir.file_name()?;
     (git_dir == common.join("worktrees").join(name)).then_some(common)
@@ -627,8 +529,7 @@ fn linked_common_dir(git_dir: &Path) -> Option<PathBuf> {
 /// and canonicalization shared by [`classify_git_dirs`] and
 /// [`gitfile_target_dir`].
 fn resolve_gitfile_target(entry: &Path, bytes: &[u8]) -> Option<PathBuf> {
-    let base = entry.parent().unwrap_or(entry);
-    let target = crate::hands::snapshot::parse_gitfile_target(base, bytes)?;
+    let target = gitfile_target(entry, bytes)?;
     std::fs::canonicalize(target).ok()
 }
 
@@ -649,10 +550,12 @@ fn gitfile_target_dir(git_entry: &Path) -> Option<PathBuf> {
 /// with the git and common directories it names.
 impl GitEntryIdentity {
     fn observe(path: &Path, git_dir: &Path, common_dir: &Path) -> Result<Self, GitPinError> {
-        let io_error = |what: &str, path: &Path, error: std::io::Error| GitPinError::Io {
-            path: path.to_path_buf(),
-            kind: error.kind(),
-            detail: format!("{what}: {error}"),
+        let io_error = |what: &str, path: &Path, error: std::io::Error| {
+            let mut failure = entry_io(path, error);
+            if let GitPinError::Io { detail, .. } = &mut failure {
+                *detail = format!("{what}: {detail}");
+            }
+            failure
         };
         let meta =
             std::fs::symlink_metadata(path).map_err(|e| io_error("cannot inspect", path, e))?;
@@ -681,10 +584,7 @@ impl GitEntryIdentity {
             let meta = std::fs::symlink_metadata(dir)
                 .map_err(|e| io_error("cannot inspect git directory", dir, e))?;
             if !meta.is_dir() {
-                return Err(GitPinError::Refused {
-                    path: dir.to_path_buf(),
-                    detail: "pinned git directory is not a directory".into(),
-                });
+                return Err(GitPinError::entry(dir, EntryCause::PinNotDirectory));
             }
             target_dirs.push((dir.to_path_buf(), meta.dev(), meta.ino()));
         }
@@ -759,14 +659,6 @@ fn present<T>(path: &Path, result: std::io::Result<T>) -> Result<Option<T>, GitP
     }
 }
 
-fn entry_io(path: &Path, error: std::io::Error) -> GitPinError {
-    GitPinError::Io {
-        path: path.to_path_buf(),
-        kind: error.kind(),
-        detail: error.to_string(),
-    }
-}
-
 /// The legitimate common directory of a linked-worktree administrative git
 /// directory (`<common>/worktrees/<name>` with a matching `gitdir`
 /// back-pointer); `None` for a primary git directory or any malformed layout.
@@ -777,9 +669,7 @@ fn linked_worktree_common(git_dir: &Path, entry: &Path) -> Result<Option<PathBuf
     let Some(gitdir_bytes) = read_regular_single_line(&git_dir.join("gitdir")) else {
         return Ok(None);
     };
-    let Some(target) = parse_backpointer(git_dir, &gitdir_bytes) else {
-        return Ok(None);
-    };
+    let target = NextStepFile::AdminGitdir.target(&git_dir.join("gitdir"), &gitdir_bytes);
     let Ok(entry_canonical) = std::fs::canonicalize(entry) else {
         return Ok(None);
     };
@@ -797,13 +687,7 @@ pub fn refuse_primary_commondir(git_entry: &Path) -> Result<(), GitPinError> {
     let meta = match std::fs::metadata(git_entry) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(GitPinError::Io {
-                path: git_entry.to_path_buf(),
-                kind: error.kind(),
-                detail: error.to_string(),
-            })
-        }
+        Err(error) => return Err(entry_io(git_entry, error)),
     };
     if meta.is_dir() {
         let dir = canonical_dir(git_entry)?;
@@ -833,8 +717,6 @@ fn linked_direct_admin(git_dir: &Path) -> Result<bool, GitPinError> {
     let Some(gitdir_bytes) = read_regular_single_line(&git_dir.join("gitdir")) else {
         return Ok(false);
     };
-    let Some(target) = parse_backpointer(git_dir, &gitdir_bytes) else {
-        return Ok(false);
-    };
+    let target = NextStepFile::AdminGitdir.target(&git_dir.join("gitdir"), &gitdir_bytes);
     Ok(target.file_name() == Some(std::ffi::OsStr::new(".git")))
 }

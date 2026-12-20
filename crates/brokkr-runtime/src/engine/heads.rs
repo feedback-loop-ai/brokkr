@@ -310,6 +310,9 @@ fn pin_error_evidence(error: GitPinError) -> String {
             tree::encode_direction_manifest_too_large(&path)
         }
         GitPinError::PrimaryCommonDir { .. }
+        | GitPinError::WorktreeConfigEnabled { .. }
+        | GitPinError::UnresolvableEntry { .. }
+        | GitPinError::Arm(_)
         | GitPinError::Refused { .. }
         | GitPinError::Io { .. } => tree::encode_tree_unreadable(tree::Unreadable::End),
     }

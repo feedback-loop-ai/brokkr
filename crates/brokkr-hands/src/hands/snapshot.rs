@@ -33,10 +33,11 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 mod git;
+pub use crate::hands::git::route::parse_gitfile_target;
 use git::snapshot_git_integrity;
+pub use git::SnapshotGitScope;
 #[cfg(test)]
 use git::{find_packed_ref_oid, is_per_worktree_ref, parse_gitdir_bytes, parse_symref_target};
-pub use git::{parse_gitfile_target, SnapshotGitScope};
 
 /// Permission bits masked onto regular files, directories, and special files
 /// (user/group/other rwx + setuid/setgid/sticky).
@@ -527,20 +528,7 @@ pub(crate) fn nested_git_paths(
         }
         Ok(true)
     };
-    walk_workspace(workdir, Path::new(""), &[], skip_dir, &mut visit).map_err(
-        |error| match error {
-            SnapshotError::Io { path, source } => crate::hands::GitPinError::Io {
-                path,
-                kind: source.kind(),
-                detail: source.to_string(),
-            },
-            SnapshotError::Pin(error) => error,
-            other => crate::hands::GitPinError::Refused {
-                path: workdir.to_path_buf(),
-                detail: other.to_string(),
-            },
-        },
-    )?;
+    walk_workspace(workdir, Path::new(""), &[], skip_dir, &mut visit)?;
     nested.sort();
     Ok(nested)
 }

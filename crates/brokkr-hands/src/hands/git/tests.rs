@@ -431,7 +431,7 @@ fn pin_git_dirs_overrides_planted_commondir_and_hardening_blocks_fsmonitor_hook(
     assert_eq!(
         err,
         GitPinError::PrimaryCommonDir {
-            path: dot_git.canonicalize().unwrap().join("commondir")
+            path: CanonicalPath::of(&dot_git.canonicalize().unwrap().join("commondir")).unwrap()
         }
     );
     assert!(
@@ -522,13 +522,13 @@ fn separate_git_dir_commondir_refuses_through_gitfile_and_arm_pins_hold() {
     assert_eq!(
         err,
         GitPinError::PrimaryCommonDir {
-            path: sep_canonical.join("commondir")
+            path: CanonicalPath::of(&sep_canonical.join("commondir")).unwrap()
         }
     );
     assert_eq!(
         refuse_primary_commondir(&repo.join(".git")).unwrap_err(),
         GitPinError::PrimaryCommonDir {
-            path: sep_canonical.join("commondir")
+            path: CanonicalPath::of(&sep_canonical.join("commondir")).unwrap()
         }
     );
     let common = git_command_for(&arm, trust)
@@ -765,9 +765,9 @@ fn resolve_refuses_unclassifiable_git_entry_below_enclosing_checkout() {
     let fifo_entry = fifo_dir.canonicalize().unwrap().join(".git");
     assert_eq!(
         GitPins::resolve(&fifo_dir, GitPinTrust::Namespace),
-        Err(GitPinError::Refused {
-            path: fifo_entry,
-            detail: "'.git' entry is neither a directory nor a regular gitfile".into(),
+        Err(GitPinError::UnresolvableEntry {
+            path: CanonicalPath::of(&fifo_entry).unwrap(),
+            cause: EntryCause::WrongKind,
         })
     );
 
@@ -779,8 +779,8 @@ fn resolve_refuses_unclassifiable_git_entry_below_enclosing_checkout() {
     assert!(
         matches!(
             &failed,
-            GitPinError::Refused { path, detail }
-                if *path == dangling_entry && detail.starts_with("cannot classify .git entry:")
+            GitPinError::UnresolvableEntry { path, cause: EntryCause::Classify {
+                kind: ErrorKind::NotFound, .. } } if path.as_path() == dangling_entry
         ),
         "expected dangling symlink refusal, got {failed:?}"
     );
@@ -791,9 +791,9 @@ fn resolve_refuses_unclassifiable_git_entry_below_enclosing_checkout() {
     let bad_entry = bad_gitfile.canonicalize().unwrap().join(".git");
     assert_eq!(
         GitPins::resolve(&bad_gitfile, GitPinTrust::Namespace),
-        Err(GitPinError::Refused {
-            path: bad_entry,
-            detail: "malformed or unreadable .git gitfile".into(),
+        Err(GitPinError::UnresolvableEntry {
+            path: CanonicalPath::of(&bad_entry).unwrap(),
+            cause: EntryCause::MalformedGitfile,
         })
     );
 }
@@ -861,9 +861,9 @@ fn resolve_refuses_nul_gitfile_instead_of_following_redirected_commondir() {
     let entry = repo.canonicalize().unwrap().join(".git");
     assert_eq!(
         GitPins::resolve(&repo, GitPinTrust::Namespace),
-        Err(GitPinError::Refused {
-            path: entry,
-            detail: "malformed or unreadable .git gitfile".into(),
+        Err(GitPinError::UnresolvableEntry {
+            path: CanonicalPath::of(&entry).unwrap(),
+            cause: EntryCause::MalformedGitfile,
         }),
         "NUL gitfile must refuse with a typed GitPinError (bytes: {nuls:?})"
     );
@@ -1306,7 +1306,7 @@ fn direction_manifest_skips_a_vanished_entry_and_refuses_an_unreadable_one() {
             path,
             kind: std::io::ErrorKind::PermissionDenied,
             ..
-        }) if path == unreadable
+        }) if path.as_path() == unreadable
     ));
 }
 
@@ -1973,7 +1973,7 @@ fn nested_git_resolver_and_stage_parser_handle_edge_layouts() {
     symlink("commondir", git.join("commondir")).unwrap();
     assert!(matches!(
         super::nested::resolve_commondir(&git),
-        Err(GitPinError::Io { path, .. }) if path == git.join("commondir")
+        Err(GitPinError::Io { path, .. }) if path.as_path() == git.join("commondir")
     ));
     std::fs::remove_file(git.join("commondir")).unwrap();
     let fifo = git.join("commondir");
@@ -2061,10 +2061,8 @@ fn nested_git_resolver_and_stage_parser_handle_gitfile_and_stage_edges() {
     assert!(tracked.contains(b"dir".as_slice()));
 }
 
-/// Commission 1088b19 item 1: nested `.git` edge layouts in the direction
-/// manifest: malformed/dangling gitfiles, a gitfile shared by two entries, a
-/// symlink to the worktree root, and a special `.git` entry are all recorded
-/// and verified rather than ignored or double-walked.
+/// Refuse the invalid entries by location at arm. Multiple gitfiles
+/// naming a usable directory still share one observation of its config.
 #[test]
 fn direction_manifest_covers_nested_gitfile_and_symlink_edges() {
     use std::os::unix::fs::symlink;
@@ -2100,6 +2098,17 @@ fn direction_manifest_covers_nested_gitfile_and_symlink_edges() {
     let to_root = root.join("to-root");
     std::fs::create_dir(&to_root).unwrap();
     symlink("..", to_root.join(".git")).unwrap();
+    for parent in [&dangling, &malformed, &non_dir, &fifo, &to_root] {
+        let marker = parent.join(".git");
+        let mut pins = GitPins::resolve(&root, GitPinTrust::Namespace).unwrap();
+        assert_eq!(
+            pins.arm_direction(),
+            Err(GitPinError::Arm(ArmRefusal::InvalidNestedEntry {
+                path: CanonicalPath::of(&marker).unwrap(),
+            }))
+        );
+        std::fs::remove_file(marker).unwrap();
+    }
     let pins = armed_pins(&root);
     pins.verify_entry().unwrap();
 
@@ -2115,20 +2124,7 @@ fn direction_manifest_covers_nested_gitfile_and_symlink_edges() {
     std::fs::write(&config, original).unwrap();
     pins.verify_entry().unwrap();
 
-    // A dangling gitfile's target appearing is a change at that target.
-    let missing = dangling.join("missing");
-    std::fs::create_dir_all(missing.join("info")).unwrap();
-    std::fs::write(missing.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    std::fs::write(missing.join("config"), "[core]\n\tbare = false\n").unwrap();
-    assert!(matches!(
-        pins.verify_entry(),
-        Err(GitPinError::DirectionChanged { path }) if path == missing.join("config")
-            || path == missing.join("HEAD")
-            || path == missing
-    ));
-    std::fs::remove_dir_all(&missing).unwrap();
-    pins.verify_entry().unwrap();
-
+    // A malformed gitfile created after arm is a close change.
     std::fs::write(malformed.join(".git"), "changed\n").unwrap();
     assert_eq!(
         pins.verify_entry(),
@@ -2199,7 +2195,7 @@ fn pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals() {
     std::fs::write(malformed_root.join(".git"), "not a gitfile\n").unwrap();
     assert!(matches!(
         super::expected_git_dirs(&malformed_root),
-        Err(GitPinError::Refused { path, .. }) if path == malformed_root.join(".git")
+        Err(GitPinError::UnresolvableEntry { path, cause: EntryCause::MalformedGitfile }) if path.as_path() == malformed_root.join(".git")
     ));
     let non_dir_root = root.join("non-dir-root");
     std::fs::create_dir(&non_dir_root).unwrap();
@@ -2208,7 +2204,7 @@ fn pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals() {
     std::fs::write(non_dir_root.join(".git"), "gitdir: ./target\n").unwrap();
     assert!(matches!(
         super::expected_git_dirs(&non_dir_root),
-        Err(GitPinError::Refused { path, .. }) if path == non_dir_root.join(".git")
+        Err(GitPinError::UnresolvableEntry { path, cause: EntryCause::TargetNotDirectory }) if path.as_path() == non_dir_root.join(".git")
     ));
     let fifo_root = root.join("fifo-root");
     std::fs::create_dir(&fifo_root).unwrap();
@@ -2219,7 +2215,7 @@ fn pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals() {
         .success());
     assert!(matches!(
         super::expected_git_dirs(&fifo_root),
-        Err(GitPinError::Refused { path, .. }) if path == fifo_root.join(".git")
+        Err(GitPinError::UnresolvableEntry { path, cause: EntryCause::WrongKind }) if path.as_path() == fifo_root.join(".git")
     ));
 
     // `refuse_primary_commondir`: missing is ok, a non-file entry is ok, a
@@ -2233,7 +2229,7 @@ fn pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals() {
     assert_eq!(
         super::refuse_primary_commondir(&with_common).unwrap_err(),
         GitPinError::PrimaryCommonDir {
-            path: with_common.join("commondir")
+            path: CanonicalPath::of(&with_common.join("commondir")).unwrap()
         }
     );
 }

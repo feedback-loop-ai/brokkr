@@ -150,11 +150,12 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
   Serves: CL3, MS3, MS6.
   - Evidence 1.3: `cargo test --locked --offline -p brokkr-hands --lib -- r19_baseline --nocapture` and the corresponding brokkr-runtime command ran the scratch probes described in evidence.md. The engine tests imported the corpus through the dev edge. Each run captured output in .forge/scratch/1088b25r2 during the command. The workspace recreates that directory between calls (`ls -la .forge/scratch` listed only . and ..). The durable results are in evidence.md. `git diff --stat 8f01b456e9 -- crates docs quality .github openspec/changes/2026-12-19-1088-git-direction-routes` showed only the nine Group 1 paths. No scratch test module remained in `git status --short`.
-- [ ] 1.4 Commit group 1 in the repository's message style ("hands: corpus builders for Git's direction routes, and round 19's baseline").
+- [x] 1.4 Commit group 1 in the repository's message style ("hands: corpus builders for Git's direction routes, and round 19's baseline").
   - Check: `git show --stat HEAD` names only the corpus modules, their `mod` declaration in `hands/git.rs`, the gated parent re-export in `hands.rs`, the dev-dependency edge in `crates/brokkr-runtime/Cargo.toml`, `evidence.md` and this file (Q113). Any other path is named in `notes`.
   - Serves: MS1, MS6.
+  - Evidence 1.4: `git show --stat HEAD` at a406054415 listed corpus/mod.rs, ordinary.rs, routes.rs and the two OpenSpec ledgers. `git status --short` was empty. The cumulative list is in 1.3.
 
-## 2. Paths, routes, refusals, Git's environment and Git's questions (checks: `cargo test -p brokkr-hands --lib -- hands::git::route hands::git::refusal hands::git::env hands::git::ask hands::git::tests::git_behaviour` green; each new test's mutation recorded; every new type has a production consumer in the group that adds it, Q97)
+## 2. Paths, routes, refusals, Git's environment and Git's questions (in progress) (checks: `cargo test -p brokkr-hands --lib -- hands::git::route hands::git::refusal hands::git::env hands::git::ask hands::git::tests::git_behaviour` green; each new test's mutation recorded; every new type has a production consumer in the group that adds it, Q97)
 
 - [ ] 2.1 Add `hands/git/route.rs` (DD2) and `hands/git/refusal.rs`, consumed in this task by `GitPins::resolve`, the direction walker and the nested walk (Migration Plan, step 2; Q97).
   - **`CanonicalPath`**, with one constructor, `CanonicalPath::of`, that implements D8's four forms:
@@ -178,6 +179,8 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
     - a path beneath a mode-000 directory, whose canonical form is that directory and whose route ends in `Step::Unreadable` there: `/h/.config/git` for `/h/.config/git/config` (Q107). `resolve`'s callers other than the configuration-location recorder refuse such a route, typed, and the mutation that lets one record it is recorded.
 
   Serves: CC12, CC10, CC1, CL1, CC2.
+  - Evidence 2.1 (partial): `cargo test --locked --offline -p brokkr-hands --lib -- hands::git --test-threads=4` under umask 022 gave 52 passed. See the six route and refusal mutations in evidence.md. `cargo check --locked --offline --workspace --all-targets` finished after updating the typed consumers. DD2 keeps missing and unreadable steps terminal in Resolution. The nested walk judges a loop at the entry as refusal 1. Other loops retain errno. The data-question producers still use Refused until 2.3.
+  - Next action: finish the three remaining NextStepFile bases and their tests with their actual readers (configuration, alternates and module core.worktree, including item 63). Q97 and ruling 6 require a production consumer. The existing readers use Gitfile, Commondir and AdminGitdir. Keep this item open until all six are exercised. The macOS assertion is pending CI.
 - [ ] 2.2 Add `hands/git/env.rs` (DD8).
   - **`classify_env`** returns `GitEnvVar::{Location, CommandScope, Direction, NotGit, OtherGit}`. The six `DirectionVar`s are Q63's.
   - **Three environment types:** `InheritedEnv`, `ObservedEnv` and `EngineReadEnv`. Only `ObservedEnv::judge(&InheritedEnv) -> Result<ObservedEnv, ArmRefusal>` makes an `ObservedEnv`. It refuses refusal 7's location forms (relative, `.` or `..`, a newline, Q89) and every set direction variable, whatever its value. It refuses no `~`, which Git does not expand there (Q106), and of several refused variables it names the first by name (Q108). Refusal 7's variant lands here, with this producer.

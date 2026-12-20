@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::super::nested::{is_git_dir_with, resolve_commondir, resolve_nested_git};
-use super::super::pins::GitPinError;
+use super::super::nested::{gitfile_dir, is_git_dir_with, nested_dir, resolve_commondir};
+use super::super::route::{entry_io, read_small_file, CanonicalPath};
+use super::super::GitPinError;
 
 /// How a walk asks a directory entry what it is: the production call is
 /// `symlink_metadata`, and the `_with` seam lets a test supply a vanished
@@ -104,7 +105,6 @@ pub(in crate::hands) enum DirectionEntry {
     Regular { digest: [u8; 32], executable: bool },
     Symlink { link: Vec<u8>, target: TargetEntry },
     Special { format: u64 },
-    Absent,
 }
 
 /// What a direction symlink targets, observed without following for an open
@@ -175,44 +175,12 @@ impl<'a> Observer<'a> {
     }
 }
 
-pub(in crate::hands) fn read_small_line(path: &Path) -> Result<Option<Vec<u8>>, GitPinError> {
-    let Some(bytes) = read_small_file(path)? else {
-        return Ok(None);
-    };
-    let trimmed = bytes.trim_ascii();
-    let line = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
-    Ok((!line.is_empty()).then(|| line.to_vec()))
-}
-
-pub(in crate::hands) fn read_small_file(path: &Path) -> Result<Option<Vec<u8>>, GitPinError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = match std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(observe_error(path, error)),
-    };
-    let meta = file
-        .metadata()
-        .map_err(|error| observe_error(path, error))?;
-    if !meta.file_type().is_file() || meta.len() > DIRECTION_FILE_BYTE_LIMIT {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| observe_error(path, error))?;
-    Ok(Some(bytes))
-}
-
 impl<'a> Observer<'a> {
     fn entry_meta(&self, path: &Path) -> Result<Option<Metadata>, GitPinError> {
         match (self.read_meta)(path) {
             Ok(meta) => Ok(Some(meta)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(observe_error(path, error)),
+            Err(error) => Err(entry_io(path, error)),
         }
     }
 
@@ -231,10 +199,10 @@ impl<'a> Observer<'a> {
     }
 
     fn walk(&mut self, dir: &Path, scope: Scope) -> Result<(), GitPinError> {
-        let read = std::fs::read_dir(dir).map_err(|error| observe_error(dir, error))?;
+        let read = std::fs::read_dir(dir).map_err(|error| entry_io(dir, error))?;
         let mut children: Vec<PathBuf> = Vec::new();
         for child in read {
-            let entry = child.map_err(|error| observe_error(dir, error))?;
+            let entry = child.map_err(|error| entry_io(dir, error))?;
             children.push(entry.path());
         }
         children.sort();
@@ -316,7 +284,7 @@ impl<'a> Observer<'a> {
     }
 
     fn is_module_git_dir(&self, path: &Path) -> Result<bool, GitPinError> {
-        is_git_dir_with(path, |at| (self.read_meta)(at)).map_err(|error| observe_error(path, error))
+        is_git_dir_with(path, |at| (self.read_meta)(at)).map_err(|error| entry_io(path, error))
     }
 
     fn record_symlink(
@@ -338,7 +306,7 @@ impl<'a> Observer<'a> {
         path: &Path,
         walk_target: Option<(Scope, bool)>,
     ) -> Result<(), GitPinError> {
-        let target = std::fs::read_link(path).map_err(|error| observe_error(path, error))?;
+        let target = std::fs::read_link(path).map_err(|error| entry_io(path, error))?;
         let observed = self.observe_target(path, walk_target)?;
         self.record(
             path.to_path_buf(),
@@ -360,7 +328,7 @@ impl<'a> Observer<'a> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(TargetEntry::Missing)
             }
-            Err(error) => return Err(observe_error(path, error)),
+            Err(error) => return Err(entry_io(path, error)),
         };
         let file_type = meta.file_type();
         if file_type.is_dir() {
@@ -390,10 +358,8 @@ impl<'a> Observer<'a> {
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(path)
-            .map_err(|error| observe_error(path, error))?;
-        let opened = file
-            .metadata()
-            .map_err(|error| observe_error(path, error))?;
+            .map_err(|error| entry_io(path, error))?;
+        let opened = file.metadata().map_err(|error| entry_io(path, error))?;
         if !opened.file_type().is_file() {
             if opened.file_type().is_dir() {
                 return Ok(TargetEntry::Directory {
@@ -422,12 +388,10 @@ impl<'a> Observer<'a> {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(path)
-            .map_err(|error| observe_error(path, error))?;
-        let meta = file
-            .metadata()
-            .map_err(|error| observe_error(path, error))?;
+            .map_err(|error| entry_io(path, error))?;
+        let meta = file.metadata().map_err(|error| entry_io(path, error))?;
         if !meta.file_type().is_file() {
-            return Err(observe_error(
+            return Err(entry_io(
                 path,
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -457,7 +421,7 @@ impl<'a> Observer<'a> {
         loop {
             let read = file
                 .read(&mut buffer)
-                .map_err(|error| observe_error(path, error))?;
+                .map_err(|error| entry_io(path, error))?;
             if read == 0 {
                 break;
             }
@@ -485,43 +449,63 @@ impl<'a> Observer<'a> {
         worktree: &Path,
         roots: &[PathBuf],
         nested: &[PathBuf],
-    ) -> Result<(), GitPinError> {
-        let worktree_canonical =
-            std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-        let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    ) -> Result<Option<CanonicalPath>, GitPinError> {
+        let worktree = CanonicalPath::of(worktree)?;
+        let mut seen = BTreeSet::new();
+        let mut invalid = BTreeSet::new();
         for path in nested {
-            let Some(meta) = self.entry_meta(path)? else {
-                continue;
+            let dir = match self.nested_target(path) {
+                Ok(dir) => dir,
+                Err(GitPinError::Io {
+                    errno: Some(libc::ELOOP),
+                    ..
+                }) => None,
+                Err(error) => return Err(error),
             };
-            let file_type = meta.file_type();
-            if file_type.is_symlink() {
-                self.record_symlink_raw(path)?;
-                if let Some(resolved) = resolve_nested_git(path)? {
-                    self.observe_git_dir(&resolved.git_dir, &worktree_canonical, roots, &mut seen)?;
+            if let Some(dir) = dir {
+                if self.entry_meta(&dir.join("HEAD"))?.is_some() {
+                    self.observe_git_dir(&dir, worktree.as_path(), roots, &mut seen)?;
+                    continue;
                 }
-            } else if file_type.is_dir() {
-                self.observe_git_dir(path, &worktree_canonical, roots, &mut seen)?;
-            } else if file_type.is_file() {
-                let Some(bytes) = read_small_file(path)? else {
-                    return Err(GitPinError::DirectionEntryTooLarge {
-                        path: path.clone(),
-                        limit: DIRECTION_FILE_BYTE_LIMIT as usize,
-                    });
-                };
-                let digest: [u8; 32] = Sha256::digest(&bytes).into();
-                let executable = meta.mode() & 0o111 != 0;
-                self.record(path.clone(), DirectionEntry::Regular { digest, executable })?;
-                self.observe_gitfile_target(path, &bytes, &worktree_canonical, roots, &mut seen)?;
-            } else {
-                self.record(
-                    path.clone(),
-                    DirectionEntry::Special {
-                        format: u64::from(meta.mode()) & u64::from(libc::S_IFMT),
-                    },
-                )?;
             }
+            invalid.insert(CanonicalPath::of(path)?);
         }
-        Ok(())
+        Ok(invalid.pop_first())
+    }
+
+    fn nested_target(&mut self, path: &Path) -> Result<Option<PathBuf>, GitPinError> {
+        let Some(meta) = self.entry_meta(path)? else {
+            return Ok(None);
+        };
+        if meta.is_symlink() {
+            self.record_symlink_raw(path)?;
+            return nested_dir(path);
+        }
+        if meta.is_dir() {
+            return Ok(Some(path.to_path_buf()));
+        }
+        if meta.is_file() {
+            let Some(bytes) = read_small_file(path)? else {
+                return Err(GitPinError::DirectionEntryTooLarge {
+                    path: path.to_path_buf(),
+                    limit: DIRECTION_FILE_BYTE_LIMIT as usize,
+                });
+            };
+            let digest: [u8; 32] = Sha256::digest(&bytes).into();
+            let executable = meta.mode() & 0o111 != 0;
+            self.record(
+                path.to_path_buf(),
+                DirectionEntry::Regular { digest, executable },
+            )?;
+            return gitfile_dir(path, &bytes);
+        }
+        self.record(
+            path.to_path_buf(),
+            DirectionEntry::Special {
+                format: u64::from(meta.mode()) & u64::from(libc::S_IFMT),
+            },
+        )?;
+        Ok(None)
     }
 
     /// Walk a resolved git directory (or a top-level directory a gitfile
@@ -543,8 +527,7 @@ impl<'a> Observer<'a> {
             if dir == worktree || worktree.starts_with(&dir) {
                 return Ok(());
             }
-            let meta =
-                std::fs::symlink_metadata(&dir).map_err(|error| observe_error(&dir, error))?;
+            let meta = std::fs::symlink_metadata(&dir).map_err(|error| entry_io(&dir, error))?;
             self.record(
                 dir.clone(),
                 DirectionEntry::GitDirectory {
@@ -562,27 +545,6 @@ impl<'a> Observer<'a> {
             self.observe_git_dir(&common, worktree, roots, seen)?;
         }
         Ok(())
-    }
-
-    fn observe_gitfile_target(
-        &mut self,
-        gitfile: &Path,
-        bytes: &[u8],
-        worktree: &Path,
-        roots: &[PathBuf],
-        seen: &mut BTreeSet<PathBuf>,
-    ) -> Result<(), GitPinError> {
-        let parent = gitfile.parent().unwrap_or(gitfile);
-        let Some(raw_target) = crate::hands::snapshot::parse_gitfile_target(parent, bytes) else {
-            return Ok(());
-        };
-        let absolute = std::path::absolute(&raw_target).unwrap_or(raw_target);
-        if !absolute.is_dir() {
-            self.record(absolute, DirectionEntry::Absent)?;
-            return Ok(());
-        }
-        let target = std::fs::canonicalize(&absolute).unwrap_or(absolute);
-        self.observe_git_dir(&target, worktree, roots, seen)
     }
 }
 
@@ -612,12 +574,4 @@ fn is_volatile_name(scope: Scope, name: &OsStr, is_dir: bool, is_file: bool) -> 
         || VOLATILE_FILE_PREFIXES
             .iter()
             .any(|prefix| bytes.starts_with(prefix))
-}
-
-fn observe_error(path: &Path, error: std::io::Error) -> GitPinError {
-    GitPinError::Io {
-        path: path.to_path_buf(),
-        kind: error.kind(),
-        detail: error.to_string(),
-    }
 }
