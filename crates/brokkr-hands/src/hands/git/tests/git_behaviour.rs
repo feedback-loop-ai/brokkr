@@ -652,14 +652,7 @@ fn stale_administration_disappears_only_if_the_prune_can_remove_it() {
         let entries = names(&stale);
         let key = stale.join("gitdir");
         let gitdir = image(&key);
-        let listing = f.output(&f.repo, &["worktree", "list", "--porcelain", "-z"]);
-        assert_eq!(listing.status.code(), Some(0));
-        let mut attrs = listing.stdout.split(|&b| b == 0);
-        let record = format!("worktree {}", f.root.join("stale").display());
-        assert!(attrs.any(|a| a == record.as_bytes()));
-        assert!(attrs
-            .take_while(|a| !a.is_empty())
-            .any(|a| a.starts_with(b"prunable ")));
+        selection::check_stale(&f);
         for operation in [gc, prune] {
             mode(&stale, 0o555);
             let out = f.output(&f.repo, operation);
