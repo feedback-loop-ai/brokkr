@@ -571,6 +571,52 @@ at each respective path. One test passed. Earlier iterations hit E0382
 (moved git path), then included the FIFO removal case among these three
 and failed with Some(124) versus Some(128). The rerun excluded that case.
 
+### Activation and ignored stores at 54693893a3 with the new controls
+
+The P command from the staged comparison ran two further temporary
+modules in separate runs. Each printed one passed. Activation printed
+five PROBE rows. Both gitlink moves (MoveGlobal and MoveOwn) and
+the added gitlink (Add) armed, completed the edit and closed Ok.
+The independent before and after runs each activated on a separate
+copy. Both moves preserved the lib store device and inode, selecting
+R/lib2 as top. The global and local core.hooksPath rows selected
+.githooks and .mh respectively. The 0644 post-checkout there held
+moved plus newline and the old path held original plus newline.
+The added link started without a store or destination and fetched
+the 0644 file containing fetched and newline at R/x/.githooks.
+Only control activation enabled the local file transport.
+
+The other two probes edited F/fresh/tools/x.cfg from template-include
+to changed. Both closed Ok. Before and after controls required missing
+stores and checked the selected new git directory and top. TemplateInclude
+reported local include.path from file:F/fresh/.git/modules/lib/config
+and local fixture.observation from file:F/fresh/tools/x.cfg.
+TemplateWorktree used clone --sparse, reported the extension as true,
+then local template from file:.git/config, worktree include.path from
+file:.git/config.worktree and worktree fixture.observation from
+file:F/fresh/tools/x.cfg. Each final value matched its copy.
+
+The second P run and
+`cargo test --locked --offline -p brokkr-runtime --lib -- r19_baseline --nocapture`
+(one passed, four PROBE rows in runtime.log under the same scratch
+directory) exercised Q83. The runtime module imported
+brokkr_hands::hands::corpus and used a separate 20-second child for
+each drive. Both IgnoredLink and IgnoredCommon armed and gave
+DirectionChanged at F/R/hidden/config through the pins. Both unboxed
+ContainsWork and AllGate drives on each layout printed one launch
+signal and six events. The indeterminate reason included
+GATE-CHANGED-TREE with direction_changed at that path and empty driver
+stderr. The ruled park carried the same path. The host bytes matched
+the original plus the inert fixture.observation row. Launch trace and
+replay on the implementation are pending.
+
+Before and after controls for each run selected F/R/nested as top and
+F/R/hidden as common. IgnoredLink selected F/R/hidden as git directory,
+IgnoredCommon selected F/R/nested/.git. The initial fixture key was
+absent (exit 1). The edited value changed was local, from file:.git/config
+and file:F/R/hidden/config respectively. Both resolved to the edited
+file. Only independent copies ran subsequent Git.
+
 ### Linux baseline handoff
 
 At `d089a694b3`, tasks 7.4 and 7.7 own execution and 11.8 owns
@@ -610,6 +656,23 @@ of decision 0071. Unobserved failures and restorations remain pending.
 | `hands::git::corpus::supported_layouts_are_git_checkouts` | In external(), replace ../mods/lib with ../missing/lib in the gitfile | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` | From repo/lib, rev-parse --absolute-git-dir returned Some(128), expected Some(0) | 1 passed, 0 failed |
 | `hands::git::corpus::supported_layouts_are_git_checkouts` | Select real git instead of absent-git for MissingGit | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` | Expected NotFound, got exit 0 and git version 2.53.0 | 1 passed, 0 failed |
 | `hands::git::corpus::budget_inputs_count_real_entries_and_declared_missing_locations` | Invert the extra shared charge flag | `cargo test --locked --offline -p brokkr-hands --lib -- budget_inputs_count` | left 509, right 508 | `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus` 2 passed |
+| `hands::git::corpus::ordinary::activation_selects_the_entry_under_the_actual_module_top` | Substitute Hooks for HooksSetting, then separately omit the final child, then separately fetch wrong instead of fetched | `cargo test --locked --offline -p brokkr-hands --lib -- activation_selects` | observation 5 HooksSetting vs Hooks, after 5 Child vs None, bytes starting 119 vs 102 | corpus rerun 5 passed |
+| `hands::git::corpus::discovery_names_distinguish_absence_aliases_and_existing_entries` | Return Absent on an exact lookup | `cargo test --locked --offline -p brokkr-hands --lib -- discovery_names_distinguish` | [Absent, Absent] vs [Occupied, Absent] | corpus rerun 5 passed |
+| `hands::git::corpus::refused::destination_pairs_cover_both_path_orders_and_a_tie` | Change a-store to z-store | `cargo test --locked --offline -p brokkr-hands --lib -- destination_pairs_cover` | a-store vs z-store | corpus rerun 5 passed |
+
+`cargo test --locked --offline -p brokkr-hands --lib -- hands::git::corpus`
+gave 5 passed after restoring. The activation test initially failed
+under the default mask with 436 vs 420. Setting umask 022 in the Git
+child alone gave one passing test with the default runner mask.
+`cargo clippy --locked --offline -p brokkr-hands --all-targets --all-features -- -D warnings`
+finished, `cargo fmt --all -- --check` gave no diff and
+`bash quality/ratchet.sh files` reported file size holds.
+`bash quality/ratchet.sh clones` failed with
+`quality/lib.sh: line 72: jscpd: command not found` and
+`ratchet refusal: jscpd wrote no report for prod`.
+`bash quality/ratchet.sh api` reported `no such command: public-api` and
+`ratchet refusal: cargo public-api failed for brokkr-bridge`.
+`typos --hidden` gave `typos: command not found`.
 
 The first run with the external gitfile mutation passed the top-level status test.
 Adding the independent module-directory query exposed the broken
