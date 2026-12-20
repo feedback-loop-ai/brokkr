@@ -403,7 +403,7 @@ fn environment(f: &mut Fixture, case: Environment) {
     }
 }
 
-pub(super) fn configure_template(f: &Fixture, dir: &Path) {
+pub(in crate::hands::git) fn configure_template(f: &Fixture, dir: &Path) {
     f.global(&format!("[init]\n templateDir = {}\n", dir.display()));
 }
 

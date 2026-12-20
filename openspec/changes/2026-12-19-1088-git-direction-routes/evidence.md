@@ -1293,6 +1293,44 @@ After exit trap restoration all 41 passed.
 file size holds and `cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings`
 finished.
 
+### Group 2 host controls for creation and activation
+
+With umask 022, `cargo test --offline --locked -p brokkr-hands --lib -- git_behaviour::creation --test-threads=2`
+gave 4, then 9 and then 14 passed. These include three edits per
+module spelling, explicit template source selection, fresh versus
+retained stores, the six ignored dot entries, copied links, modules
+and administration and the optional path controls. The root gitdir
+copy and usable HEAD assertions establish the filesystem and branch
+results. Claims about access to that file require the later trace.
+
+The removal command was
+`cargo test --offline --locked -p brokkr-hands --lib -- hands::git::tests::git_behaviour::creation --nocapture --test-threads=2`.
+Three compiling runs gave 4, 5 and 5 failures, each restored by exit
+trap. The restored command with filter hands::git::tests::git_behaviour
+and without --nocapture gave 55 passed.
+
+| Test | Removed behaviour and observed failure |
+| --- | --- |
+| `fresh_module_copies_the_template_while_reactivation_keeps_the_held_store` | Select no template. Missing hooks link. |
+| `a_new_gitlink_requires_file_transport_before_fetching_its_inert_entry` | Omit successful activation. NotFound on starting in x. |
+| `gitmodules_rejects_an_empty_command_and_ignores_a_parent_component` | Leave original .gitmodules. Registration succeeded with 0 instead of 128. |
+| `retained_modules_read_the_same_include_through_direct_and_linked_configs` | Keep original include. Got held instead of changed. |
+| `init_copies_common_alternates_and_file_links_under_their_own_names` | Disable init templates. Missing commondir. |
+| `init_skips_dot_names_and_special_files_but_keeps_head_and_root_gitdir` | Disable init templates. Missing ignoring template diagnostic. |
+| `relative_templates_use_each_new_repository_as_base` | Disable init templates. Missing one. |
+| `template_links_resolve_from_the_copy_and_init_writes_through_config` | Disable init templates. Reading regular config as link gave InvalidInput. |
+| `template_source_selects_each_created_store_but_no_worktree_admin` | Disable init templates. System case missing created. |
+| `absent_optional_template_names_a_literal_directory_at_module_creation` | Select no template. Missing literal. |
+| `copied_administration_selects_the_copied_module_and_lists_the_worktree` | Select no template. Missing copied store. |
+| `include_and_worktree_read_the_optional_prefix_literally` | Drop prefix from conditional include. One literal row instead of two. |
+| `optional_hooks_fall_back_to_default_then_select_the_new_child` | Write to default. Got .git/hooks instead of h. |
+| `template_configuration_uses_the_new_git_directory_and_worktree` | Disable init templates. Missing copy. |
+
+`git diff --check` and `cargo fmt --all -- --check` were clean,
+`bash quality/ratchet.sh files` reported file size holds and
+`cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings`
+finished.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

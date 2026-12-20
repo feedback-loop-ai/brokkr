@@ -8,6 +8,9 @@ mod ordinary;
 mod refused;
 mod routes;
 
+#[cfg(test)]
+pub(in crate::hands::git) use routes::configure_template;
+
 pub use ordinary::{Activation, Discovery, DiscoveryStart, Hooks, Ordinary, Store};
 pub use refused::{
     Bare, CommandValue, DestinationPair, Encoding, Entry, Main, Refusal, Setting, Special,
