@@ -61,11 +61,11 @@ fn bare_discovery_uses_the_nearest_entry_and_its_common_hooks() {
     }
 }
 
-fn worktrees(f: &Fixture, store: &Path, common: &Path, expected: &[Worktree]) {
+fn worktree_outputs(f: &Fixture, store: &Path, common: &Path) -> [Vec<u8>; 2] {
     let args = ["worktree", "list", "--porcelain", "-z"];
     let pins = GitPins::from_dirs(&f.repo, Some(&f.repo), store, common);
     let pinned = git_command_for(&pins, GitPinTrust::Namespace);
-    for cmd in [f.command(&f.repo), pinned] {
+    [f.command(&f.repo), pinned].map(|cmd| {
         let out = Fixture::output_command(cmd, &args);
         assert_eq!(
             out.status.code(),
@@ -73,7 +73,25 @@ fn worktrees(f: &Fixture, store: &Path, common: &Path, expected: &[Worktree]) {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(WorktreeList::parse(&out.stdout).unwrap().0, expected);
+        out.stdout
+    })
+}
+
+pub(super) fn check_stale(f: &Fixture) {
+    let store = f.repo.join(".git");
+    let record = format!("worktree {}", f.root.join("stale").display());
+    for bytes in worktree_outputs(f, &store, &store) {
+        let mut attrs = bytes.split(|&b| b == 0);
+        assert!(attrs.any(|a| a == record.as_bytes()));
+        assert!(attrs
+            .take_while(|a| !a.is_empty())
+            .any(|a| a.starts_with(b"prunable ")));
+    }
+}
+
+fn worktrees(f: &Fixture, store: &Path, common: &Path, expected: &[Worktree]) {
+    for bytes in worktree_outputs(f, store, common) {
+        assert_eq!(WorktreeList::parse(&bytes).unwrap().0, expected);
     }
 }
 

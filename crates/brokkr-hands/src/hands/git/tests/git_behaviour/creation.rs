@@ -609,30 +609,40 @@ fn optional_hooks_fall_back_to_default_then_select_the_new_child() {
 }
 
 #[test]
-fn absent_optional_template_names_a_literal_directory_at_module_creation() {
-    let f = Layout::Ordinary(Ordinary::Uninitialized).build();
-    let absent = f.root.join("missing");
-    assert!(!absent.try_exists().unwrap());
-    let setting = format!(":(optional){}", absent.display());
-    configure_template(&f, Path::new(&setting));
-    let literal = f.repo.join(&setting);
-    write(literal.join("config"), observation("literal"));
-    write(literal.join("hooks/post-checkout"), "literal hook\n");
-    let store = f.repo.join(".git/modules/lib");
-    assert!(!store.try_exists().unwrap());
-    update(&f, "lib");
-    let top = f.repo.join("lib");
-    let module = Plain::at(&f, &top);
-    module.check(Probe::GitDir, Observation::Directory(store.clone()));
-    assert_eq!(
-        values(&module.listing(Probe::Scoped), "fixture.observation"),
-        [explicit("literal")]
-    );
-    module.hooks(
-        &store.join("hooks"),
-        "post-checkout",
-        Some(b"literal hook\n"),
-    );
+fn optional_template_uses_the_literal_path_only_while_the_destination_is_absent() {
+    for present in [false, true] {
+        let f = Layout::Ordinary(Ordinary::Uninitialized).build();
+        let target = f.root.join("template");
+        let setting = format!(":(optional){}", target.display());
+        configure_template(&f, Path::new(&setting));
+        let literal = f.repo.join(&setting);
+        let child = "post-checkout";
+        write(literal.join("config"), observation("literal"));
+        write(literal.join("hooks").join(child), "literal hook\n");
+        let expected = if present {
+            write(target.join("config"), observation("selected"));
+            write(target.join("hooks").join(child), "selected hook\n");
+            "selected"
+        } else {
+            assert!(!target.try_exists().unwrap());
+            "literal"
+        };
+        let store = f.repo.join(".git/modules/lib");
+        assert!(!store.try_exists().unwrap());
+        update(&f, "lib");
+        let top = f.repo.join("lib");
+        let module = Plain::at(&f, &top);
+        module.check(Probe::GitDir, Observation::Directory(store.clone()));
+        assert_eq!(
+            values(&module.listing(Probe::Scoped), "fixture.observation"),
+            [explicit(expected)]
+        );
+        module.hooks(
+            &store.join("hooks"),
+            child,
+            Some(format!("{expected} hook\n").as_bytes()),
+        );
+    }
 }
 
 #[test]
