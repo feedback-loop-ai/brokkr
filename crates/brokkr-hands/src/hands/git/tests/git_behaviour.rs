@@ -859,3 +859,545 @@ fn template_link_controls_the_content_copied_at_each_init() {
         assert_eq!(image(&config), before);
     }
 }
+
+const ABS_GIT: &[&str] = &["rev-parse", "--path-format=absolute", "--absolute-git-dir"];
+const ABS_HOOKS: &[&str] = &["rev-parse", "--path-format=absolute", "--git-path", "hooks"];
+const REPORT: &[&str] = &["config", "--list", "--show-origin", "--show-scope", "-z"];
+
+#[test]
+fn empty_hooks_distinguish_the_child_query_and_the_absolute_base() {
+    use super::super::corpus::{Refusal, Setting};
+    for effective in [false, true] {
+        let f = Layout::Refusal(Refusal::Setting(Setting::HooksEmpty { effective })).build();
+        let control = Plain::at(&f, &f.repo);
+        for probe in [Probe::GitDir, Probe::CommonDir] {
+            control.check(probe, Observation::Directory(f.repo.join(".git")));
+        }
+        control.check(Probe::Toplevel, Observation::Directory(f.repo.clone()));
+        let report = control.listing(Probe::Scoped);
+        let suffix = b"core.hookspath\n\0";
+        let path = if effective {
+            ".git/config"
+        } else {
+            "tools/empty.cfg"
+        };
+        let own = f.output(
+            &f.repo,
+            &["config", "--file", path, "--no-includes", "--list", "-z"],
+        );
+        assert_eq!(own.status.code(), Some(0));
+        assert!(own.stdout.ends_with(suffix));
+        let answer = f.run(&f.repo, &["rev-parse", "--git-path", "hooks/post-commit"]);
+        if effective {
+            control.local(
+                &report,
+                "core.hookspath",
+                &[(Path::new(path), &f.repo.join(path), "")],
+            );
+            assert_eq!(answer, "/post-commit\n");
+            let out = f.output(&f.repo, ABS_HOOKS);
+            assert_eq!(
+                failed_line(&out, false),
+                "fatal: The empty string is not a valid path"
+            );
+        } else {
+            control.local(&report, "core.hookspath", &[]);
+            assert_eq!(answer, ".git/hooks/post-commit\n");
+            control.check(
+                Probe::Hooks,
+                Observation::Directory(f.repo.join(".git/hooks")),
+            );
+        }
+    }
+}
+
+#[test]
+fn command_includes_without_a_file_base_only_list_while_inactive() {
+    use super::super::corpus::{CommandValue, Encoding, Refusal};
+    for encoding in [Encoding::Pairs, Encoding::Parameters] {
+        for active in [false, true] {
+            let f = Layout::Refusal(Refusal::Command(
+                encoding,
+                CommandValue::RelativeInclude { active },
+            ))
+            .build();
+            if active {
+                for args in [ABS_GIT, ABS_HOOKS, REPORT] {
+                    let result = f.output(&f.repo, args);
+                    assert_eq!(
+                        failed_line(&result, false),
+                        "error: relative config includes must come from files"
+                    );
+                }
+            } else {
+                let control = Plain::at(&f, &f.repo);
+                control.check(Probe::GitDir, Observation::Directory(f.repo.join(".git")));
+                control.check(
+                    Probe::Hooks,
+                    Observation::Directory(f.repo.join(".git/hooks")),
+                );
+                let report = f.output(&f.repo, REPORT);
+                assert_eq!(report.status.code(), Some(0));
+                assert!(report.stdout.ends_with(b"command\0command line:\0includeif.onbranch:inactive-clarify-example.path\nsettings.cfg\0"));
+                let list = ConfigListing::report(&report.stdout).unwrap();
+                assert_eq!(
+                    list.0.last().unwrap().value,
+                    ConfigValue::Explicit(b"settings.cfg".to_vec())
+                );
+            }
+        }
+    }
+}
+
+fn probe_start(f: &super::super::corpus::Fixture, start: &Path, expected: Option<&Path>) {
+    for args in [ABS_GIT, &["status", "--porcelain"]] {
+        let mut cmd = f.command(&f.root);
+        cmd.arg("-C").arg(start);
+        let out = super::super::corpus::Fixture::output_command(cmd, args);
+        if let Some(dir) = expected {
+            assert_eq!(out.status.code(), Some(0), "{start:?} {args:?}");
+            if args == ABS_GIT {
+                assert_eq!(super::super::answers::directory(&out.stdout).unwrap(), dir);
+            }
+        } else {
+            assert!(!failed_line(&out, false).is_empty());
+        }
+    }
+}
+
+#[test]
+fn discovery_distinguishes_directory_file_lost_and_external_starts() {
+    let f = Layout::Route(Route::DirectoryLinks).build();
+    let file = f.repo.join("file-alias");
+    std::os::unix::fs::symlink("src/one", &file).unwrap();
+    let git = f.repo.join(".git");
+    for name in ["src", "alias", "empty"] {
+        probe_start(&f, &f.repo.join(name), Some(&git));
+    }
+    probe_start(&f, &file, None);
+    fs::remove_dir(f.repo.join("empty")).unwrap();
+    probe_start(&f, &f.repo.join("empty"), None);
+    probe_start(
+        &f,
+        &f.repo.join("outside"),
+        Some(&f.root.join("source/.git")),
+    );
+
+    let f = Layout::Route(Route::ExternalMods).build();
+    for branch in ["main", "census"] {
+        if branch == "census" {
+            f.run(&f.repo, &["switch", "-c", branch]);
+        }
+        assert_eq!(
+            f.run(&f.repo, &["branch", "--show-current"]),
+            format!("{branch}\n")
+        );
+        let lib = f.repo.join("lib");
+        probe_start(&f, &lib, Some(&f.root.join("old/lib")));
+        Plain::at(&f, &lib).check(Probe::Toplevel, Observation::Directory(lib.clone()));
+        probe_start(&f, &f.repo.join("mods"), None);
+    }
+}
+
+#[test]
+fn first_admin_additions_make_only_the_planned_child_and_gitfile() {
+    for sibling in [false, true] {
+        for path in ["wt2", "build/wt", "lib"] {
+            let module = path == "lib";
+            let route = if module {
+                Route::Registered { sibling }
+            } else {
+                Route::Absolute { sibling }
+            };
+            let f = Layout::Route(route).build();
+            let config = image(&f.repo.join(".git/config"));
+            let (container, other) = if module {
+                ("modules", "sibling")
+            } else {
+                ("worktrees", "live")
+            };
+            let parent = f.repo.join(".git").join(container);
+            let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+            let store = parent.join(name);
+            let top = f.repo.join(path);
+            let file = top.join(".git");
+            let mut children = Vec::new();
+            assert_eq!(parent.try_exists().unwrap(), sibling);
+            let survivor = || sibling.then(|| image(&parent.join(other).join("HEAD")));
+            let existing = survivor();
+            if sibling {
+                children.push(other);
+                assert_eq!(names(&parent), children);
+            }
+            assert!(!file.try_exists().unwrap());
+            assert!(!store.try_exists().unwrap());
+            if module {
+                f.run(
+                    &f.repo,
+                    &[
+                        "-c",
+                        "protocol.file.allow=always",
+                        "submodule",
+                        "update",
+                        "lib",
+                    ],
+                );
+            } else {
+                f.run(&f.repo, &["worktree", "add", path]);
+            }
+            assert_eq!(image(&f.repo.join(".git/config")).1, config.1);
+            let expected = if module {
+                "gitdir: ../.git/modules/lib\n".into()
+            } else {
+                format!("gitdir: {}\n", store.display())
+            };
+            assert_eq!(image(&file).1, expected.as_bytes());
+            children.push(name);
+            children.sort();
+            assert_eq!(names(&parent), children);
+            assert_eq!(survivor(), existing);
+            let control = Plain::at(&f, &top);
+            control.check(Probe::GitDir, Observation::Directory(store));
+            control.check(Probe::Toplevel, Observation::Directory(top.clone()));
+            if !module {
+                control.hooks(&top.join(".githooks"), "pre-commit", Some(b"tracked\n"));
+            }
+        }
+    }
+}
+
+#[test]
+fn bare_template_keeps_installation_samples_but_empty_suppresses_them() {
+    use super::super::Listing;
+    let mut defaults = Vec::new();
+    for (layout, entry) in [
+        (Layout::Ordinary(Ordinary::Plain), None),
+        (
+            Layout::Route(Route::BareTemplate),
+            Some(b"init.templatedir\0".as_slice()),
+        ),
+        (
+            Layout::Route(Route::EmptyTemplate),
+            Some(b"init.templatedir\n\0".as_slice()),
+        ),
+    ] {
+        let f = layout.build();
+        let global = f.root.join("home/.gitconfig");
+        if let Some(raw) = entry {
+            let file = f.output(
+                &f.repo,
+                &[
+                    "config",
+                    "--file",
+                    global.to_str().unwrap(),
+                    "--no-includes",
+                    "--list",
+                    "-z",
+                ],
+            );
+            assert_eq!(file.status.code(), Some(0));
+            assert_eq!(file.stdout, raw);
+            let report = f.output(&f.repo, REPORT);
+            assert_eq!(report.status.code(), Some(0));
+            let prefix = format!("global\0file:{}\0", global.display());
+            assert!(report
+                .stdout
+                .starts_with(&[prefix.as_bytes(), raw].concat()));
+            let own = ConfigListing::parse(&file.stdout, Listing::OwnFile).unwrap();
+            let scoped = ConfigListing::report(&report.stdout).unwrap();
+            assert_eq!(own.0[0].value, scoped.0[0].value);
+        }
+        let fresh = f.root.join("fresh");
+        assert!(!fresh.try_exists().unwrap());
+        f.run(&f.root, &["init", "fresh"]);
+        f.run(&fresh, &["status"]);
+        let hooks = fresh.join(".git/hooks");
+        if layout == Layout::Route(Route::EmptyTemplate) {
+            assert!(!hooks.try_exists().unwrap());
+        } else if entry.is_none() {
+            defaults = names(&hooks);
+            assert!(defaults.iter().any(|name| name == "pre-commit.sample"));
+        } else {
+            assert_eq!(names(&hooks), defaults);
+        }
+    }
+}
+
+fn explicit(bytes: &str) -> ConfigValue {
+    ConfigValue::Explicit(bytes.as_bytes().to_vec())
+}
+
+fn values(list: &ConfigListing, key: &str) -> Vec<ConfigValue> {
+    list.0
+        .iter()
+        .filter(|row| row.key == key.as_bytes())
+        .map(|row| row.value.clone())
+        .collect()
+}
+
+#[test]
+fn raw_configuration_keeps_entry_boundaries_in_all_three_framings() {
+    use super::super::Listing;
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let config = f.repo.join(".git/config");
+    let mut bytes = fs::read(&config).unwrap();
+    bytes.extend_from_slice(b"[sample]\n bare\n empty =\n multi = \"one\\ntwo\"\n");
+    write(&config, bytes);
+    let entries = [
+        b"sample.bare\0".as_slice(),
+        b"sample.empty\n\0",
+        b"sample.multi\none\ntwo\0",
+    ];
+    let rows = |prefix: &[u8]| {
+        entries
+            .iter()
+            .flat_map(|entry| [prefix, *entry].concat())
+            .collect::<Vec<u8>>()
+    };
+    let file = f.output(
+        &f.repo,
+        &[
+            "config",
+            "--file",
+            ".git/config",
+            "--no-includes",
+            "--list",
+            "-z",
+        ],
+    );
+    let guard = f.output(&f.repo, &["config", "--show-scope", "--null", "--list"]);
+    let report = f.output(&f.repo, REPORT);
+    for (out, prefix) in [
+        (&file, b"".as_slice()),
+        (&guard, b"local\0"),
+        (&report, b"local\0file:.git/config\0"),
+    ] {
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stdout.ends_with(&rows(prefix)));
+    }
+    for list in [
+        ConfigListing::parse(&file.stdout, Listing::OwnFile).unwrap(),
+        ConfigListing::guard(&guard.stdout).unwrap(),
+        ConfigListing::report(&report.stdout).unwrap(),
+    ] {
+        assert_eq!(values(&list, "sample.bare"), [ConfigValue::Bare]);
+        assert_eq!(values(&list, "sample.empty"), [explicit("")]);
+        assert_eq!(values(&list, "sample.multi"), [explicit("one\ntwo")]);
+    }
+}
+
+#[test]
+fn own_extension_wins_even_when_the_include_or_command_disables_it() {
+    use super::super::corpus::Refusal;
+    use super::super::Listing;
+    for linked in [false, true] {
+        let f = Layout::Refusal(Refusal::Masked { linked }).build();
+        let common = f.root.join("R/.git");
+        let store = if linked {
+            common.join("worktrees/linked")
+        } else {
+            common.clone()
+        };
+        let config = common.join("config");
+        let control = Plain::at(&f, &f.repo);
+        let extension = "extensions.worktreeconfig";
+        let own = control.listing(Probe::Own(&config));
+        assert_eq!(values(&own, extension), [explicit("true")]);
+        let expanded = f.output(
+            &f.repo,
+            &[
+                "config",
+                "--file",
+                config.to_str().unwrap(),
+                "--includes",
+                "--list",
+                "-z",
+            ],
+        );
+        assert_eq!(expanded.status.code(), Some(0));
+        let list = ConfigListing::parse(&expanded.stdout, Listing::IncludingFile).unwrap();
+        assert_eq!(
+            values(&list, extension),
+            [explicit("true"), explicit("false")]
+        );
+        let before = control.listing(Probe::Scoped);
+        assert_eq!(values(&before, extension), values(&list, extension));
+        assert_eq!(before.reported_worktree_file(), None);
+        let wt = store.join("config.worktree");
+        write(&wt, observation("per-worktree"));
+        let args = [&["-c", "extensions.worktreeConfig=false"][..], REPORT].concat();
+        let original = fs::read_to_string(&config).unwrap();
+        let enable = "worktreeConfig = true";
+        assert!(original.contains(enable));
+        for (setting, enabled) in [
+            (" = true", true),
+            ("", true),
+            (" =", false),
+            (" = false", false),
+        ] {
+            write(
+                &config,
+                original.replace(enable, &format!("worktreeConfig{setting}")),
+            );
+            let expanded = control.listing(Probe::Scoped);
+            assert_eq!(
+                values(&expanded, extension).last(),
+                Some(&explicit("false"))
+            );
+            let report = f.output(&f.repo, &args);
+            assert_eq!(report.status.code(), Some(0));
+            let list = ConfigListing::report(&report.stdout).unwrap();
+            let origin = if linked {
+                wt.as_path()
+            } else {
+                Path::new(".git/config.worktree")
+            };
+            assert_eq!(list.reported_worktree_file(), enabled.then_some(origin));
+            assert_eq!(
+                values(&list, "fixture.observation"),
+                if enabled {
+                    vec![explicit("per-worktree")]
+                } else {
+                    vec![]
+                }
+            );
+        }
+    }
+}
+
+fn file_values(control: &Plain<'_>, path: &Path, key: &str) -> Vec<ConfigValue> {
+    values(&control.listing(Probe::Own(path)), key)
+}
+
+#[test]
+fn disabling_sparse_checkout_preserves_both_module_update_histories() {
+    use super::super::corpus::Refusal;
+    for intervening in [false, true] {
+        let f = Layout::Refusal(Refusal::Sparse { held: false }).build();
+        let top = f.repo.join("lib");
+        let module = f.repo.join(".git/modules/lib");
+        let config = module.join("config");
+        let worktree = module.join("config.worktree");
+        let control = Plain::at(&f, &f.repo);
+        let extension = || file_values(&control, &config, "extensions.worktreeconfig");
+        let key = || file_values(&control, &config, "core.worktree");
+        let relative = explicit("../../../lib");
+        assert_eq!(extension(), [explicit("true")]);
+        assert!(key().is_empty());
+        assert_eq!(
+            file_values(&control, &worktree, "core.worktree"),
+            std::slice::from_ref(&relative)
+        );
+        for name in ["core.sparsecheckout", "core.sparsecheckoutcone"] {
+            assert_eq!(file_values(&control, &worktree, name), [explicit("true")]);
+        }
+        let source = top.join("src/one");
+        assert!(!source.try_exists().unwrap());
+        if intervening {
+            let before = image(&config);
+            f.run(&f.repo, &["submodule", "update"]);
+            let after = image(&config);
+            assert_ne!(before.0, after.0);
+            assert_ne!(before.1, after.1);
+            assert_eq!(key(), [relative]);
+        }
+        f.run(&top, &["sparse-checkout", "disable"]);
+        assert_eq!(fs::read(source).unwrap(), b"one\n");
+        assert_eq!(extension(), [explicit("true")]);
+        f.run(&top, &["config", "--unset", "extensions.worktreeConfig"]);
+        assert!(extension().is_empty());
+        assert_eq!(!key().is_empty(), intervening);
+        for args in [
+            &["submodule", "update"][..],
+            &["submodule", "update", "--init", "--recursive"],
+        ] {
+            let before = image(&config);
+            f.run(&f.repo, args);
+            let after = image(&config);
+            assert_eq!(before.0 != after.0, intervening);
+            assert_eq!(before.1, after.1);
+            assert_eq!(f.run(&f.repo, &["status", "--porcelain"]), "");
+        }
+    }
+}
+
+#[test]
+fn held_sparse_module_retains_the_extension_and_reactivates_sparse() {
+    use super::super::corpus::Refusal;
+    let f = Layout::Refusal(Refusal::Sparse { held: true }).build();
+    let top = f.repo.join("lib");
+    let module = f.repo.join(".git/modules/lib");
+    let inode = fs::metadata(&module).unwrap().ino();
+    let config = module.join("config");
+    let control = Plain::at(&f, &f.repo);
+    assert_eq!(
+        file_values(&control, &config, "extensions.worktreeconfig"),
+        [explicit("true")]
+    );
+    assert!(file_values(&control, &config, "core.worktree").is_empty());
+    assert_eq!(
+        file_values(&control, &module.join("config.worktree"), "core.worktree"),
+        [explicit("../../../lib")]
+    );
+    f.run(&f.repo, &["submodule", "update", "--init", "lib"]);
+    assert_eq!(fs::metadata(&module).unwrap().ino(), inode);
+    assert_eq!(
+        file_values(&control, &config, "core.worktree"),
+        [explicit("../../../lib")]
+    );
+    assert_eq!(fs::read(top.join("d1/a")).unwrap(), b"a\n");
+    assert!(!top.join("src/one").try_exists().unwrap());
+    f.run(&top, &["sparse-checkout", "disable"]);
+    f.run(&top, &["config", "--unset", "extensions.worktreeConfig"]);
+    assert_eq!(fs::read(top.join("src/one")).unwrap(), b"one\n");
+    let before = image(&config);
+    f.run(&f.repo, &["submodule", "update"]);
+    let after = image(&config);
+    assert_ne!(before.0, after.0);
+    assert_eq!(before.1, after.1);
+}
+
+#[test]
+fn sparse_clone_reads_the_included_template_worktree_entry() {
+    use super::super::answers::{ConfigOrigin, ListedScope};
+    use super::super::corpus::CopyTemplate;
+    use super::super::route::SpelledPath;
+    let f = Layout::Route(Route::CopyTemplate(CopyTemplate::TemplateWorktree)).build();
+    let path = f.repo.join("tools/x.cfg");
+    let top = f.root.join("sparse");
+    assert!(!top.try_exists().unwrap());
+    f.run(
+        &f.root,
+        &["clone", "--sparse", f.repo.to_str().unwrap(), "sparse"],
+    );
+    let control = Plain::at(&f, &top);
+    let list = control.listing(Probe::Scoped);
+    assert_eq!(
+        file_values(
+            &control,
+            &top.join(".git/config"),
+            "extensions.worktreeconfig"
+        ),
+        [explicit("true")]
+    );
+    for (origin, key, value) in [
+        (
+            Path::new(".git/config.worktree"),
+            "include.path",
+            path.to_str().unwrap(),
+        ),
+        (&path, "fixture.observation", "template-include"),
+    ] {
+        assert!(
+            list.0.contains(&ConfigEntry {
+                source: ConfigSource::Report(
+                    ListedScope::Worktree,
+                    ConfigOrigin::File(SpelledPath::observed(origin))
+                ),
+                key: key.as_bytes().to_vec(),
+                value: explicit(value),
+            }),
+            "{list:?}"
+        );
+    }
+}
