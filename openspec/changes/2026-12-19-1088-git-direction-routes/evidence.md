@@ -1331,6 +1331,47 @@ and without --nocapture gave 55 passed.
 `cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings`
 finished.
 
+### Group 2 host controls for selection
+
+Under umask 022, `cargo test --offline --locked -p brokkr-hands --lib -- git_behaviour::selection --test-threads=2`
+gave 8 passed. With --nocapture and five more tests, 12 passed and
+one failed. Shallow was still present after deepening once. Checking
+its exact new boundary HEAD^ instead gave 13 passed. The host reported
+"git version 2.53.0 fatal: fsmonitor--daemon not supported on this
+platform". The socket and directory checks need a supporting host.
+A later 14 passed and one failed with "failed to expand user dir"
+for ~root. `id -un` returned runner. Selecting the test user's name at
+runtime instead of assuming root is resolvable gave 15 passed.
+
+Under `cargo test --offline --locked -p brokkr-hands --lib -- hands::git::tests::git_behaviour::selection --nocapture --test-threads=2`
+three compiling mutation runs gave 8, 5 and 2 failures. Each restored
+the files with a trap.
+
+| Test | Removed behaviour and observed failure |
+| --- | --- |
+| `an_inactive_include_leaves_special_files_alone` | Select absent instead of active special file. Got 0 instead of 128. |
+| `bare_discovery_uses_the_nearest_entry_and_its_common_hooks` | Ask top instead of GitDir. Got 128 instead of 0. |
+| `discovery_skips_inert_markers_but_stops_at_an_invalid_gitfile` | Ask top instead of GitDir. Got R instead of R/.git. |
+| `include_expansion_errors_are_local_to_the_repository_and_condition` | Remove invalid include. Got 0 instead of 128. |
+| `ignored_linked_checkout_uses_its_own_relative_hooks` | Drop worktree rows. Missing R and R/build/wt. |
+| `linked_worktree_lists_keep_the_main_entry_even_when_its_top_moves` | Drop worktree rows. Missing linked/inner/m and linked. |
+| `named_common_stores_are_main_entries_and_only_the_module_has_a_worktree_there` | Drop worktree rows. Missing store. |
+| `variables_override_their_own_location_and_config_only_changes_the_config_command` | Ask top instead of GitDir. Got R instead of other/.git. |
+| `data_updates_deepen_shallow_history_and_materialize_the_split_index` | Fetch without deepening. HEAD^ unknown, exit 128. |
+| `format_zero_one_and_bare_enable_the_worktree_scope_only_in_the_own_file` | Map worktree to local. Missing .git/config.worktree. |
+| `host_monitor_reports_unsupported_or_creates_its_ipc_and_state` | Substitute version for start and stop. Missing socket. |
+| `indirect_worktree_values_neither_enable_the_extension_nor_move_the_top` | Select unused include. Missing worktree row value. |
+| `scoped_listing_orders_five_sources_including_the_linked_worktree` | Map worktree to local. Linked config.worktree scope was Local instead of Worktree. |
+| `effective_location_kinds_distinguish_direct_and_included_readings` | Set global to null device. Got 0 instead of 128. |
+| `prefix_and_known_user_expand_while_a_bad_template_fails_only_on_creation` | Substitute relative prefix. Absolute path check failed. |
+
+Restored `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::route hands::git::refusal hands::git::env hands::git::ask hands::git::answers hands::git::tests::git_behaviour --test-threads=2`
+gave 96 passed, 70 matching tests::git_behaviour. `git diff --check`
+and `cargo fmt --all -- --check` were clean,
+`bash quality/ratchet.sh files` reported file size holds and
+`cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings`
+finished.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git
