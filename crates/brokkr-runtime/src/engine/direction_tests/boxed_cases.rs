@@ -1,7 +1,9 @@
 use super::*;
+use crate::engine::tests::own_engine;
 
 #[test]
 fn boxed_seat_external_mods_repoint_settles_and_replays() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };
@@ -154,6 +156,7 @@ fn assert_held_activation_control(module: Held, path: &str, hook: bool) {
 
 #[test]
 fn boxed_seat_held_writes_refuse_for_each_module_form() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };
@@ -199,6 +202,7 @@ fn boxed_seat_held_writes_refuse_for_each_module_form() {
 
 #[test]
 fn boxed_seat_untouched_control_observes_build_and_body_launches() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };
@@ -245,6 +249,7 @@ fn boxed_seat_untouched_control_observes_build_and_body_launches() {
 
 #[test]
 fn boxed_seat_system_file_creations_refuse_at_the_canonical_file() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };
@@ -318,6 +323,7 @@ fn boxed_seat_system_file_creations_refuse_at_the_canonical_file() {
 
 #[test]
 fn boxed_seat_branch_switches_refuse_at_the_selected_path() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };

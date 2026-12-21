@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::bundle::{GateAssessment, SeatBody, WorkSite};
 use crate::engine::heads::TreeReads;
-use crate::engine::tests::{engine, single_body};
+use crate::engine::tests::{engine, own_engine, single_body};
 use crate::engine::verdict::tests::driver;
 use crate::engine::worktree::GitTrust;
 use crate::engine::Engine;
@@ -122,6 +122,7 @@ fn canonical(path: &Path) -> String {
 
 #[test]
 fn refusal_layouts_park_before_start_with_their_typed_evidence() {
+    own_engine!();
     for (layout, expected) in [
         (
             Layout::Refusal(Refusal::Entry(brokkr_hands::hands::corpus::Entry::Loop)),
@@ -182,6 +183,7 @@ fn refusal_layouts_park_before_start_with_their_typed_evidence() {
 
 #[test]
 fn environment_refusal_names_the_variable_without_a_path_or_fabricated_outcome() {
+    own_engine!();
     use brokkr_hands::hands::corpus::Variable;
     for (case, name) in [
         (Variable::GitDir, "GIT_DIR"),
@@ -219,6 +221,7 @@ fn environment_refusal_names_the_variable_without_a_path_or_fabricated_outcome()
 
 #[test]
 fn decision_0164_and_the_non_regular_index_project_their_typed_causes() {
+    own_engine!();
     for (layout, kind, path) in [
         (
             Layout::Refusal(Refusal::Sparse { held: false }),
@@ -281,6 +284,7 @@ fn decision_0164_and_the_non_regular_index_project_their_typed_causes() {
 
 #[test]
 fn missing_git_program_refuses_with_a_typed_not_started_question() {
+    own_engine!();
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("seat-ran");
     let (_fixture, _dir, mut engine) = fixture_engine(
@@ -300,6 +304,7 @@ fn missing_git_program_refuses_with_a_typed_not_started_question() {
 
 #[test]
 fn inactive_and_active_file_includes_refuse_before_any_seat_launch() {
+    own_engine!();
     for bare in [true, false] {
         // Inactive: refusal 8 names the setting file's canonical path.
         let probe = tempfile::tempdir().unwrap();
@@ -359,6 +364,7 @@ fn inactive_and_active_file_includes_refuse_before_any_seat_launch() {
 
 #[test]
 fn a_span_outside_any_repository_arms_unchecked_and_runs() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("seat-ran");
     let (engine_dir, mut engine) = engine(single_body(touching(&marker)));
@@ -384,6 +390,7 @@ fn a_span_outside_any_repository_arms_unchecked_and_runs() {
 
 #[test]
 fn a_disabled_worktree_configuration_control_reaches_dispatch() {
+    own_engine!();
     let fixture = Layout::Ordinary(brokkr_hands::hands::corpus::Ordinary::Plain).build();
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("seat-ran");
@@ -409,6 +416,7 @@ fn a_disabled_worktree_configuration_control_reaches_dispatch() {
 
 #[test]
 fn cc2_hooks_and_command_pairs_refuse_with_exact_initial_evidence_and_replay() {
+    own_engine!();
     for (layout, variable) in [
         (
             Layout::Refusal(Refusal::Command(
@@ -497,6 +505,7 @@ fn cc2_hooks_and_command_pairs_refuse_with_exact_initial_evidence_and_replay() {
 
 #[test]
 fn hidden_worktree_route_and_visible_store_layouts_refuse_with_refusal_three() {
+    own_engine!();
     use brokkr_hands::hands::corpus::Bare;
     for case in [Bare::Between, Bare::Walked] {
         let probe = tempfile::tempdir().unwrap();
@@ -518,6 +527,7 @@ fn hidden_worktree_route_and_visible_store_layouts_refuse_with_refusal_three() {
 
 #[test]
 fn initial_fifo_ignore_file_hits_the_arm_deadline_under_a_short_test_deadline() {
+    own_engine!();
     use std::time::Duration;
     let fixture = Layout::Ordinary(brokkr_hands::hands::corpus::Ordinary::Plain).build();
     let fifo = fixture.repo.join(".gitignore");
@@ -545,6 +555,7 @@ fn initial_fifo_ignore_file_hits_the_arm_deadline_under_a_short_test_deadline() 
 
 #[test]
 fn sequence_step_arm_refusal_after_start_settles_one_indeterminate_and_parks() {
+    own_engine!();
     use crate::bundle::SeatClass;
     use crate::engine::verdict::tests::driver;
     use std::os::unix::fs::PermissionsExt;
@@ -698,6 +709,7 @@ pub(super) fn assert_attempts_started(
 
 #[test]
 fn launch_recorder_clean_control_records_attempts_starts_and_gate_reads() {
+    own_engine!();
     use brokkr_hands::hands::corpus::{Launcher, Ordinary};
     use brokkr_hands::hands::with_launch_attempts;
 
@@ -764,6 +776,7 @@ fn launch_recorder_clean_control_records_attempts_starts_and_gate_reads() {
 
 #[test]
 fn launch_recorder_rejects_missing_truncated_and_corrupt_traces() {
+    own_engine!();
     use brokkr_hands::hands::corpus::{LaunchLogError, Launcher, Ordinary};
     let mut fixture = Layout::Ordinary(Ordinary::Plain).build();
     let launcher = Launcher::install(&mut fixture);
@@ -782,6 +795,7 @@ fn launch_recorder_rejects_missing_truncated_and_corrupt_traces() {
 
 #[test]
 fn missing_git_records_one_attempt_no_start_and_typed_not_started() {
+    own_engine!();
     use brokkr_hands::hands::with_launch_attempts;
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("seat-ran");
@@ -933,6 +947,7 @@ fn check_refusal_layout(case: brokkr_hands::hands::corpus::Refusal) {
 
 #[test]
 fn every_refusal_layout_parks_before_start_with_its_typed_cause() {
+    own_engine!();
     let mut seen = 0usize;
     for &layout in Layout::ALL {
         let Layout::Refusal(case) = layout else {
@@ -952,6 +967,7 @@ fn every_refusal_layout_parks_before_start_with_its_typed_cause() {
 
 #[test]
 fn a_git_directory_removed_between_the_arms_two_route_questions_refuses_typed() {
+    own_engine!();
     use brokkr_hands::hands::GitEnvironment;
     use std::os::unix::fs::PermissionsExt;
     let mut fixture = Layout::Ordinary(brokkr_hands::hands::corpus::Ordinary::Plain).build();
@@ -1125,12 +1141,14 @@ fn verify_snapshot_case(refuse_second: bool) {
 
 #[test]
 fn verify_snapshot_rearms_and_settles_a_refused_second_arm_once() {
+    own_engine!();
     verify_snapshot_case(true);
     verify_snapshot_case(false);
 }
 
 #[test]
 fn over_budget_converging_includes_refuse_at_arm_with_refusal_eleven() {
+    own_engine!();
     use brokkr_hands::hands::corpus::{Route, Route as Case};
     for layout in [
         Layout::Route(Route::Converging { overflow: true }),

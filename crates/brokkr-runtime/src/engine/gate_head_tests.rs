@@ -1,4 +1,4 @@
-use super::tests::{engine, event, git_commit, member, single_body, state, step_body};
+use super::tests::{engine, event, git_commit, member, own_engine, single_body, state, step_body};
 use super::verdict::tests::driver;
 use super::*;
 use crate::bundle::{GateAssessment, Limits, SeatClass, StepBody};
@@ -31,6 +31,7 @@ fn evidence(reasons: &[&str]) -> String {
 /// so a run with none left parks with `{}`.
 #[test]
 fn a_parked_run_carries_the_newest_marked_evidence_byte_for_byte() {
+    own_engine!();
     let both = marked(Some("aaa"), Some("bbb"));
     let start_unread = marked(None, Some("bbb"));
     let older = marked(Some("old"), Some("aaa"));
@@ -174,12 +175,14 @@ fn drive_without_tree(engine: &mut Engine) {
 
 #[test]
 fn a_gate_without_a_repository_passes_without_reading_the_tree() {
+    own_engine!();
     let (_dir, mut engine) = gate(":", false);
     drive_without_tree(&mut engine);
 }
 
 #[test]
 fn a_gate_in_an_unborn_repository_passes_without_reading_the_tree() {
+    own_engine!();
     let (_dir, mut engine) = gate(":", false);
     crate::realms::tests::initialised(&engine.repo);
     drive_without_tree(&mut engine);
@@ -187,6 +190,7 @@ fn a_gate_in_an_unborn_repository_passes_without_reading_the_tree() {
 
 #[test]
 fn a_gates_first_commit_parks_on_moved_head_without_reading_the_tree() {
+    own_engine!();
     let (_dir, mut engine) = gate("git commit -q --allow-empty -m first", false);
     crate::realms::tests::initialised(&engine.repo);
     let (reads, count) = heads::TreeReads::counted(vec![None, None]);
@@ -205,6 +209,7 @@ fn a_gates_first_commit_parks_on_moved_head_without_reading_the_tree() {
 
 #[test]
 fn a_gate_that_leaves_a_tracked_edit_parks_with_paths_and_named_stderr() {
+    own_engine!();
     let (_dir, mut engine) = start_gate("printf 'edited' > base.txt\nprintf diagnostic >&2");
     let before = git_head(&engine.repo).unwrap();
     let reason = drive_tree_park(&mut engine, json!({"omitted": 0, "paths": ["base.txt"]}));
@@ -221,6 +226,7 @@ fn a_gate_that_leaves_a_tracked_edit_parks_with_paths_and_named_stderr() {
 
 #[test]
 fn a_gate_that_commits_and_edits_still_parks_on_moved_head() {
+    own_engine!();
     let (_dir, mut engine) =
         start_gate("git commit -q --allow-empty -m gate-commit\nprintf 'edited' > base.txt");
     let end = engine.drive().unwrap();
@@ -236,6 +242,7 @@ fn a_gate_that_commits_and_edits_still_parks_on_moved_head() {
 
 #[test]
 fn a_gate_uses_the_dirty_content_it_started_with() {
+    own_engine!();
     let (_dir, mut engine) = start_gate(":");
     assert_eq!(engine.drive().unwrap().state.run, Run::Completed);
 
@@ -260,6 +267,7 @@ fn a_gate_uses_the_dirty_content_it_started_with() {
 
 #[test]
 fn a_gate_can_write_untracked_ignored_and_result_files() {
+    own_engine!();
     let (_dir, mut engine) =
         start_gate("mkdir -p .forge/results\nprintf result > .forge/results/gate.json\nprintf scratch > ignored\nprintf new > untracked");
     assert_eq!(engine.drive().unwrap().state.run, Run::Completed);
@@ -277,6 +285,7 @@ fn a_gate_can_write_untracked_ignored_and_result_files() {
 
 #[test]
 fn a_gate_checks_the_staged_content_even_when_the_working_file_matches_head() {
+    own_engine!();
     let (_dir, mut engine) =
         start_gate("printf staged > base.txt\ngit add base.txt\ngit restore --source=HEAD --worktree -- base.txt");
     drive_tree_park(&mut engine, json!({"omitted": 0, "paths": ["base.txt"]}));
@@ -297,6 +306,7 @@ fn a_gate_checks_the_staged_content_even_when_the_working_file_matches_head() {
 
 #[test]
 fn a_gate_checks_files_hidden_by_index_flags() {
+    own_engine!();
     for flag in ["--skip-worktree", "--assume-unchanged"] {
         let commands = format!("git update-index {flag} base.txt\nprintf edited > base.txt");
         let (_dir, mut engine) = start_gate(&commands);
@@ -322,6 +332,7 @@ fn a_gate_checks_files_hidden_by_index_flags() {
 
 #[test]
 fn a_gate_that_replaces_head_with_its_staged_edit_parks() {
+    own_engine!();
     let (_dir, mut engine) = start_gate(
         "printf replaced > base.txt\ngit add base.txt\ngit replace HEAD \"$(git commit-tree -m x \"$(git write-tree)\")\"",
     );
@@ -339,6 +350,7 @@ fn a_gate_that_replaces_head_with_its_staged_edit_parks() {
 
 #[test]
 fn a_planted_git_directory_below_the_root_does_not_hide_a_flagged_file() {
+    own_engine!();
     for planted in [false, true] {
         let (_dir, mut engine) = start_gate("printf edited > ../base.txt");
         git(
@@ -374,6 +386,7 @@ fn a_planted_git_directory_below_the_root_does_not_hide_a_flagged_file() {
 
 #[test]
 fn a_gate_reads_flagged_links_and_missing_files() {
+    own_engine!();
     for commands in [
         "rm links/one\nln -s elsewhere links/one",
         "rm links/one\nmkdir links/one",
@@ -409,6 +422,7 @@ fn a_gate_reads_flagged_links_and_missing_files() {
 
 #[test]
 fn a_stat_only_change_passes_with_auto_refresh_disabled_in_config() {
+    own_engine!();
     let (_dir, mut engine) = start_gate("touch -t 200001010000 base.txt");
     git(&engine.repo, &["config", "diff.autoRefreshIndex", "false"]);
     assert_eq!(engine.drive().unwrap().state.run, Run::Completed);
@@ -416,6 +430,7 @@ fn a_stat_only_change_passes_with_auto_refresh_disabled_in_config() {
 
 #[test]
 fn tree_evidence_names_staged_binary_mode_deletion_and_type_changes() {
+    own_engine!();
     let (_dir, mut engine) = start_gate(
         "printf staged-change > staged.txt\n git add staged.txt\nprintf '\\000changed' > binary.txt\nchmod +x mode.txt\nrm gone.txt type.txt\nln -s nowhere type.txt",
     );
@@ -452,6 +467,7 @@ fn panel_then_chief(chief: &str) -> SeatBody {
 
 #[test]
 fn the_work_panel_may_edit_and_its_gate_chief_is_checked() {
+    own_engine!();
     let make = |chief| {
         start(
             panel_then_chief(chief),
@@ -507,6 +523,7 @@ fn check_failed_index_close(engine: &mut Engine) {
 
 #[test]
 fn unreadable_tree_readings_cannot_pass_a_gate() {
+    own_engine!();
     let (_dir, mut engine) = start_gate("printf broken > .git/index");
     check_failed_index_close(&mut engine);
 
@@ -525,6 +542,7 @@ fn unreadable_tree_readings_cannot_pass_a_gate() {
 
 #[test]
 fn tree_evidence_bounds_and_escapes_the_changed_paths() {
+    own_engine!();
     let (_dir, mut engine) = start_gate(":");
     let mut paths = (0..51)
         .map(|index| (format!("path-{index:02}").into_bytes(), "digest".to_owned()))
@@ -539,6 +557,7 @@ fn tree_evidence_bounds_and_escapes_the_changed_paths() {
 
 #[test]
 fn container_read_only_non_gate_span_passes_cleanly_without_recording_head() {
+    own_engine!();
     let (_dir, mut engine) = engine(single_body(vec!["true".into()]));
     engine.boundary = Boundary::Container;
     let _ = engine.begin_effect_span(false, false, true);
@@ -552,6 +571,7 @@ fn container_read_only_non_gate_span_passes_cleanly_without_recording_head() {
 
 #[test]
 fn container_read_only_span_refuses_planted_nested_git_directories() {
+    own_engine!();
     for (parent_marker, preexisting_empty) in [(false, false), (true, false), (false, true)] {
         let (_dir, mut engine) = engine(single_body(vec!["true".into()]));
         engine.boundary = Boundary::Container;
@@ -614,6 +634,7 @@ fn container_read_only_span_refuses_planted_nested_git_directories() {
 
 #[test]
 fn container_read_only_span_refuses_enclosing_linked_gitfile_mode_change() {
+    own_engine!();
     use std::os::unix::fs::PermissionsExt;
 
     let (dir, mut engine) = engine(single_body(vec!["true".into()]));
@@ -657,6 +678,7 @@ fn container_read_only_span_refuses_enclosing_linked_gitfile_mode_change() {
 
 #[test]
 fn container_read_only_span_refuses_planted_bare_repository_without_running_filter() {
+    own_engine!();
     let (dir, mut engine) = engine(single_body(vec!["true".into()]));
     engine.boundary = Boundary::Container;
     let repo = engine.repo.clone();
@@ -759,6 +781,7 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
 /// refusal that closes the read.
 #[test]
 fn gate_span_refuses_content_filter_on_the_same_dot_git() {
+    own_engine!();
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("marker");
     let (_dir, mut engine) = gate("touch -d '+1 hour' base.txt", true);
@@ -789,6 +812,7 @@ fn gate_span_refuses_content_filter_on_the_same_dot_git() {
 /// binds independently of the content-filter reader preflight.
 #[test]
 fn gate_span_refuses_replaced_dot_git_even_without_a_content_filter() {
+    own_engine!();
     let (_dir, mut engine) =
         start_gate("mv .git .git-moved\ncp -r .git-moved .git\ntouch -d '+1 hour' base.txt");
     let entry = engine.repo.canonicalize().unwrap().join(".git");
@@ -807,6 +831,7 @@ fn gate_span_refuses_replaced_dot_git_even_without_a_content_filter() {
 /// marker is never written.
 #[test]
 fn gate_span_refuses_replaced_dot_git_and_never_runs_content_filter() {
+    own_engine!();
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("marker");
     let commands = format!(
@@ -840,6 +865,7 @@ fn gate_span_refuses_replaced_dot_git_and_never_runs_content_filter() {
 /// the copy is a typed refusal, never `Completed`.
 #[test]
 fn contains_work_seat_cannot_replace_dot_git_and_commit() {
+    own_engine!();
     let (_dir, mut engine) = start(
         single_body(editing(
             "mv .git .git-moved\ncp -r .git-moved .git\n\
@@ -863,6 +889,7 @@ fn contains_work_seat_cannot_replace_dot_git_and_commit() {
 /// `.git` must still park on a typed refusal, never `Completed`.
 #[test]
 fn contains_work_seat_refused_arm_cannot_replace_dot_git_and_commit() {
+    own_engine!();
     let block_arm = uncompiled_sequence_step! {
         name: "block-arm".into(),
         class: SeatClass::Work,
@@ -896,6 +923,7 @@ fn contains_work_seat_refused_arm_cannot_replace_dot_git_and_commit() {
 /// pin must not overwrite the effect span's arm-time pin.
 #[test]
 fn effect_span_keeps_its_own_pin_when_a_step_rearms() {
+    own_engine!();
     let (_dir, mut engine) = gate(":", true);
     let _ = engine.begin_effect_span(false, false, false);
     let entry = engine.repo.canonicalize().unwrap().join(".git");
@@ -920,6 +948,7 @@ fn effect_span_keeps_its_own_pin_when_a_step_rearms() {
 
 #[test]
 fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_attack() {
+    own_engine!();
     let (dir, mut engine) = engine(single_body(vec!["true".into()]));
     engine.boundary = Boundary::Container;
     let repo = engine.repo.clone();
@@ -1000,6 +1029,7 @@ fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_a
 
 #[test]
 fn container_read_only_span_catches_seat_created_commondir_and_never_runs_fsmonitor() {
+    own_engine!();
     use std::os::unix::fs::symlink;
     use std::time::{Duration, SystemTime};
 
@@ -1073,6 +1103,7 @@ fn container_read_only_span_catches_seat_created_commondir_and_never_runs_fsmoni
 /// read.
 #[test]
 fn seat_created_commondir_closes_clean_for_work_and_gate_seats() {
+    own_engine!();
     for all_gate in [false, true] {
         let commands = "mkdir -p .git/evil\n\
              ln -sfn ../objects .git/evil/objects\n\
@@ -1116,6 +1147,7 @@ fn seat_created_commondir_closes_clean_for_work_and_gate_seats() {
 /// the configured fsmonitor marker.
 #[test]
 fn nested_direction_parent_rename_is_refused_by_the_direction_manifest() {
+    own_engine!();
     let cases = [
         (
             "worktrees",
@@ -1171,6 +1203,7 @@ fn nested_direction_parent_rename_is_refused_by_the_direction_manifest() {
 /// `Completed`), leaving the effect's refusal in the journal.
 #[test]
 fn adversarial_head_aside_then_restore_and_swap_refuses() {
+    own_engine!();
     let head_cmd = "mv .git/HEAD .git/HEAD.bak";
     let body = SeatBody::Sequence {
         steps: vec![
@@ -1209,6 +1242,7 @@ fn adversarial_head_aside_then_restore_and_swap_refuses() {
 /// refuses through the arm-time pin, naming the nearer entry.
 #[test]
 fn nearer_dot_git_planted_in_operated_subdirectory_refuses_at_close() {
+    own_engine!();
     let (_dir, mut engine) = start(
         single_body(editing("git init -q .", "complete")),
         GateAssessment::AllGate,
@@ -1284,6 +1318,7 @@ fn plant_nearer_dot_git_copy(outer: &Path, app: &Path) -> String {
 /// `git_candidate_pinned`'s check behave as Unchecked makes an assertion fail.
 #[test]
 fn armed_pin_routes_bind_carry_facts_and_ship_against_a_nearer_planted_dot_git() {
+    own_engine!();
     use crate::engine::decide::CandidateReading;
     let (_dir, mut engine) = start(
         single_body(editing(":", "complete")),
@@ -1372,6 +1407,7 @@ fn armed_pin_routes_bind_carry_facts_and_ship_against_a_nearer_planted_dot_git()
 /// `end_unreadable`.
 #[test]
 fn direction_manifest_over_cap_at_arm_keeps_typed_evidence() {
+    own_engine!();
     let (_dir, mut engine) = start_gate(":");
     let flood = engine.repo.join(".git/info/flood");
     std::fs::create_dir_all(&flood).unwrap();

@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::bundle::{GateAssessment, SeatBody, WorkSite};
 use crate::engine::arm_refusal_tests::engine_for_fixture;
-use crate::engine::tests::single_body;
+use crate::engine::tests::{own_engine, single_body};
 use crate::engine::verdict::tests::driver;
 use crate::engine::Engine;
 
@@ -173,6 +173,7 @@ fn assert_sentinel_is_last(starts: &[brokkr_hands::hands::corpus::LaunchStart], 
 
 #[test]
 fn external_mods_repoint_refuses_for_work_and_gate_seats_naming_the_link() {
+    own_engine!();
     for all_gate in [false, true] {
         let mut fixture = Layout::Route(Route::ExternalMods).build();
         let launcher = brokkr_hands::hands::corpus::Launcher::install(&mut fixture);
@@ -270,6 +271,7 @@ fn external_mods_repoint_refuses_for_work_and_gate_seats_naming_the_link() {
 
 #[test]
 fn competing_fifo_ignore_file_stops_at_the_earlier_close_record_or_reaches_the_ignored_deadline() {
+    own_engine!();
     competing_fifo_info_addition();
     competing_fifo_scope_symlink();
     competing_fifo_removed_scope();
@@ -402,6 +404,7 @@ fn competing_fifo_removed_scope() {
 
 #[test]
 fn direct_edits_to_the_tracked_hook_and_operated_include_refuse_at_their_files() {
+    own_engine!();
     // The tracked hook, independent of a branch switch.
     {
         let fixture = Layout::Ordinary(Ordinary::Hooks(Hooks::Relative)).build();
@@ -462,6 +465,7 @@ fn direct_edits_to_the_tracked_hook_and_operated_include_refuse_at_their_files()
 
 #[test]
 fn container_global_file_and_hook_creations_refuse_at_the_first_new_component() {
+    own_engine!();
     // 1. Absent $HOME/.gitconfig beside an existing $HOME/.config/git.
     {
         let fixture = Layout::Route(Route::MissingGlobal).build();
@@ -553,6 +557,7 @@ fn container_global_file_and_hook_creations_refuse_at_the_first_new_component() 
 
 #[test]
 fn tracked_branch_switch_and_conditional_hooks_activation_refuse_at_the_selected_path() {
+    own_engine!();
     // CL6: the tracked hook changes bytes on a branch switch.
     {
         let fixture = Layout::Ordinary(Ordinary::Hooks(Hooks::Relative)).build();
@@ -626,6 +631,7 @@ fn tracked_branch_switch_and_conditional_hooks_activation_refuse_at_the_selected
 
 #[test]
 fn a_fifo_ignore_file_left_after_a_successful_arm_refuses_as_a_close_deadline() {
+    own_engine!();
     let fixture = Layout::Ordinary(Ordinary::Plain).build();
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("ran");
@@ -646,6 +652,7 @@ fn a_fifo_ignore_file_left_after_a_successful_arm_refuses_as_a_close_deadline() 
 
 #[test]
 fn nested_invalid_index_close_stops_at_the_nested_stage_question() {
+    own_engine!();
     let fixture = Layout::Route(Route::NestedKind(NestedKind::Nested)).build();
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("ran");
@@ -676,6 +683,7 @@ fn nested_invalid_index_close_stops_at_the_nested_stage_question() {
 
 #[test]
 fn held_include_and_hook_writes_refuse_for_each_module_form() {
+    own_engine!();
     use brokkr_hands::hands::corpus::Held;
     for module in [Held::Lib, Held::Vendor, Held::LinkedVendor] {
         for hook in [false, true] {
@@ -778,6 +786,7 @@ fn check_ignored_nested_control(kind: NestedKind, edit: &[u8]) {
 
 #[test]
 fn ignored_nested_git_and_common_changes_refuse_with_early_stop_and_replay() {
+    own_engine!();
     use crate::engine::arm_refusal_tests::assert_attempts_started;
     use brokkr_hands::hands::corpus::{Launcher, NestedKind as Nested};
     use brokkr_hands::hands::with_launch_attempts;
@@ -884,6 +893,7 @@ fn check_submodule_repoint_control() {
 
 #[test]
 fn nested_submodule_gitfile_repoint_refuses_with_inert_selection_control() {
+    own_engine!();
     use crate::engine::arm_refusal_tests::assert_attempts_started;
     use brokkr_hands::hands::corpus::{Launcher, Ordinary as Case};
     use brokkr_hands::hands::with_launch_attempts;
@@ -962,6 +972,7 @@ fn copy_directory(from: &Path, to: &Path) {
 
 #[test]
 fn container_external_commondir_symlink_repoint_refuses_with_early_stop() {
+    own_engine!();
     use crate::engine::arm_refusal_tests::assert_attempts_started;
     use brokkr_hands::hands::corpus::Launcher;
     use brokkr_hands::hands::with_launch_attempts;
@@ -1061,6 +1072,7 @@ fn container_external_commondir_symlink_repoint_refuses_with_early_stop() {
 
 #[test]
 fn container_boundary_settles_a_setsid_child_before_drive_returns() {
+    own_engine!();
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = Layout::Ordinary(Ordinary::Plain).build();
@@ -1128,6 +1140,7 @@ fn container_boundary_settles_a_setsid_child_before_drive_returns() {
 
 #[test]
 fn lfs_extra_file_refuses_for_both_starting_states() {
+    own_engine!();
     use brokkr_hands::hands::corpus::Ordinary as Case;
     for seeded in [false, true] {
         let fixture = Layout::Ordinary(Case::Lfs { seeded }).build();
@@ -1156,6 +1169,7 @@ fn lfs_extra_file_refuses_for_both_starting_states() {
 
 #[test]
 fn initialized_module_invalid_index_close_stops_at_the_module_question() {
+    own_engine!();
     let fixture = Layout::Ordinary(Ordinary::Module).build();
     let probe = tempfile::tempdir().unwrap();
     let marker = probe.path().join("ran");
@@ -1214,6 +1228,7 @@ fn flood_commands(change_config: bool) -> String {
 
 #[test]
 fn cc9_post_arm_floods_refuse_before_close_data_questions_and_config_change_wins() {
+    own_engine!();
     use brokkr_hands::hands::corpus::Launcher;
     for (change_config, expected) in [(false, "budget"), (true, "config")] {
         // Clean control: arm over the same 510 entries, no body writes.
@@ -1276,6 +1291,7 @@ fn cc9_post_arm_floods_refuse_before_close_data_questions_and_config_change_wins
 
 #[test]
 fn combined_shared_and_held_hook_edits_name_the_first_path_for_each_state() {
+    own_engine!();
     use brokkr_hands::hands::corpus::{Held, Launcher};
     for (existing_hook, first) in [(false, "shared"), (true, "hook")] {
         let mut fixture = Layout::Route(Route::Held {
@@ -1463,76 +1479,91 @@ fn run_machine_family(group: u8) {
 
 #[test]
 fn every_arms_layout_operation_group_zero() {
+    own_engine!();
     run_machine_family(0);
 }
 
 #[test]
 fn every_arms_layout_operation_group_one() {
+    own_engine!();
     run_machine_family(1);
 }
 
 #[test]
 fn every_arms_layout_operation_group_two() {
+    own_engine!();
     run_machine_family(2);
 }
 
 #[test]
 fn every_arms_layout_operation_group_three() {
+    own_engine!();
     run_machine_family(3);
 }
 
 #[test]
 fn every_arms_layout_operation_group_five() {
+    own_engine!();
     run_machine_family(5);
 }
 
 #[test]
 fn every_arms_layout_operation_group_six() {
+    own_engine!();
     run_machine_family(6);
 }
 
 #[test]
 fn every_arms_layout_operation_group_seven() {
+    own_engine!();
     run_machine_family(7);
 }
 
 #[test]
 fn every_arms_layout_operation_group_eight() {
+    own_engine!();
     run_machine_family(8);
 }
 
 #[test]
 fn every_arms_layout_operation_group_nine() {
+    own_engine!();
     run_machine_family(9);
 }
 
 #[test]
 fn every_arms_layout_operation_group_ten() {
+    own_engine!();
     run_machine_family(10);
 }
 
 #[test]
 fn every_arms_layout_operation_group_eleven() {
+    own_engine!();
     run_machine_family(11);
 }
 
 #[test]
 fn every_arms_layout_operation_group_twelve() {
+    own_engine!();
     run_machine_family(12);
 }
 
 #[test]
 fn every_arms_layout_operation_group_thirteen() {
+    own_engine!();
     run_machine_family(13);
 }
 
 #[test]
 fn every_refusal_layout_expects_an_arm_refusal() {
+    own_engine!();
     run_machine_family(4);
 }
 
 #[test]
 fn panel_span_arms_once_and_stops_before_any_closing_carry_read() {
+    own_engine!();
     use crate::bundle::{Aggregate, Invocation};
     use crate::engine::arm_refusal_tests::assert_attempts_started;
     use brokkr_hands::hands::corpus::Launcher;
@@ -1695,6 +1726,7 @@ fn nested_gitlink_control() -> brokkr_hands::hands::corpus::Fixture {
 
 #[test]
 fn nested_new_gitlink_under_ignored_target_refuses_after_close_data_pair() {
+    own_engine!();
     use crate::engine::arm_refusal_tests::assert_attempts_started;
     use brokkr_hands::hands::corpus::{Launcher, Ordinary as Case};
     use brokkr_hands::hands::with_launch_attempts;

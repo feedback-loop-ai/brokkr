@@ -559,9 +559,11 @@ fn assert_subdir_delta_partition(events: &[brokkr_core::EventEnvelope]) {
 }
 
 #[test]
-fn container_subdir_with_empty_dot_git_binds_verified_candidate_under_different_owner() {
+fn container_subdir_with_empty_dot_git_refuses_arm_with_refusal_one() {
     let (dir, repo, sub, bundle) = new_subdir_container_fixture("v1\n", &[]);
-    // Plant an empty `packages/app/.git/` directory; Git treats it as non-bounding.
+    // An empty `packages/app/.git/` directory names no git directory with
+    // `HEAD`. Git passes it and takes the enclosing repository's direction,
+    // so the arm refuses refusal 1 at that entry (git-direction-close-check).
     fs::create_dir_all(sub.join(".git")).unwrap();
     write_exec_bundle(
         &bundle,
@@ -576,15 +578,29 @@ fn container_subdir_with_empty_dot_git_binds_verified_candidate_under_different_
     fs::write(&empty_cfg, "").unwrap();
     let (ok, events, stderr) =
         run_subdir_different_owner(dir.path(), &repo, &sub, &bundle, "empty-marker", &empty_cfg);
-    assert!(ok, "stderr={stderr}\nevents={events:#?}");
-    assert_eq!(events.last().unwrap().event_type, EventType::RunCompleted);
-    let verify_decision = events
-        .iter()
-        .find(|ev| ev.event_type == EventType::TransitionDecided && ev.payload["from"] == "verify")
-        .expect("verify transition decision");
     assert!(
-        verify_decision.payload["inputs"]["verified_candidate"].is_object(),
-        "verify must bind verified_candidate instead of collapsing to NoCommit: {verify_decision:#?}"
+        !ok,
+        "empty .git entry must refuse the arm: stderr={stderr}\nevents={events:#?}"
+    );
+    let parked = events
+        .iter()
+        .find(|ev| ev.event_type == EventType::RunParked)
+        .expect("the refused arm parks the run");
+    assert_eq!(parked.payload["reason"], "GATE-CHANGED-TREE");
+    assert_eq!(parked.payload["cause"]["kind"], "ruled");
+    let expected = std::fs::canonicalize(sub.join(".git")).unwrap();
+    assert_eq!(
+        parked.payload["evidence"],
+        json!({
+            "arm_refused": expected.display().to_string(),
+            "cause": {"refusal": 1}
+        })
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|ev| ev.event_type == EventType::EffectStarted),
+        "a refused arm journals no attempt start: {events:#?}"
     );
 }
 

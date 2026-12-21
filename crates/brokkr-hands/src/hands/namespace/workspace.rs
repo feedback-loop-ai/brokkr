@@ -388,6 +388,7 @@ fn git_checked(
     sealed: &Sealed,
     workdir: &Path,
 ) -> std::io::Result<Vec<sealed::Beneath>> {
+    refuse_commondir_at_arm(sealed)?;
     let mut extra = Vec::new();
     let worktree = sealed.worktree_path();
     let git = sealed.git();
@@ -586,6 +587,22 @@ fn refuse_commondir_in_primary(dir: &Path) -> std::io::Result<()> {
         }
         other => std::io::Error::other(other),
     })
+}
+
+/// The primary `commondir` refusal rechecked when the box arms, after the
+/// sealed reach is confirmed and before any mount is built (decision 0164
+/// ruling 4; design DD12). A `commondir` redirected between the build
+/// preflight and that confirmation refuses here, naming the canonical file.
+/// No Git question is asked, so the build's two configuration listings are
+/// unchanged.
+fn refuse_commondir_at_arm(sealed: &Sealed) -> std::io::Result<()> {
+    let worktree = sealed.worktree_path();
+    refuse_commondir_in_primary(&worktree.join(".git"))?;
+    if let Some(git) = sealed.git() {
+        refuse_commondir_in_primary(git.dir().path())?;
+        refuse_commondir_in_primary(git.common().path())?;
+    }
+    Ok(())
 }
 
 fn refuse_unsafe_git_at_arm(git: &Git) -> std::io::Result<()> {

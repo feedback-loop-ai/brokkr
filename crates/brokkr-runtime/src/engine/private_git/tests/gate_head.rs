@@ -159,18 +159,21 @@ fn a_gate_only_sequence_move_the_journal_refuses_is_the_engines_error() {
     ));
 }
 
+/// A refused arm parks before start (design DD11): when the journal refuses
+/// that park, the drive ends with the journal's error, no attempt start was
+/// journaled, and no private store was staged.
 #[test]
 fn an_admission_refusal_the_journal_refuses_ends_the_drive() {
     let fx = LinkedFixture::new();
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
     let (mut eng, db) = malformed_gitfile_engine(&fx, "refused");
-    fail_event(&db, "effect/failed");
+    fail_event(&db, "run/parked");
 
     journal_refused(eng.drive());
 
     let events = eng.store.load(&eng.run_id).unwrap();
-    assert!(events.iter().any(|e| e.event_type == EffectStarted));
+    assert!(!events.iter().any(|e| e.event_type == EffectStarted));
     assert!(eng.private_git.is_none());
 }
 

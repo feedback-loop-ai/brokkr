@@ -39,7 +39,7 @@ fn fixture(script: Value, policy: &str) -> Workspace {
     ws.make_panel("review", &["correctness", "security"], "review-panel");
     std::fs::write(
         ws.path().join(".gitignore"),
-        "state/\n.forge/\nforge.db*\nrecipes/\n",
+        "state/\n.forge/\nforge.db*\nrecipes/\nhome/\n",
     )
     .unwrap();
     git(&ws, &["init", "-q"]);
