@@ -69,6 +69,8 @@ pub use evidence::UNPROTECTED_EVIDENCE;
 #[cfg(any(test, feature = "test-support"))]
 pub use git::corpus;
 use git::git_identity;
+#[cfg(any(test, feature = "test-support"))]
+pub use git::launch::{with_launch_attempts, LaunchAttempt};
 #[cfg(test)]
 use git::parse_git_dirs;
 #[cfg(any(test, feature = "test-support"))]

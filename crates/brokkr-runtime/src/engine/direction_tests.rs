@@ -94,7 +94,8 @@ fn replay_same_park(engine: &mut Engine, events: &[brokkr_core::EventEnvelope]) 
 #[test]
 fn external_mods_repoint_refuses_for_work_and_gate_seats_naming_the_link() {
     for all_gate in [false, true] {
-        let fixture = Layout::Route(Route::ExternalMods).build();
+        let mut fixture = Layout::Route(Route::ExternalMods).build();
+        let launcher = brokkr_hands::hands::corpus::Launcher::install(&mut fixture);
         let probe = tempfile::tempdir().unwrap();
         let marker = probe.path().join("ran");
         let gitfile = fixture.repo.join("lib/.git");
@@ -130,7 +131,59 @@ fn external_mods_repoint_refuses_for_work_and_gate_seats_naming_the_link() {
         assert_eq!(std::fs::read(&gitfile).unwrap(), gitfile_bytes);
         assert_eq!(std::fs::read(old_store.join("config")).unwrap(), old_config);
         assert_eq!(std::fs::read(new_store.join("config")).unwrap(), new_config);
+        let starts = launcher.decode().unwrap();
+        let tails: Vec<_> = starts
+            .iter()
+            .map(|start| crate::engine::arm_refusal_tests::request_tail(&start.argv_strings()))
+            .collect();
+        let heads = tails
+            .iter()
+            .filter(|tail| tail.as_slice() == ["rev-parse", "HEAD"])
+            .count();
+        assert_eq!(
+            heads,
+            if all_gate { 1 } else { 0 },
+            "all_gate={all_gate}: zero close gate HEAD reads: {tails:?}"
+        );
+        let expected_reads = if all_gate { 1 } else { 0 };
+        let raw = tails
+            .iter()
+            .filter(|tail| {
+                tail.first().is_some_and(|verb| verb == "diff")
+                    && tail.contains(&"--raw".to_string())
+                    && !tail.contains(&"--cached".to_string())
+            })
+            .count();
+        assert_eq!(
+            raw, expected_reads,
+            "all_gate={all_gate}: only the arm-time tree read set: {tails:?}"
+        );
+        let cached = tails
+            .iter()
+            .filter(|tail| {
+                tail.first().is_some_and(|verb| verb == "diff")
+                    && tail.contains(&"--cached".to_string())
+            })
+            .count();
+        assert_eq!(
+            cached, expected_reads,
+            "all_gate={all_gate}: only the arm-time cached tree read: {tails:?}"
+        );
+        let flags = tails
+            .iter()
+            .filter(|tail| tail.starts_with(&["ls-files".to_string(), "-v".to_string()]))
+            .count();
+        assert_eq!(
+            flags, expected_reads,
+            "all_gate={all_gate}: only the arm-time flag read: {tails:?}"
+        );
+        let before_replay = starts.len();
         replay_same_park(&mut engine, &events);
+        assert_eq!(
+            launcher.decode().unwrap().len(),
+            before_replay,
+            "replay runs no Git"
+        );
         drop(dir);
     }
 }
@@ -559,4 +612,249 @@ fn held_include_and_hook_writes_refuse_for_each_module_form() {
             drop(dir);
         }
     }
+}
+
+#[test]
+fn ignored_nested_git_and_common_changes_refuse_with_early_stop_and_replay() {
+    use crate::engine::arm_refusal_tests::{assert_attempts_started, request_tail};
+    use brokkr_hands::hands::corpus::{Launcher, NestedKind as Nested};
+    use brokkr_hands::hands::with_launch_attempts;
+
+    for kind in [Nested::IgnoredLink, Nested::IgnoredCommon] {
+        for all_gate in [false, true] {
+            let mut fixture = Layout::Route(Route::NestedKind(kind)).build();
+            let launcher = Launcher::install(&mut fixture);
+            let config = fixture.repo.join("hidden/config");
+            let before = std::fs::read(&config).unwrap();
+            let probe = tempfile::tempdir().unwrap();
+            let marker = probe.path().join("ran");
+            let commands = format!(
+                "printf '\\n[fixture]\\n\\tobservation = edited\\n' >> '{}'",
+                config.display()
+            );
+            let gate = if all_gate {
+                GateAssessment::AllGate
+            } else {
+                GateAssessment::ContainsWork(WorkSite::seat())
+            };
+            let (dir, mut engine) = engine_for_fixture(
+                &fixture,
+                Boundary::Namespace,
+                gate,
+                body_with(&marker, &commands),
+            );
+            let ((events, parked), attempts) = with_launch_attempts(|| drive_parked(&mut engine));
+            assert_settled_refusal(&events, &parked);
+            assert_eq!(
+                parked["evidence"],
+                json!({"direction_changed": canonical(&config)}),
+                "{kind:?} all_gate={all_gate}"
+            );
+            let mut expected = before.clone();
+            expected.extend_from_slice(b"\n[fixture]\n\tobservation = edited\n");
+            assert_eq!(std::fs::read(&config).unwrap(), expected);
+            let starts = launcher.decode().unwrap();
+            assert_attempts_started(&attempts, &starts);
+            let heads = starts
+                .iter()
+                .filter(|start| request_tail(&start.argv_strings()) == ["rev-parse", "HEAD"])
+                .count();
+            assert_eq!(
+                heads,
+                if all_gate { 1 } else { 0 },
+                "{kind:?} all_gate={all_gate}: no close gate HEAD read"
+            );
+            let replay_calls = starts.len();
+            replay_same_park(&mut engine, &events);
+            assert_eq!(
+                launcher.decode().unwrap().len(),
+                replay_calls,
+                "{kind:?} all_gate={all_gate}: replay runs no Git"
+            );
+            drop(dir);
+        }
+    }
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else if kind.is_symlink() {
+            let link = std::fs::read_link(entry.path()).unwrap();
+            std::os::unix::fs::symlink(link, target).unwrap();
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn container_external_commondir_symlink_repoint_refuses_with_early_stop() {
+    use crate::engine::arm_refusal_tests::assert_attempts_started;
+    use brokkr_hands::hands::corpus::Launcher;
+    use brokkr_hands::hands::with_launch_attempts;
+
+    let mut fixture = Layout::Ordinary(brokkr_hands::hands::corpus::Ordinary::Module).build();
+    let launcher = Launcher::install(&mut fixture);
+    let outside = fixture.root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let link = outside.join("link");
+    let module_git = {
+        let gitfile = fixture.repo.join("lib/.git");
+        let text = std::fs::read_to_string(&gitfile).unwrap();
+        fixture
+            .repo
+            .join("lib")
+            .join(text.trim().strip_prefix("gitdir:").unwrap().trim())
+            .canonicalize()
+            .unwrap()
+    };
+    let old = module_git.clone();
+    let copy = outside.join("copy");
+    copy_directory(&old, &copy);
+    for (path, value) in [(&old, "old"), (&copy, "new")] {
+        let config = path.join("config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("\n[fixture]\n\tobservation = {value}\n"));
+        std::fs::write(&config, text).unwrap();
+    }
+    let commondir = module_git.join("commondir");
+    std::fs::write(&commondir, "../../../../outside/link\n").unwrap();
+    std::os::unix::fs::symlink(&old, &link).unwrap();
+    let control_before = fixture.output(
+        &fixture.repo.join("lib"),
+        &["config", "--get", "fixture.observation"],
+    );
+    assert_eq!(control_before.stdout, b"old\n");
+
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("ran");
+    let commands = format!("ln -sfn '{}' '{}'", copy.display(), link.display());
+    let (dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Container,
+        GateAssessment::ContainsWork(WorkSite::seat()),
+        body_with(&marker, &commands),
+    );
+    let (end, attempts) = with_launch_attempts(|| engine.drive());
+    let end = end.unwrap();
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let parked = events
+        .iter()
+        .find(|event| event.event_type == EventType::RunParked)
+        .map(|event| event.payload.clone())
+        .unwrap_or(Value::Null);
+    assert_eq!(
+        end.state.run.park_reason(),
+        Some(&ParkReason::GateChangedTree),
+        "state={:?} marker={} parked={} events={:?}",
+        end.state.run,
+        marker.exists(),
+        parked,
+        events
+            .iter()
+            .map(|e| e.event_type.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        parked["evidence"],
+        json!({"direction_changed": canonical(&link)}),
+        "{}",
+        parked["evidence"]
+    );
+    assert_settled_refusal(&events, &parked);
+    assert_eq!(std::fs::read_link(&link).unwrap(), copy);
+    assert!(marker.exists());
+    let starts = launcher.decode().unwrap();
+    assert_attempts_started(&attempts, &starts);
+    let replay_calls = starts.len();
+    replay_same_park(&mut engine, &events);
+    assert_eq!(launcher.decode().unwrap().len(), replay_calls);
+
+    let control_after = fixture.output(
+        &fixture.repo.join("lib"),
+        &["config", "--get", "fixture.observation"],
+    );
+    assert_eq!(control_after.stdout, b"new\n");
+    let common = fixture.output(
+        &fixture.repo.join("lib"),
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    assert_eq!(
+        String::from_utf8(common.stdout).unwrap().trim_end(),
+        canonical(&copy)
+    );
+    drop(dir);
+}
+
+#[test]
+fn container_boundary_settles_a_setsid_child_before_drive_returns() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("ran");
+    let pid_file = probe.path().join("child.pid");
+    let started = probe.path().join("child.started");
+    let sentinel = fixture.repo.join(".githooks/late-child");
+    std::fs::create_dir(fixture.repo.join(".githooks")).unwrap();
+    let child = probe.path().join("spawn-child.sh");
+    let script = format!(
+        "#!/bin/sh\n\
+         if command -v setsid >/dev/null 2>&1; then\n\
+           exec setsid sh -c 'echo $$ > \"$1\"; touch \"$2\"; sleep 1; printf x > \"$3\"' _ '{}' '{}' '{}' </dev/null >/dev/null 2>&1\n\
+         else\n\
+           exec perl -MPOSIX -e 'POSIX::setsid(); open my $f, \">\", $ARGV[0]; print $f $$; close $f; open my $s, \">\", $ARGV[1]; close $s; sleep 1; open my $o, \">\", $ARGV[2]; print $o \"x\"; close $o;' '{}' '{}' '{}'\n\
+         fi\n",
+        pid_file.display(),
+        started.display(),
+        sentinel.display(),
+        pid_file.display(),
+        started.display(),
+        sentinel.display()
+    );
+    std::fs::write(&child, script).unwrap();
+    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let commands = format!(
+        "sh '{}' & \nwhile [ ! -f '{}' ]; do sleep 0.01; done\n",
+        child.display(),
+        started.display()
+    );
+    let (dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Container,
+        GateAssessment::ContainsWork(WorkSite::seat()),
+        body_with(&marker, &commands),
+    );
+    let end = engine.drive().unwrap();
+    assert_eq!(
+        end.state.run.park_reason(),
+        None,
+        "the clean control completes"
+    );
+    assert!(started.exists(), "the setsid child started");
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!sentinel.exists(), "no sentinel at settlement");
+    let alive = std::process::Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "the setsid child is gone when drive returns");
+    std::thread::sleep(Duration::from_millis(1300));
+    assert!(
+        !sentinel.exists(),
+        "the child wrote nothing after settlement"
+    );
+    drop(dir);
 }

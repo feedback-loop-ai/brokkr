@@ -520,12 +520,13 @@ impl Engine {
     /// scripts), read against the private store's index and objects so files
     /// added and committed by earlier work steps are tracked by gate checks.
     fn current_tree(&self, head_oid: &str) -> Option<tree::Snapshot> {
-        if let (TreeReads::Git { trust, .. }, Some((scope, store))) =
+        if let (TreeReads::Git { trust, git }, Some((scope, store))) =
             (&self.trees, &self.private_git)
         {
             let index_bytes = store.read_worktree_index()?;
             let objects_dir = store.verified_objects_dir()?;
             let ctx = tree::PrivateTreeContext {
+                program: git.program().to_os_string(),
                 git_dir: &scope.git_dir,
                 common_dir: &scope.common_dir,
                 work_tree: &scope.workspace,

@@ -82,7 +82,7 @@ fn decision_for(engine: &Engine, from_phase: &str) -> Value {
 
 /// Minimal `forge-driver/v1` shell script that runs `body` before reporting
 /// `result_word`.
-fn driver_script(body: &str, result_word: &str) -> String {
+pub(in crate::engine) fn driver_script(body: &str, result_word: &str) -> String {
     format!(
         r#"
 read -r hello
@@ -100,7 +100,11 @@ read -r done
 
 /// Compile a real bundle (`verify` -> `review` -> `ship` -> `done`) with
 /// optional `snapshot` declaration on `verify`.
-fn compile_verify_bundle(bundle_dir: &Path, verify_body: &str, snapshot: Option<Value>) -> Bundle {
+pub(in crate::engine) fn compile_verify_bundle(
+    bundle_dir: &Path,
+    verify_body: &str,
+    snapshot: Option<Value>,
+) -> Bundle {
     std::fs::write(bundle_dir.join("role.md"), "# role\n").unwrap();
     std::fs::write(
         bundle_dir.join("policy.json"),
@@ -158,7 +162,7 @@ fn compile_verify_bundle(bundle_dir: &Path, verify_body: &str, snapshot: Option<
     compiled
 }
 
-fn start_engine(bundle: Bundle, db: &Path, repo: &Path) -> Engine {
+pub(in crate::engine) fn start_engine(bundle: Bundle, db: &Path, repo: &Path) -> Engine {
     let store = Store::open(db).unwrap();
     Engine::start(
         store,

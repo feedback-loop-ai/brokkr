@@ -57,6 +57,7 @@ impl Snapshot {
 /// Parameters for reading the tracked tree against a boxed seat's private Git
 /// store without ever letting `git` load box-writable config or `commondir`.
 pub(super) struct PrivateTreeContext<'a> {
+    pub(super) program: std::ffi::OsString,
     pub(super) git_dir: &'a Path,
     pub(super) common_dir: &'a Path,
     pub(super) work_tree: &'a Path,
@@ -121,7 +122,8 @@ pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, trust: GitTrust) -> Opt
         Some(ctx.work_tree),
         ctx.git_dir,
         ctx.common_dir,
-    );
+    )
+    .with_program(ctx.program.clone());
     super::super::worktree::preflight_content_filters(&pins, trust).ok()?;
     let make = || git_in_private(ctx, &index_path, trust, &pins);
     read_with(&make, ctx.work_tree, ctx.head_oid)

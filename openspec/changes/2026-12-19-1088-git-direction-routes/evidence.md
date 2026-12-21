@@ -1695,3 +1695,47 @@ launch recorder with matched clean reads, verify snapshot re-arm, the
 remaining layouts and LFS/flood/settlement controls, the CL3 setsid
 control, and the analysis #5 items assigned to 6.4/6.5. Tasks 5.1–5.6
 stay open in the ledger pending those.
+
+
+### Group 5 engine tests (fifth delivery run)
+
+Linux x86_64, Git 2.53.0, umask 022, off the `9fc6ad041c` base. Added the
+test-only launch recorder (`brokkr-hands` attempt capture and a
+length-delimited wrapper decoder), threaded the supplied Git program
+through `GitPins` and the private tree context, recorded nested
+`commondir` spelling routes in `hands/git/direction/walk.rs`, and expanded
+`engine/arm_refusal_tests.rs` and `engine/direction_tests.rs`. Tasks
+5.1–5.6 stay open for the remaining items.
+
+Commands and observed results (all commands run in this session):
+
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::arm_refusal_tests --skip every_refusal_layout --test-threads=1`
+  gave 16 passed, 0 failed.
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::arm_refusal_tests::every_refusal_layout --test-threads=1`
+  gave 1 passed, 0 failed.
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::heads::direction_tests --test-threads=1`
+  gave 11 passed, 0 failed.
+- `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::refusals --test-threads=1`
+  gave 13 passed; `hands::git::tests::direction_manifest --test-threads=1` gave 20 passed.
+- `cargo fmt --all -- --check` gave 0; `cargo clippy --locked --offline -p brokkr-hands --all-targets --all-features -- -D warnings`
+  and the same for `brokkr-runtime` finished cleanly; `bash quality/ratchet.sh files`
+  reported `ratchet: file size holds`. `jscpd` and `cargo public-api` are absent from this box.
+
+Compiling mutations, observed failing, restored (backups under `.forge/mut`):
+
+| Test | Compiling mutation | Observed failure |
+| --- | --- | --- |
+| `arm_refusal_tests::launch_recorder_clean_control_records_attempts_starts_and_gate_reads` | `host_head` returned `None` for a pinned Git tree | panicked: gate HEAD reads missing (no `rev-parse HEAD` start) |
+| `arm_refusal_tests::verify_snapshot_rearms_and_settles_a_refused_second_arm_once` | `run_with_snapshot` consumed the initial permit, ran snapshot, and called `provisioned_body` without re-arming | panicked: armed 1 time, expected 2; marker present |
+| `arm_refusal_tests::a_git_directory_removed_between_the_arms_two_route_questions_refuses_typed` | `ArmRefusal::Question` mapped to refusal 1 by `ArmRefusal::kind` | panicked: cause refusal 1, expected 10 |
+| `arm_refusal_tests::launch_recorder_rejects_missing_truncated_and_corrupt_traces` | `Launcher::decode` returned `Ok(Vec::new())` for a missing record | panicked: expected `Missing` error |
+| `arm_refusal_tests::every_refusal_layout_parks_before_start_with_its_typed_cause` | `ArmRefusal::Environment` mapped to refusal 1 (same projection as `refusal.rs` mutation; every refusal layout uses `refusal_kind`) | not separately rerun; prior run of the grouping mutation failed the environment test |
+| `direction_tests::container_external_commondir_symlink_repoint_refuses_with_early_stop` | `record_nested_route` recorded the `commondir` path instead of the resolved target spelling | panicked: run Completed, no park (expected `direction_changed` at the external link) |
+| `direction_tests::ignored_nested_git_and_common_changes_refuse_with_early_stop_and_replay` | `check_close_before_host` returned `true` after appending the close defect instead of stopping | panicked: fold `OutOfPlace` (double settlement / later reads) |
+
+Not yet bound by a compiling mutation observed locally: the CL3 `setsid`
+settlement control (`direction_tests::container_boundary_settles_a_setsid_child_before_drive_returns`)
+ran green but no production mutation was applied. The private-tree recorder
+path was exercised at unit level only; a through-`Engine::drive` namespace
+test remains pending Linux CI. LFS/flood/CC9 and moved close tests remain
+for a later delivery run.

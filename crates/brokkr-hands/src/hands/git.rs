@@ -23,6 +23,8 @@ mod direction;
 mod env;
 mod filter;
 mod index;
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod launch;
 mod pins;
 mod refusal;
 pub(in crate::hands) mod route;
@@ -387,7 +389,7 @@ pub(crate) fn scoped_git_command(worktree: &Path) -> Command {
 /// environment variables, disable system and global Git configuration, and
 /// pin discovery, diff, status, and program-running configuration.
 pub fn git_command_for(pins: &GitPins, trust: GitPinTrust) -> Command {
-    pinned_command(scrubbed_git_command("git"), pins, trust)
+    pinned_command(scrubbed_git_command(pins.program()), pins, trust)
 }
 
 fn pinned_command(mut cmd: Command, pins: &GitPins, trust: GitPinTrust) -> Command {
@@ -529,7 +531,7 @@ fn pin_programs(mut cmd: Command, hooks: Hooks) -> Command {
     cmd
 }
 
-pub(super) fn scrubbed_git_command(program: &str) -> Command {
+pub(super) fn scrubbed_git_command(program: impl AsRef<OsStr>) -> Command {
     scrubbed_git_command_with_env(program, std::env::vars_os(), ConfigScope::Isolated)
 }
 
