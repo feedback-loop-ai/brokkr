@@ -13,8 +13,7 @@ use super::super::panel::Stamped;
 use brokkr_hands::hands::HandsBoundary;
 
 use super::super::worktree::{
-    arm_pinned_checkout_result, git_head_pinned, git_head_under, read_tree_pinned, PinnedCheckout,
-    TreeReading,
+    git_head_pinned, git_head_under, read_tree_pinned, PinnedCheckout, TreeReading,
 };
 use super::super::{is_commit_id, Engine, EngineError};
 use crate::bundle::MemberFindings;
@@ -88,10 +87,6 @@ pub(crate) struct PanelSpan {
         deserialize_with = "read_heads"
     )]
     pub(crate) head: Ends<Option<Head>>,
-    #[serde(skip)]
-    pub(crate) pinned: Option<PinnedCheckout>,
-    #[serde(skip)]
-    pub(crate) arm_refused: bool,
 }
 
 #[derive(Deserialize)]
@@ -140,22 +135,18 @@ fn heads_absent(head: &Ends<Option<Head>>) -> bool {
 impl PanelSpan {
     #[cfg(test)]
     pub(crate) fn open(repo: &Path) -> Self {
-        Self::open_under(repo, HandsBoundary::Namespace)
+        Self::open_under(repo, HandsBoundary::Namespace, None)
     }
 
-    pub(crate) fn open_under(repo: &Path, boundary: HandsBoundary) -> Self {
-        let (pinned, arm_refused) = match arm_pinned_checkout_result(repo, boundary) {
-            Ok(pinned) => (pinned, false),
-            Err(_) => (None, true),
-        };
-        let (tree, head) = if arm_refused {
-            (TreeReading::Refused, None)
-        } else {
-            (
-                read_tree_pinned(repo, boundary, pinned.as_ref()),
-                Head::observe_pinned(repo, boundary, pinned.as_ref()),
-            )
-        };
+    /// Open a panel span over the active span's checkout pin; `None` is the
+    /// explicit no-repository case (design DD11).
+    pub(crate) fn open_under(
+        repo: &Path,
+        boundary: HandsBoundary,
+        pinned: Option<&PinnedCheckout>,
+    ) -> Self {
+        let tree = read_tree_pinned(repo, boundary, pinned);
+        let head = Head::observe_pinned(repo, boundary, pinned);
         Self {
             tree: Ends {
                 at_start: tree,
@@ -165,19 +156,19 @@ impl PanelSpan {
                 at_start: head.clone(),
                 at_end: head,
             },
-            pinned,
-            arm_refused,
         }
     }
 
-    pub(crate) fn close_under(&mut self, repo: &Path, boundary: HandsBoundary) {
-        if self.arm_refused {
-            self.tree.at_end = TreeReading::Refused;
-            self.head.at_end = None;
-            return;
-        }
-        self.tree.at_end = read_tree_pinned(repo, boundary, self.pinned.as_ref());
-        self.head.at_end = Head::observe_pinned(repo, boundary, self.pinned.as_ref());
+    /// Close the panel span over the active checkout pin borrowed again at
+    /// close, with the same explicit no-repository case.
+    pub(crate) fn close_under(
+        &mut self,
+        repo: &Path,
+        boundary: HandsBoundary,
+        pinned: Option<&PinnedCheckout>,
+    ) {
+        self.tree.at_end = read_tree_pinned(repo, boundary, pinned);
+        self.head.at_end = Head::observe_pinned(repo, boundary, pinned);
     }
 
     pub(crate) fn holds(&self, admitted: &Head) -> bool {

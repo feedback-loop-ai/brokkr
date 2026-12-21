@@ -10,13 +10,13 @@ use super::GitPinError;
 /// Why a directory walk found no repository without meeting a bare shape
 /// or an unusable entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum NoRepository {
+pub enum NoRepository {
     DirectoryAbsent,
     NoRepositoryInAncestors,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum CheckoutDiscovery {
+pub enum CheckoutDiscovery {
     Found { toplevel: PathBuf },
     NoRepository(NoRepository),
 }
@@ -34,7 +34,7 @@ pub(super) fn is_bare_shape(dir: &Path) -> bool {
 
 /// Walk from `repo` to the first directory holding a local `.git` entry.
 /// A nearer bare shape refuses with refusal 3 (design DD11).
-pub(super) fn expected_checkout(repo: &Path) -> Result<CheckoutDiscovery, GitPinError> {
+pub fn expected_checkout(repo: &Path) -> Result<CheckoutDiscovery, GitPinError> {
     let canonical = match std::fs::canonicalize(repo) {
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

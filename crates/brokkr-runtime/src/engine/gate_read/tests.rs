@@ -1410,11 +1410,11 @@ fn armed_delta_head_checks_cover_effect_unreadable_and_sequence_step_spans() {
 
     // Armed effect span matches planned HEAD -> Ok; moved or unreadable -> ArmedHeadMoved.
     engine.heads = HeadReads::scripted(&[&head_a]);
-    engine.begin_effect_span(true, false, false);
+    let _ = engine.begin_effect_span(true, false, false);
     engine.verify_armed_delta_head(Span::Effect).unwrap();
 
     engine.heads = HeadReads::scripted(&[head_b]);
-    engine.begin_effect_span(true, false, false);
+    let _ = engine.begin_effect_span(true, false, false);
     let armed_eff = engine.verify_armed_delta_head(Span::Effect).unwrap_err();
     assert!(
         matches!(
@@ -1426,7 +1426,7 @@ fn armed_delta_head_checks_cover_effect_unreadable_and_sequence_step_spans() {
     );
 
     engine.heads = HeadReads::Scripted(Box::new(|_| None));
-    engine.begin_effect_span(true, false, false);
+    let _ = engine.begin_effect_span(true, false, false);
     let armed_none = engine.verify_armed_delta_head(Span::Effect).unwrap_err();
     assert!(
         matches!(
@@ -1439,11 +1439,11 @@ fn armed_delta_head_checks_cover_effect_unreadable_and_sequence_step_spans() {
 
     // Armed sequence gate step span matches -> Ok; moved -> ArmedHeadMoved.
     engine.heads = HeadReads::scripted(&[&head_a]);
-    engine.begin_step_span(true, false);
+    let _ = engine.begin_step_span(true, false);
     engine.verify_armed_delta_head(Span::Step).unwrap();
 
     engine.heads = HeadReads::scripted(&[head_b]);
-    engine.begin_step_span(true, false);
+    let _ = engine.begin_step_span(true, false);
     let armed_step = engine.verify_armed_delta_head(Span::Step).unwrap_err();
     assert!(
         matches!(

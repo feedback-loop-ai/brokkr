@@ -262,12 +262,7 @@ fn terminal_record(payload: &Value, id: &str) -> Result<Option<PanelRecord>, Car
         None => BTreeMap::new(),
     };
     Ok(Some(PanelRecord {
-        span: super::record::PanelSpan {
-            tree,
-            head,
-            pinned: None,
-            arm_refused: false,
-        },
+        span: super::record::PanelSpan { tree, head },
         settled_members,
     }))
 }
@@ -353,7 +348,7 @@ impl Engine {
                 Head::observe_pinned(&self.repo, self.hands_boundary(), Some(pinned)),
                 read_tree_under_pinned(&self.repo, self.hands_boundary(), Some(pinned)),
             ),
-            SpanPinRef::Unchecked => (
+            SpanPinRef::Unchecked(_) => (
                 Head::observe_under(&self.repo, self.hands_boundary()),
                 read_tree_under_pinned(&self.repo, self.hands_boundary(), None),
             ),

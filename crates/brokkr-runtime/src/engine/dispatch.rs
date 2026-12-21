@@ -23,31 +23,20 @@ use super::broker::fold::Begun;
 use super::broker::{admission, observed, settlement, Held, Observed};
 use super::carry::{CarryPlan, CarryRefusal};
 use super::gate_read::{ActiveGateRead, GateReadRequest};
+use super::heads::ArmedSpan;
 use super::panel::PanelAt;
 use super::sequence::SequenceAt;
 use super::{
     argv_for, arms_effect_gate_head, invocation_sites, phase_of, select_candidates, site_label,
     verify_record, Engine, EngineError, Selection, SiteSpawn,
 };
-use crate::bundle::{
-    layer_drift, site_charter_text, Bundle, ExecutableBody, Invocation, Seat, SeatClass,
-};
+use crate::bundle::{layer_drift, site_charter_text, Bundle, ExecutableBody, Invocation, Seat};
 use deadline::RouteRefusal;
 
 pub(super) mod deadline;
 mod kill;
+mod snapshot;
 pub(super) use kill::{ProbeDeadline, SpawnDeadline, Unspawned};
-
-/// Why a verify snapshot could not ready its attempt before the driver
-/// started: the snapshot itself, or the private store's resync to it. Both
-/// fail the attempt the same way, with the cause's own words.
-#[derive(Debug, thiserror::Error)]
-enum SnapshotSetup {
-    #[error(transparent)]
-    Snapshot(#[from] crate::snapshot::SnapshotError),
-    #[error(transparent)]
-    Resync(#[from] brokkr_hands::hands::StoreError),
-}
 
 /// One attempt of a requested effect, as [`Engine::execute`] names it
 /// before anything spawns: the effect, the attempt, the seat and the case
@@ -62,6 +51,16 @@ pub(super) struct Dispatch<'a> {
     pub(super) body: ExecutableBody<'a>,
     pub(super) gate: bool,
     pub(super) events: &'a [EventEnvelope],
+}
+
+/// What an admitted launch carries from its effect arm through admission
+/// and patch preparation into its body: the gate, protection and container
+/// guard flags and the one-time effect permit (design DD11).
+pub(super) struct DispatchLaunch<'a> {
+    pub(super) gate: bool,
+    pub(super) protected: bool,
+    pub(super) guard: bool,
+    pub(super) effect: ArmedSpan<Dispatch<'a>>,
 }
 
 /// How an attempt's provisioning is done: normally [`Engine::provision`],
@@ -193,7 +192,7 @@ impl Engine {
         self.active_gate_read = gate_read_plan
             .as_ref()
             .map(|request| ActiveGateRead::from_plan(&request.plan));
-        let Some((gate_effect, container_ro)) = self.start_dispatch(
+        let Some(launch) = self.start_dispatch(
             &at,
             &seat,
             (strategy, protected),
@@ -231,7 +230,7 @@ impl Engine {
         let timed = (began, deadline);
         let ran = self.run_with_snapshot(
             (snapshot_cfg.as_ref(), &at),
-            (gate_effect, protected, container_ro),
+            launch,
             input,
             timed,
             (observed, selection),
@@ -261,51 +260,12 @@ impl Engine {
         crate::snapshot::verify_snapshot(&self.bundle).cloned()
     }
 
-    fn run_with_snapshot(
-        &mut self,
-        (snapshot_cfg, at): (Option<&crate::snapshot::SnapshotConfig>, &Dispatch<'_>),
-        (gate_effect, protected, container_ro): (bool, bool, bool),
-        input: Value,
-        timed: (Instant, deadline::Deadline),
-        (observed, selection): (Observed, Selection),
-        provision: Box<Provision<'_>>,
-    ) -> Result<(), EngineError> {
-        if let Some(cfg) = snapshot_cfg {
-            if let Err(err) = self.snapshot_and_resync(cfg) {
-                return self.record_attempt_setup_failure(at, &err.to_string());
-            }
-            self.arm_observation(&at.body, gate_effect, protected, container_ro);
-            if let Some(error) = self.take_effect_refusal() {
-                self.settle_refused_arm(at.effect_id, Some(at.attempt_id.to_string()), &error)?;
-                return Ok(());
-            }
-            if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Effect) {
-                return self.abort_gate_read_ids(at.effect_id, at.attempt_id, &refusal.to_string());
-            }
-        }
-        self.provisioned_body(at, input, timed, observed, selection, provision)
-    }
-
     fn record_unready(
         &mut self,
         at: &Dispatch<'_>,
         err: &impl std::fmt::Display,
     ) -> Result<(), EngineError> {
         self.record_attempt_setup_failure(at, &err.to_string())
-    }
-
-    /// Commit the verify snapshot, then bring a staged private store up to
-    /// the commit it made, inside the same directory identities admission
-    /// sealed (decision 0139).
-    fn snapshot_and_resync(
-        &mut self,
-        cfg: &crate::snapshot::SnapshotConfig,
-    ) -> Result<(), SnapshotSetup> {
-        crate::snapshot::run(&self.repo, cfg)?;
-        let Some((scope, store)) = self.private_git.as_mut() else {
-            return Ok(());
-        };
-        Ok(store.resync_from_host(scope)?)
     }
 
     pub(super) fn check_single_gate_private_head(
@@ -369,15 +329,15 @@ impl Engine {
         Ok(Some((gate_effect, container_ro)))
     }
 
-    fn start_dispatch(
+    fn start_dispatch<'a>(
         &mut self,
-        at: &Dispatch<'_>,
+        at: &Dispatch<'a>,
         seat: &Seat,
         (strategy, protected): (Option<&str>, bool),
         (snapshot_opted_in, gate_read): (bool, Option<&GateReadRequest>),
         selection: &Selection,
         started: Value,
-    ) -> Result<Option<(bool, bool)>, EngineError> {
+    ) -> Result<Option<DispatchLaunch<'a>>, EngineError> {
         let launched = match self.launch_routes(at, selection) {
             Ok(launched) => launched,
             Err(refusal) => {
@@ -397,16 +357,22 @@ impl Engine {
         // The container baseline must include the engine's patch publication.
         // Arm the gate's Git span first so it can still refuse a stale patch.
         let defer_ro = container_ro && gate_read.is_some();
-        if preflight_err.is_none() {
+        let permit = if preflight_err.is_none() {
             // A crash between the durable start and spawn recovers the
             // attempt as indeterminate.
-            self.arm_observation(&at.body, gate_effect, protected, container_ro && !defer_ro);
-            if let Some(error) = self.take_effect_refusal() {
-                self.spans.abandon();
-                self.park_refused_arm(&error)?;
-                return Ok(None);
+            match self.arm_observation(&at.body, gate_effect, protected, container_ro && !defer_ro)
+            {
+                Ok(permit) => Some(permit),
+                Err(refused) => {
+                    let error = refused.into_error();
+                    self.spans.abandon();
+                    self.park_refused_arm(&error)?;
+                    return Ok(None);
+                }
             }
-        }
+        } else {
+            None
+        };
         if !self.start_admitted(started, at.attempt_id, &launched)? {
             return Ok(None);
         }
@@ -414,17 +380,19 @@ impl Engine {
             at,
             preflight_err,
             gate_read,
-            (gate_effect, container_ro, defer_ro),
+            (gate_effect, protected, container_ro, defer_ro),
+            permit,
         )
     }
 
-    fn finish_admitted_dispatch(
+    fn finish_admitted_dispatch<'a>(
         &mut self,
-        at: &Dispatch<'_>,
+        at: &Dispatch<'a>,
         preflight_err: Option<crate::snapshot::SnapshotError>,
         gate_read: Option<&GateReadRequest>,
-        (gate_effect, container_ro, defer_ro): (bool, bool, bool),
-    ) -> Result<Option<(bool, bool)>, EngineError> {
+        (gate, protected, guard, defer_ro): (bool, bool, bool, bool),
+        permit: Option<ArmedSpan<Dispatch<'a>>>,
+    ) -> Result<Option<DispatchLaunch<'a>>, EngineError> {
         if let Some(err) = preflight_err {
             self.record_unready(at, &err)?;
             return Ok(None);
@@ -435,36 +403,12 @@ impl Engine {
         if defer_ro {
             self.arm_effect_container_ro();
         }
-        Ok(Some((gate_effect, container_ro)))
-    }
-
-    /// Arm the effect's one observation source, and its covering when it
-    /// has a gate. Every protected effect has exactly one observation
-    /// source (decision 0109 ruling 7, fix round 0109a1r3): a sequence with
-    /// a gate step observes through its gate steps' own spans, and any
-    /// other protected effect, a sequence of work steps included, is a
-    /// checked span of its own, whatever its class. Only a gate records
-    /// `covered`: a sequence's gate steps from their own spans, an all-gate
-    /// body from the effect's. Covering is armed only for an effect with a
-    /// gate body or a gate step (fix round 0109a1r4, K3), so a work-only
-    /// protected effect journals its `checked_head` and no `covered`.
-    fn arm_observation(
-        &mut self,
-        body: &ExecutableBody<'_>,
-        gate_effect: bool,
-        protected: bool,
-        container_ro: bool,
-    ) {
-        let gate_steps = matches!(body, ExecutableBody::Sequence { steps }
-            if steps.iter().any(|step| step.class == SeatClass::Gate));
-        self.begin_effect_span(
-            gate_effect || (protected && !gate_steps),
+        Ok(permit.map(|effect| DispatchLaunch {
+            gate,
             protected,
-            container_ro,
-        );
-        self.covering =
-            (gate_effect || gate_steps).then(|| super::verdict::Covering::of(protected));
-        self.observe_active_gate_read_cleanliness();
+            guard,
+            effect,
+        }))
     }
 
     /// The admitted attempt's plans provisioned by `provision` on the host
@@ -475,9 +419,9 @@ impl Engine {
         at: &Dispatch<'_>,
         mut input: Value,
         (began, deadline): (Instant, deadline::Deadline),
-        observed: Observed,
-        mut selection: Selection,
+        (observed, mut selection): (Observed, Selection),
         provision: Box<Provision<'_>>,
+        _effect: ArmedSpan<Dispatch<'_>>,
     ) -> Result<(), EngineError> {
         let ids = [at.effect_id, at.attempt_id, at.site_name];
         let mut remaining = deadline.bound();
@@ -824,6 +768,9 @@ impl Engine {
         mut run: super::DriverRun,
         selection: &Selection,
     ) -> Result<(), EngineError> {
+        if !self.check_close_before_host(at.effect_id, at.attempt_id)? {
+            return Ok(());
+        }
         if self.check_single_gate_private_head(at, &run)? {
             return Ok(());
         }

@@ -10,7 +10,7 @@ use std::process::Command;
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_moved_head;
 use brokkr_hands::hands::{
-    ArmRefusal, CanonicalPath, DataQuestion, EngineQuestion, Question, Unanswered,
+    ArmRefusal, ArmRefusalKind, CanonicalPath, DataQuestion, EngineQuestion, Question, Unanswered,
 };
 use serde::Serialize;
 
@@ -400,40 +400,27 @@ fn serialize_path<S: serde::Serializer>(
 }
 
 #[derive(Serialize)]
-pub(crate) struct ArmCause<'a> {
-    refusal: u8,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    precondition: Option<&'a str>,
-    #[serde(flatten)]
-    question: Option<QuestionEvidence<'a>>,
+#[serde(untagged)]
+pub(crate) enum ArmCause<'a> {
+    Numbered {
+        refusal: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        precondition: Option<&'a str>,
+        #[serde(flatten)]
+        question: Option<QuestionEvidence<'a>>,
+    },
+    Decision0164 {
+        decision0164: &'a str,
+    },
+    Resolution {
+        errno: Option<i32>,
+    },
 }
 
 pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> String {
     use brokkr_hands::hands::RouteOrigin;
-    let (arm_refused, refusal, question) = match reason {
-        ArmRefusal::InvalidNestedEntry { path } => (RefusalLocation::Path(path), 1, None),
-        ArmRefusal::DotGitAlias { path } => (RefusalLocation::Path(path), 2, None),
-        ArmRefusal::BareRepository { path } => (RefusalLocation::Path(path), 3, None),
-        ArmRefusal::NestedWorktree { path } => (RefusalLocation::Path(path), 4, None),
-        ArmRefusal::WorktreeInCheckout { path }
-        | ArmRefusal::MainWorktreeUnnamed { path }
-        | ArmRefusal::MainWorktreeConfig { path } => (RefusalLocation::Path(path), 5, None),
-        ArmRefusal::EscapingLink { path } => (RefusalLocation::Path(path), 6, None),
-        ArmRefusal::Environment { variable, .. } => (
-            RefusalLocation::Variable {
-                variable: variable.name(),
-            },
-            7,
-            None,
-        ),
-        ArmRefusal::UnsupportedRoute { origin, .. } => {
-            let location = match origin {
-                RouteOrigin::File(path) => RefusalLocation::Path(path),
-                RouteOrigin::Command(name) => RefusalLocation::Variable { variable: name },
-            };
-            (location, 8, None)
-        }
-        ArmRefusal::MissingDestination { path } => (RefusalLocation::Path(path), 9, None),
+    let refusal = reason.kind().number();
+    let (arm_refused, question) = match reason {
         ArmRefusal::Question {
             repository,
             question,
@@ -441,17 +428,38 @@ pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> String {
             diagnostic,
         } => (
             RefusalLocation::Path(repository),
-            10,
             Some(QuestionEvidence {
                 question: question.clone(),
                 outcome: cause,
                 diagnostic: diagnostic.as_deref(),
             }),
         ),
+        ArmRefusal::Environment { variable, .. } => (
+            RefusalLocation::Variable {
+                variable: variable.name(),
+            },
+            None,
+        ),
+        ArmRefusal::UnsupportedRoute { origin, .. } => (
+            match origin {
+                RouteOrigin::File(path) => RefusalLocation::Path(path),
+                RouteOrigin::Command(name) => RefusalLocation::Variable { variable: name },
+            },
+            None,
+        ),
+        ArmRefusal::InvalidNestedEntry { path }
+        | ArmRefusal::DotGitAlias { path }
+        | ArmRefusal::BareRepository { path }
+        | ArmRefusal::NestedWorktree { path }
+        | ArmRefusal::WorktreeInCheckout { path }
+        | ArmRefusal::MainWorktreeUnnamed { path }
+        | ArmRefusal::MainWorktreeConfig { path }
+        | ArmRefusal::EscapingLink { path }
+        | ArmRefusal::MissingDestination { path } => (RefusalLocation::Path(path), None),
     };
     encode(&TreeEvidence::ArmRefused {
         arm_refused,
-        cause: ArmCause {
+        cause: ArmCause::Numbered {
             refusal,
             precondition: None,
             question,
@@ -465,10 +473,42 @@ pub(super) fn encode_non_regular_index(path: &CanonicalPath) -> String {
     })
 }
 
-pub(super) fn encode_decision0164(path: &CanonicalPath, kind: &str) -> String {
-    encode(&TreeEvidence::Decision0164 {
+pub(super) fn encode_arm_decision(path: &CanonicalPath, kind: &str) -> String {
+    encode(&TreeEvidence::ArmRefused {
         arm_refused: RefusalLocation::Path(path),
-        decision0164: kind,
+        cause: ArmCause::Decision0164 { decision0164: kind },
+    })
+}
+
+pub(super) fn encode_arm_precondition(path: &CanonicalPath) -> String {
+    encode(&TreeEvidence::ArmRefused {
+        arm_refused: RefusalLocation::Path(path),
+        cause: ArmCause::Numbered {
+            refusal: ArmRefusalKind::Refusal10.number(),
+            precondition: Some("non-regular-index"),
+            question: None,
+        },
+    })
+}
+
+pub(super) fn encode_arm_budget(path: &Path) -> String {
+    match CanonicalPath::of(path) {
+        Ok(path) => encode(&TreeEvidence::ArmRefused {
+            arm_refused: RefusalLocation::Path(&path),
+            cause: ArmCause::Numbered {
+                refusal: ArmRefusalKind::Refusal11.number(),
+                precondition: None,
+                question: None,
+            },
+        }),
+        Err(_) => encode_tree_unreadable(Unreadable::End),
+    }
+}
+
+pub(super) fn encode_arm_resolution(path: &CanonicalPath, errno: Option<i32>) -> String {
+    encode(&TreeEvidence::ArmRefused {
+        arm_refused: RefusalLocation::Path(path),
+        cause: ArmCause::Resolution { errno },
     })
 }
 
@@ -505,10 +545,6 @@ pub(crate) enum TreeEvidence<'a> {
     },
     NonRegularIndex {
         non_regular_index: String,
-    },
-    Decision0164 {
-        arm_refused: RefusalLocation<'a>,
-        decision0164: &'a str,
     },
 }
 

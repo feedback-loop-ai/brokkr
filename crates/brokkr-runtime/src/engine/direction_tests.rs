@@ -1,6 +1,6 @@
 //! Structured arm and close evidence at the engine's serialization boundary.
 
-use super::pin_error_evidence;
+use super::{pin_error_evidence, ObservationStage};
 use brokkr_hands::hands::{CanonicalPath, DataQuestion, ExitStatusKind, GitPinError, Unanswered};
 
 #[test]
@@ -31,7 +31,10 @@ fn close_question_evidence_carries_the_outcome_and_only_a_present_diagnostic() {
             cause,
             diagnostic,
         };
-        assert_eq!(pin_error_evidence(error), format!("{prefix}{expected}"));
+        assert_eq!(
+            pin_error_evidence(error, ObservationStage::Close),
+            format!("{prefix}{expected}")
+        );
     }
 }
 
@@ -51,5 +54,5 @@ fn arm_question_evidence_names_the_region_without_the_config_argument() {
         r#"GATE-CHANGED-TREE {{"arm_refused":"{}","cause":{{"refusal":10,"question":"config-file","outcome":{{"failed":{{"signal":9}}}}}}}}"#,
         repository.as_path().display()
     );
-    assert_eq!(pin_error_evidence(error), expected);
+    assert_eq!(pin_error_evidence(error, ObservationStage::Arm), expected);
 }

@@ -1571,6 +1571,26 @@ no failure was observed in the focused runs. macOS canonical paths, the
 runtime `SpanPin` integration tests of Group 5 and the CI-only checks
 remain pending under 11.8.
 
+### Group 5 partial work (in progress)
+
+The visible production refactor for 5.1–5.3 landed without ticking those
+tasks: `SpanPin` lost `Default` and holds `Option<SpanPin>` slots with
+`Unchecked(NoRepository)`, `Refused(RefusedArm)` and the private
+`ArmedSpan<T>` permit; `DispatchLaunch` carries gate/protection/guard and
+the effect permit through admission, snapshot re-arm and
+`provisioned_body`; the hand projection adds `ArmRefusalKind::ALL`,
+`number()`, `RefusalKind`, `Decision0164Kind` and
+`GitPinError::refusal_kind`; `pin_error_evidence` takes an
+`ObservationStage` and `ArmCause` is a closed untagged enum; `PanelSpan`
+opens and closes over the active `PinnedCheckout` with the explicit
+no-repository case and no second arm; and `check_close_before_host` runs
+the DD6 check before the panel/single return to host reads. Focused
+results: `cargo check --locked --offline -p brokkr-runtime --all-targets`
+finished; `cargo test --locked --offline -p brokkr-runtime --lib -- engine::worktree::tests engine::gate_head_tests --test-threads=4`
+gave 67 passed; `engine::heads::direction_tests` gave 2 passed. The
+new tests 5.4 and 5.5 and the remaining tasks 5.1–5.6 checks remain
+pending.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

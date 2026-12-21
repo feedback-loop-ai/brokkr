@@ -35,7 +35,7 @@ fn moved_gate(fx: &LinkedFixture, label: &str, armed: bool) -> Engine {
     let (mut eng, path) =
         fx.stage_engine(label, &format!("run-{label}"), BranchPolicy::AllowDetached);
     if armed {
-        eng.begin_effect_span(true, true, false);
+        let _ = eng.begin_effect_span(true, true, false);
     }
     commit_in_wt_store(&fx.wt_a, &path.join("worktrees/wt-a"), "base.txt", label);
     eng
@@ -121,7 +121,7 @@ fn a_gate_panel_move_the_journal_refuses_is_the_engines_error() {
     let fx = LinkedFixture::new();
     let label = "panel-unjournaled";
     let (mut eng, path) = fx.stage_engine(label, label, BranchPolicy::AllowDetached);
-    eng.begin_effect_span(true, true, false);
+    let _ = eng.begin_effect_span(true, true, false);
     fail_event(&fx.root.join(format!("{label}.db")), "effect/indeterminate");
     let commit = private_commit_prelude(&fx.wt_a, &path.join("worktrees/wt-a"), "base.txt", label);
     let succeeded = AttemptOutcome::Succeeded {
@@ -186,7 +186,7 @@ fn a_host_staged_entry_is_no_changed_tree_for_a_span_armed_before_admission() {
     std::fs::write(fx.wt_a.join("staged.txt"), "host\n").unwrap();
     git_ok(&fx.wt_a, &["add", "staged.txt"]);
     let mut eng = fx.boxed_engine(&fx.wt_a, &fx.root.join("staged.db"), "staged");
-    eng.begin_effect_span(true, true, false);
+    let _ = eng.begin_effect_span(true, true, false);
     assert!(eng.private_git.is_none());
 
     assert!(admit_fixture_work(
@@ -290,7 +290,7 @@ fn a_host_commit_is_a_moved_head_for_a_span_armed_before_admission() {
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
     let mut eng = fx.boxed_engine(&fx.wt_a, &fx.root.join("host-moved.db"), "host-moved");
-    eng.begin_effect_span(true, true, false);
+    let _ = eng.begin_effect_span(true, true, false);
     assert!(admit_fixture_work(&mut eng, ["e-moved", "a-moved", "work"]));
     git_ok(
         &fx.wt_a,
