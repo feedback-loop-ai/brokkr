@@ -23,7 +23,7 @@ pub(super) fn expand_value(observed: &ObservedEnv<'_>, bytes: &[u8]) -> Option<P
     Some(PathBuf::from(bytes_os(bytes)))
 }
 
-pub(super) fn global_locations(observed: &ObservedEnv<'_>) -> Vec<PathBuf> {
+pub(in crate::hands::git) fn global_locations(observed: &ObservedEnv<'_>) -> Vec<PathBuf> {
     let mut locations = Vec::new();
     if let Some(global) = observed.value("GIT_CONFIG_GLOBAL") {
         if !global.is_empty() {

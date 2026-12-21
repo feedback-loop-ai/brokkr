@@ -20,6 +20,7 @@ use super::route::CanonicalPath;
 pub(super) use discovery::{discover, Discovery, DiscoveryInputs};
 pub(super) use judgement::decide_template;
 use locations::expand_value;
+pub(super) use locations::global_locations;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(in crate::hands) enum ConfigReader {
@@ -61,6 +62,7 @@ pub(super) struct ConfigPlan {
     pub(super) external_dirs: Vec<ExternalDir>,
     pub(super) unsupported: Vec<RouteRefusal>,
     pub(super) worktree_enabled: Vec<PathBuf>,
+    pub(super) region_listings: Vec<(PathBuf, super::answers::ConfigListing)>,
 }
 
 #[derive(Clone)]

@@ -72,11 +72,13 @@ impl<'a> Discovery<'a> {
             }
             ConfigValue::Explicit(bytes) => bytes,
         };
-        if bytes.starts_with(b":(optional)")
-            || (bytes.starts_with(b"~") && !bytes.starts_with(b"~/"))
-            || bytes.starts_with(b"%(prefix)")
-        {
+        if bytes.starts_with(b":(optional)") {
             self.unsupported_command(variable, RouteCause::OptionalPath);
+            return;
+        }
+        if (bytes.starts_with(b"~") && !bytes.starts_with(b"~/")) || bytes.starts_with(b"%(prefix)")
+        {
+            self.unsupported_command(variable, RouteCause::UnsupportedForm);
             return;
         }
         if bytes.starts_with(b"/") || bytes.starts_with(b"~/") {
@@ -101,9 +103,10 @@ impl<'a> Discovery<'a> {
             ConfigValue::Bare => {}
             ConfigValue::Explicit(bytes) if bytes.is_empty() => {}
             ConfigValue::Explicit(bytes) => {
-                if (bytes.starts_with(b"~") && !bytes.starts_with(b"~/"))
+                if bytes.starts_with(b":(optional)") {
+                    self.unsupported_command(variable, RouteCause::OptionalPath);
+                } else if (bytes.starts_with(b"~") && !bytes.starts_with(b"~/"))
                     || bytes.starts_with(b"%(prefix)")
-                    || bytes.starts_with(b":(optional)")
                 {
                     self.unsupported_command(variable, RouteCause::UnsupportedForm);
                 } else if let Some(path) = expand_value(self.observed, bytes) {
@@ -165,6 +168,9 @@ impl<'a> Discovery<'a> {
                 Some((entry, report)) if first && *entry == entry_dir => report.clone(),
                 _ => profile.config_list()?,
             };
+            self.plan
+                .region_listings
+                .push((entry_dir.clone(), listing.clone()));
             for row in listing.entries() {
                 match &row.source {
                     ConfigSource::Report(scope, ConfigOrigin::CommandLine)

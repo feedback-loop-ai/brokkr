@@ -10,11 +10,14 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::ask::{RouteQuestion, Routes};
+use super::ask::{DiscoveryAnswers, RouteQuestion, Routes};
+use super::checkout::{expected_checkout as discover_checkout, CheckoutDiscovery};
 use super::direction::DirectionManifest;
 use super::env::{EngineReadEnv, GitEnvironment, ObservedEnv};
-use super::refusal::{ArmRefusal, EntryCause, GitPinError};
-use super::route::{entry_io, gitfile_target, read_small_line, CanonicalPath, NextStepFile};
+use super::refusal::{EntryCause, GitPinError};
+use super::route::{
+    destination, entry_io, gitfile_target, read_small_line, CanonicalPath, NextStepFile,
+};
 use crate::hands::HandsBoundary;
 
 /// Which deployment boundary's ownership and `safe.directory` rules apply
@@ -61,6 +64,9 @@ pub struct GitPins {
     /// The ownership trust this pin was resolved under, used by the arm-time
     /// direction observation's Git index query.
     trust: GitPinTrust,
+    /// The directory answers already asked while resolving this pin, reused by
+    /// the arm's typed Git report instead of asking Git again (design DD7).
+    discovery: Option<DiscoveryAnswers>,
 }
 
 /// The device, inode and (for a gitfile or symlink) bytes of the
@@ -103,7 +109,7 @@ impl GitPins {
     ) -> Result<Self, GitPinError> {
         let observed = ObservedEnv::judge(&git.inherited)?;
         let mut pins = Self::resolve_with(repo, trust, git, Some(&observed))?;
-        pins.arm_direction_in(git)?;
+        pins.arm_direction_observed(git, &observed)?;
         Ok(pins)
     }
 
@@ -113,7 +119,8 @@ impl GitPins {
         git: &GitEnvironment,
         observed: Option<&ObservedEnv<'_>>,
     ) -> Result<Self, GitPinError> {
-        let Some(expected) = expected_checkout(repo)? else {
+        let git_observed = observed.is_some();
+        let Some(expected) = expected_checkout(repo, git_observed)? else {
             return Ok(Self::unresolved(repo, trust));
         };
         let routes = observed.map(|observed| Routes {
@@ -136,27 +143,28 @@ impl GitPins {
             );
             Ok(out.and_then(|out| super::parse_git_directory(&out.stdout)))
         };
-        let git_dir = ask(RouteQuestion::GitDir, "--git-dir")?;
-        let common_dir = ask(RouteQuestion::CommonDir, "--git-common-dir")?;
-        let (Some(git_dir), Some(common_dir)) = (git_dir, common_dir) else {
+        let git_answer = ask(RouteQuestion::GitDir, "--git-dir")?;
+        let common_answer = ask(RouteQuestion::CommonDir, "--git-common-dir")?;
+        let (Some(git_dir), Some(common_dir)) = (&git_answer, &common_answer) else {
             return Ok(Self::unresolved_with_ceiling(repo, ceiling, trust));
         };
-        if !same_canonical(&git_dir, &expected.git_dir)
-            || !same_canonical(&common_dir, &expected.common_dir)
+        if !same_canonical(git_dir, &expected.git_dir)
+            || !same_canonical(common_dir, &expected.common_dir)
         {
             return Err(GitPinError::entry(repo, EntryCause::DirectoryMismatch));
         }
-        let worktree = match ask(RouteQuestion::Toplevel, "--show-toplevel")? {
-            Some(top) if same_canonical(&top, &expected.toplevel) => {
-                Some(expected.toplevel.clone())
-            }
+        let top_answer = ask(RouteQuestion::Toplevel, "--show-toplevel")?;
+        let worktree = match &top_answer {
+            Some(top) if same_canonical(top, &expected.toplevel) => Some(expected.toplevel.clone()),
             Some(_) => return Err(GitPinError::entry(repo, EntryCause::WorktreeMismatch)),
             None => None,
         };
-        if let Some(routes) = routes {
-            routes.check_report()?;
-        }
-        let dirs = (canonical_or(&git_dir), canonical_or(&common_dir));
+        let discovery = DiscoveryAnswers {
+            git_dir: git_dir.clone(),
+            common_dir: common_dir.clone(),
+            toplevel: top_answer,
+        };
+        let dirs = (canonical_or(git_dir), canonical_or(common_dir));
         Ok(Self {
             cwd: repo.to_path_buf(),
             worktree,
@@ -165,6 +173,7 @@ impl GitPins {
             entry: Some(expected.entry),
             direction: None,
             trust,
+            discovery: Some(discovery),
         })
     }
 
@@ -196,6 +205,7 @@ impl GitPins {
             entry: None,
             direction: None,
             trust: GitPinTrust::Namespace,
+            discovery: None,
         }
     }
 
@@ -212,6 +222,7 @@ impl GitPins {
             entry: None,
             direction: None,
             trust,
+            discovery: None,
         }
     }
 
@@ -225,9 +236,27 @@ impl GitPins {
     }
 
     fn arm_direction_in(&mut self, git: &GitEnvironment) -> Result<(), GitPinError> {
-        refuse_bare_operated(&self.cwd)?;
+        let observed = ObservedEnv::judge(&git.inherited)?;
+        self.arm_direction_observed(git, &observed)
+    }
+
+    fn arm_direction_observed(
+        &mut self,
+        git: &GitEnvironment,
+        observed: &ObservedEnv<'_>,
+    ) -> Result<(), GitPinError> {
         let Some((git_dir, common_dir)) = &self.dirs else {
             return Ok(());
+        };
+        let discovery = match &self.discovery {
+            Some(answers) => answers.clone(),
+            None => ask_discovery(
+                &self.cwd,
+                self.worktree.as_deref(),
+                self.trust,
+                git,
+                observed,
+            )?,
         };
         self.direction = Some(DirectionManifest::observe_for_pin(
             git_dir,
@@ -235,6 +264,8 @@ impl GitPins {
             self.worktree.as_deref(),
             self.trust,
             git,
+            observed,
+            &discovery,
         )?);
         Ok(())
     }
@@ -408,44 +439,52 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
         entry: None,
         direction: None,
         trust,
+        discovery: None,
     }))
 }
 
-fn is_bare_shape(dir: &Path) -> bool {
-    if super::has_git_entry(dir) {
-        return false;
-    }
-    let exists = |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok();
-    exists("HEAD") && ((exists("objects") && exists("refs")) || exists("commondir"))
+fn ask_discovery(
+    repo: &Path,
+    worktree: Option<&Path>,
+    trust: GitPinTrust,
+    git: &GitEnvironment,
+    observed: &ObservedEnv<'_>,
+) -> Result<DiscoveryAnswers, GitPinError> {
+    let entry = worktree.unwrap_or(repo);
+    let routes = Routes {
+        git,
+        observed,
+        entry,
+        trust,
+    };
+    Ok(DiscoveryAnswers {
+        git_dir: routes.directory(RouteQuestion::GitDir)?,
+        common_dir: routes.directory(RouteQuestion::CommonDir)?,
+        toplevel: Some(routes.directory(RouteQuestion::Toplevel)?),
+    })
 }
 
-fn refuse_bare_operated(cwd: &Path) -> Result<(), GitPinError> {
-    let Ok(canonical) = std::fs::canonicalize(cwd) else {
-        return Ok(());
-    };
-    for dir in canonical.ancestors() {
-        if super::has_local_git(dir) {
-            return Ok(());
+fn expected_checkout(
+    repo: &Path,
+    refuse_bare: bool,
+) -> Result<Option<ExpectedCheckout>, GitPinError> {
+    let toplevel = if refuse_bare {
+        match discover_checkout(repo)? {
+            CheckoutDiscovery::Found { toplevel } => toplevel,
+            CheckoutDiscovery::NoRepository(_) => return Ok(None),
         }
-        if is_bare_shape(dir) {
-            return Err(GitPinError::Arm(ArmRefusal::BareRepository {
-                path: CanonicalPath::of(dir)?,
-            }));
-        }
-    }
-    Ok(())
-}
-
-fn expected_checkout(repo: &Path) -> Result<Option<ExpectedCheckout>, GitPinError> {
-    let Ok(canonical) = std::fs::canonicalize(repo) else {
-        return Ok(None);
-    };
-    let Some(toplevel) = canonical
-        .ancestors()
-        .find(|dir| super::has_local_git(dir))
-        .map(Path::to_path_buf)
-    else {
-        return Ok(None);
+    } else {
+        let Ok(canonical) = std::fs::canonicalize(repo) else {
+            return Ok(None);
+        };
+        let Some(toplevel) = canonical
+            .ancestors()
+            .find(|dir| super::has_local_git(dir))
+            .map(Path::to_path_buf)
+        else {
+            return Ok(None);
+        };
+        toplevel
     };
     // A regular gitfile that cannot be classified must refuse. Git
     // follows the path before an embedded NUL even when Rust rejects it.
@@ -566,7 +605,11 @@ fn refuse_commondir_entry(git_dir: &Path) -> Result<(), GitPinError> {
 }
 
 fn read_regular_single_line(path: &Path) -> Option<Vec<u8>> {
-    let line = read_small_line(path).ok()??;
+    let (resolved, kind) = destination(path).ok()??;
+    if !kind.is_file() {
+        return None;
+    }
+    let line = read_small_line(&resolved).ok()??;
     (!line.contains(&b'\n') && !line.contains(&b'\r')).then_some(line)
 }
 

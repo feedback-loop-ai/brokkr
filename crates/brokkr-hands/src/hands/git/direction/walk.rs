@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::super::ask::{self, DataAnswers, Stage};
+use super::super::checkout::is_bare_shape;
 use super::super::index;
 use super::super::index::resolve_nested_git;
 use super::super::route::{resolve, CanonicalPath, SpelledPath};
@@ -57,18 +58,6 @@ fn is_dot_git_alias(name: &OsStr) -> bool {
         .map(|b| b.to_ascii_lowercase())
         .collect();
     cleaned == b".git"
-}
-
-fn has_git_entry(path: &Path) -> bool {
-    std::fs::symlink_metadata(path.join(".git")).is_ok()
-}
-
-fn is_bare_shape(dir: &Path) -> bool {
-    if has_git_entry(dir) {
-        return false;
-    }
-    let exists = |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok();
-    exists("HEAD") && ((exists("objects") && exists("refs")) || exists("commondir"))
 }
 
 fn ask_toplevel(top: &Path, ctx: &WalkContext) -> Result<PathBuf, GitPinError> {
@@ -133,10 +122,12 @@ impl Walker<'_, '_> {
             }) => return Ok(()),
             Err(error) => return Err(error),
         }
-        let target = super::super::route::read_small_file(entry)
+        let bytes = super::super::route::destination(entry)
             .ok()
             .flatten()
-            .and_then(|bytes| super::super::route::gitfile_target(entry, &bytes));
+            .filter(|(_, kind)| kind.is_file())
+            .and_then(|(path, _)| super::super::route::read_small_file(&path).ok().flatten());
+        let target = bytes.and_then(|bytes| super::super::route::gitfile_target(entry, &bytes));
         if let Some(raw) = target {
             observer.record_spelling_route(
                 &raw,
@@ -167,19 +158,15 @@ impl Walker<'_, '_> {
         Ok(ok)
     }
 
-    fn add_nested_region(&mut self, entry: &Path, dir: &Path) {
-        let Ok(resolved) = resolve_nested_git(entry) else {
-            return;
-        };
-        let Some(nested) = resolved else {
-            return;
+    fn add_nested_region(&mut self, entry: &Path, dir: &Path) -> Result<(), GitPinError> {
+        let Some(nested) = resolve_nested_git(entry)? else {
+            return Ok(());
         };
         let nested_top = canonical_or(dir);
-        if let Ok(toplevel) = ask_toplevel(&nested_top, self.ctx) {
-            if canonical_or(&toplevel) != nested_top {
-                if let Some(observer) = self.observer.as_deref_mut() {
-                    observer.nested_worktree.push(canonical_or(entry));
-                }
+        let toplevel = ask_toplevel(&nested_top, self.ctx)?;
+        if canonical_or(&toplevel) != nested_top {
+            if let Some(observer) = self.observer.as_deref_mut() {
+                observer.nested_worktree.push(canonical_or(entry));
             }
         }
         self.next_order += 1;
@@ -189,24 +176,29 @@ impl Walker<'_, '_> {
             git_dir: nested.git_dir.clone(),
             common_dir: nested.common_dir.clone(),
             order: nested_order,
+            worktree: toplevel,
         });
         if let Some(observer) = self.observer.as_deref_mut() {
             observer
                 .extra_nested_dirs
                 .push((nested.git_dir, nested.common_dir, nested_order));
         }
+        Ok(())
     }
 
-    fn handle_nested(&mut self, path: &Path, dir: &Path, ctx: &RegionCtx) {
+    fn handle_nested(
+        &mut self,
+        path: &Path,
+        dir: &Path,
+        ctx: &RegionCtx,
+    ) -> Result<(), GitPinError> {
         if dir == ctx.top {
-            return;
+            return Ok(());
         }
-        if matches!(
-            self.record_nested_entry(path, &ctx.top, ctx.order),
-            Ok(true)
-        ) {
-            self.add_nested_region(path, dir);
+        if self.record_nested_entry(path, &ctx.top, ctx.order)? && self.observer.is_some() {
+            self.add_nested_region(path, dir)?;
         }
+        Ok(())
     }
 
     fn handle_symlink(&mut self, path: &Path) {
@@ -237,9 +229,15 @@ impl Walker<'_, '_> {
         }
     }
 
-    fn visit_entry(&mut self, path: &Path, dir: &Path, ctx: &RegionCtx, stack: &mut Vec<PathBuf>) {
+    fn visit_entry(
+        &mut self,
+        path: &Path,
+        dir: &Path,
+        ctx: &RegionCtx,
+        stack: &mut Vec<PathBuf>,
+    ) -> Result<(), GitPinError> {
         let Some(name) = path.file_name().map(|name| name.to_os_string()) else {
-            return;
+            return Ok(());
         };
         if is_dot_git_alias(&name) {
             let canonical = canonical_or(path);
@@ -247,28 +245,34 @@ impl Walker<'_, '_> {
             if let Some(observer) = self.observer.as_deref_mut() {
                 observer.alias_candidates.push(canonical);
             }
-            return;
+            return Ok(());
         }
         if name.as_bytes() == b".git" {
-            self.handle_nested(path, dir, ctx);
-            return;
+            return self.handle_nested(path, dir, ctx);
         }
         let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return;
+            return Ok(());
         };
         if meta.file_type().is_symlink() {
             self.handle_symlink(path);
         } else if meta.file_type().is_dir() {
             let marker = path.join(".git");
             if std::fs::symlink_metadata(&marker).is_ok() {
-                self.handle_nested(&marker, path, ctx);
-                return;
+                self.handle_nested(&marker, path, ctx)?;
+                return Ok(());
             }
             self.enter_directory(path, ctx, stack);
         }
+        Ok(())
     }
 
-    fn walk_region(&mut self, top: &Path, region_git: &Path, region_common: &Path, order: usize) {
+    fn walk_region(
+        &mut self,
+        top: &Path,
+        region_git: &Path,
+        region_common: &Path,
+        order: usize,
+    ) -> Result<(), GitPinError> {
         let ctx = RegionCtx {
             top: canonical_or(top),
             dirs: [canonical_or(region_git), canonical_or(region_common)],
@@ -292,9 +296,10 @@ impl Walker<'_, '_> {
             let mut children: Vec<PathBuf> = read.flatten().map(|child| child.path()).collect();
             children.sort();
             for path in children {
-                self.visit_entry(&path, &dir, &ctx, &mut stack);
+                self.visit_entry(&path, &dir, &ctx, &mut stack)?;
             }
         }
+        Ok(())
     }
 }
 
@@ -344,6 +349,7 @@ pub(super) fn walk_arm(
     let top = canonical_or(&ctx.operated_top);
     let first = RegionArm {
         top: top.clone(),
+        worktree: top.clone(),
         git_dir: canonical_or(&ctx.operated_git),
         common_dir: canonical_or(&ctx.operated_common),
         order: 0,
@@ -378,7 +384,7 @@ pub(super) fn walk_arm(
         &first_region.git_dir,
         &first_region.common_dir,
         first_region.order,
-    );
+    )?;
     let mut index = 1;
     while index < walker.regions.len() {
         let region = walker.regions[index].clone();
@@ -398,7 +404,7 @@ pub(super) fn walk_arm(
             &region.git_dir,
             &region.common_dir,
             region.order,
-        );
+        )?;
         index += 1;
     }
     Ok(finish_scope(walker))
@@ -434,6 +440,7 @@ pub(super) fn walk_close(
     }
     let first = regions.first().cloned().unwrap_or_else(|| RegionArm {
         top: canonical_or(&ctx.operated_top),
+        worktree: canonical_or(&ctx.operated_top),
         git_dir: canonical_or(&ctx.operated_git),
         common_dir: canonical_or(&ctx.operated_common),
         order: 0,
@@ -452,12 +459,12 @@ pub(super) fn walk_close(
         bares: Vec::new(),
         next_order: regions.iter().map(|region| region.order).max().unwrap_or(0),
     };
-    walker.walk_region(&first.top, &first.git_dir, &first.common_dir, first.order);
+    let _ = walker.walk_region(&first.top, &first.git_dir, &first.common_dir, first.order);
     let mut index = 1;
     while index < walker.regions.len() {
         let region = walker.regions[index].clone();
         if walker.answers.contains_key(&region.top) {
-            walker.walk_region(
+            let _ = walker.walk_region(
                 &region.top,
                 &region.git_dir,
                 &region.common_dir,

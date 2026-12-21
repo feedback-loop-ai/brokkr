@@ -402,14 +402,16 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
 ## 4. Refusals and the arm's check against Git (checks: `cargo test -p brokkr-hands --lib -- hands::git::refusal hands::git::tests::arm_report hands::git::tests::refusals` green; every refusal's pins test matches its variant and typed location)
 
-- [ ] 4.1 Complete `hands/git/refusal.rs` (DD10). Its first variants landed with their producers in groups 2 and 3 (Q97).
+- [x] 4.1 Complete `hands/git/refusal.rs` (DD10). Its first variants landed with their producers in groups 2 and 3 (Q97).
   - Complete `ArmRefusal` for 1 to 10. Introduce the remaining variants with their deciding production consumer in 4.2. Match typed path-bearing variants except 7's direction or location variable and 8's command origin. Distinguish the question failure from the shared `GitPinError::NonRegularIndex` in 3.5. Both are refusal 10 at arm (DD10, Q124, Q125, Q149).
   - Test these concrete variants directly. The projection for journal evidence and its public kinds arrive with their first production call in 5.2 (Q137).
   - Refusal 11 keeps its three variants.
   - Every `Display` keeps the operator's text, and tests pin each module's text once (ruling 8).
 
+  - Evidence 4.1: `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::refusal --test-threads=1` gave 3 passed; two tests pin every `ArmRefusal` variant's operator text and path/variable. All variants 1 to 10 have their producers from Groups 2, 3 and 4.2; refusal 11 keeps its three budget variants.
+
   Serves: CC10, CC2, CC9.
-- [ ] 4.2 Check Git's report. Ask for the git, common and worktree directories, `HooksPath`, `ConfigList` and `CountObjects` for each region, reusing discovery and step 2 answers. Ask `WorktreeList` once for the operated repository. Ask `Version` once and `VarGlobal` once from 2.42 on, recording the documented fallback on older hosts (Q136).
+- [x] 4.2 Check Git's report. Ask for the git, common and worktree directories, `HooksPath`, `ConfigList` and `CountObjects` for each region, reusing discovery and step 2 answers. Ask `WorktreeList` once for the operated repository. Ask `Version` once and `VarGlobal` once from 2.42 on, recording the documented fallback on older hosts (Q136).
   - The answers parse into a typed `GitReport`.
   - `decide_reported(&Destinations, &GitReport)` subtracts `(CanonicalPath, DestinationKind)` pairs and chooses the least remaining path for refusal 9. Install the shared `expected_checkout` discovery, including the first `.git` or nearer bare-ancestor decision, here so 4.3 can exercise it before runtime installs the typed `SpanPin` in 5.1.
   - Refusal 5 (Q100):
@@ -426,8 +428,10 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - After wiring the comparison, run the full arm for each CC1 symlinked gitfile, linked-worktree `commondir` and alternates fixture. Keep Git's independently observed destinations and answers intact. Assert the correct exact destination records and a successful arm. Apply 2.1's wrong-base mutation separately for each file kind. The wrong computed destinations must remain observable through report comparison. Assert the exact typed refusal 9 at the corresponding Git-reported canonical git, common or alternate directory. Restore each base and rerun. Record the failing integration assertions and the separate round-19 results required by MS6 (Q65).
   - On Git 2.42 or newer, run the global `/dev/null` arm through the completed report check. Assert that `VarGlobal` names the device and the arm succeeds. Repeat 3.4’s record-omission mutation and require refusal 9 naming canonical `/dev/null`. Record that integration result here. On older Git record the version and the unavailable `VarGlobal` observation. The direct system and global assertions remain in 3.4 (Q99).
 
+  - Evidence 4.2: `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::arm_report --test-threads=1` gave 7 passed. `hands/git/direction/report.rs` adds the typed `GitReport`, `Destinations`, `DestinationKind`, pure `decide_reported` and refusal 5; `hands/git/checkout.rs` adds the shared `expected_checkout` walk used by `arm_in` while ordinary `resolve` keeps the legacy non-refusing walk. Report collection reuses discovery, step-2 and discovery's per-region `ConfigList` answers; `WorktreeList` is asked once on the operated repository and close asks only the two data questions per armed region. The mutations recorded in `evidence.md` under Group 4 bind refusal 9, refusal 5, the version fallback, wrong destinations for Gitfile/Common/Alternates and `/dev/null` omission. The Gitfile wrong-base parse mutation observed `InvalidNestedEntry` instead of refusal 9 because the misplaced target resolved to no directory; destination-record wrong-base mutations observe exact `MissingDestination` at canonical `R/real`, `R/.git` and `mirror/objects`. `cargo test --locked --offline -p brokkr-runtime --lib -- engine::worktree::tests` gave 27 passed; the planted-bare gate test passed alone after keeping ordinary `resolve()` on its legacy path.
+
   Serves: CL2, CL4, CC1, CC2, CC6, MS2, MS6, MS7.
-- [ ] 4.3 Add `git/tests/refusals.rs`: one pins test per refusal layout of 1.1.
+- [x] 4.3 Add `git/tests/refusals.rs`: one pins test per refusal layout of 1.1.
   - It covers refusals 1 to 8, 10 and 11:
     - refusal 7's six variables including empty `GIT_DIR`, and its newline form (Q89);
     - refusal 8's include form with `%(prefix)/` on an include that applies and `~<no such user>/` in an inactive include, its `core.hooksPath` form with `%(prefix)/` (Q108), its relative-template, inactive empty-hooks and three `:(optional)` forms, its command-scope form with the key in another case (Q91), and its forms read by a repository with no region: a relative hooks path in the global configuration beside the deinit'ed submodule, in that module's own `config` and in a template's, and a template's relative include and `core.worktree`, each naming the file that sets it (Q110), and its template-content forms, each naming the entry: a relative `hooks` link, a symlinked hook file, an `objects` link refused before any budget, a `commondir`, alternates, `modules/lib` and `worktrees/x` (Q114);
@@ -443,8 +447,10 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - Each asserts the exact variant and the canonical path made by `CanonicalPath::of` or the exact typed variable for 7 and command-scope 8, and records the mutation that removes the refusal.
   - Fix `pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals` (`git/tests.rs:2233`) to expect the canonical path. Its macOS run is pending CI.
 
+  - Evidence 4.3: `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::refusals --test-threads=1` gave 12 passed covering refusals 1 to 8, 10 and 11, decision 0164, FIFO index, Q54 arms, Q108 ordering, `WorktreeList` counts and step-4 ordering. The FIFO `.git/config` case writes invalid config from the test thread so Git answers rather than waiting 120 s. The refusal-5 removal mutation in `evidence.md` failed the Q54/refusal-5 test. The existing `pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals` expects the canonical `CanonicalPath::of` path; its macOS run remains pending CI.
+
   Serves: CC2, CC10, MS6, CL4.
-- [ ] 4.4 Commit group 4.
+- [x] 4.4 Commit group 4.
   - Check formatting and clippy for `brokkr-hands`. Its public surface changes again in 5.2. Use 6.6 and 11.4 for the final snapshot (Q140).
   - Serves: CC2, CC6, CC10.
 

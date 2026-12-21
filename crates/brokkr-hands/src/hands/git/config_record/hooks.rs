@@ -105,11 +105,11 @@ pub(super) fn decide_hooks(
         }
         ConfigValue::Explicit(bytes) => bytes,
     };
-    if bytes.starts_with(b":(optional)")
-        || (bytes.starts_with(b"~") && !bytes.starts_with(b"~/"))
-        || bytes.starts_with(b"%(prefix)")
-    {
+    if bytes.starts_with(b":(optional)") {
         return vec![HookOutcome::Refuse(RouteCause::OptionalPath)];
+    }
+    if (bytes.starts_with(b"~") && !bytes.starts_with(b"~/")) || bytes.starts_with(b"%(prefix)") {
+        return vec![HookOutcome::Refuse(RouteCause::UnsupportedForm)];
     }
     let later = readers
         .iter()

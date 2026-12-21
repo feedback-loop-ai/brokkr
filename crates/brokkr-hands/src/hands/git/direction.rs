@@ -7,17 +7,20 @@ mod close;
 mod data;
 pub(super) mod observe;
 pub(super) mod record;
+pub(in crate::hands::git) mod report;
 mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::config_record;
-use super::route::{read_small_file, read_small_line, CanonicalPath, NextStepFile};
+use super::route::{destination, read_small_file, read_small_line, CanonicalPath, NextStepFile};
+
 use super::{ArmRefusal, GitEnvironment, GitPinError, GitPinTrust};
 use budget::BudgetOwner;
 use observe::{ContentRoot, Observer, Place, PruneCandidate, RegionArm};
 use record::{ArmedEntry, RecordClass};
+use report::DestinationKind;
 use walk::WalkContext;
 
 #[cfg(test)]
@@ -46,6 +49,10 @@ pub(super) struct DirectionManifest {
     gitlinks: BTreeSet<Vec<u8>>,
     prune: Vec<PruneCandidate>,
     git_roots: Vec<PathBuf>,
+    #[cfg(test)]
+    git_report: report::GitReport,
+    #[cfg(test)]
+    destinations: report::Destinations,
 }
 
 impl Clone for DirectionManifest {
@@ -61,6 +68,10 @@ impl Clone for DirectionManifest {
             gitlinks: self.gitlinks.clone(),
             prune: self.prune.clone(),
             git_roots: self.git_roots.clone(),
+            #[cfg(test)]
+            git_report: self.git_report.clone(),
+            #[cfg(test)]
+            destinations: self.destinations.clone(),
         }
     }
 }
@@ -126,7 +137,12 @@ fn record_operated_routes(
         let entry = top.join(".git");
         if std::fs::symlink_metadata(&entry).is_ok() {
             observer.record_spelling_route(&entry, paths.repo_owner.clone(), place)?;
-            if let Ok(Some(bytes)) = read_small_file(&entry) {
+            let bytes = destination(&entry)
+                .ok()
+                .flatten()
+                .filter(|(_, kind)| kind.is_file())
+                .and_then(|(path, _)| read_small_file(&path).ok().flatten());
+            if let Some(bytes) = bytes {
                 if let Some(raw) = super::route::gitfile_target(&entry, &bytes) {
                     observer.record_spelling_route(
                         &raw,
@@ -138,7 +154,12 @@ fn record_operated_routes(
         }
     }
     let commondir = paths.git.join("commondir");
-    if let Ok(Some(line)) = read_small_line(&commondir) {
+    let line = destination(&commondir)
+        .ok()
+        .flatten()
+        .filter(|(_, kind)| kind.is_file())
+        .and_then(|(path, _)| read_small_line(&path).ok().flatten());
+    if let Some(line) = line {
         let target = NextStepFile::Commondir.target(&commondir, &line);
         observer.record_spelling_route(
             &target,
@@ -213,16 +234,33 @@ fn observe_test_roots(
         gitlinks: BTreeSet::new(),
         prune: Vec::new(),
         git_roots: kept,
+        #[cfg(test)]
+        git_report: report::GitReport::reported_only(BTreeSet::new()),
+        #[cfg(test)]
+        destinations: report::Destinations::default(),
     })
+}
+
+fn resolution_path(resolution: &super::route::Resolution) -> CanonicalPath {
+    match resolution {
+        super::route::Resolution::Reached { path, .. }
+        | super::route::Resolution::Missing(path)
+        | super::route::Resolution::Unreadable(path) => path.clone(),
+    }
 }
 
 fn apply_config_plan(
     observer: &mut Observer<'_>,
     plan: &config_record::ConfigPlan,
+    destinations: &mut report::Destinations,
 ) -> Result<(), GitPinError> {
     for route in &plan.routes {
         let place = Place::new(route.phase, route.repository, route.class);
         if route.config_location {
+            destinations.insert(
+                CanonicalPath::of(&route.spelling)?,
+                DestinationKind::ConfigFile,
+            );
             observer.record_config_route(&route.spelling, route.owner.clone(), place)?;
         } else {
             observer.record_spelling_route(&route.spelling, route.owner.clone(), place)?;
@@ -236,6 +274,9 @@ fn apply_config_plan(
             external.route_owner.clone(),
             place,
         )?;
+        if matches!(external.kind, config_record::ExternalKind::Hooks) {
+            destinations.insert(resolution_path(&resolution), DestinationKind::Hooks);
+        }
         resolved.push((external, resolution));
     }
     for (owner, file, base) in &plan.listings {
@@ -269,6 +310,7 @@ fn record_default_hooks(
     observer: &mut Observer<'_>,
     regions: &[RegionArm],
     modules: &[PathBuf],
+    destinations: &mut report::Destinations,
 ) -> Result<(), GitPinError> {
     let mut roots: Vec<(PathBuf, BudgetOwner, usize)> = Vec::new();
     let mut next = 0usize;
@@ -300,6 +342,7 @@ fn record_default_hooks(
             owner,
             Place::new(0, order, RecordClass::Content),
         )?;
+        destinations.insert(resolution_path(&resolution), DestinationKind::Hooks);
         let super::route::Resolution::Reached { path, kind } = resolution else {
             continue;
         };
@@ -396,15 +439,16 @@ impl DirectionManifest {
         worktree: Option<&Path>,
         trust: GitPinTrust,
         git: &GitEnvironment,
+        observed: &super::env::ObservedEnv<'_>,
+        discovery: &super::ask::DiscoveryAnswers,
     ) -> Result<Self, GitPinError> {
-        let observed = super::env::ObservedEnv::judge(&git.inherited)?;
         let top = worktree.map(canonical_or);
         let step2 = check_operated_step2(
             git,
             trust,
             top.as_deref().unwrap_or(git_dir),
             common_dir,
-            &observed,
+            observed,
         )?;
         let paths = PinPaths::new(git_dir, common_dir, top);
         let mut observer = Observer::new(None);
@@ -438,10 +482,39 @@ impl DirectionManifest {
             budgets: &budgets,
             step2: &step2,
         })?;
-        apply_config_plan(&mut observer, &plan)?;
-        record_default_hooks(&mut observer, &regions, &modules)?;
+        let mut destinations = report::Destinations::default();
+        apply_config_plan(&mut observer, &plan, &mut destinations)?;
+        record_default_hooks(&mut observer, &regions, &modules, &mut destinations)?;
+        for region in &regions {
+            destinations.insert(CanonicalPath::of(&region.git_dir)?, DestinationKind::GitDir);
+            destinations.insert(
+                CanonicalPath::of(&region.common_dir)?,
+                DestinationKind::CommonDir,
+            );
+            destinations.insert(CanonicalPath::of(&region.top)?, DestinationKind::Worktree);
+        }
+        for path in &observer.alternate_destinations {
+            destinations.insert(path.clone(), DestinationKind::Alternate);
+        }
+        report::add_global_destinations(&mut destinations, observed)?;
+        let git_report = report::collect_report_with(
+            git,
+            observed,
+            trust,
+            discovery,
+            &regions,
+            &plan.region_listings,
+            &super::ask::launch_question,
+        )?;
         let prune = prune_candidates(&[&paths.git, &paths.common]);
-        decide_arm(&observer, &plan)?;
+        decide_arm(
+            &observer,
+            &plan,
+            &paths,
+            &regions,
+            &git_report,
+            &destinations,
+        )?;
         let manifest = Self {
             entries: observer.entries,
             budgets: observer.budgets,
@@ -459,6 +532,10 @@ impl DirectionManifest {
             gitlinks,
             prune,
             git_roots: vec![paths.git, paths.common],
+            #[cfg(test)]
+            git_report,
+            #[cfg(test)]
+            destinations,
         };
         Ok(manifest)
     }
@@ -485,19 +562,43 @@ impl DirectionManifest {
     pub(super) fn scope(&self) -> &BTreeSet<PathBuf> {
         &self.scope
     }
+
+    #[cfg(test)]
+    pub(in crate::hands::git) fn git_report(&self) -> &report::GitReport {
+        &self.git_report
+    }
+
+    #[cfg(test)]
+    pub(in crate::hands::git) fn destinations(&self) -> &report::Destinations {
+        &self.destinations
+    }
 }
 
 fn decide_arm(
     observer: &Observer<'_>,
     plan: &config_record::ConfigPlan,
+    paths: &PinPaths,
+    regions: &[RegionArm],
+    git_report: &report::GitReport,
+    destinations: &report::Destinations,
 ) -> Result<(), GitPinError> {
     decide_walk_candidates(observer)?;
+    let top = paths.top.as_deref().unwrap_or(paths.git.as_path());
+    report::decide_worktrees(
+        observer,
+        regions,
+        git_report,
+        top,
+        &paths.git,
+        &paths.common,
+    )?;
     decide_route_candidates(observer, plan)?;
     if let Some(path) = plan.worktree_enabled.iter().min() {
         return Err(GitPinError::WorktreeConfigEnabled {
             path: refusal_path(path)?,
         });
     }
+    report::decide_reported(destinations, git_report)?;
     Ok(())
 }
 

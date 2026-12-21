@@ -53,11 +53,12 @@ pub(super) struct ContentRoot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct RegionArm {
-    pub(super) top: PathBuf,
-    pub(super) git_dir: PathBuf,
-    pub(super) common_dir: PathBuf,
-    pub(super) order: usize,
+pub(in crate::hands::git) struct RegionArm {
+    pub(in crate::hands::git) top: PathBuf,
+    pub(in crate::hands::git) git_dir: PathBuf,
+    pub(in crate::hands::git) common_dir: PathBuf,
+    pub(in crate::hands::git) order: usize,
+    pub(in crate::hands::git) worktree: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +76,7 @@ pub(super) struct Observer<'a> {
     pub(super) seen: BTreeSet<(PathBuf, Scope)>,
     pub(super) module_roots: Vec<PathBuf>,
     pub(super) alternates_seen: BTreeSet<PathBuf>,
+    pub(super) alternate_destinations: Vec<CanonicalPath>,
     pub(super) template_roots: Vec<PathBuf>,
     pub(super) invalid_nested: Vec<PathBuf>,
     pub(super) bare_candidates: Vec<PathBuf>,
@@ -102,6 +104,7 @@ impl<'a> Observer<'a> {
             seen: BTreeSet::new(),
             module_roots: Vec::new(),
             alternates_seen: BTreeSet::new(),
+            alternate_destinations: Vec::new(),
             template_roots: Vec::new(),
             invalid_nested: Vec::new(),
             bare_candidates: Vec::new(),
@@ -778,11 +781,17 @@ impl<'a> Observer<'a> {
                 continue;
             }
             let spelling = NextStepFile::Alternates.target(&alternates, &raw);
-            self.record_spelling_route(
+            let resolution = self.record_spelling_route(
                 &spelling,
                 destination_owner.clone(),
                 Place::new(place.phase, place.repository, RecordClass::Resolution),
             )?;
+            let destination = match resolution {
+                Resolution::Reached { path, .. }
+                | Resolution::Missing(path)
+                | Resolution::Unreadable(path) => path,
+            };
+            self.alternate_destinations.push(destination);
             if let Ok(meta) = std::fs::metadata(&spelling) {
                 if meta.file_type().is_dir() {
                     let canonical =

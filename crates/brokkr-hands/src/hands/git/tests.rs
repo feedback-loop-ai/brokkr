@@ -11,7 +11,9 @@ use super::*;
 #[path = "../../../../../tests/support/separate_git_dir.rs"]
 mod separate_git_dir;
 
+mod arm_report;
 mod git_behaviour;
+mod refusals;
 mod routes;
 
 fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
