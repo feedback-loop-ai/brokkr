@@ -802,7 +802,8 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
 ## 12. The archive (checks: `cargo test -p brokkr-cli --test it -- openspec_retention provenance` green)
 
-- [ ] 12.1 Run `openspec archive 2026-12-19-1088-git-direction-routes --yes` last.
+- [x] 12.1 Run `openspec archive 2026-12-19-1088-git-direction-routes --yes` last.
+  - Evidence 12.1: `openspec archive 2026-12-19-1088-git-direction-routes --yes` archived the change as `openspec/changes/archive/2026-12-19-1088-git-direction-routes/` and applied the four specs (`git-direction-box`, `git-direction-class`, `git-direction-close-check`, `git-direction-measurement`, +35 lines); this ledger now has 65/65 ticks. `cargo test --locked --offline -p brokkr-cli --test it --all-features -- openspec_retention provenance --test-threads=4` passed 15 tests with 0 failed; the four promoted specs now carry `## Provenance` naming this archived change.
   - Require observed completion of preceding work and gates, including the applicable CI-only evidence tracked in 11.8. Keep the fold pending while those results are pending.
   - Check that the operation folds all four capabilities into `openspec/specs/`. Append exactly one `- \`<archived-directory-name>\` — folded <YYYY-MM-DD>` under the final `## Provenance` of each affected living spec, using the actual directory and date and preserving prior lines.
   - Stage the moved paths before the retention tests (`tests/support/tracked.rs` reads `git ls-files`). Run the focused retention and provenance tests and strict OpenSpec validation of the archived change. Record the evidence and tick this task in the moved ledger, then commit the fold.
