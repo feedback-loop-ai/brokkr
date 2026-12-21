@@ -660,7 +660,7 @@ fn gate_panel_refuses_a_private_head_move_before_aggregation() {
     let fx = LinkedFixture::new();
     for (label, moved) in [("panel-clean", false), ("panel-moved", true)] {
         let (mut eng, path) = fx.stage_engine(label, label, BranchPolicy::AllowDetached);
-        eng.begin_effect_span(true, true, false);
+        let _ = eng.begin_effect_span(true, true, false);
         let mut command = driver_command(
             label,
             label,
@@ -1601,7 +1601,7 @@ fn single_gate_moved_head_stamps_usage() {
     let (mut eng, path) =
         fx.stage_engine("single-gate-usage", "run-sgu", BranchPolicy::AllowDetached);
     let wt_store = path.join("worktrees/wt-a");
-    eng.begin_effect_span(true, true, false);
+    let _ = eng.begin_effect_span(true, true, false);
 
     commit_in_wt_store(&fx.wt_a, &wt_store, "base.txt", "illegal-single-gate");
     let mut report = succeeded_report();

@@ -7,9 +7,9 @@ use std::process::Command;
 
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
-    expected_git_dirs, git_command_for, guard_listing, refuse_primary_commondir, ConfigListing,
-    GitEnvironment, GitPinError, GitPinTrust, GitPins, HandsBoundary, SnapshotError,
-    SnapshotGitScope, Unanswered,
+    expected_checkout, expected_git_dirs, git_command_for, guard_listing, refuse_primary_commondir,
+    CanonicalPath, CheckoutDiscovery, ConfigListing, GitEnvironment, GitPinError, GitPinTrust,
+    GitPins, HandsBoundary, SnapshotError, SnapshotGitScope, Unanswered,
 };
 use serde::{Deserialize, Serialize};
 
@@ -113,15 +113,6 @@ pub(super) enum CheckoutError {
     Refused,
 }
 
-/// Why arming a checkout pin failed, keeping a typed pin refusal (for
-/// example `DirectionManifestTooLarge` at arm) for the park evidence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ArmCheckoutError {
-    Spawn,
-    Refused,
-    Pin(GitPinError),
-}
-
 pub(super) fn pin_trust(trust: GitTrust) -> GitPinTrust {
     match trust {
         GitTrust::Ownership => GitPinTrust::Namespace,
@@ -192,61 +183,58 @@ pub(super) fn resolve_checkout_pin(
     repo: &Path,
     trust: GitTrust,
 ) -> Result<Option<PinnedCheckout>, CheckoutError> {
-    let result = resolve_pins(repo, trust).map_err(|err| match err {
-        GitPinError::Io {
+    let pins = match resolve_pins(repo, trust) {
+        Ok(pins) => pins,
+        Err(GitPinError::Io {
             kind: std::io::ErrorKind::NotFound,
             ..
-        } => ArmCheckoutError::Spawn,
-        other => ArmCheckoutError::Pin(other),
-    });
-    match resolve_pinned(repo, result) {
-        Ok(pinned) => Ok(pinned),
-        Err(ArmCheckoutError::Spawn) => Err(CheckoutError::Spawn),
-        Err(ArmCheckoutError::Refused | ArmCheckoutError::Pin(_)) => Err(CheckoutError::Refused),
+        }) => return Err(CheckoutError::Spawn),
+        Err(_) => return Err(CheckoutError::Refused),
+    };
+    if !pins.is_repository() {
+        // A `.git` entry anywhere between the operated directory and the
+        // filesystem root while Git resolves no repository (for example a
+        // seat removed HEAD before the next span armed) refuses, never arms
+        // unchecked; only a path with no `.git` entry arms unchecked.
+        if repo.exists() && repo.ancestors().any(brokkr_hands::hands::has_git_entry) {
+            return Err(CheckoutError::Refused);
+        }
+        return Ok(None);
     }
+    if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none() {
+        return Err(CheckoutError::Refused);
+    }
+    Ok(Some(PinnedCheckout { pins }))
 }
 
-/// Resolve and arm a checkout pin: the same coordinates as
-/// [`resolve_checkout_pin`], with the arm-time direction manifest recorded and
-/// any typed pin refusal kept.
-pub(super) fn arm_checkout_pin(
-    repo: &Path,
-    trust: GitTrust,
-) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
-    arm_checkout_pin_in(repo, trust, &GitEnvironment::capture())
+pub(super) fn missing_checkout(repo: &Path) -> GitPinError {
+    match CanonicalPath::of(&repo.join(".git")) {
+        Ok(path) => GitPinError::Io {
+            path,
+            kind: std::io::ErrorKind::NotFound,
+            errno: None,
+            detail: "checkout entry resolved to no repository".into(),
+        },
+        Err(error) => error,
+    }
 }
 
 pub(super) fn arm_checkout_pin_in(
     repo: &Path,
     trust: GitTrust,
     git: &GitEnvironment,
-) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
-    resolve_pinned(
-        repo,
-        GitPins::arm_in(repo, pin_trust(trust), git).map_err(ArmCheckoutError::Pin),
-    )
-}
-
-fn resolve_pinned(
-    repo: &Path,
-    result: Result<GitPins, ArmCheckoutError>,
-) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
-    let pins = result?;
-    if !pins.is_repository() {
-        // A `.git` entry anywhere between the operated directory and the
-        // filesystem root while Git resolves no repository (for example a
-        // seat removed HEAD before the next span armed) arms as refused,
-        // never unchecked; only a path with no `.git` entry between it and
-        // the filesystem root arms unchecked.
-        if repo.exists() && repo.ancestors().any(brokkr_hands::hands::has_git_entry) {
-            return Err(ArmCheckoutError::Refused);
+) -> Result<Option<PinnedCheckout>, GitPinError> {
+    match expected_checkout(repo)? {
+        CheckoutDiscovery::NoRepository(_) => Ok(None),
+        CheckoutDiscovery::Found { .. } => {
+            let pins = GitPins::arm_in(repo, pin_trust(trust), git)?;
+            if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none()
+            {
+                return Err(missing_checkout(repo));
+            }
+            Ok(Some(PinnedCheckout { pins }))
         }
-        return Ok(None);
     }
-    if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none() {
-        return Err(ArmCheckoutError::Refused);
-    }
-    Ok(Some(PinnedCheckout { pins }))
 }
 
 /// Resolve and verify the checkout's canonical `(toplevel, git_dir, common_dir)`
@@ -261,16 +249,6 @@ pub(super) fn resolve_pinned_checkout(
         None if repo.exists() => Err(CheckoutError::Refused),
         None => Err(CheckoutError::Spawn),
     }
-}
-
-/// [`arm_pinned_checkout`] keeping the arm refusal for a caller that records
-/// it at close (the carry panel span).
-pub(super) fn arm_pinned_checkout_result(
-    repo: &Path,
-    boundary: HandsBoundary,
-) -> Result<Option<PinnedCheckout>, ArmCheckoutError> {
-    let trust = GitTrust::for_boundary_and_excludes(boundary, &[]);
-    arm_checkout_pin(repo, trust)
 }
 
 /// Resolve a gitlink path to its populated submodule directory (`Ok(None)` when

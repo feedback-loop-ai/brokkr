@@ -436,7 +436,7 @@ impl Engine {
                 self.hands_boundary(),
                 Some(pinned),
             ),
-            SpanPinRef::Unchecked => read_tree_with_excludes_under_pinned(
+            SpanPinRef::Unchecked(_) => read_tree_with_excludes_under_pinned(
                 &self.repo,
                 untracked,
                 excludes,
@@ -694,7 +694,7 @@ impl Engine {
             SpanPinRef::Pinned(pinned) => {
                 candidate_reading(&self.repo, excludes, self.hands_boundary(), Some(pinned))
             }
-            SpanPinRef::Unchecked => {
+            SpanPinRef::Unchecked(_) => {
                 candidate_reading(&self.repo, excludes, self.hands_boundary(), None)
             }
         }

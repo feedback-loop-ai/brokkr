@@ -454,7 +454,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - Check formatting and clippy for `brokkr-hands`. Its public surface changes again in 5.2. Use 6.6 and 11.4 for the final snapshot (Q140).
   - Serves: CC2, CC6, CC10.
 
-## 5. The engine: a refused arm launches nothing, by type (checks: `cargo test -p brokkr-runtime --lib -- engine` green; `dispatch.rs`, `sequence.rs` and `worktree.rs` within 800 code lines)
+## 5. The engine: a refused arm launches nothing, by type (in progress) (checks: `cargo test -p brokkr-runtime --lib -- engine` green; `dispatch.rs`, `sequence.rs` and `worktree.rs` within 800 code lines)
 
 - [ ] 5.1 `SpanPin` (DD11).
   - Drop `Default`, and make it `Pinned(Box<PinnedCheckout>) | Unchecked(NoRepository) | Refused(RefusedArm)`.
@@ -462,6 +462,8 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - The effect and step slots each become `Option<SpanPin>`. Keep the effect's observation across a step. Clear the step on end or abandon. A present unchecked step is still selected, and a refused slot supplies its own typed cause.
   - `Refused(None)`, `ArmCheckoutError::{Spawn, Refused}` and the `NotFound` → `Spawn` mapping in `resolve_pinned` (`worktree.rs:211-222`) go.
   - `TreeReads::Git` already carries the `GitEnvironment` the engine captures at its edge (2.2), so refusal 7 is judged on the inherited environment (Q72).
+
+  Partial (this visit): `SpanPin` has no `Default`; its slots are `Option<SpanPin>` with `Unchecked(NoRepository)`, the shared `expected_checkout` walk runs at arm without Git, `ArmCheckoutError` is gone and ordinary reads keep their established path. Next: add 5.4's engine tests and bind the arm refusal paths.
 
   Serves: CC3, CC2.
 - [ ] 5.2 The arm token and the park.
@@ -477,12 +479,16 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - Match the observation stage in `pin_error_evidence`. At arm project the index inspection to 10 and limits to 11. At close add `TreeEvidence::NonRegularIndex` and keep the existing limit and change encodings. Preserve the marked reason and structured park copy without changing any contract (DD11, Q148, Q149).
   - Reuse 2.3’s typed question projection within the numbered arm cause. Keep `CloseQuestion` outside `refusal_kind`’s numbered projection. Exercise every failure variant without branching on diagnostic text. Test CC2 and CC10 field names, code versus signal, and absent diagnostics (Q151, Q154, Q156).
 
+  Partial (this visit): the private `ArmedSpan<T>` permit, `DispatchLaunch` parameter object, snapshot consume/re-arm, one park/settlement path and closed `ArmRefusalKind`/`Decision0164Kind`/`RefusalKind` projection with `pin_error_evidence(_, stage)` landed; `ArmCause` is closed and `NonRegularIndex`/limits project at arm. Next: complete the remaining engine evidence tests in 5.4.
+
   Serves: CC3, CC10, CC11.
 - [ ] 5.3 The panel span and the gitlink parser.
   - Use the active `PinnedCheckout` in `PanelSpan::open_under` and borrow again at close, with an explicit no-repository case. Remove `arm_pinned_checkout_result`, its second arm and the panel's separate refusal state.
   - Run the DD6 check at the first return from settled work to host reads, including `close_under` in panel and sequence, carry reads, promotion, gate HEAD and subsequent tree and decision reads. Preserve the typed failure through one settlement, with no retry or fallback Git. Keep physical revalidation on later ordinary reads. A checked step cannot discharge the effect, and a new body, checkout-changing operation or re-arm invalidates a prior clean observation. Preserve cleanup and private-store disposition. Assert one arm per panel span and zero subsequent carry reads for an invalid close.
   - Replace `worktree.rs:268`'s gitlink parser with the stage parser in `answers.rs` that `index.rs` also consumes (DD7, DD14). Runtime preflight needs only the stage result.
   - Fix the broken intra-doc link to `arm_pinned_checkout`. Check `cargo doc -p brokkr-runtime --no-deps` for the diagnostic.
+
+  Partial (this visit): `PanelSpan` uses the active `PinnedCheckout` at open and borrows it again at close with an explicit no-repository case; `arm_pinned_checkout_result` and the separate panel refusal state are gone; `check_close_before_host` runs DD6 at the panel/single returns to host reads. Next: the panel/carry/promotion and gitlink-parser tests of 5.3 and 5.4.
 
   Serves: CL3, CC3, CC4, CC5, CC10, CC12.
 - [ ] 5.4 Add `engine/arm_refusal_tests.rs`, which goes through `Engine::drive`.

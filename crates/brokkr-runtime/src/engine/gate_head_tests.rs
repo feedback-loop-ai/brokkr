@@ -541,7 +541,7 @@ fn tree_evidence_bounds_and_escapes_the_changed_paths() {
 fn container_read_only_non_gate_span_passes_cleanly_without_recording_head() {
     let (_dir, mut engine) = engine(single_body(vec!["true".into()]));
     engine.boundary = Boundary::Container;
-    engine.begin_effect_span(false, false, true);
+    let _ = engine.begin_effect_span(false, false, true);
     let event = engine
         .finish_gate_head_check(heads::Span::Effect, "eff-ro-clean", None)
         .unwrap();
@@ -575,7 +575,24 @@ fn container_read_only_span_refuses_planted_nested_git_directories() {
             .unwrap();
         }
 
-        engine.begin_effect_span(false, false, true);
+        let armed = engine.begin_effect_span(false, false, true);
+        if preexisting_empty {
+            let path = marker.canonicalize().unwrap();
+            let expected = format!(
+                "GATE-CHANGED-TREE {}",
+                json!({"arm_refused":path,"cause":{"refusal":1}})
+            );
+            let error = match armed {
+                Err(refused) => refused.into_error(),
+                Ok(_) => panic!("expected refusal 1 at arm"),
+            };
+            assert_eq!(
+                super::heads::pin_error_evidence(error, super::heads::ObservationStage::Arm),
+                expected
+            );
+            continue;
+        }
+        armed.unwrap();
         let copied = std::process::Command::new("cp")
             .arg("-a")
             .arg(repo.join(".git/."))
@@ -587,11 +604,7 @@ fn container_read_only_span_refuses_planted_nested_git_directories() {
             std::fs::write(repo.join(".git/info/exclude"), "*.hidden\n").unwrap();
         }
         let path = marker.canonicalize().unwrap();
-        let expected = if preexisting_empty {
-            json!({"arm_refused":path,"cause":{"refusal":1}})
-        } else {
-            json!({"nearer_git":path})
-        };
+        let expected = json!({"nearer_git":path});
         assert_eq!(
             engine.check_gate_span(heads::Span::Effect, "nested-git"),
             Some(format!("GATE-CHANGED-TREE {expected}"))
@@ -619,7 +632,7 @@ fn container_read_only_span_refuses_enclosing_linked_gitfile_mode_change() {
     let gitfile = wt.join(".git");
     std::fs::set_permissions(&gitfile, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-    engine.begin_effect_span(false, false, true);
+    let _ = engine.begin_effect_span(false, false, true);
     std::fs::set_permissions(&gitfile, std::fs::Permissions::from_mode(0o600)).unwrap();
     let expected = json!({"omitted": 0, "paths": [gitfile.canonicalize().unwrap()]});
     let refusal = Some(format!("GATE-CHANGED-TREE {expected}"));
@@ -628,7 +641,7 @@ fn container_read_only_span_refuses_enclosing_linked_gitfile_mode_change() {
         refusal
     );
 
-    engine.begin_effect_span(false, false, true);
+    let _ = engine.begin_effect_span(false, false, true);
     let mut pointer = std::fs::read(&gitfile).unwrap();
     pointer.push(b'\n');
     std::fs::write(&gitfile, pointer).unwrap();
@@ -656,7 +669,7 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
     let branch_ref = git(&repo, &["symbolic-ref", "HEAD"]);
     engine.repo = app.clone();
 
-    engine.begin_effect_span(false, false, true);
+    let _ = engine.begin_effect_span(false, false, true);
 
     // Plant the exact implicit bare-repository layout in R/packages with core.worktree=R
     // and a clean filter that drops a marker file if executed.
@@ -884,7 +897,7 @@ fn contains_work_seat_refused_arm_cannot_replace_dot_git_and_commit() {
 #[test]
 fn effect_span_keeps_its_own_pin_when_a_step_rearms() {
     let (_dir, mut engine) = gate(":", true);
-    engine.begin_effect_span(false, false, false);
+    let _ = engine.begin_effect_span(false, false, false);
     let entry = engine.repo.canonicalize().unwrap().join(".git");
     let moved = engine.repo.join(".git-moved");
     std::fs::rename(engine.repo.join(".git"), &moved).unwrap();
@@ -895,7 +908,7 @@ fn effect_span_keeps_its_own_pin_when_a_step_rearms() {
         .status()
         .unwrap()
         .success());
-    engine.begin_step_span(false, false);
+    let _ = engine.begin_step_span(false, false);
     assert_eq!(
         engine.check_gate_span(heads::Span::Effect, "effect-pin"),
         Some(format!(
@@ -920,7 +933,7 @@ fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_a
     //    seat creates `.git/config.worktree` + `.git/info/attributes` and stat-dirties
     //    the tracked file, Git ignores `config.worktree`, no filter/fsmonitor runs, and
     //    the guard's whole-git-dir digest refuses at close naming both files.
-    engine.begin_effect_span(false, false, true);
+    let _ = engine.begin_effect_span(false, false, true);
 
     let marker = dir.path().join("worktree-config-filter-ran");
     std::fs::write(
@@ -966,12 +979,13 @@ fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_a
         worktree::git_dirs_for_ro_guard(&app),
         Err(brokkr_hands::hands::SnapshotError::WorktreeConfigEnabled { .. })
     ));
-    engine.begin_effect_span(false, false, true);
-    let armed_defect = engine.check_gate_span(heads::Span::Effect, "worktree-config-armed");
+    let error = match engine.begin_effect_span(false, false, true) {
+        Err(refused) => refused.into_error(),
+        Ok(_) => panic!("extensions.worktreeConfig refuses the arm"),
+    };
+    let armed_defect = super::heads::pin_error_evidence(error, super::heads::ObservationStage::Arm);
     assert!(
-        armed_defect
-            .as_deref()
-            .is_some_and(|d| d.starts_with("GATE-CHANGED-TREE ")),
+        armed_defect.starts_with("GATE-CHANGED-TREE "),
         "expected GATE-CHANGED-TREE when extensions.worktreeConfig is set at arm, got: {armed_defect:?}"
     );
     assert_eq!(
@@ -998,7 +1012,7 @@ fn container_read_only_span_catches_seat_created_commondir_and_never_runs_fsmoni
     git_commit(&repo, "base");
     engine.repo = app.clone();
 
-    engine.begin_effect_span(false, false, true);
+    let _ = engine.begin_effect_span(false, false, true);
 
     let dot_git = repo.join(".git");
     let evil = dot_git.join("evil");
@@ -1289,7 +1303,7 @@ fn armed_pin_routes_bind_carry_facts_and_ship_against_a_nearer_planted_dot_git()
     let app = app.canonicalize().unwrap();
     let outer = outer.canonicalize().unwrap();
     engine.repo = app.clone();
-    engine.begin_effect_span(false, false, false);
+    let _ = engine.begin_effect_span(false, false, false);
     let nested_head = plant_nearer_dot_git_copy(&outer, &app);
 
     // Outer moves on and dirties a tracked file outside the operated subdir.
@@ -1523,7 +1537,8 @@ fn direction_manifest_over_cap_at_arm_keeps_typed_evidence() {
         std::fs::write(flood.join(format!("entry-{index}")), "x\n").unwrap();
     }
     let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
-    let named = parked["evidence"]["direction_manifest_too_large"]
+    assert_eq!(parked["evidence"]["cause"]["refusal"], 11);
+    let named = parked["evidence"]["arm_refused"]
         .as_str()
         .unwrap_or_else(|| {
             panic!(

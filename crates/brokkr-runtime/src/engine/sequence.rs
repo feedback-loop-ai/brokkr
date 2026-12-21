@@ -380,11 +380,14 @@ impl Engine {
         }
         let is_gate = at.step.class == SeatClass::Gate;
         let step_ro = self.container_step_is_read_only(is_gate, &at.label, &at.step.body);
-        self.begin_step_span(is_gate, step_ro);
-        if let Some(error) = self.take_step_refusal() {
-            self.settle_refused_arm(run.effect_id, Some(run.attempt_id.to_string()), &error)?;
-            return Ok(StepVerdict::Ended);
-        }
+        let step_permit = match self.begin_step_span(is_gate, step_ro) {
+            Ok(permit) => permit,
+            Err(refused) => {
+                let error = refused.into_error();
+                self.settle_refused_arm(run.effect_id, Some(run.attempt_id.to_string()), &error)?;
+                return Ok(StepVerdict::Ended);
+            }
+        };
         if is_gate {
             self.observe_active_gate_read_cleanliness();
             if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Step) {
@@ -394,12 +397,21 @@ impl Engine {
         }
         let mut ran = match &at.step.body {
             StepBody::Invocation(Invocation::Single { command, .. }) => {
+                step_permit.consume();
                 self.single_step(run, at, command)?
             }
             StepBody::Invocation(Invocation::Panel { members, aggregate }) => {
-                self.panel_step(run, at, members, *aggregate)?
+                step_permit.consume();
+                match self.panel_step(run, at, members, *aggregate)? {
+                    Some(ran) => ran,
+                    None => {
+                        self.spans.abandon_step();
+                        return Ok(StepVerdict::Ended);
+                    }
+                }
             }
             StepBody::Dialect { execution } => {
+                step_permit.consume();
                 match self.dialect_step(run, at, execution, carried)? {
                     StepVerdict::Goes(ran) => ran,
                     StepVerdict::Ended => {
@@ -504,8 +516,9 @@ impl Engine {
         at: &StepAt,
         members: &[PanelMember],
         aggregate: Aggregate,
-    ) -> Result<StepRun, EngineError> {
-        let mut span = PanelSpan::open_under(&self.repo, self.hands_boundary());
+    ) -> Result<Option<StepRun>, EngineError> {
+        let active = self.active_checkout_pin();
+        let mut span = PanelSpan::open_under(&self.repo, self.hands_boundary(), active.as_ref());
         let tag_prefix = format!("{}:", at.step.name);
         let mut step_input = run.input.clone();
         step_input["allowed_results"] = step_allowed_results(run.input, at.index, run.is_last(at));
@@ -528,7 +541,11 @@ impl Engine {
             self.run_panel(effect_id, attempt_id, &runs, remaining, &tag_prefix)?;
         self.usage.panel_step(attempt_id, &tag_prefix, &reports);
         self.journal_panel_members(effect_id, attempt_id, &reports, &runs, &tag_prefix)?;
-        span.close_under(&self.repo, self.hands_boundary());
+        if !self.check_close_before_host(effect_id, attempt_id)? {
+            return Ok(None);
+        }
+        let active = self.active_checkout_pin();
+        span.close_under(&self.repo, self.hands_boundary(), active.as_ref());
         let record = PanelRecord {
             span,
             settled_members: settled_members((&reports, &stamped), Some(&at.step.name)),
@@ -545,7 +562,7 @@ impl Engine {
         let (join, members) = (PanelJoin::of(aggregate, members), (reports, stamped));
         let mut outcome = outcome_under(&join, plan, members, &record.span, run.attempt_id)?;
         name(&mut outcome);
-        Ok(StepRun {
+        Ok(Some(StepRun {
             record: Some(record),
             start_failures,
             refused,
@@ -554,7 +571,7 @@ impl Engine {
             stderr: None,
             executed_sites,
             transport_limit_exceeded,
-        })
+        }))
     }
 
     /// Settle a step that ran: its outcome, the checks a step before the

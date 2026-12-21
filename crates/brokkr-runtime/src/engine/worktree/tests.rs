@@ -8,7 +8,10 @@ use crate::engine::tests::git_helpers::{
 mod separate_git_dir;
 
 fn arm_pinned_checkout(repo: &Path, boundary: HandsBoundary) -> Option<PinnedCheckout> {
-    arm_pinned_checkout_result(repo, boundary).ok().flatten()
+    let trust = GitTrust::for_boundary_and_excludes(boundary, &[]);
+    arm_checkout_pin_in(repo, trust, &GitEnvironment::capture())
+        .ok()
+        .flatten()
 }
 
 /// The production shared invocation and status arguments, composed in the
@@ -1043,8 +1046,14 @@ fn adversarial_commondir_fsmonitor_layout_refuses_and_never_runs() {
     let _head = git_commit(&repo, "base");
 
     // Arm a PanelSpan BEFORE the seat plants `.git/commondir`.
-    let mut span =
-        crate::engine::carry::record::PanelSpan::open_under(&repo, HandsBoundary::Namespace);
+    let pinned = arm_checkout_pin_in(&repo, GitTrust::Ownership, &GitEnvironment::capture())
+        .unwrap()
+        .unwrap();
+    let mut span = crate::engine::carry::record::PanelSpan::open_under(
+        &repo,
+        HandsBoundary::Namespace,
+        Some(&pinned),
+    );
     assert_eq!(span.tree.at_start, TreeReading::Clean);
 
     let dot_git = repo.join(".git");
@@ -1072,7 +1081,7 @@ fn adversarial_commondir_fsmonitor_layout_refuses_and_never_runs() {
         .unwrap();
 
     // Closing the armed span refuses and never runs the hook.
-    span.close_under(&repo, HandsBoundary::Namespace);
+    span.close_under(&repo, HandsBoundary::Namespace, Some(&pinned));
     assert_eq!(span.tree.at_end, TreeReading::Refused);
     assert_eq!(
         read_tree_under_pinned(&repo, HandsBoundary::Namespace, None),
@@ -1110,8 +1119,14 @@ fn panel_span_close_refuses_a_replaced_dot_git_entry() {
     std::fs::create_dir(&repo).unwrap();
     std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
     let _head = git_commit(&repo, "base");
-    let mut span =
-        crate::engine::carry::record::PanelSpan::open_under(&repo, HandsBoundary::Namespace);
+    let pinned = arm_checkout_pin_in(&repo, GitTrust::Ownership, &GitEnvironment::capture())
+        .unwrap()
+        .unwrap();
+    let mut span = crate::engine::carry::record::PanelSpan::open_under(
+        &repo,
+        HandsBoundary::Namespace,
+        Some(&pinned),
+    );
     assert_eq!(span.tree.at_start, TreeReading::Clean);
     assert!(span.head.at_start.is_some());
 
@@ -1125,7 +1140,7 @@ fn panel_span_close_refuses_a_replaced_dot_git_entry() {
         .unwrap()
         .success());
 
-    span.close_under(&repo, HandsBoundary::Namespace);
+    span.close_under(&repo, HandsBoundary::Namespace, Some(&pinned));
     assert_eq!(
         span.tree.at_end,
         TreeReading::Refused,
@@ -1541,17 +1556,17 @@ fn unpinnable_entry_refuses_and_unborn_repository_still_pins() {
     use brokkr_hands::hands::{ArmRefusal, ExitStatusKind, Question, RouteQuestion, Unanswered};
     for start in [&corrupt, &sub] {
         assert!(matches!(
-            arm_checkout_pin(start, GitTrust::Ownership),
-            Err(ArmCheckoutError::Pin(GitPinError::Arm(ArmRefusal::Question {
+            arm_checkout_pin_in(start, GitTrust::Ownership, &GitEnvironment::capture()),
+            Err(GitPinError::Arm(ArmRefusal::Question {
                 repository, question: Question::Route(RouteQuestion::GitDir),
                 cause: Unanswered::Failed(ExitStatusKind::Code(128)), diagnostic: Some(_)
-            }))) if repository.as_path() == corrupt.canonicalize().unwrap()
+            })) if repository.as_path() == corrupt.canonicalize().unwrap()
         ));
     }
     let plain = dir.path().join("plain");
     std::fs::create_dir(&plain).unwrap();
     assert_eq!(
-        arm_checkout_pin(&plain, GitTrust::Ownership),
+        arm_checkout_pin_in(&plain, GitTrust::Ownership, &GitEnvironment::capture()),
         Ok(None),
         "a path with no `.git` entry between it and the root arms unchecked"
     );

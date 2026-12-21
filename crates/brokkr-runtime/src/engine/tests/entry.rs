@@ -1018,7 +1018,7 @@ fn docs_only_return_head_reads_through_the_armed_span_pin() {
         )
         .unwrap();
     commit_file(&repo, "docs/answer.md", "# answer\n", "answer finding");
-    engine.begin_effect_span(false, false, false);
+    let _ = engine.begin_effect_span(false, false, false);
     let copied = Command::new("cp")
         .args(["-a"])
         .arg(repo.join(".git"))

@@ -184,6 +184,129 @@ pub enum GitPinError {
     DirectionManifestBytesTooLarge { path: PathBuf, limit: usize },
 }
 
+/// The numbered arm refusals 1 to 11 (design DD10): the closed projection
+/// shared by evidence, the corpus expectations and the guide table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ArmRefusalKind {
+    Refusal1,
+    Refusal2,
+    Refusal3,
+    Refusal4,
+    Refusal5,
+    Refusal6,
+    Refusal7,
+    Refusal8,
+    Refusal9,
+    Refusal10,
+    Refusal11,
+}
+
+impl ArmRefusalKind {
+    pub const ALL: [Self; 11] = [
+        Self::Refusal1,
+        Self::Refusal2,
+        Self::Refusal3,
+        Self::Refusal4,
+        Self::Refusal5,
+        Self::Refusal6,
+        Self::Refusal7,
+        Self::Refusal8,
+        Self::Refusal9,
+        Self::Refusal10,
+        Self::Refusal11,
+    ];
+
+    /// The one number mapping; exhaustive over the closed set.
+    pub fn number(self) -> u8 {
+        match self {
+            Self::Refusal1 => 1,
+            Self::Refusal2 => 2,
+            Self::Refusal3 => 3,
+            Self::Refusal4 => 4,
+            Self::Refusal5 => 5,
+            Self::Refusal6 => 6,
+            Self::Refusal7 => 7,
+            Self::Refusal8 => 8,
+            Self::Refusal9 => 9,
+            Self::Refusal10 => 10,
+            Self::Refusal11 => 11,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Decision0164Kind {
+    PrimaryCommonDir,
+    WorktreeConfigEnabled,
+    UnresolvableEntry,
+}
+
+impl Decision0164Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PrimaryCommonDir => "primary-commondir",
+            Self::WorktreeConfigEnabled => "worktree-config-enabled",
+            Self::UnresolvableEntry => "unresolvable-entry",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RefusalKind {
+    Numbered(ArmRefusalKind),
+    Decision0164(Decision0164Kind),
+    Unnumbered,
+}
+
+impl ArmRefusal {
+    pub fn kind(&self) -> ArmRefusalKind {
+        match self {
+            Self::InvalidNestedEntry { .. } => ArmRefusalKind::Refusal1,
+            Self::DotGitAlias { .. } => ArmRefusalKind::Refusal2,
+            Self::BareRepository { .. } => ArmRefusalKind::Refusal3,
+            Self::NestedWorktree { .. } => ArmRefusalKind::Refusal4,
+            Self::WorktreeInCheckout { .. }
+            | Self::MainWorktreeUnnamed { .. }
+            | Self::MainWorktreeConfig { .. } => ArmRefusalKind::Refusal5,
+            Self::EscapingLink { .. } => ArmRefusalKind::Refusal6,
+            Self::Environment { .. } => ArmRefusalKind::Refusal7,
+            Self::UnsupportedRoute { .. } => ArmRefusalKind::Refusal8,
+            Self::MissingDestination { .. } => ArmRefusalKind::Refusal9,
+            Self::Question { .. } => ArmRefusalKind::Refusal10,
+        }
+    }
+}
+
+impl GitPinError {
+    /// The closed arm projection (design DD10): close-only changes and I/O
+    /// carry no numbered arm refusal.
+    pub fn refusal_kind(&self) -> RefusalKind {
+        match self {
+            Self::Arm(refusal) => RefusalKind::Numbered(refusal.kind()),
+            Self::PrimaryCommonDir { .. } => {
+                RefusalKind::Decision0164(Decision0164Kind::PrimaryCommonDir)
+            }
+            Self::WorktreeConfigEnabled { .. } => {
+                RefusalKind::Decision0164(Decision0164Kind::WorktreeConfigEnabled)
+            }
+            Self::UnresolvableEntry { .. } => {
+                RefusalKind::Decision0164(Decision0164Kind::UnresolvableEntry)
+            }
+            Self::NonRegularIndex { .. } => RefusalKind::Numbered(ArmRefusalKind::Refusal10),
+            Self::DirectionManifestTooLarge { .. }
+            | Self::DirectionEntryTooLarge { .. }
+            | Self::DirectionManifestBytesTooLarge { .. } => {
+                RefusalKind::Numbered(ArmRefusalKind::Refusal11)
+            }
+            Self::CloseQuestion { .. }
+            | Self::EntryChanged { .. }
+            | Self::DirectionChanged { .. }
+            | Self::NearerGit { .. }
+            | Self::Io { .. } => RefusalKind::Unnumbered,
+        }
+    }
+}
+
 impl GitPinError {
     pub(super) fn entry(path: &Path, cause: EntryCause) -> Self {
         match CanonicalPath::of(path) {

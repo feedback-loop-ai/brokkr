@@ -33,10 +33,13 @@ pub use ask::{
     guard_listing, DataQuestion, EngineQuestion, ExitStatusKind, Question, RouteQuestion,
     Unanswered,
 };
+pub use checkout::{expected_checkout, CheckoutDiscovery, NoRepository};
 pub use env::GitEnvironment;
 pub use filter::{classify_content_filters, ContentFilterCheck};
 pub use pins::{expected_git_dirs, refuse_primary_commondir, GitPinTrust, GitPins};
-pub use refusal::{ArmRefusal, EntryCause, GitPinError, RouteOrigin};
+pub use refusal::{
+    ArmRefusal, ArmRefusalKind, Decision0164Kind, EntryCause, GitPinError, RefusalKind, RouteOrigin,
+};
 pub use route::CanonicalPath;
 
 /// What the host knows about the worktree's git that the box must be

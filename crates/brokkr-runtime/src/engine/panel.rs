@@ -112,7 +112,8 @@ impl Engine {
             gate,
         } = *at;
         let join = PanelJoin::of(aggregate, members);
-        let mut span = PanelSpan::open_under(&self.repo, self.hands_boundary());
+        let active = self.active_checkout_pin();
+        let mut span = PanelSpan::open_under(&self.repo, self.hands_boundary(), active.as_ref());
         let runs = self.member_runs(
             crate::engine::AttemptIds::new(effect_id, attempt_id),
             seat_name,
@@ -128,13 +129,17 @@ impl Engine {
             self.run_panel(effect_id, attempt_id, &runs, bound.remaining, "")?;
         self.usage.panel(attempt_id, &reports);
         self.journal_panel_members(effect_id, attempt_id, &reports, &runs, "")?;
+        if !self.check_close_before_host(effect_id, attempt_id)? {
+            return Ok(());
+        }
         if self.check_panel_gate_private_head(effect_id, attempt_id, &reports)? {
             return Ok(());
         }
         let promotion_issue = self
             .promote_panel_private_git(&reports)
             .map(|kept| kept.to_string());
-        span.close_under(&self.repo, self.hands_boundary());
+        let active = self.active_checkout_pin();
+        span.close_under(&self.repo, self.hands_boundary(), active.as_ref());
         let record = PanelRecord {
             span,
             settled_members: settled_members((&reports, &stamped), None),
