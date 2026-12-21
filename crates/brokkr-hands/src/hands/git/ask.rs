@@ -438,7 +438,7 @@ pub(super) fn launch_question(invocation: &Invocation<'_>, limits: Limits) -> Ra
 }
 
 #[cfg(test)]
-pub(in crate::hands::git) mod test_probe {
+pub(crate) mod test_probe {
     use super::Question;
     use std::cell::RefCell;
 
@@ -446,15 +446,15 @@ pub(in crate::hands::git) mod test_probe {
         static QUESTIONS: RefCell<Vec<Question>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub(in crate::hands::git) fn start() {
+    pub(crate) fn start() {
         QUESTIONS.with(|questions| questions.borrow_mut().clear());
     }
 
-    pub(in crate::hands::git) fn take() -> Vec<Question> {
+    pub(crate) fn take() -> Vec<Question> {
         QUESTIONS.with(|questions| questions.borrow().clone())
     }
 
-    pub(super) fn record(question: Question) {
+    pub(crate) fn record(question: Question) {
         QUESTIONS.with(|questions| questions.borrow_mut().push(question));
     }
 }
@@ -832,6 +832,8 @@ fn check_file_with(
     {
         return Ok(false);
     }
+    let canonical = std::fs::canonicalize(config).unwrap_or_else(|_| config.to_path_buf());
+    let config = canonical.as_path();
     let git = GitEnvironment::capture();
     for listing in [Listing::OwnFile, Listing::IncludingFile] {
         let invocation = Invocation::Engine(EngineInvocation::File {

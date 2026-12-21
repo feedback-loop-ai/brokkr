@@ -21,12 +21,10 @@ use super::super::private_common::{
 use super::super::sealed::SealedExt;
 use super::super::{evidence, sealed, session, HandsSpec, OverlayWrites, Sealed, SANDBOX_BUNDLE};
 use super::{namespace_join, namespace_path, Mount, Namespace, Profile, SANDBOX_HOME};
-use crate::hands_data::PrivateCommon;
+use crate::hands_data::{Git, PrivateCommon};
 
 mod git_binds;
-use git_binds::{
-    git_direction_mounts, self_bind_parent_chain_parts as self_bind_parent_chain, BindScope,
-};
+use git_binds::{git_direction_mounts, self_bind_parent_chain_parts, BindScope};
 
 /// What one workspace box is built from. `artifacts` is the engine's
 /// run-local artifact root, which the box never writes (U8a). `scratch`,
@@ -97,11 +95,29 @@ pub(in crate::hands) struct Boxed {
 impl Workspace<'_> {
     /// The box that runs `command`: the namespace, the binds, the
     /// environment, then `--` and the command.
+    #[cfg(test)]
     pub(in crate::hands) fn boxed(&self, command: &[String]) -> std::io::Result<Boxed> {
         self.boxed_with(command, CpuBudget::detect)
     }
 
+    #[cfg(test)]
     pub(in crate::hands) fn boxed_with(
+        &self,
+        command: &[String],
+        detect_budget: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
+    ) -> std::io::Result<Boxed> {
+        refuse_git_at_build(self.sealed)?;
+        self.boxed_preflighted_with(command, detect_budget)
+    }
+
+    /// [`Workspace::boxed_with`] after [`refuse_git_at_build`] has already
+    /// checked the sealed reach, so a call can compute its Git identity only
+    /// after the decision-0164 listings answered.
+    pub(in crate::hands) fn boxed_preflighted(&self, command: &[String]) -> std::io::Result<Boxed> {
+        self.boxed_preflighted_with(command, CpuBudget::detect)
+    }
+
+    fn boxed_preflighted_with(
         &self,
         command: &[String],
         detect_budget: impl FnOnce(Option<usize>) -> Result<CpuBudget, CpuBudgetError>,
@@ -119,7 +135,7 @@ impl Workspace<'_> {
             let target = namespace_path(Path::new(SANDBOX_BUNDLE));
             namespace.mount(Mount::RoBind, bundle_root, &target);
         }
-        let git_retained = git(&mut namespace, &mut protected, sealed, &workdir)?;
+        let git_retained = git_checked(&mut namespace, &mut protected, sealed, &workdir)?;
         // U8a, U8h: each directory between the worktree and an artifact root
         // or a secrets store it holds is a mount of its own, so no write in the
         // box renames it, both chains pinned together, outermost first; the
@@ -274,6 +290,7 @@ impl Workspace<'_> {
             .map(|(_, path, fd)| (path, fd))
             .chain(files);
         opened.extend(private.map(|(path, fd)| (path, Some(fd))));
+        refuse_stores_not_shown(&namespace, sealed, workdir, &opened)?;
         let held = namespace.held(opened)?;
         #[cfg(test)]
         let checked = namespace.checked();
@@ -321,40 +338,77 @@ impl Workspace<'_> {
 /// ([`Sealed::retained`]), so the protection lands on the directory the
 /// box retains, or the box refuses; the `hooks` tmpfs is made inside the
 /// box, on that directory as the box mounts it.
+fn real_directory_without_symlinks(path: &Path) -> bool {
+    let mut at = PathBuf::new();
+    for component in path.components() {
+        at.push(component);
+        if matches!(component, std::path::Component::CurDir) {
+            continue;
+        }
+        if !std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_dir()) {
+            return false;
+        }
+    }
+    !path.as_os_str().is_empty()
+}
+
 fn mount_hooks_if_real(namespace: &mut Namespace, host: &Path, target: &str) {
-    if std::fs::symlink_metadata(host).is_ok_and(|meta| meta.file_type().is_dir()) {
+    if host.is_absolute() && real_directory_without_symlinks(host) {
         namespace.tmpfs(target);
     }
 }
 
+/// Decision 0164's build preflight, before either store path and before the
+/// drift observation that would ask plain Git, which reads a config include
+/// (design DD12): a primary `commondir` without Git, and the host common
+/// `config`'s own and include-aware listings at the canonical file.
+pub(in crate::hands) fn refuse_git_at_build(sealed: &Sealed) -> std::io::Result<()> {
+    let worktree = sealed.worktree_path();
+    refuse_commondir_in_primary(&worktree.join(".git"))?;
+    if let Some(git) = sealed.git() {
+        refuse_unsafe_git_at_arm(git)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn git(
     namespace: &mut Namespace,
     protected: &mut evidence::Protected,
     sealed: &Sealed,
     workdir: &Path,
 ) -> std::io::Result<Vec<sealed::Beneath>> {
+    refuse_git_at_build(sealed)?;
+    git_checked(namespace, protected, sealed, workdir)
+}
+
+fn git_checked(
+    namespace: &mut Namespace,
+    protected: &mut evidence::Protected,
+    sealed: &Sealed,
+    workdir: &Path,
+) -> std::io::Result<Vec<sealed::Beneath>> {
     let mut extra = Vec::new();
-    refuse_commondir_in_primary(&sealed.worktree_path().join(".git"))?;
+    let worktree = sealed.worktree_path();
+    let git = sealed.git();
     if let Some(private) = sealed.private_common() {
-        let git = sealed.git().ok_or_else(|| {
+        let git = git.ok_or_else(|| {
             std::io::Error::other(ScopeRefusal::MissingGitMetadata {
-                workspace: sealed.worktree_path().to_path_buf(),
+                workspace: worktree.to_path_buf(),
             })
         })?;
-        refuse_unsafe_git_at_arm(git.dir().path(), git.common().path())?;
         // The `.git` self bind and an in-worktree git dir's self bind are the
         // base the private common store's mounts sit on (commission 1088b16
         // item 1).
         git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
-        git_private(namespace, protected, sealed, private)?;
+        git_private(namespace, protected, git, private)?;
         return Ok(extra);
     }
-    let Some(git) = sealed.git() else {
+    let Some(git) = git else {
         git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
         return Ok(extra);
     };
     let common = git.common().path();
-    refuse_unsafe_git_at_arm(git.dir().path(), common)?;
     // The common directory outside the worktree is the base the `.git` entry
     // binds sit on: a later mount shadows an earlier one, so when the
     // worktree sits inside its bare repository this bind must precede the
@@ -370,7 +424,6 @@ fn git(
     // emitted BEFORE the hooks tmpfs, config, info and git_direction_mounts
     // below (commission 1088b16 item 1).
     git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
-    let worktree = sealed.worktree_path();
     let inside = common
         .strip_prefix(worktree)
         .ok()
@@ -383,7 +436,7 @@ fn git(
     );
     let config = namespace_path(&seen.join("config"));
     namespace.mount(Mount::RoBind, &common.join("config"), &config);
-    let _treated = git_direction_mounts(namespace, common, &seen, worktree, workdir, &mut extra)?;
+    git_direction_mounts(namespace, common, &seen, &mut extra)?;
     Ok(extra)
 }
 
@@ -470,7 +523,7 @@ fn git_entry_mounts(
             within: worktree.to_path_buf(),
             rest_base: PathBuf::new(),
         };
-        self_bind_parent_chain(namespace, &scope, rest, &mut bound_parents, extra);
+        self_bind_parent_chain_parts(namespace, &scope, rest, &mut bound_parents, extra);
         namespace.mount(Mount::Bind, dir, &namespace_path(&workdir.join(rest)));
         extra.push(sealed::Beneath {
             host: dir.to_path_buf(),
@@ -502,6 +555,16 @@ pub(in crate::hands) enum GitArmRefusal {
         path.display()
     )]
     WorktreeConfigEnabled { path: PathBuf },
+    #[error(
+        "workspace box refused because the operated repository's store link '{}' is not shown in the box",
+        path.display()
+    )]
+    StoreNotShown { path: PathBuf },
+    #[error(
+        "workspace box refused because the alternate object directory '{}' is not shown in the box",
+        path.display()
+    )]
+    AlternateNotShown { path: PathBuf },
     #[error(transparent)]
     NestedGitPin(#[from] super::super::git::GitPinError),
 }
@@ -525,14 +588,134 @@ fn refuse_commondir_in_primary(dir: &Path) -> std::io::Result<()> {
     })
 }
 
-fn refuse_unsafe_git_at_arm(git_dir: &Path, common: &Path) -> std::io::Result<()> {
+fn refuse_unsafe_git_at_arm(git: &Git) -> std::io::Result<()> {
+    let git_dir = git.dir().path();
+    let common = git.common().path();
     refuse_commondir_in_primary(git_dir)?;
     refuse_commondir_in_primary(common)?;
     let config = common.join("config");
     if super::super::git::config_file_enables_worktree_config(&config)? {
+        let path = std::fs::canonicalize(&config).unwrap_or(config);
         return Err(std::io::Error::other(
-            GitArmRefusal::WorktreeConfigEnabled { path: config },
+            GitArmRefusal::WorktreeConfigEnabled { path },
         ));
+    }
+    Ok(())
+}
+
+fn present_in(opened: &[(PathBuf, Option<OwnedFd>)], host: &Path) -> bool {
+    match opened.iter().find(|(path, _)| path == host) {
+        Some((_, fd)) => fd.is_some(),
+        None => true,
+    }
+}
+
+fn box_path_of(sealed: &Sealed, workdir: &Path, host: &Path) -> PathBuf {
+    let worktree = sealed.worktree_path();
+    match host.strip_prefix(worktree) {
+        Ok(rest) => workdir.join(rest),
+        Err(_) => host.to_path_buf(),
+    }
+}
+
+fn canonical_link_path(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+            .map(|parent| parent.join(name))
+            .unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    }
+}
+
+fn refuse_stores_not_shown(
+    namespace: &Namespace,
+    sealed: &Sealed,
+    workdir: &Path,
+    opened: &[(PathBuf, Option<OwnedFd>)],
+) -> std::io::Result<()> {
+    let Some(git) = sealed.git() else {
+        return Ok(());
+    };
+    let mut dirs: Vec<&Path> = vec![git.dir().path()];
+    if !same_path(git.dir().path(), git.common().path()) {
+        dirs.push(git.common().path());
+    }
+    let present = |host: &Path| present_in(opened, host);
+    for dir in &dirs {
+        for name in ["objects", "refs"] {
+            let link = dir.join(name);
+            let meta = match std::fs::symlink_metadata(&link) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if !meta.file_type().is_symlink() {
+                continue;
+            }
+            let Ok(target) = std::fs::canonicalize(&link) else {
+                continue;
+            };
+            if !std::fs::metadata(&target).is_ok_and(|meta| meta.is_dir()) {
+                continue;
+            }
+            let box_path = box_path_of(sealed, workdir, &target);
+            let shown = namespace
+                .shows(&box_path, present)
+                .is_some_and(|mapped| same_path(&mapped, &target));
+            if !shown {
+                return Err(std::io::Error::other(GitArmRefusal::StoreNotShown {
+                    path: canonical_link_path(&link),
+                }));
+            }
+        }
+    }
+    let mut roots: Vec<PathBuf> = dirs.iter().map(|dir| dir.join("objects")).collect();
+    if let Some(private) = sealed.private_common() {
+        roots.push(private.store().path().join("objects"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut stack: Vec<PathBuf> = roots;
+    while let Some(objects) = stack.pop() {
+        let key = std::fs::canonicalize(&objects).unwrap_or_else(|_| objects.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        let file = objects.join("info/alternates");
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for line in bytes.split(|&byte| byte == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(raw) = super::super::git::answers_unquote(line) else {
+                continue;
+            };
+            if raw.is_empty() {
+                continue;
+            }
+            let spelling = super::super::git::route::NextStepFile::Alternates.target(&file, &raw);
+            let Ok(meta) = std::fs::metadata(&spelling) else {
+                continue;
+            };
+            if !meta.is_dir() {
+                continue;
+            }
+            let canonical = std::fs::canonicalize(&spelling).unwrap_or_else(|_| spelling.clone());
+            let box_path = box_path_of(sealed, workdir, &canonical);
+            let shown = namespace
+                .shows(&box_path, present)
+                .is_some_and(|mapped| same_path(&mapped, &canonical));
+            if !shown {
+                return Err(std::io::Error::other(GitArmRefusal::AlternateNotShown {
+                    path: canonical,
+                }));
+            }
+            stack.push(spelling);
+        }
     }
     Ok(())
 }
@@ -545,14 +728,9 @@ fn refuse_unsafe_git_at_arm(git_dir: &Path, common: &Path) -> std::io::Result<()
 fn git_private(
     namespace: &mut Namespace,
     protected: &mut evidence::Protected,
-    sealed: &Sealed,
+    git: &Git,
     private: &PrivateCommon,
 ) -> std::io::Result<()> {
-    let git = sealed.git().ok_or_else(|| {
-        std::io::Error::other(ScopeRefusal::MissingGitMetadata {
-            workspace: sealed.worktree_path().to_path_buf(),
-        })
-    })?;
     let common = git.common().path();
     let git_dir = git.dir().path();
     let administrative = common.join("worktrees");
@@ -626,11 +804,6 @@ fn git_private(
         Mount::RoBind,
         &trusted.join(MASK_FILE),
         &namespace_path(&git_dir.join("config.worktree")),
-    );
-    mount_hooks_if_real(
-        namespace,
-        &common.join("hooks"),
-        &namespace_join(&namespace_path(git_dir), Path::new("hooks")),
     );
     Ok(())
 }
@@ -708,6 +881,8 @@ impl Boxed {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod direction_box_tests;
 /// Linux only: on macOS `/tmp` is a link to `/private/tmp`, so a sealed
 /// common directory there is mounted at its canonical path, which no
 /// workspace box builds on that host anyway (`seatbelt` is unbuilt).

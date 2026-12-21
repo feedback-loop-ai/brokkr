@@ -244,6 +244,16 @@ fn build_lockdown_box(
     gd: &Path,
     cd: &Path,
 ) -> std::io::Result<Boxed> {
+    build_lockdown_box_with_binds(root, repo_path, gd, cd, Vec::new())
+}
+
+fn build_lockdown_box_with_binds(
+    root: &Path,
+    repo_path: &Path,
+    gd: &Path,
+    cd: &Path,
+    binds: Vec<crate::hands::Bind>,
+) -> std::io::Result<Boxed> {
     let artifacts = root.join("artifacts");
     let home = root.join("home");
     let session_dir = root.join("session");
@@ -253,7 +263,10 @@ fn build_lockdown_box(
     let held = session::Anchor::open(&session_dir).unwrap();
     let call_name = format!("call-{}", uuid::Uuid::new_v4());
     let scratch = held.below(Path::new(&call_name)).unwrap();
-    let spec = HandsSpec::default();
+    let spec = HandsSpec {
+        binds,
+        ..HandsSpec::default()
+    };
     let facts = GitFacts {
         git_dir: Some(gd.to_path_buf()),
         common_dir: Some(cd.to_path_buf()),
@@ -280,14 +293,7 @@ fn git_lockdown_binds_direction_bearing_paths_read_only() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (repo, git_dir) = init_test_repo(&root);
-    for sub in [
-        "hooks",
-        "info",
-        "worktrees/wt1",
-        "modules/sub",
-        "modules/vendor/lib",
-        "modules/sub/modules/nested",
-    ] {
+    for sub in ["hooks", "info", "worktrees/wt1"] {
         std::fs::create_dir_all(git_dir.join(sub)).unwrap();
     }
     for (rel, body) in [
@@ -298,15 +304,6 @@ fn git_lockdown_binds_direction_bearing_paths_read_only() {
         ("worktrees/wt1/config.worktree", ""),
         ("worktrees/wt1/gitdir", "/tmp/wt1/.git\n"),
         ("worktrees/README", "ignore\n"),
-        ("modules/sub/HEAD", "ref: refs/heads/main\n"),
-        ("modules/sub/config", "[core]\n\tbare = false\n"),
-        ("modules/vendor/lib/HEAD", "ref: refs/heads/main\n"),
-        ("modules/vendor/lib/config", "[core]\n\tbare = false\n"),
-        ("modules/sub/modules/nested/HEAD", "ref: refs/heads/main\n"),
-        (
-            "modules/sub/modules/nested/config",
-            "[core]\n\tbare = false\n",
-        ),
     ] {
         std::fs::write(git_dir.join(rel), body).unwrap();
     }
@@ -1227,22 +1224,13 @@ fn a_box_cannot_rename_direction_parent_chains() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let (dir, work, artifacts, home) = box_repo_setup(&root, "direction-parents");
-    for (rel, body) in [
-        ("worktrees/wt1/commondir", "../..\n"),
-        ("modules/sub/HEAD", "ref: refs/heads/main\n"),
-        ("modules/sub/config", "[core]\n\tbare = false\n"),
-    ] {
-        let path = work.join(".git").join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, body).unwrap();
-    }
+    let path = work.join(".git/worktrees/wt1/commondir");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "../..\n").unwrap();
     let script = box_script(
         r##"show("rename-worktrees", lambda: os.rename(".git/worktrees", ".git/w2"))
 show("rename-worktree", lambda: os.rename(".git/worktrees/wt1", ".git/wt1m"))
-show("rename-modules", lambda: os.rename(".git/modules", ".git/m2"))
-show("rename-module", lambda: os.rename(".git/modules/sub", ".git/subm"))
 show("write-commondir", lambda: open(".git/worktrees/wt1/commondir", "w").write("evil\n"))
-show("write-config", lambda: open(".git/modules/sub/config", "w").write("evil\n"))
 "##,
     );
     let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
@@ -1253,17 +1241,10 @@ show("write-config", lambda: open(".git/modules/sub/config", "w").write("evil\n"
     // read-only leaf is EROFS. CI measured these exact errnos.
     assert_errno(&ran, "rename-worktrees", "EBUSY");
     assert_errno(&ran, "rename-worktree", "EXDEV");
-    assert_errno(&ran, "rename-modules", "EBUSY");
-    assert_errno(&ran, "rename-module", "EXDEV");
     assert_errno(&ran, "write-commondir", "EROFS");
-    assert_errno(&ran, "write-config", "EROFS");
     assert_eq!(
         std::fs::read_to_string(work.join(".git/worktrees/wt1/commondir")).unwrap(),
         "../..\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(work.join(".git/modules/sub/config")).unwrap(),
-        "[core]\n\tbare = false\n"
     );
 
     // Nested in-worktree git dir: its `meta` parent is self-bound too.
@@ -1352,174 +1333,324 @@ git log -1 --format=%s\n";
     );
 }
 
-/// A local submodule `name` under `repo`, initialized with `.git/modules`
-/// metadata, for the boundary and direction tests.
-fn add_local_submodule(repo: &Path, name: &str) -> PathBuf {
-    let source = repo
+#[test]
+fn git_build_checks_host_common_config_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (repo, git_dir) = init_test_repo(&root);
+    let git_dir = git_dir.canonicalize().unwrap();
+    let config = git_dir.join("config");
+    let include = git_dir.join("inc.cfg");
+    let original = std::fs::read(&config).unwrap();
+    let write = |text: &str| {
+        let mut bytes = original.clone();
+        bytes.extend_from_slice(text.as_bytes());
+        std::fs::write(&config, &bytes).unwrap();
+    };
+    let refusal = |result: std::io::Result<Boxed>| {
+        let err = result.unwrap_err();
+        err.get_ref()
+            .and_then(|inner| inner.downcast_ref::<GitArmRefusal>())
+            .cloned()
+            .unwrap_or_else(|| panic!("expected GitArmRefusal, got {err}"))
+    };
+
+    // Own true before included false, with no worktree file, refuses.
+    write("[extensions]\n worktreeConfig = true\n[include]\n path = inc.cfg\n");
+    std::fs::write(&include, "[extensions]\n worktreeConfig = false\n").unwrap();
+    assert!(!git_dir.join("config.worktree").exists());
+    assert_eq!(
+        refusal(build_lockdown_box(&root, &repo, &git_dir, &git_dir)),
+        GitArmRefusal::WorktreeConfigEnabled {
+            path: config.canonicalize().unwrap()
+        }
+    );
+
+    // Both false build.
+    write("[extensions]\n worktreeConfig = false\n[include]\n path = inc.cfg\n");
+    std::fs::write(&include, "[extensions]\n worktreeConfig = false\n").unwrap();
+    assert!(build_lockdown_box(&root, &repo, &git_dir, &git_dir).is_ok());
+
+    // A bare enable refuses.
+    write("[extensions]\n worktreeConfig\n");
+    assert_eq!(
+        refusal(build_lockdown_box(&root, &repo, &git_dir, &git_dir)),
+        GitArmRefusal::WorktreeConfigEnabled {
+            path: config.canonicalize().unwrap()
+        }
+    );
+
+    // An enabled included value alone refuses.
+    write("[include]\n path = inc.cfg\n");
+    std::fs::write(&include, "[extensions]\n worktreeConfig = true\n").unwrap();
+    assert_eq!(
+        refusal(build_lockdown_box(&root, &repo, &git_dir, &git_dir)),
+        GitArmRefusal::WorktreeConfigEnabled {
+            path: config.canonicalize().unwrap()
+        }
+    );
+}
+
+#[test]
+fn git_build_deadline_checks_stop_at_own_file_and_include_fifo() {
+    use crate::hands::git::{EngineQuestion, Listing, Question};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (repo, git_dir) = init_test_repo(&root);
+    let git_dir = git_dir.canonicalize().unwrap();
+    let config = git_dir.join("config");
+    let original = std::fs::read(&config).unwrap();
+    // The own-file listing deadline stops before the include-aware listing.
+    let fifo = git_dir.join("own-fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::rename(&fifo, &config).unwrap();
+    crate::hands::git::test_probe::start();
+    let err =
+        crate::hands::git::with_question_deadline(std::time::Duration::from_millis(150), || {
+            build_lockdown_box(&root, &repo, &git_dir, &git_dir)
+        })
+        .unwrap_err();
+    let seen = crate::hands::git::test_probe::take();
+    assert_eq!(
+        err.get_ref()
+            .and_then(|inner| inner.downcast_ref::<GitArmRefusal>()),
+        Some(&GitArmRefusal::ConfigUnanswered {
+            path: config.canonicalize().unwrap(),
+            listing: Listing::OwnFile,
+            cause: crate::hands::git::Unanswered::Deadline,
+        })
+    );
+    assert_eq!(
+        seen,
+        vec![Question::Engine(EngineQuestion::Decision0164(
+            Listing::OwnFile
+        ))]
+    );
+    std::fs::remove_file(&config).unwrap();
+    std::fs::write(&config, &original).unwrap();
+
+    // An included FIFO reaches the include-aware listing's deadline.
+    let include_fifo = git_dir.join("inc-fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&include_fifo)
+        .status()
+        .unwrap()
+        .success());
+    let mut bytes = original.clone();
+    bytes.extend_from_slice(b"[include]\n path = inc-fifo\n");
+    std::fs::write(&config, bytes).unwrap();
+    crate::hands::git::test_probe::start();
+    let err =
+        crate::hands::git::with_question_deadline(std::time::Duration::from_millis(150), || {
+            build_lockdown_box(&root, &repo, &git_dir, &git_dir)
+        })
+        .unwrap_err();
+    let seen = crate::hands::git::test_probe::take();
+    assert_eq!(
+        err.get_ref()
+            .and_then(|inner| inner.downcast_ref::<GitArmRefusal>()),
+        Some(&GitArmRefusal::ConfigUnanswered {
+            path: config.canonicalize().unwrap(),
+            listing: Listing::IncludingFile,
+            cause: crate::hands::git::Unanswered::Deadline,
+        })
+    );
+    assert_eq!(
+        seen,
+        vec![
+            Question::Engine(EngineQuestion::Decision0164(Listing::OwnFile)),
+            Question::Engine(EngineQuestion::Decision0164(Listing::IncludingFile)),
+        ]
+    );
+    std::fs::remove_file(&include_fifo).unwrap();
+}
+
+#[test]
+fn box_refuses_hidden_operated_store_links_and_alternates() {
+    use crate::hands::git::corpus::{Layout, Ordinary, Route, Store};
+    use crate::hands::sealed::Drifted;
+
+    // Current Android `repo` form: `.git` is a symlink and `objects` names a
+    // hidden store.
+    let f = Layout::Ordinary(Ordinary::Shared(Store::Current)).build();
+    let facts = git_facts(&f.repo);
+    let objects_link = facts.common_dir.as_deref().unwrap().join("objects");
+    let expected_link = objects_link
         .parent()
         .unwrap()
-        .join(format!("submodule-source-{}", name.replace('/', "-")));
-    std::fs::create_dir_all(&source).unwrap();
-    assert!(Command::new("git")
-        .current_dir(&source)
-        .args(["init", "-q"])
-        .status()
+        .canonicalize()
         .unwrap()
-        .success());
-    std::fs::write(source.join("f1"), "sub\n").unwrap();
-    assert!(Command::new("git")
-        .current_dir(&source)
-        .args(["add", "f1"])
-        .status()
-        .unwrap()
-        .success());
-    box_commit(&source, "sub base");
-    assert!(Command::new("git")
-        .current_dir(repo)
-        .args(["-c", "protocol.file.allow=always", "submodule", "add", "-q"])
-        .arg(&source)
-        .arg(name)
-        .status()
-        .unwrap()
-        .success());
-    box_commit(repo, "add submodule");
-    repo.join(name)
+        .join("objects");
+    let err = build_lockdown_box(
+        &f.root,
+        &f.repo,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.get_ref()
+            .and_then(|inner| inner.downcast_ref::<GitArmRefusal>()),
+        Some(&GitArmRefusal::StoreNotShown {
+            path: expected_link
+        })
+    );
+
+    // git-new-workdir and the classic `repo` form keep their symlinked-config
+    // refusal, not the store refusal.
+    for store in [Store::NewWorkdir, Store::Classic] {
+        let f = Layout::Ordinary(Ordinary::Shared(store)).build();
+        let facts = git_facts(&f.repo);
+        let config = facts
+            .common_dir
+            .as_deref()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join("config");
+        let err = build_lockdown_box(
+            &f.root,
+            &f.repo,
+            facts.git_dir.as_deref().unwrap(),
+            facts.common_dir.as_deref().unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.get_ref()
+                .and_then(|inner| inner.downcast_ref::<Drifted>()),
+            Some(&Drifted::Unheld(config.clone())),
+            "{store:?}: {err}"
+        );
+    }
+
+    // A `--reference` clone whose mirror no mount shows refuses, naming the
+    // mirror's object directory; a declared read-only bind serves it.
+    let f = Layout::Route(Route::Reference).build();
+    let facts = git_facts(&f.repo);
+    let mirror = f.root.join("mirror/objects").canonicalize().unwrap();
+    let err = build_lockdown_box(
+        &f.root,
+        &f.repo,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.get_ref()
+            .and_then(|inner| inner.downcast_ref::<GitArmRefusal>()),
+        Some(&GitArmRefusal::AlternateNotShown {
+            path: mirror.clone()
+        })
+    );
+    let bind = crate::hands::Bind {
+        path: mirror.display().to_string(),
+        mode: crate::hands::BindMode::Ro,
+        mask: Vec::new(),
+    };
+    let boxed = build_lockdown_box_with_binds(
+        &f.root,
+        &f.repo,
+        facts.git_dir.as_deref().unwrap(),
+        facts.common_dir.as_deref().unwrap(),
+        vec![bind],
+    )
+    .unwrap();
+    let mounts = super::private_common_tests::describe_mounts(&boxed);
+    assert!(mounts
+        .iter()
+        .any(|(flag, host, target)| flag == "--ro-bind-fd"
+            && host == &mirror
+            && target == &mirror));
 }
 
-/// Commission 1088b18 item 1, boxed reach: a boxed seat cannot re-point the
-/// submodule's `.git` gitfile or rewrite/rename the git dir it names, and
-/// cannot rename or rewrite an embedded repository's `.git` directory. The
-/// errnos are Linux mount semantics (read-only bind EROFS, mountpoint rename
-/// EBUSY) measured in CI.
 #[test]
-fn a_box_cannot_repoint_submodule_gitfile_or_change_nested_git_entries() {
-    if !box_available() {
-        return;
+fn hooks_tmpfs_only_on_a_real_default_hooks_directory() {
+    use super::private_common_tests::describe_mounts;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (repo, git_dir) = init_test_repo(&root);
+    let git_dir = git_dir.canonicalize().unwrap();
+    let target = git_dir.join("hooks");
+
+    // A real hooks directory gets the tmpfs.
+    let boxed = build_lockdown_box(&root, &repo, &git_dir, &git_dir).unwrap();
+    let mounts = describe_mounts(&boxed);
+    assert!(mounts
+        .iter()
+        .any(|(flag, _, at)| flag == "--tmpfs" && *at == target));
+
+    // A symlinked hooks directory gets none, inside or outside the worktree.
+    let external = root.join("external-hooks");
+    std::fs::create_dir_all(&external).unwrap();
+    let tracked = repo.join(".githooks");
+    std::fs::create_dir_all(&tracked).unwrap();
+    std::fs::remove_dir_all(&target).unwrap();
+    for link_target in [&external, &tracked] {
+        std::os::unix::fs::symlink(link_target, &target).unwrap();
+        let boxed = build_lockdown_box(&root, &repo, &git_dir, &git_dir).unwrap();
+        let mounts = describe_mounts(&boxed);
+        assert!(
+            !mounts
+                .iter()
+                .any(|(flag, _, at)| flag == "--tmpfs" && *at == target),
+            "{link_target:?}: {mounts:?}"
+        );
+        std::fs::remove_file(&target).unwrap();
     }
-    let spec = HandsSpec::default();
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let (dir, work, artifacts, home) = box_repo_setup(&root, "nested-git");
-    add_local_submodule(&work, "lib");
-    for sub in ["info", "hooks"] {
-        std::fs::create_dir_all(work.join(".git/modules/lib").join(sub)).unwrap();
-    }
-    let nested = work.join("nested");
-    std::fs::create_dir_all(&nested).unwrap();
-    assert!(Command::new("git")
-        .current_dir(&nested)
-        .args(["init", "-q"])
-        .status()
-        .unwrap()
-        .success());
-    let nested_config_before = std::fs::read(nested.join(".git/config")).unwrap();
-    let script = box_script(
-        r##"import shutil
-show("copy-module", lambda: shutil.copytree(".git/modules/lib", "lib/.evilgit"))
-show("evil-config", lambda: open("lib/.evilgit/config", "a").write("[core]\n\tfsmonitor = touch M\n"))
-show("repoint-gitfile", lambda: open("lib/.git", "w").write("gitdir: .evilgit\n"))
-show("rename-gitfile", lambda: os.rename("lib/.git", "lib/.git2"))
-show("rename-submodule-parent", lambda: os.rename("lib", "lib2"))
-show("write-module-config", lambda: open(".git/modules/lib/config", "a").write("x\n"))
-show("write-module-info", lambda: open(".git/modules/lib/info/attributes", "w").write("*\n"))
-show("write-module-hook", lambda: open(".git/modules/lib/hooks/box-hook", "w").write("#!/bin/sh\n"))
-show("rename-nested-git", lambda: os.rename("nested/.git", "nested/.git2"))
-show("rename-nested-parent", lambda: os.rename("nested", "nested2"))
-show("write-nested-config", lambda: open("nested/.git/config", "a").write("x\n"))
-show("write-nested-info", lambda: open("nested/.git/info/attributes", "w").write("*\n"))
-show("write-nested-hook", lambda: open("nested/.git/hooks/box-hook", "w").write("#!/bin/sh\n"))
-"##,
-    );
-    let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
-    assert_eq!(ran.exit_code, 0, "{}", ran.render());
-    assert_errno(&ran, "copy-module", "OK");
-    assert_errno(&ran, "evil-config", "OK");
-    assert_errno(&ran, "repoint-gitfile", "EROFS");
-    assert_errno(&ran, "rename-gitfile", "EBUSY");
-    assert_errno(&ran, "rename-submodule-parent", "EBUSY");
-    assert_errno(&ran, "write-module-config", "EROFS");
-    assert_errno(&ran, "write-module-info", "EROFS");
-    assert_errno(&ran, "write-module-hook", "EROFS");
-    assert_errno(&ran, "rename-nested-git", "EBUSY");
-    assert_errno(&ran, "rename-nested-parent", "EBUSY");
-    assert_errno(&ran, "write-nested-config", "EROFS");
-    assert_errno(&ran, "write-nested-info", "EROFS");
-    assert_errno(&ran, "write-nested-hook", "EROFS");
-    assert!(
-        !work.join("lib/.git2").exists(),
-        "the submodule gitfile must not be renamed"
-    );
-    assert_eq!(
-        std::fs::read(work.join("nested/.git/config")).unwrap(),
-        nested_config_before,
-        "nested .git config must stay unchanged"
-    );
-    assert!(
-        !work.join("nested/.git/hooks/box-hook").exists(),
-        "nested hooks must stay on the read-only mount"
-    );
+
+    // An absent hooks directory gets none either.
+    let boxed = build_lockdown_box(&root, &repo, &git_dir, &git_dir).unwrap();
+    let mounts = describe_mounts(&boxed);
+    assert!(!mounts
+        .iter()
+        .any(|(flag, _, at)| flag == "--tmpfs" && *at == target));
 }
 
-/// Commission 1088b19 item 1, boxed reach: writing the `config` of a
-/// symlinked nested `.git` target or of a nested `commondir` bare repository
-/// fails with `EROFS` in the box. The errno is Linux mount semantics
-/// (read-only bind EROFS), measured in CI; this seat cannot nest namespaces.
 #[test]
-fn a_box_cannot_edit_symlinked_nested_git_dir_or_commondir() {
-    use std::os::unix::fs::symlink;
-    if !box_available() {
-        return;
+fn corpus_boxes_mount_from_held_handles_and_observed_hook_directories() {
+    use crate::hands::git::corpus::{expect, Expect, Layout};
+    use crate::hands::HandsBoundary;
+    let mut checked = 0;
+    for &layout in Layout::ALL {
+        if expect(layout, HandsBoundary::Namespace) != Expect::Arms {
+            continue;
+        }
+        let fixture = layout.build();
+        let facts = git_facts(&fixture.repo);
+        let common = facts
+            .common_dir
+            .as_deref()
+            .expect("Arms layout has a common directory");
+        let boxed = build_lockdown_box(
+            &fixture.root,
+            &fixture.repo,
+            facts.git_dir.as_deref().unwrap(),
+            facts.common_dir.as_deref().unwrap(),
+        )
+        .unwrap_or_else(|error| panic!("{layout:?}: {error}"));
+        let mounts = super::private_common_tests::describe_mounts(&boxed);
+        let hooks = common.join("hooks");
+        let real_hooks = super::real_directory_without_symlinks(&hooks);
+        let hooks_tmpfs = mounts
+            .iter()
+            .any(|(flag, _, target)| flag == "--tmpfs" && target.ends_with("hooks"));
+        assert_eq!(
+            hooks_tmpfs, real_hooks,
+            "{layout:?}: hooks tmpfs must follow the real default hooks directory: {mounts:?}"
+        );
+        for (flag, host, _) in &mounts {
+            if flag == "--bind-fd" || flag == "--ro-bind-fd" {
+                assert!(
+                    boxed.held().iter().any(|(held, _)| held == host),
+                    "{layout:?}: mount from an unheld handle {host:?}"
+                );
+            }
+        }
+        checked += 1;
     }
-    let spec = HandsSpec::default();
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let (dir, work, artifacts, home) = box_repo_setup(&root, "nested-indirection");
-    let lib = work.join("lib");
-    std::fs::create_dir(&lib).unwrap();
-    assert!(Command::new("git")
-        .current_dir(&work)
-        .args(["init", "-q", "--separate-git-dir"])
-        .arg(work.join(".libgit"))
-        .arg("lib")
-        .status()
-        .unwrap()
-        .success());
-    std::fs::remove_file(lib.join(".git")).unwrap();
-    symlink("../.libgit", lib.join(".git")).unwrap();
-    let mirror = work.join("mirror.git");
-    assert!(Command::new("git")
-        .current_dir(&work)
-        .args(["init", "-q", "--bare"])
-        .arg(&mirror)
-        .status()
-        .unwrap()
-        .success());
-    for sub in ["info", "hooks"] {
-        std::fs::create_dir_all(mirror.join(sub)).unwrap();
-    }
-    let admin = work.join(".git/modules/lib");
-    std::fs::create_dir_all(&admin).unwrap();
-    std::fs::write(admin.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    std::fs::write(admin.join("config"), "[core]\n\tbare = false\n").unwrap();
-    std::fs::write(admin.join("commondir"), "../../../mirror.git\n").unwrap();
-    let modlib = work.join("modlib");
-    std::fs::create_dir(&modlib).unwrap();
-    std::fs::write(modlib.join(".git"), "gitdir: ../.git/modules/lib\n").unwrap();
-    let mirror_before = std::fs::read(mirror.join("config")).unwrap();
-    let script = box_script(
-        r##"show("write-libgit", lambda: open(".libgit/config", "a").write("x\n"))
-show("write-through-link", lambda: open("lib/.git/config", "a").write("x\n"))
-show("write-mirror", lambda: open("mirror.git/config", "a").write("x\n"))
-"##,
-    );
-    let ran = box_run(&spec, &dir, &work, &artifacts, &home, &script);
-    assert_eq!(ran.exit_code, 0, "{}", ran.render());
-    assert_errno(&ran, "write-libgit", "EROFS");
-    assert_errno(&ran, "write-through-link", "EROFS");
-    assert_errno(&ran, "write-mirror", "EROFS");
-    assert_eq!(
-        std::fs::read(mirror.join("config")).unwrap(),
-        mirror_before,
-        "the commondir config must stay unchanged"
-    );
+    assert!(checked > 0, "no buildable Arms layouts checked");
 }

@@ -1798,3 +1798,53 @@ Compiling mutations, observed failing and restored (backups under `.forge/mut`):
 | `initialized_module_invalid_index_close_stops_at_the_module_question` and `nested_invalid_index_close_stops_at_the_nested_stage_question` | `pin_error_evidence` substitutes `/substituted` for the `CloseQuestion` repository | both failed: `/substituted` vs canonical module/nested top |
 | `container_boundary_settles_a_setsid_child_before_drive_returns` | skip `tree::end` close and survivor wait | failed: `the setsid child is gone when drive returns` |
 | `every_arms_layout_operation_group_*` | skip `gc` inside the engine iteration | failed: `executed pairs differ from the table` |
+
+
+## Group 6: the box claims what its mounts deliver (seventh delivery run)
+
+Local observations in this seat's box (Linux, uid 1000; its bubblewrap cannot
+nest a namespace, so every in-box case skipped with its printed reason and
+remains pending Linux CI under 11.8):
+
+- `cargo test --locked --offline -p brokkr-hands --lib hands::namespace -- --test-threads=4`:
+  42 passed, 0 failed; includes the new 6.4 namespace/box tests
+  (13 skipped in-box cases with the printed namespace reason and the
+  build-preflight case passing before bwrap).
+- `cargo test --locked --offline -p brokkr-hands --lib
+  hands::namespace::workspace::tests::git_build -- --nocapture`: 2 passed.
+- `cargo test --locked --offline -p brokkr-hands --lib
+  module_marker_metadata_error_is_propagated -- --nocapture`: passed.
+- `cargo fmt --all -- --check`, `cargo clippy --locked --offline -p
+  brokkr-hands --all-targets --all-features -- -D warnings`, the same for
+  `brokkr-runtime`, and `bash quality/ratchet.sh files`: clean, and
+  `ratchet: file size holds`.
+- `cargo check --locked --offline --workspace --all-targets`: clean.
+
+Binding mutations observed failing and restored:
+
+- `Namespace::shows`: removing the mask-position comparison made
+  `hands::namespace::covered::tests::shows_maps_the_last_effective_bind_under_masks_and_rebinds`
+  fail with `left: Some("/mirror/objects/pack") right: None`.
+- `refuse_stores_not_shown`: removing its call in `Workspace::finished`
+  made `box_refuses_hidden_operated_store_links_and_alternates` panic on
+  `unwrap_err()` for a successfully built box (the box argv was printed).
+- `mount_hooks_if_real`: replacing the no-symlink path check with `is_dir`
+  made `hooks_tmpfs_only_on_a_real_default_hooks_directory` fail, printing
+  the `--tmpfs .../.git/hooks` mount for the symlinked hooks directory.
+- Module marker metadata: swallowing the `HEAD` metadata error and the
+  content-walk metadata error made
+  `module_marker_metadata_error_is_propagated` fail its `PermissionDenied`
+  assertion.
+
+Local production notes: `refuse_git_at_build` now runs once before the
+drift observation and before `git_identity` in `execute`/`run_boxed`, so a
+FIFO include refuses typed instead of hanging plain Git during reach drift
+or identity capture; `handso`/`runtime` builds were rechecked after the
+owned-handle and preflight edits. Group 6's remaining gap: task 6.5's
+boxed engine module has only its first cases (`boxed.rs`: external mods,
+the three held include forms, and a build/body launch control); its
+remaining cases (included FIFO seat close, system-file creations, branch
+switches, the six item-93 administration additions, all six held writes
+through the journal, the FIFO-ignore close prefix and the per-case
+mutations) remain to be completed, and every in-box result and mutation
+remains pending Linux CI.

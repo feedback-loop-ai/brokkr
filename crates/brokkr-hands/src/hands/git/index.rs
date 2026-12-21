@@ -74,31 +74,6 @@ pub(super) fn gitfile_dir(entry: &Path, bytes: &[u8]) -> Result<Option<PathBuf>,
     }
 }
 
-/// Whether `path` is a git directory: `HEAD` and `config` are regular files.
-/// One predicate for the direction manifest and the box's module walk, with
-/// the metadata read supplied by the caller so the direction walk keeps its
-/// fault-injection seam.
-#[cfg(test)]
-pub(in crate::hands) fn is_git_dir_with(
-    path: &Path,
-    mut meta: impl FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
-) -> std::io::Result<bool> {
-    let mut present = |name: &str| -> std::io::Result<bool> {
-        match meta(&path.join(name)) {
-            Ok(found) => Ok(found.file_type().is_file()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
-    };
-    Ok(present("HEAD")? && present("config")?)
-}
-
-/// [`is_git_dir_with`] against the host filesystem.
-#[cfg(test)]
-pub(in crate::hands) fn is_git_dir(path: &Path) -> std::io::Result<bool> {
-    is_git_dir_with(path, |at| std::fs::symlink_metadata(at))
-}
-
 pub(super) fn inspect_index(git_dir: &Path) -> Result<(), GitPinError> {
     let index = git_dir.join("index");
     match std::fs::symlink_metadata(&index) {

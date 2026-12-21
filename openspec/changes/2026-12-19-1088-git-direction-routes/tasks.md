@@ -540,7 +540,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
 ## 6. The box claims what its mounts deliver (checks: `cargo test -p brokkr-hands --lib -- hands::namespace` green outside the box, both box test modules compile and their Linux CI outcomes and mutations are tracked in 11.8)
 
-- [ ] 6.1 Cut the nested-repository mounts (DD12).
+- [x] 6.1 Cut the nested-repository mounts (DD12).
   - Remove:
     - `bind_modules`, `bind_nested_git_dir`'s nested use and `bind_nested_entry`;
     - `nested_git_mounts`, `discover_nested_git` and `MountRoots`;
@@ -555,12 +555,12 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - Add direct `build_lockdown_box` tests without a span arm, including the private linked fixture. Check a disabled success, true then included false without a worktree file, bare enable, include-only enable and an included FIFO under a short deadline. Force a deadline on the own-file listing too and assert that it stops before the include-aware question. Assert `GitArmRefusal::WorktreeConfigEnabled` and canonical host `config` for each enable, and `ConfigUnanswered` with the precise listing and deadline for the FIFO. Moving the check below the private return must fail independently of the engine (Q118, Q120).
 
   Serves: BX1, BX2, BX4, BX5, CC12, MS6.
-- [ ] 6.2 The hooks rule.
+- [x] 6.2 The hooks rule.
   - On both mount paths apply `--tmpfs hooks` only where `hooks` is a real directory, observed with no symlink on its path. There is no mount where it is absent or a symlink. It stays on the common directory's `hooks`, the default hooks directory Git takes in a linked worktree too (Q111).
   - Tests over the argv: no `.git/hooks` mount for the symlinked (in and out of the worktree) and absent forms. Every mount of this class is the operated repository's from a handle, or a tmpfs on an observed directory path, over every corpus layout the box builds.
 
   Serves: BX3, BX6, BX2.
-- [ ] 6.3 The store refusals (D10, Q66).
+- [x] 6.3 The store refusals (D10, Q66).
   - Evaluate `Namespace::shows` in `Workspace::finished` at final handoff, after admission and source opening and before descriptors consume the bind table. Reuse descriptor placement and optional-source handling. A dropped optional bind has no effect; an unopened overlay lower keeps its refusal.
   - Reuse the bind table's argv positions, host and target, and `Layer`. In `covered.rs` record emitted mask positions and targets following admission. Directory creation has no masking effect. Scan both lists backward by component prefix, choose the last effective covering placement, and require the mapped host suffix to name the intended object. Account for overlay lower visibility and an unrelated mapping. Test a read-only bind, later mask, later visible rebind, absent optional rebind and an intervening directory creation. A later covering mask must also make the mirror case refuse.
   - Add `GitArmRefusal::StoreNotShown`, for an operated `objects` or `refs` symlink no mount shows, and `AlternateNotShown`, naming an existing alternate object directory hidden from the box. Use DD2 on the operated stores only, follow recursive alternates including through the private store, and leave an absent alternate to Git.
@@ -571,7 +571,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
     - a private-common box reaches through to a further alternate.
 
   Serves: BX8, BX5.
-- [ ] 6.4 Add `namespace/workspace/direction_box_tests.rs`, the namespace and pin tests (Linux CI only). Assert mounts, command outcomes, host state and the typed pin close here. Task 6.5 owns all boxed engine launch, journal and replay assertions. First assert each fixture precondition inside the box. For creation cases verify absence and the nearest existing parent. For all existing paths verify kind and presence. On any mismatch print the mount entries (D18, BX7). Tests:
+- [x] 6.4 Add `namespace/workspace/direction_box_tests.rs`, the namespace and pin tests (Linux CI only). Assert mounts, command outcomes, host state and the typed pin close here. Task 6.5 owns all boxed engine launch, journal and replay assertions. First assert each fixture precondition inside the box. For creation cases verify absence and the nearest existing parent. For all existing paths verify kind and presence. On any mismatch print the mount entries (D18, BX7). Tests:
   - Pending analyze #5 (direct-tracked-direction-edits). Check no additional mounts, direct successful boxed writes to .githooks/pre-commit and tools/git.config, host contents and the exact typed refusal at each file.
   - Pending analyze #5 (included-fifo-seat-close). After the seat-call build reports ConfigUnanswered on the include FIFO, close the same span and assert DirectionChanged at the include before any close Git launch.
   - the operated `.git` is immovable (`EBUSY`/`EXDEV`), and its leaves are `EROFS`;
@@ -604,7 +604,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - Apply the same engine checks to 6.4's other successful writes with a refused close, including both held writes for deinitialized `lib` and for both `vendor/lib` configuration spellings (six fresh spans), each nested config or hook write and the separate declared-bind edit. Require the include's existing-record refusal and the hook's addition refusal with the matching activation controls for each held fixture. Keep the in-box and host write observations separate from the independent Git controls. For BX2's later call over a FIFO `.gitignore` require both builds and bodies, then the CC5 close prefix ending at the operated `Ignored` deadline and CC10's exact typed close evidence.
   - For steps 1–4 compare MS6's exact ordered invocation prefix through the last settled body, distinguishing build listings, spawn attempts and starts, then require zero close Git launches, carry or ordinary reads and promotions. Matched clean controls must observe gate HEAD, host tree and private tree reads in the applicable paths, so an empty recorder cannot pass. For each refused span require one `EffectIndeterminate` with `GATE-CHANGED-TREE` and exact compact evidence, followed by one ruled park with identical structured evidence, no in-flight park or success and replay to the same park with zero Git calls. Record each test's compiling mutation and specific failing assertion, including bypassed comparison, misattributed link or parent, and a missing expected clean read. Record the observed Linux run under 11.8.
   - Serves: CL2, CL4, CL6, CC1, CC4, CC5, CC6, CC10, BX1, BX2, BX5, BX7, MS6.
-- [ ] 6.6 Commit group 6.
+- [x] 6.6 Commit group 6.
   - Check: fmt, clippy for `brokkr-hands` and `brokkr-runtime`, `bash quality/ratchet.sh files`, and `workspace/tests.rs` not grown.
   - Regenerate `quality/public-api/brokkr-hands.txt` after the pin and box API edits or mark its regeneration pending under 11.4 (Q140).
   - Serves: BX1 to BX8, MS7.
