@@ -2717,3 +2717,44 @@ because the seat's command bound stops it; the remaining verify failures
 outside these repairs are deadline-bound pre-existing tests whose 30-second
 startup cap is production's `STARTUP` and cannot be lengthened by a test
 without changing production behaviour.
+
+## Returned verify repair (r9)
+
+The verify run at `a10888a0b2` passed every workspace suite except one
+`brokkr-runtime` lib test under `--test-threads=16`:
+`engine::cooldown::tests::held_park::a_probe_parked_with_its_tree_unsettled_keeps_its_hold_until_settlement`
+panicked in the child at `engine/cooldown/tests/held_route.rs:83` with
+`left: (AwaitingOperator, 1), right: (Running, 0)`, and the parent
+`own_engine` rerun asserted the child failed.
+
+The fixture `held_at_its_end` set the seat's `timeout_seconds` to
+`HELD_TIMEOUT_SECONDS` (2) before `drive()`. That drive's refusal attempt
+is a real shell process on the host, so under full-suite load the 2-second
+attempt deadline could kill it before it wrote its refusal, parking the
+run instead of recording the held wait. The 2 seconds belong to the
+probe's deadline, which later probes judge through `deadline_of`. The
+fixture now gives the refusal attempt `support::work(2)`'s 60-second
+process deadline, and `probing` sets the seat's `timeout_seconds` back to
+`HELD_TIMEOUT_SECONDS` before returning the engine that dispatches the
+probe. No production code, assertion or API changed.
+
+Diagnosis and fix checks (all commands run in this session):
+
+- Temporary compiling mutation adding `sleep 3;` to the driver's refusal
+  response, before the fix: `cargo test --locked -p brokkr-runtime --lib --
+  engine::cooldown::tests::held_park --test-threads=16` failed with the
+  same lines (`own_engine.rs:63:5`, then `held_route.rs:83:5` with
+  `(AwaitingOperator, 1)` vs `(Running, 0)`). Reverted.
+- The same temporary mutation with the fix in place: the same command
+  passed (`1 passed; 0 failed`, 8.10 s). Reverted.
+- `cargo test --locked -p brokkr-runtime --lib -- engine::cooldown::tests::held_park`:
+  1 passed, 0 failed (6.17 s); with `--test-threads=16`: 1 passed, 0 failed
+  (9.26 s).
+- Affected fixture modules: `held_deadline` + `held_park` 5 passed;
+  `held_instance` + `held_budget` 8 passed; `held_settlement` 5 passed;
+  `held_lease` 2 passed; `probe_rows` 10 passed; `held_route` 10 passed
+  (0 failed in each).
+- `cargo fmt --all -- --check`: `FMT_OK`.
+- `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`: exit 0.
+- `bash quality/ratchet.sh files`: `ratchet: file size holds`.
+- `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self`: exit 0, 48 valuations, 0 unruled.

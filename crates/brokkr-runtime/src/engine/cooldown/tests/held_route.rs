@@ -71,13 +71,16 @@ pub(super) fn held_to(legs: &Legs, end: OffsetDateTime) -> bool {
 
 /// A single seat held five seconds past its two-second maximum, journaled
 /// by `drive`, whose probes do what `probed` says; the clock set to the
-/// stored end of that held row, so no row holds the route any more.
+/// stored end of that held row, so no row holds the route any more. The
+/// refusal attempt `drive` runs keeps the shared fixture's process
+/// deadline (`work`): the two-second seat limit is the probe's, which a
+/// caller dispatching one sets after this returns ([`probing`]).
 pub(super) fn held_at_its_end(
     probed: Probed,
     drive: impl FnOnce(&Path, &mut Engine),
 ) -> (tempfile::TempDir, Engine, Arc<Mutex<OffsetDateTime>>) {
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], probed, Some(5), 2);
-    (engine.bundle.seats.get_mut("work").unwrap().limits).timeout_seconds = HELD_TIMEOUT_SECONDS;
+    engine.bundle.seats.get_mut("work").unwrap().limits = work(2);
     engine.cooldown.host = Some(host(dir.path(), 1, 2));
     drive(dir.path(), &mut engine);
     assert_eq!(standing(&engine), (Status::Running, 0));
@@ -110,9 +113,10 @@ pub(super) fn probing(
     OffsetDateTime,
     Shared,
 ) {
-    let (dir, engine, now) = held_at_its_end(probed, |_, engine| {
+    let (dir, mut engine, now) = held_at_its_end(probed, |_, engine| {
         engine.drive().unwrap();
     });
+    (engine.bundle.seats.get_mut("work").unwrap().limits).timeout_seconds = HELD_TIMEOUT_SECONDS;
     let probe_at = *now.lock().unwrap();
     let gates = Gates::over(engine.store.path(), probe_at);
     (dir, engine, now, probe_at, Arc::new(Mutex::new(gates)))
@@ -123,10 +127,11 @@ pub(super) fn legs(gates: &Shared, at: OffsetDateTime) -> Legs {
     gates.lock().unwrap().legs(at)
 }
 
-/// The seat timeout every held-probe fixture runs under ([`held_at_its_end`]),
-/// which [`deadline_of`] reads: two seconds, as these tests were written
-/// against. support's `work` and `late` give the seats of the tests that do
-/// not judge a deadline 60 and 10 (#1110).
+/// The seat timeout a held probe is dispatched under ([`probing`]), which
+/// [`deadline_of`] reads: two seconds, as these tests were written against.
+/// The refusal attempt before it runs under support's `work` process
+/// deadline (60), as the seats of the tests that do not judge a deadline do
+/// (#1110).
 pub(super) const HELD_TIMEOUT_SECONDS: u64 = 2;
 
 /// The probe's deadline, the instant its driver is killed by: the seat's
