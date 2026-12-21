@@ -47,6 +47,14 @@ fn assert_settled_refusal(events: &[brokkr_core::EventEnvelope], parked: &Value)
     assert_eq!(
         events
             .iter()
+            .filter(|event| event.event_type == EventType::RunParked)
+            .count(),
+        1,
+        "one ruled park follows the settlement"
+    );
+    assert_eq!(
+        events
+            .iter()
             .filter(|event| event.event_type == EventType::EffectStarted)
             .count(),
         1,
@@ -89,6 +97,74 @@ fn replay_same_park(engine: &mut Engine, events: &[brokkr_core::EventEnvelope]) 
     );
     let after = engine.store.load(&engine.run_id).unwrap();
     assert_eq!(after.len(), events.len(), "replay appends nothing");
+}
+
+fn trace_tails(starts: &[brokkr_hands::hands::corpus::LaunchStart]) -> Vec<Vec<String>> {
+    starts
+        .iter()
+        .map(|start| crate::engine::arm_refusal_tests::request_tail(&start.argv_strings()))
+        .collect()
+}
+
+fn assert_gate_trace(
+    starts: &[brokkr_hands::hands::corpus::LaunchStart],
+    all_gate: bool,
+    label: &str,
+) {
+    let tails = trace_tails(starts);
+    let heads = tails
+        .iter()
+        .filter(|tail| tail.as_slice() == ["rev-parse", "HEAD"])
+        .count();
+    assert_eq!(heads, if all_gate { 1 } else { 0 }, "{label}: {tails:?}");
+    let expected = if all_gate { 1 } else { 0 };
+    let raw = tails
+        .iter()
+        .filter(|tail| {
+            tail.first().is_some_and(|verb| verb == "diff")
+                && tail.contains(&"--raw".to_string())
+                && !tail.contains(&"--cached".to_string())
+        })
+        .count();
+    assert_eq!(raw, expected, "{label}: {tails:?}");
+    let cached = tails
+        .iter()
+        .filter(|tail| {
+            tail.first().is_some_and(|verb| verb == "diff")
+                && tail.contains(&"--cached".to_string())
+        })
+        .count();
+    assert_eq!(cached, expected, "{label}: {tails:?}");
+    let flags = tails
+        .iter()
+        .filter(|tail| tail.starts_with(&["ls-files".to_string(), "-v".to_string()]))
+        .count();
+    assert_eq!(flags, expected, "{label}: {tails:?}");
+}
+
+fn assert_no_status(starts: &[brokkr_hands::hands::corpus::LaunchStart], label: &str) {
+    let status = starts
+        .iter()
+        .filter(|start| start.argv_strings().iter().any(|arg| arg == "status"))
+        .count();
+    assert_eq!(status, 0, "{label}: no carry or ordinary reads");
+}
+
+fn sentinel_position(starts: &[brokkr_hands::hands::corpus::LaunchStart]) -> usize {
+    starts
+        .iter()
+        .position(|start| start.argv_strings().iter().any(|arg| arg == "--version"))
+        .expect("the body's sentinel launch was recorded")
+}
+
+fn assert_sentinel_is_last(starts: &[brokkr_hands::hands::corpus::LaunchStart], label: &str) {
+    let sentinel = sentinel_position(starts);
+    assert_eq!(
+        sentinel + 1,
+        starts.len(),
+        "{label}: zero close Git launches: {:?}",
+        trace_tails(&starts[sentinel + 1..])
+    );
 }
 
 #[test]
@@ -190,98 +266,134 @@ fn external_mods_repoint_refuses_for_work_and_gate_seats_naming_the_link() {
 
 #[test]
 fn competing_fifo_ignore_file_stops_at_the_earlier_close_record_or_reaches_the_ignored_deadline() {
-    // 1. A new info file beside a FIFO ignore file refuses at the addition
-    //    before any Git read.
-    {
-        let fixture = Layout::Ordinary(Ordinary::Plain).build();
-        std::fs::create_dir_all(fixture.repo.join(".git/info")).unwrap();
-        let probe = tempfile::tempdir().unwrap();
-        let marker = probe.path().join("ran");
-        let added = fixture.repo.join(".git/info/added");
-        let commands = format!(
-            "printf 'new\\n' > '{}'\nrm -f .gitignore\nmkfifo .gitignore\n",
-            added.display()
-        );
-        let (dir, mut engine) = engine_for_fixture(
-            &fixture,
-            Boundary::Namespace,
-            GateAssessment::ContainsWork(WorkSite::seat()),
-            body_with(&marker, &commands),
-        );
-        let (events, parked) =
-            with_question_deadline(Duration::from_millis(500), || drive_parked(&mut engine));
-        assert_settled_refusal(&events, &parked);
-        assert_eq!(
-            parked["evidence"],
-            json!({"direction_changed": canonical(&added)})
-        );
-        replay_same_park(&mut engine, &events);
-        drop(dir);
-    }
+    competing_fifo_info_addition();
+    competing_fifo_scope_symlink();
+    competing_fifo_removed_scope();
+}
 
-    // 2. A scope directory replaced by a symlink beside a FIFO ignore file
-    //    refuses at the symlink before any Git read.
-    {
-        let fixture = Layout::Ordinary(Ordinary::Plain).build();
-        let probe = tempfile::tempdir().unwrap();
-        let marker = probe.path().join("ran");
-        let src = fixture.repo.join("src");
-        let commands = format!(
-            "mv '{}' '{}'\nln -s src-real '{}'\nrm -f .gitignore\nmkfifo .gitignore\n",
-            src.display(),
-            fixture.repo.join("src-real").display(),
-            src.display()
-        );
-        let (dir, mut engine) = engine_for_fixture(
-            &fixture,
-            Boundary::Namespace,
-            GateAssessment::ContainsWork(WorkSite::seat()),
-            body_with(&marker, &commands),
-        );
-        let (events, parked) =
-            with_question_deadline(Duration::from_millis(500), || drive_parked(&mut engine));
-        assert_settled_refusal(&events, &parked);
-        assert_eq!(
-            parked["evidence"],
-            json!({"direction_changed": canonical(&src)})
-        );
-        replay_same_park(&mut engine, &events);
-        drop(dir);
-    }
+fn competing_fifo_info_addition() {
+    use brokkr_hands::hands::corpus::Launcher;
+    let mut fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let launcher = Launcher::install(&mut fixture);
+    std::fs::create_dir_all(fixture.repo.join(".git/info")).unwrap();
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("ran");
+    let added = fixture.repo.join(".git/info/added");
+    let commands = format!(
+        "printf 'new\\n' > '{}'\nrm -f .gitignore\nmkfifo .gitignore\n",
+        added.display()
+    );
+    let (dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::ContainsWork(WorkSite::seat()),
+        body_with(&marker, &commands),
+    );
+    let (events, parked) =
+        with_question_deadline(Duration::from_millis(500), || drive_parked(&mut engine));
+    assert_settled_refusal(&events, &parked);
+    assert_eq!(
+        parked["evidence"],
+        json!({"direction_changed": canonical(&added)})
+    );
+    let starts = launcher.decode().unwrap();
+    assert_eq!(
+        data_question_starts(&starts),
+        2,
+        "no close data query beside the FIFO"
+    );
+    replay_same_park(&mut engine, &events);
+    assert_eq!(
+        launcher.decode().unwrap().len(),
+        starts.len(),
+        "replay runs no Git"
+    );
+    drop(dir);
+}
 
-    // 3. Removing an eligible scope directory refuses nothing by comparison,
-    //    so the close reaches the ignored data question and its deadline over
-    //    the FIFO ignore file.
-    {
-        let fixture = Layout::Ordinary(Ordinary::Plain).build();
-        let untracked = fixture.repo.join("untracked");
-        std::fs::create_dir(&untracked).unwrap();
-        let probe = tempfile::tempdir().unwrap();
-        let marker = probe.path().join("ran");
-        let commands = format!(
-            "rmdir '{}'\nrm -f .gitignore\nmkfifo .gitignore\n",
-            untracked.display()
-        );
-        let (dir, mut engine) = engine_for_fixture(
-            &fixture,
-            Boundary::Namespace,
-            GateAssessment::ContainsWork(WorkSite::seat()),
-            body_with(&marker, &commands),
-        );
-        let (events, parked) =
-            with_question_deadline(Duration::from_millis(300), || drive_parked(&mut engine));
-        assert_settled_refusal(&events, &parked);
-        assert_eq!(
-            parked["evidence"]["close_question"],
-            json!(canonical(&fixture.repo)),
-            "{}",
-            parked["evidence"]
-        );
-        assert_eq!(parked["evidence"]["cause"]["question"], "ignored");
-        assert_eq!(parked["evidence"]["cause"]["outcome"], "deadline");
-        replay_same_park(&mut engine, &events);
-        drop(dir);
-    }
+fn competing_fifo_scope_symlink() {
+    use brokkr_hands::hands::corpus::Launcher;
+    let mut fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let launcher = Launcher::install(&mut fixture);
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("ran");
+    let src = fixture.repo.join("src");
+    let commands = format!(
+        "mv '{}' '{}'\nln -s src-real '{}'\nrm -f .gitignore\nmkfifo .gitignore\n",
+        src.display(),
+        fixture.repo.join("src-real").display(),
+        src.display()
+    );
+    let (dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::ContainsWork(WorkSite::seat()),
+        body_with(&marker, &commands),
+    );
+    let (events, parked) =
+        with_question_deadline(Duration::from_millis(500), || drive_parked(&mut engine));
+    assert_settled_refusal(&events, &parked);
+    assert_eq!(
+        parked["evidence"],
+        json!({"direction_changed": canonical(&src)})
+    );
+    let starts = launcher.decode().unwrap();
+    assert_eq!(
+        data_question_starts(&starts),
+        2,
+        "no close data query beside the FIFO"
+    );
+    replay_same_park(&mut engine, &events);
+    assert_eq!(
+        launcher.decode().unwrap().len(),
+        starts.len(),
+        "replay runs no Git"
+    );
+    drop(dir);
+}
+
+fn competing_fifo_removed_scope() {
+    use brokkr_hands::hands::corpus::Launcher;
+    let mut fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let launcher = Launcher::install(&mut fixture);
+    let untracked = fixture.repo.join("untracked");
+    std::fs::create_dir(&untracked).unwrap();
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("ran");
+    let commands = format!(
+        "rmdir '{}'\nrm -f .gitignore\nmkfifo .gitignore\n",
+        untracked.display()
+    );
+    let (dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::ContainsWork(WorkSite::seat()),
+        body_with(&marker, &commands),
+    );
+    let (events, parked) =
+        with_question_deadline(Duration::from_millis(300), || drive_parked(&mut engine));
+    assert_settled_refusal(&events, &parked);
+    assert_eq!(
+        parked["evidence"]["close_question"],
+        json!(canonical(&fixture.repo)),
+        "{}",
+        parked["evidence"]
+    );
+    assert_eq!(parked["evidence"]["cause"]["question"], "ignored");
+    assert_eq!(parked["evidence"]["cause"]["outcome"], "deadline");
+    let starts = launcher.decode().unwrap();
+    assert_eq!(
+        data_question_starts(&starts),
+        4,
+        "the close asked its data pair before the FIFO deadline"
+    );
+    replay_same_park(&mut engine, &events);
+    assert_eq!(
+        launcher.decode().unwrap().len(),
+        starts.len(),
+        "replay runs no Git"
+    );
+    drop(dir);
 }
 
 #[test]
@@ -614,9 +726,55 @@ fn held_include_and_hook_writes_refuse_for_each_module_form() {
     }
 }
 
+fn check_ignored_nested_control(kind: NestedKind, edit: &[u8]) {
+    use std::io::Write;
+    let control = Layout::Route(Route::NestedKind(kind)).build();
+    let control_hidden = control.repo.join("hidden");
+    let control_config = control_hidden.join("config");
+    let mut control_before = std::fs::read(&control_config).unwrap();
+    control_before.extend_from_slice(edit);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&control_config)
+        .unwrap()
+        .write_all(edit)
+        .unwrap();
+    assert_eq!(std::fs::read(&control_config).unwrap(), control_before);
+    let control_top = control.repo.join("nested");
+    assert_eq!(
+        control
+            .run(
+                &control_top,
+                &["rev-parse", "--path-format=absolute", "--show-toplevel"]
+            )
+            .trim_end(),
+        canonical(&control_top)
+    );
+    assert_eq!(
+        control
+            .run(
+                &control_top,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"]
+            )
+            .trim_end(),
+        canonical(&control_hidden)
+    );
+    let row = control.run(
+        &control_top,
+        &["config", "--show-origin", "--get", "fixture.observation"],
+    );
+    let (origin, value) = row.trim_end().split_once('\t').unwrap();
+    assert!(origin.starts_with("file:"), "{kind:?}: {origin}");
+    assert!(
+        origin.ends_with("/hidden/config") || origin.ends_with(".git/config"),
+        "{kind:?}: config origin {origin}"
+    );
+    assert_eq!(value, "edited", "{kind:?}");
+}
+
 #[test]
 fn ignored_nested_git_and_common_changes_refuse_with_early_stop_and_replay() {
-    use crate::engine::arm_refusal_tests::{assert_attempts_started, request_tail};
+    use crate::engine::arm_refusal_tests::assert_attempts_started;
     use brokkr_hands::hands::corpus::{Launcher, NestedKind as Nested};
     use brokkr_hands::hands::with_launch_attempts;
 
@@ -626,11 +784,14 @@ fn ignored_nested_git_and_common_changes_refuse_with_early_stop_and_replay() {
             let launcher = Launcher::install(&mut fixture);
             let config = fixture.repo.join("hidden/config");
             let before = std::fs::read(&config).unwrap();
+            let edit = b"\n[fixture]\n\tobservation = edited\n";
+            check_ignored_nested_control(kind, edit);
             let probe = tempfile::tempdir().unwrap();
             let marker = probe.path().join("ran");
             let commands = format!(
-                "printf '\\n[fixture]\\n\\tobservation = edited\\n' >> '{}'",
-                config.display()
+                "printf '\\n[fixture]\\n\\tobservation = edited\\n' >> '{}'\n'{}' --version >/dev/null\n",
+                config.display(),
+                launcher.program.display()
             );
             let gate = if all_gate {
                 GateAssessment::AllGate
@@ -645,34 +806,136 @@ fn ignored_nested_git_and_common_changes_refuse_with_early_stop_and_replay() {
             );
             let ((events, parked), attempts) = with_launch_attempts(|| drive_parked(&mut engine));
             assert_settled_refusal(&events, &parked);
+            assert!(marker.exists());
+            let label = format!("{kind:?} all_gate={all_gate}");
             assert_eq!(
                 parked["evidence"],
                 json!({"direction_changed": canonical(&config)}),
-                "{kind:?} all_gate={all_gate}"
+                "{label}"
             );
             let mut expected = before.clone();
-            expected.extend_from_slice(b"\n[fixture]\n\tobservation = edited\n");
+            expected.extend_from_slice(edit);
             assert_eq!(std::fs::read(&config).unwrap(), expected);
             let starts = launcher.decode().unwrap();
             assert_attempts_started(&attempts, &starts);
-            let heads = starts
-                .iter()
-                .filter(|start| request_tail(&start.argv_strings()) == ["rev-parse", "HEAD"])
-                .count();
-            assert_eq!(
-                heads,
-                if all_gate { 1 } else { 0 },
-                "{kind:?} all_gate={all_gate}: no close gate HEAD read"
-            );
-            let replay_calls = starts.len();
+            assert_gate_trace(&starts, all_gate, &label);
+            assert_no_status(&starts, &label);
+            assert_sentinel_is_last(&starts, &label);
             replay_same_park(&mut engine, &events);
-            assert_eq!(
-                launcher.decode().unwrap().len(),
-                replay_calls,
-                "{kind:?} all_gate={all_gate}: replay runs no Git"
-            );
+            assert_eq!(launcher.decode().unwrap().len(), starts.len(), "{label}");
             drop(dir);
         }
+    }
+}
+
+const REPOINT_CONFIG: &[u8] = b"\n[core]\n\tworktree = ..\n[fixture]\n\tobservation = evil\n";
+
+fn check_submodule_repoint_control() {
+    let edit = |root: &Path| {
+        let lib = root.join("lib");
+        let copy = lib.join(".evilgit");
+        copy_directory(&root.join(".git/modules/lib"), &copy);
+        let mut config = std::fs::read(copy.join("config")).unwrap();
+        assert!(!config.ends_with(b"observation = evil\n"));
+        config.extend_from_slice(REPOINT_CONFIG);
+        std::fs::write(copy.join("config"), &config).unwrap();
+        std::fs::write(lib.join(".git"), b"gitdir: .evilgit\n").unwrap();
+    };
+    let control = Layout::Ordinary(Ordinary::Module).build();
+    let control_lib = control.repo.join("lib");
+    assert_eq!(
+        std::fs::read(control_lib.join(".git")).unwrap(),
+        b"gitdir: ../.git/modules/lib\n"
+    );
+    edit(&control.repo);
+    assert_eq!(
+        control
+            .run(
+                &control_lib,
+                &["rev-parse", "--path-format=absolute", "--git-dir"]
+            )
+            .trim_end(),
+        canonical(&control_lib.join(".evilgit"))
+    );
+    assert_eq!(
+        control
+            .run(
+                &control_lib,
+                &["rev-parse", "--path-format=absolute", "--show-toplevel"]
+            )
+            .trim_end(),
+        canonical(&control_lib)
+    );
+    assert_eq!(
+        control.run(
+            &control_lib,
+            &["config", "--show-origin", "--get", "fixture.observation"]
+        ),
+        format!(
+            "file:{}\tevil\n",
+            canonical(&control_lib.join(".evilgit/config"))
+        )
+    );
+}
+
+#[test]
+fn nested_submodule_gitfile_repoint_refuses_with_inert_selection_control() {
+    use crate::engine::arm_refusal_tests::assert_attempts_started;
+    use brokkr_hands::hands::corpus::{Launcher, Ordinary as Case};
+    use brokkr_hands::hands::with_launch_attempts;
+
+    check_submodule_repoint_control();
+    let edit_config = REPOINT_CONFIG;
+    for all_gate in [false, true] {
+        let mut fixture = Layout::Ordinary(Case::Module).build();
+        let launcher = Launcher::install(&mut fixture);
+        let probe = tempfile::tempdir().unwrap();
+        let marker = probe.path().join("ran");
+        let commands = format!(
+            "cp -r .git/modules/lib lib/.evilgit\n\
+             printf '\\n[core]\\n\\tworktree = ..\\n[fixture]\\n\\tobservation = evil\\n' >> lib/.evilgit/config\n\
+             printf 'gitdir: .evilgit\\n' > lib/.git\n\
+             '{}' --version >/dev/null\n",
+            launcher.program.display()
+        );
+        let gate = if all_gate {
+            GateAssessment::AllGate
+        } else {
+            GateAssessment::ContainsWork(WorkSite::seat())
+        };
+        let (dir, mut engine) = engine_for_fixture(
+            &fixture,
+            Boundary::Namespace,
+            gate,
+            body_with(&marker, &commands),
+        );
+        let ((events, parked), attempts) = with_launch_attempts(|| drive_parked(&mut engine));
+        assert_settled_refusal(&events, &parked);
+        assert!(marker.exists());
+        let label = format!("all_gate={all_gate}");
+        assert_eq!(
+            parked["evidence"],
+            json!({"direction_changed": canonical(&fixture.repo.join("lib/.git"))}),
+            "{label}"
+        );
+        assert_eq!(
+            std::fs::read(fixture.repo.join("lib/.git")).unwrap(),
+            b"gitdir: .evilgit\n"
+        );
+        assert!(
+            std::fs::read(fixture.repo.join("lib/.evilgit/config"))
+                .unwrap()
+                .ends_with(edit_config),
+            "{label}: inert copied configuration missing"
+        );
+        let starts = launcher.decode().unwrap();
+        assert_attempts_started(&attempts, &starts);
+        assert_gate_trace(&starts, all_gate, &label);
+        assert_no_status(&starts, &label);
+        assert_sentinel_is_last(&starts, &label);
+        replay_same_park(&mut engine, &events);
+        assert_eq!(launcher.decode().unwrap().len(), starts.len(), "{label}");
+        drop(dir);
     }
 }
 
@@ -1055,6 +1318,462 @@ fn combined_shared_and_held_hook_edits_name_the_first_path_for_each_state() {
         let replay_calls = starts.len();
         replay_same_park(&mut engine, &events);
         assert_eq!(launcher.decode().unwrap().len(), replay_calls);
+        drop(dir);
+    }
+}
+
+fn machine_family(layout: Layout) -> u8 {
+    match layout {
+        Layout::Ordinary(_) => 0,
+        Layout::Refusal(_) => 4,
+        Layout::Route(Route::Held { .. } | Route::ExternalMods) => 1,
+        Layout::Route(Route::NestedKind(_)) => 7,
+        Layout::Route(Route::Separate | Route::BareLinked) => 8,
+        Layout::Route(Route::ModuleRoute(_) | Route::InfoLink) => 6,
+        Layout::Route(
+            Route::Intermediate(_)
+            | Route::Include(_)
+            | Route::Reference
+            | Route::SplitIndex
+            | Route::Environment(_),
+        ) => 5,
+        Layout::Route(Route::BareTemplate | Route::EmptyTemplate | Route::CopyTemplate(_)) => 9,
+        Layout::Route(
+            Route::SparseRestored { .. }
+            | Route::IncludedExtension
+            | Route::Stale { .. }
+            | Route::Absolute { .. }
+            | Route::Relative { .. }
+            | Route::DirectoryLinks
+            | Route::Component { .. }
+            | Route::NestedClone
+            | Route::ModuleEmptyTemplate,
+        ) => 2,
+        Layout::Route(
+            Route::PrimaryStoreLink
+            | Route::MissingGlobal
+            | Route::Ipc(_)
+            | Route::RelativeFile(_)
+            | Route::Registered { .. },
+        ) => 3,
+        Layout::Route(Route::Converging { .. }) => 10,
+        Layout::Route(Route::ConvergingLate { .. }) => 13,
+        Layout::Route(
+            Route::Inactive(_) | Route::AbsentInclude | Route::DanglingGlobal | Route::IncludeLoop,
+        ) => 12,
+        Layout::Route(_) => 11,
+    }
+}
+
+fn run_machine_family(group: u8) {
+    use brokkr_core::fold::Run;
+    use brokkr_hands::hands::corpus::{expect, operations, Expect};
+    use brokkr_hands::hands::HandsBoundary;
+    use std::collections::BTreeSet;
+
+    let lfs = std::process::Command::new("git")
+        .args(["lfs", "version"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    let mut expected = BTreeSet::new();
+    let mut executed = BTreeSet::new();
+    let mut skipped = Vec::new();
+    for &layout in Layout::ALL {
+        if machine_family(layout) != group {
+            continue;
+        }
+        if matches!(layout, Layout::Refusal(_)) {
+            assert!(matches!(
+                expect(layout, HandsBoundary::Container),
+                Expect::RefusedAtArm(_)
+            ));
+            continue;
+        }
+        for &operation in operations(layout, HandsBoundary::Container) {
+            assert!(matches!(
+                expect(layout, HandsBoundary::Container),
+                Expect::Arms
+            ));
+            assert!(
+                operation.applies(HandsBoundary::Container),
+                "{layout:?} {operation:?}"
+            );
+            expected.insert((format!("{layout:?}"), operation.name()));
+            if operation.requires_git_lfs() && !lfs {
+                skipped.push((format!("{layout:?}"), operation.name()));
+                println!(
+                    "skipping {layout:?} {}: git-lfs is not installed",
+                    operation.name()
+                );
+                continue;
+            }
+            let fixture = layout.build();
+            let probe = tempfile::tempdir().unwrap();
+            let marker = probe.path().join("ran");
+            let script = operation.script(layout, &fixture).join("\n");
+            let (dir, mut engine) = engine_for_fixture(
+                &fixture,
+                Boundary::Namespace,
+                GateAssessment::ContainsWork(WorkSite::seat()),
+                body_with(&marker, &script),
+            );
+            let end = engine.drive().unwrap();
+            if end.state.run != Run::Completed {
+                let events = engine.store.load(&engine.run_id).unwrap();
+                let parked = events
+                    .iter()
+                    .find(|event| event.event_type == EventType::RunParked)
+                    .map(|event| event.payload.clone())
+                    .unwrap_or(Value::Null);
+                panic!(
+                    "{layout:?} {} parked: {:?} evidence={}",
+                    operation.name(),
+                    end.state.run.park_reason(),
+                    parked
+                );
+            }
+            assert!(
+                marker.exists(),
+                "{layout:?} {}: body did not settle",
+                operation.name()
+            );
+            operation.verify(layout, &fixture, HandsBoundary::Container);
+            executed.insert((format!("{layout:?}"), operation.name()));
+            drop(dir);
+        }
+    }
+    let applicable: BTreeSet<_> = expected
+        .iter()
+        .filter(|pair| !skipped.iter().any(|skip| skip == *pair))
+        .cloned()
+        .collect();
+    assert_eq!(executed, applicable, "executed pairs differ from the table");
+    assert_eq!(
+        skipped.len(),
+        expected.len() - applicable.len(),
+        "skipped pairs must be the missing git-lfs ones"
+    );
+}
+
+#[test]
+fn every_arms_layout_operation_group_zero() {
+    run_machine_family(0);
+}
+
+#[test]
+fn every_arms_layout_operation_group_one() {
+    run_machine_family(1);
+}
+
+#[test]
+fn every_arms_layout_operation_group_two() {
+    run_machine_family(2);
+}
+
+#[test]
+fn every_arms_layout_operation_group_three() {
+    run_machine_family(3);
+}
+
+#[test]
+fn every_arms_layout_operation_group_five() {
+    run_machine_family(5);
+}
+
+#[test]
+fn every_arms_layout_operation_group_six() {
+    run_machine_family(6);
+}
+
+#[test]
+fn every_arms_layout_operation_group_seven() {
+    run_machine_family(7);
+}
+
+#[test]
+fn every_arms_layout_operation_group_eight() {
+    run_machine_family(8);
+}
+
+#[test]
+fn every_arms_layout_operation_group_nine() {
+    run_machine_family(9);
+}
+
+#[test]
+fn every_arms_layout_operation_group_ten() {
+    run_machine_family(10);
+}
+
+#[test]
+fn every_arms_layout_operation_group_eleven() {
+    run_machine_family(11);
+}
+
+#[test]
+fn every_arms_layout_operation_group_twelve() {
+    run_machine_family(12);
+}
+
+#[test]
+fn every_arms_layout_operation_group_thirteen() {
+    run_machine_family(13);
+}
+
+#[test]
+fn every_refusal_layout_expects_an_arm_refusal() {
+    run_machine_family(4);
+}
+
+#[test]
+fn panel_span_arms_once_and_stops_before_any_closing_carry_read() {
+    use crate::bundle::{Aggregate, Invocation};
+    use crate::engine::arm_refusal_tests::assert_attempts_started;
+    use brokkr_hands::hands::corpus::Launcher;
+    use brokkr_hands::hands::with_launch_attempts;
+
+    let mut fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let launcher = Launcher::install(&mut fixture);
+    let config = fixture.repo.join(".git/config");
+    let before = std::fs::read(&config).unwrap();
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("ran");
+    let commands = "printf '\\n[fixture]\\n\\tobservation = panel-edited\\n' >> .git/config\n";
+    let mut command = driver(&json!({"result": "pass"}));
+    command[2] = format!(
+        "set -e\n{}\ntouch '{}'\n{}",
+        commands,
+        marker.display(),
+        command[2]
+    );
+    let body = SeatBody::Invocation(Invocation::Panel {
+        members: vec![crate::engine::tests::member("only", command)],
+        aggregate: Aggregate::UnanimousPass,
+    });
+    let (dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::ContainsWork(WorkSite::seat()),
+        body,
+    );
+    let seat = engine.bundle.seats.get_mut("work").unwrap();
+    seat.results = vec!["pass".into(), "fail".into()];
+    let work = engine
+        .bundle
+        .machine
+        .rules
+        .iter_mut()
+        .find(|rule| rule.id == "WORK")
+        .unwrap();
+    work.result = "pass".into();
+    work.next = Some("done".into());
+    let ((events, parked), attempts) = with_launch_attempts(|| drive_parked(&mut engine));
+    assert_settled_refusal(&events, &parked);
+    assert_eq!(
+        parked["evidence"],
+        json!({"direction_changed": canonical(&config)})
+    );
+    assert!(marker.exists());
+    let mut expected = before.clone();
+    expected.extend_from_slice(b"\n[fixture]\n\tobservation = panel-edited\n");
+    assert_eq!(std::fs::read(&config).unwrap(), expected);
+    let starts = launcher.decode().unwrap();
+    assert_attempts_started(&attempts, &starts);
+    let tails: Vec<_> = starts
+        .iter()
+        .map(|start| crate::engine::arm_refusal_tests::request_tail(&start.argv_strings()))
+        .collect();
+    let status = starts
+        .iter()
+        .filter(|start| start.argv_strings().iter().any(|arg| arg == "status"))
+        .count();
+    let heads = tails
+        .iter()
+        .filter(|tail| tail.as_slice() == ["rev-parse", "HEAD"])
+        .count();
+    assert_eq!(
+        status, 1,
+        "one open carry status read and none at close: {tails:?}"
+    );
+    assert_eq!(
+        heads, 1,
+        "one open carry HEAD read and none at close: {tails:?}"
+    );
+    let arms = tails
+        .iter()
+        .filter(|tail| tail.first().is_some_and(|verb| verb == "version"))
+        .count();
+    assert_eq!(arms, 1, "one arm version question per span: {tails:?}");
+    let captured_arms = starts
+        .iter()
+        .filter(|start| {
+            crate::engine::arm_refusal_tests::request_tail(&start.argv_strings())
+                .first()
+                .is_some_and(|verb| verb == "rev-parse")
+                && start
+                    .argv_strings()
+                    .iter()
+                    .any(|arg| arg == "--git-common-dir")
+        })
+        .count();
+    assert_eq!(captured_arms, 1, "one arm per panel span");
+    let before_replay = starts.len();
+    replay_same_park(&mut engine, &events);
+    assert_eq!(
+        launcher.decode().unwrap().len(),
+        before_replay,
+        "replay runs no Git"
+    );
+    drop(dir);
+}
+
+fn nested_gitlink_control() -> brokkr_hands::hands::corpus::Fixture {
+    let control = Layout::Ordinary(Ordinary::Plain).build();
+    std::fs::write(control.repo.join(".gitignore"), "target/\n").unwrap();
+    control.run(&control.repo, &["add", ".gitignore"]);
+    control.run(&control.repo, &["commit", "-q", "-m", "ignore target"]);
+    control.run(
+        &control.repo,
+        &["init", "-q", "--template=", "-b", "main", "target/sub"],
+    );
+    std::fs::write(control.repo.join("target/sub/g"), "x\n").unwrap();
+    control.run(&control.repo, &["-C", "target/sub", "add", "g"]);
+    control.run(
+        &control.repo,
+        &[
+            "-C",
+            "target/sub",
+            "config",
+            "fixture.observation",
+            "nested",
+        ],
+    );
+    control.run(
+        &control.repo,
+        &["-C", "target/sub", "commit", "-q", "-m", "nested"],
+    );
+    control.run(&control.repo, &["add", "-f", "target/sub"]);
+    control.run(&control.repo, &["commit", "-q", "-m", "add gitlink"]);
+    let control_sub = control.repo.join("target/sub");
+    assert_eq!(
+        control
+            .run(
+                &control_sub,
+                &["rev-parse", "--path-format=absolute", "--git-dir"]
+            )
+            .trim_end(),
+        canonical(&control_sub.join(".git"))
+    );
+    assert_eq!(
+        control
+            .run(
+                &control_sub,
+                &["rev-parse", "--path-format=absolute", "--show-toplevel"]
+            )
+            .trim_end(),
+        canonical(&control_sub)
+    );
+    let row = control.run(
+        &control_sub,
+        &["config", "--show-origin", "--get", "fixture.observation"],
+    );
+    let (origin, value) = row.trim_end().split_once('\t').unwrap();
+    assert!(origin.starts_with("file:"), "{origin}");
+    assert!(origin.ends_with(".git/config"), "{origin}");
+    assert_eq!(value, "nested");
+    let staged = control.run(&control.repo, &["ls-files", "--stage", "target/sub"]);
+    assert!(staged.starts_with("160000 "), "{staged}");
+    assert!(staged.ends_with("\ttarget/sub\n"), "{staged}");
+    control
+}
+
+#[test]
+fn nested_new_gitlink_under_ignored_target_refuses_after_close_data_pair() {
+    use crate::engine::arm_refusal_tests::assert_attempts_started;
+    use brokkr_hands::hands::corpus::{Launcher, Ordinary as Case};
+    use brokkr_hands::hands::with_launch_attempts;
+
+    drop(nested_gitlink_control());
+    for all_gate in [false, true] {
+        let mut fixture = Layout::Ordinary(Case::Plain).build();
+        std::fs::write(fixture.repo.join(".gitignore"), "target/\n").unwrap();
+        fixture.run(&fixture.repo, &["add", ".gitignore"]);
+        fixture.run(&fixture.repo, &["commit", "-q", "-m", "ignore target"]);
+        let launcher = Launcher::install(&mut fixture);
+        let home = fixture.root.join("home");
+        let env = format!(
+            "env -i PATH=\"$PATH\" HOME='{}' GIT_CONFIG_NOSYSTEM=1 \
+             GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
+             GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
+             LC_ALL=C",
+            home.display()
+        );
+        let commands = format!(
+            "mkdir -p target/sub\n\
+             {env} git -C target/sub init -q --template= -b main\n\
+             printf 'x\\n' > target/sub/g\n\
+             {env} git -C target/sub add g\n\
+             {env} git -C target/sub config fixture.observation nested\n\
+             {env} git -C target/sub commit -q -m nested\n\
+             {env} git add -f target/sub\n\
+             {env} git commit -q -m 'add gitlink'\n\
+             touch -d '+1 hour' target/sub/g\n\
+             '{}' --version >/dev/null\n",
+            launcher.program.display()
+        );
+        let probe = tempfile::tempdir().unwrap();
+        let marker = probe.path().join("ran");
+        let gate = if all_gate {
+            GateAssessment::AllGate
+        } else {
+            GateAssessment::ContainsWork(WorkSite::seat())
+        };
+        let (dir, mut engine) = engine_for_fixture(
+            &fixture,
+            Boundary::Namespace,
+            gate,
+            body_with(&marker, &commands),
+        );
+        let ((events, parked), attempts) = with_launch_attempts(|| drive_parked(&mut engine));
+        assert_settled_refusal(&events, &parked);
+        assert!(marker.exists());
+        let label = format!("all_gate={all_gate}");
+        let sub = fixture.repo.join("target/sub");
+        assert_eq!(
+            parked["evidence"],
+            json!({"direction_changed": canonical(&sub.join(".git"))}),
+            "{label}"
+        );
+        assert!(sub.join(".git").is_dir());
+        assert!(
+            String::from_utf8_lossy(&std::fs::read(sub.join(".git/config")).unwrap())
+                .contains("observation = nested"),
+            "{label}: nested inert row was not written"
+        );
+        let starts = launcher.decode().unwrap();
+        assert_attempts_started(&attempts, &starts);
+        assert_gate_trace(&starts, all_gate, &label);
+        assert_no_status(&starts, &label);
+        let sentinel = sentinel_position(&starts);
+        let close_tails = trace_tails(&starts[sentinel + 1..]);
+        assert_eq!(
+            close_tails.len(),
+            2,
+            "{label}: exactly the close data pair follows the body: {close_tails:?}"
+        );
+        assert!(
+            close_tails[0].starts_with(&["ls-files".to_string(), "--stage".to_string()]),
+            "{label}: first close question is IndexStage: {close_tails:?}"
+        );
+        assert!(
+            close_tails[1].starts_with(&["ls-files".to_string()])
+                && close_tails[1].contains(&"--ignored".to_string()),
+            "{label}: second close question is Ignored: {close_tails:?}"
+        );
+        replay_same_park(&mut engine, &events);
+        assert_eq!(launcher.decode().unwrap().len(), starts.len(), "{label}");
         drop(dir);
     }
 }

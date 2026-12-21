@@ -1755,3 +1755,46 @@ The private-tree recorder path was exercised at unit level only; a
 through-`Engine::drive` namespace test remains pending Linux CI. The
 moved `gate_head_tests` nested gitfile/new gitlink cases and panel/carry
 assertions remain for a later delivery run.
+
+### Group 5 completion (sixth delivery run)
+
+Linux x86_64, Git 2.53.0, umask 022, off `58948586ef`. Added
+`corpus/expectations.rs` and `corpus/operations.rs` (the exhaustive
+expectation and ordinary-work tables), completed the engine operation
+matrix in `engine/direction_tests.rs`, migrated the four old
+`gate_head_tests.rs` nested cases (and the unused `add_gate_submodule`
+helper) into inert-fixture engine tests, and bound the panel, FIFO,
+flood, held-module, invalid-index, LFS and CL3 settlement tests.
+
+Local observations (all in this session):
+
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::arm_refusal_tests --test-threads=1`
+  gave 18 passed; `gate_head_tests` gave 36 passed; the operation
+  groups zero to thirteen each passed as recorded in task 5.5, and
+  `engine::heads::direction_tests::competing_fifo_ignore`,
+  `ignored_nested_git_and_common`, `nested_submodule_gitfile_repoint`,
+  `nested_new_gitlink_under_ignored_target_refuses_after_close_data_pair`,
+  `panel_span_arms_once`, `lfs_extra`, `initialized_module_invalid_index`,
+  `nested_invalid_index`, `cc9_post_arm_floods`,
+  `combined_shared_and_held`, `container_boundary_settles` passed.
+- `cargo fmt --all -- --check` returned 0; `cargo clippy --locked --offline -p brokkr-hands --all-targets --all-features -- -D warnings`
+  and the same for `brokkr-runtime` finished cleanly; `bash quality/ratchet.sh files`
+  printed `ratchet: file size holds`. `git-lfs` is absent, so the two
+  `lfs-add` operation pairs print a skip locally and remain pending CI.
+- The private-tree launch-recorder path through `Engine::drive` and the
+  namespace-only box checks remain pending Linux CI under 11.8.
+
+Compiling mutations, observed failing and restored (backups under `.forge/mut`):
+
+| Test | Compiling mutation | Observed failure |
+| --- | --- | --- |
+| `panel_span_arms_once_and_stops_before_any_closing_carry_read` | `Engine::active_checkout_pin` returns `None` | failed: open carry `status` count 0 instead of 1 |
+| `lfs_extra_file_refuses_for_both_starting_states` | `lfs_first_add_allowed` returns `true` | failed: park reason `None` instead of `GateChangedTree` |
+| `cc9_post_arm_floods_refuse_before_close_data_questions_and_config_change_wins` | disable addition budget charging in `compare_additions` | failed: `direction_changed` at `.git/info/flood` instead of `direction_manifest_too_large` at `entry-001` |
+| `combined_shared_and_held_hook_edits_name_the_first_path_for_each_state` | call `compare_additions` before `compare_existing` | failed: `H/post-checkout` instead of `home/.gitconfig` |
+| `ignored_nested_git_and_common_changes_refuse_with_early_stop_and_replay` | `compare_existing` returns `Ok(())` | failed: park reason `None` |
+| `nested_submodule_gitfile_repoint_refuses_with_inert_selection_control` | `compare_existing` returns `Ok(())` | failed: `lib/.evilgit` instead of `lib/.git` |
+| `nested_new_gitlink_under_ignored_target_refuses_after_close_data_pair` | skip both new-nested and new-gitlink checks | failed: park reason `None` |
+| `initialized_module_invalid_index_close_stops_at_the_module_question` and `nested_invalid_index_close_stops_at_the_nested_stage_question` | `pin_error_evidence` substitutes `/substituted` for the `CloseQuestion` repository | both failed: `/substituted` vs canonical module/nested top |
+| `container_boundary_settles_a_setsid_child_before_drive_returns` | skip `tree::end` close and survivor wait | failed: `the setsid child is gone when drive returns` |
+| `every_arms_layout_operation_group_*` | skip `gc` inside the engine iteration | failed: `executed pairs differ from the table` |

@@ -83,6 +83,9 @@ pub(super) fn build(f: &mut Fixture, case: Route) {
             let info = f.repo.join(".git/info");
             let target = f.root.join("info");
             fs::create_dir(&target).unwrap();
+            if info.is_dir() {
+                fs::remove_dir(&info).unwrap();
+            }
             link(target, info);
         }
         Intermediate(kind) => intermediate(f, kind),
