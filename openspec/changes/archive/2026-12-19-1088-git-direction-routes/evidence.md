@@ -2917,6 +2917,28 @@ restored the file. Observed results in `.forge/mutation_r8.log` (all
   `arm_refused_evidence_keeps_a_budget_refusal_typed_without_json_roundtrip`
   failed at `arm_refusal_tests.rs:1189`.
 
+### Verify regression: nested `.git` entry in a walked directory
+
+Verify at `49953c2446` failed
+`hands::git::tests::direction_manifest_covers_nested_gitfile_and_symlink_edges`
+at `crates/brokkr-hands/src/hands/git/tests.rs:2144`: a malformed `.git`
+created after arm in a directory the arm walked reported `DirectionChanged`
+at the directory (`malformed`) from lost scope (step 5) instead of the new
+entry (`malformed/.git`). Step 5 now skips a scope directory that carries a
+walked nested `.git` entry, so step 6 or 7 reports that entry's canonical
+path; an ignored untracked directory still reports step 5
+(`close_reports_lost_scope_before_refused_shapes_and_walk_additions`).
+
+Compiling mutation: removing the `walked.nested_entries.contains(&dir.join(".git"))`
+skip and running
+`cargo test -p brokkr-hands --lib -- --exact hands::git::tests::direction_manifest_covers_nested_gitfile_and_symlink_edges --test-threads=1`
+failed with `left: Err(DirectionChanged { path: ".../malformed" })` against
+the expected `.../malformed/.git` (0 passed; 1 failed, rc 101). Restored:
+the same command beside `close_reports_lost_scope_before_refused_shapes_and_walk_additions`
+gave 2 passed; 0 failed (rc 0), and
+`cargo test -p brokkr-hands --lib -- hands::git::tests::routes` gave
+68 passed; 0 failed.
+
 ### Local gates observed in this session
 
 - `cargo fmt --all -- --check`: exit 0.
@@ -2941,3 +2963,10 @@ restored the file. Observed results in `.forge/mutation_r8.log` (all
   workspace suite were not completed under this seat's command window
   and remain for CI handoff. No `#[allow]`, `#[expect]`, or
   `#[coverage(off)]` was added by this round.
+
+- Re-observed after the verify regression fix: `cargo fmt --all -- --check`
+  exit 0; `bash quality/ratchet.sh files` printed `ratchet: file size holds`;
+  `cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`
+  exit 0; `cargo test --workspace --all-features --locked --no-run` exit 0;
+  the affected focused tests above passed. The full workspace test run was
+  not completed inside this seat's command window and remains pending CI.

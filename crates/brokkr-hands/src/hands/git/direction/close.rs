@@ -463,6 +463,11 @@ fn first_lost_scope(manifest: &DirectionManifest, walked: &walk::ScopeWalk) -> O
         if !meta.file_type().is_dir() {
             continue;
         }
+        // A directory that now carries a nested `.git` entry is reported by
+        // step 6 or 7 with that entry's canonical path, not as lost scope.
+        if walked.nested_entries.contains(&dir.join(".git")) {
+            continue;
+        }
         if !walked.scope.contains(dir) {
             return Some(dir.clone());
         }
