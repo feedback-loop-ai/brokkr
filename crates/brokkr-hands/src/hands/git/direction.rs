@@ -8,6 +8,7 @@ mod data;
 pub(super) mod observe;
 pub(super) mod record;
 pub(in crate::hands::git) mod report;
+mod symlink;
 mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +47,7 @@ pub(super) struct DirectionManifest {
     regions: Vec<RegionArm>,
     scope: BTreeSet<PathBuf>,
     nested_entries: BTreeSet<PathBuf>,
-    gitlinks: BTreeSet<Vec<u8>>,
+    gitlinks: BTreeSet<PathBuf>,
     prune: Vec<PruneCandidate>,
     git_roots: Vec<PathBuf>,
     #[cfg(test)]
@@ -400,7 +401,9 @@ fn prune_candidates(roots: &[&Path]) -> Vec<PruneCandidate> {
 }
 
 fn prune_target_missing(gitdir: &Path) -> bool {
-    let bytes = std::fs::read(gitdir).unwrap_or_default();
+    let Ok(Some(bytes)) = super::route::read_regular_bounded(gitdir) else {
+        return true;
+    };
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return true;
     };
@@ -422,6 +425,46 @@ fn region_seeds(regions: &[RegionArm]) -> Vec<config_record::RegionSeed> {
             order: region.order,
         })
         .collect()
+}
+
+fn held_modules(observer: &Observer<'_>, regions: &[RegionArm]) -> Vec<PathBuf> {
+    observer
+        .module_roots
+        .iter()
+        .filter(|module| {
+            !regions
+                .iter()
+                .any(|region| region.git_dir == **module || region.common_dir == **module)
+        })
+        .cloned()
+        .collect()
+}
+
+fn apply_plan_destinations(
+    observer: &mut Observer<'_>,
+    plan: &config_record::ConfigPlan,
+    regions: &[RegionArm],
+    modules: &[PathBuf],
+) -> Result<report::Destinations, GitPinError> {
+    let mut destinations = report::Destinations::default();
+    apply_config_plan(observer, plan, &mut destinations)?;
+    record_default_hooks(observer, regions, modules, &mut destinations)?;
+    Ok(destinations)
+}
+
+fn add_region_destinations(
+    destinations: &mut report::Destinations,
+    regions: &[RegionArm],
+) -> Result<(), GitPinError> {
+    for region in regions {
+        destinations.insert(CanonicalPath::of(&region.git_dir)?, DestinationKind::GitDir);
+        destinations.insert(
+            CanonicalPath::of(&region.common_dir)?,
+            DestinationKind::CommonDir,
+        );
+        destinations.insert(CanonicalPath::of(&region.top)?, DestinationKind::Worktree);
+    }
+    Ok(())
 }
 
 impl DirectionManifest {
@@ -458,16 +501,7 @@ impl DirectionManifest {
         let (regions, scope, nested_entries, gitlinks) =
             walk_worktree(&mut observer, &paths, git, trust)?;
         start_nested_roots(&mut observer)?;
-        let modules: Vec<PathBuf> = observer
-            .module_roots
-            .iter()
-            .filter(|module| {
-                !regions
-                    .iter()
-                    .any(|region| region.git_dir == **module || region.common_dir == **module)
-            })
-            .cloned()
-            .collect();
+        let modules = held_modules(&observer, &regions);
         let entry = paths.top.clone().unwrap_or_else(|| paths.git.clone());
         let seeds = region_seeds(&regions);
         let definite: BTreeSet<PathBuf> = observer.entries.keys().cloned().collect();
@@ -482,17 +516,8 @@ impl DirectionManifest {
             budgets: &budgets,
             step2: &step2,
         })?;
-        let mut destinations = report::Destinations::default();
-        apply_config_plan(&mut observer, &plan, &mut destinations)?;
-        record_default_hooks(&mut observer, &regions, &modules, &mut destinations)?;
-        for region in &regions {
-            destinations.insert(CanonicalPath::of(&region.git_dir)?, DestinationKind::GitDir);
-            destinations.insert(
-                CanonicalPath::of(&region.common_dir)?,
-                DestinationKind::CommonDir,
-            );
-            destinations.insert(CanonicalPath::of(&region.top)?, DestinationKind::Worktree);
-        }
+        let mut destinations = apply_plan_destinations(&mut observer, &plan, &regions, &modules)?;
+        add_region_destinations(&mut destinations, &regions)?;
         for path in &observer.alternate_destinations {
             destinations.insert(path.clone(), DestinationKind::Alternate);
         }
@@ -506,7 +531,6 @@ impl DirectionManifest {
             &plan.region_listings,
             &super::ask::launch_question,
         )?;
-        let prune = prune_candidates(&[&paths.git, &paths.common]);
         decide_arm(
             &observer,
             &plan,
@@ -515,6 +539,7 @@ impl DirectionManifest {
             &git_report,
             &destinations,
         )?;
+        let prune = prune_candidates(&[&paths.git, &paths.common]);
         let manifest = Self {
             entries: observer.entries,
             budgets: observer.budgets,
@@ -622,7 +647,7 @@ type WalkedScope = (
     Vec<RegionArm>,
     BTreeSet<PathBuf>,
     BTreeSet<PathBuf>,
-    BTreeSet<Vec<u8>>,
+    BTreeSet<PathBuf>,
 );
 
 fn walk_worktree(

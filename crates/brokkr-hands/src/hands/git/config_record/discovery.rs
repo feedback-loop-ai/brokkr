@@ -40,6 +40,29 @@ type ResolvedSpelling = (PathBuf, PathBuf, Vec<(PathBuf, u64)>, bool);
 type CachedOwn = (PathBuf, Vec<CachedEntry>);
 type CachedReport = (PathBuf, ConfigListing);
 
+struct OwnerDerivation {
+    template: Option<PathBuf>,
+    shared: bool,
+    held: BTreeSet<PathBuf>,
+    regions: Vec<(PathBuf, PathBuf, PathBuf)>,
+}
+
+impl OwnerDerivation {
+    fn owner_of(&self, canonical: &Path, listing: bool) -> BudgetOwner {
+        super::super::direction::budget::owner_of(
+            canonical,
+            self.shared,
+            if listing {
+                None
+            } else {
+                self.template.as_deref()
+            },
+            &self.held,
+            &self.regions,
+        )
+    }
+}
+
 pub(in crate::hands::git) struct Discovery<'a> {
     pub(super) git: &'a GitEnvironment,
     pub(super) observed: &'a ObservedEnv<'a>,
@@ -114,18 +137,19 @@ impl<'a> Discovery<'a> {
             }
         };
         let parent = spelling.parent().unwrap_or(Path::new("/"));
-        let base = CanonicalPath::of(parent)
-            .map(CanonicalPath::into_path)
-            .unwrap_or_else(|_| parent.to_path_buf());
+        let base = match resolve(&SpelledPath::observed(parent))?.resolution {
+            Resolution::Reached { path, .. }
+            | Resolution::Missing(path)
+            | Resolution::Unreadable(path) => path.into_path(),
+        };
         Ok((canonical, base, entries, regular_file))
     }
 
-    fn possible_owners(
+    fn owner_derivation(
         &self,
         readers: &BTreeSet<ConfigReader>,
         canonical: &Path,
-        listing: bool,
-    ) -> BTreeSet<BudgetOwner> {
+    ) -> OwnerDerivation {
         let template = readers.iter().find_map(|reader| match reader {
             ConfigReader::Template(root) if canonical.starts_with(root) => Some(root.clone()),
             _ => None,
@@ -154,13 +178,31 @@ impl<'a> Discovery<'a> {
                 )
             })
             .collect();
-        let primary = super::super::direction::budget::owner_of(
-            canonical,
+        OwnerDerivation {
+            template,
             shared,
-            if listing { None } else { template.as_deref() },
-            &held,
-            &regions,
-        );
+            held,
+            regions,
+        }
+    }
+
+    fn primary_owner(
+        &self,
+        readers: &BTreeSet<ConfigReader>,
+        canonical: &Path,
+        listing: bool,
+    ) -> BudgetOwner {
+        self.owner_derivation(readers, canonical)
+            .owner_of(canonical, listing)
+    }
+
+    fn possible_owners(
+        &self,
+        readers: &BTreeSet<ConfigReader>,
+        canonical: &Path,
+        listing: bool,
+    ) -> BTreeSet<BudgetOwner> {
+        let primary = self.primary_owner(readers, canonical, listing);
         let mut owners = BTreeSet::from([primary]);
         owners.insert(BudgetOwner::SharedConfig);
         for reader in readers {
@@ -477,77 +519,11 @@ impl<'a> Discovery<'a> {
     }
 
     fn node_record_owner(&self, node: &Node) -> BudgetOwner {
-        let template = node.readers.iter().find_map(|reader| match reader {
-            ConfigReader::Template(template) if node.canonical.starts_with(template) => {
-                Some(template.clone())
-            }
-            _ => None,
-        });
-        let shared = node
-            .readers
-            .iter()
-            .any(|reader| matches!(reader, ConfigReader::Shared | ConfigReader::Template(_)));
-        let held: BTreeSet<PathBuf> = node
-            .readers
-            .iter()
-            .filter_map(|reader| match reader {
-                ConfigReader::Held(module) => Some(module.clone()),
-                _ => None,
-            })
-            .collect();
-        let regions: Vec<(PathBuf, PathBuf, PathBuf)> = node
-            .readers
-            .iter()
-            .filter_map(|reader| match reader {
-                ConfigReader::Region(top) => self.regions.iter().find(|r| &r.top == top),
-                _ => None,
-            })
-            .map(|region| {
-                (
-                    region.top.clone(),
-                    region.git_dir.clone(),
-                    region.common_dir.clone(),
-                )
-            })
-            .collect();
-        super::super::direction::budget::owner_of(
-            &node.canonical,
-            shared,
-            template.as_deref(),
-            &held,
-            &regions,
-        )
+        self.primary_owner(&node.readers, &node.canonical, false)
     }
 
     fn node_listing_owner(&self, node: &Node) -> BudgetOwner {
-        let shared = node
-            .readers
-            .iter()
-            .any(|reader| matches!(reader, ConfigReader::Shared | ConfigReader::Template(_)));
-        let held: BTreeSet<PathBuf> = node
-            .readers
-            .iter()
-            .filter_map(|reader| match reader {
-                ConfigReader::Held(module) => Some(module.clone()),
-                _ => None,
-            })
-            .collect();
-        let regions: Vec<(PathBuf, PathBuf, PathBuf)> = node
-            .readers
-            .iter()
-            .filter_map(|reader| match reader {
-                ConfigReader::Region(top) => self.regions.iter().find(|r| &r.top == top),
-                _ => None,
-            })
-            .map(|region| {
-                (
-                    region.top.clone(),
-                    region.git_dir.clone(),
-                    region.common_dir.clone(),
-                )
-            })
-            .collect();
-        super::super::direction::budget::owner_of(&node.canonical, shared, None, &held, &regions)
+        self.primary_owner(&node.readers, &node.canonical, true)
     }
 
     fn owner_place(&self, owner: &BudgetOwner) -> (u8, usize) {

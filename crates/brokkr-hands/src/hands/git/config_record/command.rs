@@ -82,16 +82,19 @@ impl<'a> Discovery<'a> {
             return;
         }
         if bytes.starts_with(b"/") || bytes.starts_with(b"~/") {
-            if let Some(path) = expand_value(self.observed, bytes) {
-                let canonical = canonical_or(&path);
-                self.plan.external_dirs.push(ExternalDir {
-                    spelling: path,
-                    route_owner: BudgetOwner::SharedConfig,
-                    content_owner: BudgetOwner::HooksOrTemplate(canonical),
-                    phase: 1,
-                    repository: 0,
-                    kind: ExternalKind::Hooks,
-                });
+            match expand_value(self.observed, bytes) {
+                Some(path) => {
+                    let canonical = canonical_or(&path);
+                    self.plan.external_dirs.push(ExternalDir {
+                        spelling: path,
+                        route_owner: BudgetOwner::SharedConfig,
+                        content_owner: BudgetOwner::HooksOrTemplate(canonical),
+                        phase: 1,
+                        repository: 0,
+                        kind: ExternalKind::Hooks,
+                    });
+                }
+                None => self.unsupported_command(variable, RouteCause::UnsupportedForm),
             }
         } else {
             self.unsupported_command(variable, RouteCause::RelativeHooksPath);

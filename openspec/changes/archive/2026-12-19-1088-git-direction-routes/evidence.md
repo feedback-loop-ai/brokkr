@@ -2758,3 +2758,186 @@ Diagnosis and fix checks (all commands run in this session):
 - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`: exit 0.
 - `bash quality/ratchet.sh files`: `ratchet: file size holds`.
 - `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self`: exit 0, 48 valuations, 0 unruled.
+
+## Round-20 remediation of the 21 review findings (`commission-1088b25-deliver-r8`)
+
+All 21 findings from `commission-1088b25-deliver-r7-10-85ecea9d` were
+addressed at `78b93853e7` on branch `story-1088b25-git`. The round-19
+archive tests under `tests/round19/` were also corrected and their
+compilation against `d089a694b3` was checked in `.forge/r19check`.
+
+### Production changes and regression tests
+
+The new focused tests are in
+`crates/brokkr-hands/src/hands/git/tests/routes/review.rs`,
+`crates/brokkr-hands/src/hands/namespace/workspace/tests.rs` and
+`crates/brokkr-runtime/src/engine/arm_refusal_tests.rs`.
+
+- Finding 1 (`direction-symlink-target-unrecorded`): `direction/symlink.rs`
+  records a walked symlink's target object (regular digest/executable,
+  directory identity, special type, or absent at the canonical target)
+  alongside the link bytes. `symlinked_hook_script_and_commondir_targets_refuse_edits_at_close`
+  covers a symlinked hook script target edit, a dangling hook target
+  creation and a symlinked `commondir` target file edit.
+- Finding 2 (`direction-close-blocking-read`): `route::read_regular_bounded`
+  opens `O_NONBLOCK`, checks the opened `fstat` for a regular file and
+  enforces the 1 MiB cap before reading; close, prune and workspace
+  alternates reads use it, and `fresh_meta_record` uses `record::hash_regular`.
+  `post_arm_fifos_in_bounded_direction_reads_refuse_without_blocking`
+  covers post-arm FIFOs at `worktrees/*/commondir` and
+  `objects/info/alternates`; `fresh_meta_record_refuses_oversized_regular_files_at_the_one_mib_cap`
+  covers a 2 MiB regular file; the workspace test covers a FIFO alternates
+  file without blocking.
+- Finding 3 (`command-hooks-home-unset-silent-drop`): `command_hooks`
+  returns refusal 8 `UnsupportedForm` when `expand_value` fails.
+  `command_hooks_with_unset_home_refuses_unsupported_form` covers a later
+  `GIT_CONFIG_KEY_1` overriding Git's hooks answer while `HOME` is unset.
+- Finding 4 (`alternates-comment-lines-parsed`): both `observe_alternates`
+  and `refuse_alternates_not_shown` skip lines starting with `#`.
+  `alternates_comment_lines_are_ignored` and
+  `alternates_comments_are_skipped_and_a_fifo_refuses_without_blocking`
+  cover both.
+- Finding 5 (`dot-git-alias-byte-filter`): `is_dot_git_alias` decodes
+  UTF-8 and filters the HFS+ ignorable code points listed in the finding.
+  `dot_git_alias_filters_only_hfs_ignorable_code_points` requires
+  `U+200E` and `U+202A` to refuse and `U+2000` to arm.
+- Finding 6 (`close-escape-symlink-roots-omit-nested`): close's escaping
+  symlink roots include every `manifest.regions` git/common directory and
+  select the canonical minimum. `escaping_symlink_into_a_nested_regions_git_directory_refuses_at_close`
+  covers a new link into the nested external git directory.
+- Finding 7 (`close-refusal-order-step5-after-6`): close runs lost scope
+  (step 5), refused shapes (step 6) and walk additions (step 7) in that
+  order. `close_reports_lost_scope_before_refused_shapes_and_walk_additions`
+  covers 5-before-6 and 6-before-7.
+- Finding 8 (`close-dry-scan-size-before-charge`): the dry scan records
+  metadata sizes without hashing; additions are size-checked and charged
+  in canonical order. `close_charges_additions_in_canonical_order_before_later_size_checks`
+  makes `entry-519` 1 MiB + 1 byte and still requires the cap refusal at
+  `entry-001`.
+- Finding 9 (`gitlink-diagnostic-wrong-base`): walker gitlinks are stored as
+  full region-top paths. `gitlink_added_inside_a_nested_region_names_the_region_top`
+  covers a gitlink staged inside `R/outer`.
+- Finding 18 (`discovery-listing-base-not-kernel-resolved`): discovery's
+  listing base uses `resolve(...).resolution`, the kernel-resolved directory.
+  `symlinked_include_directory_shares_one_listing_pair` requires one
+  listing pair for `real/a.cfg` and `alias/a.cfg`.
+- Finding 19 (`arm-refused-evidence-json-roundtrip`): evidence is built as
+  typed `serde_json::Value` through `pin_error_evidence_value`, with no
+  JSON string round-trip; `encode_arm_budget`'s canonicalisation failure
+  is refusal 11 at the path rather than `tree_unreadable`. 
+  `arm_refused_evidence_keeps_a_budget_refusal_typed_without_json_roundtrip`
+  covers the ELOOP-path fallback and agreement with `pin_error_evidence`.
+- Finding 20 (`discovery-owner-derivation-triplicated`): `possible_owners`,
+  `node_record_owner` and `node_listing_owner` use one `OwnerDerivation`
+  helper; existing retained-module and converging-include owner tests pass.
+- Finding 21 (`direction-functions-over-ceilings`): `observe_for_pin`,
+  `refuse_stores_not_shown`, `classify` and `named_worktrees` were split
+  into cohesive helpers; `cargo clippy` and `quality/ratchet.sh files` hold.
+
+### Round-19 test corrections (findings 10–17)
+
+- 10–11: `r19_census_conf_include` now re-points `conf` to a distinct
+  existing directory (`shared/other`) before restoring it, and prints the
+  link's canonical location (`<root>/R/conf`). The trace assertion checks
+  the lexical `.git/../conf/x.cfg` path Git actually opens. Running the
+  test against `d089a694b3` in `.forge/r19check` printed
+  `R19-CLASS1-MISS /tmp/.../R/conf`,
+  `R19-CLASS1-MISS /tmp/.../R/shared/conf/x.cfg` and
+  `R19-CENSUS-CASE conf_include observed=2 misses=2` (exit 0).
+- 12: `component_hk2` creates `tools/evil/hooks` and links `.git/hooks`
+  to `../.hk2/hooks` without first creating `.git/hooks` as a directory.
+- 13: `component_tl` writes the sibling `root/home/.gitconfig` and points
+  `init.templateDir` at the absolute `<R>/tl/tpl` route with its content.
+- 14: `component_case` uses `rm -rf` so pre-existing directories `x/y` for
+  the gitfile/commondir cases are replaced before `ln -s`.
+- 15: `held_case` takes a linked flag; the linked-vendor cases rename the
+  module `config` to `root/saved.cfg` and symlink it back.
+- 16: `private_common_module` creates a linked worktree with an initialized
+  submodule, stages a private-common store via `stage_seat_store_for_box`,
+  seals it and runs `git -C lib status` in the boxed linked worktree.
+- 17: `r19_container_baseline_settlement` sets
+  `runtime.boundary = Boundary::Container` and has the `setsid` child write
+  `started` before sleeping, with the parent waiting for that file.
+- Compilation of all three corrected round-19 files against `d089a694b3`
+  succeeded: the `brokkr-hands` and `brokkr-runtime` test binaries built
+  with `cargo test --locked --offline --no-run`. The container settlement
+  test ran and passed against `d089a694b3` with
+  `R19-CASE id=container_baseline_settlement started=true sentinel=false`.
+  The namespace boundary drivers require a real nested namespace, which
+  this host refuses (`bwrap --ro-bind / / -- true` exited 1 with
+  `Creating new namespace failed: nesting depth or /proc/sys/user/max_*_namespaces exceeded (ENOSPC)`);
+  their runtime observations remain pending CI.
+
+### Compiling mutations
+
+`.forge/mutate_r8.py` applied each compiling production mutation, ran the
+named test with `--exact --test-threads=1`, captured the failure and
+restored the file. Observed results in `.forge/mutation_r8.log` (all
+`rc=101`, 0 passed / 1 failed):
+
+- Finding 1 mutation (skip recording non-directory symlink targets):
+  `symlinked_hook_script_and_commondir_targets_refuse_edits_at_close`
+  failed at `review.rs:18`.
+- Finding 2 mutation (replace bounded helper with `std::fs::read`):
+  `post_arm_fifos_in_bounded_direction_reads_refuse_without_blocking`
+  failed at `review.rs:99` after 5.08s (channel timeout), and
+  `alternates_comments_are_skipped_and_a_fifo_refuses_without_blocking`
+  failed at `workspace/tests.rs:1690` after 5.03s.
+- Finding 2 oversized mutation (read `fresh_meta_record` without cap or
+  `hash_regular`): `fresh_meta_record_refuses_oversized_regular_files_at_the_one_mib_cap`
+  failed at `review.rs:142`.
+- Finding 3 mutation (drop the `else` refusal in `command_hooks`):
+  `command_hooks_with_unset_home_refuses_unsupported_form` failed at
+  `review.rs:286`.
+- Finding 4 observe mutation (drop `#` skip):
+  `alternates_comment_lines_are_ignored` failed at `review.rs:310`;
+  workspace mutation (drop `#` skip):
+  `alternates_comments_are_skipped_and_a_fifo_refuses_without_blocking`
+  failed at `workspace/tests.rs:1674`.
+- Finding 5 mutation (restore raw byte filter):
+  `dot_git_alias_filters_only_hfs_ignorable_code_points` failed at
+  `review.rs:261`.
+- Finding 6 mutation (drop nested region roots):
+  `escaping_symlink_into_a_nested_regions_git_directory_refuses_at_close`
+  failed at `review.rs:157`.
+- Finding 7 mutations (swap step 5 after step 6, and step 6 after step 7):
+  `close_reports_lost_scope_before_refused_shapes_and_walk_additions`
+  failed at `review.rs:173` and `review.rs:188`.
+- Finding 8 mutation (hash in the dry scan):
+  `close_charges_additions_in_canonical_order_before_later_size_checks`
+  failed at `review.rs:212`.
+- Finding 9 mutation (store relative gitlink keys):
+  `gitlink_added_inside_a_nested_region_names_the_region_top` failed at
+  `review.rs:246`.
+- Finding 18 mutation (restore `CanonicalPath::of(parent)` base):
+  `symlinked_include_directory_shares_one_listing_pair` failed at
+  `review.rs:350`.
+- Finding 19 mutation (restore `tree_unreadable` fallback in
+  `encode_arm_budget`):
+  `arm_refused_evidence_keeps_a_budget_refusal_typed_without_json_roundtrip`
+  failed at `arm_refusal_tests.rs:1189`.
+
+### Local gates observed in this session
+
+- `cargo fmt --all -- --check`: exit 0.
+- `cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`:
+  exit 0.
+- `bash quality/ratchet.sh files`: `ratchet: file size holds`.
+- `bash quality/ratchet.sh baselines d089a694b3`: `ratchet: no baseline raised since d089a694b3`.
+- `cargo test -p brokkr-hands --lib -- hands::git::tests::routes::review hands::namespace::workspace::tests::alternates_comments_are_skipped`:
+  12 passed, 0 failed.
+- `cargo test -p brokkr-hands --lib` focused set (routes, refusals, answers,
+  arm report, outside, ordinary, env, ask): 102 passed, 0 failed.
+- `cargo test -p brokkr-runtime --lib -- engine::arm_refusal_tests`:
+  19 passed, 0 failed; `engine::gate_head_tests`: 36 passed, 0 failed.
+- `cargo test -p brokkr-cli --test it -- suppressions ratchets --test-threads=4`:
+  22 passed, 1 ignored, 0 failed.
+- `cargo run --locked --offline -p brokkr-cli -- library compile --bundle recipes/self`:
+  exit 0 (48 valuations over 11 groups, 0 unruled).
+- `git diff --exit-code d089a694b3 -- contracts fixtures policy/phase-machine.json reference`:
+  exit 0.
+- `jscpd`: absent on this host (`command -v jscpd` empty), so
+  `quality/ratchet.sh clones` remains pending; exact coverage and full
+  workspace suite were not completed under this seat's command window
+  and remain for CI handoff. No `#[allow]`, `#[expect]`, or
+  `#[coverage(off)]` was added by this round.

@@ -1174,3 +1174,31 @@ fn over_budget_converging_includes_refuse_at_arm_with_refusal_eleven() {
         let _ = Case::Converging { overflow: false };
     }
 }
+
+#[test]
+fn arm_refused_evidence_keeps_a_budget_refusal_typed_without_json_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let loop_path = dir.path().join("loop");
+    std::os::unix::fs::symlink("loop", &loop_path).unwrap();
+    let path = loop_path.join("x");
+    let error = brokkr_hands::hands::GitPinError::DirectionManifestTooLarge {
+        path: path.clone(),
+        limit: 512,
+    };
+    let evidence = super::heads::arm_refused_evidence(&error);
+    assert_eq!(
+        evidence,
+        json!({"arm_refused": path.display().to_string(), "cause": {"refusal": 11}})
+    );
+    assert!(evidence.get("end_unreadable").is_none());
+
+    let canonical = dir.path().join("plain");
+    let error = brokkr_hands::hands::GitPinError::DirectionEntryTooLarge {
+        path: canonical.clone(),
+        limit: 1024 * 1024,
+    };
+    let evidence = super::heads::arm_refused_evidence(&error);
+    let reason = super::heads::pin_error_evidence(error, super::heads::ObservationStage::Arm);
+    let compact = reason.strip_prefix("GATE-CHANGED-TREE ").unwrap();
+    assert_eq!(evidence, serde_json::from_str::<Value>(compact).unwrap());
+}

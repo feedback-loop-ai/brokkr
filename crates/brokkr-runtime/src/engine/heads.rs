@@ -344,22 +344,7 @@ fn reading_defect(
 }
 
 pub(super) fn arm_refused_evidence(error: &GitPinError) -> serde_json::Value {
-    use serde_json::json;
-    let reason = pin_error_evidence(error.clone(), ObservationStage::Arm);
-    if let Some(rest) = reason.strip_prefix("GATE-CHANGED-TREE ") {
-        if let Ok(value) = serde_json::from_str(rest) {
-            return value;
-        }
-    }
-    match error {
-        GitPinError::DirectionManifestTooLarge { path, .. }
-        | GitPinError::DirectionEntryTooLarge { path, .. }
-        | GitPinError::DirectionManifestBytesTooLarge { path, .. } => json!({
-            "arm_refused": path.display().to_string(),
-            "cause": {"refusal": 11}
-        }),
-        _ => json!({"unreadable": true}),
-    }
+    pin_error_evidence_value(error.clone(), ObservationStage::Arm)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -368,7 +353,7 @@ pub(super) enum ObservationStage {
     Close,
 }
 
-pub(super) fn pin_error_evidence(error: GitPinError, stage: ObservationStage) -> String {
+fn pin_error_evidence_value(error: GitPinError, stage: ObservationStage) -> serde_json::Value {
     use brokkr_hands::hands::{Decision0164Kind, RefusalKind};
     match stage {
         ObservationStage::Arm => match error {
@@ -391,7 +376,7 @@ pub(super) fn pin_error_evidence(error: GitPinError, stage: ObservationStage) ->
             GitPinError::Io { path, errno, .. } => tree::encode_arm_resolution(&path, errno),
             other => {
                 debug_assert!(matches!(other.refusal_kind(), RefusalKind::Unnumbered));
-                pin_error_evidence(other, ObservationStage::Close)
+                pin_error_evidence_value(other, ObservationStage::Close)
             }
         },
         ObservationStage::Close => match error {
@@ -415,15 +400,24 @@ pub(super) fn pin_error_evidence(error: GitPinError, stage: ObservationStage) ->
                 diagnostic.as_deref(),
             ),
             GitPinError::NonRegularIndex { path } => tree::encode_non_regular_index(&path),
-            GitPinError::Io { .. } => tree::encode_tree_unreadable(tree::Unreadable::End),
+            GitPinError::Io { .. } => tree::tree_unreadable_value(tree::Unreadable::End),
             other => match other.refusal_kind() {
                 RefusalKind::Decision0164(_) | RefusalKind::Numbered(_) => {
-                    pin_error_evidence(other, ObservationStage::Arm)
+                    pin_error_evidence_value(other, ObservationStage::Arm)
                 }
-                RefusalKind::Unnumbered => tree::encode_tree_unreadable(tree::Unreadable::End),
+                RefusalKind::Unnumbered => tree::tree_unreadable_value(tree::Unreadable::End),
             },
         },
     }
+}
+
+pub(super) fn pin_error_evidence(error: GitPinError, stage: ObservationStage) -> String {
+    let value = pin_error_evidence_value(error, stage);
+    format!(
+        "{} {}",
+        brokkr_core::gate_moved_head::TREE_PREFIX,
+        serde_json::to_string(&value).expect("gate evidence always serializes")
+    )
 }
 
 impl Engine {

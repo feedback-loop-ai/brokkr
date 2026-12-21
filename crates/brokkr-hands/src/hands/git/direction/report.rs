@@ -266,14 +266,7 @@ fn admin_gitdirs(observer: &Observer<'_>, exempt: &BTreeSet<PathBuf>) -> Vec<Pat
         .collect()
 }
 
-fn named_worktrees(
-    observer: &Observer<'_>,
-    regions: &[RegionArm],
-    report: &GitReport,
-    operated_top: &Path,
-    operated_git: &Path,
-    operated_common: &Path,
-) -> Result<Vec<WorktreeCandidate>, GitPinError> {
+fn collect_git_dirs(observer: &Observer<'_>, regions: &[RegionArm]) -> BTreeSet<PathBuf> {
     let mut git_dirs: BTreeSet<PathBuf> = observer
         .content_roots
         .iter()
@@ -284,24 +277,46 @@ fn named_worktrees(
         git_dirs.insert(canonical_or(&region.git_dir));
         git_dirs.insert(canonical_or(&region.common_dir));
     }
-    let top = canonical_or(operated_top);
-    let common = canonical_or(operated_common);
-    let linked = canonical_or(operated_git) != common;
+    git_dirs
+}
+
+struct MainWorktreeEntry {
+    bare: bool,
+    in_scope: bool,
+}
+
+fn report_worktree_candidates(
+    report: &GitReport,
+    git_dirs: &BTreeSet<PathBuf>,
+    top: &Path,
+) -> Result<(Vec<WorktreeCandidate>, Option<MainWorktreeEntry>), GitPinError> {
     let mut candidates = Vec::new();
     let mut main_entry = None;
     for (index, entry) in report.worktrees.0.iter().enumerate() {
         let path = canonical(&entry.path)?;
         let in_scope = git_dirs.contains(path.as_path());
         if index == 0 {
-            main_entry = Some((path.clone(), entry.bare, in_scope));
+            main_entry = Some(MainWorktreeEntry {
+                bare: entry.bare,
+                in_scope,
+            });
         }
         if in_scope || path.as_path() == top {
             continue;
         }
-        if inside_checkout(path.as_path(), &top, &git_dirs) {
+        if inside_checkout(path.as_path(), top, git_dirs) {
             candidates.push(WorktreeCandidate::InCheckout(path));
         }
     }
+    Ok((candidates, main_entry))
+}
+
+fn admin_worktree_candidates(
+    observer: &Observer<'_>,
+    regions: &[RegionArm],
+    git_dirs: &BTreeSet<PathBuf>,
+    top: &Path,
+) -> Result<Vec<WorktreeCandidate>, GitPinError> {
     let exempt: BTreeSet<PathBuf> = regions
         .iter()
         .flat_map(|region| {
@@ -311,6 +326,7 @@ fn named_worktrees(
             ]
         })
         .collect();
+    let mut candidates = Vec::new();
     for admin in admin_gitdirs(observer, &exempt) {
         let gitdir = admin.join("gitdir");
         let bytes = route::destination(&gitdir)
@@ -327,13 +343,32 @@ fn named_worktrees(
         if git_dirs.contains(path.as_path()) || path.as_path() == top {
             continue;
         }
-        if inside_checkout(path.as_path(), &top, &git_dirs) {
+        if inside_checkout(path.as_path(), top, git_dirs) {
             candidates.push(WorktreeCandidate::InCheckout(path));
         }
     }
+    Ok(candidates)
+}
+
+fn named_worktrees(
+    observer: &Observer<'_>,
+    regions: &[RegionArm],
+    report: &GitReport,
+    operated_top: &Path,
+    operated_git: &Path,
+    operated_common: &Path,
+) -> Result<Vec<WorktreeCandidate>, GitPinError> {
+    let git_dirs = collect_git_dirs(observer, regions);
+    let top = canonical_or(operated_top);
+    let common = canonical_or(operated_common);
+    let linked = canonical_or(operated_git) != common;
+    let (mut candidates, main_entry) = report_worktree_candidates(report, &git_dirs, &top)?;
+    candidates.extend(admin_worktree_candidates(
+        observer, regions, &git_dirs, &top,
+    )?);
     if linked {
-        if let Some((bare, in_scope)) = main_entry.map(|(_, bare, in_scope)| (bare, in_scope)) {
-            if in_scope && !bare {
+        if let Some(main) = main_entry {
+            if main.in_scope && !main.bare {
                 candidates.push(WorktreeCandidate::MainUnnamed(canonical(&common)?));
             }
         }

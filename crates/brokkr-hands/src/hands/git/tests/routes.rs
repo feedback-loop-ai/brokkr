@@ -6,6 +6,7 @@ use crate::hands::git::direction::budget::BudgetOwner;
 use crate::hands::git::refusal::TemplateEntry;
 
 mod close;
+mod review;
 
 fn arm_fixture(f: &Fixture, at: &Path) -> Result<GitPins, GitPinError> {
     let git = GitEnvironment::from(f);

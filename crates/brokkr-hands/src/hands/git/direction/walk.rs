@@ -29,7 +29,7 @@ pub(super) struct WalkContext {
 pub(super) struct ScopeWalk {
     pub(super) regions: Vec<RegionArm>,
     pub(super) scope: BTreeSet<PathBuf>,
-    pub(super) gitlinks: BTreeSet<Vec<u8>>,
+    pub(super) gitlinks: BTreeSet<PathBuf>,
     pub(super) nested_entries: BTreeSet<PathBuf>,
     pub(super) symlinks: Vec<(PathBuf, PathBuf)>,
     pub(super) aliases: Vec<PathBuf>,
@@ -48,18 +48,40 @@ fn canonical_or(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
+fn is_hfs_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180D}'
+            | '\u{200C}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
 fn is_dot_git_alias(name: &OsStr) -> bool {
     let bytes = name.as_bytes();
     if bytes == b".git" {
         return false;
     }
-    let cleaned: Vec<u8> = bytes
-        .iter()
-        .copied()
-        .filter(|&b| !matches!(b, 0xe2 | 0x80 | 0x8c | 0x8d | 0xef | 0xbb | 0xbf))
-        .map(|b| b.to_ascii_lowercase())
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let cleaned: String = text
+        .chars()
+        .filter(|c| !is_hfs_ignorable(*c))
+        .map(|c| c.to_ascii_lowercase())
         .collect();
-    cleaned == b".git"
+    cleaned == ".git"
 }
 
 fn ask_toplevel(top: &Path, ctx: &WalkContext) -> Result<PathBuf, GitPinError> {
@@ -91,7 +113,7 @@ struct Walker<'a, 'b> {
     answers: BTreeMap<PathBuf, DataAnswers>,
     regions: Vec<RegionArm>,
     scope: BTreeSet<PathBuf>,
-    gitlinks: BTreeSet<Vec<u8>>,
+    gitlinks: BTreeSet<PathBuf>,
     nested_entries: BTreeSet<PathBuf>,
     symlinks: Vec<(PathBuf, PathBuf)>,
     aliases: Vec<PathBuf>,
@@ -310,7 +332,13 @@ impl Walker<'_, '_> {
             order,
         };
         if let Some(answers) = self.answers.get(&ctx.top).cloned() {
-            self.gitlinks.extend(answers.stage.gitlinks.iter().cloned());
+            self.gitlinks.extend(
+                answers
+                    .stage
+                    .gitlinks
+                    .iter()
+                    .map(|rel| ctx.top.join(OsStr::from_bytes(rel))),
+            );
         }
         self.scope.insert(ctx.top.clone());
         let mut stack = vec![ctx.top.clone()];
