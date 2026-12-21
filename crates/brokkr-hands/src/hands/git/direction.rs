@@ -1,60 +1,27 @@
-//! The arm-time direction manifest of a pinned Git directory, its common
-//! directory, and the worktree's nested `.git` entries and index gitlinks
-//! (commissions 1088b17 and 1088b18): a close-time comparison over every entry
-//! Git could read as configuration, a program, or a path to another repository,
-//! closing the whole class at once instead of naming one file per round.
-//!
-//! Ordinary Git worktree writes (`add`, `commit`, `reset`, `stash`,
-//! `checkout`, `fetch`, `gc`) touch only object, ref, log, index, HEAD,
-//! pseudoref, info/refs, gc, in-progress merge/rebase/sequencer and lfs
-//! state. Those paths are named once below and skipped without descending:
-//! Git reads none of them as configuration, a program, or a path to another
-//! repository. The skipped directories are exactly `objects/`, `refs/`,
-//! `logs/`, `sequencer/`, `rebase-merge/`, `rebase-apply/`, `lfs/objects/`
-//! and `lfs/tmp/`; the skipped files are exactly `packed-refs`, `index`,
-//! `HEAD`, `ORIG_HEAD`, `COMMIT_EDITMSG`, `AUTO_MERGE`, `FETCH_HEAD`,
-//! `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `SQUASH_MSG`, `gc.pid`, `gc.log`,
-//! `info/refs`, files whose name starts `MERGE_`, `REBASE_` or `BISECT_`, and
-//! `*.lock` files. No directory is skipped merely because its name matches
-//! one of those file patterns. LFS objects are content-addressed by hash and
-//! its tmp tree is temporary upload state; neither holds a program,
-//! configuration or path to another repository, and any other file under
-//! `lfs/` stays in the manifest. `info/refs` is `git gc`/`update-server-info`
-//! output, and `gc.pid`/`gc.log` are gc's lock and log. Two allow-listed
-//! in-progress files, `rebase-merge/git-rebase-todo` and `sequencer/todo`, may
-//! hold `exec` lines that run on an explicit `git rebase --continue` or
-//! `git cherry-pick --continue`; they are allowed as ordinary in-progress
-//! state because they require that explicit operator command. Every other
-//! entry in the tree, symlinks included, is recorded by path, file type,
-//! executable bit, device and inode for directories, bytes or a SHA-256
-//! digest, and for a symlink also its target's identity and digest; a
-//! symlinked directory's target is walked with the scope it would have in
-//! place, under the same caps. Any added, removed, retyped or changed entry
-//! refuses at close naming the path. A nested `.git` entry that is new,
-//! removed, re-pointed or changed refuses the same way, its resolved git and
-//! common directories are walked as administrative directories, and so does a
-//! gitlink in the index that is new or removed at a path whose directory
-//! holds a nested `.git` entry (the place the operator's Git would enter); a
-//! changed gitlink object id for an unchanged nested entry is ordinary
-//! submodule work and allowed. A new linked-worktree administration directory
-//! under `worktrees/` is allowed only when its `commondir` and `gitdir` point
-//! back into this repository.
+//! The arm-time direction manifest of a pinned Git repository: every route,
+//! every record, the scope walk and its close-time comparison (design DD2-
+//! DD14). One constructor records it; only its close compares it.
 
-mod observe;
+pub(super) mod budget;
+mod close;
+mod data;
+pub(super) mod observe;
+pub(super) mod record;
+mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::ask::Stage;
-use super::nested::observe_worktree_git;
-use super::route::{gitfile_target, read_small_file, read_small_line, NextStepFile};
+use super::config_record;
+use super::route::{read_small_file, read_small_line, CanonicalPath, NextStepFile};
 use super::{ArmRefusal, GitEnvironment, GitPinError, GitPinTrust};
+use budget::BudgetOwner;
+use observe::{ContentRoot, Observer, Place, PruneCandidate, RegionArm};
+use record::{ArmedEntry, RecordClass};
+use walk::WalkContext;
+
 #[cfg(test)]
 use observe::MetadataReader;
-use observe::{DirectionEntry, Observer};
-
 pub(in crate::hands) use observe::DIRECTION_FILE_BYTE_LIMIT;
 #[cfg(test)]
 pub(in crate::hands) use observe::DIRECTION_TOTAL_BYTE_LIMIT;
@@ -66,59 +33,327 @@ struct WorktreeWatch {
     common_dir: PathBuf,
     trust: GitPinTrust,
     git: GitEnvironment,
-    nested_git: BTreeSet<PathBuf>,
 }
 
-fn watch_of(
-    worktree: &Path,
-    git_dir: &Path,
-    common_dir: &Path,
-    trust: GitPinTrust,
-    git: &GitEnvironment,
-    nested_git: &[PathBuf],
-) -> WorktreeWatch {
-    WorktreeWatch {
-        worktree: worktree.to_path_buf(),
-        git_dir: git_dir.to_path_buf(),
-        common_dir: common_dir.to_path_buf(),
-        trust,
-        git: git.clone(),
-        nested_git: nested_git.iter().cloned().collect(),
+pub(super) struct DirectionManifest {
+    entries: BTreeMap<PathBuf, ArmedEntry>,
+    budgets: budget::Budgets,
+    content_roots: Vec<ContentRoot>,
+    worktree: Option<WorktreeWatch>,
+    regions: Vec<RegionArm>,
+    scope: BTreeSet<PathBuf>,
+    nested_entries: BTreeSet<PathBuf>,
+    gitlinks: BTreeSet<Vec<u8>>,
+    prune: Vec<PruneCandidate>,
+    git_roots: Vec<PathBuf>,
+}
+
+impl Clone for DirectionManifest {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            budgets: self.budgets.clone(),
+            content_roots: self.content_roots.clone(),
+            worktree: self.worktree.clone(),
+            regions: self.regions.clone(),
+            scope: self.scope.clone(),
+            nested_entries: self.nested_entries.clone(),
+            gitlinks: self.gitlinks.clone(),
+            prune: self.prune.clone(),
+            git_roots: self.git_roots.clone(),
+        }
     }
 }
 
-/// Every direction-bearing entry under the pinned directories, plus the
-/// worktree's nested `.git` entries and index gitlinks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DirectionManifest {
-    roots: Vec<PathBuf>,
-    worktree: Option<WorktreeWatch>,
-    entries: BTreeMap<PathBuf, DirectionEntry>,
-    gitlinks: BTreeSet<Vec<u8>>,
+impl PartialEq for DirectionManifest {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries.len() == other.entries.len()
+            && self.worktree == other.worktree
+            && self.regions == other.regions
+            && self.scope == other.scope
+            && self.gitlinks == other.gitlinks
+    }
+}
+
+impl Eq for DirectionManifest {}
+
+impl std::fmt::Debug for DirectionManifest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectionManifest")
+            .field("entries", &self.entries.len())
+            .field("roots", &self.content_roots.len())
+            .finish()
+    }
+}
+
+fn canonical_or(path: &Path) -> PathBuf {
+    CanonicalPath::of(path)
+        .map(CanonicalPath::into_path)
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn refusal_path(path: &Path) -> Result<CanonicalPath, GitPinError> {
+    CanonicalPath::of(path)
+}
+
+struct PinPaths {
+    git: PathBuf,
+    common: PathBuf,
+    top: Option<PathBuf>,
+    repo_owner: BudgetOwner,
+}
+
+impl PinPaths {
+    fn new(git_dir: &Path, common_dir: &Path, top: Option<PathBuf>) -> Self {
+        let git = canonical_or(git_dir);
+        let common = canonical_or(common_dir);
+        let repo_owner = BudgetOwner::Repository(top.clone().unwrap_or_else(|| git.clone()));
+        Self {
+            git,
+            common,
+            top,
+            repo_owner,
+        }
+    }
+}
+
+fn record_operated_routes(
+    observer: &mut Observer<'_>,
+    paths: &PinPaths,
+) -> Result<(), GitPinError> {
+    let place = Place::new(0, 0, RecordClass::Entry);
+    if let Some(top) = &paths.top {
+        let entry = top.join(".git");
+        if std::fs::symlink_metadata(&entry).is_ok() {
+            observer.record_spelling_route(&entry, paths.repo_owner.clone(), place)?;
+            if let Ok(Some(bytes)) = read_small_file(&entry) {
+                if let Some(raw) = super::route::gitfile_target(&entry, &bytes) {
+                    observer.record_spelling_route(
+                        &raw,
+                        paths.repo_owner.clone(),
+                        Place::new(0, 0, RecordClass::Component),
+                    )?;
+                }
+            }
+        }
+    }
+    let commondir = paths.git.join("commondir");
+    if let Ok(Some(line)) = read_small_line(&commondir) {
+        let target = NextStepFile::Commondir.target(&commondir, &line);
+        observer.record_spelling_route(
+            &target,
+            paths.repo_owner.clone(),
+            Place::new(0, 0, RecordClass::Component),
+        )?;
+    }
+    for root in [&paths.git, &paths.common] {
+        observer.record_spelling_route(
+            root,
+            paths.repo_owner.clone(),
+            Place::new(0, 0, RecordClass::Component),
+        )?;
+    }
+    Ok(())
+}
+
+fn start_git_root(
+    observer: &mut Observer<'_>,
+    root: &Path,
+    order: usize,
+) -> Result<(), GitPinError> {
+    observer.start_content_root(
+        root,
+        root,
+        data::Scope::Admin,
+        BudgetOwner::GitDir(root.to_path_buf()),
+        Place::new(0, order, RecordClass::Entry),
+        true,
+    )
+}
+
+fn start_nested_roots(observer: &mut Observer<'_>) -> Result<(), GitPinError> {
+    let extra = observer.extra_nested_dirs.clone();
+    for (git_dir, common_dir, order) in extra {
+        start_git_root(observer, &git_dir, order)?;
+        start_git_root(observer, &common_dir, order)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn observe_test_roots(
+    roots: &[&Path],
+    read_meta: MetadataReader<'_>,
+) -> Result<DirectionManifest, GitPinError> {
+    let mut observer = Observer::new(Some(read_meta));
+    let mut kept = Vec::new();
+    for (index, root) in roots.iter().enumerate() {
+        let canonical = canonical_or(root);
+        if kept.contains(&canonical) {
+            continue;
+        }
+        kept.push(canonical.clone());
+        observer.start_content_root(
+            &canonical,
+            &canonical,
+            data::Scope::Admin,
+            BudgetOwner::GitDir(canonical.clone()),
+            Place::new(0, index, RecordClass::Entry),
+            true,
+        )?;
+    }
+    Ok(DirectionManifest {
+        entries: observer.entries,
+        budgets: observer.budgets,
+        content_roots: observer.content_roots,
+        worktree: None,
+        regions: Vec::new(),
+        scope: BTreeSet::new(),
+        nested_entries: BTreeSet::new(),
+        gitlinks: BTreeSet::new(),
+        prune: Vec::new(),
+        git_roots: kept,
+    })
+}
+
+fn apply_config_plan(
+    observer: &mut Observer<'_>,
+    plan: &config_record::ConfigPlan,
+) -> Result<(), GitPinError> {
+    for route in &plan.routes {
+        observer.record_spelling_route(
+            &route.spelling,
+            route.owner.clone(),
+            Place::new(route.phase, route.repository, route.class),
+        )?;
+    }
+    for (owner, file, base) in &plan.listings {
+        observer.budgets.charge_listing(owner.clone(), file, base)?;
+    }
+    for external in &plan.external_dirs {
+        apply_external(observer, external)?;
+    }
+    Ok(())
+}
+
+fn apply_external(
+    observer: &mut Observer<'_>,
+    external: &config_record::ExternalDir,
+) -> Result<(), GitPinError> {
+    let place = Place::new(external.phase, external.repository, RecordClass::Content);
+    let resolution =
+        observer.record_spelling_route(&external.spelling, external.route_owner.clone(), place)?;
+    let super::route::Resolution::Reached { path, kind } = resolution else {
+        return Ok(());
+    };
+    if !kind.is_dir() {
+        return Ok(());
+    }
+    let canonical = path.into_path();
+    let scope = match external.kind {
+        config_record::ExternalKind::Hooks => data::Scope::Whole,
+        config_record::ExternalKind::Template => data::Scope::Template,
+    };
+    observer.start_content_root(
+        &canonical,
+        &canonical,
+        scope,
+        external.content_owner.clone(),
+        Place::new(external.phase, external.repository, RecordClass::Content),
+        false,
+    )
+}
+
+fn record_default_hooks(
+    observer: &mut Observer<'_>,
+    regions: &[RegionArm],
+    modules: &[PathBuf],
+    repo_owner: &BudgetOwner,
+) -> Result<(), GitPinError> {
+    let mut roots: Vec<(PathBuf, BudgetOwner, usize)> = Vec::new();
+    let mut next = 0usize;
+    for region in regions {
+        roots.push((
+            region.common_dir.join("hooks"),
+            repo_owner.clone(),
+            region.order,
+        ));
+        next = next.max(region.order + 1);
+    }
+    for module in modules {
+        roots.push((
+            module.join("hooks"),
+            BudgetOwner::Repository(module.clone()),
+            next,
+        ));
+        next += 1;
+    }
+    for (spelling, owner, order) in roots {
+        observer.record_spelling_route(
+            &spelling,
+            owner,
+            Place::new(0, order, RecordClass::Content),
+        )?;
+    }
+    Ok(())
+}
+
+fn prune_candidates(roots: &[&Path]) -> Vec<PruneCandidate> {
+    let mut prune = Vec::new();
+    for root in roots {
+        let worktrees = root.join("worktrees");
+        let Ok(read) = std::fs::read_dir(&worktrees) else {
+            continue;
+        };
+        for child in read.flatten() {
+            let admin = canonical_or(&child.path());
+            let locked = std::fs::symlink_metadata(admin.join("locked")).is_ok();
+            let gitdir = admin.join("gitdir");
+            let target_missing = prune_target_missing(&gitdir);
+            prune.push(PruneCandidate {
+                admin,
+                parent: Some(worktrees.clone()),
+                eligible: !locked && target_missing,
+            });
+        }
+    }
+    prune
+}
+
+fn prune_target_missing(gitdir: &Path) -> bool {
+    let bytes = std::fs::read(gitdir).unwrap_or_default();
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return true;
+    };
+    let value = text.trim();
+    if value.is_empty() {
+        return true;
+    }
+    let target = NextStepFile::AdminGitdir.target(gitdir, value.as_bytes());
+    std::fs::symlink_metadata(&target).is_err()
+}
+
+fn region_seeds(regions: &[RegionArm]) -> Vec<config_record::RegionSeed> {
+    regions
+        .iter()
+        .map(|region| config_record::RegionSeed {
+            top: region.top.clone(),
+            git_dir: region.git_dir.clone(),
+            common_dir: region.common_dir.clone(),
+            order: region.order,
+        })
+        .collect()
 }
 
 impl DirectionManifest {
-    /// Observe the manifest of `roots` through `read_meta`, the closure seam
-    /// whose production call is `symlink_metadata`.
     #[cfg(test)]
     pub(super) fn observe_with(
         roots: &[&Path],
         read_meta: MetadataReader<'_>,
     ) -> Result<Self, GitPinError> {
-        let kept = dedup_roots(roots);
-        let mut observer = Observer::new(read_meta);
-        observer.walk_roots(&kept)?;
-        Ok(Self {
-            roots: kept,
-            worktree: None,
-            entries: observer.entries,
-            gitlinks: BTreeSet::new(),
-        })
+        observe_test_roots(roots, read_meta)
     }
 
-    /// Observe the whole direction manifest for a pin: the pinned git and
-    /// common directories, the worktree's nested `.git` entries, and the
-    /// index's gitlinks.
     pub(super) fn observe_for_pin(
         git_dir: &Path,
         common_dir: &Path,
@@ -126,289 +361,194 @@ impl DirectionManifest {
         trust: GitPinTrust,
         git: &GitEnvironment,
     ) -> Result<Self, GitPinError> {
-        let roots = dedup_roots(&[git_dir, common_dir]);
-        let mut observer = Observer::new(&|path| std::fs::symlink_metadata(path));
-        observer.walk_roots(&roots)?;
-        let mut gitlinks = BTreeSet::new();
-        let watch = match worktree {
-            Some(worktree) => {
-                let observed =
-                    observe_worktree_git(worktree, git_dir, common_dir, trust, git, Stage::Arm)?;
-                if let Some(path) =
-                    observer.observe_nested(worktree, &roots, &observed.nested_git)?
-                {
-                    return Err(ArmRefusal::InvalidNestedEntry { path }.into());
-                }
-                gitlinks = observed.gitlinks;
-                Some(watch_of(
-                    worktree,
-                    git_dir,
-                    common_dir,
-                    trust,
-                    git,
-                    &observed.nested_git,
-                ))
-            }
-            None => None,
-        };
-        Ok(Self {
-            roots,
-            worktree: watch,
+        let observed = super::env::ObservedEnv::judge(&git.inherited)?;
+        let top = worktree.map(canonical_or);
+        check_operated_step2(
+            git,
+            trust,
+            top.as_deref().unwrap_or(git_dir),
+            common_dir,
+            &observed,
+        )?;
+        let paths = PinPaths::new(git_dir, common_dir, top);
+        let mut observer = Observer::new(None);
+        record_operated_routes(&mut observer, &paths)?;
+        start_git_root(&mut observer, &paths.git, 0)?;
+        start_git_root(&mut observer, &paths.common, 0)?;
+        let (regions, scope, nested_entries, gitlinks) =
+            walk_worktree(&mut observer, &paths, git, trust)?;
+        start_nested_roots(&mut observer)?;
+        let modules = observer.module_roots.clone();
+        let entry = paths.top.clone().unwrap_or_else(|| paths.git.clone());
+        let seeds = region_seeds(&regions);
+        let plan = config_record::discover(git, trust, &entry, &seeds, &modules)?;
+        apply_config_plan(&mut observer, &plan)?;
+        record_default_hooks(&mut observer, &regions, &modules, &paths.repo_owner)?;
+        let prune = prune_candidates(&[&paths.git, &paths.common]);
+        decide_arm(&observer, &plan)?;
+        let manifest = Self {
             entries: observer.entries,
+            budgets: observer.budgets,
+            content_roots: observer.content_roots,
+            worktree: paths.top.map(|worktree| WorktreeWatch {
+                worktree,
+                git_dir: paths.git.clone(),
+                common_dir: paths.common.clone(),
+                trust,
+                git: git.clone(),
+            }),
+            regions,
+            scope,
+            nested_entries,
             gitlinks,
-        })
-    }
-
-    fn reobserve(&self) -> Result<(Self, Option<GitPinError>), GitPinError> {
-        let mut observer = Observer::new(&|path| std::fs::symlink_metadata(path));
-        observer.walk_roots(&self.roots)?;
-        let (watch_now, gitlinks, deferred) = match &self.worktree {
-            Some(watch) => match observe_worktree_git(
-                &watch.worktree,
-                &watch.git_dir,
-                &watch.common_dir,
-                watch.trust,
-                &watch.git,
-                Stage::Close,
-            ) {
-                Ok(observed) => {
-                    if let Some(path) = observer.observe_nested(
-                        &watch.worktree,
-                        &self.roots,
-                        &observed.nested_git,
-                    )? {
-                        return Err(GitPinError::DirectionChanged {
-                            path: path.into_path(),
-                        });
-                    }
-                    let watch_now = Some(watch_of(
-                        &watch.worktree,
-                        &watch.git_dir,
-                        &watch.common_dir,
-                        watch.trust,
-                        &watch.git,
-                        &observed.nested_git,
-                    ));
-                    (watch_now, observed.gitlinks, None)
-                }
-                // Git refuses to read the index of a repository whose HEAD
-                // vanished; still compare the recorded direction entries
-                // first, then return this typed refusal if they all hold.
-                Err(error) => (None, BTreeSet::new(), Some(error)),
-            },
-            None => (None, BTreeSet::new(), None),
+            prune,
+            git_roots: vec![paths.git, paths.common],
         };
-        Ok((
-            Self {
-                roots: self.roots.clone(),
-                worktree: watch_now,
-                entries: observer.entries,
-                gitlinks,
-            },
-            deferred,
-        ))
+        Ok(manifest)
     }
 
-    /// Compare against a fresh walk: any non-volatile entry added, removed,
-    /// retyped or changed refuses naming its path. Changes to recorded
-    /// entries are reported before added or removed ones so a copied subtree
-    /// with one edited direction file names that file. A new linked-worktree
-    /// administration directory is allowed only when its `commondir` and
-    /// `gitdir` point back into this repository.
     pub(super) fn verify(&self) -> Result<(), GitPinError> {
-        let (now, deferred) = match self.reobserve() {
-            Ok(observed) => observed,
-            Err(GitPinError::Io {
-                path,
-                kind: std::io::ErrorKind::NotFound,
-                ..
-            }) => {
-                return Err(GitPinError::DirectionChanged {
-                    path: path.into_path(),
-                })
-            }
-            Err(error) => return Err(error),
-        };
-        for (path, before) in &self.entries {
-            match now.entries.get(path) {
-                Some(after) if after == before => {}
-                _ => return Err(GitPinError::DirectionChanged { path: path.clone() }),
-            }
-        }
-        self.verify_added_entries(&now)?;
-        self.verify_gitlinks(&now)?;
-        match deferred {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        close::verify(self)
     }
 
-    fn verify_added_entries(&self, now: &Self) -> Result<(), GitPinError> {
-        let added: Vec<PathBuf> = now
-            .entries
-            .keys()
-            .filter(|path| !self.entries.contains_key(*path))
-            .cloned()
-            .collect();
-        if added.is_empty() {
-            return Ok(());
-        }
-        let allowed = self.allowed_new_worktrees(now, &added)?;
-        for path in &added {
-            if allowed.iter().any(|prefix| path.starts_with(prefix))
-                || self.is_new_worktrees_container(path, &added)
-                || self.is_new_worktree_root_with_files(path, &added)
-            {
-                continue;
-            }
-            return Err(GitPinError::DirectionChanged { path: path.clone() });
-        }
-        Ok(())
-    }
-
-    fn is_new_worktrees_container(&self, path: &Path, added: &[PathBuf]) -> bool {
-        path.file_name() == Some(OsStr::new("worktrees"))
-            && added
-                .iter()
-                .any(|other| other.starts_with(path) && other != path)
-    }
-
-    fn is_new_worktree_root_with_files(&self, path: &Path, added: &[PathBuf]) -> bool {
-        let Some(parent) = path.parent() else {
-            return false;
-        };
-        if parent.file_name() != Some(OsStr::new("worktrees")) {
-            return false;
-        }
-        added.iter().any(|other| {
-            other.parent() == Some(path)
-                && matches!(other.file_name(), Some(name) if name == "commondir" || name == "gitdir")
-        })
-    }
-
-    fn allowed_new_worktrees(
-        &self,
-        now: &Self,
-        added: &[PathBuf],
-    ) -> Result<Vec<PathBuf>, GitPinError> {
-        let mut candidates: BTreeSet<PathBuf> = BTreeSet::new();
-        for path in added {
-            for root in &self.roots {
-                let Ok(rel) = path.strip_prefix(root) else {
-                    continue;
-                };
-                let components: Vec<_> = rel.components().collect();
-                if components.len() >= 2
-                    && components[0] == std::path::Component::Normal(OsStr::new("worktrees"))
-                {
-                    let prefix: PathBuf = components[..2].iter().collect();
-                    candidates.insert(root.join(prefix));
-                }
-            }
-        }
-        let mut allowed = Vec::new();
-        for admin in candidates {
-            if !self.is_back_pointing_worktree(now, &admin)? {
-                continue;
-            }
-            let all_allowed = added
-                .iter()
-                .filter(|path| path.starts_with(&admin))
-                .all(|path| {
-                    path == &admin
-                        || path.parent() == Some(admin.as_path())
-                            && matches!(
-                                path.file_name(),
-                                Some(name) if name == "commondir" || name == "gitdir"
-                            )
-                });
-            if all_allowed {
-                allowed.push(admin);
-            }
-        }
-        Ok(allowed)
-    }
-
-    fn is_back_pointing_worktree(&self, now: &Self, admin: &Path) -> Result<bool, GitPinError> {
-        let commondir_path = admin.join("commondir");
-        let gitdir_path = admin.join("gitdir");
-        if !matches!(
-            now.entries.get(&commondir_path),
-            Some(DirectionEntry::Regular { .. })
-        ) || !matches!(
-            now.entries.get(&gitdir_path),
-            Some(DirectionEntry::Regular { .. })
-        ) {
-            return Ok(false);
-        }
-        let Some(common) = read_small_line(&commondir_path)? else {
-            return Ok(false);
-        };
-        let common_target = NextStepFile::Commondir.target(&commondir_path, &common);
-        let Ok(common_target) = std::fs::canonicalize(common_target) else {
-            return Ok(false);
-        };
-        if !self
-            .roots
-            .iter()
-            .any(|root| std::fs::canonicalize(root).is_ok_and(|root| root == common_target))
-        {
-            return Ok(false);
-        }
-        let Some(gitdir) = read_small_line(&gitdir_path)? else {
-            return Ok(false);
-        };
-        let gitfile = NextStepFile::AdminGitdir.target(&gitdir_path, &gitdir);
-        let Some(bytes) = read_small_file(&gitfile)? else {
-            return Ok(false);
-        };
-        let Some(target) = gitfile_target(&gitfile, &bytes) else {
-            return Ok(false);
-        };
-        Ok(std::fs::canonicalize(target)
-            .is_ok_and(|target| std::fs::canonicalize(admin).is_ok_and(|admin| target == admin)))
-    }
-
-    fn verify_gitlinks(&self, now: &Self) -> Result<(), GitPinError> {
-        let Some(watch) = &self.worktree else {
-            return Ok(());
-        };
-        let Some(now_watch) = &now.worktree else {
-            return Ok(());
-        };
-        // A changed object id for an unchanged nested entry is ordinary
-        // submodule work. Only membership in the gitlink set matters.
-        for path in self.gitlinks.symmetric_difference(&now.gitlinks) {
-            if enters_nested_git(watch, now_watch, path) {
-                return Err(GitPinError::DirectionChanged {
-                    path: watch.worktree.join(OsStr::from_bytes(path)),
-                });
-            }
-        }
-        Ok(())
+    pub(super) fn budgets_snapshot(&self) -> budget::Budgets {
+        self.budgets.clone()
     }
 }
 
-/// Whether Git would enter a nested repository at this gitlink path: its
-/// directory holds a nested `.git` entry now or at arm. A gitlink whose
-/// directory holds no `.git` entry cannot run a program or read a repository's
-/// configuration, so ordinary commits that bump or add one (as the delta suite
-/// does for a bare gitlink) are not direction changes.
-fn enters_nested_git(arm: &WorktreeWatch, now: &WorktreeWatch, path: &[u8]) -> bool {
-    let entry = arm.worktree.join(OsStr::from_bytes(path)).join(".git");
-    arm.nested_git.contains(&entry) || now.nested_git.contains(&entry)
+fn decide_arm(
+    observer: &Observer<'_>,
+    plan: &config_record::ConfigPlan,
+) -> Result<(), GitPinError> {
+    decide_walk_candidates(observer)?;
+    decide_route_candidates(observer, plan)?;
+    if let Some(path) = plan.worktree_enabled.iter().min() {
+        return Err(GitPinError::WorktreeConfigEnabled {
+            path: refusal_path(path)?,
+        });
+    }
+    Ok(())
 }
 
-fn dedup_roots(roots: &[&Path]) -> Vec<PathBuf> {
-    let mut unique: Vec<PathBuf> = roots.iter().map(|root| root.to_path_buf()).collect();
-    unique.sort_by_key(|path| path.components().count());
-    unique.dedup();
-    let mut kept: Vec<PathBuf> = Vec::new();
-    for root in unique {
-        if kept.iter().any(|outer| root.starts_with(outer)) {
-            continue;
+fn check_operated_step2(
+    git: &GitEnvironment,
+    trust: GitPinTrust,
+    entry: &Path,
+    common_dir: &Path,
+    observed: &super::env::ObservedEnv<'_>,
+) -> Result<(), GitPinError> {
+    let routes = super::ask::Routes {
+        git,
+        observed,
+        entry,
+        trust,
+    };
+    routes.check_operated(common_dir)
+}
+
+type WalkedScope = (
+    Vec<RegionArm>,
+    BTreeSet<PathBuf>,
+    BTreeSet<PathBuf>,
+    BTreeSet<Vec<u8>>,
+);
+
+fn walk_worktree(
+    observer: &mut Observer<'_>,
+    paths: &PinPaths,
+    git: &GitEnvironment,
+    trust: GitPinTrust,
+) -> Result<WalkedScope, GitPinError> {
+    let Some(top) = &paths.top else {
+        return Ok((
+            Vec::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        ));
+    };
+    let ctx = WalkContext {
+        git: git.clone(),
+        trust,
+        operated_top: top.clone(),
+        operated_git: paths.git.clone(),
+        operated_common: paths.common.clone(),
+    };
+    let walked = walk::walk_arm(observer, &ctx)?;
+    Ok((
+        walked.regions,
+        walked.scope,
+        walked.nested_entries,
+        walked.gitlinks,
+    ))
+}
+
+fn decide_walk_candidates(observer: &Observer<'_>) -> Result<(), GitPinError> {
+    if let Some(path) = observer.invalid_nested.iter().min() {
+        return Err(ArmRefusal::InvalidNestedEntry {
+            path: refusal_path(path)?,
         }
-        kept.push(root);
+        .into());
     }
-    kept
+    if let Some(path) = observer.alias_candidates.iter().min() {
+        return Err(ArmRefusal::DotGitAlias {
+            path: refusal_path(path)?,
+        }
+        .into());
+    }
+    if let Some(path) = observer.bare_candidates.iter().min() {
+        return Err(ArmRefusal::BareRepository {
+            path: refusal_path(path)?,
+        }
+        .into());
+    }
+    if let Some(path) = observer.symlink_refusals.iter().min() {
+        return Err(ArmRefusal::EscapingLink {
+            path: refusal_path(path)?,
+        }
+        .into());
+    }
+    if let Some(path) = observer.nested_worktree.iter().min() {
+        return Err(ArmRefusal::NestedWorktree {
+            path: refusal_path(path)?,
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn decide_route_candidates(
+    observer: &Observer<'_>,
+    plan: &config_record::ConfigPlan,
+) -> Result<(), GitPinError> {
+    let mut file_refusals: Vec<(CanonicalPath, super::refusal::RouteCause)> = Vec::new();
+    for (path, entry) in &observer.template_refusals {
+        file_refusals.push((
+            refusal_path(path)?,
+            super::refusal::RouteCause::TemplateEntry(*entry),
+        ));
+    }
+    for refusal in &plan.unsupported {
+        if let super::refusal::RouteOrigin::File(path) = &refusal.origin {
+            file_refusals.push((path.clone(), refusal.cause.clone()));
+        }
+    }
+    file_refusals.sort_by(|left, right| left.0.cmp(&right.0));
+    if let Some((path, cause)) = file_refusals.into_iter().next() {
+        return Err(ArmRefusal::UnsupportedRoute {
+            origin: super::refusal::RouteOrigin::File(path),
+            cause,
+        }
+        .into());
+    }
+    for refusal in &plan.unsupported {
+        if let super::refusal::RouteOrigin::Command(_) = &refusal.origin {
+            return Err(ArmRefusal::UnsupportedRoute {
+                origin: refusal.origin.clone(),
+                cause: refusal.cause.clone(),
+            }
+            .into());
+        }
+    }
+    Ok(())
 }

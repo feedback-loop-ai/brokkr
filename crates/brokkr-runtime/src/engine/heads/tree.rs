@@ -402,13 +402,23 @@ fn serialize_path<S: serde::Serializer>(
 #[derive(Serialize)]
 pub(crate) struct ArmCause<'a> {
     refusal: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    precondition: Option<&'a str>,
     #[serde(flatten)]
     question: Option<QuestionEvidence<'a>>,
 }
 
 pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> String {
+    use brokkr_hands::hands::RouteOrigin;
     let (arm_refused, refusal, question) = match reason {
         ArmRefusal::InvalidNestedEntry { path } => (RefusalLocation::Path(path), 1, None),
+        ArmRefusal::DotGitAlias { path } => (RefusalLocation::Path(path), 2, None),
+        ArmRefusal::BareRepository { path } => (RefusalLocation::Path(path), 3, None),
+        ArmRefusal::NestedWorktree { path } => (RefusalLocation::Path(path), 4, None),
+        ArmRefusal::WorktreeInCheckout { path }
+        | ArmRefusal::MainWorktreeUnnamed { path }
+        | ArmRefusal::MainWorktreeConfig { path } => (RefusalLocation::Path(path), 5, None),
+        ArmRefusal::EscapingLink { path } => (RefusalLocation::Path(path), 6, None),
         ArmRefusal::Environment { variable, .. } => (
             RefusalLocation::Variable {
                 variable: variable.name(),
@@ -416,6 +426,14 @@ pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> String {
             7,
             None,
         ),
+        ArmRefusal::UnsupportedRoute { origin, .. } => {
+            let location = match origin {
+                RouteOrigin::File(path) => RefusalLocation::Path(path),
+                RouteOrigin::Command(name) => RefusalLocation::Variable { variable: name },
+            };
+            (location, 8, None)
+        }
+        ArmRefusal::MissingDestination { path } => (RefusalLocation::Path(path), 9, None),
         ArmRefusal::Question {
             repository,
             question,
@@ -433,7 +451,24 @@ pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> String {
     };
     encode(&TreeEvidence::ArmRefused {
         arm_refused,
-        cause: ArmCause { refusal, question },
+        cause: ArmCause {
+            refusal,
+            precondition: None,
+            question,
+        },
+    })
+}
+
+pub(super) fn encode_non_regular_index(path: &CanonicalPath) -> String {
+    encode(&TreeEvidence::NonRegularIndex {
+        non_regular_index: show(path.as_path().as_os_str().as_bytes()),
+    })
+}
+
+pub(super) fn encode_decision0164(path: &CanonicalPath, kind: &str) -> String {
+    encode(&TreeEvidence::Decision0164 {
+        arm_refused: RefusalLocation::Path(path),
+        decision0164: kind,
     })
 }
 
@@ -467,6 +502,13 @@ pub(crate) enum TreeEvidence<'a> {
     },
     DirectionManifestTooLarge {
         direction_manifest_too_large: String,
+    },
+    NonRegularIndex {
+        non_regular_index: String,
+    },
+    Decision0164 {
+        arm_refused: RefusalLocation<'a>,
+        decision0164: &'a str,
     },
 }
 

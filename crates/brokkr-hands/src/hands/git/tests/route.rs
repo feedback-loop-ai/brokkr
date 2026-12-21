@@ -108,4 +108,35 @@ fn file_values_start_beside_the_spelled_link() {
         assert_eq!(kind.target(&link, &line), base.join("next"), "{kind:?}");
         assert_eq!(kind.target(&link, b"/absolute"), Path::new("/absolute"));
     }
+    // Alternates resolve from the object directory holding info/.
+    let objects = root.join("objects");
+    std::fs::create_dir_all(objects.join("info")).unwrap();
+    let alternates = objects.join("info/alternates");
+    symlink("../../value", &alternates).unwrap();
+    let (resolved, _) = destination(&alternates).unwrap().unwrap();
+    let line = read_small_line(&resolved).unwrap().unwrap();
+    assert_eq!(
+        NextStepFile::Alternates.target(&alternates, &line),
+        objects.join("next")
+    );
+    // Include and Worktree use the directory of the path Git opened, even
+    // when the file itself is a link.
+    let modules = root.join(".git/modules");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let store = root.join("store/x/modules");
+    std::fs::create_dir_all(store.join("lib")).unwrap();
+    symlink("../store/x/modules", &modules).unwrap();
+    std::fs::write(store.join("lib/config"), "[core]\n").unwrap();
+    let canonical_git = std::fs::canonicalize(modules.join("lib")).unwrap();
+    let read_by = canonical_git.join("config");
+    assert_eq!(
+        NextStepFile::Worktree.target(&read_by, b"../../../lib"),
+        root.join("store/x/modules/lib/../../../lib")
+    );
+    let include = base.join("include.cfg");
+    symlink("../value", &include).unwrap();
+    assert_eq!(
+        NextStepFile::Include.target(&include, b"../next"),
+        base.join("../next")
+    );
 }

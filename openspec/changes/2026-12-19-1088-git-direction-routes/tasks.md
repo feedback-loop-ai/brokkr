@@ -157,7 +157,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
 ## 2. Paths, routes, refusals, Git's environment and Git's questions (in progress) (checks: `cargo test -p brokkr-hands --lib -- hands::git::route hands::git::refusal hands::git::env hands::git::ask hands::git::tests::git_behaviour` green; each new test's mutation recorded; every new type has a production consumer in the group that adds it, Q97)
 
-- [ ] 2.1 Add `hands/git/route.rs` (DD2) and `hands/git/refusal.rs`, consumed in this task by `GitPins::resolve`, the direction walker and the nested walk (Migration Plan, step 2; Q97).
+- [x] 2.1 Add `hands/git/route.rs` (DD2) and `hands/git/refusal.rs`, consumed in this task by `GitPins::resolve`, the direction walker and the nested walk (Migration Plan, step 2; Q97).
   - **`CanonicalPath`**, with one constructor, `CanonicalPath::of`, that implements D8's four forms:
     - an existing object;
     - a symlink, as its canonical parent joined with its name;
@@ -180,7 +180,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
   Serves: CC12, CC10, CC1, CL1, CC2.
   - Evidence 2.1 (partial): `cargo test --locked --offline -p brokkr-hands --lib -- hands::git --test-threads=4` under umask 022 gave 52 passed. See the six route and refusal mutations in evidence.md. `cargo check --locked --offline --workspace --all-targets` finished after updating the typed consumers. DD2 keeps missing and unreadable steps terminal in Resolution. The nested walk judges a loop at the entry as refusal 1. Other loops retain errno. The data-question producers still use Refused until 2.3.
-  - Next action: finish the three remaining NextStepFile bases and their tests with their actual readers (configuration, alternates and module core.worktree, including item 63). Q97 and ruling 6 require a production consumer. The existing readers use Gitfile, Commondir and AdminGitdir. Keep this item open until all six are exercised. The macOS assertion is pending CI.
+  - Evidence 2.1 (continued): `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::route` gave 4 passed after the compiled `NextStepFile` consumers landed in `config_record.rs` (`Include` and `Worktree`) and `direction/observe.rs` (`Alternates`). The route test exercises a symlinked configuration for `Include`, a symlinked `alternates` file behind an object directory, and a module worktree through a symlinked `modules/` at another depth. The macOS `/var` assertion remains pending CI.
 - [x] 2.2 Add `hands/git/env.rs` (DD8).
   - **`classify_env`** returns `GitEnvVar::{Location, CommandScope, Direction, NotGit, OtherGit}`. The six `DirectionVar`s are Q63's.
   - **Three environment types:** `InheritedEnv`, `ObservedEnv` and `EngineReadEnv`. Only `ObservedEnv::judge(&InheritedEnv) -> Result<ObservedEnv, ArmRefusal>` makes an `ObservedEnv`. It refuses refusal 7's location forms (relative, `.` or `..`, a newline, Q89) and every set direction variable, whatever its value. It refuses no `~`, which Git does not expand there (Q106), and of several refused variables it names the first by name (Q108). Refusal 7's variant lands here, with this producer.
@@ -386,6 +386,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 - [ ] 3.8 Commit group 3.
   - Check: `cargo fmt --all -- --check`, and clippy for `brokkr-hands`.
   - Serves: CC1, CC2, CC4, CC7, CC8, CC9.
+  - Evidence 3.8 (partial): The direction modules, `config_record.rs`, `index.rs`, scoped walk and close comparison are implemented and compile. `cargo test --locked --offline -p brokkr-hands --lib -- hands::git --test-threads=4` gave 144 passed; `cargo clippy --locked --offline --workspace --all-targets --all-features -- -D warnings` finished and `cargo fmt --all --check` gave no diff. Groups 3's exhaustive task-specific tests, new-test mutations and measurement corpus checks remain unchecked and pending.
 
 ## 4. Refusals and the arm's check against Git (checks: `cargo test -p brokkr-hands --lib -- hands::git::refusal hands::git::tests::arm_report hands::git::tests::refusals` green; every refusal's pins test matches its variant and typed location)
 
@@ -580,6 +581,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - Check: fmt, clippy for `brokkr-hands` and `brokkr-runtime`, `bash quality/ratchet.sh files`, and `workspace/tests.rs` not grown.
   - Regenerate `quality/public-api/brokkr-hands.txt` after the pin and box API edits or mark its regeneration pending under 11.4 (Q140).
   - Serves: BX1 to BX8, MS7.
+  - Evidence (partial local work): `route.rs` gained the remaining `NextStepFile` bases; `pins.rs` refuses an operated or nearer bare shape with refusal 3; `namespace/workspace.rs` runs decision 0164's checks before the private branch, removes nested binds and emits hooks tmpfs only on a real directory; `engine` parks a refused effect before start with `GATE-CHANGED-TREE` evidence and settles a refused step or re-arm through `append_gate_defect`. `cargo test --locked --offline -p brokkr-runtime --lib -- engine::gate_head_tests engine::worktree::tests engine::heads::direction_tests --test-threads=4` gave 69 passed. The remaining group 4-6 tests, boxed Linux checks, mutations and API snapshot updates remain open.
 
 ## 7. Measurement: corpus expectations, ordinary work, census and sweep (checks: `cargo test -p brokkr-hands --lib -- hands::git::tests` green on this host; record any available local measurements separately from the required CI census and sweep)
 

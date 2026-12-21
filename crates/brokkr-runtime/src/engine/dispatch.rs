@@ -275,6 +275,10 @@ impl Engine {
                 return self.record_attempt_setup_failure(at, &err.to_string());
             }
             self.arm_observation(&at.body, gate_effect, protected, container_ro);
+            if let Some(error) = self.take_effect_refusal() {
+                self.settle_refused_arm(at.effect_id, Some(at.attempt_id.to_string()), &error)?;
+                return Ok(());
+            }
             if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Effect) {
                 return self.abort_gate_read_ids(at.effect_id, at.attempt_id, &refusal.to_string());
             }
@@ -397,6 +401,11 @@ impl Engine {
             // A crash between the durable start and spawn recovers the
             // attempt as indeterminate.
             self.arm_observation(&at.body, gate_effect, protected, container_ro && !defer_ro);
+            if let Some(error) = self.take_effect_refusal() {
+                self.spans.abandon();
+                self.park_refused_arm(&error)?;
+                return Ok(None);
+            }
         }
         if !self.start_admitted(started, at.attempt_id, &launched)? {
             return Ok(None);

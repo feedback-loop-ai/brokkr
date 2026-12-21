@@ -25,7 +25,7 @@ pub enum AnswerShape {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ListedScope {
+pub(in crate::hands) enum ListedScope {
     System,
     Global,
     Local,
@@ -34,7 +34,7 @@ pub(super) enum ListedScope {
 }
 
 impl ListedScope {
-    fn parse(bytes: &[u8]) -> Result<Self, AnswerShape> {
+    pub(in crate::hands) fn parse(bytes: &[u8]) -> Result<Self, AnswerShape> {
         match bytes {
             b"system" => Ok(Self::System),
             b"global" => Ok(Self::Global),
@@ -47,13 +47,13 @@ impl ListedScope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ConfigValue {
+pub(in crate::hands) enum ConfigValue {
     Bare,
     Explicit(Vec<u8>),
 }
 
 impl ConfigValue {
-    fn is_git_bool_enabled(&self) -> bool {
+    pub(in crate::hands) fn is_git_bool_enabled(&self) -> bool {
         match self {
             Self::Bare => true,
             Self::Explicit(value) => {
@@ -68,7 +68,7 @@ impl ConfigValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ConfigOrigin {
+pub(in crate::hands) enum ConfigOrigin {
     File(SpelledPath),
     CommandLine,
 }
@@ -91,7 +91,7 @@ impl ConfigOrigin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ConfigSource {
+pub(in crate::hands) enum ConfigSource {
     File,
     Guard(ListedScope),
     Report(ListedScope, ConfigOrigin),
@@ -114,10 +114,10 @@ enum Prefix {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ConfigEntry {
-    pub(super) source: ConfigSource,
-    pub(super) key: Vec<u8>,
-    pub(super) value: ConfigValue,
+pub(in crate::hands) struct ConfigEntry {
+    pub(in crate::hands) source: ConfigSource,
+    pub(in crate::hands) key: Vec<u8>,
+    pub(in crate::hands) value: ConfigValue,
 }
 
 impl ConfigEntry {
@@ -143,6 +143,10 @@ impl ConfigEntry {
 pub struct ConfigListing(pub(super) Vec<ConfigEntry>);
 
 impl ConfigListing {
+    pub(in crate::hands) fn entries(&self) -> &[ConfigEntry] {
+        &self.0
+    }
+
     pub fn guard(bytes: &[u8]) -> Result<Self, AnswerShape> {
         Self::parse(bytes, Listing::Guard)
     }
@@ -226,7 +230,7 @@ fn records(bytes: &[u8]) -> impl Iterator<Item = Result<&[u8], AnswerShape>> {
     })
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IndexStage {
     pub gitlinks: BTreeSet<Vec<u8>>,
     pub(super) tracked: BTreeSet<Vec<u8>>,
@@ -276,7 +280,7 @@ fn valid_header(mode: &[u8], oid: &[u8], number: &[u8]) -> bool {
         && matches!(number, [b'0'..=b'3'])
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Ignored(pub(super) BTreeSet<Vec<u8>>);
 
 impl Ignored {
@@ -383,7 +387,7 @@ impl CountObjects {
     }
 }
 
-fn unquote(bytes: &[u8]) -> Result<Vec<u8>, AnswerShape> {
+pub(in crate::hands) fn unquote(bytes: &[u8]) -> Result<Vec<u8>, AnswerShape> {
     let Some(quoted) = bytes.strip_prefix(b"\"") else {
         return Ok(bytes.to_vec());
     };

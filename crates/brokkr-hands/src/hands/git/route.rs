@@ -13,14 +13,14 @@ use super::direction::DIRECTION_FILE_BYTE_LIMIT;
 use super::GitPinError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SpelledPath(OsString);
+pub(in crate::hands) struct SpelledPath(OsString);
 
 impl SpelledPath {
-    pub(super) fn observed(path: &Path) -> Self {
+    pub(in crate::hands) fn observed(path: &Path) -> Self {
         Self(path.as_os_str().to_owned())
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(in crate::hands) fn path(&self) -> &Path {
         Path::new(&self.0)
     }
 }
@@ -28,21 +28,29 @@ impl SpelledPath {
 /// Git resolves each value from the file's spelling before any link
 /// at that name. Absolute values replace the base in Path::join.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum NextStepFile {
+pub(in crate::hands) enum NextStepFile {
     Gitfile,
     Commondir,
     AdminGitdir,
+    Include,
+    Alternates,
+    Worktree,
 }
 
 impl NextStepFile {
-    fn base(self, read_by: &SpelledPath) -> &Path {
+    pub(in crate::hands) fn base(self, read_by: &SpelledPath) -> &Path {
         let path = read_by.path();
         match self {
-            Self::Gitfile | Self::Commondir | Self::AdminGitdir => path.parent().unwrap_or(path),
+            Self::Gitfile
+            | Self::Commondir
+            | Self::AdminGitdir
+            | Self::Include
+            | Self::Worktree => path.parent().unwrap_or(path),
+            Self::Alternates => path.parent().and_then(Path::parent).unwrap_or(path),
         }
     }
 
-    pub(super) fn target(self, read_by: &Path, value: &[u8]) -> PathBuf {
+    pub(in crate::hands) fn target(self, read_by: &Path, value: &[u8]) -> PathBuf {
         self.base(&SpelledPath::observed(read_by))
             .join(OsStr::from_bytes(value))
     }
@@ -89,7 +97,7 @@ impl CanonicalPath {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum Step {
+pub(in crate::hands) enum Step {
     Dir {
         path: CanonicalPath,
         device: u64,
@@ -103,20 +111,20 @@ pub(super) enum Step {
 
 /// A missing or unreadable step is always terminal.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum Resolution {
+pub(in crate::hands) enum Resolution {
     Reached { path: CanonicalPath, kind: FileType },
     Missing(CanonicalPath),
     Unreadable(CanonicalPath),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Route {
-    pub(super) spelled: SpelledPath,
-    pub(super) steps: Vec<Step>,
-    pub(super) resolution: Resolution,
+pub(in crate::hands) struct Route {
+    pub(in crate::hands) spelled: SpelledPath,
+    pub(in crate::hands) steps: Vec<Step>,
+    pub(in crate::hands) resolution: Resolution,
 }
 
-pub(super) fn resolve(spelled: &SpelledPath) -> Result<Route, GitPinError> {
+pub(in crate::hands) fn resolve(spelled: &SpelledPath) -> Result<Route, GitPinError> {
     Walker::walk(spelled, Leaf::Follow)
 }
 
@@ -239,7 +247,7 @@ impl Walker {
     }
 }
 
-pub(super) fn entry_io(path: &Path, error: io::Error) -> GitPinError {
+pub(in crate::hands) fn entry_io(path: &Path, error: io::Error) -> GitPinError {
     match CanonicalPath::of(path) {
         Ok(location) => location.failure(error),
         Err(failure) => failure,
@@ -247,7 +255,9 @@ pub(super) fn entry_io(path: &Path, error: io::Error) -> GitPinError {
 }
 
 /// A non-configuration reader cannot accept an unreadable route.
-pub(super) fn destination(path: &Path) -> Result<Option<(PathBuf, FileType)>, GitPinError> {
+pub(in crate::hands) fn destination(
+    path: &Path,
+) -> Result<Option<(PathBuf, FileType)>, GitPinError> {
     reached(resolve(&SpelledPath::observed(path))?)
 }
 

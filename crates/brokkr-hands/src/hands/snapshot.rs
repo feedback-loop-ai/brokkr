@@ -513,26 +513,6 @@ fn walk_dir(
     walk_workspace(root, rel, extra_excludes, &mut |_, _| false, &mut visit)
 }
 
-/// Every nested `.git` entry below `workdir`, never the top-level `.git`,
-/// found through the one workspace walker. `skip_dir` is Git's own answer to
-/// whether it descends into a directory (ignored build trees).
-pub(crate) fn nested_git_paths(
-    workdir: &Path,
-    skip_dir: &mut dyn FnMut(&Path, &Path) -> bool,
-) -> Result<Vec<PathBuf>, crate::hands::GitPinError> {
-    let mut nested = Vec::new();
-    let mut visit = |child_abs: &Path, child_rel: &Path, _meta: &fs::Metadata| {
-        if child_rel.file_name() == Some(OsStr::new(".git")) {
-            nested.push(child_abs.to_path_buf());
-            return Ok(false);
-        }
-        Ok(true)
-    };
-    walk_workspace(workdir, Path::new(""), &[], skip_dir, &mut visit)?;
-    nested.sort();
-    Ok(nested)
-}
-
 fn optional_symlink_metadata(path: &Path) -> Result<Option<fs::Metadata>, SnapshotError> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),

@@ -167,6 +167,10 @@ pub(super) struct ObservedEnv<'a> {
 }
 
 impl<'a> ObservedEnv<'a> {
+    pub(in crate::hands) fn value(&self, name: &str) -> Option<&'a OsStr> {
+        self.variables.get(OsStr::new(name)).copied()
+    }
+
     pub(super) fn judge(env: &'a InheritedEnv) -> Result<Self, ArmRefusal> {
         let count = env
             .variables
