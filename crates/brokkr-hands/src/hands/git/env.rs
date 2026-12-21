@@ -152,6 +152,11 @@ impl GitEnvironment {
             .into(),
         }
     }
+
+    /// The program this environment invokes for Git.
+    pub fn program(&self) -> &OsStr {
+        &self.program
+    }
 }
 
 pub(super) struct EngineReadEnv<'a>(pub(super) &'a InheritedEnv);

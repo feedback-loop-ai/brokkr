@@ -778,4 +778,4 @@ mod candidate_binding_tests;
 
 #[cfg(test)]
 #[path = "snapshot_tests.rs"]
-mod snapshot_tests;
+pub(in crate::engine) mod snapshot_tests;

@@ -464,6 +464,8 @@ fn launch_with(
     limits: Limits,
     spawn: impl FnOnce(&mut Command) -> io::Result<Launched>,
 ) -> Ran {
+    #[cfg(any(test, feature = "test-support"))]
+    super::launch::record_attempt(&command);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

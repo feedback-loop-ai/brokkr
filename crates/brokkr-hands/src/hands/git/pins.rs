@@ -4,6 +4,7 @@
 //! the directory-pin step inside the one shared command builder in
 //! [`super::git_command_for`].
 
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -49,6 +50,9 @@ impl From<HandsBoundary> for GitPinTrust {
 /// accident.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitPins {
+    /// The Git program these pins invoke (the engine's supplied program;
+    /// `git` for ordinary readers).
+    program: OsString,
     cwd: PathBuf,
     worktree: Option<PathBuf>,
     dirs: Option<(PathBuf, PathBuf)>,
@@ -121,7 +125,7 @@ impl GitPins {
     ) -> Result<Self, GitPinError> {
         let git_observed = observed.is_some();
         let Some(expected) = expected_checkout(repo, git_observed)? else {
-            return Ok(Self::unresolved(repo, trust));
+            return Ok(Self::unresolved(repo, trust, git.program.clone()));
         };
         let routes = observed.map(|observed| Routes {
             git,
@@ -146,7 +150,12 @@ impl GitPins {
         let git_answer = ask(RouteQuestion::GitDir, "--git-dir")?;
         let common_answer = ask(RouteQuestion::CommonDir, "--git-common-dir")?;
         let (Some(git_dir), Some(common_dir)) = (&git_answer, &common_answer) else {
-            return Ok(Self::unresolved_with_ceiling(repo, ceiling, trust));
+            return Ok(Self::unresolved_with_ceiling(
+                repo,
+                ceiling,
+                trust,
+                git.program.clone(),
+            ));
         };
         if !same_canonical(git_dir, &expected.git_dir)
             || !same_canonical(common_dir, &expected.common_dir)
@@ -166,6 +175,7 @@ impl GitPins {
         };
         let dirs = (canonical_or(git_dir), canonical_or(common_dir));
         Ok(Self {
+            program: git.program.clone(),
             cwd: repo.to_path_buf(),
             worktree,
             dirs: Some(dirs),
@@ -198,6 +208,7 @@ impl GitPins {
         common_dir: &Path,
     ) -> Self {
         Self {
+            program: "git".into(),
             cwd: cwd.to_path_buf(),
             worktree: worktree.map(Path::to_path_buf),
             dirs: Some((git_dir.to_path_buf(), common_dir.to_path_buf())),
@@ -209,12 +220,18 @@ impl GitPins {
         }
     }
 
-    fn unresolved(repo: &Path, trust: GitPinTrust) -> Self {
-        Self::unresolved_with_ceiling(repo, unresolved_ceiling(repo), trust)
+    fn unresolved(repo: &Path, trust: GitPinTrust, program: OsString) -> Self {
+        Self::unresolved_with_ceiling(repo, unresolved_ceiling(repo), trust, program)
     }
 
-    fn unresolved_with_ceiling(repo: &Path, ceiling: Option<PathBuf>, trust: GitPinTrust) -> Self {
+    fn unresolved_with_ceiling(
+        repo: &Path,
+        ceiling: Option<PathBuf>,
+        trust: GitPinTrust,
+        program: OsString,
+    ) -> Self {
         Self {
+            program,
             cwd: repo.to_path_buf(),
             worktree: None,
             dirs: None,
@@ -277,6 +294,20 @@ impl GitPins {
             cwd: cwd.to_path_buf(),
             ..self.clone()
         }
+    }
+
+    /// A copy of this pin invoking `program` for Git, for a caller that
+    /// holds the engine's supplied program apart from the pin.
+    pub fn with_program(&self, program: OsString) -> Self {
+        Self {
+            program,
+            ..self.clone()
+        }
+    }
+
+    /// The Git program these pins invoke.
+    pub fn program(&self) -> &OsStr {
+        &self.program
     }
 
     /// Revalidate that the checkout's physical `.git` entry is still the
@@ -432,6 +463,7 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
     }
     refuse_commondir_entry(&canonical_repo)?;
     Ok(Some(GitPins {
+        program: "git".into(),
         cwd: repo.to_path_buf(),
         worktree: None,
         dirs: Some((canonical_repo.clone(), canonical_repo)),

@@ -68,6 +68,7 @@ fn read_private_preflights_content_filters_before_private_diff() {
     let objects_dir = git_dir.join("objects");
     let head = git_head(&repo).unwrap();
     let ctx = PrivateTreeContext {
+        program: "git".into(),
         git_dir: &git_dir,
         common_dir: &git_dir,
         work_tree: &repo,

@@ -9,7 +9,9 @@ use super::super::ask::{self, DataAnswers, Stage};
 use super::super::checkout::is_bare_shape;
 use super::super::index;
 use super::super::index::resolve_nested_git;
-use super::super::route::{resolve, CanonicalPath, SpelledPath};
+use super::super::route::{
+    destination, read_small_line, resolve, CanonicalPath, NextStepFile, SpelledPath,
+};
 use super::super::{GitEnvironment, GitPinError, GitPinTrust};
 use super::budget::BudgetOwner;
 use super::observe::{Observer, Place, RegionArm};
@@ -134,6 +136,22 @@ impl Walker<'_, '_> {
                 BudgetOwner::Repository(top.to_path_buf()),
                 Place::new(0, order, RecordClass::Component),
             )?;
+        }
+        if let Some(dirs) = resolve_nested_git(entry)? {
+            let commondir = dirs.git_dir.join("commondir");
+            let line = destination(&commondir)
+                .ok()
+                .flatten()
+                .filter(|(_, kind)| kind.is_file())
+                .and_then(|(path, _)| read_small_line(&path).ok().flatten());
+            if let Some(line) = line {
+                let target = NextStepFile::Commondir.target(&commondir, &line);
+                observer.record_spelling_route(
+                    &target,
+                    BudgetOwner::Repository(top.to_path_buf()),
+                    Place::new(0, order, RecordClass::Component),
+                )?;
+            }
         }
         Ok(())
     }

@@ -185,10 +185,17 @@ fn environment_refusal_names_the_variable_without_a_path_or_fabricated_outcome()
     use brokkr_hands::hands::corpus::Variable;
     for (case, name) in [
         (Variable::GitDir, "GIT_DIR"),
+        (Variable::EmptyDir, "GIT_DIR"),
         (Variable::WorkTree, "GIT_WORK_TREE"),
+        (Variable::CommonDir, "GIT_COMMON_DIR"),
+        (Variable::Objects, "GIT_OBJECT_DIRECTORY"),
+        (Variable::Alternates, "GIT_ALTERNATE_OBJECT_DIRECTORIES"),
         (Variable::Template, "GIT_TEMPLATE_DIR"),
         (Variable::Relative, "GIT_CONFIG_GLOBAL"),
+        (Variable::Dot, "HOME"),
+        (Variable::Parent, "HOME"),
         (Variable::Newline, "HOME"),
+        (Variable::Both, "GIT_DIR"),
     ] {
         let probe = tempfile::tempdir().unwrap();
         let marker = probe.path().join("seat-ran");
@@ -636,4 +643,488 @@ fn sequence_step_arm_refusal_after_start_settles_one_indeterminate_and_parks() {
         events.len()
     );
     drop(dir);
+}
+
+pub(super) fn request_tail(argv: &[String]) -> Vec<String> {
+    let first = argv
+        .iter()
+        .position(|arg| {
+            matches!(
+                arg.as_str(),
+                "rev-parse"
+                    | "config"
+                    | "ls-files"
+                    | "diff"
+                    | "count-objects"
+                    | "worktree"
+                    | "version"
+                    | "var"
+            )
+        })
+        .unwrap_or(argv.len());
+    argv[first..].to_vec()
+}
+
+pub(super) fn assert_attempts_started(
+    attempts: &[brokkr_hands::hands::LaunchAttempt],
+    starts: &[brokkr_hands::hands::corpus::LaunchStart],
+) {
+    let mut at = 0usize;
+    for attempt in attempts {
+        let argv: Vec<String> = attempt
+            .argv
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let found = starts[at..].iter().position(|start| {
+            start.program == attempt.program
+                && start.argv_strings() == argv
+                && attempt.cwd.as_ref().is_none_or(|cwd| start.cwd == *cwd)
+        });
+        let index = found.unwrap_or_else(|| {
+            panic!(
+                "attempt {:?} {:?} has no matching start among {:?}",
+                attempt.program,
+                request_tail(&argv),
+                starts[at..]
+                    .iter()
+                    .map(|start| request_tail(&start.argv_strings()))
+                    .collect::<Vec<_>>()
+            )
+        });
+        at += index + 1;
+    }
+}
+
+#[test]
+fn launch_recorder_clean_control_records_attempts_starts_and_gate_reads() {
+    use brokkr_hands::hands::corpus::{Launcher, Ordinary};
+    use brokkr_hands::hands::with_launch_attempts;
+
+    let mut fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let launcher = Launcher::install(&mut fixture);
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("seat-ran");
+    let (_dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::AllGate,
+        single_body(touching(&marker)),
+    );
+    let (end, attempts) = with_launch_attempts(|| engine.drive());
+    assert_eq!(end.unwrap().state.run, brokkr_core::fold::Run::Completed);
+    assert!(marker.exists(), "the clean control ran its seat");
+    let starts = launcher.decode().unwrap();
+    assert!(!attempts.is_empty(), "the arm asked its route questions");
+    assert_attempts_started(&attempts, &starts);
+
+    let tails: Vec<Vec<String>> = starts
+        .iter()
+        .map(|s| request_tail(&s.argv_strings()))
+        .collect();
+    let heads = tails
+        .iter()
+        .filter(|tail| tail.as_slice() == ["rev-parse", "HEAD"])
+        .count();
+    assert!(heads >= 2, "gate HEAD reads at start and end: {tails:?}");
+    let diffs = tails
+        .iter()
+        .filter(|tail| {
+            tail.len() > 1
+                && tail[0] == "diff"
+                && tail.contains(&"--raw".to_string())
+                && tail.contains(&"--binary".to_string())
+        })
+        .count();
+    assert!(diffs >= 2, "host tree diff reads: {tails:?}");
+    let cached = tails
+        .iter()
+        .filter(|tail| {
+            tail.len() > 1 && tail[0] == "diff" && tail.contains(&"--cached".to_string())
+        })
+        .count();
+    assert!(cached >= 2, "host tree cached diff reads: {tails:?}");
+    let flags = tails
+        .iter()
+        .filter(|tail| tail.starts_with(&["ls-files".to_string(), "-v".to_string()]))
+        .count();
+    assert!(flags >= 2, "host tree flag reads: {tails:?}");
+    let gate_read = starts
+        .iter()
+        .find(|start| request_tail(&start.argv_strings()) == ["rev-parse", "HEAD"])
+        .unwrap();
+    assert_eq!(
+        gate_read.pinned.get("GIT_COMMON_DIR").unwrap(),
+        &fixture.repo.join(".git").into_os_string()
+    );
+    let argv = gate_read.argv_strings();
+    assert!(argv.contains(&"--git-dir".to_string()));
+    assert!(argv.contains(&"--work-tree".to_string()));
+}
+
+#[test]
+fn launch_recorder_rejects_missing_truncated_and_corrupt_traces() {
+    use brokkr_hands::hands::corpus::{LaunchLogError, Launcher, Ordinary};
+    let mut fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let launcher = Launcher::install(&mut fixture);
+    assert!(matches!(launcher.decode(), Err(LaunchLogError::Missing(_))));
+    std::fs::write(&launcher.log, b"3:foo").unwrap();
+    assert!(matches!(
+        launcher.decode(),
+        Err(LaunchLogError::UnknownMagic { .. })
+    ));
+    std::fs::write(&launcher.log, b"20:forge-git-launch-v1").unwrap();
+    assert!(matches!(
+        launcher.decode(),
+        Err(LaunchLogError::Truncated { .. })
+    ));
+}
+
+#[test]
+fn missing_git_records_one_attempt_no_start_and_typed_not_started() {
+    use brokkr_hands::hands::with_launch_attempts;
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("seat-ran");
+    let (_fixture, _dir, mut engine) = fixture_engine(
+        Layout::Refusal(Refusal::MissingGit),
+        Boundary::Namespace,
+        &marker,
+    );
+    let ((events, parked_payload), attempts) = with_launch_attempts(|| park_on(&mut engine));
+    assert_refused_arm(&events, &parked_payload);
+    assert_eq!(attempts.len(), 1, "one attempted route question");
+    assert_eq!(
+        parked_payload["evidence"]["cause"]["outcome"],
+        json!({"not-started": "entity not found"})
+    );
+    assert!(!marker.exists());
+}
+
+#[derive(Clone, Copy)]
+enum RefusalWant {
+    Number(u8),
+    Decision(&'static str),
+}
+
+fn refusal_want(case: brokkr_hands::hands::corpus::Refusal) -> RefusalWant {
+    use brokkr_hands::hands::corpus::{Bare, CommandValue, Main, Refusal as Case, Setting};
+    use RefusalWant::*;
+    match case {
+        Case::Entry(_) => Number(1),
+        Case::Alias | Case::Bare(Bare::Competing) => Number(2),
+        Case::Bare(Bare::Root)
+        | Case::Bare(Bare::Below)
+        | Case::Bare(Bare::Between)
+        | Case::Bare(Bare::Walked)
+        | Case::WalkedLink
+        | Case::WalkedCommon => Number(3),
+        Case::WrongTop => Number(4),
+        Case::Main(Main::Inside) | Case::Main(Main::Separate) | Case::Main(Main::Configured) => {
+            Number(5)
+        }
+        Case::InnerGitfile | Case::InnerCommon => Number(6),
+        Case::Variable(_) => Number(7),
+        Case::Setting(Setting::IncludeUser)
+        | Case::Setting(Setting::IncludeMissingHome)
+        | Case::Setting(Setting::HooksUser)
+        | Case::Setting(Setting::HooksEmpty { effective: true }) => Number(10),
+        Case::Setting(_) | Case::Template(_) => Number(8),
+        Case::Command(_, CommandValue::OptionalHooks) => Number(8),
+        Case::Command(_, CommandValue::RelativeInclude { active: false }) => Number(8),
+        Case::Command(_, CommandValue::RelativeInclude { active: true }) => Number(10),
+        Case::FileInclude { active: false, .. } => Number(8),
+        Case::FileInclude { active: true, .. } => Number(10),
+        Case::Special(_) | Case::TruncatedIndex | Case::UnknownExtension | Case::MissingGit => {
+            Number(10)
+        }
+        Case::FifoIndex => Number(10),
+        Case::ModuleBudget => Number(11),
+        Case::Sparse { .. } | Case::NestedExtension | Case::Masked { .. } => {
+            Decision("worktree-config-enabled")
+        }
+    }
+}
+
+fn spawn_fifo_config_writer(fixture: &brokkr_hands::hands::corpus::Fixture) {
+    use std::os::unix::fs::PermissionsExt;
+    let fifo = fixture.repo.join(".git/config");
+    std::fs::set_permissions(&fifo, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::thread::spawn(move || loop {
+        use std::io::Write;
+        match std::fs::OpenOptions::new().write(true).open(&fifo) {
+            Ok(mut file) => {
+                let _ = file.write_all(b"[broken\n");
+            }
+            Err(_) => break,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    });
+}
+
+fn assert_refusal_evidence(case: brokkr_hands::hands::corpus::Refusal, parked_payload: &Value) {
+    use brokkr_hands::hands::corpus::{CommandValue, Refusal as Case};
+    let cause = &parked_payload["evidence"]["cause"];
+    match refusal_want(case) {
+        RefusalWant::Number(expected) => assert_eq!(
+            cause["refusal"], expected,
+            "{case:?}: {}",
+            parked_payload["evidence"]
+        ),
+        RefusalWant::Decision(kind) => assert_eq!(
+            cause,
+            &json!({"decision0164": kind}),
+            "{case:?}: {}",
+            parked_payload["evidence"]
+        ),
+    }
+    let arm_refused = &parked_payload["evidence"]["arm_refused"];
+    if matches!(case, Case::Variable(_)) {
+        assert_eq!(cause, &json!({"refusal": 7}), "{case:?}");
+        assert!(
+            arm_refused["variable"].is_string(),
+            "{case:?}: {}",
+            parked_payload["evidence"]
+        );
+        assert!(cause.get("question").is_none(), "{case:?}");
+        assert!(cause.get("outcome").is_none(), "{case:?}");
+    } else if matches!(
+        case,
+        Case::Command(_, CommandValue::OptionalHooks)
+            | Case::Command(_, CommandValue::RelativeInclude { active: false })
+    ) {
+        assert!(
+            arm_refused["variable"].is_string(),
+            "{case:?}: {}",
+            parked_payload["evidence"]
+        );
+    } else {
+        assert!(
+            arm_refused.is_string(),
+            "{case:?}: {}",
+            parked_payload["evidence"]
+        );
+    }
+}
+
+fn check_refusal_layout(case: brokkr_hands::hands::corpus::Refusal) {
+    use brokkr_hands::hands::corpus::{Refusal as Case, Special};
+    let layout = Layout::Refusal(case);
+    let fixture = layout.build();
+    if case == Case::Special(Special::Fifo) {
+        spawn_fifo_config_writer(&fixture);
+    }
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("seat-ran");
+    let (_dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::ContainsWork(WorkSite::seat()),
+        single_body(touching(&marker)),
+    );
+    let ((events, parked_payload), attempts) =
+        brokkr_hands::hands::with_launch_attempts(|| park_on(&mut engine));
+    assert_refused_arm(&events, &parked_payload);
+    assert_refusal_evidence(case, &parked_payload);
+    if case == Case::MissingGit {
+        assert_eq!(attempts.len(), 1, "one attempted route question");
+    }
+    assert!(!marker.exists(), "{case:?}: no seat body launched");
+}
+
+#[test]
+fn every_refusal_layout_parks_before_start_with_its_typed_cause() {
+    let mut seen = 0usize;
+    for &layout in Layout::ALL {
+        let Layout::Refusal(case) = layout else {
+            continue;
+        };
+        seen += 1;
+        check_refusal_layout(case);
+    }
+    assert_eq!(
+        seen,
+        Layout::ALL
+            .iter()
+            .filter(|layout| matches!(layout, Layout::Refusal(_)))
+            .count()
+    );
+}
+
+#[test]
+fn a_git_directory_removed_between_the_arms_two_route_questions_refuses_typed() {
+    use brokkr_hands::hands::GitEnvironment;
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = Layout::Ordinary(brokkr_hands::hands::corpus::Ordinary::Plain).build();
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+    let script = fixture.root.join("remove-dot-git");
+    let dot_git = fixture.repo.join(".git");
+    let text = format!(
+        "#!/bin/sh\ncase \" $* \" in\n  *\" --absolute-git-dir \"*)\n    '{real}' \"$@\"; rc=$?\n    /bin/rm -rf '{}'\n    exit $rc;;\n  *) exec '{real}' \"$@\";;\nesac\n",
+        dot_git.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.program = script;
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("seat-ran");
+    let (_dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::ContainsWork(WorkSite::seat()),
+        single_body(touching(&marker)),
+    );
+    let (events, parked_payload) = park_on(&mut engine);
+    assert_refused_arm(&events, &parked_payload);
+    let cause = &parked_payload["evidence"]["cause"];
+    assert_eq!(cause["refusal"], 10);
+    assert_eq!(cause["question"], "common-dir");
+    assert_eq!(cause["outcome"], json!({"failed": {"code": 128}}));
+    assert_eq!(
+        parked_payload["evidence"]["arm_refused"],
+        canonical(&fixture.repo)
+    );
+    assert!(!fixture.repo.join(".git").exists());
+    assert!(!marker.exists());
+    let _ = GitEnvironment::capture();
+}
+
+fn second_arm_wrapper(
+    fixture: &mut brokkr_hands::hands::corpus::Fixture,
+    probe: &Path,
+    refuse: i32,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+    let ref_path = fixture.repo.join(".git/refs/heads/main");
+    let initial_ref = std::fs::read_to_string(&ref_path).unwrap_or_default();
+    let wrapper = probe.join("git-second-arm");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in\n  *\" --absolute-git-dir \"*)\n    current=\"\"\n    if [ -f '{}' ]; then read current < '{}'; fi\n    if [ {refuse} -gt 0 ] && [ \"$current\" != '{}' ]; then\n      echo 'fatal: second arm refused' >&2\n      exit 128\n    fi;;\nesac\nexec '{}' \"$@\"\n",
+        ref_path.display(),
+        ref_path.display(),
+        initial_ref.trim(),
+        real
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.program = wrapper;
+}
+
+fn assert_refused_verify_snapshot(engine: &mut Engine, marker: &Path) {
+    assert!(!marker.exists(), "a refused second arm launches no body");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let count = |kind: EventType| {
+        events
+            .iter()
+            .filter(|event| event.event_type == kind)
+            .count()
+    };
+    assert_eq!(
+        count(EventType::EffectStarted),
+        1,
+        "one durable attempt start"
+    );
+    assert_eq!(count(EventType::EffectIndeterminate), 1, "one settlement");
+    assert_eq!(count(EventType::EffectSucceeded), 0, "no success");
+    assert_eq!(count(EventType::RunParked), 1, "one ruled park");
+    let terminal = events
+        .iter()
+        .find(|event| event.event_type == EventType::EffectIndeterminate)
+        .unwrap();
+    let parked = events
+        .iter()
+        .find(|event| event.event_type == EventType::RunParked)
+        .unwrap();
+    assert_eq!(parked.payload["reason"], "GATE-CHANGED-TREE");
+    let reason = terminal.payload["reason"].as_str().unwrap();
+    let compact = reason.strip_prefix("GATE-CHANGED-TREE ").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(compact).unwrap(),
+        parked.payload["evidence"]
+    );
+    assert_eq!(
+        parked.payload["evidence"]["cause"],
+        json!({
+            "refusal": 10,
+            "question": "git-dir",
+            "outcome": {"failed": {"code": 128}},
+            "diagnostic": "fatal: second arm refused",
+        })
+    );
+    let replay = engine.drive().unwrap();
+    assert_eq!(
+        replay.state.run.park_reason(),
+        Some(&ParkReason::GateChangedTree)
+    );
+    assert_eq!(
+        engine.store.load(&engine.run_id).unwrap().len(),
+        events.len()
+    );
+}
+
+fn verify_snapshot_case(refuse_second: bool) {
+    use brokkr_hands::hands::GitEnvironment;
+    let refuse = if refuse_second { 1 } else { 0 };
+    let mut fixture = Layout::Ordinary(brokkr_hands::hands::corpus::Ordinary::Plain).build();
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("verify-body-ran");
+    std::fs::write(fixture.repo.join("src/one"), b"delivered\n").unwrap();
+    second_arm_wrapper(&mut fixture, probe.path(), refuse);
+    let bundle_dir = probe.path().join("bundle");
+    std::fs::create_dir_all(&bundle_dir).unwrap();
+    let verify_body = format!("printf x >> '{}'", marker.display());
+    let bundle = crate::engine::decide::snapshot_tests::compile_verify_bundle(
+        &bundle_dir,
+        &verify_body,
+        Some(json!({"ignore": []})),
+    );
+    let mut engine = crate::engine::decide::snapshot_tests::start_engine(
+        bundle,
+        &probe.path().join("forge.db"),
+        &fixture.repo,
+    );
+    engine.trees = TreeReads::Git {
+        trust: GitTrust::Ownership,
+        git: GitEnvironment::from(&fixture),
+    };
+    let (end, attempts) = brokkr_hands::hands::with_launch_attempts(|| engine.drive());
+    let end = end.unwrap();
+    let arms = attempts
+        .iter()
+        .filter(|attempt| {
+            attempt
+                .argv
+                .last()
+                .is_some_and(|arg| arg == "--absolute-git-dir")
+        })
+        .count();
+    if !refuse_second {
+        assert!(arms >= 2, "the successful control re-armed");
+        assert_eq!(
+            std::fs::read(&marker).unwrap(),
+            b"x",
+            "verify body ran once"
+        );
+        return;
+    }
+    assert_eq!(arms, 2, "the refused attempt armed exactly twice");
+    assert_refused_verify_snapshot(&mut engine, &marker);
+    assert_eq!(
+        end.state.run.park_reason(),
+        Some(&ParkReason::GateChangedTree)
+    );
+}
+
+#[test]
+fn verify_snapshot_rearms_and_settles_a_refused_second_arm_once() {
+    verify_snapshot_case(true);
+    verify_snapshot_case(false);
 }
