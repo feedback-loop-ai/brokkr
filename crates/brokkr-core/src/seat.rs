@@ -257,6 +257,9 @@ pub const AGY_TRANSCRIPT_KIND: &str = "agy-conversation";
 /// Recorded transcript and root kind declared by pi's adapter.
 pub const PI_TRANSCRIPT_KIND: &str = "pi-session";
 
+/// Recorded transcript and root kind declared by Mistral Vibe's adapter.
+pub const VIBE_TRANSCRIPT_KIND: &str = "vibe-session";
+
 /// The measured pi session-id syntax, bounded by the seat record.
 pub fn is_pi_session_id(id: &str) -> bool {
     let bytes = id.as_bytes();

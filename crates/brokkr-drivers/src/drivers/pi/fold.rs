@@ -699,6 +699,7 @@ impl<'a> Fold<'a> {
             exit_code,
             session_meta,
             notes: String::new(),
+            failure_diagnostic: String::new(),
             stderr: turn
                 .captured
                 .evidence(|raw| plain_evidence(raw, &self.secrets.current())),

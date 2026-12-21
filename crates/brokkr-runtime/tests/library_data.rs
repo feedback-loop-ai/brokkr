@@ -675,6 +675,7 @@ fn every_alias_is_hired_or_catalogued() {
         .chain(examples.adapter("muse"))
         .chain(examples.adapter("opencode"))
         .chain(examples.adapter("grok"))
+        .chain(examples.adapter("vibe"))
         .map(|adapter| {
             let aliases = adapter
                 .models

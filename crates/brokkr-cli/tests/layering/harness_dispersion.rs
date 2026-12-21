@@ -81,6 +81,7 @@ fn adapter_variant_name(kind: AdapterKind) -> &'static str {
         AdapterKind::Pi => "Pi",
         AdapterKind::Grok => "Grok",
         AdapterKind::Muse => "Muse",
+        AdapterKind::Vibe => "Vibe",
     }
 }
 
@@ -129,6 +130,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
             "literal \"agy-conversation\"",
             "literal \"opencode-session\"",
             "literal \"pi-session\"",
+            "literal \"vibe-session\"",
         ],
     ),
     (

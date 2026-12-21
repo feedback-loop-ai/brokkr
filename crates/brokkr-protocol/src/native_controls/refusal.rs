@@ -260,6 +260,9 @@ pub enum RebuildRefusal {
     /// Muse composes its whole command in the driver.
     #[error("a muse command, which no modelled grammar reads back")]
     UnmodelledMuse,
+    /// Mistral Vibe composes its whole command in the driver.
+    #[error("a vibe command, which no modelled grammar reads back")]
+    UnmodelledVibe,
 }
 
 #[cfg(test)]

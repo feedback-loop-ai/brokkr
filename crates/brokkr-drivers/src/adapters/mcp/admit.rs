@@ -92,7 +92,8 @@ pub(super) fn admit(
             | ServingShape::Agy
             | ServingShape::Pi
             | ServingShape::Grok
-            | ServingShape::Muse,
+            | ServingShape::Muse
+            | ServingShape::Vibe,
         ) => Ok(()),
         None => Err(unmeasured()),
     }

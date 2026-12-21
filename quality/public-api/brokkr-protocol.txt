@@ -13,6 +13,7 @@ pub brokkr_protocol::adapter_data::AdapterKind::Muse
 pub brokkr_protocol::adapter_data::AdapterKind::Opencode
 pub brokkr_protocol::adapter_data::AdapterKind::Pi
 pub brokkr_protocol::adapter_data::AdapterKind::Qoder
+pub brokkr_protocol::adapter_data::AdapterKind::Vibe
 impl brokkr_protocol::adapter_data::AdapterKind
 pub const brokkr_protocol::adapter_data::AdapterKind::ALL: &[Self]
 pub fn brokkr_protocol::adapter_data::AdapterKind::binary_flag(self) -> core::option::Option<&'static str>
@@ -134,6 +135,7 @@ pub brokkr_protocol::adapter_data::ServingShape::Muse
 pub brokkr_protocol::adapter_data::ServingShape::Opencode
 pub brokkr_protocol::adapter_data::ServingShape::Pi
 pub brokkr_protocol::adapter_data::ServingShape::Qoder
+pub brokkr_protocol::adapter_data::ServingShape::Vibe
 impl brokkr_protocol::adapter_data::ServingShape
 pub fn brokkr_protocol::adapter_data::ServingShape::of(&str) -> core::option::Option<brokkr_protocol::adapter_data::ServingShape>
 pub enum brokkr_protocol::adapter_data::StrictCause
@@ -164,6 +166,7 @@ pub brokkr_protocol::adapter_data::TranscriptKind::DshSession
 pub brokkr_protocol::adapter_data::TranscriptKind::None
 pub brokkr_protocol::adapter_data::TranscriptKind::OpencodeSession
 pub brokkr_protocol::adapter_data::TranscriptKind::PiSession
+pub brokkr_protocol::adapter_data::TranscriptKind::VibeSession
 impl brokkr_protocol::adapter_data::TranscriptKind
 pub const fn brokkr_protocol::adapter_data::TranscriptKind::label(self) -> &'static str
 pub enum brokkr_protocol::adapter_data::V7RejoinPolicy
@@ -854,6 +857,7 @@ pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledMuse
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledOpencode
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledPi
 pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledQoder
+pub brokkr_protocol::native_controls::RebuildRefusal::UnmodelledVibe
 pub enum brokkr_protocol::native_controls::SandboxIntent
 pub brokkr_protocol::native_controls::SandboxIntent::DangerFullAccess
 pub brokkr_protocol::native_controls::SandboxIntent::ReadOnly
@@ -1356,6 +1360,7 @@ pub brokkr_protocol::DeclaredTranscriptKind::AgyConversation
 pub brokkr_protocol::DeclaredTranscriptKind::OpencodeSession
 pub brokkr_protocol::DeclaredTranscriptKind::Other(alloc::string::String)
 pub brokkr_protocol::DeclaredTranscriptKind::PiSession
+pub brokkr_protocol::DeclaredTranscriptKind::VibeSession
 impl brokkr_protocol::DeclaredTranscriptKind
 pub fn brokkr_protocol::DeclaredTranscriptKind::is_agy_conversation(&self) -> bool
 pub fn brokkr_protocol::DeclaredTranscriptKind::parse(&str) -> core::result::Result<Self, brokkr_protocol::InvalidDeclaredTranscriptKind>

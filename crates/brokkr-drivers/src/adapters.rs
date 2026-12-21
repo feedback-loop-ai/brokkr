@@ -62,6 +62,7 @@ pub(crate) mod qoder;
 #[cfg(all(test, target_os = "linux"))]
 mod reaper_tests;
 pub(crate) mod refusal;
+pub(crate) mod vibe;
 use refusal::masked_refusal;
 mod result_artifact;
 mod result_record;
@@ -393,9 +394,14 @@ pub(crate) struct Invocation {
     pub(crate) exit_code: i32,
     pub(crate) session_meta: Map<String, Value>,
     /// A dialect check's notes, which exec builds from its validator's
-    /// masked bytes (`crate::drivers::exec::dialect_notes`); empty for every
+    /// masked bytes (`crate::drivers::exec::dialect_notes`). Empty for every
     /// model harness, which has none.
     pub(crate) notes: String,
+    /// A model provider's bounded, masked diagnostic for a failed turn,
+    /// appended to the failed result's error so distinct provider outcomes
+    /// stay distinguishable. Empty when there is none; dialect notes never
+    /// travel here (#1199 keeps validator bytes out of a failed reason).
+    pub(crate) failure_diagnostic: String,
     pub(crate) stderr: String,
     pub(crate) state: Option<String>,
     /// A provider refusal the harness recorded BEFORE its first turn
@@ -3189,6 +3195,7 @@ fn finish_dsh(
             exit_code,
             session_meta: session_meta.clone(),
             notes: String::new(),
+            failure_diagnostic: String::new(),
             stderr,
             state: None,
             refusal,
@@ -3952,6 +3959,7 @@ fn run_seat_with(
         exit_code,
         mut session_meta,
         notes,
+        failure_diagnostic,
         stderr,
         state,
         refusal,
@@ -4120,16 +4128,18 @@ fn run_seat_with(
 
     if exit_code != 0 {
         let cleanup = scrub_staged_result(kind, &secrets, result_path);
+        let base = if failure_diagnostic.is_empty() {
+            format!("agent CLI exited {exit_code}")
+        } else {
+            format!("agent CLI exited {exit_code}: {failure_diagnostic}")
+        };
         send(Body::Result {
             refusal: None,
             effect_id,
             attempt_id,
             status: ResultStatus::Failed,
             result: None,
-            error: Some(join_cleanup(
-                format!("agent CLI exited {exit_code}"),
-                cleanup,
-            )),
+            error: Some(join_cleanup(base, cleanup)),
         });
         return;
     }

@@ -52,6 +52,21 @@ enum ProbeOutcome {
 }
 
 impl<'a> VersionProbeTarget<'a> {
+    /// The isolated environment probe a driver with a private staged home uses.
+    pub(crate) fn isolated_env(
+        bin: &'a str,
+        workdir: &'a Path,
+        env: &'a BTreeMap<String, OsString>,
+    ) -> Self {
+        Self::Isolated {
+            bin,
+            workdir,
+            env,
+            hints: spawn::Hints::Apply,
+            inherit: None,
+        }
+    }
+
     /// Target for harnesses that add no driver-staged environment variables
     /// beyond the seat's working directory and bound secrets (`claude`,
     /// `lanetally`, `codex`, `qoder`).

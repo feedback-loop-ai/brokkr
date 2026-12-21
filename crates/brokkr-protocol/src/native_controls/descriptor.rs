@@ -366,9 +366,23 @@ static MUSE: HarnessDescriptor = HarnessDescriptor {
     ..OPAQUE_BASE
 };
 
+static VIBE: HarnessDescriptor = HarnessDescriptor {
+    kind: AdapterKind::Vibe,
+    command_name: "vibe",
+    driver_names: driver_names!("vibe-cli"),
+    serving_shape: Some(ServingShape::Vibe),
+    kept_rejoin_standing: Some((
+        (brokkr_core::realms::NOT_APPLICABLE, "none"),
+        "vibe-work-site",
+    )),
+    declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
+    transcript_kind: Some(TranscriptKind::VibeSession),
+    ..OPAQUE_BASE
+};
+
 /// Every built-in harness descriptor, in [`AdapterKind`] declaration order.
-pub(crate) static ALL: [&HarnessDescriptor; 11] = [
-    &CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &OPENCODE, &AGY, &EXEC, &PI, &GROK, &MUSE,
+pub(crate) static ALL: [&HarnessDescriptor; 12] = [
+    &CLAUDE, &LANETALLY, &CODEX, &DSH, &QODER, &OPENCODE, &AGY, &EXEC, &PI, &GROK, &MUSE, &VIBE,
 ];
 
 /// Total static lookup of the descriptor for `kind` (zero wildcards).
@@ -385,6 +399,7 @@ pub(crate) const fn of(kind: AdapterKind) -> &'static HarnessDescriptor {
         AdapterKind::Pi => &PI,
         AdapterKind::Grok => &GROK,
         AdapterKind::Muse => &MUSE,
+        AdapterKind::Vibe => &VIBE,
     }
 }
 

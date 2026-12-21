@@ -172,6 +172,7 @@ pub brokkr_drivers::overrides::Override::MuseBin
 pub brokkr_drivers::overrides::Override::OpencodeBin
 pub brokkr_drivers::overrides::Override::PiBin
 pub brokkr_drivers::overrides::Override::QoderBin
+pub brokkr_drivers::overrides::Override::VibeBin
 pub enum brokkr_drivers::overrides::OverrideError
 pub brokkr_drivers::overrides::OverrideError::NotUnicode
 pub brokkr_drivers::overrides::OverrideError::NotUnicode::variable: &'static str

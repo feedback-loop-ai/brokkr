@@ -137,6 +137,7 @@ mod suppressions;
 mod test_shards;
 mod transcript_command;
 mod transcript_privacy;
+mod vibe_driver;
 mod view_derivations;
 mod witness_journal;
 mod workflow_digests;

@@ -57,7 +57,7 @@ const OPAQUE_EXPECTED: Expected = Expected {
     sandbox: None,
 };
 
-const EXPECTED: [Expected; 11] = [
+const EXPECTED: [Expected; 12] = [
     Expected {
         kind: AdapterKind::Claude,
         name: "claude",
@@ -170,6 +170,14 @@ const EXPECTED: [Expected; 11] = [
         kind: AdapterKind::Muse,
         name: "muse",
         shape: Some(ServingShape::Muse),
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Vibe,
+        name: "vibe",
+        declared_root: DeclaredRootRejoin::KeptStandingOnly,
+        shape: Some(ServingShape::Vibe),
+        transcript: Some(TranscriptKind::VibeSession),
         ..OPAQUE_EXPECTED
     },
 ];

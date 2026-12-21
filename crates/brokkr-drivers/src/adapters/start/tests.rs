@@ -135,6 +135,7 @@ fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
         AdapterKind::Opencode,
         AdapterKind::Agy,
         AdapterKind::Pi,
+        AdapterKind::Vibe,
     ];
     assert_eq!(receivers, expected);
     for kind in receivers {

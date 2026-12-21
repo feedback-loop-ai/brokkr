@@ -151,7 +151,7 @@ fn harness_stdout(kind: AdapterKind) -> &'static str {
         }
         AdapterKind::Opencode => opencode_fixture::stream(),
         AdapterKind::Pi => pi_fixture::ready(),
-        AdapterKind::Exec | AdapterKind::Grok | AdapterKind::Muse => "",
+        AdapterKind::Exec | AdapterKind::Grok | AdapterKind::Muse | AdapterKind::Vibe => "",
     }
 }
 
@@ -287,8 +287,8 @@ fn harness_seat_and_input(
             measured_versions,
             &["--model", pi_fixture::FLASH],
         ),
-        AdapterKind::Exec | AdapterKind::Grok | AdapterKind::Muse => {
-            unreachable!("exec, grok and muse are tested separately")
+        AdapterKind::Exec | AdapterKind::Grok | AdapterKind::Muse | AdapterKind::Vibe => {
+            unreachable!("exec, grok, muse and vibe are tested separately")
         }
     }
 }

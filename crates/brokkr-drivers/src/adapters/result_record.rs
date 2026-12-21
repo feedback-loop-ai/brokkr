@@ -82,6 +82,7 @@ pub(super) fn apply(
         | AdapterKind::Pi
         | AdapterKind::Grok
         | AdapterKind::Muse
+        | AdapterKind::Vibe
         | AdapterKind::Agy => true,
     };
     for key in RESULT_RECORD_FIELDS {

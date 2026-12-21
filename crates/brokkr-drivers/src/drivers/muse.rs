@@ -257,19 +257,13 @@ fn turn_on(
         crate::transcript::Transcript::none().value(),
     );
     (run.emit)(&Emitted::new(Step::TurnCompleted, json!({"turn": 1})));
-    Ok(Invocation {
-        exit_code: 0,
+    Ok(super::success_invocation(
         session_meta,
-        notes: String::new(),
-        stderr: String::new(),
-        state: None,
-        refusal: None,
-        answer: Some(json!({
+        String::new(),
+        Some(json!({
             "text": secret::mask_projected(&without_ansi(answer), bindings),
         })),
-        launch: LaunchTerminal::Cold,
-        result_exists: None,
-    })
+    ))
 }
 
 fn complete_stream(turn: &Turn) -> Result<(), Error> {
@@ -308,6 +302,7 @@ fn pre_session_refusal(
         exit_code: 1,
         session_meta: Map::new(),
         notes: String::new(),
+        failure_diagnostic: String::new(),
         stderr: String::new(),
         state: None,
         refusal: Some(refusal),

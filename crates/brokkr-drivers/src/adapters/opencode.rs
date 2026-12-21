@@ -521,6 +521,7 @@ fn invocation(
         exit_code,
         session_meta,
         notes: String::new(),
+        failure_diagnostic: String::new(),
         stderr: String::new(),
         state: None,
         refusal,

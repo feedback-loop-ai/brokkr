@@ -11,6 +11,7 @@ pub enum Kind {
     AgyConversation,
     PiSession,
     OpencodeSession,
+    VibeSession,
     None,
 }
 
@@ -23,6 +24,7 @@ impl Kind {
             Kind::AgyConversation => brokkr_core::seat::AGY_TRANSCRIPT_KIND,
             Kind::PiSession => brokkr_core::seat::PI_TRANSCRIPT_KIND,
             Kind::OpencodeSession => brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND,
+            Kind::VibeSession => brokkr_core::seat::VIBE_TRANSCRIPT_KIND,
             Kind::None => "none",
         }
     }
