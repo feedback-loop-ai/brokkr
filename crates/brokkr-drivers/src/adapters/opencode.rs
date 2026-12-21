@@ -169,9 +169,12 @@ impl Fold {
                 {
                     return Err(TurnError::BoxedTool);
                 }
+                // One invocation is one judged turn: the tool checkpoint
+                // names that positive turn and only seat-record fields
+                // (decision 0175).
                 emit(&Emitted::new(
                     Step::SeatTurn,
-                    json!({"tool": part.tool, "status": part.state.status}),
+                    json!({"turn": 1, "tool": part.tool}),
                 ));
             }
             Event::StepFinish { part } => {

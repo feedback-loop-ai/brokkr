@@ -103,6 +103,39 @@ fn live_checkpoints_hold_during_stale_window_and_flush_masked_in_order() {
 }
 
 #[test]
+fn item_start_masks_the_target_key_and_omits_empty_projections() {
+    let secrets = AttemptSecrets::new(vec![crate::adapters::tests::binding("FIELD", "target")]);
+    let mut gate = LiveCheckpoints::new(AdapterKind::Pi, false, "eff-1", "att-1", None);
+    let mut sent = Vec::new();
+    for target in ["", "\nnote.txt", "note.txt"] {
+        let row = Emitted::new(
+            Step::ItemStarted,
+            json!({"tool": "write", "target": target}),
+        );
+        gate.live_checkpoint(&row, &secrets, &mut |body| sent.push(body));
+    }
+    let checkpoints: Vec<&serde_json::Value> = sent
+        .iter()
+        .filter_map(|body| match body {
+            Body::Checkpoint { data, .. } => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(checkpoints.len(), 3, "{sent:?}");
+    for row in &checkpoints[..2] {
+        assert_eq!(row["step"], "item-started");
+        assert_eq!(row["tool"], "write");
+        assert_eq!(row.get("target"), None, "{row}");
+        assert_eq!(row.get("[secret:FIELD]"), None, "{row}");
+    }
+    let masked = checkpoints[2];
+    assert_eq!(masked["step"], "item-started");
+    assert_eq!(masked["tool"], "write");
+    assert_eq!(masked.get("target"), None, "{masked}");
+    assert_eq!(masked["[secret:FIELD]"], "note.txt", "{masked}");
+}
+
+#[test]
 fn live_checkpoints_passing_hold_limit_latches_refusal_and_drops_held_rows() {
     let (_dir, path, secrets, mut gate) = watched_gate();
     let mut sent = Vec::new();

@@ -6,11 +6,12 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::adapters::escapes::plain_evidence;
+use crate::adapters::probe::admitted_tool_name;
 use crate::adapters::refusal::bounded_wire_line;
 use crate::adapters::stderr::StderrEnd;
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::stream_turn::{Line, Observed, Turn, STOPPED_AT_REFUSAL};
-use crate::adapters::{Invocation, LaunchTerminal};
+use crate::adapters::{insert_positive, insert_subset_positive, Invocation, LaunchTerminal};
 use crate::drivers::secret_mask::AttemptSecrets;
 use crate::drivers::DriverError;
 use crate::secret::{self, BoundSecret};
@@ -29,21 +30,41 @@ enum Event {
     },
     #[serde(rename_all = "camelCase")]
     ToolExecutionStart {
-        tool_call_id: String,
+        #[serde(rename = "toolCallId")]
+        _tool_call_id: String,
+        #[serde(deserialize_with = "wire_tool_name")]
         tool_name: String,
         args: ToolArgs,
     },
     #[serde(rename_all = "camelCase")]
     ToolExecutionEnd {
-        tool_call_id: String,
+        #[serde(rename = "toolCallId")]
+        _tool_call_id: String,
+        #[serde(deserialize_with = "wire_tool_name")]
         tool_name: String,
-        is_error: bool,
+        #[serde(rename = "isError")]
+        _is_error: bool,
     },
     AgentSettled {
         aborted: bool,
     },
     #[serde(other)]
     Informational,
+}
+
+/// A wire tool name must be one the seat-record checkpoint `tool` field
+/// accepts: a non-empty ASCII identifier at most 80 bytes, beginning with
+/// an alphanumeric. Anything else fails the stream decode.
+fn wire_tool_name<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let name = String::deserialize(deserializer)?;
+    if admitted_tool_name(&name) {
+        Ok(name)
+    } else {
+        Err(serde::de::Error::custom("invalid pi tool name"))
+    }
 }
 
 #[derive(Deserialize)]
@@ -136,7 +157,7 @@ impl Usage {
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-enum Refusal {
+pub(super) enum Refusal {
     #[error("api_error: pi refused the turn: {0}")]
     Provider(String),
     #[error("rate_limit: {0}")]
@@ -175,8 +196,12 @@ enum Refusal {
     NoAnswer,
     #[error("hands_unconfirmed: pi declared tools [{declared}], expected [{expected}]")]
     HandsUnconfirmed { declared: String, expected: String },
-    #[error("hands_unconfirmed: pi started tool '{tool}', expected [{expected}]")]
-    UnexpectedTool { tool: String, expected: String },
+    #[error("hands_unconfirmed: pi {action} tool '{tool}', expected [{expected}]")]
+    UnexpectedTool {
+        tool: String,
+        expected: String,
+        action: &'static str,
+    },
 }
 
 impl Refusal {
@@ -325,14 +350,24 @@ impl BoxedTools<'_> {
             Event::ToolExecutionStart { tool_name, .. }
                 if !self.expected.contains(&tool_name.as_str()) =>
             {
-                return Err(Refusal::UnexpectedTool {
-                    tool: tool_name.clone(),
-                    expected: self.expected.join(", "),
-                });
+                return Err(self.unexpected_tool(tool_name, "started"));
+            }
+            Event::ToolExecutionEnd { tool_name, .. }
+                if !self.expected.contains(&tool_name.as_str()) =>
+            {
+                return Err(self.unexpected_tool(tool_name, "completed"));
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn unexpected_tool(&self, tool: &str, action: &'static str) -> Refusal {
+        Refusal::UnexpectedTool {
+            tool: tool.to_owned(),
+            expected: self.expected.join(", "),
+            action,
+        }
     }
 
     fn refused(&self, declared: &str) -> Refusal {
@@ -400,6 +435,11 @@ impl<'a> Fold<'a> {
         self.messages > 0
     }
 
+    #[cfg(test)]
+    pub(super) fn pending_refusal(&self) -> Option<&Refusal> {
+        self.refusal.as_ref()
+    }
+
     pub(super) fn read(
         &mut self,
         bytes: &[u8],
@@ -446,28 +486,17 @@ impl<'a> Fold<'a> {
             (
                 _,
                 Event::ToolExecutionStart {
-                    tool_call_id,
-                    tool_name,
-                    args,
+                    tool_name, args, ..
                 },
             ) => {
-                let mut row = json!({"tool_use_id": tool_call_id, "tool": tool_name});
+                let mut row = json!({"tool": tool_name});
                 if let Some(path) = args.path {
                     row["target"] = Value::String(path);
                 }
                 self.tool(Step::ItemStarted, row, emit);
             }
-            (
-                _,
-                Event::ToolExecutionEnd {
-                    tool_call_id,
-                    tool_name,
-                    is_error,
-                },
-            ) => {
-                let row =
-                    json!({"tool_use_id": tool_call_id, "tool": tool_name, "is_error": is_error});
-                self.tool(Step::ItemCompleted, row, emit);
+            (_, Event::ToolExecutionEnd { tool_name, .. }) => {
+                self.tool(Step::ItemCompleted, json!({"tool": tool_name}), emit);
             }
             (_, Event::AgentSettled { aborted: true }) => return Err(Refusal::Aborted),
             (_, Event::AgentSettled { aborted: false }) => self.position = Position::Settled,
@@ -534,6 +563,11 @@ impl<'a> Fold<'a> {
         emit: &mut dyn FnMut(Option<&Header>, &Emitted),
     ) {
         self.worked = true;
+        // Work before any measured assistant message belongs to the first
+        // turn: v9's tool->turn dependency requires a positive turn, and
+        // tool checkpoints carry only seat-record checkpoint fields
+        // (decision 0175).
+        row["turn"] = json!(self.messages.max(1));
         row["model"] = json!(self.pin);
         row["effort"] = json!(self.effort);
         emit(
@@ -588,23 +622,34 @@ impl<'a> Fold<'a> {
     }
 
     fn meta(&self) -> Map<String, Value> {
-        Map::from_iter([
+        let mut meta = Map::from_iter([
             (
                 "transcript".into(),
                 crate::transcript::Transcript::none().value(),
             ),
             ("model".into(), json!(self.pin)),
             ("effort".into(), json!(self.effort)),
-            ("num_turns".into(), json!(self.messages)),
-            ("input_tokens".into(), json!(self.usage.input)),
-            ("output_tokens".into(), json!(self.usage.output)),
-            ("cache_read_tokens".into(), json!(self.usage.cache_read)),
-            ("cache_write_tokens".into(), json!(self.usage.cache_write)),
-            (
-                "reasoning_output_tokens".into(),
-                json!(self.usage.reasoning),
-            ),
-        ])
+        ]);
+        // The journal's input_tokens is inclusive of cache_read_tokens,
+        // matching claude, grok and opencode.
+        let input = self.usage.input.saturating_add(self.usage.cache_read);
+        let output = self.usage.output;
+        for (key, count) in [
+            ("num_turns", self.messages),
+            ("input_tokens", input),
+            ("output_tokens", output),
+            ("cache_read_tokens", self.usage.cache_read),
+            ("cache_write_tokens", self.usage.cache_write),
+        ] {
+            insert_positive(&mut meta, key, count);
+        }
+        insert_subset_positive(
+            &mut meta,
+            "reasoning_output_tokens",
+            self.usage.reasoning,
+            output,
+        );
+        meta
     }
 
     fn retracts_root(&self, end: Option<&Refusal>) -> bool {

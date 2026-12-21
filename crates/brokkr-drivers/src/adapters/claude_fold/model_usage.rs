@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 
 use crate::adapters::plain_claude_session;
 use crate::adapters::row::Row;
+use crate::adapters::{insert_positive, insert_subset_positive};
 
 /// Maximum entries allowed by `seat-record.v9` (`$defs/model_usage`).
 pub(super) const MAX_MODEL_USAGE_ENTRIES: usize = 16;
@@ -135,9 +136,12 @@ impl RawModelUsage {
         insert_positive(&mut entry, "output_tokens", self.output);
         insert_positive(&mut entry, "cache_read_tokens", self.cache_read);
         insert_positive(&mut entry, "cache_write_tokens", self.cache_write);
-        if self.thinking > 0 && self.thinking <= self.output {
-            entry.insert("reasoning_output_tokens".into(), Value::from(self.thinking));
-        }
+        insert_subset_positive(
+            &mut entry,
+            "reasoning_output_tokens",
+            self.thinking,
+            self.output,
+        );
         if self.cost_usd > 0.0 {
             entry.insert("cost_usd".into(), Value::from(self.cost_usd));
         }
@@ -264,12 +268,6 @@ pub(in crate::adapters) fn diff_cost(cur: f64, base: Option<f64>) -> Option<f64>
         }
         None if cur == 0.0 => Some(0.0),
         _ => None,
-    }
-}
-
-fn insert_positive(map: &mut Map<String, Value>, key: &str, value: u64) {
-    if value > 0 {
-        map.insert(key.into(), Value::from(value));
     }
 }
 

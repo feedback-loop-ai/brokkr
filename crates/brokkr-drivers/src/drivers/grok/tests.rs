@@ -145,10 +145,28 @@ fn grok_recorded_cold_streams_answer_with_reported_usage() {
         let expected = json!({
             "model": SERVED, "transcript": crate::transcript::Transcript::none().value(),
             "input_tokens":input, "output_tokens":output, "cache_read_tokens":cached,
-            "cache_write_tokens":0, "reasoning_output_tokens":thinking
+            "reasoning_output_tokens":thinking
         });
         assert_eq!(Value::Object(finish.telemetry(SERVED)), expected, "{name}");
     }
+}
+
+#[test]
+fn grok_omits_reasoning_above_output() {
+    let (prefix, last) = split_record("t1.ndjson");
+    let mut result: Value = serde_json::from_slice(&last).unwrap();
+    result["usage"]["outputTokens"] = json!(19);
+    result["usage"]["reasoningTokens"] = json!(20);
+    let changed = serde_json::to_vec(&result).unwrap();
+    let mut lines: Vec<&[u8]> = prefix.iter().map(Vec::as_slice).collect();
+    lines.push(&changed);
+    let finish = fold_lines_for(&lines, default_pin())
+        .0
+        .finish(0, b"", &[])
+        .unwrap();
+    let meta = finish.telemetry(SERVED);
+    assert_eq!(meta["output_tokens"], 19);
+    assert_eq!(meta.get("reasoning_output_tokens"), None);
 }
 
 #[test]
@@ -245,14 +263,9 @@ fn grok_served_recordings_answer_and_check_model_usage_and_cost() {
 
 #[test]
 fn grok_tool_and_hook_streams_fold_calls_and_answer_past_denials() {
-    for (name, expected_tools, errors, ending) in [
-        (
-            "l1-tools-stream-json.ndjson",
-            4,
-            0,
-            "hello.txt\n\x60\x60\x60",
-        ),
-        ("seat-hook-gate.ndjson", 10, 3, "KIWI"),
+    for (name, expected_tools, ending) in [
+        ("l1-tools-stream-json.ndjson", 4, "hello.txt\n\x60\x60\x60"),
+        ("seat-hook-gate.ndjson", 10, "KIWI"),
     ] {
         let (fold, mut tools) = fold_record_for(name, default_pin());
         let finish = fold.finish(0, b"", &[]).unwrap();
@@ -261,11 +274,13 @@ fn grok_tool_and_hook_streams_fold_calls_and_answer_past_denials() {
         assert!(answer.as_str().unwrap().ends_with(ending));
         assert_eq!(tools.len(), expected_tools + 1);
         assert_eq!(tools.last().unwrap().0, Step::TurnCompleted);
-        let denied = tools
-            .iter()
-            .filter(|(step, row)| *step == Step::ItemCompleted && row["is_error"] == true)
-            .count();
-        assert_eq!(denied, errors, "{name}");
+        for (step, row) in &tools {
+            if matches!(step, Step::ItemStarted | Step::ItemCompleted) {
+                assert_eq!(row["turn"], 1, "{name}: {row}");
+                assert_eq!(row.get("tool_use_id"), None, "{name}: {row}");
+                assert_eq!(row.get("is_error"), None, "{name}: {row}");
+            }
+        }
         assert!(
             tools
                 .iter()
@@ -927,9 +942,20 @@ fn grok_fold_refuses_completed_unadmitted_tool_using_gate_table() {
     let (fold, emitted) = fold_record_for("seat-hook-gate.ndjson", pin);
     let finished = fold.finish(0, b"", &[]).unwrap();
     assert_eq!(finished.telemetry(SERVED)["model"], json!(SERVED));
-    assert!(emitted
-        .iter()
-        .any(|(step, row)| *step == Step::ItemCompleted && row["is_error"] == json!(true)));
+    assert_eq!(
+        emitted
+            .iter()
+            .filter(|(step, _)| *step == Step::ItemCompleted)
+            .count(),
+        5
+    );
+    assert!(emitted.iter().all(|(step, row)| {
+        if matches!(step, Step::ItemStarted | Step::ItemCompleted) {
+            row["turn"] == 1 && row.get("is_error").is_none() && row.get("tool_use_id").is_none()
+        } else {
+            true
+        }
+    }));
 
     assert!(matches!(
         fold_record("l1-perm-plan.ndjson").finish(0, b"", &[]),

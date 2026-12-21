@@ -310,26 +310,23 @@ fn assert_recovered_half_written_wire(bodies: &[crate::Body]) {
         7,
         "expected 6 tool + 1 finish: {checkpoints:?}"
     );
-    let expected_tool_ids = [
-        ("item-started", "call-1-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"),
-        (
-            "item-completed",
-            "call-1-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
-        ),
-        ("item-started", "call-2-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"),
-        (
-            "item-completed",
-            "call-2-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
-        ),
-        ("item-started", "call-3-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"),
-        (
-            "item-completed",
-            "call-3-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
-        ),
+    let expected_steps = [
+        "item-started",
+        "item-completed",
+        "item-started",
+        "item-completed",
+        "item-started",
+        "item-completed",
     ];
-    for (row, (step, tool_id)) in checkpoints.iter().zip(expected_tool_ids) {
+    for (row, step) in checkpoints.iter().zip(expected_steps) {
         assert_eq!(row["step"], step, "{row}");
-        assert_eq!(row["tool_use_id"], tool_id, "{row}");
+        assert_eq!(
+            row["tool"],
+            crate::adapters::DEFAULT_WORKSPACE_TOOL,
+            "{row}"
+        );
+        assert_eq!(row["turn"], 1, "{row}");
+        assert_eq!(row.get("tool_use_id"), None, "{row}");
     }
     assert_eq!(
         checkpoints[0]["target"],
@@ -894,18 +891,22 @@ EOF_ERR
     );
     assert_eq!(checkpoints[0]["step"], "item-started");
     assert_eq!(
-        checkpoints[0]["tool_use_id"],
-        "call-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+        checkpoints[0]["tool"],
+        crate::adapters::DEFAULT_WORKSPACE_TOOL
     );
+    assert_eq!(checkpoints[0]["turn"], 1);
     assert_eq!(
         checkpoints[0]["target"],
         "dir/[secret:GOOGLE_AI_ULTRA_CREDENTIAL].txt"
     );
     assert_eq!(checkpoints[1]["step"], "item-completed");
     assert_eq!(
-        checkpoints[1]["tool_use_id"],
-        "call-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+        checkpoints[1]["tool"],
+        crate::adapters::DEFAULT_WORKSPACE_TOOL
     );
+    assert_eq!(checkpoints[1]["turn"], 1);
+    assert_eq!(checkpoints[0].get("tool_use_id"), None);
+    assert_eq!(checkpoints[1].get("is_error"), None);
 }
 
 #[test]

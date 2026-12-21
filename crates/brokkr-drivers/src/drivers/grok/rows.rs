@@ -525,11 +525,7 @@ fn read_tool_body(
 }
 
 pub(super) enum ToolBody {
-    Admitted {
-        name: String,
-        args: ToolArgs,
-        error: bool,
-    },
+    Admitted { name: String, args: ToolArgs },
     Unadmitted(String),
 }
 
@@ -588,18 +584,15 @@ impl ToolBody {
     ) -> Result<Self, wire::Error> {
         object.check_except(tool_body_keys(tool.wire, subtype), &[])?;
         let args = ToolArgs::read_stream(tool, object)?;
-        let error = if matches!(subtype, ToolSubtype::Completed) {
+        if matches!(subtype, ToolSubtype::Completed) {
             let raw_result = object.get("result").ok_or(wire::Error::Missing)?;
-            let result = Object::read(raw_result)?;
+            // `tool.result` is an object-rooted schema, so its one check
+            // decodes the object and validates the admitted result tree.
             tool.result.check(raw_result)?;
-            result.get("success").is_none()
-        } else {
-            false
-        };
+        }
         Ok(Self::Admitted {
             name: tool.name.to_owned(),
             args,
-            error,
         })
     }
 }

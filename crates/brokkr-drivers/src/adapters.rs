@@ -64,6 +64,7 @@ mod reaper_tests;
 pub(crate) mod refusal;
 use refusal::masked_refusal;
 mod result_record;
+pub(crate) use result_record::{insert_positive, insert_subset_positive, subset_admitted};
 pub(crate) mod resume_gate;
 pub use resume_gate::resume_enabled;
 pub(crate) use resume_gate::{resume_assessment, resume_gate, ResumeGate};
