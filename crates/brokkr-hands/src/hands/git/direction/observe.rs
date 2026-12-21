@@ -4,21 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::Metadata;
-use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
-use super::super::refusal::TemplateEntry;
 use super::super::route::{
     self, resolve, CanonicalPath, NextStepFile, Resolution, SpelledPath, Step,
 };
 use super::super::GitPinError;
 use super::budget::{BudgetOwner, Budgets};
 use super::data::{self, Classified, FileKind, Scope};
-use super::record::{ArmedEntry, Record, RecordClass};
+use super::record::{file_kind, ArmedEntry, Record, RecordClass};
 
 pub(in crate::hands) type MetadataReader<'a> = &'a dyn Fn(&Path) -> std::io::Result<Metadata>;
 
@@ -79,7 +75,7 @@ pub(super) struct Observer<'a> {
     pub(super) seen: BTreeSet<(PathBuf, Scope)>,
     pub(super) module_roots: Vec<PathBuf>,
     pub(super) alternates_seen: BTreeSet<PathBuf>,
-    pub(super) template_refusals: Vec<(PathBuf, TemplateEntry)>,
+    pub(super) template_roots: Vec<PathBuf>,
     pub(super) invalid_nested: Vec<PathBuf>,
     pub(super) bare_candidates: Vec<PathBuf>,
     pub(super) alias_candidates: Vec<PathBuf>,
@@ -88,19 +84,6 @@ pub(super) struct Observer<'a> {
     pub(super) symlink_refusals: Vec<PathBuf>,
     pub(super) dry_run: bool,
     pub(super) template_root: Option<PathBuf>,
-}
-
-fn file_kind(meta: &Metadata) -> FileKind {
-    let ty = meta.file_type();
-    if ty.is_dir() {
-        FileKind::Dir
-    } else if ty.is_file() {
-        FileKind::File
-    } else if ty.is_symlink() {
-        FileKind::Symlink
-    } else {
-        FileKind::Special(meta.mode() & libc::S_IFMT)
-    }
 }
 
 fn canonical_or(path: &Path) -> PathBuf {
@@ -119,7 +102,7 @@ impl<'a> Observer<'a> {
             seen: BTreeSet::new(),
             module_roots: Vec::new(),
             alternates_seen: BTreeSet::new(),
-            template_refusals: Vec::new(),
+            template_roots: Vec::new(),
             invalid_nested: Vec::new(),
             bare_candidates: Vec::new(),
             alias_candidates: Vec::new(),
@@ -142,56 +125,6 @@ impl<'a> Observer<'a> {
             Some(read) => read(path),
             None => std::fs::symlink_metadata(path),
         }
-    }
-
-    fn hash_regular(&mut self, path: &Path) -> Result<([u8; 32], bool, u64), GitPinError> {
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(path)
-            .map_err(|error| route::entry_io(path, error))?;
-        let meta = file
-            .metadata()
-            .map_err(|error| route::entry_io(path, error))?;
-        if !meta.file_type().is_file() {
-            return Err(route::entry_io(
-                path,
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "direction entry ceased to be a regular file",
-                ),
-            ));
-        }
-        Budgets::check_file_size(path, meta.len())?;
-        let mut hasher = Sha256::new();
-        let mut buffer = [0u8; 8192];
-        let mut total = 0u64;
-        loop {
-            let read = file
-                .read(&mut buffer)
-                .map_err(|error| route::entry_io(path, error))?;
-            if read == 0 {
-                break;
-            }
-            total += read as u64;
-            if total > DIRECTION_FILE_BYTE_LIMIT {
-                return Err(GitPinError::DirectionEntryTooLarge {
-                    path: path.to_path_buf(),
-                    limit: DIRECTION_FILE_BYTE_LIMIT as usize,
-                });
-            }
-            hasher.update(&buffer[..read]);
-        }
-        if total != meta.len() {
-            return Err(route::entry_io(
-                path,
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "direction file changed size",
-                ),
-            ));
-        }
-        Ok((hasher.finalize().into(), meta.mode() & 0o111 != 0, total))
     }
 
     pub(super) fn record(
@@ -247,7 +180,21 @@ impl<'a> Observer<'a> {
         for step in &route.steps {
             self.record_step(step, &owner, place)?;
         }
-        self.record_resolution(&route.resolution, &owner, place)?;
+        self.record_resolution(&route.resolution, &owner, place, false)?;
+        Ok(route.resolution)
+    }
+
+    pub(super) fn record_config_route(
+        &mut self,
+        spelling: &Path,
+        owner: BudgetOwner,
+        place: Place,
+    ) -> Result<Resolution, GitPinError> {
+        let route = resolve(&SpelledPath::observed(spelling))?;
+        for step in &route.steps {
+            self.record_step(step, &owner, place)?;
+        }
+        self.record_resolution(&route.resolution, &owner, place, true)?;
         Ok(route.resolution)
     }
 
@@ -289,10 +236,11 @@ impl<'a> Observer<'a> {
         resolution: &Resolution,
         owner: &BudgetOwner,
         place: Place,
+        config_location: bool,
     ) -> Result<(), GitPinError> {
         match resolution {
             Resolution::Reached { path, kind } => {
-                self.record_reached(path.as_path(), *kind, owner, place)
+                self.record_reached(path.as_path(), *kind, owner, place, config_location)
             }
             Resolution::Missing(path) => self.record(
                 path.as_path().to_path_buf(),
@@ -317,6 +265,7 @@ impl<'a> Observer<'a> {
         kind: std::fs::FileType,
         owner: &BudgetOwner,
         place: Place,
+        config_location: bool,
     ) -> Result<(), GitPinError> {
         if kind.is_dir() {
             let meta = std::fs::symlink_metadata(canonical)
@@ -332,14 +281,26 @@ impl<'a> Observer<'a> {
                 place,
             )
         } else if kind.is_file() {
-            let (digest, executable, bytes) = self.hash_regular(canonical)?;
-            self.record(
-                canonical.to_path_buf(),
-                Record::Regular { digest, executable },
-                Some(bytes),
-                owner.clone(),
-                place,
-            )
+            match super::record::hash_regular(canonical) {
+                Ok((digest, executable, bytes)) => self.record(
+                    canonical.to_path_buf(),
+                    Record::Regular { digest, executable },
+                    Some(bytes),
+                    owner.clone(),
+                    place,
+                ),
+                Err(GitPinError::Io {
+                    kind: std::io::ErrorKind::PermissionDenied,
+                    ..
+                }) if config_location => self.record(
+                    canonical.to_path_buf(),
+                    Record::Unreadable,
+                    None,
+                    owner.clone(),
+                    place,
+                ),
+                Err(error) => Err(error),
+            }
         } else {
             let meta = std::fs::symlink_metadata(canonical)
                 .map_err(|error| route::entry_io(canonical, error))?;
@@ -379,7 +340,7 @@ impl<'a> Observer<'a> {
             },
             FileKind::Dir => Record::Present,
             FileKind::File => {
-                let (digest, executable, bytes) = self.hash_regular(&canonical)?;
+                let (digest, executable, bytes) = super::record::hash_regular(&canonical)?;
                 return self.record(
                     canonical,
                     Record::Regular { digest, executable },
@@ -433,6 +394,7 @@ impl<'a> Observer<'a> {
         )?;
         if scope == Scope::Template {
             self.template_root = Some(canonical.clone());
+            self.template_roots.push(canonical.clone());
         }
         let result = self.walk_children(&canonical, spelled, scope, &owner, place);
         if scope == Scope::Template {
@@ -585,15 +547,13 @@ impl<'a> Observer<'a> {
                 true,
             );
         }
-        if matches!(child_scope, Scope::Modules | Scope::Worktrees) {
-            self.record(
-                canonical_or(path),
-                Record::Present,
-                None,
-                owner.clone(),
-                Place::new(place.phase, place.repository, RecordClass::Content),
-            )?;
-        }
+        self.record(
+            canonical_or(path),
+            Record::Present,
+            None,
+            owner.clone(),
+            Place::new(place.phase, place.repository, RecordClass::Content),
+        )?;
         self.walk_children(path, spelled_child, child_scope, owner, place)
     }
 
@@ -694,6 +654,12 @@ impl<'a> Observer<'a> {
             return Ok(());
         }
         let name = path.file_name().unwrap_or(OsStr::new(""));
+        // A git directory's `hooks` link is the first component of the
+        // default hooks directory's route; that route walks its target
+        // under the hooks directory's own owner (design DD6, Q104).
+        if scope == Scope::Admin && name.as_bytes() == b"hooks" {
+            return Ok(());
+        }
         let link_scope = match (scope, name.as_bytes()) {
             (Scope::Admin, b"modules") => Scope::Modules,
             (Scope::Admin, b"worktrees") => Scope::Worktrees,
@@ -717,50 +683,28 @@ impl<'a> Observer<'a> {
     fn record_template_entry(
         &mut self,
         path: &Path,
-        name: &OsStr,
+        _name: &OsStr,
         meta: &Metadata,
         owner: &BudgetOwner,
         place: Place,
     ) -> Result<(), GitPinError> {
         let canonical = canonical_or(path);
-        if name.as_bytes() == b"commondir" {
-            self.template_refusals
-                .push((canonical.clone(), TemplateEntry::Commondir));
-        }
-        if name.as_bytes() == b"modules" {
-            self.template_refusals
-                .push((canonical.clone(), TemplateEntry::Modules));
-            return Ok(());
-        }
-        if name.as_bytes() == b"worktrees" {
-            self.template_refusals
-                .push((canonical.clone(), TemplateEntry::Worktrees));
-            return Ok(());
-        }
         let kind = file_kind(meta);
-        if kind == FileKind::Symlink {
-            self.template_refusals
-                .push((canonical.clone(), TemplateEntry::Symlink));
-            let link = std::fs::read_link(path)
-                .map_err(|error| route::entry_io(path, error))?
-                .as_os_str()
-                .as_encoded_bytes()
-                .to_vec();
-            return self.record(
-                canonical,
-                Record::Symlink { link },
-                None,
-                owner.clone(),
-                Place::new(place.phase, place.repository, RecordClass::Content),
-            );
-        }
-        if let Some(root) = &self.template_root {
-            if path == root.join("objects/info/alternates") {
-                self.template_refusals
-                    .push((canonical.clone(), TemplateEntry::Alternates));
-            }
-        }
         match kind {
+            FileKind::Symlink => {
+                let link = std::fs::read_link(path)
+                    .map_err(|error| route::entry_io(path, error))?
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .to_vec();
+                self.record(
+                    canonical,
+                    Record::Symlink { link },
+                    None,
+                    owner.clone(),
+                    Place::new(place.phase, place.repository, RecordClass::Content),
+                )
+            }
             FileKind::Dir => {
                 self.record_from_meta(
                     path,

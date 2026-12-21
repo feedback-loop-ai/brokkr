@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::ask::{self, DataAnswers, Stage};
 use super::super::index;
-use super::super::nested::resolve_nested_git;
+use super::super::index::resolve_nested_git;
 use super::super::route::{resolve, CanonicalPath, SpelledPath};
 use super::super::{GitEnvironment, GitPinError, GitPinTrust};
 use super::budget::BudgetOwner;
@@ -259,6 +259,11 @@ impl Walker<'_, '_> {
         if meta.file_type().is_symlink() {
             self.handle_symlink(path);
         } else if meta.file_type().is_dir() {
+            let marker = path.join(".git");
+            if std::fs::symlink_metadata(&marker).is_ok() {
+                self.handle_nested(&marker, path, ctx);
+                return;
+            }
             self.enter_directory(path, ctx, stack);
         }
     }
@@ -272,6 +277,7 @@ impl Walker<'_, '_> {
         if let Some(answers) = self.answers.get(&ctx.top).cloned() {
             self.gitlinks.extend(answers.stage.gitlinks.iter().cloned());
         }
+        self.scope.insert(ctx.top.clone());
         let mut stack = vec![ctx.top.clone()];
         while let Some(dir) = stack.pop() {
             if is_bare_shape(&dir) {

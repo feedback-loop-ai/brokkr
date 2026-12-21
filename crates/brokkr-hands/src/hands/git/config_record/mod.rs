@@ -7,13 +7,22 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::answers::{ConfigOrigin, ConfigSource, ConfigValue};
+use super::answers::{ConfigSource, ConfigValue};
 use super::ask::Routes;
 use super::direction::budget::BudgetOwner;
 use super::env::ObservedEnv;
+
+mod command;
+mod judgement;
+mod locations;
+
 use super::refusal::{RouteCause, RouteOrigin, RouteRefusal};
 use super::route::{resolve, CanonicalPath, NextStepFile, Resolution, SpelledPath};
 use super::{GitEnvironment, GitPinError, GitPinTrust};
+use command::command_scope_keys;
+pub(super) use judgement::decide_template;
+use judgement::extension_enabled;
+use locations::{expand_value, global_locations, system_location};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(in crate::hands) enum ConfigReader {
@@ -30,6 +39,7 @@ pub(super) struct ConfigRoute {
     pub(super) phase: u8,
     pub(super) repository: usize,
     pub(super) class: super::direction::record::RecordClass,
+    pub(super) config_location: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,6 +82,7 @@ struct Node {
     listed: bool,
     entries: Vec<(Vec<u8>, ConfigValue, ConfigSource)>,
     routes: Vec<PathBuf>,
+    propagated: BTreeSet<ConfigReader>,
     shared_processed: bool,
     had_listing: bool,
 }
@@ -86,6 +97,7 @@ struct Discovery<'a> {
     nodes: BTreeMap<(PathBuf, PathBuf), Node>,
     queue: VecDeque<(PathBuf, PathBuf)>,
     command_keys: Vec<(String, Vec<u8>)>,
+    command_rows: Vec<(Vec<u8>, ConfigValue)>,
     plan: ConfigPlan,
 }
 
@@ -131,66 +143,6 @@ fn is_template_key(key: &[u8]) -> bool {
 
 fn is_worktree_key(key: &[u8]) -> bool {
     key.eq_ignore_ascii_case(b"core.worktree")
-}
-
-fn home_of(observed: &ObservedEnv<'_>) -> Option<PathBuf> {
-    observed.value("HOME").map(PathBuf::from)
-}
-
-fn expand_value(observed: &ObservedEnv<'_>, bytes: &[u8]) -> Option<PathBuf> {
-    if bytes.starts_with(b"~/") {
-        let home = home_of(observed)?;
-        return Some(home.join(bytes_os(&bytes[2..])));
-    }
-    if bytes.starts_with(b"/") {
-        return Some(PathBuf::from(bytes_os(bytes)));
-    }
-    if bytes.starts_with(b"~") || bytes.starts_with(b"%(prefix)") {
-        return None;
-    }
-    Some(PathBuf::from(bytes_os(bytes)))
-}
-
-pub(super) fn global_locations(observed: &ObservedEnv<'_>) -> Vec<PathBuf> {
-    let mut locations = Vec::new();
-    if let Some(global) = observed.value("GIT_CONFIG_GLOBAL") {
-        if !global.is_empty() {
-            locations.push(PathBuf::from(global));
-        }
-        return locations;
-    }
-    let home = home_of(observed);
-    let xdg = observed
-        .value("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    match (home.clone(), xdg) {
-        (Some(_), Some(xdg)) => locations.push(xdg.join("git/config")),
-        (Some(home), None) => {
-            if home.as_os_str().is_empty() {
-                locations.push(PathBuf::from("/.config/git/config"));
-            } else {
-                locations.push(home.clone().join(".config/git/config"));
-            }
-        }
-        (None, Some(xdg)) => locations.push(xdg.join("git/config")),
-        (None, None) => {}
-    }
-    if let Some(home) = home {
-        if home.as_os_str().is_empty() {
-            locations.push(PathBuf::from("/.gitconfig"));
-        } else {
-            locations.push(home.join(".gitconfig"));
-        }
-    }
-    locations
-}
-
-fn system_location(observed: &ObservedEnv<'_>) -> Option<PathBuf> {
-    observed
-        .value("GIT_CONFIG_SYSTEM")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 fn canonical_or(path: &Path) -> PathBuf {
@@ -260,6 +212,7 @@ impl<'a> Discovery<'a> {
                         listed: false,
                         entries: Vec::new(),
                         routes: vec![spelling],
+                        propagated: BTreeSet::new(),
                         shared_processed: false,
                         had_listing: false,
                     },
@@ -281,34 +234,47 @@ impl<'a> Discovery<'a> {
     }
 
     fn process_node(&mut self, key: &(PathBuf, PathBuf)) -> Result<(), GitPinError> {
-        let Some(node) = self.nodes.get(key) else {
-            return Ok(());
+        let (spelling, canonical, listed, readers) = match self.nodes.get(key) {
+            Some(node) => (
+                node.spelling.clone(),
+                node.canonical.clone(),
+                node.listed,
+                node.readers.clone(),
+            ),
+            None => return Ok(()),
         };
-        if !node.listed {
-            let spelling = node.spelling.clone();
-            let canonical = node.canonical.clone();
-            let readers = node.readers.clone();
-            let regular = matches!(
-                resolve(&SpelledPath::observed(&spelling))?.resolution,
-                Resolution::Reached { ref kind, .. } if kind.is_file()
-            );
+        if !listed {
+            let regular = match resolve(&SpelledPath::observed(&spelling))?.resolution {
+                Resolution::Reached { ref path, ref kind } if kind.is_file() => {
+                    std::fs::File::open(path.as_path()).is_ok()
+                }
+                _ => false,
+            };
             if regular {
-                return self.list_node(key, &spelling, &canonical, &readers);
-            }
-            if let Some(node) = self.nodes.get_mut(key) {
+                self.list_node(key, &canonical)?;
+            } else if let Some(node) = self.nodes.get_mut(key) {
                 node.listed = true;
             }
+        }
+        let (listed, entries, propagated) = match self.nodes.get(key) {
+            Some(node) => (node.listed, node.entries.clone(), node.propagated.clone()),
+            None => return Ok(()),
+        };
+        if !listed {
+            return Ok(());
+        }
+        let new_readers: BTreeSet<ConfigReader> =
+            readers.difference(&propagated).cloned().collect();
+        if !new_readers.is_empty() {
+            if let Some(node) = self.nodes.get_mut(key) {
+                node.propagated = readers.clone();
+            }
+            self.discover_includes(&spelling, &readers, &new_readers, &entries)?;
         }
         self.maybe_process_templates(key)
     }
 
-    fn list_node(
-        &mut self,
-        key: &(PathBuf, PathBuf),
-        spelling: &Path,
-        canonical: &Path,
-        readers: &BTreeSet<ConfigReader>,
-    ) -> Result<(), GitPinError> {
+    fn list_node(&mut self, key: &(PathBuf, PathBuf), canonical: &Path) -> Result<(), GitPinError> {
         let profile = self.route_for_profile();
         let canonical_path = CanonicalPath::of(canonical)?;
         let listing = profile.file_listing(&canonical_path)?;
@@ -320,10 +286,9 @@ impl<'a> Discovery<'a> {
         if let Some(node) = self.nodes.get_mut(key) {
             node.listed = true;
             node.had_listing = true;
-            node.entries = parsed.clone();
+            node.entries = parsed;
         }
-        self.discover_includes(spelling, readers, &parsed)?;
-        self.maybe_process_templates(key)
+        Ok(())
     }
 
     fn maybe_process_templates(&mut self, key: &(PathBuf, PathBuf)) -> Result<(), GitPinError> {
@@ -333,7 +298,7 @@ impl<'a> Discovery<'a> {
         let shared = node
             .readers
             .iter()
-            .any(|reader| matches!(reader, ConfigReader::Shared | ConfigReader::Template(_)));
+            .any(|reader| matches!(reader, ConfigReader::Shared));
         if !shared || node.shared_processed {
             return Ok(());
         }
@@ -349,6 +314,7 @@ impl<'a> Discovery<'a> {
         &mut self,
         spelling: &Path,
         readers: &BTreeSet<ConfigReader>,
+        new_readers: &BTreeSet<ConfigReader>,
         entries: &[(Vec<u8>, ConfigValue, ConfigSource)],
     ) -> Result<(), GitPinError> {
         for (key, value, _) in entries {
@@ -358,7 +324,7 @@ impl<'a> Discovery<'a> {
             let Some(target) = self.include_target(spelling, readers, value)? else {
                 continue;
             };
-            for reader in readers {
+            for reader in new_readers {
                 self.enqueue(target.clone(), reader.clone())?;
             }
         }
@@ -454,45 +420,151 @@ impl<'a> Discovery<'a> {
         self.enqueue(template.join("config.worktree"), reader)
     }
 
-    fn node_owner(&self, node: &Node) -> BudgetOwner {
-        if let Some(ConfigReader::Template(template)) = node
+    fn node_record_owner(&self, node: &Node) -> BudgetOwner {
+        let template = node.readers.iter().find_map(|reader| match reader {
+            ConfigReader::Template(template) if node.canonical.starts_with(template) => {
+                Some(template.clone())
+            }
+            _ => None,
+        });
+        let shared = node
             .readers
             .iter()
-            .find(|reader| matches!(reader, ConfigReader::Template(_)))
-        {
-            if node.canonical.starts_with(template) {
-                return BudgetOwner::HooksOrTemplate(template.clone());
-            }
-        }
-        if node
+            .any(|reader| matches!(reader, ConfigReader::Shared | ConfigReader::Template(_)));
+        let held: BTreeSet<PathBuf> = node
             .readers
+            .iter()
+            .filter_map(|reader| match reader {
+                ConfigReader::Held(module) => Some(module.clone()),
+                _ => None,
+            })
+            .collect();
+        let regions: Vec<(PathBuf, PathBuf, PathBuf)> = node
+            .readers
+            .iter()
+            .filter_map(|reader| match reader {
+                ConfigReader::Region(top) => self.regions.iter().find(|r| &r.top == top),
+                _ => None,
+            })
+            .map(|region| {
+                (
+                    region.top.clone(),
+                    region.git_dir.clone(),
+                    region.common_dir.clone(),
+                )
+            })
+            .collect();
+        super::direction::budget::owner_of(
+            &node.canonical,
+            shared,
+            template.as_deref(),
+            &held,
+            &regions,
+        )
+    }
+
+    fn node_listing_owner(&self, node: &Node) -> BudgetOwner {
+        let shared = node
+            .readers
+            .iter()
+            .any(|reader| matches!(reader, ConfigReader::Shared | ConfigReader::Template(_)));
+        let held: BTreeSet<PathBuf> = node
+            .readers
+            .iter()
+            .filter_map(|reader| match reader {
+                ConfigReader::Held(module) => Some(module.clone()),
+                _ => None,
+            })
+            .collect();
+        let regions: Vec<(PathBuf, PathBuf, PathBuf)> = node
+            .readers
+            .iter()
+            .filter_map(|reader| match reader {
+                ConfigReader::Region(top) => self.regions.iter().find(|r| &r.top == top),
+                _ => None,
+            })
+            .map(|region| {
+                (
+                    region.top.clone(),
+                    region.git_dir.clone(),
+                    region.common_dir.clone(),
+                )
+            })
+            .collect();
+        super::direction::budget::owner_of(&node.canonical, shared, None, &held, &regions)
+    }
+
+    fn owner_place(&self, owner: &BudgetOwner) -> (u8, usize) {
+        match owner {
+            BudgetOwner::SharedConfig => (1, 0),
+            BudgetOwner::Repository(top) => {
+                let order = self
+                    .regions
+                    .iter()
+                    .find(|region| &region.top == top)
+                    .map(|region| region.order)
+                    .unwrap_or(0);
+                (0, order)
+            }
+            BudgetOwner::GitDir(git_dir) => {
+                let order = self
+                    .regions
+                    .iter()
+                    .find(|region| &region.git_dir == git_dir)
+                    .map(|region| region.order)
+                    .unwrap_or(0);
+                (0, order)
+            }
+            BudgetOwner::HooksOrTemplate(_) => (0, 0),
+        }
+    }
+
+    fn hooks_route_owner(&self, readers: &BTreeSet<ConfigReader>) -> BudgetOwner {
+        if readers
             .iter()
             .any(|reader| matches!(reader, ConfigReader::Shared | ConfigReader::Template(_)))
         {
             return BudgetOwner::SharedConfig;
         }
-        if let Some(ConfigReader::Held(git_dir)) = node
-            .readers
+        let mut held: Vec<&PathBuf> = readers
             .iter()
-            .find(|reader| matches!(reader, ConfigReader::Held(_)))
-        {
-            return BudgetOwner::GitDir(git_dir.clone());
+            .filter_map(|reader| match reader {
+                ConfigReader::Held(module) => Some(module),
+                _ => None,
+            })
+            .collect();
+        held.sort();
+        if let Some(module) = held.first() {
+            return BudgetOwner::Repository((*module).clone());
         }
-        if let Some(ConfigReader::Region(top)) = node
-            .readers
+        let mut regions: Vec<&PathBuf> = readers
             .iter()
-            .find(|reader| matches!(reader, ConfigReader::Region(_)))
-        {
-            if let Some(region) = self.regions.iter().find(|region| &region.top == top) {
-                if node.canonical.starts_with(&region.git_dir)
-                    || node.canonical.starts_with(&region.common_dir)
-                {
-                    return BudgetOwner::GitDir(region.git_dir.clone());
-                }
-            }
-            return BudgetOwner::Repository(top.clone());
+            .filter_map(|reader| match reader {
+                ConfigReader::Region(top) => Some(top),
+                _ => None,
+            })
+            .collect();
+        regions.sort();
+        if let Some(top) = regions.first() {
+            return BudgetOwner::Repository((*top).clone());
         }
         BudgetOwner::SharedConfig
+    }
+
+    fn hooks_content_owner(&self, canonical: &Path) -> BudgetOwner {
+        for region in &self.regions {
+            if canonical.starts_with(&region.git_dir) || canonical.starts_with(&region.common_dir) {
+                return BudgetOwner::GitDir(region.git_dir.clone());
+            }
+        }
+        if let Some(module) = self
+            .held
+            .iter()
+            .find(|module| canonical.starts_with(module))
+        {
+            return BudgetOwner::GitDir(module.clone());
+        }
+        BudgetOwner::HooksOrTemplate(canonical.to_path_buf())
     }
 
     fn finish_nodes(&mut self) -> Result<(), GitPinError> {
@@ -508,38 +580,23 @@ impl<'a> Discovery<'a> {
                     node.entries.clone(),
                 )
             };
-            let owner = self.node_owner(self.nodes.get(&key).unwrap());
-            let (had_listing, base) = {
-                let node = self.nodes.get(&key).unwrap();
-                (node.had_listing, node.base.clone())
-            };
+            let node = self.nodes.get(&key).unwrap();
+            let owner = self.node_record_owner(node);
+            let listing_owner = self.node_listing_owner(node);
+            let (had_listing, base) = (node.had_listing, node.base.clone());
             if had_listing {
                 self.plan
                     .listings
-                    .push((owner.clone(), canonical.clone(), base));
+                    .push((listing_owner, canonical.clone(), base));
             }
-            let phase = if owner == BudgetOwner::SharedConfig {
-                1
-            } else {
-                0
-            };
-            let repository = match &owner {
-                BudgetOwner::Repository(top) => self
-                    .regions
-                    .iter()
-                    .find(|region| &region.top == top)
-                    .map(|region| region.order)
-                    .unwrap_or(0),
-                _ => 0,
-            };
-            let is_own_config = self.regions.iter().any(|region| {
-                canonical == canonical_or(&region.common_dir.join("config"))
-                    || canonical == canonical_or(&region.git_dir.join("config"))
+            let (phase, repository) = self.owner_place(&owner);
+            let is_other_own_config = self.regions.iter().any(|region| {
+                region.order != 0 && canonical == canonical_or(&region.common_dir.join("config"))
             }) || self
                 .held
                 .iter()
                 .any(|module| canonical == canonical_or(&module.join("config")));
-            if is_own_config && extension_enabled(&entries) {
+            if is_other_own_config && extension_enabled(&entries) {
                 self.plan.worktree_enabled.push(canonical.clone());
             }
             for route_spelling in routes {
@@ -549,13 +606,14 @@ impl<'a> Discovery<'a> {
                     phase,
                     repository,
                     class: super::direction::record::RecordClass::Content,
+                    config_location: true,
                 });
             }
             for (k, value, _) in &entries {
                 if is_hooks_key(k) {
                     self.process_hooks(&spelling, &readers, value, &owner, phase, repository)?;
                 } else if is_worktree_key(k) {
-                    self.process_worktree(&spelling, &readers, value)?;
+                    self.process_worktree(&canonical, &readers, value)?;
                 }
             }
         }
@@ -598,17 +656,16 @@ impl<'a> Discovery<'a> {
                 return Ok(());
             };
             let canonical = canonical_or(&hooks);
-            let route_owner = if later {
-                BudgetOwner::SharedConfig
-            } else {
-                owner.clone()
-            };
+            let route_owner = self.hooks_route_owner(readers);
+            let (route_phase, route_repository) = self.owner_place(&route_owner);
+            let content_owner = self.hooks_content_owner(&canonical);
+            let _ = (owner, phase, repository, later);
             self.plan.external_dirs.push(ExternalDir {
                 spelling: hooks,
                 route_owner,
-                content_owner: BudgetOwner::HooksOrTemplate(canonical),
-                phase: if later { 1 } else { phase },
-                repository,
+                content_owner,
+                phase: route_phase,
+                repository: route_repository,
                 kind: ExternalKind::Hooks,
             });
             return Ok(());
@@ -624,7 +681,7 @@ impl<'a> Discovery<'a> {
                 self.plan.external_dirs.push(ExternalDir {
                     spelling: hooks,
                     route_owner: BudgetOwner::Repository(top.clone()),
-                    content_owner: BudgetOwner::HooksOrTemplate(canonical),
+                    content_owner: self.hooks_content_owner(&canonical),
                     phase,
                     repository: self
                         .regions
@@ -641,7 +698,7 @@ impl<'a> Discovery<'a> {
 
     fn process_worktree(
         &mut self,
-        spelling: &Path,
+        node_canonical: &Path,
         readers: &BTreeSet<ConfigReader>,
         value: &ConfigValue,
     ) -> Result<(), GitPinError> {
@@ -649,7 +706,7 @@ impl<'a> Discovery<'a> {
             .iter()
             .any(|reader| matches!(reader, ConfigReader::Template(_)))
         {
-            self.unsupported(spelling, RouteCause::TemplateWorktree)?;
+            self.unsupported(node_canonical, RouteCause::TemplateWorktree)?;
             return Ok(());
         }
         let bytes = match value {
@@ -667,12 +724,6 @@ impl<'a> Discovery<'a> {
             return Ok(());
         };
         let own_config = canonical_or(&region.common_dir.join("config"));
-        let route = resolve(&SpelledPath::observed(spelling))?;
-        let node_canonical = match route.resolution {
-            Resolution::Reached { path, .. }
-            | Resolution::Missing(path)
-            | Resolution::Unreadable(path) => path.into_path(),
-        };
         let own_git_config = canonical_or(
             &CanonicalPath::of(&region.git_dir)
                 .map(CanonicalPath::into_path)
@@ -682,11 +733,7 @@ impl<'a> Discovery<'a> {
         if node_canonical != own_config && node_canonical != own_git_config {
             return Ok(());
         }
-        let read_by = if node_canonical == own_config {
-            region.common_dir.join("config")
-        } else {
-            region.git_dir.join("config")
-        };
+        let read_by = region.git_dir.join("config");
         let target = NextStepFile::Worktree.target(&read_by, bytes);
         self.plan.routes.push(ConfigRoute {
             spelling: target,
@@ -694,156 +741,9 @@ impl<'a> Discovery<'a> {
             phase: 0,
             repository: region.order,
             class: super::direction::record::RecordClass::Resolution,
+            config_location: false,
         });
         Ok(())
-    }
-
-    fn add_command_scope(&mut self) -> Result<(), GitPinError> {
-        let Some(first) = self.regions.first() else {
-            return Ok(());
-        };
-        let profile = Routes {
-            git: self.git,
-            observed: self.observed,
-            entry: &first.top,
-            trust: self.trust,
-        };
-        let report = match profile.config_list() {
-            Ok(report) => report,
-            Err(_) => return Ok(()),
-        };
-        let rows: Vec<_> = report
-            .entries()
-            .iter()
-            .filter(|entry| {
-                matches!(
-                    entry.source,
-                    ConfigSource::Report(
-                        super::answers::ListedScope::Command,
-                        ConfigOrigin::CommandLine
-                    )
-                )
-            })
-            .cloned()
-            .collect();
-        for row in rows {
-            let variable = self.command_variable(&row.key);
-            if is_include_key(&row.key) {
-                self.command_include(&variable, &row.value)?;
-            } else if is_hooks_key(&row.key) {
-                self.command_hooks(&variable, &row.value);
-            } else if is_template_key(&row.key) {
-                self.command_template(&variable, &row.value)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn command_include(&mut self, variable: &str, value: &ConfigValue) -> Result<(), GitPinError> {
-        match value {
-            ConfigValue::Bare => {
-                self.unsupported_command(variable, RouteCause::BareInclude);
-            }
-            ConfigValue::Explicit(bytes) if bytes.is_empty() => {
-                self.unsupported_command(variable, RouteCause::EmptyInclude);
-            }
-            ConfigValue::Explicit(bytes) => {
-                if (bytes.starts_with(b"~") && !bytes.starts_with(b"~/"))
-                    || bytes.starts_with(b"%(prefix)")
-                {
-                    self.unsupported_command(variable, RouteCause::UnsupportedForm);
-                } else if bytes.starts_with(b"/") || bytes.starts_with(b"~/") {
-                    match expand_value(self.observed, bytes) {
-                        Some(path) => self.enqueue(path, ConfigReader::Shared)?,
-                        None => self.unsupported_command(variable, RouteCause::UnsupportedForm),
-                    }
-                } else {
-                    self.unsupported_command(variable, RouteCause::RelativeCommandInclude);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn command_hooks(&mut self, variable: &str, value: &ConfigValue) {
-        let bytes = match value {
-            ConfigValue::Bare => {
-                self.unsupported_command(variable, RouteCause::EmptyHooksPath);
-                return;
-            }
-            ConfigValue::Explicit(bytes) if bytes.is_empty() => {
-                self.unsupported_command(variable, RouteCause::EmptyHooksPath);
-                return;
-            }
-            ConfigValue::Explicit(bytes) => bytes,
-        };
-        if bytes.starts_with(b":(optional)")
-            || (bytes.starts_with(b"~") && !bytes.starts_with(b"~/"))
-            || bytes.starts_with(b"%(prefix)")
-        {
-            self.unsupported_command(variable, RouteCause::OptionalPath);
-            return;
-        }
-        if bytes.starts_with(b"/") || bytes.starts_with(b"~/") {
-            if let Some(path) = expand_value(self.observed, bytes) {
-                let canonical = canonical_or(&path);
-                self.plan.external_dirs.push(ExternalDir {
-                    spelling: path,
-                    route_owner: BudgetOwner::SharedConfig,
-                    content_owner: BudgetOwner::HooksOrTemplate(canonical),
-                    phase: 1,
-                    repository: 0,
-                    kind: ExternalKind::Hooks,
-                });
-            }
-        } else {
-            self.unsupported_command(variable, RouteCause::RelativeHooksPath);
-        }
-    }
-
-    fn command_template(&mut self, variable: &str, value: &ConfigValue) -> Result<(), GitPinError> {
-        match value {
-            ConfigValue::Bare => {}
-            ConfigValue::Explicit(bytes) if bytes.is_empty() => {}
-            ConfigValue::Explicit(bytes) => {
-                if (bytes.starts_with(b"~") && !bytes.starts_with(b"~/"))
-                    || bytes.starts_with(b"%(prefix)")
-                    || bytes.starts_with(b":(optional)")
-                {
-                    self.unsupported_command(variable, RouteCause::UnsupportedForm);
-                } else if let Some(path) = expand_value(self.observed, bytes) {
-                    if path.is_absolute() {
-                        let canonical = canonical_or(&path);
-                        self.plan.external_dirs.push(ExternalDir {
-                            spelling: path.clone(),
-                            route_owner: BudgetOwner::SharedConfig,
-                            content_owner: BudgetOwner::HooksOrTemplate(canonical.clone()),
-                            phase: 1,
-                            repository: 0,
-                            kind: ExternalKind::Template,
-                        });
-                        let reader = ConfigReader::Template(canonical);
-                        self.enqueue(path.join("config"), reader.clone())?;
-                        self.enqueue(path.join("config.worktree"), reader)?;
-                    } else {
-                        self.unsupported_command(variable, RouteCause::RelativeTemplate);
-                    }
-                } else {
-                    self.unsupported_command(variable, RouteCause::UnsupportedForm);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn command_variable(&self, key: &[u8]) -> String {
-        let norm = normalize_key(key);
-        for (variable, bytes) in &self.command_keys {
-            if normalize_key(bytes) == norm {
-                return variable.clone();
-            }
-        }
-        "GIT_CONFIG_PARAMETERS".to_string()
     }
 }
 
@@ -866,6 +766,7 @@ pub(super) fn discover(
         nodes: BTreeMap::new(),
         queue: VecDeque::new(),
         command_keys,
+        command_rows: Vec::new(),
         plan: ConfigPlan {
             routes: Vec::new(),
             listings: Vec::new(),
@@ -874,6 +775,7 @@ pub(super) fn discover(
             worktree_enabled: Vec::new(),
         },
     };
+    discovery.seed_listings()?;
     for location in global_locations(&observed) {
         discovery.enqueue(location, ConfigReader::Shared)?;
     }
@@ -902,28 +804,4 @@ pub(super) fn discover(
     discovery.process_queue()?;
     discovery.finish_nodes()?;
     Ok(discovery.plan)
-}
-
-fn extension_enabled(entries: &[(Vec<u8>, ConfigValue, ConfigSource)]) -> bool {
-    entries
-        .iter()
-        .rev()
-        .find(|(key, _, _)| key.eq_ignore_ascii_case(b"extensions.worktreeconfig"))
-        .is_some_and(|(_, value, _)| value.is_git_bool_enabled())
-}
-
-fn command_scope_keys(observed: &ObservedEnv<'_>) -> Vec<(String, Vec<u8>)> {
-    let count = observed
-        .value("GIT_CONFIG_COUNT")
-        .and_then(|value| value.to_str())
-        .and_then(|text| text.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    let mut keys = Vec::new();
-    for index in 0..count {
-        let key_name = format!("GIT_CONFIG_KEY_{index}");
-        if let Some(value) = observed.value(&key_name) {
-            keys.push((key_name, value.as_bytes().to_vec()));
-        }
-    }
-    keys
 }

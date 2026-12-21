@@ -17,10 +17,43 @@ pub(in crate::hands) enum BudgetOwner {
     SharedConfig,
 }
 
+/// The one owner assignment for a configuration charge (design DD5, CC9):
+/// template content keeps its content budget, shared or template readers
+/// pay from the shared budget, then the first held module, then the least
+/// reading repository by canonical path.
+pub(in crate::hands) fn owner_of(
+    path: &Path,
+    shared_or_template: bool,
+    template_root: Option<&Path>,
+    held: &BTreeSet<PathBuf>,
+    regions: &[(PathBuf, PathBuf, PathBuf)],
+) -> BudgetOwner {
+    if let Some(template) = template_root {
+        if path.starts_with(template) {
+            return BudgetOwner::HooksOrTemplate(template.to_path_buf());
+        }
+    }
+    if shared_or_template {
+        return BudgetOwner::SharedConfig;
+    }
+    if let Some(module) = held.iter().min() {
+        return BudgetOwner::GitDir(module.clone());
+    }
+    let mut ordered: Vec<&(PathBuf, PathBuf, PathBuf)> = regions.iter().collect();
+    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+    if let Some((top, git_dir, common_dir)) = ordered.first() {
+        if path.starts_with(git_dir) || path.starts_with(common_dir) {
+            return BudgetOwner::GitDir(git_dir.clone());
+        }
+        return BudgetOwner::Repository((*top).clone());
+    }
+    BudgetOwner::SharedConfig
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(in crate::hands) struct Budgets {
+    records: BTreeMap<PathBuf, (BudgetOwner, u64)>,
     used: BTreeMap<BudgetOwner, (usize, u64)>,
-    charged: BTreeSet<(BudgetOwner, PathBuf)>,
     listings: BTreeMap<(PathBuf, PathBuf), BudgetOwner>,
 }
 
@@ -45,26 +78,58 @@ impl Budgets {
         path: &Path,
         bytes: Option<u64>,
     ) -> Result<(), GitPinError> {
-        let key = (owner.clone(), path.to_path_buf());
-        if !self.charged.insert(key) {
+        if let Some((existing, charged_bytes)) = self.records.get(path) {
+            let shared_pays = owner == BudgetOwner::SharedConfig
+                && match existing {
+                    BudgetOwner::SharedConfig => false,
+                    BudgetOwner::Repository(_) => true,
+                    BudgetOwner::HooksOrTemplate(root) => path == root,
+                    BudgetOwner::GitDir(_) => false,
+                };
+            if !shared_pays {
+                return Ok(());
+            }
+            let previous = existing.clone();
+            let add = *charged_bytes;
+            if let Some(state) = self.used.get_mut(&previous) {
+                state.0 = state.0.saturating_sub(1);
+                state.1 = state.1.saturating_sub(add);
+            }
+            let state = self.used.entry(owner.clone()).or_default();
+            if state.0 >= DIRECTION_ENTRY_LIMIT {
+                return Err(GitPinError::DirectionManifestTooLarge {
+                    path: path.to_path_buf(),
+                    limit: DIRECTION_ENTRY_LIMIT,
+                });
+            }
+            if state.1.saturating_add(add) > DIRECTION_TOTAL_BYTE_LIMIT {
+                return Err(GitPinError::DirectionManifestBytesTooLarge {
+                    path: path.to_path_buf(),
+                    limit: DIRECTION_TOTAL_BYTE_LIMIT as usize,
+                });
+            }
+            state.0 += 1;
+            state.1 += add;
+            self.records.insert(path.to_path_buf(), (owner, add));
             return Ok(());
         }
-        let state = self.used.entry(owner).or_default();
+        let add = bytes.unwrap_or(0);
+        let state = self.used.entry(owner.clone()).or_default();
         if state.0 >= DIRECTION_ENTRY_LIMIT {
             return Err(GitPinError::DirectionManifestTooLarge {
                 path: path.to_path_buf(),
                 limit: DIRECTION_ENTRY_LIMIT,
             });
         }
-        state.0 += 1;
-        let add = bytes.unwrap_or(0);
         if state.1.saturating_add(add) > DIRECTION_TOTAL_BYTE_LIMIT {
             return Err(GitPinError::DirectionManifestBytesTooLarge {
                 path: path.to_path_buf(),
                 limit: DIRECTION_TOTAL_BYTE_LIMIT as usize,
             });
         }
+        state.0 += 1;
         state.1 += add;
+        self.records.insert(path.to_path_buf(), (owner, add));
         Ok(())
     }
 
@@ -88,5 +153,10 @@ impl Budgets {
         state.0 += 1;
         self.listings.insert(key, owner);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::hands) fn used(&self, owner: &BudgetOwner) -> (usize, u64) {
+        self.used.get(owner).copied().unwrap_or((0, 0))
     }
 }

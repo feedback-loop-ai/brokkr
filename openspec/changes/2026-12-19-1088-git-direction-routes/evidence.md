@@ -1397,6 +1397,78 @@ Git 2.53.0 and no namespace box:
   bundles, exact coverage, API snapshots and the archive. The local
   `cargo test --workspace --all-features --locked` was not completed.
 
+
+### Group 3 direction, configuration and close checks
+
+All commands below ran on Linux x86_64 with Git 2.53.0, umask 022, and
+`cargo test --locked --offline -p brokkr-hands --lib -- <filter>`.
+Every mutation was compiling, observed failing the listed tests, and
+restored before the next run.
+
+| Test under `hands::git::tests::routes::` | Compiling mutation | Observed failing test |
+| --- | --- | --- |
+| `converging_includes_arm_at_exact_shared_and_held_totals` | m_shared_owner: disable the SharedConfig record override in `Budgets::charge` | failed: shared entries 508 vs 512 |
+| `converging_include_overflow_names_the_canonical_second_file` | m_shared_owner and m_budget_const (`DIRECTION_ENTRY_LIMIT = usize::MAX`) | failed both |
+| `many_modules_arm` | m_single_owner_budget: shadow every charge owner to SharedConfig | failed: DirectionManifestTooLarge |
+| `unreadable_configuration_locations_are_recorded_and_close_refuses_changes` | m_unreadable: record Absent instead of Unreadable at a denied config file | failed |
+| `device_configuration_locations_are_character_devices_with_no_listing` | m_device: `system_location` returns None | failed |
+| `command_scope_route_values_name_their_variable_by_case` | m_command_var: always use GIT_CONFIG_PARAMETERS as variable | failed |
+| `data_links_record_their_target_identity_without_walking_it` | m_admin_datalink_dir: directory DataLink returns Record | failed |
+| `store_and_lfs_records_keep_exact_entries` | m_lfs_scope: Admin lfs descends Whole | failed |
+| `template_content_records_symlinks_and_refuses_next_step_names` | m_template: `decide_template` returns None | failed |
+| `moved_route_links_refuse_naming_the_link` | m_walk_scope_top: omit top from walk scope; m_held_filter: keep regions in held list | failed both |
+| `held_module_configuration_and_hooks_close_refuses_edits_and_additions` | m_no_compare_existing: skip compare_existing | failed |
+| `shared_template_bare_and_empty_settings_arm_without_a_route_and_refuse_edits` | m_bare_template: refuse ConfigValue::Bare as UnsupportedForm | failed |
+| `inactive_include_loop_arms` | m_no_propagation: skip include propagation | failed |
+| `shared_ordering_and_ordinary_worktree_additions_close_clean` | m_regular_digest: close hashes all regular files to zero | failed |
+| `worktrees_inside_the_checkout_refuse_at_the_parent_or_child` | m_allow_worktrees: `valid_external_worktree` returns true | failed |
+| `relative_first_worktree_refuses_at_the_rewritten_config` | m_no_compare_existing | failed |
+| `registered_module_first_checkout_refuses_at_the_new_parent_or_child` | m_no_additions: skip compare_additions | failed |
+| `gc_prunes_a_stale_worktree_and_closes_clean` | m_prune_off: `prune_allows_removal` returns false | failed |
+| `literal_home_with_tilde_records_global_paths_preserving_the_tilde` | m_global_loc: drop `$HOME/.gitconfig` global location | failed |
+| `global_includes_follow_the_spelling_and_close_refuses_edits` | m_no_compare_existing | failed |
+| `absent_system_and_global_locations_refuse_creation` | m_no_compare_existing | failed |
+| `operated_worktree_extension_enable_refuses_even_when_masked` | m_mask: skip own-file extension check in `check_operated` | failed |
+| `per_worktree_extension_refuses_in_other_repositories_and_held_modules` | m_ext: skip other-repository/held extension check | failed |
+| `fifo_index_refuses_before_data_questions_at_arm_and_close` | m_index_path: nonregular index refusal names git dir instead of index | failed |
+| `invalid_regular_index_refuses_arm_and_close_as_typed_questions` | m_index_question: ask Ignored in place of IndexStage | failed |
+| `walk_scope_skips_ignored_directories_and_never_follows_worktree_links` | m_walk_ignore: ignore ignored-listing skip; m_walk_nested: remove nested-marker stop | failed both |
+| `equal_rewrite_through_a_symlinked_global_file_closes_clean` | m_no_compare_existing | failed |
+| `a_file_read_by_shared_and_own_config_refuses_a_relative_hooks_path` | m_hooks_later: accept relative hooks path with later reader | failed |
+| `template_config_worktree_include_is_recorded_without_the_extension` | m_template_worktree: stop enqueueing template config.worktree | failed |
+| `external_mods_repoint_refuses_at_the_link_and_preserves_both_stores` | m_nested_raw: omit raw gitfile target route; m_no_compare_existing | failed both |
+| `ignored_nested_git_layouts_arm_and_refuse_their_config_edit` | m_no_compare_existing | failed |
+| `cc9_post_arm_flood_refuses_before_additions_and_config_change_wins` | m_cc9_flood: entry limit usize::MAX | failed |
+| `lfs_first_parent_allowance_is_narrow` | m_lfs: `lfs_first_add_allowed` returns false | failed |
+| `admin_ipc_socket_is_data_while_other_kinds_are_records` | m_ipc_socket: socket classifies as Record | failed |
+| `scope_symlink_beside_a_fifo_ignore_file_refuses_without_asking_git` | m_scope_link_parent: scope link refusal names parent | failed |
+| `worktrees_parent_and_stale_entry_removal_rules_hold_on_the_host` | m_prune_parent: omit empty-parent prunable candidate | failed |
+| `held_slashed_modules_arm_and_refuse_their_edits` | m_no_compare_existing | failed |
+| `shared_config_edit_and_hook_edit_choose_the_earlier_phase` | m_no_compare_existing | failed |
+| `template_absolute_include_edit_names_the_included_file` | m_no_compare_existing | failed |
+| `nested_gitfile_after_symlink_component_change_names_the_component` | m_scope_link_parent: scope link refusal names parent | failed |
+| `initialized_module_updates_and_gitlink_commits_close_clean` | m_regular_digest | failed |
+| `shared_store_checkouts_commit_and_close_clean` | m_regular_digest | failed |
+| `nested_external_objects_link_and_target_identity_are_recorded` | m_no_alternates: skip alternates observation behind DataLink(Objects) | failed |
+| `staged_nested_repository_in_an_ignored_tree_refuses_at_close` | m_no_nested_checks: skip new nested and gitlink checks | failed |
+| `a_single_owner_include_flood_refuses_within_the_budget` | m_budget_const: entry limit usize::MAX | failed |
+| `direction::data::tests::lfs_info_store_and_template_scopes_classify_exactly` | m_data_link: Lfs symlink DataLink returns Record | failed |
+
+After restoring every mutation,
+`cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::routes hands::git::direction::data --test-threads=1`
+reported 48 passed, 0 failed. Parallel runs under `--test-threads=4`
+reported `Unsettled(Strays)` flakes (2 in the 215-test `hands::git hands::snapshot` run and 8 in the 48-test routes run); the same tests passed with `--test-threads=1`. Earlier,
+`cargo test --locked --offline -p brokkr-hands --lib -- hands::git --test-threads=4`
+reported 144 passed before the Group 3 additions. `cargo clippy --locked --offline -p brokkr-hands --all-targets --all-features -- -D warnings` finished; `cargo fmt --all -- --check` and `git diff --check` gave no diff; `bash quality/ratchet.sh files` held.
+
+Pending in Group 3: the combined pending-discovery reservation bound
+(3.3), union of records across distinct include bases, arrival-order
+tests, Q91 command-key mismatch coverage and Q64 location-type coverage
+(3.4), the DD27 changed-close nested truncated-index case and short
+deadline FIFO ignore control (3.5), and the remaining full Q152
+ownership/listing assertions, CC4 ordering variants and LFS synthetic
+add controls (3.6). All CI-only checks remain pending under 11.8.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

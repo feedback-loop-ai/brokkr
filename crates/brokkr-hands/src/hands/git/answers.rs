@@ -22,6 +22,8 @@ pub enum AnswerShape {
     UnknownScope,
     #[error("incomplete record")]
     IncompleteRecord,
+    #[error("command-scope key does not match its indexed variable")]
+    UnmatchedCommandKey,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

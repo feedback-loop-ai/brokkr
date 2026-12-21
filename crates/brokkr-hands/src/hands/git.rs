@@ -22,7 +22,6 @@ mod direction;
 mod env;
 mod filter;
 mod index;
-mod nested;
 mod pins;
 mod refusal;
 pub(in crate::hands) mod route;

@@ -310,4 +310,92 @@ mod tests {
             Classified::Data(DataName::FsmonitorIpc)
         );
     }
+
+    #[test]
+    fn lfs_info_store_and_template_scopes_classify_exactly() {
+        for (name, kind, expected) in [
+            (
+                "objects",
+                FileKind::Dir,
+                Classified::Data(DataName::LfsObjects),
+            ),
+            ("tmp", FileKind::Dir, Classified::Data(DataName::LfsTmp)),
+            (
+                "objects",
+                FileKind::Symlink,
+                Classified::DataLink(DataName::LfsObjects),
+            ),
+            (
+                "tmp",
+                FileKind::Symlink,
+                Classified::DataLink(DataName::LfsTmp),
+            ),
+            ("extra", FileKind::File, Classified::Record),
+            ("extra", FileKind::Dir, Classified::Record),
+            ("extra", FileKind::Symlink, Classified::Record),
+            (
+                "extra",
+                FileKind::Special(libc::S_IFIFO),
+                Classified::Record,
+            ),
+        ] {
+            assert_eq!(
+                classify(Scope::Lfs, OsStr::new(name), kind),
+                expected,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            classify(Scope::Info, OsStr::new("refs"), FileKind::File),
+            Classified::Data(DataName::InfoRefs)
+        );
+        assert_eq!(
+            classify(Scope::Info, OsStr::new("refs"), FileKind::Symlink),
+            Classified::DataLink(DataName::InfoRefs)
+        );
+        assert_eq!(
+            classify(Scope::Info, OsStr::new("exclude"), FileKind::File),
+            Classified::Record
+        );
+        assert_eq!(
+            classify(Scope::Store, OsStr::new("info"), FileKind::Dir),
+            Classified::Descend(Scope::Store)
+        );
+        assert_eq!(
+            classify(Scope::Store, OsStr::new("pack"), FileKind::Dir),
+            Classified::Data(DataName::Objects)
+        );
+        assert_eq!(
+            classify(Scope::Whole, OsStr::new("entry"), FileKind::Dir),
+            Classified::Descend(Scope::Whole)
+        );
+        assert_eq!(
+            classify(
+                Scope::Whole,
+                OsStr::new("fsmonitor--daemon.ipc"),
+                FileKind::Special(libc::S_IFSOCK)
+            ),
+            Classified::Record
+        );
+        assert_eq!(
+            classify(Scope::Template, OsStr::new("hooks"), FileKind::Dir),
+            Classified::Record
+        );
+        assert_eq!(
+            classify(Scope::Template, OsStr::new("index"), FileKind::File),
+            Classified::Record
+        );
+        assert_eq!(
+            classify(
+                Scope::Admin,
+                OsStr::new("fsmonitor--daemon.ipc"),
+                FileKind::Symlink
+            ),
+            Classified::DataLink(DataName::FsmonitorIpc)
+        );
+        assert_eq!(
+            classify(Scope::Admin, OsStr::new("objects"), FileKind::Dir),
+            Classified::Descend(Scope::Store)
+        );
+    }
 }

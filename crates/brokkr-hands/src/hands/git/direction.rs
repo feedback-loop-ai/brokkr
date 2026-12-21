@@ -221,61 +221,61 @@ fn apply_config_plan(
     plan: &config_record::ConfigPlan,
 ) -> Result<(), GitPinError> {
     for route in &plan.routes {
-        observer.record_spelling_route(
-            &route.spelling,
-            route.owner.clone(),
-            Place::new(route.phase, route.repository, route.class),
+        let place = Place::new(route.phase, route.repository, route.class);
+        if route.config_location {
+            observer.record_config_route(&route.spelling, route.owner.clone(), place)?;
+        } else {
+            observer.record_spelling_route(&route.spelling, route.owner.clone(), place)?;
+        }
+    }
+    let mut resolved = Vec::new();
+    for external in &plan.external_dirs {
+        let place = Place::new(external.phase, external.repository, RecordClass::Content);
+        let resolution = observer.record_spelling_route(
+            &external.spelling,
+            external.route_owner.clone(),
+            place,
         )?;
+        resolved.push((external, resolution));
     }
     for (owner, file, base) in &plan.listings {
         observer.budgets.charge_listing(owner.clone(), file, base)?;
     }
-    for external in &plan.external_dirs {
-        apply_external(observer, external)?;
+    for (external, resolution) in resolved {
+        let super::route::Resolution::Reached { path, kind } = resolution else {
+            continue;
+        };
+        if !kind.is_dir() {
+            continue;
+        }
+        let canonical = path.into_path();
+        let scope = match external.kind {
+            config_record::ExternalKind::Hooks => data::Scope::Whole,
+            config_record::ExternalKind::Template => data::Scope::Template,
+        };
+        observer.start_content_root(
+            &canonical,
+            &canonical,
+            scope,
+            external.content_owner.clone(),
+            Place::new(external.phase, external.repository, RecordClass::Content),
+            false,
+        )?;
     }
     Ok(())
-}
-
-fn apply_external(
-    observer: &mut Observer<'_>,
-    external: &config_record::ExternalDir,
-) -> Result<(), GitPinError> {
-    let place = Place::new(external.phase, external.repository, RecordClass::Content);
-    let resolution =
-        observer.record_spelling_route(&external.spelling, external.route_owner.clone(), place)?;
-    let super::route::Resolution::Reached { path, kind } = resolution else {
-        return Ok(());
-    };
-    if !kind.is_dir() {
-        return Ok(());
-    }
-    let canonical = path.into_path();
-    let scope = match external.kind {
-        config_record::ExternalKind::Hooks => data::Scope::Whole,
-        config_record::ExternalKind::Template => data::Scope::Template,
-    };
-    observer.start_content_root(
-        &canonical,
-        &canonical,
-        scope,
-        external.content_owner.clone(),
-        Place::new(external.phase, external.repository, RecordClass::Content),
-        false,
-    )
 }
 
 fn record_default_hooks(
     observer: &mut Observer<'_>,
     regions: &[RegionArm],
     modules: &[PathBuf],
-    repo_owner: &BudgetOwner,
 ) -> Result<(), GitPinError> {
     let mut roots: Vec<(PathBuf, BudgetOwner, usize)> = Vec::new();
     let mut next = 0usize;
     for region in regions {
         roots.push((
             region.common_dir.join("hooks"),
-            repo_owner.clone(),
+            BudgetOwner::Repository(region.top.clone()),
             region.order,
         ));
         next = next.max(region.order + 1);
@@ -288,11 +288,36 @@ fn record_default_hooks(
         ));
         next += 1;
     }
+    let git_roots: Vec<PathBuf> = observer
+        .content_roots
+        .iter()
+        .filter(|root| root.is_root_git)
+        .map(|root| root.root.clone())
+        .collect();
     for (spelling, owner, order) in roots {
-        observer.record_spelling_route(
+        let resolution = observer.record_spelling_route(
             &spelling,
             owner,
             Place::new(0, order, RecordClass::Content),
+        )?;
+        let super::route::Resolution::Reached { path, kind } = resolution else {
+            continue;
+        };
+        if !kind.is_dir() {
+            continue;
+        }
+        let canonical = path.into_path();
+        if git_roots.iter().any(|root| canonical.starts_with(root)) {
+            continue;
+        }
+        let content_owner = BudgetOwner::HooksOrTemplate(canonical.clone());
+        observer.start_content_root(
+            &canonical,
+            &canonical,
+            data::Scope::Whole,
+            content_owner,
+            Place::new(0, order, RecordClass::Content),
+            false,
         )?;
     }
     Ok(())
@@ -305,15 +330,26 @@ fn prune_candidates(roots: &[&Path]) -> Vec<PruneCandidate> {
         let Ok(read) = std::fs::read_dir(&worktrees) else {
             continue;
         };
+        let mut children = Vec::new();
         for child in read.flatten() {
             let admin = canonical_or(&child.path());
             let locked = std::fs::symlink_metadata(admin.join("locked")).is_ok();
             let gitdir = admin.join("gitdir");
             let target_missing = prune_target_missing(&gitdir);
+            let eligible =
+                child.file_type().is_ok_and(|kind| kind.is_dir()) && !locked && target_missing;
+            children.push(eligible);
             prune.push(PruneCandidate {
                 admin,
                 parent: Some(worktrees.clone()),
-                eligible: !locked && target_missing,
+                eligible,
+            });
+        }
+        if children.iter().all(|eligible| *eligible) {
+            prune.push(PruneCandidate {
+                admin: worktrees,
+                parent: None,
+                eligible: true,
             });
         }
     }
@@ -378,12 +414,21 @@ impl DirectionManifest {
         let (regions, scope, nested_entries, gitlinks) =
             walk_worktree(&mut observer, &paths, git, trust)?;
         start_nested_roots(&mut observer)?;
-        let modules = observer.module_roots.clone();
+        let modules: Vec<PathBuf> = observer
+            .module_roots
+            .iter()
+            .filter(|module| {
+                !regions
+                    .iter()
+                    .any(|region| region.git_dir == **module || region.common_dir == **module)
+            })
+            .cloned()
+            .collect();
         let entry = paths.top.clone().unwrap_or_else(|| paths.git.clone());
         let seeds = region_seeds(&regions);
         let plan = config_record::discover(git, trust, &entry, &seeds, &modules)?;
         apply_config_plan(&mut observer, &plan)?;
-        record_default_hooks(&mut observer, &regions, &modules, &paths.repo_owner)?;
+        record_default_hooks(&mut observer, &regions, &modules)?;
         let prune = prune_candidates(&[&paths.git, &paths.common]);
         decide_arm(&observer, &plan)?;
         let manifest = Self {
@@ -413,6 +458,21 @@ impl DirectionManifest {
 
     pub(super) fn budgets_snapshot(&self) -> budget::Budgets {
         self.budgets.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn budget_used(&self, owner: &BudgetOwner) -> (usize, u64) {
+        self.budgets.used(owner)
+    }
+
+    #[cfg(test)]
+    pub(super) fn entries(&self) -> &BTreeMap<PathBuf, ArmedEntry> {
+        &self.entries
+    }
+
+    #[cfg(test)]
+    pub(super) fn scope(&self) -> &BTreeSet<PathBuf> {
+        &self.scope
     }
 }
 
@@ -522,10 +582,22 @@ fn decide_route_candidates(
     plan: &config_record::ConfigPlan,
 ) -> Result<(), GitPinError> {
     let mut file_refusals: Vec<(CanonicalPath, super::refusal::RouteCause)> = Vec::new();
-    for (path, entry) in &observer.template_refusals {
+    let mut templates: Option<(PathBuf, super::refusal::TemplateEntry)> = None;
+    for root in &observer.template_roots {
+        if let Some(found) = config_record::decide_template(root, &observer.entries) {
+            if templates
+                .as_ref()
+                .map(|current| found.0 < current.0)
+                .unwrap_or(true)
+            {
+                templates = Some(found);
+            }
+        }
+    }
+    if let Some((path, entry)) = templates {
         file_refusals.push((
-            refusal_path(path)?,
-            super::refusal::RouteCause::TemplateEntry(*entry),
+            refusal_path(&path)?,
+            super::refusal::RouteCause::TemplateEntry(entry),
         ));
     }
     for refusal in &plan.unsupported {

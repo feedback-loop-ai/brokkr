@@ -12,6 +12,7 @@ use super::*;
 mod separate_git_dir;
 
 mod git_behaviour;
+mod routes;
 
 fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
     Output {
@@ -1942,36 +1943,36 @@ fn nested_git_resolver_and_stage_parser_handle_edge_layouts() {
     let git = root.join("gitdir");
     std::fs::create_dir(&git).unwrap();
     assert_eq!(
-        super::nested::resolve_commondir(&git).unwrap(),
+        super::index::resolve_commondir(&git).unwrap(),
         git,
         "no commondir resolves to the git dir itself"
     );
     std::fs::write(git.join("commondir"), "\n").unwrap();
-    assert_eq!(super::nested::resolve_commondir(&git).unwrap(), git);
+    assert_eq!(super::index::resolve_commondir(&git).unwrap(), git);
     let target = root.join("target");
     std::fs::create_dir(&target).unwrap();
     std::fs::write(git.join("commondir"), format!("{}\r\n", target.display())).unwrap();
     assert_eq!(
-        super::nested::resolve_commondir(&git).unwrap(),
+        super::index::resolve_commondir(&git).unwrap(),
         target.canonicalize().unwrap()
     );
     std::fs::write(git.join("commondir"), "missing\n").unwrap();
-    assert_eq!(super::nested::resolve_commondir(&git).unwrap(), git);
+    assert_eq!(super::index::resolve_commondir(&git).unwrap(), git);
     let plain = git.join("plain-file");
     std::fs::write(&plain, "x\n").unwrap();
     std::fs::write(git.join("commondir"), "plain-file\n").unwrap();
-    assert_eq!(super::nested::resolve_commondir(&git).unwrap(), git);
+    assert_eq!(super::index::resolve_commondir(&git).unwrap(), git);
     std::fs::remove_file(git.join("commondir")).unwrap();
     symlink("loop", git.join("loop")).unwrap();
     std::fs::write(git.join("commondir"), "loop\n").unwrap();
     assert!(matches!(
-        super::nested::resolve_commondir(&git),
+        super::index::resolve_commondir(&git),
         Err(GitPinError::Io { .. })
     ));
     std::fs::remove_file(git.join("commondir")).unwrap();
     symlink("commondir", git.join("commondir")).unwrap();
     assert!(matches!(
-        super::nested::resolve_commondir(&git),
+        super::index::resolve_commondir(&git),
         Err(GitPinError::Io { path, .. }) if path.as_path() == git.join("commondir")
     ));
     std::fs::remove_file(git.join("commondir")).unwrap();
@@ -1981,16 +1982,16 @@ fn nested_git_resolver_and_stage_parser_handle_edge_layouts() {
         .status()
         .unwrap()
         .success());
-    assert_eq!(super::nested::resolve_commondir(&git).unwrap(), git);
+    assert_eq!(super::index::resolve_commondir(&git).unwrap(), git);
 
     assert_eq!(
-        super::nested::resolve_nested_git(&root.join("gone")).unwrap(),
+        super::index::resolve_nested_git(&root.join("gone")).unwrap(),
         None
     );
     let dangling = root.join("dangling");
     symlink("dangling", &dangling).unwrap();
     assert!(matches!(
-        super::nested::resolve_nested_git(&dangling),
+        super::index::resolve_nested_git(&dangling),
         Err(GitPinError::Io { .. })
     ));
     let special = root.join("fifo-entry");
@@ -1999,7 +2000,7 @@ fn nested_git_resolver_and_stage_parser_handle_edge_layouts() {
         .status()
         .unwrap()
         .success());
-    assert_eq!(super::nested::resolve_nested_git(&special).unwrap(), None);
+    assert_eq!(super::index::resolve_nested_git(&special).unwrap(), None);
 }
 
 /// Commission 1088b19 item 1: gitfile and stage-parser edges of the nested
@@ -2017,35 +2018,33 @@ fn nested_git_resolver_and_stage_parser_handle_gitfile_and_stage_edges() {
     std::fs::create_dir(&entry).unwrap();
     let gitfile = entry.join(".git");
     std::fs::write(&gitfile, "not a gitfile\n").unwrap();
-    assert_eq!(super::nested::resolve_nested_git(&gitfile).unwrap(), None);
+    assert_eq!(super::index::resolve_nested_git(&gitfile).unwrap(), None);
     std::fs::write(&gitfile, "gitdir: ./missing\n").unwrap();
-    assert_eq!(super::nested::resolve_nested_git(&gitfile).unwrap(), None);
+    assert_eq!(super::index::resolve_nested_git(&gitfile).unwrap(), None);
     let plain_target = root.join("plain-target");
     std::fs::write(&plain_target, "x\n").unwrap();
     std::fs::write(&gitfile, "gitdir: ../plain-target\n").unwrap();
-    assert_eq!(super::nested::resolve_nested_git(&gitfile).unwrap(), None);
+    assert_eq!(super::index::resolve_nested_git(&gitfile).unwrap(), None);
     std::fs::write(&gitfile, "gitdir: ../gitdir/loop\n").unwrap();
     assert!(matches!(
-        super::nested::resolve_nested_git(&gitfile),
+        super::index::resolve_nested_git(&gitfile),
         Err(GitPinError::Io { .. })
     ));
     let huge = std::fs::File::create(&gitfile).unwrap();
     huge.set_len(super::direction::DIRECTION_FILE_BYTE_LIMIT + 1)
         .unwrap();
     drop(huge);
-    assert_eq!(super::nested::resolve_nested_git(&gitfile).unwrap(), None);
+    assert_eq!(super::index::resolve_nested_git(&gitfile).unwrap(), None);
     std::fs::write(&gitfile, "gitdir: ../gitdir\n").unwrap();
-    let resolved = super::nested::resolve_nested_git(&gitfile)
-        .unwrap()
-        .unwrap();
+    let resolved = super::index::resolve_nested_git(&gitfile).unwrap().unwrap();
     assert_eq!(resolved.git_dir, git.canonicalize().unwrap());
 
-    let denied = super::nested::is_git_dir_with(&git, |_| {
+    let denied = super::index::is_git_dir_with(&git, |_| {
         Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
     })
     .unwrap_err();
     assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
-    assert!(!super::nested::is_git_dir(root).unwrap());
+    assert!(!super::index::is_git_dir(root).unwrap());
 
     for record in [
         b"no-tab\0".as_slice(),

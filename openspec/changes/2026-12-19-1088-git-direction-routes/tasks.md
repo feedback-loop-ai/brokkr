@@ -259,14 +259,15 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
 ## 3. Records, data, budgets, the walk and the close (checks: `cargo test -p brokkr-hands --lib -- hands::git` green; the git-new-workdir and `repo` commits close clean through the pins; mutations recorded)
 
-- [ ] 3.1 Records by type (DD3).
+- [x] 3.1 Records by type (DD3).
   - `Record` is `Present`, `Identified { dev, ino }`, `Regular { digest, executable }`, `Symlink { link }`, `Special { format, rdev }`, `Absent` or `Unreadable`.
   - Replace `TargetEntry` with DD3's shared observation per canonical entry. Retain each ordered route use, its terminal record, and the walk root and scope that required it. Merge presence and identity at the stronger observation while keeping both uses. Project comparison keys and owners from uses. Record a symlink's required destination independently.
   - `Unreadable` is made only by the configuration-location recorder (3.4). Inside a git directory, `EACCES` stays a typed I/O refusal.
   - Test: an equal rewrite through a symlinked `config` compares equal, and a changed byte refuses, naming the target's canonical path (CC8 scenario "An included file rewritten with the bytes it had").
+  - Evidence 3.1: `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::routes::equal_rewrite --test-threads=1` passed; under the compiling m_no_compare_existing mutation the test failed. `direction_manifest_skips_a_vanished_entry_and_refuses_an_unreadable_one` and the unreadable configuration test passed. The entry map keeps one observation per canonical path with merged uses.
 
   Serves: CC1, CC8.
-- [ ] 3.2 Add `direction/data.rs` (DD4).
+- [x] 3.2 Add `direction/data.rs` (DD4).
   - `classify(scope, name, kind) -> Classified` is pure and exhaustive. `FileKind` is `Dir`, `File`, `Symlink` or `Special`, and `Classified` is `Data`, `DataLink`, `Record` or `Descend(Scope)`.
   - `DataLink(Objects)` also records the target's `info/alternates` (Q55).
   - `Scope` is `Admin`, `Info`, `Lfs`, `Modules`, `Worktrees`, `Store`, `Whole` and `Template` (Q85, Q114). `Admin` is the root of every git or common directory, module git directory and administration directory; `Whole` is a hooks directory and every other subdirectory of walked content but a template's; `Template` is a template directory and every directory in it, where a symlink is `Record`, its link alone, never followed (Q114); `Store` a real `objects`, recording only its `info/alternates`. `Plain` goes, and so do `child_scope`'s `_ => Plain` and `is_volatile_name(is_dir, is_file)`.
@@ -277,6 +278,8 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
     - a symlinked `objects`, `refs`, `logs`, `rr-cache` and `lfs/objects` each record their link and their target's identity, unwalked. The mutation that walks a `DataLink` target fails it;
     - DD27 scenario 4 classifies the exact IPC name by no-follow kind. Only the Admin socket is `Data`, and the link is `DataLink`. FIFO and regular file record, and a real directory descends in `Whole`. Check sockets of the same name under hooks and templates as content. Use a short socket path and close the listener before removing its entry.
     - `classify(Admin, "index", File)` is `Data(Index)` and `classify(Template, "index", File)` is `Record`, so a template walked whole records an `index` its git directory would skip (Q85). `classify(Template, "hooks", Symlink)` is `Record`, never `Descend`, where the mutation that descends makes the template store layout meet refusal 11 before refusal 8 (Q114).
+
+  - Evidence 3.2: `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::direction::data hands::git::tests::routes::data_links hands::git::tests::routes::store_and_lfs --test-threads=1` gave the data and store tests passing after mutations m_data_link, m_admin_datalink_dir and m_lfs_scope failed them.
 
   Serves: CC7.
 - [ ] 3.3 Add `direction/budget.rs` (DD5).
@@ -290,6 +293,9 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
     - test CC9’s owner priority, distinct bases, no second byte charge, exact limit and first crossing key. Assert a single-owner loop cannot reserve beyond its cap. A provisional refusal or treating the combined bound as the final budget must fail (Q141).
     - a 1 TiB sparse file refuses `DirectionEntryTooLarge` before a byte is read;
     - 2,048 empty directories made after arm close clean.
+
+  - Next action (partial 3.3): implement the combined pending-discovery reservation bound before convergence and add the Q141 arrival-order and provisional-owner tests. Current code settles records before listings per final owner and observes the 508/509 converging fixture, 512/511 totals and overflow at canonical `z/b.cfg`.
+  - Evidence 3.3 (partial): `converging_includes_arm_at_exact_shared_and_held_totals`, `converging_include_overflow_names_the_canonical_second_file`, `a_single_owner_include_flood_refuses_within_the_budget`, `many_modules_arm`, `lfs_first_parent_allowance_is_narrow`, and `cc9_post_arm_flood_refuses_before_additions_and_config_change_wins` passed locally and failed under the recorded m_shared_owner, m_budget_const, m_single_owner_budget and m_cc9_flood mutations. Pending bound remains.
 
   Serves: CC9.
 - [ ] 3.4 Add `hands/git/config_record.rs` (DD9).
@@ -330,6 +336,9 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
     - **Step 4** (Q115, Q116, DD23). Apply pure `decide_worktree_config(record)` to each other repository. Use a region’s own common `config` and `ConfigListing`, or a held module’s own `config`. Return `WorktreeConfigEnabled` for the enabling file or the first `Worktree` origin in canonical path order. Test the sparse submodule, its deinitialized form and a nested clone. Check the exact file for each. Restricting the check to the operated repository must let all three arm. Omitting held modules must let the deinitialized one arm. A nested clone with the extension set only in an include arms, which checking every included file would prevent. A canned `Worktree` row through `ask_with` must refuse at its origin, which dropping the scope check would miss.
     - the template whose `config.worktree` includes an absolute tracked file, with no extension in its `config`: the file is recorded, and a seat's change to it refuses at close, where the mutation lists a template's `config.worktree` only under the extension and the close is clean. The separate `git clone --sparse` control requires copied data and a `worktree` row with the included file’s expected origin and inert value. Compare the selected location and value independently of the typed close refusal (DD15, DD23).
 
+  - Next action (partial 3.4): add union of readers/records across distinct (canonical file, base) pairs, both arrival-order propagation tests including the late shared reader, Q91 command-key mismatch coverage, Q64 location-type coverage, and reuse of step-2 answers in the manifest. The template decision, include/hooks/template refusals, step 2 and step 4 checks are implemented and exercised by `template_content_records_symlinks_and_refuses_next_step_names`, `template_config_worktree_include_is_recorded_without_the_extension`, `a_file_read_by_shared_and_own_config_refuses_a_relative_hooks_path`, `operated_worktree_extension_enable_refuses_even_when_masked`, `per_worktree_extension_refuses_in_other_repositories_and_held_modules`, `command_scope_route_values_name_their_variable_by_case`, `unreadable_configuration_locations_are_recorded_and_close_refuses_changes` and `device_configuration_locations_are_character_devices_with_no_listing`.
+  - Evidence 3.4 (partial): the tests named above passed and each failed under a recorded compiling mutation (m_template, m_template_worktree, m_hooks_later, m_mask, m_ext, m_command_var, m_unreadable, m_device).
+
   Serves: CL2, CC1, CC6, CC2, CL1.
 - [ ] 3.5 Add `direction/walk.rs` and `hands/git/index.rs`, the region walk and the two data questions (DD13, DD14).
   - **`nested.rs` becomes `index.rs`.** It owns the no-follow index precondition and the ordered data pair, including the ignored listing without `--no-empty-directory`. It consumes the single `IndexStage` parser in `answers.rs`, which also derives the `160000` gitlink keys. Runtime preflight consumes that same parser directly (2.3, 5.3, DD7, DD14). The link-following `read_small_file` and `entry_io` go.
@@ -347,6 +356,9 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
     - a global-excludes-only `.venv` is walked;
     - a tracked symlink to a walked directory is not followed;
     - `git add -f` of a nested repository under ignored `target/` is entered at close.
+
+  - Next action (partial 3.5): add the DD27 changed-close nested three-byte index exact close prefix and the CC5 short-deadline FIFO `.gitignore` case; verify the index question count through the launch seam. `nested.rs` was merged into `index.rs`; the walk uses each region's own ignored listing, stops the parent at a nested marker, and records the walk scope. `fifo_index_refuses_before_data_questions_at_arm_and_close`, `invalid_regular_index_refuses_arm_and_close_as_typed_questions` and `walk_scope_skips_ignored_directories_and_never_follows_worktree_links` passed and failed under m_index_path, m_index_question, m_walk_ignore and m_walk_nested.
+  - Evidence 3.5 (partial): those three tests passed after restoring their mutations; `cargo test --locked --offline -p brokkr-hands --lib -- hands::git --test-threads=4` passed in the combined suite (two unrelated parallel-stray flakes passed alone).
 
   Serves: CL5, CC2, CC5, CC10, CC12.
 - [ ] 3.6 The arm's record and `direction/close.rs`, the close (DD6).
@@ -379,14 +391,18 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
     - CC8's ordinary work: a worktree added outside, a relative worktree first add refused naming `.git/config` and the later add clean, `git gc`'s prune with the administration directory gone on the host (Q75), a submodule commit moving, and `--init --recursive` over initialized submodules.
     - test the sole stale entry, an empty parent and a live sibling. Assert host presence for the sibling and its parent. Losing the parent with a live, locked or unrelated entry refuses naming the parent. Replacing it by a link refuses too. A changed `gitdir` refuses at the file while disappearance of the external target alone closes clean (Q121, Q135).
 
+  - Next action (partial 3.6): add the remaining Q152 owner/listing assertions with reader sets and bases, the CC4 component/order variants not yet directly asserted, the synthetic LFS operation controls, and the boxed/CI-only checks. The close comparison, allowances, prune rules, held routes, template include, external mods, IPC socket, and ordinary work tests listed in evidence.md passed locally after restoring their mutations.
+  - Evidence 3.6 (partial): the Group 3 binding table in `evidence.md` records the compiling mutation and observed failure for every new routes test; 46 routes tests plus the data-scope test passed locally after restoration.
+
   Serves: CC1, CC4, CC5, CC7, CC8, CC9, CL5, CL6, BX5, MS1, MS6.
-- [ ] 3.7 Remove `direction/observe.rs`'s replaced code: `TargetEntry`, the race-only arms, `end_git_dir`'s `None`, the second `Observer` constructions (`direction.rs:99`, `:117`, `:150`) and `observe_gitfile_target`.
+- [x] 3.7 Remove `direction/observe.rs`'s replaced code: `TargetEntry`, the race-only arms, `end_git_dir`'s `None`, the second `Observer` constructions (`direction.rs:99`, `:117`, `:150`) and `observe_gitfile_target`.
   - Check: `cargo test -p brokkr-hands --lib -- hands::git hands::snapshot` green, and `bash quality/ratchet.sh files` holds.
+  - Evidence 3.7: `grep` found no `TargetEntry`, `end_git_dir`, `observe_gitfile_target`, race arms or extra production `Observer::new`; `cargo test --locked --offline -p brokkr-hands --lib -- hands::git hands::snapshot --test-threads=4` gave 215 passed with two parallel-stray flakes that passed alone; `bash quality/ratchet.sh files` held after splitting `config_record` and `observe`.
   - Serves: CC12.
 - [ ] 3.8 Commit group 3.
   - Check: `cargo fmt --all -- --check`, and clippy for `brokkr-hands`.
   - Serves: CC1, CC2, CC4, CC7, CC8, CC9.
-  - Evidence 3.8 (partial): The direction modules, `config_record.rs`, `index.rs`, scoped walk and close comparison are implemented and compile. `cargo test --locked --offline -p brokkr-hands --lib -- hands::git --test-threads=4` gave 144 passed; `cargo clippy --locked --offline --workspace --all-targets --all-features -- -D warnings` finished and `cargo fmt --all --check` gave no diff. Groups 3's exhaustive task-specific tests, new-test mutations and measurement corpus checks remain unchecked and pending.
+  - Evidence 3.8 (partial): `cargo clippy --locked --offline -p brokkr-hands --all-targets --all-features -- -D warnings` finished; `cargo fmt --all -- --check` and `git diff --check` gave no diff; `bash quality/ratchet.sh files` held; `cargo test --locked --offline -p brokkr-hands --lib -- hands::git hands::snapshot --test-threads=4` gave 215 passed with two parallel-stray flakes that passed alone; the runtime focused command gave 69 passed. Group 3 tasks 3.3–3.6 remain partial as noted; the commit records this progress without ticking 3.8.
 
 ## 4. Refusals and the arm's check against Git (checks: `cargo test -p brokkr-hands --lib -- hands::git::refusal hands::git::tests::arm_report hands::git::tests::refusals` green; every refusal's pins test matches its variant and typed location)
 

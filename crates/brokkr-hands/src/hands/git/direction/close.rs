@@ -21,7 +21,40 @@ fn canonical_or(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
+fn fresh_unreadable(path: &Path) -> Record {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Record::Absent,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Record::Unreadable
+        }
+        Err(_) => return Record::Unreadable,
+    };
+    if meta.file_type().is_file() {
+        return match std::fs::File::open(path) {
+            Ok(_) => Record::Regular {
+                digest: [0; 32],
+                executable: false,
+            },
+            Err(_) => Record::Unreadable,
+        };
+    }
+    if meta.file_type().is_dir() {
+        return match std::fs::read_dir(path) {
+            Ok(_) => Record::Identified {
+                device: meta.dev(),
+                inode: meta.ino(),
+            },
+            Err(_) => Record::Unreadable,
+        };
+    }
+    Record::Unreadable
+}
+
 fn fresh_record(path: &Path, expected: &Record) -> Result<Record, GitPinError> {
+    if matches!(expected, Record::Unreadable) {
+        return Ok(fresh_unreadable(path));
+    }
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Record::Absent),
@@ -146,6 +179,9 @@ fn lfs_first_add_allowed(manifest: &DirectionManifest, path: &Path) -> bool {
         return false;
     }
     if manifest.entries.contains_key(path) {
+        return false;
+    }
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir()) {
         return false;
     }
     let real_dir = |name: &str| {
@@ -335,6 +371,12 @@ fn fresh_content(
 ) -> Result<BTreeMap<PathBuf, super::record::ArmedEntry>, GitPinError> {
     let mut observer = Observer::dry();
     for root in &manifest.content_roots {
+        if matches!(
+            std::fs::symlink_metadata(&root.root),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ) {
+            continue;
+        }
         observer.start_content_root(
             &root.root,
             &root.spelled,
