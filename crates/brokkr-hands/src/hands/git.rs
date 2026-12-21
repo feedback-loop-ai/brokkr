@@ -28,6 +28,8 @@ mod refusal;
 pub(in crate::hands) mod route;
 pub(in crate::hands) use answers::unquote as answers_unquote;
 pub use answers::{AnswerShape, ConfigListing, IndexStage};
+#[cfg(any(test, feature = "test-support"))]
+pub use ask::with_question_deadline;
 pub(in crate::hands) use ask::{config_file_enables_worktree_config, Listing};
 pub use ask::{
     guard_listing, DataQuestion, EngineQuestion, ExitStatusKind, Question, RouteQuestion,

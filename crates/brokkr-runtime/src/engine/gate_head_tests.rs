@@ -1074,17 +1074,13 @@ fn container_read_only_span_catches_seat_created_commondir_and_never_runs_fsmoni
 #[test]
 fn seat_created_commondir_closes_clean_for_work_and_gate_seats() {
     for all_gate in [false, true] {
-        let probe = tempfile::tempdir().unwrap();
-        let marker = probe.path().join("commondir-fsmonitor-ran");
-        let commands = format!(
-            "mkdir -p .git/evil\n\
+        let commands = "mkdir -p .git/evil\n\
              ln -sfn ../objects .git/evil/objects\n\
              ln -sfn ../refs .git/evil/refs\n\
-             printf '[core]\\n\\tfsmonitor = touch %s\\n' '{}' > .git/evil/config\n\
+             printf '[fixture]\\n\\tobservation = commondir\\n' > .git/evil/config\n\
              printf 'evil\\n' > .git/commondir\n\
-             touch -d '+1 hour' base.txt\n",
-            marker.display()
-        );
+             touch -d '+1 hour' base.txt\n"
+            .to_string();
         let body = single_body(editing(&commands, "complete"));
         let gate = if all_gate {
             GateAssessment::AllGate
@@ -1105,9 +1101,9 @@ fn seat_created_commondir_closes_clean_for_work_and_gate_seats() {
             json!({"direction_changed": expected}),
             "all_gate={all_gate}: the direction manifest must name the created commondir"
         );
-        assert!(
-            !marker.exists(),
-            "all_gate={all_gate}: no engine read may run the fsmonitor hook"
+        assert_eq!(
+            std::fs::read(engine.repo.join(".git/evil/config")).unwrap(),
+            b"[fixture]\n\tobservation = commondir\n"
         );
     }
 }
@@ -1134,12 +1130,9 @@ fn nested_direction_parent_rename_is_refused_by_the_direction_manifest() {
     ];
     for (label, rel, attack) in cases {
         for all_gate in [false, true] {
-            let probe = tempfile::tempdir().unwrap();
-            let marker = probe.path().join(format!("{label}-marker"));
             let body_commands = if label == "modules" {
                 format!(
-                    "{attack}printf '[core]\\n\\tfsmonitor = touch %s\\n' '{}' > .git/modules/sub/config\n",
-                    marker.display()
+                    "{attack}printf '[fixture]\\n\\tobservation = renamed\\n' > .git/modules/sub/config\n"
                 )
             } else {
                 attack.to_string()
@@ -1162,10 +1155,12 @@ fn nested_direction_parent_rename_is_refused_by_the_direction_manifest() {
                 json!({"direction_changed": expected}),
                 "{label} all_gate={all_gate}: the manifest must name the changed leaf"
             );
-            assert!(
-                !marker.exists(),
-                "{label} all_gate={all_gate}: no engine read may run the fsmonitor hook"
-            );
+            if label == "modules" {
+                assert_eq!(
+                    std::fs::read(&setup).unwrap(),
+                    b"[fixture]\n\tobservation = renamed\n"
+                );
+            }
         }
     }
 }

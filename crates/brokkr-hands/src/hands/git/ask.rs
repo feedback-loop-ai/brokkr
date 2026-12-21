@@ -41,6 +41,49 @@ impl Limits {
         deadline: GIT_QUESTION_DEADLINE,
         answer_bound: GIT_ANSWER_BOUND,
     };
+
+    /// The deadline production paths use, with a scoped test-support
+    /// override for tests that exercise a blocking answer without waiting
+    /// the production 120 seconds. The guard restores the previous value
+    /// on unwind.
+    fn production() -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(deadline) = TEST_QUESTION_DEADLINE.with(|slot| slot.get()) {
+            return Self {
+                deadline,
+                ..Self::PRODUCTION
+            };
+        }
+        Self::PRODUCTION
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_QUESTION_DEADLINE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A guard restoring the previous test deadline on drop, including panic.
+#[cfg(any(test, feature = "test-support"))]
+struct QuestionDeadlineGuard {
+    previous: Option<Duration>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for QuestionDeadlineGuard {
+    fn drop(&mut self) {
+        TEST_QUESTION_DEADLINE.with(|slot| slot.set(self.previous));
+    }
+}
+
+/// Run `body` with the Git question deadline set to `deadline` for this
+/// thread, restoring the prior override on return or unwind.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_question_deadline<T>(deadline: Duration, body: impl FnOnce() -> T) -> T {
+    let previous = TEST_QUESTION_DEADLINE.with(|slot| slot.replace(Some(deadline)));
+    let _guard = QuestionDeadlineGuard { previous };
+    body()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
@@ -542,7 +585,7 @@ impl Routes<'_> {
         launch: impl FnOnce(&Invocation<'_>, Limits) -> Ran,
     ) -> Result<T, GitPinError> {
         let repository = CanonicalPath::of(self.entry)?;
-        ask_with(&invocation, Limits::PRODUCTION, launch, parse).map_err(|failure| {
+        ask_with(&invocation, Limits::production(), launch, parse).map_err(|failure| {
             GitPinError::Arm(ArmRefusal::Question {
                 repository,
                 question: invocation.question(),
@@ -710,7 +753,7 @@ impl Routes<'_> {
 }
 
 pub(super) fn data(region: &Region<'_>, stage: Stage) -> Result<DataAnswers, GitPinError> {
-    data_with(region, stage, Limits::PRODUCTION, launch_question)
+    data_with(region, stage, Limits::production(), launch_question)
 }
 
 fn data_with(
@@ -768,7 +811,7 @@ fn listing_with(
 pub fn guard_listing(pins: &GitPins, trust: GitPinTrust) -> Result<ConfigListing, Unanswered> {
     listing_with(
         &Invocation::Engine(EngineInvocation::Guard { pins, trust }),
-        Limits::PRODUCTION,
+        Limits::production(),
         launch_question,
     )
 }
@@ -794,7 +837,7 @@ fn check_file_with(
             path: config,
             listing,
         });
-        let report = listing_with(&invocation, Limits::PRODUCTION, &launch).map_err(|cause| {
+        let report = listing_with(&invocation, Limits::production(), &launch).map_err(|cause| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 GitArmRefusal::ConfigUnanswered {

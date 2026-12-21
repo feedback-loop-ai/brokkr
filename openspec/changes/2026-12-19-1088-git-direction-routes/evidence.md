@@ -1650,3 +1650,48 @@ Proposal D18 reports unexpected missing paths in
 Runner and reproduction pending. Verify existence and kind before each
 probe, or absence and the nearest existing parent for first creation.
 Record mount entries for the path on any discrepancy.
+
+### Group 5 engine tests (fourth delivery run)
+
+Linux x86_64, Git 2.53.0, umask 022, off the 2c107c6ddc base. New
+`crates/brokkr-runtime/src/engine/arm_refusal_tests.rs` and the expanded
+`crates/brokkr-runtime/src/engine/direction_tests.rs` drive refused arms
+and closes through `Engine::drive`. `brokkr-hands` gained a thread-local,
+guard-restored `with_question_deadline` seam under
+`#[cfg(any(test, feature = "test-support"))]` so blocking FIFO answers are
+observed under a short test deadline instead of the production 120 s.
+
+Commands and observed results:
+
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::arm_refusal_tests engine::heads::direction_tests engine::worktree::tests --test-threads=1`
+  gave 46 passed, 0 failed.
+- `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::ask hands::git::ask::tests --test-threads=1`
+  gave 10 passed, 0 failed.
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::heads::direction_tests::held_include engine::gate_head_tests::seat_created_commondir engine::gate_head_tests::nested_direction_parent_rename --test-threads=1`
+  gave 3 passed after migrating those two `#1088b17` tests from external
+  fsmonitor marker absence to inert `fixture.observation` content.
+- `cargo fmt --all -- --check` gave 0; `cargo clippy --locked --offline -p brokkr-runtime --all-targets --all-features -- -D warnings`
+  finished with 0; `bash quality/ratchet.sh files` reported `ratchet: file
+  size holds`.
+
+Compiling mutations, observed failing, restored:
+
+| Test | Compiling mutation | Observed failure |
+| --- | --- | --- |
+| `engine::heads::direction_tests::direct_edits_to_the_tracked_hook_and_operated_include_refuse_at_their_files` and `held_include_and_hook_writes_refuse_for_each_module_form` | `compare_existing` returns `Ok(())` immediately in `direction/close.rs` | both panicked: park reason `None` instead of `GateChangedTree` |
+| `engine::arm_refusal_tests::environment_refusal_names_the_variable_without_a_path_or_fabricated_outcome` | `ArmRefusal::kind` maps `Environment` to `Refusal1` in `refusal.rs` | panicked: cause `{"refusal":1}` vs expected `{"refusal":7}` |
+
+Covered locally: refusal 1–8, 10 and 11 arm parks with exact evidence for
+representative layouts; refusal 7 variable-only shape; decision 0164 and
+non-regular index causes; missing Git `NotStarted`; inactive and active
+file includes; a span outside a repository; disabled worktree-config
+control; CC4 external `mods` re-point for work and gate seats; competing
+FIFO ignore file with info addition, scope symlink and removed scope
+directory; direct tracked-hook and include edits; three container global
+creation cases; tracked branch switch and conditional hooks activation;
+held includes and hooks for all three module forms; close FIFO deadline;
+and DD27's nested invalid-index close prefix. Still open in 5.4/5.5: the
+launch recorder with matched clean reads, verify snapshot re-arm, the
+remaining layouts and LFS/flood/settlement controls, the CL3 setsid
+control, and the analysis #5 items assigned to 6.4/6.5. Tasks 5.1–5.6
+stay open in the ledger pending those.
