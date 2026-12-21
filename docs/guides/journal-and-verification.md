@@ -274,7 +274,7 @@ served by a declared bind or a layout the box can mount.
 
 **Operational costs and limits.** Every route component is recorded, so
 re-pointing any link on a hooks or template route refuses (Q104); a dotted
-`~` in a literal `HOME` is preserved, so an operator under another `HOME`
+tilde in a literal `HOME` is preserved, so an operator under another `HOME`
 should expect that `HOME`'s global files to be in the class (Q68, Q73).
 A branch switch can activate a conditional hooks directory and a seat-created
 file there refuses at the close (Q61); a template's entries refuse until

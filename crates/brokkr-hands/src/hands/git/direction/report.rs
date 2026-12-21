@@ -141,6 +141,14 @@ impl GitReport {
     pub(in crate::hands::git) fn global(&self) -> &GlobalReport {
         &self.global
     }
+
+    #[cfg(test)]
+    pub(in crate::hands::git) fn reported_kinds(&self) -> Vec<(PathBuf, DestinationKind)> {
+        self.reported
+            .iter()
+            .map(|(path, kind)| (path.as_path().to_path_buf(), *kind))
+            .collect()
+    }
 }
 
 /// Refusal 9: subtract every reported `(canonical path, kind)` pair from

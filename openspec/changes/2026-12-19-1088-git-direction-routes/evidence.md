@@ -2335,3 +2335,270 @@ ignore close prefix and per-case mutations); add 7.3 boxed ordinary work,
 7.4 census, 7.5 sweep, 7.6 outside-class tests, 7.7 CI wiring, 7.8
 comparison; run 11.2 full workspace tests and reconcile 11.8 CI evidence
 before group 12's archive.
+
+## Group 6.5 and Group 7 — local observations (tenth delivery run)
+
+Host Linux x86_64, Git 2.53.0, strace 6.19, `git-lfs` absent
+(`command -v git-lfs` exited 1), in this seat's box with
+`BROKKR_HANDS_BOX=1` (a nested bubblewrap namespace cannot be created).
+Commands and observed results:
+
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::heads::direction_tests::boxed --nocapture`:
+  10 passed, 0 failed; every test printed `skipped: this environment cannot
+  create a bubblewrap namespace`, so the boxed cases and their per-case
+  mutations remain pending Linux CI under 11.8. Tests added: included FIFO
+  seat-call build failure close, system-file creation for both
+  `GIT_CONFIG_NOSYSTEM` states, tracked/conditional branch switches, six
+  administration additions with two boxed MCP calls, six held-write forms,
+  FIFO-ignore close prefix and the other intermediate/nested/declared-bind
+  writes. The 6.4 FIFO `.gitignore` assertion now expects the typed
+  `CloseQuestion { question: Ignored, cause: Deadline }`.
+- `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::ordinary::every_arms_layout --nocapture`:
+  57.62 seconds, 1 passed; `hands::git::tests::ordinary::many_modules_ask_exactly_fifty_data_questions_per_phase`,
+  `sparse_restored_histories_keep_core_worktree_and_inodes`,
+  `prune_cases_leave_exact_administration_entries`,
+  `lfs_extra_file_refuses_for_both_starting_states`,
+  `fsmonitor_status_creates_the_daemon_ipc_socket_when_supported`,
+  `large_deadline_layout_arms_and_closes_clean_printing_durations` all
+  passed. The LFS filter test skips with the printed reason because
+  `git-lfs` is absent; the FSMonitor test records Git 2.53.0 and skips
+  because this host's build started no built-in daemon. The 100,000-path
+  fixture printed arm 1.3587 s and close 1.2203 s and read all 100,001 index
+  records. The ManyModules builder was corrected from 21 ordinary modules to
+  20 so the corpus has the specified 24 initialized modules and exactly 50
+  data calls per phase (100 total).
+- `cargo test --locked --offline -p brokkr-hands --lib -- boxed_ordinary_operation_table_runs_every_buildable_pair --nocapture`:
+  1 passed, skipped in-box with the printed namespace reason; pending Linux
+  CI.
+- `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::census --nocapture`:
+  parser tests and focused `census_include_link_covers_conf_and_the_included_file`
+  and `census_conditional_include_names_the_active_hooks_destination` passed
+  (files/counts in the tables below); census groups 0, 2, 3, 4, 5, 6
+  passed locally with 97 supported layouts traced between arm and clean
+  close (`R19` baseline export is pending CI). Group 1 has no supported
+  layouts. Local counts: group 0 (17 layouts) Route 18123, Admin 23340,
+  Discovery 2445, Worktree 878, Outside 11936; group 2 (7) 2839/4054/401/
+  241/3596; group 3 (12) 6039/8110/526/306/6355; group 4 (18) 7736/10626/
+  402/400/9168; group 5 (31) 15162/21734/1363/910/15903; group 6 (12)
+  4367/74880/162/219/15752; program counts Git/GitScript/Utility totals per
+  run were printed. The census limit for held modules: held modules are
+  activated by separate sweep/box controls; the census traces only the
+  supported layouts' operated and initialized regions. The absent probe
+  inventory supplied to 7.5 is the fixed creation list plus the manifest's
+  `Record::Absent` entries; no unrun trace was published as a probe list.
+- `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::sweep --nocapture`
+  (scenario tests and groups): all passed locally. Group outputs (Linux):
+  - group 0: 17 layouts, attempts=1633 changes=1595 refusals=1595 controls=38 excluded=51 withheld=102 withheld-discovery=66 uncreated=0, 53.93 s
+  - group 1: 0 layouts, 0 attempts (arm-refusal layouts)
+  - group 2: 7 layouts, attempts=895 changes=875 refusals=875 controls=20 excluded=21 withheld=42 withheld-discovery=24 uncreated=0, 5.52 s
+  - group 3: 12 layouts, attempts=1421 changes=1389 refusals=1389 controls=32 excluded=36 withheld=72 withheld-discovery=60 uncreated=0, 9.01 s
+  - group 4: 18 layouts, attempts=937 changes=900 refusals=900 controls=37 excluded=60 withheld=112 withheld-discovery=54 uncreated=0, 9.73 s
+  - group 5: 31 layouts, attempts=2801 changes=2722 refusals=2722 controls=79 excluded=94 withheld=186 withheld-discovery=123 uncreated=0, 18.71 s
+  - group 6: 12 layouts, attempts=4583 changes=4557 refusals=4557 controls=26 excluded=38 withheld=72 withheld-discovery=36 uncreated=0, 35.25 s
+  Total 12,270 attempts, 12,038 changed/refused, 232 controls, 132.14 s on
+  this host, within MS4's 15-minute bound; macOS sweep timing and results
+  remain pending CI under 11.8. Representatives: ManyModules modules other
+  than the first, the slashed, the nested and the deinit'ed are one sample
+  per group (`sampled_out`); the walk's tracked, untracked and nested-region
+  representatives are `src` (two-span), the `DirectoryLinks` untracked start
+  and the nested region; hook sample hooks are one representative per hooks
+  directory; cross-span pairs, the tracked `.githooks` removal and the
+  absent-route creation are separate tests. Excluded records and withheld
+  replacements are inventoried by `plan_records`; withheld discovery
+  creations are counted separately; no absent probe was created by the bulk
+  run outside the fixed creation list plus manifest `Absent` records
+  (`uncreated=0`). Lost starts, unavailable answers and the exact difference
+  keys are recorded by the observer tests.
+- `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::outside`:
+  6 passed (configured command line is data, remapped `.gitmodules` is data
+  and module creation refuses, deepen rewrites shallow while grafts refuses,
+  sibling worktree gitfile/hooks are outside while its administration
+  refuses, a repository in an ignored tree is outside, ignored deletion and
+  remade directory across spans and in one span).
+- `bash scripts/direction-ci.sh` (script local syntax read; the candidate
+  census and round-19 baseline runs are CI-only; staged files
+  `tests/round19/r19_census.rs`, `r19_namespace_baseline.rs` and
+  `r19_container_baseline_settlement.rs` were checked to compile against a
+  fresh `d089a694b3` export with `cargo check --manifest-path
+  .forge/r19check/Cargo.toml -p brokkr-hands --lib --tests` and `-p
+  brokkr-runtime --lib --tests`). The resulting Linux CI run ID and both
+  revisions' trace outputs are pending 11.8 and the Linux CI job
+  `direction-boundaries`.
+
+### Binding — Group 6.5 and Group 7 local tests
+
+Each row is a compiling mutation run in this session, observed failing and
+restored (files restored to the original bytes; `git diff --check` clean
+after the run).
+
+| Test(s) | Compiling mutation | Observed failure |
+| --- | --- | --- |
+| `ordinary::many_modules_ask_exactly_fifty_data_questions_per_phase` | corpus `ManyModules` loop `1..=20` → `1..=19` | failed: arm data questions count `left: 50 right: 48` |
+| `ordinary::sparse_restored_histories_keep_core_worktree_and_inodes` | `Operation::SubmoduleUpdate` script → `git status` | failed at inode/presence assertion |
+| `outside::directory_deleted_and_remade_ignored_across_spans_and_both_steps_in_one` | remove the ignored-directory check in `walk::visit_entry` | failed expecting `src`, got `src/.git` |
+| `outside::configured_command_line_program_path_is_data`, `outside::sibling_worktree_gitfile_and_hooks_are_outside_while_admin_refuses` | `close::compare_existing` returns `Ok(())` | both failed at their close refusal assertions |
+| `outside::remapped_gitmodules_is_data_and_module_creation_refuses`, `outside::deepen_rewrites_shallow_while_grafts_refuses`, `ordinary::lfs_extra_file_refuses_for_both_starting_states` | `close::compare_additions` returns `Ok(())` | all three failed at their `DirectionChanged` assertions |
+| `outside::repository_in_an_ignored_tree_is_outside` | `directory_entered` always true | failed: close refused the ignored repository |
+| `ordinary::large_deadline_layout_arms_and_closes_clean_printing_durations` | `GIT_ANSWER_BOUND` 64 MiB → 1024 bytes | failed: arm refused the whole answer |
+| `census::census_parser_classifies_installed_script_lineage_and_rejects_foreign_execs` | accept every non-Git/non-utility exec as Git | failed: foreign substitutions returned `Ok` |
+| `census::census_include_link_covers_conf_and_the_included_file` | `observe::record_step` skips `Step::Link` records | failed: census violation at canonical `conf` |
+| `census::census_conditional_include_names_the_active_hooks_destination` | `GitReport::new` omits the Hooks destination | failed: final report lacks `R/future` |
+| `census::census_supported_group_zero_ordinary_layouts` | walker classifies `info` as data | failed: census group zero violation |
+| `sweep::sweep_boundary_plans_recorded_host_ancestors_and_keeps_five_operations` | remove ancestor/root exclusion | failed: excluded/withheld totals wrong |
+| `sweep::sweep_discovery_occupancy_plans_case_sensitive_folding_and_empty` | drop `!folding` guard in occupancy planner | failed: folding root planned creations |
+| `sweep::sweep_observer_comparison_missing_duplicate_and_unavailable_counts` | remove duplicate-key check | failed: duplicate returned no `DuplicateObservation` |
+| `sweep::sweep_link_cases_count_three_two_three` | remove refused increment | failed: `(3,2,3)` refusal total wrong |
+| `sweep::sweep_plain_data_controls_close_clean` | remove controls increment | failed: controls total wrong |
+| `sweep::sweep_held_child_and_sparse_template_count_one_one_one` | make `record_string` constant | failed: held child comparison became unchanged |
+| `sweep::sweep_two_spans_and_tracked_hooks_representatives` | stop clearing `.gitignore` in `make_nested_in_src` | failed: second close closed clean |
+| `sweep::sweep_group_two_held_and_external_layouts` (and the other sweep groups) | `sweep_layout` returns immediately | failed: attempts/refusals zero; with `compare_existing` returning `Ok` groups fail on clean changed mutations |
+| `census::census_supported_group_*` | `census_group_run` returns immediately | fails the positive layout/route assertion (positive assertion added so the skipped enumeration cannot pass) |
+| Boxed engine tests (`direction_tests::boxed::*`) and boxed ordinary work | each case's compiling mutation is recorded pending Linux CI because the proof skipped for the box's nested namespace | pending until a CI run id exists |
+
+### 7.8 — implementation head compared with 1.3's round-19 baseline
+
+All local rows are Linux x86_64, Git 2.53.0, this seat's box. Pending rows
+have no CI run yet. No historical execution report is used as a result.
+
+| Case | Round-19 baseline (1.3 / 7.7) | Implementation head (local or pending) | Status |
+| --- | --- | --- | --- |
+| Q150 external `mods` re-point, arm/clean control | old pins closed clean on `mods` re-point; old manifest miss recorded in 1.3 | `boxed_seat_external_mods_repoint` and 6.4 `external_mods_repoint_refuses...` refuse canonical `R/mods`, preserve gitfile and both stores; candidate new path `R/mods` verified unboxed locally | local unboxed observed; boxed pending Linux CI |
+| Q150 old changed-close result | old close result recorded in baseline table (changed-close path preserved) | new canonical `mods` result and preserved gitfile rewrite recorded in 6.4/6.5 and 7.5 `sweep_group_two` | local observed; boxed baseline pending CI |
+| `.hk` / `.hk2` / `.hk3` / `tl` intermediates | baseline table records each old close path | `boxed_seat_other_successful_writes_refuse_at_their_paths` and 7.5 sweep refuse at each canonical link; census classifies each route component | local unboxed and sweep observed; boxed baseline pending CI |
+| Held writes: deinitialized `lib` and both `vendor/lib` spellings, include and hook | six pending namespace rows in 1.2/1.3 (`held-writes-round19-namespace`) | six boxed tests added in 6.5, six sweep held cases (local refuse), six round-19 drivers staged in `tests/round19/r19_namespace_baseline.rs` | local boxed skipped; round-19 namespace results pending Linux CI |
+| Q83 inert nested configuration edits and separate write | 1.3 baseline rows; selection/copy controls recorded | 6.4/6.5 nested repository writes and 7.5 sweep `NestedKind` layouts; census group 3/5 observed | local observed; boxed baseline pending CI |
+| Selection, copy, activation, launch and replay facts | 1.3 table (round-19 preserved successes and earlier stops) | 6.5 held activation controls, template copy observation, launch recorder in clean control and replay assertions; sweep template/activation controls | local unboxed observed; boxed baseline pending CI |
+| Eight 6.4 namespace components (`mods`, gitfile `x/y`, commondir `x/y`, `w`, `.hk`, `.hk2`, `.hk3`, `tl`) | 1.2 pending Linux namespace rows; hosted baseline cases at `d089a694b3` pending 7.7 | 6.4 candidate box tests added; 7.7 staged component drivers with case IDs `component_mods`, `component_gitfile_xy`, `component_commondir_xy`, `component_worktree_w`, `component_hk`, `component_hk2`, `component_hk3`, `component_tl` | local boxed skipped; paired results pending Linux CI |
+| CL3 settlement: `Engine::drive` container control | 1.3 local probe; 7.7 `r19_container_baseline_settlement` pending | 5.5 `container_boundary_settles_a_setsid_child_before_drive_returns` passed locally | candidate local observed; round-19 pending CI |
+| CL3 settlement: namespace PID lifecycle | 1.3 local probe; 7.7 `r19_namespace_baseline_settlement` pending | 6.4 `setsid_child_does_not_write_host_after_the_box_returns` (candidate boxed skipped); 7.5 staged `r19_namespace_baseline_settlement` | candidate local boxed skipped; round-19 pending Linux CI |
+| Census `conf` include and included file | round-19 class-1 misses expected (`r19_census_conf_include`): canonical `conf` link and included file | candidate `census_include_link_covers_conf_and_the_included_file` passed, traced both paths, zero violations; mutation M5 names `conf` | candidate local observed; round-19 pending CI |
+| Census active conditional hooks | round-19 class-1 miss expected at canonical `R/future` (`r19_census_active_hooks`) | candidate `census_conditional_include_names_the_active_hooks_destination` passed; final destinations contain canonical `R/future`; mutation M7 fails | candidate local observed; round-19 pending CI |
+| Census supported layouts and sweep | round-19 census not run in this box; macOS sweep pending | 97 supported layouts traced locally; 12,270 sweep attempts locally in 132.14 s | local Linux observed; round-19 and macOS pending CI |
+
+## 11.2 — workspace test run (split around the seat's 60 s command limit)
+
+Host Linux x86_64 (128 cores), Git 2.53.0, strace 6.19, `umask 022`,
+`BROKKR_HANDS_BOX=1`. `cargo test --workspace --all-features --locked
+--offline --no-run` compiled every target; `cargo test --workspace
+--all-features --locked --offline --doc` passed (one exercised doctest).
+Because this seat's tool stops a command near 60 s, the suites were split
+by crate, test target and test name; fast tests were executed in parallel
+named batches and long tests individually. No test was skipped through a
+filter except where named below.
+
+- **brokkr-hands**: 1033 lib tests plus hands_exits (7) and secret_drop
+  (1) passed in the final grouped runs (`hands::git` 115+127, sweep 7
+  scenarios + all 7 groups, census 4 focused + all 7 groups, namespace 44,
+  private_common 88, session 86 (+6 ignored), snapshot/environment/call
+  refusal 37, top-level hands 257 (+3 ignored), container/bwrap/sealed/cpu
+  68, secret/tree/broker/protected/env_guard/path_writes 115 (+2 ignored),
+  egress 50). Two pre-existing failures in `hands::tests::sealed`
+  (`a_box_binds_the_sealed_common_directory_whatever_git_answers_meanwhile`
+  and `a_reach_that_no_longer_resolves_as_sealed_refuses_before_the_box_starts`)
+  fail identically on the unchanged `8c91a6dd40` tree checked out in a
+  scratch worktree; they are recorded by signature, not caused by this
+  delivery. The long `ordinary::every_arms_layout` test took 57.72 s and
+  passed in its own invocation; the 100,000-path test took 11.95 s.
+- **brokkr-runtime**: lib target has 3,466 tests; 3,464 passed (including
+  all 7 direction operation groups, the direction boxed tests skipped with
+  the printed nested-namespace reason, and the 866 tests left after the
+  batched chunks were run individually/parallel by name). One failure,
+  `engine::private_git::tests::gate_head::an_admission_refusal_the_journal_refuses_ends_the_drive`
+  (expected refusal returned `DriveEnd{state: AwaitingOperator{GateChangedTree}, gaps: [anchor gap ... malformed or unreadable .git gitfile]}`),
+  is recorded by signature on an untouched production path; one test,
+  `bundle::model_policy_tests::every_shipped_bundle_compiles_under_harness_once_the_fragments_are_measured`,
+  exceeded the seat's per-command limit and remains pending CI. Integration
+  targets `it`, `capability_launch`, `operated_repo`, `queued_launch` and
+  `snapshot_env`: 464 passed, one (`crucible_review_sequence::the_engine_binds_every_review_panel_members_word_to_its_findings`)
+  exceeded the 45 s local timeout and remains pending CI.
+- **brokkr-cli**: lib target has 1,974 tests; 1,960 passed. Six first-run
+  failures were fixed or cleared: the five environment-dependent tests
+  passed under `cargo test`; `cli_reference_tests::every_fenced_brokkr_command_in_a_living_doc_parses`
+  failed because the new guide line beginning with the literal `` `~` ``
+  looked like a fence marker; the prose was reworded and the test passed.
+  Fourteen `run_pages`/`fleet` heavy tests exceeded the 50 s local limit
+  and remain pending CI's own pages shard. `it` target has 1,453 tests:
+  1,437 passed, 4 long heavy tests exceeded 45 s, and 6 failures remain:
+  `contributing::every_job_behaves_deliberately_in_a_merge_group`,
+  `decisions_index::the_ledger_in_the_tree_breaks_no_rule`,
+  `workflow_digests::tests::{renovate_config_allows_and_runs_workflow_digest_refresh,workflow_digests_hold_on_repository_tree}`
+  and `workflow_pins::{ci_cancels_superseded_runs_bounds_every_job_and_builds_once,step_counts::bubblewrap_is_built_once_from_a_tarball_verified_by_digest}`
+  were fixed by adding `direction-boundaries` to the merge-queue job
+  inventory and workflow-pin job list, updating the bubblewrap step count
+  to 5, recording the new `ci.yml` digest in `.github/workflow-digests.txt`,
+  and declaring `Supersedes in part: 0165` on decision 0166 with the
+  reciprocal `Superseded in part by: 0166` on 0165 (both decisions remain
+  `Status: proposed`); these six tests passed after the fix. The remaining
+  six integration failures are recorded by signature:
+  `machine_proof::panel_carry::{a_moved_head_refuses_at_the_command_and_again_at_the_drive,a_plain_retry_starts_as_today_and_the_verb_prints_the_views_refusal_on_a_concluded_run,a_retried_security_residual_returns_through_implement_verify_and_a_full_panel,one_member_runs_and_the_aggregate_and_readouts_keep_the_settled_verdict,the_member_verb_forwards_the_same_secret_store_that_resume_uses}`
+  (`phase 'intake' runs no panel` / `resume` exit 2) and
+  `container_boundary::trial_tests::container_subdir_with_empty_dot_git_binds_verified_candidate_under_different_owner`
+  (owner-dependent trial boundary in this seat). Other CLI targets:
+  `driver_conformance` 27 + `transcript_surfaces` 24 passed; the heap
+  binaries remain pending CI's bounded heap shards.
+- **brokkr-drivers**: 1,588/1,588 passed (all names, including the seven
+  long tests rerun with a larger local timeout).
+- **brokkr-store / store-pg**: lib 1,123 passed except 5 heavy
+  `aggregate`/`page`/`event_index`/`exclusion_heap`/`seat_read` tests
+  exceeding the local time limit; integration targets (it 9, it 3, store_pg
+  lib 104) 115 passed plus 1 heavy timeout
+  (`exclusion_heap::the_exclusion_holds_no_stale_set_in_sqlite`); pending
+  CI's longer bound.
+- **brokkr-core, protocol, view, bridge**: 1,560 passed (with four empty
+  targets and two ignored baseline tests); **brokkr-cli** bin `brokkr` has
+  no unit tests.
+- **Concurrency of route questions under test**: `hands::git::ask::launch_question`
+  now serializes test-process route questions behind a `#[cfg(test)]` mutex,
+  so parallel arm tests cannot observe one another's detached question as a
+  process-tracker stray. This is a test-only seam; production behavior and
+  public API are unchanged.
+- **CI workflow/decision/document fixes from this run**: the new Linux CI
+  job `direction-boundaries` is wired in `.github/workflows/ci.yml`, runs
+  `scripts/direction-ci.sh`, and its job/step/digest pins were updated in
+  `crates/brokkr-cli/tests/{contributing.rs,workflow_pins.rs,workflow_pins/step_counts.rs}`
+  and `.github/workflow-digests.txt`. The staged round-19 drivers under
+  `tests/round19/` compile against `d089a694b3`
+  (`cargo check --manifest-path .forge/r19check/Cargo.toml -p brokkr-hands
+  --lib --tests` and `-p brokkr-runtime --lib --tests` both finished clean).
+  `scripts/test-shards.sh plan test` exited 0 and its lib shard includes
+  the hands/runtime in-box and census tests.
+
+## 11.4 — quality gates
+
+- `cargo fmt --all -- --check`: clean (`FMT_OK`).
+- `cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`: exit 0, no findings.
+- `bash quality/ratchet.sh files`: `ratchet: file size holds`.
+- `bash quality/ratchet.sh baselines d089a694b3`: `ratchet: no baseline raised since d089a694b3`.
+- `cargo test -p brokkr-cli --test it --all-features --locked --offline -- suppressions ratchets --test-threads=4`: 22 passed, 1 ignored.
+- `bash quality/ratchet.sh clones`: pending — `jscpd` is not installed (`command not found`; no report for prod).
+- `bash quality/ratchet.sh crap`: pending — needs exact coverage's `target/coverage/lcov.info`, which is CI-only (`scripts/coverage-exact.sh`).
+- `bash quality/ratchet.sh api`: pending — `cargo-public-api` and the pinned nightly are not installed. No public-API snapshot was regenerated or claimed. The changed snapshot lines to regenerate in CI are `quality/public-api/brokkr-runtime.txt` for `SkipError::Git.kind: core::option::Option<core::io::error::ErrorKind>`, plus the affected `brokkr-hands.txt` and `brokkr-protocol.txt` snapshots after their public changes; all three are pending the API gate.
+- `typos --hidden`: pending — `typos` is not installed; this is covered by the existing non-Rust lint CI job.
+- On final tree checks: frozen surfaces `contracts fixtures policy/phase-machine.json reference` unchanged from `d089a694b3`.
+
+## 11.8 — external acceptance checklist (pending CI)
+
+No remote CI run exists for this delivery. Every row below starts
+**pending**; no run ID is invented. The local observations are recorded
+above and in the Group 7 sections; they do not close a pending CI row.
+Tested revision for the pending rows is the commit carrying this file on
+`story-1088b25-git`.
+
+| Acceptance check | Host / job | Command or evidence owner | Status |
+| --- | --- | --- | --- |
+| Linux workspace tests | ubuntu / `engine-machines` linux/1–8 | `bash scripts/test-shards.sh test --parallel-heaps` | pending CI |
+| macOS workspace tests | macos / `macos-machines` 1–5 | shared `macos-test-shards.yml` shards | pending CI; keep unrelated macOS failures attributed to baseline |
+| Linux hands and runtime in-box tests (6.4–6.5), same shard run | ubuntu / `engine-machines` | workspace lib tests including `engine::heads::direction_tests::boxed` and `namespace::workspace::direction_box_tests` | pending CI |
+| Candidate Linux census (7.4/7.5 separate baseline cases) | ubuntu / `direction-boundaries` | `bash scripts/direction-ci.sh` candidate step `hands::git::tests::census` | pending CI |
+| Paired round-19 census at `d089a694b3` | ubuntu / `direction-boundaries` | fresh export + staged `tests/round19/r19_census.rs`, `r19_census` (2 tests, 3 class-1 misses: `conf`, included file, `future`) | pending CI |
+| Round-19 boundary baseline 18 cases at `d089a694b3` | ubuntu / `direction-boundaries` | fresh export + staged `tests/round19/r19_namespace_baseline.rs` (17 case IDs incl. nested link, private common, 8 components and 6 held writes) + `r19_container_baseline_settlement` | pending CI |
+| Six held-module writes on `d089a694b3` | ubuntu / `direction-boundaries` | case IDs `held_lib_include`, `held_lib_hook`, `held_vendor_include`, `held_vendor_hook`, `held_linked_vendor_include`, `held_linked_vendor_hook` | pending CI |
+| Nested-link and private-common checks and both CL3 settlement controls (5.5/6.4) with their 7.7 baselines | ubuntu / `engine-machines` + `direction-boundaries` | 5.5/6.4 boxed tests + `R19-CASE` nested_link, private_common_module, namespace_settlement, container_baseline_settlement | pending CI |
+| Sweep and its timing on Linux and macOS (MS4 15-minute bound) | ubuntu + macos / shards | `hands::git::tests::sweep` groups 0–6 | local Linux observed 132.14 s; macOS pending CI |
+| macOS canonical-path coverage | macos / `macos-machines` | macOS canonical-path tests in workspace shards | pending CI |
+| 100% exact lines, branches and functions | ubuntu / `coverage-gate` | `scripts/coverage-exact.sh` and `bash quality/ratchet.sh crap` | pending CI |
+| Public API snapshots for `brokkr-protocol`, `brokkr-hands`, `brokkr-runtime` (incl. `SkipError::Git.kind`) | ubuntu / quality | regenerate with pinned `cargo-public-api` then `bash quality/ratchet.sh api` | pending CI (tool absent locally) |
+| `jscpd` clones gate | ubuntu / quality | `bash quality/ratchet.sh clones` | pending CI (tool absent locally) |
+| Non-Rust lint including `typos --hidden` | ubuntu / `lint-non-rust` | repository non-Rust lint job | pending CI |
+| CI-only boxed mutations (6.5, 7.3) | ubuntu / `direction-boundaries` + shards | per-case compiling mutations in the boxed tests | pending CI |
+| BX5 host identity observation (3.6) and Linux in-box result (6.4) | ubuntu / boxed shards | 3.6/6.4 tests | pending CI |

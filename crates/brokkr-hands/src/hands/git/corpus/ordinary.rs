@@ -138,7 +138,7 @@ fn many(f: &Fixture) {
         ],
     );
     f.run(&parent, &["commit", "-m", "child"]);
-    for i in 1..=21 {
+    for i in 1..=20 {
         add(f, &source, &format!("module{i}"));
     }
     add(f, &source, "vendor/lib");

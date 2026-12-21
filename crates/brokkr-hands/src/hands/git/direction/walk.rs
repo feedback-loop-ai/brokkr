@@ -274,6 +274,19 @@ impl Walker<'_, '_> {
         if meta.file_type().is_symlink() {
             self.handle_symlink(path);
         } else if meta.file_type().is_dir() {
+            let rel = path
+                .strip_prefix(&ctx.top)
+                .ok()
+                .map(|rel| rel.as_os_str().as_encoded_bytes());
+            if let Some(rel) = rel {
+                if self
+                    .answers
+                    .get(&ctx.top)
+                    .is_some_and(|answers| !directory_entered(answers, rel))
+                {
+                    return Ok(());
+                }
+            }
             let marker = path.join(".git");
             if std::fs::symlink_metadata(&marker).is_ok() {
                 self.handle_nested(&marker, path, ctx)?;

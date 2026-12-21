@@ -3,16 +3,90 @@
 //! seat, observes the typed refusal, its settled journal and replay, and
 //! requires boundary evidence in CI where the namespace is unavailable.
 
+#[path = "boxed_boxes.rs"]
+mod boxed_boxes;
+#[path = "boxed_cases.rs"]
+mod boxed_cases;
+
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use brokkr_core::envelope::EventType;
 use brokkr_core::realms::Boundary;
-use brokkr_hands::hands::corpus::{Fixture, Layout, Route};
+use brokkr_hands::hands::corpus::{
+    Fixture, Held, Hooks, Include, Intermediate, Launcher, Layout, ModuleRoute, NestedKind,
+    Ordinary, Route,
+};
+use brokkr_hands::hands::{Bind, BindMode, HandsSpec};
+use serde_json::json;
 
 use super::{driver, single_body};
 use crate::bundle::{GateAssessment, SeatBody, WorkSite};
 use crate::engine::arm_refusal_tests::engine_for_fixture;
 use crate::engine::Engine;
+
+/// The seat's body harness, run on the host like a model harness: it starts
+/// the engine's `brokkr hands serve` MCP server from the expanded
+/// `{hands_mcp_json}` document and makes one boxed `workspace` call per
+/// command, in order. Then it speaks the driver protocol through `execv`.
+const HARNESS: &str = r#"import json, os, subprocess, sys
+mcp = json.loads(sys.argv[1])
+trace = sys.argv[2]
+driver_script = sys.argv[3]
+commands = json.loads(sys.argv[4])
+pre = json.loads(sys.argv[5])
+entry = mcp["mcpServers"]["brokkr"]
+server = subprocess.Popen(
+    [entry["command"]] + entry["args"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
+    text=True,
+)
+def send(message):
+    server.stdin.write(json.dumps(message) + "\n")
+    server.stdin.flush()
+    return json.loads(server.stdout.readline())
+with open(trace, "a") as log:
+    for command in pre:
+        subprocess.run(command, shell=True, check=True)
+        log.write("pre ok\n")
+    init = send({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "boxed-harness", "version": "1"},
+        },
+    })
+    log.write("init " + ("ok" if "result" in init else "error") + "\n")
+    for index, command in enumerate(commands):
+        reply = send({
+            "jsonrpc": "2.0",
+            "id": index + 2,
+            "method": "tools/call",
+            "params": {
+                "name": "workspace",
+                "arguments": {"command": command, "timeoutMs": 120000},
+            },
+        })
+        if "error" in reply:
+            first = reply["error"].get("message", "error")
+            line = "error"
+        elif reply.get("result", {}).get("isError"):
+            first = reply["result"]["content"][0]["text"]
+            line = "failed"
+        else:
+            first = ""
+            line = "ok"
+        log.write("call %d %s %s\n" % (index, line, first.splitlines()[0] if first else ""))
+server.stdin.close()
+server.wait()
+os.execv("/bin/sh", ["sh", "-c", driver_script])
+"#;
 
 fn namespace_bwrap() -> Option<PathBuf> {
     let probe = brokkr_hands::hands::require_bwrap().ok().filter(|bwrap| {
@@ -50,13 +124,19 @@ fn boxed_ready() -> Option<PathBuf> {
     found
 }
 
+/// A marker the boxed body writes inside the bound worktree, so its host
+/// path is visible both in and out of the box.
+fn ran_marker(fixture: &Fixture) -> PathBuf {
+    fixture.repo.join(".boxed-seat-ran")
+}
+
 fn boxed_body(brokkr: &Path, script: &str, marker: &Path) -> SeatBody {
-    let mut base = driver(&serde_json::json!({"result": "complete"}));
-    base[2] = format!(
+    let driver_script = driver(&json!({"result": "complete"}))[2].clone();
+    let body = format!(
         "set -e\n{}\ntouch '{}'\n{}",
         script,
         marker.display(),
-        base[2]
+        driver_script
     );
     let command = vec![
         brokkr.display().to_string(),
@@ -65,19 +145,17 @@ fn boxed_body(brokkr: &Path, script: &str, marker: &Path) -> SeatBody {
         "--".into(),
         "sh".into(),
         "-c".into(),
-        base[2].clone(),
+        body,
     ];
     single_body(command)
 }
 
-fn boxed_engine(
+fn engine_for_boxed(
     fixture: &Fixture,
+    body: SeatBody,
+    spec: HandsSpec,
     brokkr: &Path,
-    script: &str,
-) -> (tempfile::TempDir, tempfile::TempDir, Engine) {
-    let probe = tempfile::tempdir().unwrap();
-    let marker = probe.path().join("ran");
-    let body = boxed_body(brokkr, script, &marker);
+) -> (tempfile::TempDir, Engine) {
     let (dir, mut engine) = engine_for_fixture(
         fixture,
         Boundary::Namespace,
@@ -85,19 +163,57 @@ fn boxed_engine(
         body,
     );
     engine.bundle.executable = crate::argv::Executable(Some(brokkr.to_path_buf()));
-    let spec = brokkr_hands::hands::HandsSpec::default();
     crate::engine::tests::set_site_hands(&mut engine.bundle, "work", spec.clone());
     let home = fixture.root.join("home");
     let _ = std::fs::set_permissions(
         fixture.root.as_path(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        std::fs::Permissions::from_mode(0o700),
     );
-    let _ = std::fs::set_permissions(
-        home.as_path(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    );
+    let _ = std::fs::set_permissions(home.as_path(), std::fs::Permissions::from_mode(0o700));
     engine.sealed_for(&home, &spec);
-    (probe, dir, engine)
+    (dir, engine)
+}
+
+fn boxed_engine(fixture: &Fixture, brokkr: &Path, script: &str) -> (tempfile::TempDir, Engine) {
+    let body = boxed_body(brokkr, script, &ran_marker(fixture));
+    engine_for_boxed(fixture, body, HandsSpec::default(), brokkr)
+}
+
+struct Harness {
+    _probe: tempfile::TempDir,
+    _dir: tempfile::TempDir,
+    engine: Engine,
+    trace: PathBuf,
+}
+
+fn boxed_harness(
+    fixture: &Fixture,
+    brokkr: &Path,
+    commands: &[String],
+    pre: &[String],
+    spec: HandsSpec,
+) -> Harness {
+    let probe = tempfile::tempdir().unwrap();
+    let script = probe.path().join("harness.py");
+    std::fs::write(&script, HARNESS).unwrap();
+    let trace = probe.path().join("trace.log");
+    let driver_script = driver(&json!({"result": "complete"}))[2].clone();
+    let body = single_body(vec![
+        "python3".into(),
+        script.display().to_string(),
+        "{hands_mcp_json}".into(),
+        trace.display().to_string(),
+        driver_script,
+        serde_json::to_string(commands).unwrap(),
+        serde_json::to_string(pre).unwrap(),
+    ]);
+    let (dir, engine) = engine_for_boxed(fixture, body, spec, brokkr);
+    Harness {
+        _probe: probe,
+        _dir: dir,
+        engine,
+        trace,
+    }
 }
 
 fn drive_parked(engine: &mut Engine) -> (Vec<brokkr_core::EventEnvelope>, serde_json::Value) {
@@ -109,7 +225,7 @@ fn drive_parked(engine: &mut Engine) -> (Vec<brokkr_core::EventEnvelope>, serde_
     let events = engine.store.load(&engine.run_id).unwrap();
     let parked = events
         .iter()
-        .find(|event| event.event_type == brokkr_core::envelope::EventType::RunParked)
+        .find(|event| event.event_type == EventType::RunParked)
         .map(|event| event.payload.clone())
         .expect("a refused close parks the run");
     (events, parked)
@@ -123,146 +239,86 @@ fn maybe_canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-#[test]
-fn boxed_seat_external_mods_repoint_settles_and_replays() {
-    let Some(brokkr) = boxed_ready() else {
-        return;
-    };
-    let fixture = Layout::Route(Route::ExternalMods).build();
-    let mods = fixture.repo.join("mods");
-    let (probe, dir, mut engine) = boxed_engine(
-        &fixture,
-        &brokkr,
-        "test -L mods\nrm mods\nln -s ../new mods\n",
-    );
-    let (events, parked) = drive_parked(&mut engine);
-    assert!(probe.path().join("ran").exists(), "the boxed body settled");
-    assert_eq!(std::fs::read_link(&mods).unwrap(), PathBuf::from("../new"));
+fn assert_settled(
+    events: &[brokkr_core::EventEnvelope],
+    parked: &serde_json::Value,
+    expected: &Path,
+) {
     assert_eq!(
         parked["evidence"],
-        serde_json::json!({"direction_changed": canonical(&mods)})
+        json!({"direction_changed": canonical(expected)}),
+        "{}",
+        parked["evidence"]
+    );
+    assert_eq!(parked["reason"], "GATE-CHANGED-TREE");
+    assert_eq!(parked["cause"]["kind"], "ruled");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event_type == EventType::EffectIndeterminate)
+            .count(),
+        1,
+        "one indeterminate settlement"
     );
     assert_eq!(
         events
             .iter()
-            .filter(
-                |event| event.event_type == brokkr_core::envelope::EventType::EffectIndeterminate
-            )
+            .filter(|event| event.event_type == EventType::EffectSucceeded)
             .count(),
-        1
+        0,
+        "a refused close settles no success"
     );
-    let before = engine.store.load(&engine.run_id).unwrap().len();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event_type == EventType::RunParked)
+            .count(),
+        1,
+        "one ruled park"
+    );
+    let terminal = events
+        .iter()
+        .find(|event| event.event_type == EventType::EffectIndeterminate)
+        .unwrap();
+    let reason = terminal.payload["reason"].as_str().unwrap();
+    let compact = reason.strip_prefix("GATE-CHANGED-TREE ").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(compact).unwrap(),
+        parked["evidence"]
+    );
+}
+
+fn replay_same_park(
+    engine: &mut Engine,
+    events: &[brokkr_core::EventEnvelope],
+    launcher: Option<&Launcher>,
+) {
+    let before = launcher.map(|l| l.decode().unwrap().len());
     let replay = engine.drive().unwrap();
     assert_eq!(
         replay.state.run.park_reason(),
         Some(&brokkr_core::fold::ParkReason::GateChangedTree)
     );
-    assert_eq!(engine.store.load(&engine.run_id).unwrap().len(), before);
-    drop(dir);
-}
-
-#[test]
-fn boxed_seat_held_include_edit_settles_and_replays() {
-    let Some(brokkr) = boxed_ready() else {
-        return;
-    };
-    use brokkr_hands::hands::corpus::{Held, Route as CorpusRoute};
-    for (held, path) in [
-        (Held::Lib, "lib"),
-        (Held::Vendor, "vendor/lib"),
-        (Held::LinkedVendor, "vendor/lib"),
-    ] {
-        let fixture = Layout::Route(CorpusRoute::Held {
-            module: held,
-            hook: false,
-        })
-        .build();
-        let include = fixture.repo.join("tools/x.cfg");
-        let store = fixture.repo.join(".git/modules").join(path);
-        let (probe, dir, mut engine) = boxed_engine(
-            &fixture,
-            &brokkr,
-            "test -f tools/x.cfg\nprintf '[fixture]\\n\\tobservation = boxed-seat\\n' > tools/x.cfg\n",
-        );
-        let (events, parked) = drive_parked(&mut engine);
-        assert!(
-            probe.path().join("ran").exists(),
-            "{held:?}: did not settle"
-        );
+    let after = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(after.len(), events.len(), "replay appends nothing");
+    if let (Some(launcher), Some(before)) = (launcher, before) {
         assert_eq!(
-            std::fs::read(&include).unwrap(),
-            b"[fixture]\n\tobservation = boxed-seat\n"
+            launcher.decode().unwrap().len(),
+            before,
+            "replay runs no Git"
         );
-        assert_eq!(
-            parked["evidence"],
-            serde_json::json!({"direction_changed": canonical(&include)})
-        );
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event.event_type
-                    == brokkr_core::envelope::EventType::EffectIndeterminate)
-                .count(),
-            1
-        );
-        let replay = engine.drive().unwrap();
-        assert_eq!(
-            replay.state.run.park_reason(),
-            Some(&brokkr_core::fold::ParkReason::GateChangedTree)
-        );
-        assert_eq!(
-            fixture
-                .run(
-                    &fixture.repo,
-                    &[
-                        "config",
-                        "--file",
-                        store.join("config").to_str().unwrap(),
-                        "--includes",
-                        "--get",
-                        "fixture.observation",
-                    ],
-                )
-                .trim(),
-            "boxed-seat"
-        );
-        drop(dir);
     }
 }
 
-#[test]
-fn boxed_seat_untouched_control_observes_build_and_body_launches() {
-    let Some(brokkr) = boxed_ready() else {
-        return;
-    };
-    let fixture = Layout::Route(Route::Include(
-        brokkr_hands::hands::corpus::Include::TrackedInclude,
-    ))
-    .build();
-    let (probe, dir, mut engine) = boxed_engine(
-        &fixture,
-        &brokkr,
-        "printf '[fixture]\\n\\tobservation = clean\\n' > unrelated.txt\n",
-    );
-    let (end, attempts) = brokkr_hands::hands::with_launch_attempts(|| engine.drive().unwrap());
-    assert_eq!(
-        end.state.run.status(),
-        brokkr_core::fold::Status::Completed,
-        "{end:?}"
-    );
-    assert!(probe.path().join("ran").exists(), "the boxed body settled");
-    assert!(
-        attempts.iter().any(|attempt| {
-            attempt
-                .argv
-                .iter()
-                .any(|arg| arg == std::ffi::OsStr::new("config"))
-        }),
-        "the arm's Git questions were attempted: {attempts:?}"
-    );
-    assert_eq!(
-        std::fs::read(fixture.repo.join("unrelated.txt")).unwrap(),
-        b"[fixture]\n\tobservation = clean\n"
-    );
-    drop(dir);
+fn data_question_starts(starts: &[brokkr_hands::hands::corpus::LaunchStart]) -> usize {
+    starts
+        .iter()
+        .filter(|start| {
+            let argv = start.argv_strings();
+            argv.iter().any(|arg| arg == "ls-files")
+                && argv
+                    .iter()
+                    .any(|arg| arg == "--stage" || arg == "--ignored")
+        })
+        .count()
 }
