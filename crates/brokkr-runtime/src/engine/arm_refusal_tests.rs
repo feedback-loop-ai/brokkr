@@ -1128,3 +1128,32 @@ fn verify_snapshot_rearms_and_settles_a_refused_second_arm_once() {
     verify_snapshot_case(true);
     verify_snapshot_case(false);
 }
+
+#[test]
+fn over_budget_converging_includes_refuse_at_arm_with_refusal_eleven() {
+    use brokkr_hands::hands::corpus::{Route, Route as Case};
+    for layout in [
+        Layout::Route(Route::Converging { overflow: true }),
+        Layout::Route(Route::ConvergingLate { overflow: true }),
+    ] {
+        let fixture = layout.build();
+        let expected = canonical(&fixture.root.join("z/b.cfg"));
+        let probe = tempfile::tempdir().unwrap();
+        let marker = probe.path().join("seat-ran");
+        let (_dir, mut engine) = engine_for_fixture(
+            &fixture,
+            Boundary::Namespace,
+            GateAssessment::ContainsWork(WorkSite::seat()),
+            single_body(touching(&marker)),
+        );
+        let (events, parked_payload) = park_on(&mut engine);
+        assert_refused_arm(&events, &parked_payload);
+        assert_eq!(
+            parked_payload["evidence"],
+            json!({"arm_refused": expected, "cause": {"refusal": 11}}),
+            "{layout:?}"
+        );
+        assert!(!marker.exists(), "{layout:?}: no seat body launched");
+        let _ = Case::Converging { overflow: false };
+    }
+}
