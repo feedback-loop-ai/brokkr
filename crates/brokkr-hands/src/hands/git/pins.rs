@@ -13,7 +13,7 @@ use std::process::Command;
 use super::ask::{RouteQuestion, Routes};
 use super::direction::DirectionManifest;
 use super::env::{EngineReadEnv, GitEnvironment, ObservedEnv};
-use super::refusal::{EntryCause, GitPinError};
+use super::refusal::{ArmRefusal, EntryCause, GitPinError};
 use super::route::{entry_io, gitfile_target, read_small_line, CanonicalPath, NextStepFile};
 use crate::hands::HandsBoundary;
 
@@ -226,6 +226,7 @@ impl GitPins {
     }
 
     fn arm_direction_in(&mut self, git: &GitEnvironment) -> Result<(), GitPinError> {
+        refuse_bare_operated(&self.cwd)?;
         let Some((git_dir, common_dir)) = &self.dirs else {
             return Ok(());
         };
@@ -404,6 +405,31 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
         direction: None,
         trust,
     }))
+}
+
+fn is_bare_shape(dir: &Path) -> bool {
+    if super::has_git_entry(dir) {
+        return false;
+    }
+    let exists = |name: &str| std::fs::symlink_metadata(dir.join(name)).is_ok();
+    exists("HEAD") && ((exists("objects") && exists("refs")) || exists("commondir"))
+}
+
+fn refuse_bare_operated(cwd: &Path) -> Result<(), GitPinError> {
+    let Ok(canonical) = std::fs::canonicalize(cwd) else {
+        return Ok(());
+    };
+    for dir in canonical.ancestors() {
+        if super::has_local_git(dir) {
+            return Ok(());
+        }
+        if is_bare_shape(dir) {
+            return Err(GitPinError::Arm(ArmRefusal::BareRepository {
+                path: CanonicalPath::of(dir)?,
+            }));
+        }
+    }
+    Ok(())
 }
 
 fn expected_checkout(repo: &Path) -> Result<Option<ExpectedCheckout>, GitPinError> {

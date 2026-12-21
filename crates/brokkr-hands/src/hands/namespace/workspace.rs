@@ -25,8 +25,7 @@ use crate::hands_data::PrivateCommon;
 
 mod git_binds;
 use git_binds::{
-    git_direction_mounts, nested_git_mounts,
-    self_bind_parent_chain_parts as self_bind_parent_chain, BindScope,
+    git_direction_mounts, self_bind_parent_chain_parts as self_bind_parent_chain, BindScope,
 };
 
 /// What one workspace box is built from. `artifacts` is the engine's
@@ -322,6 +321,12 @@ impl Workspace<'_> {
 /// ([`Sealed::retained`]), so the protection lands on the directory the
 /// box retains, or the box refuses; the `hooks` tmpfs is made inside the
 /// box, on that directory as the box mounts it.
+fn mount_hooks_if_real(namespace: &mut Namespace, host: &Path, target: &str) {
+    if std::fs::symlink_metadata(host).is_ok_and(|meta| meta.file_type().is_dir()) {
+        namespace.tmpfs(target);
+    }
+}
+
 fn git(
     namespace: &mut Namespace,
     protected: &mut evidence::Protected,
@@ -329,19 +334,23 @@ fn git(
     workdir: &Path,
 ) -> std::io::Result<Vec<sealed::Beneath>> {
     let mut extra = Vec::new();
+    refuse_commondir_in_primary(&sealed.worktree_path().join(".git"))?;
     if let Some(private) = sealed.private_common() {
+        let git = sealed.git().ok_or_else(|| {
+            std::io::Error::other(ScopeRefusal::MissingGitMetadata {
+                workspace: sealed.worktree_path().to_path_buf(),
+            })
+        })?;
+        refuse_unsafe_git_at_arm(git.dir().path(), git.common().path())?;
         // The `.git` self bind and an in-worktree git dir's self bind are the
         // base the private common store's mounts sit on (commission 1088b16
         // item 1).
         git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
         git_private(namespace, protected, sealed, private)?;
-        nested_git_mounts(namespace, sealed, workdir, &mut extra, Default::default())?;
         return Ok(extra);
     }
-    refuse_commondir_in_primary(&sealed.worktree_path().join(".git"))?;
     let Some(git) = sealed.git() else {
         git_entry_mounts(namespace, sealed, workdir, &mut extra)?;
-        nested_git_mounts(namespace, sealed, workdir, &mut extra, Default::default())?;
         return Ok(extra);
     };
     let common = git.common().path();
@@ -367,11 +376,14 @@ fn git(
         .ok()
         .map(|rest| workdir.join(rest));
     let seen = inside.unwrap_or_else(|| common.to_path_buf());
-    namespace.tmpfs(&namespace_join(&namespace_path(&seen), Path::new("hooks")));
+    mount_hooks_if_real(
+        namespace,
+        &common.join("hooks"),
+        &namespace_join(&namespace_path(&seen), Path::new("hooks")),
+    );
     let config = namespace_path(&seen.join("config"));
     namespace.mount(Mount::RoBind, &common.join("config"), &config);
-    let treated = git_direction_mounts(namespace, common, &seen, worktree, workdir, &mut extra)?;
-    nested_git_mounts(namespace, sealed, workdir, &mut extra, treated)?;
+    let _treated = git_direction_mounts(namespace, common, &seen, worktree, workdir, &mut extra)?;
     Ok(extra)
 }
 
@@ -490,11 +502,6 @@ pub(in crate::hands) enum GitArmRefusal {
         path.display()
     )]
     WorktreeConfigEnabled { path: PathBuf },
-    #[error(
-        "workspace box refused because nested .git target '{}' lies outside every directory the box mounts",
-        path.display()
-    )]
-    NestedGitOutsideWorktree { path: PathBuf },
     #[error(transparent)]
     NestedGitPin(#[from] super::super::git::GitPinError),
 }
@@ -586,7 +593,11 @@ fn git_private(
         &trusted.join(ALTERNATES_FILE),
         &namespace_path(&store.join("objects/info/alternates")),
     );
-    namespace.tmpfs(&namespace_join(&namespace_path(store), Path::new("hooks")));
+    mount_hooks_if_real(
+        namespace,
+        &common.join("hooks"),
+        &namespace_join(&namespace_path(store), Path::new("hooks")),
+    );
     // Private per-worktree admin directory bound over `<common>/worktrees/<name>`:
     // host `<git_dir>` is never written while the seat runs.
     let wt_store = store.join("worktrees").join(name);
@@ -616,10 +627,11 @@ fn git_private(
         &trusted.join(MASK_FILE),
         &namespace_path(&git_dir.join("config.worktree")),
     );
-    namespace.tmpfs(&namespace_join(
-        &namespace_path(git_dir),
-        Path::new("hooks"),
-    ));
+    mount_hooks_if_real(
+        namespace,
+        &common.join("hooks"),
+        &namespace_join(&namespace_path(git_dir), Path::new("hooks")),
+    );
     Ok(())
 }
 

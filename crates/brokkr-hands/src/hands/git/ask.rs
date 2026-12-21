@@ -224,7 +224,7 @@ pub(super) struct Region<'a> {
     pub(super) trust: GitPinTrust,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct DataAnswers {
     pub(super) stage: IndexStage,
     pub(super) ignored: Ignored,
@@ -521,6 +521,32 @@ impl Routes<'_> {
         })
     }
 
+    pub(super) fn file_listing(&self, path: &CanonicalPath) -> Result<ConfigListing, GitPinError> {
+        self.read(RouteQuestion::ConfigFile(path.clone()), |bytes| {
+            ConfigListing::parse(bytes, Listing::OwnFile)
+        })
+    }
+
+    pub(super) fn config_list(&self) -> Result<ConfigListing, GitPinError> {
+        self.read(RouteQuestion::ConfigList, ConfigListing::report)
+    }
+
+    pub(super) fn count_objects(&self) -> Result<CountObjects, GitPinError> {
+        self.read(RouteQuestion::CountObjects, CountObjects::parse)
+    }
+
+    pub(super) fn worktree_list(&self) -> Result<WorktreeList, GitPinError> {
+        self.read(RouteQuestion::WorktreeList, WorktreeList::parse)
+    }
+
+    pub(super) fn version(&self) -> Result<GitVersion, GitPinError> {
+        self.read(RouteQuestion::Version, GitVersion::parse)
+    }
+
+    pub(super) fn var_global(&self) -> Result<Vec<PathBuf>, GitPinError> {
+        self.read(RouteQuestion::VarGlobal, answers::global_paths)
+    }
+
     pub(super) fn check_operated(&self, common: &Path) -> Result<(), GitPinError> {
         let config = common.join("config");
         if let Some((path, kind)) = destination(&config)? {
@@ -557,14 +583,11 @@ impl Routes<'_> {
     }
 
     pub(super) fn check_report(&self) -> Result<(), GitPinError> {
-        self.read(RouteQuestion::HooksPath, answers::directory)?;
-        self.read(RouteQuestion::CountObjects, CountObjects::parse)?;
-        self.read(RouteQuestion::WorktreeList, WorktreeList::parse)?;
-        if self
-            .read(RouteQuestion::Version, GitVersion::parse)?
-            .reports_global()
-        {
-            self.read(RouteQuestion::VarGlobal, answers::global_paths)?;
+        self.directory(RouteQuestion::HooksPath)?;
+        self.count_objects()?;
+        self.worktree_list()?;
+        if self.version()?.reports_global() {
+            self.var_global()?;
         }
         Ok(())
     }

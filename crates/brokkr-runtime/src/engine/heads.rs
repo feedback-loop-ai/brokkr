@@ -301,6 +301,25 @@ fn reading_defect(
     }
 }
 
+fn arm_refused_evidence(error: &GitPinError) -> serde_json::Value {
+    use serde_json::json;
+    let reason = pin_error_evidence(error.clone());
+    if let Some(rest) = reason.strip_prefix("GATE-CHANGED-TREE ") {
+        if let Ok(value) = serde_json::from_str(rest) {
+            return value;
+        }
+    }
+    match error {
+        GitPinError::DirectionManifestTooLarge { path, .. }
+        | GitPinError::DirectionEntryTooLarge { path, .. }
+        | GitPinError::DirectionManifestBytesTooLarge { path, .. } => json!({
+            "arm_refused": path.display().to_string(),
+            "cause": {"refusal": 11}
+        }),
+        _ => json!({"unreadable": true}),
+    }
+}
+
 fn pin_error_evidence(error: GitPinError) -> String {
     match error {
         GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
@@ -323,14 +342,73 @@ fn pin_error_evidence(error: GitPinError) -> String {
             diagnostic.as_deref(),
         ),
         GitPinError::Arm(refusal) => tree::encode_arm_refused(&refusal),
-        GitPinError::PrimaryCommonDir { .. }
-        | GitPinError::WorktreeConfigEnabled { .. }
-        | GitPinError::UnresolvableEntry { .. }
-        | GitPinError::Io { .. } => tree::encode_tree_unreadable(tree::Unreadable::End),
+        GitPinError::PrimaryCommonDir { path } => {
+            tree::encode_decision0164(&path, "primary-commondir")
+        }
+        GitPinError::WorktreeConfigEnabled { path } => {
+            tree::encode_decision0164(&path, "worktree-config-enabled")
+        }
+        GitPinError::UnresolvableEntry { path, .. } => {
+            tree::encode_decision0164(&path, "unresolvable-entry")
+        }
+        GitPinError::NonRegularIndex { path } => tree::encode_non_regular_index(&path),
+        GitPinError::Io { .. } => tree::encode_tree_unreadable(tree::Unreadable::End),
     }
 }
 
 impl Engine {
+    /// Take a refused effect arm for the one pre-start park.
+    pub(super) fn take_effect_refusal(&mut self) -> Option<GitPinError> {
+        match std::mem::replace(&mut self.spans.effect_pin, SpanPin::Unchecked) {
+            SpanPin::Refused(Some(error)) => Some(error),
+            SpanPin::Refused(None) => Some(GitPinError::Io {
+                path: brokkr_hands::hands::CanonicalPath::of(&self.repo).ok()?,
+                kind: std::io::ErrorKind::Other,
+                errno: None,
+                detail: "arm refused".into(),
+            }),
+            other => {
+                self.spans.effect_pin = other;
+                None
+            }
+        }
+    }
+
+    pub(super) fn take_step_refusal(&mut self) -> Option<GitPinError> {
+        match std::mem::replace(&mut self.spans.step_pin, SpanPin::Unchecked) {
+            SpanPin::Refused(Some(error)) => Some(error),
+            SpanPin::Refused(None) => Some(GitPinError::Io {
+                path: brokkr_hands::hands::CanonicalPath::of(&self.repo).ok()?,
+                kind: std::io::ErrorKind::Other,
+                errno: None,
+                detail: "arm refused".into(),
+            }),
+            other => {
+                self.spans.step_pin = other;
+                None
+            }
+        }
+    }
+
+    /// Park a refused arm before the attempt's start is journaled.
+    pub(super) fn park_refused_arm(&mut self, error: &GitPinError) -> Result<(), EngineError> {
+        let evidence = arm_refused_evidence(error);
+        let reason = brokkr_core::gate_moved_head::TREE_PREFIX;
+        self.park_with_evidence(&brokkr_core::park::Park::ruled(reason), evidence)
+    }
+
+    /// Settle a refused arm after start, preserving the indeterminate reason.
+    pub(super) fn settle_refused_arm(
+        &mut self,
+        effect_id: &str,
+        attempt_id: Option<String>,
+        error: &GitPinError,
+    ) -> Result<(), EngineError> {
+        let reason = pin_error_evidence(error.clone());
+        self.append_gate_defect(effect_id, attempt_id, &reason)?;
+        Ok(())
+    }
+
     /// The staged private Git store the engine's head reads follow: none
     /// where no boxed attempt staged one, or where head reads are test
     /// scripts rather than real Git reads.

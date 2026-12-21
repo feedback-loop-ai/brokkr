@@ -15,15 +15,18 @@ use crate::process::spawned::output;
 
 mod answers;
 mod ask;
+mod config_record;
 #[cfg(any(test, feature = "test-support"))]
 pub mod corpus;
 mod direction;
 mod env;
 mod filter;
+mod index;
 mod nested;
 mod pins;
 mod refusal;
 pub(in crate::hands) mod route;
+pub(in crate::hands) use answers::unquote as answers_unquote;
 pub use answers::{AnswerShape, ConfigListing, IndexStage};
 pub(in crate::hands) use ask::{config_file_enables_worktree_config, Listing};
 pub use ask::{
@@ -32,11 +35,8 @@ pub use ask::{
 };
 pub use env::GitEnvironment;
 pub use filter::{classify_content_filters, ContentFilterCheck};
-pub(in crate::hands) use nested::{
-    is_git_dir, nested_git_entries, resolve_commondir, resolve_nested_git,
-};
 pub use pins::{expected_git_dirs, refuse_primary_commondir, GitPinTrust, GitPins};
-pub use refusal::{ArmRefusal, EntryCause, GitPinError};
+pub use refusal::{ArmRefusal, EntryCause, GitPinError, RouteOrigin};
 pub use route::CanonicalPath;
 
 /// What the host knows about the worktree's git that the box must be

@@ -1372,6 +1372,31 @@ and `cargo fmt --all -- --check` were clean,
 `cargo clippy -p brokkr-hands --all-targets --all-features --locked --offline -- -D warnings`
 finished.
 
+## Continuation implementation (round 2)
+
+The second delivery run implemented the direction module split and the
+engine's pre-start park through `park_refused_arm` and
+`settle_refused_arm`, then ran these local checks on Linux x86_64 with
+Git 2.53.0 and no namespace box:
+
+- `cargo test --locked --offline -p brokkr-hands --lib -- hands::git --test-threads=4`
+  gave 144 passed, 0 failed. A parallel run of the full hands library gave
+  868 passed and 2 flaky failures caused by concurrent process-tracker
+  strays, which passed alone.
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::gate_head_tests engine::worktree::tests engine::heads::direction_tests --test-threads=4`
+  gave 69 passed, 0 failed.
+- `cargo clippy --locked --offline --workspace --all-targets --all-features -- -D warnings`
+  finished, and `cargo fmt --all -- --check` gave no diff after formatting.
+- Existing tests whose expectations changed by the approved specification
+  were updated: visible `.libgit`/`mirror.git` fixtures became ignored
+  layouts (Q83), symlink-target changes now name the target canonical path
+  (CC8), arm budget evidence uses the numbered arm refusal, and tests that
+  asserted removed nested mounts were deleted.
+- Not run or still open: the exhaustive Group 3-6 tests and mutations,
+  all Linux CI boxed tests, macOS checks, the census and sweep, the two
+  bundles, exact coverage, API snapshots and the archive. The local
+  `cargo test --workspace --all-features --locked` was not completed.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

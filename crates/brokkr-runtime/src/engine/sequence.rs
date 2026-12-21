@@ -381,6 +381,10 @@ impl Engine {
         let is_gate = at.step.class == SeatClass::Gate;
         let step_ro = self.container_step_is_read_only(is_gate, &at.label, &at.step.body);
         self.begin_step_span(is_gate, step_ro);
+        if let Some(error) = self.take_step_refusal() {
+            self.settle_refused_arm(run.effect_id, Some(run.attempt_id.to_string()), &error)?;
+            return Ok(StepVerdict::Ended);
+        }
         if is_gate {
             self.observe_active_gate_read_cleanliness();
             if let Err(refusal) = self.verify_armed_delta_head(super::heads::Span::Step) {

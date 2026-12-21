@@ -1382,22 +1382,17 @@ fn direction_manifest_records_a_symlink_target_identity_and_digest() {
     assert_eq!(
         pins.verify_entry(),
         Err(GitPinError::DirectionChanged {
-            path: git.join("config")
+            path: external.clone()
         })
     );
     std::fs::write(&external, b"[core]\n\tbare = false\n").unwrap();
     pins.verify_entry().unwrap();
 
-    // Replacing the target with a new inode of the same bytes is also seen.
+    // Replacing the target with a new inode of the same bytes closes clean.
     let aside = dir.path().join("aside-config");
     std::fs::rename(&external, &aside).unwrap();
     std::fs::write(&external, b"[core]\n\tbare = false\n").unwrap();
-    assert_eq!(
-        pins.verify_entry(),
-        Err(GitPinError::DirectionChanged {
-            path: git.join("config")
-        })
-    );
+    pins.verify_entry().unwrap();
 }
 
 /// Commission 1088b18 item 2: the executable bit of a regular direction
@@ -1674,6 +1669,9 @@ fn direction_manifest_follows_a_symlinked_nested_git_and_its_config() {
     symlink("../.libgit", repo.join("lib/.git")).unwrap();
     test_git(&repo, &["-c", "protocol.file.allow=always", "add", "lib"]);
     test_commit(&repo, "add gitlink");
+    std::fs::write(repo.join(".gitignore"), ".libgit/\n").unwrap();
+    test_git(&repo, &["add", ".gitignore"]);
+    test_commit(&repo, "ignore separate git dir");
     let root = std::fs::canonicalize(&repo).unwrap();
     let pins = armed_pins(&root);
     pins.verify_entry().unwrap();
@@ -1745,6 +1743,9 @@ fn direction_manifest_follows_a_nested_commondir_into_a_bare_repository() {
     }
     let admin = repo.join(".git/modules/lib");
     std::fs::write(admin.join("commondir"), "../../../mirror.git\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), "mirror.git/\n").unwrap();
+    test_git(&repo, &["add", ".gitignore"]);
+    test_commit(&repo, "ignore mirror");
     let root = std::fs::canonicalize(&repo).unwrap();
     let pins = armed_pins(&root);
     pins.verify_entry().unwrap();
@@ -1785,9 +1786,7 @@ fn direction_manifest_walks_a_symlinked_directory_entry_target() {
     std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
     assert_eq!(
         pins.verify_entry(),
-        Err(GitPinError::DirectionChanged {
-            path: root.join(".git/hooks/post-checkout")
-        })
+        Err(GitPinError::DirectionChanged { path: hook.clone() })
     );
     std::fs::remove_file(&hook).unwrap();
     pins.verify_entry().unwrap();
@@ -2091,8 +2090,17 @@ fn direction_manifest_covers_nested_gitfile_and_symlink_edges() {
         .success());
     let shared = root.join("shared-git");
     std::fs::create_dir_all(shared.join("info")).unwrap();
+    std::fs::create_dir_all(shared.join("objects")).unwrap();
+    std::fs::create_dir_all(shared.join("refs")).unwrap();
     std::fs::write(shared.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    std::fs::write(shared.join("config"), "[core]\n\tbare = false\n").unwrap();
+    std::fs::write(
+        shared.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+    )
+    .unwrap();
+    std::fs::write(root.join(".gitignore"), "shared-git/\n").unwrap();
+    test_git(&root, &["add", ".gitignore"]);
+    test_commit(&root, "ignore shared git dir");
     for name in ["a", "b"] {
         let entry = root.join(name);
         std::fs::create_dir(&entry).unwrap();

@@ -23,6 +23,95 @@ pub enum ArmRefusal {
     },
     #[error("nested .git entry names no git directory with HEAD at '{}'", .path.as_path().display())]
     InvalidNestedEntry { path: CanonicalPath },
+    #[error("entry at '{}' may be opened as .git under another name", .path.as_path().display())]
+    DotGitAlias { path: CanonicalPath },
+    #[error("bare repository shape at '{}'", .path.as_path().display())]
+    BareRepository { path: CanonicalPath },
+    #[error("nested repository at '{}' names another worktree", .path.as_path().display())]
+    NestedWorktree { path: CanonicalPath },
+    #[error("worktree '{}' lies inside the checkout", .path.as_path().display())]
+    WorktreeInCheckout { path: CanonicalPath },
+    #[error("operated linked worktree's main worktree is not named at '{}'", .path.as_path().display())]
+    MainWorktreeUnnamed { path: CanonicalPath },
+    #[error("main worktree is placed by core.worktree in '{}'", .path.as_path().display())]
+    MainWorktreeConfig { path: CanonicalPath },
+    #[error("symlink at '{}' names a directory outside the walk's scope", .path.as_path().display())]
+    EscapingLink { path: CanonicalPath },
+    #[error("Git reported destination '{}' that the manifest does not record", .path.as_path().display())]
+    MissingDestination { path: CanonicalPath },
+    #[error("route value {} is not supported at {}", .cause, .origin)]
+    UnsupportedRoute {
+        origin: RouteOrigin,
+        cause: RouteCause,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RouteOrigin {
+    File(CanonicalPath),
+    Command(String),
+}
+
+impl std::fmt::Display for RouteOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(path) => write!(f, "'{}'", path.as_path().display()),
+            Self::Command(name) => write!(f, "variable {name}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum RouteCause {
+    #[error("bare include path")]
+    BareInclude,
+    #[error("empty include path")]
+    EmptyInclude,
+    #[error("relative command include path")]
+    RelativeCommandInclude,
+    #[error("empty hooks path")]
+    EmptyHooksPath,
+    #[error("optional-prefix path")]
+    OptionalPath,
+    #[error("relative hooks path read by a repository with no region")]
+    RelativeHooksPath,
+    #[error("relative template directory")]
+    RelativeTemplate,
+    #[error("relative include in a template configuration")]
+    TemplateRelativeInclude,
+    #[error("core.worktree in a template configuration")]
+    TemplateWorktree,
+    #[error("unsupported path form")]
+    UnsupportedForm,
+    #[error("template entry {0} names the next step in a new repository")]
+    TemplateEntry(TemplateEntry),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::hands) struct RouteRefusal {
+    pub(super) origin: RouteOrigin,
+    pub(super) cause: RouteCause,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TemplateEntry {
+    Symlink,
+    Commondir,
+    Alternates,
+    Modules,
+    Worktrees,
+}
+
+impl std::fmt::Display for TemplateEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Symlink => "symlink",
+            Self::Commondir => "commondir",
+            Self::Alternates => "objects/info/alternates",
+            Self::Modules => "modules",
+            Self::Worktrees => "worktrees",
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -89,6 +178,8 @@ pub enum GitPinError {
     DirectionManifestTooLarge { path: PathBuf, limit: usize },
     #[error("git direction entry at '{}' exceeds {} bytes", .path.display(), .limit)]
     DirectionEntryTooLarge { path: PathBuf, limit: usize },
+    #[error("git index at '{}' is not a regular file", .path.as_path().display())]
+    NonRegularIndex { path: CanonicalPath },
     #[error("git direction manifest at '{}' exceeds {} bytes", .path.display(), .limit)]
     DirectionManifestBytesTooLarge { path: PathBuf, limit: usize },
 }

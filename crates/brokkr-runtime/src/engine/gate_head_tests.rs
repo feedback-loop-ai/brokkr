@@ -356,7 +356,19 @@ fn a_planted_git_directory_below_the_root_does_not_hide_a_flagged_file() {
         };
         std::fs::copy(engine.repo.join("base.txt"), sub.join("base.txt")).unwrap();
         engine.repo = sub;
-        drive_tree_park(&mut engine, expected);
+        if planted {
+            let (events, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+            assert_eq!(parked["evidence"], expected);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event.event_type == EventType::EffectIndeterminate)
+                    .count(),
+                0
+            );
+        } else {
+            drive_tree_park(&mut engine, expected);
+        }
     }
 }
 
@@ -368,7 +380,6 @@ fn a_gate_reads_flagged_links_and_missing_files() {
         "rm links/one",
         "rm links/one\nrmdir links",
         "mv links backup\ntouch links",
-        "mv links backup\nln -s backup links",
     ] {
         let (_dir, mut engine) = start_gate(commands);
         std::fs::create_dir(engine.repo.join("links")).unwrap();
@@ -380,6 +391,20 @@ fn a_gate_reads_flagged_links_and_missing_files() {
         );
         drive_tree_park(&mut engine, json!({"omitted": 0, "paths": ["links/one"]}));
     }
+    let (_dir, mut engine) = start_gate("mv links backup\nln -s backup links");
+    std::fs::create_dir(engine.repo.join("links")).unwrap();
+    std::os::unix::fs::symlink("nowhere", engine.repo.join("links/one")).unwrap();
+    git_commit(&engine.repo, "link");
+    git(
+        &engine.repo,
+        &["update-index", "--assume-unchanged", "links/one"],
+    );
+    let links = engine.repo.canonicalize().unwrap().join("links");
+    let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
+    assert_eq!(
+        parked["evidence"],
+        json!({"direction_changed": links.display().to_string()})
+    );
 }
 
 #[test]
@@ -1577,6 +1602,23 @@ fn nested_symlinked_git_dir_change_refuses_for_work_and_gate_seats() {
                 "add lib",
             ],
         );
+        std::fs::write(repo.join(".gitignore"), ".libgit/\n").unwrap();
+        git(&repo, &["add", ".gitignore"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "ignore separate git dir",
+            ],
+        );
         let expected = repo.join(".libgit/config").display().to_string();
         let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
         assert_eq!(
@@ -1620,6 +1662,23 @@ fn nested_commondir_change_refuses_for_work_and_gate_seats() {
             "../../../mirror.git\n",
         )
         .unwrap();
+        std::fs::write(repo.join(".gitignore"), "mirror.git/\n").unwrap();
+        git(&repo, &["add", ".gitignore"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "ignore mirror",
+            ],
+        );
         let expected = mirror.join("config").display().to_string();
         let (_, parked) = parked_on(&mut engine, ParkReason::GateChangedTree);
         assert_eq!(

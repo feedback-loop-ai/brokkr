@@ -76,7 +76,8 @@ pub use git::{
     guard_listing, has_git_entry, has_local_git, parse_git_directory, refuse_primary_commondir,
     safe_directory_value, AnswerShape, ArmRefusal, CanonicalPath, ConfigListing,
     ContentFilterCheck, DataQuestion, EngineQuestion, EntryCause, ExitStatusKind, GitEnvironment,
-    GitFacts, GitPinError, GitPinTrust, GitPins, IndexStage, Question, RouteQuestion, Unanswered,
+    GitFacts, GitPinError, GitPinTrust, GitPins, IndexStage, Question, RouteOrigin, RouteQuestion,
+    Unanswered,
 };
 pub use snapshot::{
     parse_gitfile_target, snapshot_workspace, snapshot_workspace_excluding,
