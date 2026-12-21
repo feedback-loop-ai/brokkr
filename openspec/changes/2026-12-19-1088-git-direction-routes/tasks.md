@@ -511,6 +511,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - the sparse submodule, its deinitialized form and the plain nested clone whose own `config` enables `extensions.worktreeConfig`, refused with decision 0164's `WorktreeConfigEnabled`, where `d089a694b3`'s engine armed the span and the seat ran (Q115).
 
   It also checks that a span outside any repository arms unchecked and runs. Each test records its mutation. Serves: CC3, MS6, CC11, CC10.
+  - Partial (fourth delivery run): `engine/arm_refusal_tests.rs` landed 11 tests through `Engine::drive` for representative refusal layouts, exact variable/path evidence, missing Git, CC2 hooks and command pairs, file includes, decision 0164, FIFO arm deadline, replay and a two-step sequence arm refusal. `with_question_deadline` test seam added under test-support. Remaining: launch recorder with matched clean reads, verify re-arm, removed git directory between reads, remaining refusal variants and LFS/flood controls.
 - [ ] 5.5 Add `engine/direction_tests.rs`, also through `Engine::drive`.
   - Pending analyze #5 (cc4-competing-fifo-settlement). Run the FIFO ignore case separately beside an info addition, a scope symlink and a removed scope directory. Assert settlement and replay through Engine::drive, zero close Git launches for the first two and the Ignored deadline for the last.
   - Pending analyze #5 (b17-runtime-inert-controls). Include the two #1088b17 external monitors in gate_head_tests.rs at the original lines 1008 and 1066. Replace marker absence with inert controls and exact pre-refusal read ordering.
@@ -531,6 +532,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - CL3's container-boundary control through `Engine::drive` uses a `setsid` child prepared to write a non-executable sentinel under `.githooks` after the driver exits. Observe the child started and confirm it is gone and `.githooks` is unchanged when `drive` returns. The mutation leaves recorded descendants running. Use the same control at `d089a694b3` in 7.7.
 
   Serves: CL2, CL3, CL6, CC1, CC4, CC5, CC6, CC7, CC8, CC9, CC10, CC11, MS1, MS5, MS6.
+  - Partial (fourth delivery run): `engine/direction_tests.rs` landed 8 tests through `Engine::drive` for CC4 external mods, competing FIFO ignore cases, direct hook/include edits, container global creations, branch switch and conditional hooks, held module writes, FIFO close deadline and nested invalid-index close. Two `#1088b17` gate_head_tests monitors were migrated to inert content. Remaining: launch recorder trace, container external commondir scenario, CL3 setsid control, LFS/flood/CC9 controls, verify snapshot and the moved close layouts.
 - [ ] 5.6 Commit group 5.
   - Check: fmt, clippy for `brokkr-runtime`, and `bash quality/ratchet.sh files`.
   - Serves: CC3, CC11.

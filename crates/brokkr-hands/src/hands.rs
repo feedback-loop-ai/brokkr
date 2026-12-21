@@ -71,6 +71,8 @@ pub use git::corpus;
 use git::git_identity;
 #[cfg(test)]
 use git::parse_git_dirs;
+#[cfg(any(test, feature = "test-support"))]
+pub use git::with_question_deadline;
 pub use git::{
     classify_content_filters, expected_checkout, expected_git_dirs, git_command_for, git_facts,
     git_facts_for, guard_listing, has_git_entry, has_local_git, parse_git_directory,

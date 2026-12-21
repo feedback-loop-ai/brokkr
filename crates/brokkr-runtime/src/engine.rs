@@ -1109,6 +1109,8 @@ pub(crate) mod resume;
 #[cfg(test)]
 mod agent_tests;
 #[cfg(test)]
+mod arm_refusal_tests;
+#[cfg(test)]
 mod artifact_gate_tests;
 #[cfg(test)]
 mod boundary_tests;
