@@ -2,9 +2,11 @@
 //! Builders specify paths before observation. No production resolver supplies
 //! expected destinations, and every copy owns a separate home and store.
 
+mod expectations;
 pub mod launch;
 #[cfg(test)]
 pub(super) mod observe;
+mod operations;
 mod ordinary;
 mod refused;
 mod routes;
@@ -12,7 +14,9 @@ mod routes;
 #[cfg(test)]
 pub(in crate::hands::git) use routes::configure_template;
 
+pub use expectations::{expect, BoxRefusal, Expect};
 pub use launch::{LaunchLogError, LaunchStart, Launcher};
+pub use operations::{operations, Operation};
 pub use ordinary::{Activation, Discovery, DiscoveryStart, Hooks, Ordinary, Store};
 pub use refused::{
     Bare, CommandValue, DestinationPair, Encoding, Entry, Main, Refusal, Setting, Special,
@@ -171,6 +175,9 @@ impl Fixture {
     fn init(&self, dir: &Path) {
         fs::create_dir_all(dir).unwrap();
         self.run(dir, &["init", "--template=", "-b", "main"]);
+        // Keep the ordinary git directory shape without installation sample
+        // hooks or info/exclude: `git gc` writes its data file info/refs.
+        fs::create_dir_all(dir.join(".git/info")).unwrap();
         write(dir.join("src/one"), "one\n");
         self.run(dir, &["add", "src/one"]);
         self.run(dir, &["commit", "-m", "initial"]);
@@ -223,7 +230,7 @@ pub(in crate::hands::git) fn observation(value: &str) -> String {
 // for config.worktree and the two own listings.
 fn fill_admin(store: &Path, total: usize, extra: usize) {
     for name in ["hooks", "info"] {
-        fs::create_dir(store.join(name)).unwrap();
+        fs::create_dir_all(store.join(name)).unwrap();
     }
     assert!(store.join("objects/info").is_dir());
     assert!(!store.join("objects/info/alternates").try_exists().unwrap());
