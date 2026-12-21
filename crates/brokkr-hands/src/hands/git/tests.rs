@@ -13,6 +13,7 @@ mod separate_git_dir;
 
 mod arm_report;
 mod git_behaviour;
+mod ordinary;
 mod refusals;
 mod routes;
 
