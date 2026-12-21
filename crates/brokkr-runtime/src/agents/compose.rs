@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use brokkr_protocol::adapter_data::DriverDispatch;
+use brokkr_protocol::adapter_data::{BoxedRoute, DriverDispatch};
 use brokkr_protocol::native_controls::{Application, Origin, Segment};
 
 use super::{
@@ -32,15 +32,15 @@ pub(super) fn compose(
 ) -> Result<Composition, ResolveError> {
     let intent = Intent::of(agent);
     let mcp = crate::bundle::McpIntent::composed(intent.hands, boundary);
-    if mcp == crate::bundle::McpIntent::Empty
-        && DriverDispatch::parse(&adapter.driver).requires_boxed_hands(concrete)
-    {
-        return Err(capability_gap(
-            agent,
-            adapter,
-            model,
-            CapabilityGap::PiUltraBoxing,
-        ));
+    let dispatch = DriverDispatch::parse(&adapter.driver);
+    if mcp == crate::bundle::McpIntent::Empty {
+        if let Some(route) = dispatch.boxed_hands_route(concrete) {
+            let gap = match route {
+                BoxedRoute::PiUltra => CapabilityGap::PiUltraBoxing,
+                BoxedRoute::OpencodeUltra => CapabilityGap::OpencodeUltraBoxing,
+            };
+            return Err(capability_gap(agent, adapter, model, gap));
+        }
     }
     let template = serving_template(adapter);
     let expected_template = declared_template(&template);

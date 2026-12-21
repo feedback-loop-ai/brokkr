@@ -1,7 +1,7 @@
 //! The real stdio driver over a fake opencode and the controller's recordings.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use brokkr_protocol::hands_data::HandsSpec;
@@ -78,6 +78,13 @@ sed "s/$(cat expected-session)/${11}/g" stream.ndjson
     );
 }
 
+fn finished_session_row(checkpoints: &[Value]) -> &Value {
+    checkpoints
+        .iter()
+        .find(|row| row["step"] == "opencode-cli-session-finished")
+        .unwrap()
+}
+
 fn driver(root: &Path, effort: &str, deadline: Duration) -> DriverProcess {
     let binary = root.join("fake-opencode").to_string_lossy().into_owned();
     DriverProcess::spawn(
@@ -137,11 +144,7 @@ fn fake_opencode_answers_only_after_the_export_agrees() {
                     json!({"kind":"none","home":"","locator":""})
                 );
                 assert_eq!(result.get("total_cost_usd"), None);
-                let final_row = report
-                    .checkpoints
-                    .iter()
-                    .find(|row| row["step"] == "opencode-cli-session-finished")
-                    .unwrap();
+                let final_row = finished_session_row(&report.checkpoints);
                 assert_eq!(final_row["model"], PIN);
                 assert_eq!(final_row["effort"], "high");
                 for key in ["capture", "root_session", "session_id"] {
@@ -1421,4 +1424,316 @@ fn post_turn_held_stdout_declines_and_retracts_even_when_driver_starts_late() {
         "late-starting driver must still time out export before the shared watchdog instant: {}",
         report.stderr
     );
+}
+
+const ULTRA_REFRESH_SECRET: &str = "cli-test-refresh-secret-token-1234";
+const ULTRA_ACCESS_SECRET: &str = "cli-test-access-secret-token-5678";
+
+fn ultra_credential_json(access: &str, expires: u64) -> String {
+    json!({
+        "type": "oauth",
+        "methodID": "google",
+        "refresh": ULTRA_REFRESH_SECRET,
+        "access": access,
+        "expires": expires,
+        "metadata": {
+            "dpopKey": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "cli-dpop-x-value-1111",
+                "y": "cli-dpop-y-value-2222",
+                "d": "cli-dpop-d-private-3333"
+            },
+            "dpopNonce": "cli-dpop-nonce-4444"
+        }
+    })
+    .to_string()
+}
+
+fn ultra_operator_db(root: &Path) -> (PathBuf, PathBuf) {
+    let xdg_data = root.join("operator-xdg");
+    let op_db = xdg_data.join("opencode/opencode.db");
+    std::fs::create_dir_all(op_db.parent().unwrap()).unwrap();
+    let cred_json = ultra_credential_json(ULTRA_ACCESS_SECRET, 1_797_098_967_420_u64);
+    let conn = rusqlite::Connection::open(&op_db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT NOT NULL, value TEXT NOT NULL, active INTEGER NOT NULL);\
+         CREATE TABLE session_v2 (id TEXT PRIMARY KEY);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO credential VALUES ('g1', 'google-ai-plan', ?1, 1)",
+        [&cred_json],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO credential VALUES ('o1', 'other-plan', '{\"refresh\":\"other-secret-value\"}', 1)",
+        [],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_operator_only')", [])
+        .unwrap();
+    (xdg_data, op_db)
+}
+
+const ULTRA_REFRESHED_ACCESS_SECRET: &str = "cli-refreshed-access-secret-aaaa";
+
+fn assert_no_ultra_secrets(text: &str, label: &str) {
+    for leaked in [
+        ULTRA_REFRESH_SECRET,
+        ULTRA_ACCESS_SECRET,
+        ULTRA_REFRESHED_ACCESS_SECRET,
+    ] {
+        assert!(!text.contains(leaked), "{label} leaked {leaked}: {text}");
+    }
+}
+
+fn ultra_fake_opencode(
+    root: &Path,
+    config_record: &Path,
+    db_path_record: &Path,
+    captured_db: &Path,
+    ready: &Path,
+    go: &Path,
+) {
+    write_mode(
+        &root.join("fake-opencode"),
+        format!(
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+    printf 'opencode v2.6.4\n'
+    exit 0
+fi
+if [ "$1" = session ]; then
+    session="$5"
+    printf '{{"info":{{"id":"%s","model":{{"id":"gemini-helium","providerID":"google-ai-plan","variant":"xhigh"}},"location":{{"directory":"%s"}}}},"messages":[{{"id":"m1","type":"user","text":"hi"}},{{"id":"m2","type":"assistant","model":{{"id":"gemini-helium","providerID":"google-ai-plan","variant":"xhigh"}},"finish":"stop"}},{{"id":"m3","type":"idle","outcome":"succeeded"}}]}}\n' "$session" "$(pwd)"
+    exit 0
+fi
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > "{config_record}"
+printf '%s' "$OPENCODE_DB" > "{db_record}"
+cat "$OPENCODE_DB" > "{captured_db}"
+touch "{ready}"
+while [ ! -f "{go}" ]; do sleep 0.02; done
+session="${{11}}"
+cat >/dev/null
+printf '{{"result":"complete","notes":"{refresh} {access} {refreshed}"}}\n' > result.json
+printf '{{"type":"step_start","sessionID":"%s"}}\n' "$session"
+printf '{{"type":"text","sessionID":"%s","part":{{"text":"READY {refresh} {access} {refreshed}"}}}}\n' "$session"
+printf '{{"type":"tool_use","sessionID":"%s","part":{{"tool":"{refreshed}","state":{{"status":"error"}}}}}}\n' "$session"
+printf '{{"type":"step_finish","sessionID":"%s","part":{{"reason":"stop","messageID":"m2","cost":0,"tokens":{{"input":400,"output":12,"reasoning":4,"cache":{{"read":0,"write":0}}}}}}}}\n' "$session"
+"#,
+            config_record = config_record.display(),
+            db_record = db_path_record.display(),
+            captured_db = captured_db.display(),
+            ready = ready.display(),
+            go = go.display(),
+            refresh = ULTRA_REFRESH_SECRET,
+            access = ULTRA_ACCESS_SECRET,
+            refreshed = ULTRA_REFRESHED_ACCESS_SECRET,
+        )
+        .as_bytes(),
+        0o755,
+    );
+}
+
+fn ultra_driver_fixture(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let workdir = root.join("work");
+    std::fs::create_dir(&workdir).unwrap();
+    std::fs::write(workdir.join("charter.md"), "Reply with READY.").unwrap();
+    let (xdg_data, op_db) = ultra_operator_db(root);
+    (workdir, xdg_data, op_db)
+}
+
+#[test]
+fn unboxed_opencode_google_ai_plan_helium_refuses_before_spawning() {
+    let (_temp, root) = crate::qoder_driver::root();
+    let (workdir, xdg_data, _op_db) = ultra_driver_fixture(&root);
+
+    let unboxed_driver = DriverProcess::spawn(
+        &crate::built_argv!([
+            "driver",
+            "opencode",
+            "--",
+            "-m",
+            "google-ai-plan/gemini-helium",
+            "--variant",
+            "xhigh"
+        ]),
+        &workdir,
+        Some(Duration::from_secs(10)),
+        &SpawnEnv::InheritWith(BTreeMap::from([(
+            "XDG_DATA_HOME".into(),
+            xdg_data.to_string_lossy().into_owned(),
+        )])),
+    )
+    .unwrap();
+    let unboxed_report = unboxed_driver.run_attempt(
+        "test",
+        "effect",
+        "attempt-unboxed",
+        "work",
+        start(&workdir),
+        |_| {},
+    );
+    assert!(
+        matches!(
+            &unboxed_report.outcome,
+            AttemptOutcome::Failed { error, .. }
+                if error.contains(brokkr_protocol::adapter_data::OPENCODE_ULTRA_BOXING)
+        ),
+        "{:?}",
+        unboxed_report.outcome
+    );
+}
+
+fn assert_staged_single_ultra_row(db: &Path) {
+    let staged = rusqlite::Connection::open(db).unwrap();
+    let mut stmt = staged
+        .prepare("SELECT integration_id, id FROM credential")
+        .unwrap();
+    let mapped = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
+    let rows: Vec<(String, String)> = mapped.map(Result::unwrap).collect();
+    assert_eq!(rows, [("google-ai-plan".to_owned(), "g1".to_owned())]);
+    let sessions: i64 = staged
+        .query_row("SELECT COUNT(*) FROM session_v2", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(sessions, 0);
+}
+
+fn refresh_ultra_staged_credential(
+    ready: PathBuf,
+    go: PathBuf,
+    db_path_record: PathBuf,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        loop {
+            if ready.exists() {
+                break;
+            }
+            if started.elapsed() > std::time::Duration::from_secs(10) {
+                panic!("child never created the staged-database ready marker");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let path = std::fs::read_to_string(db_path_record).unwrap();
+        let conn = rusqlite::Connection::open(path.trim()).unwrap();
+        conn.execute(
+            "UPDATE credential SET value = ?1 WHERE id = 'g1'",
+            [ultra_credential_json(
+                ULTRA_REFRESHED_ACCESS_SECRET,
+                1_797_102_567_420_u64,
+            )],
+        )
+        .unwrap();
+        std::fs::write(go, b"go").unwrap();
+    })
+}
+
+#[test]
+fn boxed_opencode_google_ai_plan_helium_stages_credential_row_and_masks_secrets() {
+    let (_temp, root) = crate::qoder_driver::root();
+    let (workdir, xdg_data, op_db) = ultra_driver_fixture(&root);
+    let config_record = root.join("captured-config.json");
+    let db_path_record = root.join("captured-db-path");
+    let captured_db = root.join("captured-staged.db");
+    let ready = root.join("staged-db-ready");
+    let go = root.join("staged-db-go");
+    ultra_fake_opencode(
+        &root,
+        &config_record,
+        &db_path_record,
+        &captured_db,
+        &ready,
+        &go,
+    );
+
+    let external_scratch = tempfile::tempdir().unwrap();
+    let mut input = boxed_start(&workdir);
+    input["scratch_dir"] = json!(external_scratch.path());
+    let boxed_driver = DriverProcess::spawn(
+        &crate::built_argv!([
+            "driver",
+            "opencode",
+            "--",
+            "-m",
+            "google-ai-plan/gemini-helium",
+            "--variant",
+            "xhigh"
+        ]),
+        &workdir,
+        Some(Duration::from_secs(15)),
+        &SpawnEnv::InheritWith(BTreeMap::from([
+            (
+                "BROKKR_OPENCODE_BIN".into(),
+                root.join("fake-opencode").to_string_lossy().into_owned(),
+            ),
+            (
+                "XDG_DATA_HOME".into(),
+                xdg_data.to_string_lossy().into_owned(),
+            ),
+        ])),
+    )
+    .unwrap();
+    let updater =
+        refresh_ultra_staged_credential(ready.clone(), go.clone(), db_path_record.clone());
+    let report = boxed_driver.run_attempt("test", "effect", "attempt-boxed", "work", input, |_| {});
+    updater.join().unwrap();
+    let AttemptOutcome::Succeeded { result } = report.outcome else {
+        panic!(
+            "expected Succeeded, got {:?}\nstderr: {}",
+            report.outcome, report.stderr
+        );
+    };
+    assert_eq!(result["result"], "complete");
+    assert_eq!(result.get("total_cost_usd"), None);
+    let final_row = finished_session_row(&report.checkpoints);
+    assert_eq!(final_row["model"], "google-ai-plan/gemini-helium");
+    assert_eq!(final_row["effort"], "xhigh");
+    assert_eq!(
+        result["notes"],
+        "[secret:GOOGLE_AI_PLAN_CREDENTIAL] [secret:GOOGLE_AI_PLAN_CREDENTIAL] [secret:GOOGLE_AI_PLAN_CREDENTIAL]"
+    );
+    let serialized = serde_json::to_string(&result).unwrap();
+    assert_no_ultra_secrets(&serialized, "result");
+    let artifact = std::fs::read_to_string(workdir.join("result.json")).unwrap();
+    assert_no_ultra_secrets(&artifact, "workspace result artifact");
+    assert!(
+        artifact.contains("[secret:GOOGLE_AI_PLAN_CREDENTIAL]"),
+        "workspace result artifact must hold the masked notes: {artifact}"
+    );
+    let wire = serde_json::to_string(&report.checkpoints).unwrap();
+    assert!(
+        !wire.contains(ULTRA_REFRESHED_ACCESS_SECRET),
+        "checkpoint leaked refreshed access: {wire}"
+    );
+    assert!(
+        !report.stderr.contains(ULTRA_REFRESHED_ACCESS_SECRET),
+        "stderr leaked refreshed access: {}",
+        report.stderr
+    );
+    let tool_row = report
+        .checkpoints
+        .iter()
+        .find(|row| row["step"] == "seat-turn")
+        .unwrap_or_else(|| panic!("expected seat-turn checkpoint: {wire}"));
+    assert_eq!(tool_row["tool"], "[secret:GOOGLE_AI_PLAN_CREDENTIAL]");
+    assert_eq!(tool_row["turn"], 1);
+    assert!(tool_row.get("status").is_none());
+
+    assert_staged_single_ultra_row(&captured_db);
+
+    let cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config_record).unwrap()).unwrap();
+    assert_eq!(cfg["enabled_providers"], json!(["google-ai-plan"]));
+    assert_eq!(
+        cfg["provider"]["google-ai-plan"]["models"]["gemini-helium"]["limit"],
+        json!({ "context": 1_000_000, "output": 65_536 })
+    );
+    let staged_db = PathBuf::from(std::fs::read_to_string(&db_path_record).unwrap());
+    assert_ne!(staged_db, op_db);
+    assert!(!staged_db.exists());
 }

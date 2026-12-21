@@ -10,7 +10,7 @@ use brokkr_core::findings::ResidualPair;
 use brokkr_core::policy::CHANGE;
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::HandsSpec;
-use brokkr_protocol::adapter_data::{DriverDispatch, PI_ULTRA_BOXING};
+use brokkr_protocol::adapter_data::DriverDispatch;
 use serde_json::{Map, Value};
 
 use super::model_policy::{route_pin, ModelPin, MODEL_FLAG};
@@ -438,7 +438,7 @@ impl<'a> SiteCompiler<'a> {
     ) -> Result<Vec<String>, CompileError> {
         let written = command_parts(raw);
         if !self.boundary.is_boxed() || raw.get("hands").is_none() {
-            refuse_unboxed_pi_ultra(what, &written)?;
+            refuse_unboxed_ultra(what, &written)?;
         }
         if raw.get("tools").is_some() {
             self.agents.adapters()?;
@@ -481,12 +481,21 @@ impl<'a> SiteCompiler<'a> {
     }
 }
 
-fn refuse_unboxed_pi_ultra(what: &str, parts: &[String]) -> Result<(), CompileError> {
-    if matches!(route_pin(parts, MODEL_FLAG), ModelPin::Concrete(id) if DriverDispatch::parse(parts).requires_boxed_hands(&id))
-    {
-        return Err(CompileError::Invalid(format!(
-            "seat '{what}': {PI_ULTRA_BOXING}"
-        )));
+fn refuse_unboxed_ultra(what: &str, parts: &[String]) -> Result<(), CompileError> {
+    let dispatch = DriverDispatch::parse(parts);
+    let mut flags = vec![MODEL_FLAG];
+    if let Some(flag) = dispatch.model_pin_flag() {
+        flags.push(flag);
+    }
+    for flag in flags {
+        if let ModelPin::Concrete(id) = route_pin(parts, flag) {
+            if let Some(route) = dispatch.boxed_hands_route(&id) {
+                return Err(CompileError::Invalid(format!(
+                    "seat '{what}': {}",
+                    route.refusal()
+                )));
+            }
+        }
     }
     Ok(())
 }

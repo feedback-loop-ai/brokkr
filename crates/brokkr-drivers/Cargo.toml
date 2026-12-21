@@ -28,6 +28,7 @@ hex = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 tempfile = { workspace = true }
+rusqlite = { workspace = true }
 
 # Moved with the drivers from brokkr-protocol, at the versions it takes:
 # `rustix` for the transcript homes and the harness lookup's `faccessat`,

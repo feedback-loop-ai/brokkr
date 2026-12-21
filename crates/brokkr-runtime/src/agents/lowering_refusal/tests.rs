@@ -112,6 +112,16 @@ fn every_lowering_refusal_reads_as_it_always_has() {
              is low, high",
         ),
         (
+            CapabilityGap::PiUltraBoxing,
+            "pi's google-ai-ultra models require boxed hands (O1): unboxed tools can read \
+             the refresh token and DPoP private key",
+        ),
+        (
+            CapabilityGap::OpencodeUltraBoxing,
+            "opencode's google-ai-plan models require boxed hands (O1): unboxed tools can read \
+             the refresh token and DPoP private key",
+        ),
+        (
             CapabilityGap::HandsUnsupported { gap: None },
             "the provider declares hands unsupported, so the agent's hands cannot be put in the \
              box and the agent would run with the harness's own tools",

@@ -1436,9 +1436,56 @@ fn the_broker_s_filters_partition_its_tests() {
     }
 }
 
-/// Whether process `pid` is still there, read by the null signal.
+/// Whether process `pid` is still running, read by the null signal and,
+/// on Linux, the state after the command name in `/proc/<pid>/stat`. A child
+/// that has exited but whose parent has not reaped it is a zombie: the
+/// runner's own group proof treats it as ended, and it still answers the
+/// null signal while it waits to be reaped.
 fn process_alive(pid: i32) -> bool {
-    rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).expect("a pid")).is_ok()
+    let pid = rustix::process::Pid::from_raw(pid).expect("a pid");
+    rustix::process::test_kill_process(pid).is_ok() && !exited(pid)
+}
+
+/// Linux names a zombie or dead process by the state after the last `)` of
+/// `/proc/<pid>/stat`; a stat that cannot be read is no proof it ended.
+#[cfg(target_os = "linux")]
+fn exited(pid: rustix::process::Pid) -> bool {
+    std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| matches!(rest.trim_start().chars().next(), Some('Z' | 'X')))
+    })
+}
+
+/// macOS has no `/proc` and launchd reaps the orphans a test leaves, so the
+/// null signal stays the whole reading.
+#[cfg(not(target_os = "linux"))]
+fn exited(_: rustix::process::Pid) -> bool {
+    false
+}
+
+/// A child that has exited and is not yet reaped answers the null signal but
+/// is a zombie; the liveness check that matches the runner's group proof
+/// does not read it as a running process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_zombie_child_is_not_a_running_process() {
+    let mut child = Command::new("/bin/true").spawn().expect("a child runs");
+    let pid = child.id() as i32;
+    let mut zombie = false;
+    for _ in 0..600 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("the child stat");
+        if stat
+            .rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+        {
+            zombie = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(zombie, "the child did not become a zombie");
+    assert!(!process_alive(pid), "a zombie {pid} is not running");
+    let _ = child.wait();
 }
 
 /// The pid the stub wrote to `file`, once it is there.

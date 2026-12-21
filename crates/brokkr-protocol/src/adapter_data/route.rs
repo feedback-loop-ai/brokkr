@@ -14,6 +14,33 @@ pub const PI_ULTRA_ROUTE: &str = "google-ai-ultra";
 pub const PI_ULTRA_BOXING: &str =
     "pi's google-ai-ultra models require boxed hands (O1): unboxed tools can read the refresh token and DPoP private key";
 
+/// OpenCode's Google AI Ultra OAuth route (#1705).
+pub const OPENCODE_ULTRA_ROUTE: &str = "google-ai-plan";
+
+/// The refusal shared by compilation and opencode's launch check (#1705).
+pub const OPENCODE_ULTRA_BOXING: &str =
+    "opencode's google-ai-plan models require boxed hands (O1): unboxed tools can read the refresh token and DPoP private key";
+
+/// A built-in OAuth route whose model pin requires the engine's workspace
+/// box (decision 0166 for pi, #1705 for opencode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxedRoute {
+    /// pi's Google AI Ultra route (decision 0166).
+    PiUltra,
+    /// opencode's Google AI Plan route (#1705).
+    OpencodeUltra,
+}
+
+impl BoxedRoute {
+    /// The refusal text shared by compilation and the driver's launch check.
+    pub fn refusal(self) -> &'static str {
+        match self {
+            Self::PiUltra => PI_ULTRA_BOXING,
+            Self::OpencodeUltra => OPENCODE_ULTRA_BOXING,
+        }
+    }
+}
+
 /// A concrete model id split on its FIRST `/`: the route it names, if
 /// any, and the id that route serves.
 pub fn split_route(model_id: &str) -> (Option<&str>, &str) {

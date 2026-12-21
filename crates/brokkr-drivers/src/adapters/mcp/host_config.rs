@@ -37,7 +37,7 @@ pub(crate) enum StageRootError {
     )]
     StageDirReplaced { path: PathBuf },
     #[error(
-        "could not stage pi's private engine directory and launch configuration: {}",
+        "could not stage the private engine directory and launch configuration: {}",
         .0.kind()
     )]
     Io(#[from] io::Error),

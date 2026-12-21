@@ -658,6 +658,9 @@ fn ultra_stage_dir_runs_mount_guard_on_the_open_descriptor_path() {
         io_err,
         StageRootError::Io(ref inner) if inner.kind() == io::ErrorKind::PermissionDenied
     ));
-    assert!(io_err.to_string().contains("permission denied"));
+    assert_eq!(
+        io_err.to_string(),
+        "could not stage the private engine directory and launch configuration: permission denied"
+    );
     assert_eq!(std::fs::read_dir(&external).unwrap().count(), 0);
 }

@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use brokkr_protocol::adapter_data::PI_ULTRA_BOXING;
+use brokkr_protocol::adapter_data::{OPENCODE_ULTRA_BOXING, PI_ULTRA_BOXING};
 
 /// Why lowering a direct `tools.allow` list onto an adapter refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -82,6 +82,9 @@ pub enum CapabilityGap {
     /// The pi OAuth route requires the engine's workspace box.
     #[error("{PI_ULTRA_BOXING}")]
     PiUltraBoxing,
+    /// The opencode OAuth route requires the engine's workspace box.
+    #[error("{OPENCODE_ULTRA_BOXING}")]
+    OpencodeUltraBoxing,
     /// The adapter declares `hands` unsupported (bare or with a measured gap).
     #[error("{}", unsupported_hands(.gap.as_deref()))]
     HandsUnsupported { gap: Option<String> },

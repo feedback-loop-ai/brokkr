@@ -183,6 +183,11 @@ pub(crate) fn model_flag(kind: AdapterKind) -> Option<&'static str> {
         .next()
 }
 
+/// Did the invocation end by a signal without producing an answer?
+pub(super) fn unanswered_signal(answer_present: bool, exit_code: i32) -> bool {
+    !answer_present && super::lost::ended_by_signal(exit_code)
+}
+
 /// One probe invocation's settled outcome for [`report_answer`].
 pub(super) struct ProbeReport {
     pub(super) effect_id: String,
@@ -207,7 +212,8 @@ pub(super) fn report_answer(
     bindings: &[crate::secret::BoundSecret],
     report: ProbeReport,
 ) {
-    if report.answer.is_none() && super::lost::by_signal(report.exit_code) {
+    if unanswered_signal(report.answer.is_some(), report.exit_code) {
+        super::lost::by_signal(report.exit_code);
         return;
     }
     let refusal = super::lost::refusal_to_start(

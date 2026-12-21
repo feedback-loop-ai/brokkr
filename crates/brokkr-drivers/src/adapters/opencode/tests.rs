@@ -11,6 +11,7 @@ macro_rules! record {
     };
 }
 
+mod artifacts;
 mod invocation;
 
 const FLASH: &str = "deepseek/deepseek-flash";
@@ -801,5 +802,235 @@ fn opencode_export_requires_appended_assistant_rows_and_the_streamed_finish() {
             .unwrap()
             .verify_turn(before.directory().unwrap(), Some(&before), None),
         Err(TurnError::ExportTurn)
+    ));
+}
+
+const ULTRA_NEON: &str = "google-ai-plan/gemini-4-neon";
+const ULTRA_CARBON: &str = "google-ai-plan/gemini-4-carbon";
+const ULTRA_HELIUM: &str = "google-ai-plan/gemini-helium";
+
+#[test]
+fn recorded_ultra_turn_and_export_confirm_pin_and_omit_cost() {
+    let carbon_pin = pin(ULTRA_CARBON, "medium");
+    let rows = record!("ultra-pin-with-google-carbon-turn", "ndjson");
+    let turn = fold(rows, &carbon_pin, &mut |_| {}).unwrap();
+    turn.ended(0).unwrap();
+    let invocation = answer(turn, &carbon_pin, &[]);
+    assert_eq!(invocation.answer, Some(json!("READY")));
+    assert_eq!(invocation.session_meta["model"], ULTRA_CARBON);
+    assert_eq!(invocation.session_meta["effort"], "medium");
+    assert_eq!(invocation.session_meta["input_tokens"], 4592);
+    assert_eq!(invocation.session_meta["output_tokens"], 2);
+    assert_eq!(invocation.session_meta.get("total_cost_usd"), None);
+
+    // Recorded Neon xhigh export confirms the pin.
+    let neon_pin = pin(ULTRA_NEON, "xhigh");
+    let export_bytes = record!("export-ultra-neon-xhigh", "json").as_bytes();
+    let export = export::Export::read(export_bytes, "ses_d94bfe46dffe2OLYanWm2fw6iD").unwrap();
+    export.verify_pin(&neon_pin).unwrap();
+}
+
+#[test]
+fn ultra_cost_is_omitted_even_when_zero_tokens_or_positive_cost_is_reported() {
+    for (cost, tokens) in [
+        (
+            0.0,
+            json!({"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}),
+        ),
+        (
+            1.25,
+            json!({"input": 10, "output": 5, "reasoning": 0, "cache": {"read": 0, "write": 0}}),
+        ),
+    ] {
+        let row = json!({
+            "type": "step_finish",
+            "sessionID": SESSION,
+            "part": { "reason": "stop", "cost": cost, "tokens": tokens },
+        });
+        let pin = pin(ULTRA_HELIUM, "high");
+        let turn = fold(&row.to_string(), &pin, &mut |_| {}).unwrap();
+        let meta = answer(turn, &pin, &[]).session_meta;
+        assert_eq!(meta.get("total_cost_usd"), None);
+    }
+}
+
+#[test]
+fn ultra_quota_and_plan_limit_errors_classify_without_echoing_message_bytes() {
+    let helium = pin(ULTRA_HELIUM, "xhigh");
+    let secret = "leaked-ultra-token-xyz12345";
+
+    for (status, message, expected_status) in [
+        (
+            None,
+            format!("Google is limiting requests right now. Retrying shortly. {secret}"),
+            None,
+        ),
+        (
+            Some(429),
+            format!("This model or feature isn't available on the Google AI Ultra plan. {secret}"),
+            Some(429),
+        ),
+        (
+            Some(403),
+            format!("This model or feature isn't available on the Google AI Ultra plan. {secret}"),
+            Some(403),
+        ),
+        (Some(429), format!("Rate limited {secret}"), Some(429)),
+    ] {
+        let row = json!({
+            "type": "error",
+            "sessionID": SESSION,
+            "error": { "type": "provider.api", "status": status, "message": message },
+        });
+        let Err(err) = fold(&row.to_string(), &helium, &mut |_| {}) else {
+            panic!("expected quota error");
+        };
+        assert!(matches!(err, TurnError::UltraQuota { .. }), "{err:?}");
+        assert!(!err.to_string().contains(secret));
+        let refused = refused_row(err, false, &[]).unwrap();
+        let refusal = refused.refusal.unwrap();
+        assert_eq!(refusal.class(), RefusalClass::RateLimit);
+        assert_eq!(refusal.status(), expected_status);
+        assert!(refusal.words().starts_with("quota_exhausted:"));
+        assert!(!refusal.words().contains(secret));
+
+        // Same quota error after work started is a lost attempt, not a pre-session refusal.
+        assert!(matches!(
+            refused_row(TurnError::UltraQuota { status }, true, &[]),
+            Err(TurnError::UltraQuota { .. })
+        ));
+    }
+}
+
+#[test]
+fn ultra_no_route_and_other_provider_errors_keep_their_classification() {
+    let helium = pin(ULTRA_HELIUM, "xhigh");
+    let secret = "leaked-ultra-token-xyz12345";
+
+    // The measured plan-limit signature inside provider.no-route is a quota
+    // refusal, not a sign-in/no-route refusal.
+    let plan_limit_no_route = json!({
+        "type": "error",
+        "sessionID": SESSION,
+        "error": {
+            "type": "provider.no-route",
+            "message": format!("This model or feature isn't available on the Google AI Ultra plan. {secret}")
+        },
+    });
+    let Err(err) = fold(&plan_limit_no_route.to_string(), &helium, &mut |_| {}) else {
+        panic!("expected plan-limit quota refusal");
+    };
+    assert!(
+        matches!(err, TurnError::UltraQuota { status: None }),
+        "{err:?}"
+    );
+    assert!(!err.to_string().contains(secret));
+    let refusal = refused_row(err, false, &[]).unwrap().refusal.unwrap();
+    assert_eq!(
+        (refusal.class(), refusal.status()),
+        (RefusalClass::RateLimit, None)
+    );
+    assert!(refusal.words().starts_with("quota_exhausted:"));
+    assert!(!refusal.words().contains(secret));
+
+    // provider.no-route on Ultra names the sign-in command and has no env API key.
+    let no_route = json!({
+        "type": "error",
+        "sessionID": SESSION,
+        "error": { "type": "provider.no-route", "message": format!("Model unavailable {secret}") },
+    });
+    let Err(err) = fold(&no_route.to_string(), &helium, &mut |_| {}) else {
+        panic!("expected UltraUnavailable");
+    };
+    assert!(matches!(err, TurnError::UltraUnavailable { .. }), "{err:?}");
+    assert!(err
+        .to_string()
+        .contains(crate::drivers::opencode::auth::SIGN_IN));
+    assert!(!err.to_string().contains(secret));
+    let refused = refused_row(err, false, &[]).unwrap();
+    assert_eq!(
+        refused.refusal.as_ref().unwrap().class(),
+        RefusalClass::Other
+    );
+    assert_eq!(refused.refusal.as_ref().unwrap().status(), None);
+    assert!(matches!(
+        refused_row(
+            TurnError::UltraUnavailable {
+                model: ULTRA_HELIUM.into()
+            },
+            true,
+            &[]
+        ),
+        Err(TurnError::UltraUnavailable { .. })
+    ));
+
+    // Non-quota Ultra error (e.g. HTTP 500) remains TurnError::Provider in RefusalClass::Other.
+    let other = json!({
+        "type": "error",
+        "sessionID": SESSION,
+        "error": { "type": "provider.api", "status": 500, "message": format!("boom {secret}") },
+    });
+    let Err(err) = fold(&other.to_string(), &helium, &mut |_| {}) else {
+        panic!("expected Provider error");
+    };
+    assert!(matches!(
+        err,
+        TurnError::Provider {
+            status: Some(500),
+            ..
+        }
+    ));
+    assert!(!err.to_string().contains(secret));
+}
+
+#[test]
+fn provider_message_shaped_as_an_object_still_classifies_from_type_and_status() {
+    let helium = pin(ULTRA_HELIUM, "xhigh");
+    let structured = json!({
+        "type": "error",
+        "sessionID": SESSION,
+        "error": {"type": "provider.api", "status": 429, "message": {"text": "busy"}},
+    });
+    let Err(err) = fold(&structured.to_string(), &helium, &mut |_| {}) else {
+        panic!("object-shaped message must still decode and classify");
+    };
+    assert!(matches!(err, TurnError::UltraQuota { status: Some(429) }));
+
+    let qwen = pin(QWEN, "high");
+    let Err(err) = fold(&structured.to_string(), &qwen, &mut |_| {}) else {
+        panic!("generic provider rate limit must classify");
+    };
+    assert!(matches!(
+        err,
+        TurnError::Provider {
+            ref name,
+            status: Some(429)
+        } if name == "provider.api"
+    ));
+    let refused = refused_row(err, false, &[]).unwrap();
+    let refusal = refused.refusal.unwrap();
+    assert_eq!(
+        (refusal.class(), refusal.status()),
+        (RefusalClass::RateLimit, Some(429))
+    );
+}
+
+#[test]
+fn ultra_provider_error_without_a_message_is_not_a_quota_refusal() {
+    let helium = pin(ULTRA_HELIUM, "xhigh");
+    let bare = json!({
+        "type": "error",
+        "sessionID": SESSION,
+        "error": { "type": "provider.api", "status": 500 },
+    });
+    let Err(err) = fold(&bare.to_string(), &helium, &mut |_| {}) else {
+        panic!("expected Provider error without message");
+    };
+    assert!(matches!(
+        err,
+        TurnError::Provider {
+            status: Some(500),
+            ..
+        }
     ));
 }

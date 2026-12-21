@@ -302,7 +302,7 @@ fn opencode_bindings_cannot_replace_configuration() {
     ]);
     for name in ["OPENCODE_TEST_MODE", "XDG_DATA_HOME", "HOME"] {
         assert_eq!(
-            check_bindings(&[binding(name, "value")], &env, key)
+            check_bindings(&[binding(name, "value")], &env, Some(key))
                 .unwrap_err()
                 .to_string(),
             format!("opencode cannot bind the configuration variable {name}")
@@ -311,13 +311,13 @@ fn opencode_bindings_cannot_replace_configuration() {
     check_bindings(
         &[binding(key, "value"), binding("TOKEN", "value")],
         &env,
-        key,
+        Some(key),
     )
     .unwrap();
     // A measured provider credential name is refused unless it is the
     // driver's own declared auth name for the pinned model.
     assert_eq!(
-        check_bindings(&[binding("OPENAI_API_KEY", "value")], &env, key)
+        check_bindings(&[binding("OPENAI_API_KEY", "value")], &env, Some(key))
             .unwrap_err()
             .to_string(),
         "opencode cannot bind the configuration variable OPENAI_API_KEY"
@@ -326,7 +326,7 @@ fn opencode_bindings_cannot_replace_configuration() {
     check_bindings(
         &[binding("OPENAI_API_KEY", "value")],
         &openai,
-        "OPENAI_API_KEY",
+        Some("OPENAI_API_KEY"),
     )
     .unwrap();
 }
@@ -365,7 +365,7 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
         assert!(matches!(
             OpencodeDriver.plan_launch(&unverified, false),
             Err(DriverError::MaskedOpencode(words))
-                if words == "opencode model '[secret:REDACT]' does not offer effort 'unverified'"
+                if words == "opencode model '[secret:REDACT]' does not offer the requested effort"
         ));
 
         let ctx = LaunchContext {
@@ -1669,4 +1669,464 @@ fn opencode_signalled_version_probe_refuses_retryably_without_spawning_run() {
             "{flag}: signalled probe must refuse well before the 5 s deadline (took {elapsed:?})"
         );
     }
+}
+
+#[test]
+fn opencode_ultra_invocation_masks_initial_and_refreshed_secrets_and_cleans_up() {
+    use crate::drivers::opencode::auth::tests::{
+        sample_credential_json, ACCESS_SECRET, REFRESH_SECRET,
+    };
+
+    let (_guard, _dir, root) = ultra_env_root();
+    let op_db = root.join("operator-data/opencode/opencode.db");
+
+    let refreshed_token = "refreshed-ultra-access-secret-9999";
+    let db_path_record = root.join("observed-db-path");
+    let fake = executable(
+        &root,
+        "fake-opencode",
+        &format!(
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = session ]; then
+    session="$5"
+    cat <<JSON
+{{"info":{{"id":"$session","model":{{"id":"gemini-helium","providerID":"google-ai-plan","variant":"xhigh"}},"location":{{"directory":"$(pwd)"}}}},"messages":[{{"id":"m1","type":"user","text":"hi"}},{{"id":"m2","type":"assistant","model":{{"id":"gemini-helium","providerID":"google-ai-plan","variant":"xhigh"}},"finish":"stop"}},{{"id":"m3","type":"idle","outcome":"succeeded"}}]}}
+JSON
+    exit 0
+fi
+printf '%s' "$OPENCODE_DB" > "{db_record}"
+session="${{11}}"
+cat >/dev/null
+printf '{{"type":"step_start","sessionID":"%s"}}\n' "$session"
+printf '{{"type":"text","sessionID":"%s","part":{{"text":"saw {initial_refresh} and {initial_access} and {refreshed}"}}}}\n' "$session"
+printf '{{"type":"step_finish","sessionID":"%s","part":{{"reason":"stop","messageID":"m2","cost":0,"tokens":{{"input":100,"output":20,"reasoning":5,"cache":{{"read":0,"write":0}}}}}}}}\n' "$session"
+"#,
+            db_record = db_path_record.display(),
+            refreshed = refreshed_token,
+            initial_refresh = REFRESH_SECRET,
+            initial_access = ACCESS_SECRET,
+        ),
+    );
+
+    let workdir = root.join("work");
+    fs::create_dir(&workdir).unwrap();
+    let external_scratch = tempfile::tempdir().unwrap();
+    let mut input = crate::drivers::opencode::launch::tests::boxed_input(&workdir);
+    input["scratch_dir"] = json!(external_scratch.path());
+    let seat = ultra_seat();
+    let (ctx, plan) = ultra_plan(
+        &root,
+        "managed",
+        fake.to_str().unwrap(),
+        &seat,
+        &workdir,
+        &input,
+    );
+    {
+        let staged_db = std::path::PathBuf::from(&plan.env["OPENCODE_DB"]);
+        let conn = rusqlite::Connection::open(staged_db).unwrap();
+        conn.execute(
+            "UPDATE credential SET value = ?1 WHERE id = 'cred-google-active'",
+            rusqlite::params![sample_credential_json().replace(ACCESS_SECRET, refreshed_token)],
+        )
+        .unwrap();
+    }
+    OpencodeDriver.pre_spawn_check(&plan, &ctx).unwrap();
+    let result = invoke(plan, &ctx, None, None, &mut |_| {}).unwrap();
+
+    assert_eq!(result.exit_code, 0);
+    let text = result.answer.as_ref().unwrap().as_str().unwrap();
+    assert!(
+        !text.contains(REFRESH_SECRET),
+        "initial refresh leaked: {text}"
+    );
+    assert!(
+        !text.contains(ACCESS_SECRET),
+        "initial access leaked: {text}"
+    );
+    assert!(
+        !text.contains(refreshed_token),
+        "refreshed access leaked: {text}"
+    );
+    assert_eq!(result.session_meta["model"], ULTRA_HELIUM);
+    assert_eq!(result.session_meta["effort"], "xhigh");
+    assert_eq!(result.session_meta.get("total_cost_usd"), None);
+
+    // The private OPENCODE_DB was distinct from the operator's DB and deleted on drop.
+    let staged_db = std::path::PathBuf::from(fs::read_to_string(&db_path_record).unwrap());
+    assert_ne!(staged_db, op_db);
+    assert!(!staged_db.exists());
+}
+
+fn ultra_operator_xdg(root: &Path) -> std::path::PathBuf {
+    use crate::drivers::opencode::auth::tests::{create_operator_db, sample_credential_json};
+    let xdg_data = root.join("operator-data");
+    create_operator_db(
+        &xdg_data.join("opencode/opencode.db"),
+        &sample_credential_json(),
+    );
+    xdg_data
+}
+
+pub(super) fn ultra_env_root() -> (
+    crate::env_guard::EnvGuard,
+    tempfile::TempDir,
+    std::path::PathBuf,
+) {
+    let mut guard = crate::env_guard::EnvGuard::lock();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let xdg_data = ultra_operator_xdg(&root);
+    guard.set("XDG_DATA_HOME", xdg_data.to_str().unwrap());
+    (guard, dir, root)
+}
+
+pub(super) fn ultra_args() -> Vec<String> {
+    ["-m", ULTRA_HELIUM, "--variant", "xhigh"]
+        .map(str::to_string)
+        .to_vec()
+}
+
+fn ultra_seat() -> SeatArgv {
+    SeatArgv::parse_for(AdapterKind::Opencode, &ultra_args())
+}
+
+fn ultra_context<'a>(
+    bin: &'a str,
+    seat: &'a SeatArgv,
+    workdir: &'a Path,
+    input: &'a Value,
+    secrets: crate::drivers::secret_mask::AttemptSecrets,
+) -> LaunchContext<'a> {
+    LaunchContext {
+        bin,
+        seat,
+        prompt: "Reply READY",
+        workdir: workdir.to_str().unwrap(),
+        input,
+        session: None,
+        secrets,
+        idempotency_key: None,
+    }
+}
+
+fn ultra_plan<'a>(
+    root: &Path,
+    managed: &str,
+    bin: &'a str,
+    seat: &'a SeatArgv,
+    workdir: &'a Path,
+    input: &'a Value,
+) -> (LaunchContext<'a>, Plan) {
+    let ctx = ultra_context(
+        bin,
+        seat,
+        workdir,
+        input,
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+    );
+    let plan = Plan::build(&ctx, &root.join(managed)).unwrap();
+    (ctx, plan)
+}
+
+fn succeeded_body_result(bodies: &[crate::Body]) -> &Value {
+    for body in bodies {
+        if let crate::Body::Result {
+            status: crate::ResultStatus::Succeeded,
+            result: Some(value),
+            ..
+        } = body
+        {
+            return value;
+        }
+    }
+    panic!("successful turn must send its result");
+}
+
+pub(super) fn ultra_export_body() -> &'static str {
+    r#"if [ "$1" = session ]; then
+    session="$5"
+    cat <<JSON
+{"info":{"id":"$session","model":{"id":"gemini-helium","providerID":"google-ai-plan","variant":"xhigh"},"location":{"directory":"$(pwd)"}},"messages":[{"id":"m1","type":"user","text":"hi"},{"id":"m2","type":"assistant","model":{"id":"gemini-helium","providerID":"google-ai-plan","variant":"xhigh"},"finish":"stop"},{"id":"m3","type":"idle","outcome":"succeeded"}]}
+JSON
+    exit 0
+fi
+"#
+}
+
+#[test]
+fn opencode_ultra_live_tool_error_checkpoint_masks_refreshed_secret() {
+    use crate::drivers::opencode::auth::tests::{sample_credential_json, ACCESS_SECRET};
+
+    let (mut guard, _dir, root) = ultra_env_root();
+    let token_a = "live-tool-error-secret-aaaa";
+    let token_b = "live-tool-error-secret-bbbb";
+    let token_c = "live-tool-error-secret-cccc";
+    let workdir = root.join("work");
+    fs::create_dir_all(&workdir).unwrap();
+    let result = root.join("result.json");
+    let ready = root.join("db-ready");
+    let go = root.join("db-go");
+    let db_record = root.join("staged-db-path");
+    let script = format!(
+        "#!/bin/sh\nset -eu\n{}\nsession=\"${{11}}\"\ncat >/dev/null\nprintf '%s' \"$OPENCODE_DB\" > '{}'\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf '{{\"type\":\"step_start\",\"sessionID\":\"%s\"}}\n' \"$session\"\nprintf '{{\"type\":\"text\",\"sessionID\":\"%s\",\"part\":{{\"text\":\"seen {transient}\"}}}}\n' \"$session\"\nprintf '{{\"type\":\"tool_use\",\"sessionID\":\"%s\",\"part\":{{\"tool\":\"{transient}\",\"state\":{{\"status\":\"error\"}}}}}}\n' \"$session\"\nprintf '{{\"type\":\"step_finish\",\"sessionID\":\"%s\",\"part\":{{\"reason\":\"stop\",\"messageID\":\"m2\",\"cost\":0,\"tokens\":{{\"input\":10,\"output\":2,\"reasoning\":0,\"cache\":{{\"read\":0,\"write\":0}}}}}}}}\n' \"$session\"\nprintf '{{\"result\":\"complete\",\"notes\":\"{transient}\"}}\n' > '{}'\n",
+        ultra_export_body(),
+        db_record.display(),
+        ready.display(),
+        go.display(),
+        result.display(),
+        transient = token_b,
+    );
+    let fake = executable(&root, "fake-opencode", &script);
+    guard.set("BROKKR_OPENCODE_BIN", fake.to_str().unwrap());
+
+    let initial = sample_credential_json();
+    let updater = std::thread::spawn({
+        let ready = ready.clone();
+        let go = go.clone();
+        let db_record = db_record.clone();
+        let initial = initial.clone();
+        move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !ready.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "child never staged the DB"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let db = std::path::PathBuf::from(fs::read_to_string(&db_record).unwrap());
+            let conn = rusqlite::Connection::open(db).unwrap();
+            for token in [token_a, token_b, token_c] {
+                conn.execute(
+                    "UPDATE credential SET value = ?1 WHERE id = 'cred-google-active'",
+                    rusqlite::params![initial.replace(ACCESS_SECRET, token)],
+                )
+                .unwrap();
+            }
+            fs::write(&go, b"go").unwrap();
+        }
+    });
+    let scratch = tempfile::tempdir().unwrap();
+    let start = ultra_seat_start(&root, &workdir, &result, scratch.path());
+    let extra = ultra_args();
+    let mut bodies = Vec::new();
+    let complete = crate::adapters::start::run_seat_unread(
+        AdapterKind::Opencode,
+        &extra,
+        &start,
+        None,
+        &mut |body| bodies.push(body),
+    );
+    updater.join().unwrap();
+    assert!(complete, "turn must complete: {bodies:?}");
+    let wire = serde_json::to_string(&bodies).unwrap();
+    for token in [token_a, token_b, token_c] {
+        assert!(!wire.contains(token), "checkpoint leaked {token}: {wire}");
+    }
+    let tool_row = bodies
+        .iter()
+        .find_map(|body| match body {
+            crate::Body::Checkpoint { data, .. } if data["step"] == "seat-turn" => Some(data),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected seat-turn checkpoint: {wire}"));
+    assert_eq!(tool_row["tool"], "[secret:GOOGLE_AI_PLAN_CREDENTIAL]");
+    assert_eq!(tool_row["turn"], 1);
+    assert!(tool_row.get("status").is_none());
+    let result_value = succeeded_body_result(&bodies);
+    assert_eq!(result_value["notes"], "[secret:GOOGLE_AI_PLAN_CREDENTIAL]");
+    let artifact = fs::read_to_string(&result).unwrap();
+    for token in [token_a, token_b, token_c] {
+        assert!(
+            !artifact.contains(token),
+            "workspace result artifact leaked {token}: {artifact}"
+        );
+    }
+}
+
+pub(super) fn ultra_seat_start(
+    root: &Path,
+    workdir: &Path,
+    result: &Path,
+    scratch: &Path,
+) -> Value {
+    let mut input = crate::drivers::opencode::launch::tests::boxed_input(workdir);
+    input["feature"] = json!("test turn");
+    input["phase"] = json!("work");
+    input["workdir"] = json!(workdir);
+    input["result_path"] = json!(result);
+    input["allowed_results"] = json!(["complete"]);
+    input["scratch_dir"] = json!(scratch);
+    input["role_path"] = json!(root.join("role.md"));
+    fs::write(root.join("role.md"), "# role\n").unwrap();
+    json!({"effect_id": "effect", "attempt_id": "attempt", "input": input})
+}
+
+#[test]
+fn opencode_ultra_final_invalid_or_missing_db_refuses_the_turn() {
+    use crate::drivers::opencode::auth::tests::{create_single_credential_db, ACCESS_SECRET};
+
+    let (_guard, _dir, root) = ultra_env_root();
+    let invalid = root.join("invalid.db");
+    create_single_credential_db(&invalid, "not-json");
+    let workdir = root.join("work");
+    fs::create_dir(&workdir).unwrap();
+    let external_scratch = tempfile::tempdir().unwrap();
+    for (name, action) in [
+        (
+            "invalid",
+            format!("cat '{}' > \"$OPENCODE_DB\"", invalid.display()),
+        ),
+        ("missing", "rm -f \"$OPENCODE_DB\"".to_owned()),
+    ] {
+        let db_path_record = root.join(format!("db-path-{name}"));
+        let result_file = root.join(format!("result-{name}.json"));
+        let script = format!(
+            "#!/bin/sh\nset -eu\n{}\nsession=\"${{11}}\"\ncat >/dev/null\nprintf '{{\"type\":\"step_start\",\"sessionID\":\"%s\"}}\\n' \"$session\"\nprintf '{{\"type\":\"text\",\"sessionID\":\"%s\",\"part\":{{\"text\":\"notes {secret}\"}}}}\\n' \"$session\"\nprintf '{{\"type\":\"step_finish\",\"sessionID\":\"%s\",\"part\":{{\"reason\":\"stop\",\"messageID\":\"m2\",\"cost\":0,\"tokens\":{{\"input\":10,\"output\":2,\"reasoning\":0,\"cache\":{{\"read\":0,\"write\":0}}}}}}}}\\n' \"$session\"\nprintf '{{\"result\":\"complete\",\"notes\":\"{secret}\"}}\\n' > '{result}'\nprintf '%s' \"$OPENCODE_DB\" > '{record}'\n{action}\n",
+            ultra_export_body(),
+            secret = ACCESS_SECRET,
+            result = result_file.display(),
+            record = db_path_record.display(),
+        );
+        let fake = executable(&root, &format!("fake-{name}"), &script);
+        let mut input = crate::drivers::opencode::launch::tests::boxed_input(&workdir);
+        input["result_path"] = json!(result_file);
+        input["scratch_dir"] = json!(external_scratch.path());
+        let seat = ultra_seat();
+        let (ctx, plan) = ultra_plan(
+            &root,
+            &format!("managed-{name}"),
+            fake.to_str().unwrap(),
+            &seat,
+            &workdir,
+            &input,
+        );
+        let error = match invoke(plan, &ctx, None, None, &mut |_| {}) {
+            Err(TurnError::StagedRefresh(error)) => error,
+            Err(other) => panic!("{name}: unexpected error: {other}"),
+            Ok(_) => panic!("{name}: expected staged refresh refusal"),
+        };
+        assert!(!error.to_string().contains(ACCESS_SECRET));
+    }
+}
+
+#[test]
+fn opencode_ultra_launch_refusals_keep_their_typed_driver_errors() {
+    use crate::drivers::opencode::auth::StageError;
+    let mut guard = crate::env_guard::EnvGuard::lock();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let empty_xdg = root.join("empty-xdg");
+    fs::create_dir(&empty_xdg).unwrap();
+    guard.set("XDG_DATA_HOME", empty_xdg.to_str().unwrap());
+    let seat = ultra_seat();
+    let unboxed_input = json!({"scratch_dir": root.join("scratch")});
+    let unboxed = ultra_context(
+        "opencode",
+        &seat,
+        root,
+        &unboxed_input,
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+    );
+    let Err(DriverError::OpencodeUltraUnboxed) = OpencodeDriver.plan_launch(&unboxed, false) else {
+        panic!("unboxed Ultra launch must keep its typed refusal");
+    };
+    let external_scratch = tempfile::tempdir().unwrap();
+    let mut boxed = crate::drivers::opencode::launch::tests::boxed_input(root);
+    boxed["scratch_dir"] = json!(external_scratch.path());
+    let boxed_ctx = ultra_context(
+        "opencode",
+        &seat,
+        root,
+        &boxed,
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+    );
+    let error = match OpencodeDriver.plan_launch(&boxed_ctx, false) {
+        Ok(_) => panic!("missing operator DB must refuse"),
+        Err(error) => error,
+    };
+    assert!(matches!(
+        error,
+        DriverError::OpencodeUltraCredential(StageError::SignIn)
+    ));
+    assert!(error.to_string().contains("not_logged_in"));
+}
+
+#[test]
+fn opencode_ultra_staged_refresh_refusals_stay_typed_at_driver_boundary() {
+    use crate::drivers::secret_mask::StagedRefreshError;
+
+    let (_guard, _dir, root) = ultra_env_root();
+    let workdir = root.join("work");
+    fs::create_dir(&workdir).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let seat = ultra_seat();
+
+    let turn_script = format!(
+        "#!/bin/sh\nset -eu\n{}\nsession=\"${{11}}\"\ncat >/dev/null\nrm -f \"$OPENCODE_DB\"\n",
+        ultra_export_body()
+    );
+    let fake = executable(&root, "fake-turn-refresh", &turn_script);
+    let mut input = crate::drivers::opencode::launch::tests::boxed_input(&workdir);
+    input["scratch_dir"] = json!(scratch.path());
+    let (ctx, plan) = ultra_plan(
+        &root,
+        "managed-turn",
+        fake.to_str().unwrap(),
+        &seat,
+        &workdir,
+        &input,
+    );
+    let turn_path = Path::new(&plan.env["OPENCODE_DB"]).to_path_buf();
+    let err = match execute_opencode(plan, &ctx, Some("2.5.1".into())) {
+        Err(error) => error,
+        Ok(_) => panic!("staged database loss must refuse the turn"),
+    };
+    assert!(
+        matches!(
+            &err,
+            DriverError::OpencodeStagedRefresh(StagedRefreshError::InvalidContent { path })
+                if path == &turn_path
+        ),
+        "turn loss must keep the typed opencode staged-refresh refusal: {err:?}"
+    );
+
+    let probe_script = "#!/bin/sh\nset -eu\nif [ \"$1\" = --version ]; then\n  rm -f \"$OPENCODE_DB\"\n  printf 'opencode v2.5.1\\n'\n  exit 0\nfi\nexit 9\n";
+    let probe = executable(&root, "fake-probe-refresh", probe_script);
+    input[brokkr_protocol::native_controls::SERVING_INPUTS]["isolation"]["measured_versions"] =
+        json!(["2.5.1"]);
+    let (ctx, plan) = ultra_plan(
+        &root,
+        "managed-probe",
+        probe.to_str().unwrap(),
+        &seat,
+        &workdir,
+        &input,
+    );
+    let probe_path = Path::new(&plan.env["OPENCODE_DB"]).to_path_buf();
+    let mut probe_answer = ProbeAnswer::new(false);
+    let mut emit = |_: &Emitted| {};
+    let mut stage = |_: &str| unreachable!();
+    let mut run = DriverRun::new(&mut probe_answer, &mut emit, &mut stage);
+    let err = match crate::drivers::invoke_planned_with(
+        &OpencodeDriver,
+        plan,
+        &ctx,
+        &mut run,
+        crate::adapters::spawn::observed_version_clean,
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("staged database loss during the version probe must refuse"),
+    };
+    assert!(
+        matches!(
+            &err,
+            DriverError::OpencodeStagedRefresh(StagedRefreshError::InvalidContent { path })
+                if path == &probe_path
+        ),
+        "version-probe loss must keep the typed opencode staged-refresh refusal: {err:?}"
+    );
+    assert_ne!(turn_path, probe_path);
 }

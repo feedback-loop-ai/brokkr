@@ -413,6 +413,11 @@ impl HarnessDriver for PiDriver {
         plan_with(ctx, probe, || uuid::Uuid::new_v4().to_string())
     }
 
+    fn verify_staged(&self, ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
+        ctx.secrets.verify_staged().map_err(LaunchError::from)?;
+        Ok(())
+    }
+
     fn version_probe_target<'a>(
         &self,
         plan: &'a PiPlan,

@@ -42,6 +42,28 @@ pub(crate) fn plan_in(
     )
 }
 
+fn build_plan(
+    root: &Path,
+    workdir: &Path,
+    input: &Value,
+    seat: &SeatArgv,
+    secrets: crate::drivers::secret_mask::AttemptSecrets,
+) -> Result<Plan, LaunchError> {
+    Plan::build(
+        &LaunchContext {
+            bin: "opencode",
+            seat,
+            prompt: "Reply READY",
+            workdir: workdir.to_str().unwrap(),
+            input,
+            session: None,
+            secrets,
+            idempotency_key: None,
+        },
+        &root.join("managed"),
+    )
+}
+
 fn config(plan: &Plan) -> Value {
     serde_json::from_str(plan.env["OPENCODE_CONFIG_CONTENT"].to_str().unwrap()).unwrap()
 }
@@ -222,9 +244,11 @@ fn launch_uses_only_the_named_provider_key_and_host_basics() {
         ("HOME", "/operator"),
         ("DEEPSEEK_API_KEY", "other-key"),
     ]);
-    let env = child_environment(BTreeMap::new(), "ALIBABA_TOKEN_PLAN_API_KEY", |name| {
-        hostile.get(name).map(OsString::from)
-    });
+    let env = child_environment(
+        BTreeMap::new(),
+        Some("ALIBABA_TOKEN_PLAN_API_KEY"),
+        |name| hostile.get(name).map(OsString::from),
+    );
     assert_eq!(
         env,
         BTreeMap::from([
@@ -244,7 +268,7 @@ fn launch_refuses_unpinned_efforts() {
     ] {
         assert!(matches!(
             plan(dir.path(), &["-m", model, "--variant", effort], None),
-            Err(LaunchError::Effort { model: m, effort: e }) if m == model && e == effort
+            Err(LaunchError::Effort { model: m }) if m == model
         ));
     }
 }
@@ -283,8 +307,12 @@ fn pin_and_grants_only_admit_the_seat_controls() {
         Err(LaunchError::MissingPin)
     ));
     assert!(matches!(
-        plan(root, &["-m", "opencode/big-pickle", "--variant", EFFORT], None),
-        Err(LaunchError::Model(model)) if model == "opencode/big-pickle"
+        plan(
+            root,
+            &["-m", "opencode/big-pickle", "--variant", EFFORT],
+            None
+        ),
+        Err(LaunchError::Model)
     ));
     assert!(matches!(
         plan(root, &[pin.as_slice(), &["--auto"]].concat(), None),
@@ -292,7 +320,7 @@ fn pin_and_grants_only_admit_the_seat_controls() {
     ));
     assert!(matches!(
         plan(root, &[pin.as_slice(), &["--auto", "cargo *"]].concat(), None),
-        Err(LaunchError::Options(words)) if words == "--auto cargo *"
+        Err(LaunchError::Options(words)) if words == "--auto"
     ));
     for glob in [
         "*",
@@ -309,15 +337,73 @@ fn pin_and_grants_only_admit_the_seat_controls() {
 }
 
 #[test]
-fn product_catalog_equals_the_controller_pin() {
+fn option_diagnostics_name_only_flags_and_never_echo_values() {
+    let joined = |extra: &[&str]| {
+        options_diagnostic(
+            &extra
+                .iter()
+                .map(|part| part.to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(joined(&["--auto", "cargo *"]), "--auto");
+    assert_eq!(joined(&["--unknown=secret", "foo=bar"]), "--unknown");
     assert_eq!(
-        CATALOG,
-        fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/evidence/adapters/opencode-cli-1-19/catalog-pin.json"
-        ))
-        .unwrap()
+        joined(&["-m", "secret", "--variant", "other"]),
+        "-m --variant"
     );
+    assert_eq!(joined(&["-mSENTINEL"]), "-m");
+    assert_eq!(joined(&["-ssecret", "-", "--"]), "-s");
+    assert_eq!(joined(&["--=secret"]), "unadmitted seat arguments");
+    assert_eq!(joined(&["foo=bar"]), "unadmitted seat arguments");
+
+    let dir = tempfile::tempdir().unwrap();
+    let error = match plan(
+        dir.path(),
+        &["-m", MODEL, "--variant", EFFORT, "-mSENTINEL"],
+        None,
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("the joined short option must refuse"),
+    };
+    assert!(
+        matches!(error, LaunchError::Options(ref words) if words == "-m"),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains("SENTINEL"), "{error}");
+}
+
+#[test]
+fn duplicate_variant_refusal_never_echoes_its_raw_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let sentinel = "duplicate-variant-sentinel-secret-1234";
+    let error = match plan(
+        dir.path(),
+        &["-m", MODEL, "--variant", EFFORT, "--variant", sentinel],
+        None,
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("the duplicate variant must refuse"),
+    };
+    assert!(
+        matches!(error, LaunchError::Options(ref words) if words == "--variant"),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains(sentinel), "{error}");
+}
+
+#[test]
+fn product_catalog_equals_the_controller_pin() {
+    let declared: Value = serde_json::from_slice(CATALOG).unwrap();
+    let pin: Value = serde_json::from_slice(
+        &fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/evidence/adapters/opencode-cli-2-5/catalog-pin-with-google.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(declared, pin);
 }
 
 #[test]
@@ -380,7 +466,8 @@ fn opencode_composition_keeps_the_verified_argv() {
     input["native_controls"]["argv"] = json!(["--auto"]);
     assert!(matches!(
         plan_in(root, root.to_str().unwrap(), &args, &input, None),
-        Err(LaunchError::Options(words)) if words == format!("-m {MODEL} --variant {EFFORT} {GRANTS_FLAG} cargo * --auto")
+        Err(LaunchError::Options(words))
+            if words == format!("-m --variant {GRANTS_FLAG} --auto")
     ));
 }
 
@@ -767,4 +854,293 @@ fn shell_permission_block_orders_operator_denials_after_grants() {
             ("*\n*".to_owned(), "\"deny\""),
         ]
     );
+}
+
+#[test]
+fn ultra_models_and_efforts_match_the_measured_google_ai_plan_catalog() {
+    for (model, ok_efforts, bad_efforts) in [
+        (
+            "google-ai-plan/gemini-4-neon",
+            &["low", "medium", "high", "xhigh"][..],
+            &["max", "bogus"][..],
+        ),
+        (
+            "google-ai-plan/gemini-4-carbon",
+            &["low", "medium", "high"][..],
+            &["xhigh", "max"][..],
+        ),
+        (
+            "google-ai-plan/gemini-4-hydrogen",
+            &["low", "medium", "high", "xhigh"][..],
+            &["max"][..],
+        ),
+        (
+            "google-ai-plan/gemini-helium",
+            &["low", "medium", "high", "xhigh"][..],
+            &["max"][..],
+        ),
+    ] {
+        for &effort in ok_efforts {
+            let pin = Pin::new(model, effort).unwrap();
+            assert!(pin.is_ultra(), "{model}#{effort}");
+            assert_eq!(pin.key(), None);
+            assert_eq!(pin.provider, OPENCODE_ULTRA_ROUTE);
+        }
+        for &effort in bad_efforts {
+            let err = Pin::new(model, effort).unwrap_err();
+            assert!(
+                matches!(err, LaunchError::Effort { model: ref m } if m == model),
+                "{model}#{effort}: {err:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pin_refuses_catalog_errors_from_an_injected_pin() {
+    let model = "deepseek/deepseek-flash";
+    assert!(matches!(
+        Pin::new_in(model, "high", b"not-json"),
+        Err(LaunchError::Config(_))
+    ));
+    for catalog in [
+        &br#"{}"#[..],
+        &br#"{"deepseek":{"env":["DEEPSEEK_API_KEY"]}}"#[..],
+        &br#"{"deepseek":{"api":"https://example.test","env":[]}}"#[..],
+    ] {
+        assert!(
+            matches!(Pin::new_in(model, "high", catalog), Err(LaunchError::Model)),
+            "{}",
+            std::str::from_utf8(catalog).unwrap()
+        );
+    }
+}
+
+#[test]
+fn shared_ultra_stage_io_error_does_not_name_another_harness() {
+    let error = LaunchError::StageRoot(crate::adapters::mcp::StageRootError::Io(
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+    ));
+    assert_eq!(
+        error.to_string(),
+        "could not stage the private engine directory and launch configuration: permission denied"
+    );
+}
+
+#[test]
+fn ultra_stage_root_refusals_surface_before_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    fs::create_dir(&workdir).unwrap();
+    let scratch_file = dir.path().join("not-a-directory");
+    fs::write(&scratch_file, b"x").unwrap();
+    let mut input = boxed_input(&workdir);
+    input["scratch_dir"] = json!(scratch_file);
+    let args = ["-m", "google-ai-plan/gemini-helium", "--variant", "high"].map(str::to_owned);
+    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &args);
+    let err = build_plan(
+        dir.path(),
+        &workdir,
+        &input,
+        &seat,
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+    )
+    .err()
+    .expect("scratch file must refuse");
+    assert!(
+        matches!(
+            err,
+            LaunchError::StageRoot(crate::adapters::mcp::StageRootError::ScratchRoot { .. })
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn ultra_launch_refuses_unboxed_seats_before_reading_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    for model in [
+        "google-ai-plan/gemini-4-neon",
+        "google-ai-plan/gemini-4-carbon",
+        "google-ai-plan/gemini-4-hydrogen",
+        "google-ai-plan/gemini-helium",
+    ] {
+        let err = match plan(dir.path(), &["-m", model, "--variant", "high"], None) {
+            Ok(_) => panic!("expected UltraUnboxed for {model}"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, LaunchError::UltraUnboxed), "{model}: {err}");
+        assert_eq!(err.to_string(), OPENCODE_ULTRA_BOXING);
+    }
+}
+
+struct UltraSetup {
+    dir: tempfile::TempDir,
+    _scratch: tempfile::TempDir,
+    workdir: PathBuf,
+    input: Value,
+    op_db: PathBuf,
+}
+
+fn ultra_setup(guard: &mut crate::env_guard::EnvGuard) -> UltraSetup {
+    let dir = tempfile::tempdir().unwrap();
+    let xdg_data = dir.path().join("operator-xdg-data");
+    let op_db = xdg_data.join("opencode/opencode.db");
+    crate::drivers::opencode::auth::tests::create_operator_db(
+        &op_db,
+        &crate::drivers::opencode::auth::tests::sample_credential_json(),
+    );
+    guard.set("XDG_DATA_HOME", xdg_data.to_str().unwrap());
+    let workdir = dir.path().join("work");
+    fs::create_dir(&workdir).unwrap();
+    let mut input = boxed_input(&workdir);
+    let scratch = tempfile::tempdir().unwrap();
+    input["scratch_dir"] = json!(scratch.path());
+    UltraSetup {
+        dir,
+        _scratch: scratch,
+        workdir,
+        input,
+        op_db,
+    }
+}
+
+#[test]
+fn ultra_boxed_launch_stages_private_db_and_cleans_up_on_drop() {
+    let mut guard = crate::env_guard::EnvGuard::lock();
+    let setup = ultra_setup(&mut guard);
+
+    let neon_args = vec![
+        "-m".to_owned(),
+        "google-ai-plan/gemini-4-neon".to_owned(),
+        "--variant".to_owned(),
+        "medium".to_owned(),
+    ];
+    let neon_seat = SeatArgv::parse_for(AdapterKind::Opencode, &neon_args);
+    let neon_secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
+    let neon_plan = build_plan(
+        setup.dir.path(),
+        &setup.workdir,
+        &setup.input,
+        &neon_seat,
+        neon_secrets.clone(),
+    )
+    .unwrap();
+    let neon_cfg = config(&neon_plan);
+    assert_eq!(neon_cfg["enabled_providers"], json!(["google-ai-plan"]));
+    assert_eq!(neon_cfg.get("provider"), None);
+    assert!(!neon_plan.env.contains_key("DEEPSEEK_API_KEY"));
+    assert!(!neon_plan.env.contains_key("ALIBABA_TOKEN_PLAN_API_KEY"));
+    let staged_db = PathBuf::from(&neon_plan.env["OPENCODE_DB"]);
+    assert_ne!(staged_db, setup.op_db);
+    assert_eq!(
+        fs::metadata(&staged_db).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // Staged credential secrets were registered into AttemptSecrets.
+    assert!(crate::secret::mask_projected(
+        crate::drivers::opencode::auth::tests::REFRESH_SECRET,
+        &neon_secrets.current()
+    )
+    .contains("[secret:GOOGLE_AI_PLAN_CREDENTIAL]"));
+    drop(neon_plan);
+    assert!(!staged_db.exists());
+}
+
+fn helium_seat() -> SeatArgv {
+    let args = ["-m", "google-ai-plan/gemini-helium", "--variant", "xhigh"].map(str::to_owned);
+    SeatArgv::parse_for(AdapterKind::Opencode, &args)
+}
+
+#[test]
+fn ultra_helium_launch_emits_the_measured_model_declaration() {
+    let mut guard = crate::env_guard::EnvGuard::lock();
+    let setup = ultra_setup(&mut guard);
+    let helium_seat = helium_seat();
+    let helium_plan = build_plan(
+        setup.dir.path(),
+        &setup.workdir,
+        &setup.input,
+        &helium_seat,
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+    )
+    .unwrap();
+    let helium_cfg = config(&helium_plan);
+    assert_eq!(helium_cfg["enabled_providers"], json!(["google-ai-plan"]));
+    assert_eq!(
+        helium_cfg["provider"],
+        json!({
+            "google-ai-plan": {
+                "models": {
+                    "gemini-helium": {
+                        "id": "gemini-helium",
+                        "name": "Gemini Helium",
+                        "limit": { "context": 1_000_000, "output": 65_536 },
+                        "variants": {
+                            "low": { "thinkingLevel": "low" },
+                            "medium": { "thinkingLevel": "medium" },
+                            "high": { "thinkingLevel": "high" },
+                            "xhigh": { "thinkingLevel": "xhigh" }
+                        }
+                    }
+                }
+            }
+        })
+    );
+    drop(helium_plan);
+}
+
+#[test]
+fn ultra_boxed_launch_refuses_a_missing_operator_db_before_launch() {
+    let mut guard = crate::env_guard::EnvGuard::lock();
+    let setup = ultra_setup(&mut guard);
+    let empty_xdg = setup.dir.path().join("empty-xdg");
+    fs::create_dir(&empty_xdg).unwrap();
+    guard.set("XDG_DATA_HOME", empty_xdg.to_str().unwrap());
+    let helium_seat = helium_seat();
+    let missing_err = match build_plan(
+        setup.dir.path(),
+        &setup.workdir,
+        &setup.input,
+        &helium_seat,
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+    ) {
+        Ok(_) => panic!("expected UltraCredential SignIn"),
+        Err(err) => err,
+    };
+    assert!(matches!(
+        missing_err,
+        LaunchError::UltraCredential(crate::drivers::opencode::auth::StageError::SignIn)
+    ));
+}
+
+#[test]
+fn pin_refusals_never_echo_raw_model_or_effort_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = crate::drivers::opencode::auth::tests::ACCESS_SECRET;
+    let effort = match plan(
+        dir.path(),
+        &["-m", "google-ai-plan/gemini-helium", "--variant", secret],
+        None,
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("the secret effort must refuse"),
+    };
+    assert!(matches!(effort, LaunchError::Effort { .. }), "{effort:?}");
+    assert_eq!(
+        effort.to_string(),
+        "opencode model 'google-ai-plan/gemini-helium' does not offer the requested effort"
+    );
+    assert!(!effort.to_string().contains(secret));
+
+    let unknown = match plan(dir.path(), &["-m", secret, "--variant", "high"], None) {
+        Err(error) => error,
+        Ok(_) => panic!("the secret model must refuse"),
+    };
+    assert!(matches!(unknown, LaunchError::Model));
+    assert_eq!(
+        unknown.to_string(),
+        "opencode model is outside the pinned catalog"
+    );
+    assert!(!unknown.to_string().contains(secret));
 }

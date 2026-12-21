@@ -33,6 +33,11 @@ pub fn brokkr_protocol::adapter_data::AdapterKind::session_finished(self) -> &'s
 pub const fn brokkr_protocol::adapter_data::AdapterKind::v7_rejoin_policy(self) -> brokkr_protocol::adapter_data::V7RejoinPolicy
 impl brokkr_protocol::adapter_data::AdapterKind
 pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
+pub enum brokkr_protocol::adapter_data::BoxedRoute
+pub brokkr_protocol::adapter_data::BoxedRoute::OpencodeUltra
+pub brokkr_protocol::adapter_data::BoxedRoute::PiUltra
+impl brokkr_protocol::adapter_data::BoxedRoute
+pub fn brokkr_protocol::adapter_data::BoxedRoute::refusal(self) -> &'static str
 pub enum brokkr_protocol::adapter_data::ClaudeRejoinStanding
 pub brokkr_protocol::adapter_data::ClaudeRejoinStanding::BoxedContainer
 pub brokkr_protocol::adapter_data::ClaudeRejoinStanding::BoxedNamespace
@@ -69,6 +74,8 @@ pub brokkr_protocol::adapter_data::DriverDispatch::Driver::kind: &'a str
 pub brokkr_protocol::adapter_data::DriverDispatch::Driver::tail: &'a [alloc::string::String]
 pub brokkr_protocol::adapter_data::DriverDispatch::Raw
 impl<'a> brokkr_protocol::adapter_data::DriverDispatch<'a>
+pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::boxed_hands_route(self, &str) -> core::option::Option<brokkr_protocol::adapter_data::BoxedRoute>
+pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::model_pin_flag(self) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::parse(&'a [alloc::string::String]) -> brokkr_protocol::adapter_data::DriverDispatch<'a>
 pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::requires_boxed_hands(self, &str) -> bool
 pub enum brokkr_protocol::adapter_data::DshRejoinStanding
@@ -196,6 +203,8 @@ pub const brokkr_protocol::adapter_data::KEPT_SESSION_HOME: &str
 pub const brokkr_protocol::adapter_data::MUSE_BINARY_FLAG: &str
 pub const brokkr_protocol::adapter_data::MUSE_LOCK_DEADLINE: &str
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
+pub const brokkr_protocol::adapter_data::OPENCODE_ULTRA_BOXING: &str
+pub const brokkr_protocol::adapter_data::OPENCODE_ULTRA_ROUTE: &str
 pub const brokkr_protocol::adapter_data::PI_ULTRA_BOXING: &str
 pub const brokkr_protocol::adapter_data::PI_ULTRA_ROUTE: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
