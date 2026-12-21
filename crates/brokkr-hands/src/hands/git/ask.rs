@@ -380,7 +380,31 @@ impl<T: Send + 'static> Drain<T> {
 }
 
 fn launch_question(invocation: &Invocation<'_>, limits: Limits) -> Ran {
+    #[cfg(test)]
+    test_probe::record(invocation.question());
     launch_with(invocation.argv(), limits, Launched::spawn)
+}
+
+#[cfg(test)]
+pub(in crate::hands::git) mod test_probe {
+    use super::Question;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static QUESTIONS: RefCell<Vec<Question>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(in crate::hands::git) fn start() {
+        QUESTIONS.with(|questions| questions.borrow_mut().clear());
+    }
+
+    pub(in crate::hands::git) fn take() -> Vec<Question> {
+        QUESTIONS.with(|questions| questions.borrow().clone())
+    }
+
+    pub(super) fn record(question: Question) {
+        QUESTIONS.with(|questions| questions.borrow_mut().push(question));
+    }
 }
 
 fn launch_with(
@@ -479,6 +503,13 @@ fn ask_with<T>(
     }
 }
 
+#[derive(Debug)]
+pub(super) struct Step2Answers {
+    pub(super) entry: PathBuf,
+    pub(super) own: Option<(CanonicalPath, ConfigListing)>,
+    pub(super) report: ConfigListing,
+}
+
 impl Routes<'_> {
     fn read<T>(
         &self,
@@ -547,18 +578,32 @@ impl Routes<'_> {
         self.read(RouteQuestion::VarGlobal, answers::global_paths)
     }
 
-    pub(super) fn check_operated(&self, common: &Path) -> Result<(), GitPinError> {
+    pub(super) fn check_operated(&self, common: &Path) -> Result<Step2Answers, GitPinError> {
+        self.check_operated_with(common, launch_question)
+    }
+
+    fn check_operated_with(
+        &self,
+        common: &Path,
+        launch: impl Fn(&Invocation<'_>, Limits) -> Ran,
+    ) -> Result<Step2Answers, GitPinError> {
         let config = common.join("config");
+        let mut own = None;
         if let Some((path, kind)) = destination(&config)? {
             let path = CanonicalPath::of(&path)?;
             if !kind.is_file() {
                 return Err(entry_io(path.as_path(), io::ErrorKind::InvalidData.into()));
             }
-            let own = self.read(RouteQuestion::ConfigFile(path.clone()), |bytes| {
-                ConfigListing::parse(bytes, Listing::OwnFile)
-            })?;
-            if own.enables_worktree_config() {
-                return Err(GitPinError::WorktreeConfigEnabled { path });
+            let listing = self.read_with(
+                Invocation::Route {
+                    routes: self,
+                    question: RouteQuestion::ConfigFile(path.clone()),
+                },
+                |bytes| ConfigListing::parse(bytes, Listing::OwnFile),
+                &launch,
+            )?;
+            if listing.enables_worktree_config() {
+                return Err(GitPinError::WorktreeConfigEnabled { path: path.clone() });
             }
             let included = self.read_with(
                 Invocation::Engine(EngineInvocation::File {
@@ -567,19 +612,31 @@ impl Routes<'_> {
                     listing: Listing::IncludingFile,
                 }),
                 |bytes| ConfigListing::parse(bytes, Listing::IncludingFile),
-                launch_question,
+                &launch,
             )?;
             if included.enables_worktree_config() {
-                return Err(GitPinError::WorktreeConfigEnabled { path });
+                return Err(GitPinError::WorktreeConfigEnabled { path: path.clone() });
             }
+            own = Some((path, listing));
         }
-        let report = self.read(RouteQuestion::ConfigList, ConfigListing::report)?;
+        let report = self.read_with(
+            Invocation::Route {
+                routes: self,
+                question: RouteQuestion::ConfigList,
+            },
+            ConfigListing::report,
+            &launch,
+        )?;
         if let Some(file) = report.reported_worktree_file() {
             return Err(GitPinError::WorktreeConfigEnabled {
                 path: CanonicalPath::of(&self.entry.join(file))?,
             });
         }
-        Ok(())
+        Ok(Step2Answers {
+            entry: self.entry.to_path_buf(),
+            own,
+            report,
+        })
     }
 
     pub(super) fn check_report(&self) -> Result<(), GitPinError> {

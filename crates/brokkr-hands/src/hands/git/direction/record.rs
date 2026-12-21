@@ -80,6 +80,16 @@ impl ArmedEntry {
         &self.record
     }
 
+    #[cfg(test)]
+    pub(in crate::hands) fn owners(&self) -> &[BudgetOwner] {
+        &self.owners
+    }
+
+    #[cfg(test)]
+    pub(in crate::hands) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub(super) fn new(
         record: Record,
         bytes: usize,

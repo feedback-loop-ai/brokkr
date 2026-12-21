@@ -154,7 +154,6 @@ impl GitPins {
             None => None,
         };
         if let Some(routes) = routes {
-            routes.check_operated(&expected.common_dir)?;
             routes.check_report()?;
         }
         let dirs = (canonical_or(&git_dir), canonical_or(&common_dir));

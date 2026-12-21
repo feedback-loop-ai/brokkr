@@ -5,6 +5,8 @@ use crate::hands::git::corpus::{
 use crate::hands::git::direction::budget::BudgetOwner;
 use crate::hands::git::refusal::TemplateEntry;
 
+mod close;
+
 fn arm_fixture(f: &Fixture, at: &Path) -> Result<GitPins, GitPinError> {
     let git = GitEnvironment::from(f);
     GitPins::arm_in(at, GitPinTrust::Namespace, &git)
@@ -349,6 +351,25 @@ fn template_content_records_symlinks_and_refuses_next_step_names() {
         ),
     ] {
         let f = Layout::Refusal(kind).build();
+        let tpl = canonical(&f.root.join("template"));
+        let expected = match kind {
+            Refusal::Template(crate::hands::git::corpus::Template::HooksLink) => tpl.join("hooks"),
+            Refusal::Template(crate::hands::git::corpus::Template::FileLink) => {
+                tpl.join("hooks/post-commit")
+            }
+            Refusal::Template(crate::hands::git::corpus::Template::ObjectsLink) => {
+                tpl.join("objects")
+            }
+            Refusal::Template(crate::hands::git::corpus::Template::Common) => tpl.join("commondir"),
+            Refusal::Template(crate::hands::git::corpus::Template::Alternates) => {
+                tpl.join("objects/info/alternates")
+            }
+            Refusal::Template(crate::hands::git::corpus::Template::Modules) => tpl.join("modules"),
+            Refusal::Template(crate::hands::git::corpus::Template::Worktrees) => {
+                tpl.join("worktrees")
+            }
+            _ => unreachable!(),
+        };
         let error = arm_fixture(&f, &f.repo).unwrap_err();
         match error {
             GitPinError::Arm(ArmRefusal::UnsupportedRoute {
@@ -356,7 +377,7 @@ fn template_content_records_symlinks_and_refuses_next_step_names() {
                 cause: crate::hands::git::refusal::RouteCause::TemplateEntry(entry),
             }) => {
                 assert_eq!(entry, expected_cause, "{kind:?}");
-                assert!(path.as_path().is_absolute(), "{:?}", path.as_path());
+                assert_eq!(path.as_path(), expected, "{kind:?}");
             }
             other => panic!("{kind:?}: {other:?}"),
         }
@@ -506,7 +527,22 @@ fn inactive_include_loop_arms() {
     )
     .unwrap();
     f.run(&f.repo, &["config", "include.path", "../tools/next.cfg"]);
+    crate::hands::git::ask::test_probe::start();
     let pins = arm_fixture(&f, &f.repo).unwrap();
+    let questions = crate::hands::git::ask::test_probe::take();
+    let a = canonical_path(&f.repo.join(".git/a.cfg"));
+    let listings = questions
+        .iter()
+        .filter(|question| {
+            matches!(
+                question,
+                crate::hands::git::ask::Question::Route(
+                    crate::hands::git::ask::RouteQuestion::ConfigFile(path)
+                ) if *path == a
+            )
+        })
+        .count();
+    assert_eq!(listings, 1, "questions: {questions:?}");
     let manifest = pins.direction_manifest().unwrap();
     assert!(manifest
         .entries()
@@ -641,23 +677,25 @@ fn literal_home_with_tilde_records_global_paths_preserving_the_tilde() {
     let f = Layout::Route(Route::Environment(Environment::HomeTilde)).build();
     let pins = arm_fixture(&f, &f.repo).unwrap();
     let home = f.root.join("home/~");
-    let dotfile = home.join(".gitconfig");
-    let config = home.join(".config/git/config");
+    let dotfile = canonical(&home.join(".gitconfig"));
+    // The .config directory is absent, so its canonical missing location is
+    // the first missing component under the literal home.
+    let config_component = canonical(&home.join(".config/git/config"));
+    assert_eq!(config_component, canonical(&home.join(".config")));
     let manifest = pins.direction_manifest().unwrap();
-    assert!(
-        manifest.entries().contains_key(&dotfile),
-        "entries: {:?}",
+    assert_eq!(
+        manifest.entries().get(&dotfile).map(|e| e.observed()),
+        Some(&Record::Absent)
+    );
+    assert_eq!(
         manifest
             .entries()
-            .keys()
-            .filter(|p| p.starts_with(&home))
-            .collect::<Vec<_>>()
+            .get(&config_component)
+            .map(|e| e.observed()),
+        Some(&Record::Absent)
     );
-    assert!(manifest
-        .entries()
-        .keys()
-        .any(|path| path.starts_with(&home) && path.to_string_lossy().contains("/~")));
-    let _ = config;
+    assert!(dotfile.to_string_lossy().contains("/~/"));
+    assert!(config_component.to_string_lossy().contains("/~/"));
 }
 
 #[test]
@@ -731,7 +769,36 @@ fn operated_worktree_extension_enable_refuses_even_when_masked() {
     for linked in [false, true] {
         let f = Layout::Refusal(Refusal::Masked { linked }).build();
         let common = f.root.join("R/.git/config");
+        // A competing step-4 or template refusal must not be asked once the
+        // operated check refuses.
+        let nested = f.repo.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        f.run(&nested, &["init", "-q", "--template=", "-b", "main"]);
+        crate::hands::git::ask::test_probe::start();
         let error = arm_fixture(&f, &f.repo).unwrap_err();
+        let questions = crate::hands::git::ask::test_probe::take();
+        assert!(
+            !questions.iter().any(|question| matches!(
+                question,
+                crate::hands::git::ask::Question::Engine(
+                    crate::hands::git::ask::EngineQuestion::Data(_)
+                )
+            )),
+            "linked={linked}: {questions:?}"
+        );
+        assert!(
+            !questions.iter().any(|question| matches!(
+                question,
+                crate::hands::git::ask::Question::Route(
+                    crate::hands::git::ask::RouteQuestion::ConfigFile(path)
+                ) if path.as_path().starts_with(f.repo.as_path())
+                    && !path
+                        .as_path()
+                        .starts_with(f.repo.join(".git/config").as_path())
+                    && path.as_path() != f.repo.join(".git/config")
+            )),
+            "linked={linked}: {questions:?}"
+        );
         assert_eq!(
             error,
             GitPinError::WorktreeConfigEnabled {
@@ -954,6 +1021,7 @@ fn external_mods_repoint_refuses_at_the_link_and_preserves_both_stores() {
     let f = Layout::Route(Route::ExternalMods).build();
     let pins = arm_fixture(&f, &f.repo).unwrap();
     let gitfile = f.repo.join("lib/.git");
+    pins.verify_entry().unwrap();
     let gitfile_bytes = std::fs::read(&gitfile).unwrap();
     let old_store = f.root.join("old/lib");
     let new_store = f.root.join("new/lib");
@@ -1038,6 +1106,17 @@ fn lfs_first_parent_allowance_is_narrow() {
     );
     std::fs::remove_file(&extra).unwrap();
     pins.verify_entry().unwrap();
+    // The next arm records the parent the first add created, and later
+    // content-addressed objects under it stay clean.
+    let second = arm_fixture(&f, &f.repo).unwrap();
+    let manifest = second.direction_manifest().unwrap();
+    assert!(manifest
+        .entries()
+        .contains_key(&canonical(&git.join("lfs"))));
+    let object = git.join("lfs/objects/ef/01/later");
+    std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+    std::fs::write(&object, "object\n").unwrap();
+    second.verify_entry().unwrap();
 
     for creation in ["empty", "link"] {
         let f = Layout::Ordinary(Ordinary::Plain).build();
@@ -1101,11 +1180,22 @@ fn scope_symlink_beside_a_fifo_ignore_file_refuses_without_asking_git() {
     let ignore = f.repo.join(".gitignore");
     let _ = std::fs::remove_file(&ignore);
     rustix::fs::mkfifoat(rustix::fs::CWD, &ignore, rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::ask::test_probe::start();
     assert_eq!(
         pins.verify_entry(),
         Err(GitPinError::DirectionChanged {
             path: canonical(&tracked)
         })
+    );
+    let questions = crate::hands::git::ask::test_probe::take();
+    assert!(
+        !questions.iter().any(|question| matches!(
+            question,
+            crate::hands::git::ask::Question::Engine(crate::hands::git::ask::EngineQuestion::Data(
+                _
+            ))
+        )),
+        "{questions:?}"
     );
     std::fs::remove_file(&ignore).unwrap();
 }
@@ -1405,5 +1495,324 @@ fn a_single_owner_include_flood_refuses_within_the_budget() {
             GitPinError::DirectionManifestTooLarge { limit: 512, .. }
         ),
         "{error:?}"
+    );
+}
+
+#[test]
+fn module_flood_refuses_naming_a_path_in_it() {
+    let f = Layout::Refusal(Refusal::ModuleBudget).build();
+    let module = canonical(&f.repo.join(".git/modules/lib"));
+    match arm_fixture(&f, &f.repo).unwrap_err() {
+        GitPinError::DirectionManifestTooLarge { path, limit } => {
+            assert_eq!(limit, 512);
+            assert!(path.starts_with(&module), "{}", path.display());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn sparse_huge_file_refuses_before_reading_and_empty_dirs_close_clean() {
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let huge = f.repo.join(".git/info/huge");
+    std::fs::create_dir_all(huge.parent().unwrap()).unwrap();
+    let file = std::fs::File::create(&huge).unwrap();
+    file.set_len(1u64 << 40).unwrap();
+    drop(file);
+    assert_eq!(
+        arm_fixture(&f, &f.repo).unwrap_err(),
+        GitPinError::DirectionEntryTooLarge {
+            path: canonical(&huge),
+            limit: 1024 * 1024,
+        }
+    );
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let pins = arm_fixture(&f, &f.repo).unwrap();
+    for index in 0..2048 {
+        std::fs::create_dir(f.repo.join(format!("empty-{index:04}"))).unwrap();
+    }
+    pins.verify_entry().unwrap();
+}
+
+fn assert_converging_overflow(late: bool) {
+    let layout = if late {
+        Layout::Route(Route::ConvergingLate { overflow: true })
+    } else {
+        Layout::Route(Route::Converging { overflow: true })
+    };
+    let f = layout.build();
+    assert_eq!(
+        arm_fixture(&f, &f.repo).unwrap_err(),
+        GitPinError::DirectionManifestTooLarge {
+            path: canonical(&f.root.join("z/b.cfg")),
+            limit: 512,
+        },
+        "late={late}"
+    );
+}
+
+#[test]
+fn converging_includes_keep_totals_and_crossing_in_both_arrival_orders() {
+    let module = |f: &Fixture| canonical(&f.repo.join(".git/modules/lib"));
+    for late in [false, true] {
+        let layout = if late {
+            Layout::Route(Route::ConvergingLate { overflow: false })
+        } else {
+            Layout::Route(Route::Converging { overflow: false })
+        };
+        let f = layout.build();
+        crate::hands::git::ask::test_probe::start();
+        let pins = arm_fixture(&f, &f.repo).unwrap();
+        let questions = crate::hands::git::ask::test_probe::take();
+        let manifest = pins.direction_manifest().unwrap();
+        let shared = manifest.budget_used(&BudgetOwner::SharedConfig);
+        let held = manifest.budget_used(&BudgetOwner::GitDir(module(&f)));
+        assert_eq!(shared.0, 512, "late={late}");
+        assert_eq!(held.0, 511, "late={late}");
+        let a = canonical_path(&f.root.join("z/a.cfg"));
+        let b = canonical_path(&f.root.join("z/b.cfg"));
+        for path in [&a, &b] {
+            assert!(manifest.entries().contains_key(path.as_path()));
+            let count = questions
+                .iter()
+                .filter(|question| {
+                    matches!(
+                        question,
+                        crate::hands::git::ask::Question::Route(
+                            crate::hands::git::ask::RouteQuestion::ConfigFile(file)
+                        ) if *file == *path
+                    )
+                })
+                .count();
+            assert_eq!(count, 1, "late={late} {path:?}: {questions:?}");
+        }
+        let tpl = canonical(&f.root.join("tpl"));
+        assert!(manifest.entries().contains_key(&tpl));
+        assert!(manifest
+            .entries()
+            .contains_key(&canonical(&tpl.join("config"))));
+        // Shared readership decides the owner of both converging files, and
+        // the template's content records stay with the template.
+        for path in [&f.root.join("z/a.cfg"), &f.root.join("z/b.cfg")] {
+            let entry = manifest.entries().get(&canonical(path)).unwrap();
+            assert!(
+                entry.owners().contains(&BudgetOwner::SharedConfig),
+                "{path:?} {:?}",
+                entry.owners()
+            );
+            assert!(
+                !entry.owners().contains(&BudgetOwner::GitDir(module(&f))),
+                "{path:?} {:?}",
+                entry.owners()
+            );
+        }
+        let template_config = manifest
+            .entries()
+            .get(&canonical(&tpl.join("config")))
+            .unwrap();
+        assert!(
+            template_config
+                .owners()
+                .contains(&BudgetOwner::HooksOrTemplate(tpl.clone())),
+            "{:?}",
+            template_config.owners()
+        );
+        let module_config = manifest
+            .entries()
+            .get(&canonical(&f.repo.join(".git/modules/lib/config")))
+            .unwrap();
+        assert!(
+            module_config
+                .owners()
+                .contains(&BudgetOwner::GitDir(module(&f))),
+            "{:?}",
+            module_config.owners()
+        );
+        let mut expected_bytes: u64 = [
+            f.root.join("home/.gitconfig"),
+            f.root.join("z/a.cfg"),
+            f.root.join("z/b.cfg"),
+        ]
+        .iter()
+        .map(|path| std::fs::metadata(path).unwrap().len())
+        .sum();
+        if late {
+            for path in [f.root.join("home/x.cfg"), f.root.join("home/y.cfg")] {
+                expected_bytes += std::fs::metadata(path).unwrap().len();
+            }
+        }
+        assert_eq!(shared.1, expected_bytes, "late={late}");
+        pins.verify_entry().unwrap();
+    }
+    for late in [false, true] {
+        assert_converging_overflow(late);
+    }
+}
+
+#[test]
+fn distinct_bases_share_one_record_and_charge_each_listing_once() {
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let included = f.repo.join("tools/inc.cfg");
+    std::fs::create_dir_all(included.parent().unwrap()).unwrap();
+    std::fs::write(&included, "[fixture]\n observation = base\n").unwrap();
+    std::fs::create_dir_all(f.repo.join("other")).unwrap();
+    std::os::unix::fs::symlink("../tools/inc.cfg", f.repo.join("other/inc.cfg")).unwrap();
+    f.run(
+        &f.repo,
+        &["config", "--add", "include.path", "../tools/inc.cfg"],
+    );
+    f.run(
+        &f.repo,
+        &["config", "--add", "include.path", "../other/inc.cfg"],
+    );
+    let canonical_include = canonical(&included);
+    // A pinned arm records the record once and lists each distinct base.
+    crate::hands::git::ask::test_probe::start();
+    let pins = arm_fixture(&f, &f.repo).unwrap();
+    let questions = crate::hands::git::ask::test_probe::take();
+    let manifest = pins.direction_manifest().unwrap();
+    let entry = manifest.entries().get(&canonical_include).unwrap();
+    assert_eq!(
+        entry.bytes(),
+        std::fs::metadata(&included).unwrap().len() as usize
+    );
+    let listings = questions
+        .iter()
+        .filter(|question| {
+            matches!(
+                question,
+                crate::hands::git::ask::Question::Route(
+                    crate::hands::git::ask::RouteQuestion::ConfigFile(path)
+                ) if path.as_path() == canonical_include
+            )
+        })
+        .count();
+    assert_eq!(listings, 2, "questions: {questions:?}");
+    pins.verify_entry().unwrap();
+}
+
+#[test]
+fn non_regular_configuration_locations_are_never_listed() {
+    for kind in [
+        crate::hands::git::corpus::Special::Directory,
+        crate::hands::git::corpus::Special::Socket,
+        crate::hands::git::corpus::Special::Fifo,
+    ] {
+        let f = Layout::Route(Route::Inactive(kind)).build();
+        let target = canonical_path(&f.repo.join(".git/target"));
+        crate::hands::git::ask::test_probe::start();
+        let pins = arm_fixture(&f, &f.repo).unwrap();
+        let questions = crate::hands::git::ask::test_probe::take();
+        let listed = questions.iter().any(|question| {
+            matches!(
+                question,
+                crate::hands::git::ask::Question::Route(
+                    crate::hands::git::ask::RouteQuestion::ConfigFile(path)
+                ) if *path == target
+            )
+        });
+        assert!(!listed, "{kind:?}: {questions:?}");
+        let manifest = pins.direction_manifest().unwrap();
+        assert!(
+            manifest.entries().contains_key(target.as_path()),
+            "{kind:?}"
+        );
+        pins.verify_entry().unwrap();
+    }
+}
+
+#[test]
+fn step2_route_answers_are_reused_once_per_pair() {
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    crate::hands::git::ask::test_probe::start();
+    let pins = arm_fixture(&f, &f.repo).unwrap();
+    let questions = crate::hands::git::ask::test_probe::take();
+    let config = canonical_path(&f.repo.join(".git/config"));
+    let own = questions
+        .iter()
+        .filter(|question| {
+            matches!(
+                question,
+                crate::hands::git::ask::Question::Route(
+                    crate::hands::git::ask::RouteQuestion::ConfigFile(path)
+                ) if *path == config
+            )
+        })
+        .count();
+    let reports = questions
+        .iter()
+        .filter(|question| {
+            matches!(
+                question,
+                crate::hands::git::ask::Question::Route(
+                    crate::hands::git::ask::RouteQuestion::ConfigList
+                )
+            )
+        })
+        .count();
+    assert_eq!(own, 1, "questions: {questions:?}");
+    assert_eq!(reports, 1, "questions: {questions:?}");
+    pins.verify_entry().unwrap();
+}
+
+#[test]
+fn changed_nested_index_stops_the_close_at_its_exact_question() {
+    let f = Layout::Route(Route::NestedKind(
+        crate::hands::git::corpus::NestedKind::Nested,
+    ))
+    .build();
+    crate::hands::git::ask::test_probe::start();
+    let pins = arm_fixture(&f, &f.repo).unwrap();
+    let _ = crate::hands::git::ask::test_probe::take();
+    let nested = f.repo.join("nested");
+    let index = nested.join(".git/index");
+    std::fs::write(&index, b"bad").unwrap();
+    let independent = f.output(
+        &nested,
+        &[
+            "--git-dir",
+            nested.join(".git").to_str().unwrap(),
+            "--work-tree",
+            nested.to_str().unwrap(),
+            "ls-files",
+            "--stage",
+            "-z",
+        ],
+    );
+    assert_eq!(independent.status.code(), Some(128));
+    let line = String::from_utf8(independent.stderr)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .to_owned();
+    crate::hands::git::ask::test_probe::start();
+    let error = pins.verify_entry().unwrap_err();
+    let questions = crate::hands::git::ask::test_probe::take();
+    let data = |question: &crate::hands::git::ask::Question| match question {
+        crate::hands::git::ask::Question::Engine(crate::hands::git::ask::EngineQuestion::Data(
+            which,
+        )) => Some(*which),
+        _ => None,
+    };
+    let asked: Vec<_> = questions.iter().filter_map(data).collect();
+    assert_eq!(
+        asked,
+        vec![
+            crate::hands::git::ask::DataQuestion::IndexStage,
+            crate::hands::git::ask::DataQuestion::Ignored,
+            crate::hands::git::ask::DataQuestion::IndexStage,
+        ]
+    );
+    assert_eq!(
+        error,
+        GitPinError::CloseQuestion {
+            repository: canonical_path(&nested),
+            question: crate::hands::git::ask::DataQuestion::IndexStage,
+            cause: crate::hands::git::ask::Unanswered::Failed(
+                crate::hands::git::ask::ExitStatusKind::Code(128)
+            ),
+            diagnostic: Some(line),
+        }
     );
 }

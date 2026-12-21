@@ -52,6 +52,7 @@ pub enum Route {
     RelativeFile(RelativeFile),
     Registered { sibling: bool },
     Converging { overflow: bool },
+    ConvergingLate { overflow: bool },
     Inactive(super::Special),
     AbsentInclude,
     DanglingGlobal,
@@ -137,6 +138,7 @@ pub(super) fn build(f: &mut Fixture, case: Route) {
         RelativeFile(kind) => relative_file(f, kind),
         Registered { sibling } => registered(f, sibling),
         Converging { overflow } => converging(f, overflow),
+        ConvergingLate { overflow } => converging_late(f, overflow),
         Inactive(kind) => inactive(f, kind),
         AbsentInclude => f.config("include.path", "absent"),
         DanglingGlobal => link("absent", f.root.join("home/.gitconfig")),
@@ -663,6 +665,49 @@ fn converging(f: &Fixture, overflow: bool) {
         file.display()
     );
     for n in other..508 + usize::from(overflow) {
+        global.push_str(&format!(" path = missing-{n:03}\n"));
+    }
+    f.global(&global);
+}
+
+fn converging_late(f: &Fixture, overflow: bool) {
+    // The shared reader reaches a.cfg and b.cfg only after the held module
+    // has listed both (DD9's late shared reader).
+    f.global("[init]\n templateDir =\n");
+    ordinary::module(f, "lib");
+    let z = f.root.join("z");
+    write(z.join("a.cfg"), "[include]\n path = b.cfg\n");
+    let dir = f.root.join("tpl");
+    fs::create_dir(&dir).unwrap();
+    write(
+        z.join("b.cfg"),
+        format!("[init]\n templateDir = {}\n", dir.display()),
+    );
+    let home = f.root.join("home");
+    write(
+        home.join("x.cfg"),
+        format!("[include]\n path = {}\n", home.join("y.cfg").display()),
+    );
+    write(
+        home.join("y.cfg"),
+        format!("[include]\n path = {}\n", z.join("a.cfg").display()),
+    );
+    let file = z.join("a.cfg");
+    f.run(
+        &f.repo.join("lib"),
+        &["config", "include.path", name(&file)],
+    );
+    ordinary::deinit(f, "lib");
+    let store = f.repo.join(".git/modules/lib");
+    write(store.join("config.worktree"), observation("held-worktree"));
+    super::fill_admin(&store, 511, 3);
+
+    let other = f.root.ancestors().count() + 6;
+    let mut global = format!(
+        "[includeIf \"onbranch:inactive\"]\n path = {}\n",
+        home.join("x.cfg").display()
+    );
+    for n in other..(504 + usize::from(overflow)) {
         global.push_str(&format!(" path = missing-{n:03}\n"));
     }
     f.global(&global);
