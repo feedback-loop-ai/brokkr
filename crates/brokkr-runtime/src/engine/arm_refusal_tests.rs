@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::bundle::{GateAssessment, SeatBody, WorkSite};
 use crate::engine::heads::TreeReads;
-use crate::engine::tests::{engine, own_engine, single_body};
+use crate::engine::tests::{engine, own_engine, single_body, FIFO_QUESTION_DEADLINE};
 use crate::engine::verdict::tests::driver;
 use crate::engine::worktree::GitTrust;
 use crate::engine::Engine;
@@ -528,7 +528,6 @@ fn hidden_worktree_route_and_visible_store_layouts_refuse_with_refusal_three() {
 #[test]
 fn initial_fifo_ignore_file_hits_the_arm_deadline_under_a_short_test_deadline() {
     own_engine!();
-    use std::time::Duration;
     let fixture = Layout::Ordinary(brokkr_hands::hands::corpus::Ordinary::Plain).build();
     let fifo = fixture.repo.join(".gitignore");
     let made = std::process::Command::new("mkfifo")
@@ -540,7 +539,7 @@ fn initial_fifo_ignore_file_hits_the_arm_deadline_under_a_short_test_deadline() 
     let marker = probe.path().join("seat-ran");
     let (_fixture, _dir, mut engine) = fixture_engine_with(fixture, Boundary::Namespace, &marker);
     let (events, parked_payload) =
-        brokkr_hands::hands::with_question_deadline(Duration::from_millis(300), || {
+        brokkr_hands::hands::with_question_deadline(FIFO_QUESTION_DEADLINE, || {
             park_on(&mut engine)
         });
     assert_refused_arm(&events, &parked_payload);

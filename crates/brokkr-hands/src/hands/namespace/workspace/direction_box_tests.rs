@@ -15,6 +15,11 @@ use crate::hands::{
     GitEnvironment, GitPinError, GitPinTrust, GitPins, HandsSpec, Session,
 };
 
+/// A Git question deadline that lets the non-blocking questions finish on
+/// a loaded suite while the FIFO question still expires: short beside
+/// production's 120 seconds, long beside the old 150-300 ms bounds.
+const FIFO_QUESTION_DEADLINE: Duration = Duration::from_secs(10);
+
 const ERRNO_PROBE: &str = r#"import errno, os
 def show(label, fn):
     try:
@@ -686,9 +691,7 @@ fn later_calls_over_seat_made_shapes_build_and_refuse_at_close() {
     // The box builds over the FIFO ignore file at once; the host close
     // reaches the operated Ignored question's deadline (CC5, CC10).
     assert_eq!(
-        crate::hands::with_question_deadline(Duration::from_millis(300), || {
-            pins.verify_entry()
-        }),
+        crate::hands::with_question_deadline(FIFO_QUESTION_DEADLINE, || { pins.verify_entry() }),
         Err(GitPinError::CloseQuestion {
             repository: crate::hands::CanonicalPath::of(&fixture.repo).unwrap(),
             question: crate::hands::DataQuestion::Ignored,
@@ -874,7 +877,7 @@ fn build_preflight_refuses_0164_shapes_and_symlinked_leaves_before_bwrap() {
             &fixture.repo,
             &["config", "include.path", fifo.to_str().unwrap()],
         );
-        let error = crate::hands::with_question_deadline(Duration::from_millis(150), || {
+        let error = crate::hands::with_question_deadline(FIFO_QUESTION_DEADLINE, || {
             build_error_in(&fixture, &spec, &facts, &session, "true\n")
         });
         assert!(error.contains("git config could not read"), "{error}");

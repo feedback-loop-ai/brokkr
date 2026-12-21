@@ -923,10 +923,19 @@ fn provisioning_leaves_the_driver_only_what_it_did_not_spend() {
         observing(bootstrap, request, deadline)
     };
     let began = ago(4);
+    let measured = Instant::now();
     assert!(fixture.launch("a-left", (began, &mut bound), Ok(fixture.host()), &survey));
+    let finished = Instant::now();
     assert_eq!(deadlines.into_inner(), [began + whole]);
-    let unspent = Duration::from_secs(5)..=Duration::from_secs(6);
-    assert!(unspent.contains(&bound), "{bound:?}");
+    // The bound left is the whole less the real time elapsed from `began`
+    // to the call's own read inside `[measured, finished]`, however slow
+    // the host, so a bound left whole or spent fails outside the interval.
+    let most = whole.saturating_sub(measured.saturating_duration_since(began));
+    let least = whole.saturating_sub(finished.saturating_duration_since(began));
+    assert!(
+        least <= bound && bound <= most && bound < whole,
+        "{bound:?} not within {least:?}..={most:?}"
+    );
     let mut spent = whole;
     let host = Ok(fixture.host());
     assert!(!fixture.launch("a-spent", (ago(10), &mut spent), host, &observing));

@@ -59,6 +59,12 @@ macro_rules! own_engine {
 
 pub(super) use own_engine;
 
+/// A Git question deadline for tests that must let the arm's questions
+/// finish but still reach a deadline against a FIFO: short beside
+/// production's 120 seconds, long beside the arm queries of a loaded
+/// full-suite host, which a few hundred milliseconds did not outlast.
+pub(super) const FIFO_QUESTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
 fn machine() -> Machine {
     Machine::from_table(&json!({
         "phases":["work", "review", "ship", "done", "stop"],

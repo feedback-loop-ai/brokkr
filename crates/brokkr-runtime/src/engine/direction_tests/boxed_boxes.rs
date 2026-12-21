@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::tests::own_engine;
+use crate::engine::tests::{own_engine, FIFO_QUESTION_DEADLINE};
 
 #[test]
 fn boxed_seat_administration_additions_build_two_boxes_and_refuse() {
@@ -157,7 +157,7 @@ fn boxed_seat_later_call_over_fifo_ignore_reaches_the_ignored_deadline() {
     ];
     let mut harness = boxed_harness(&fixture, &brokkr, &commands, &[], HandsSpec::default());
     let (events, parked) =
-        brokkr_hands::hands::with_question_deadline(std::time::Duration::from_millis(300), || {
+        brokkr_hands::hands::with_question_deadline(FIFO_QUESTION_DEADLINE, || {
             drive_parked(&mut harness.engine)
         });
     assert_eq!(
