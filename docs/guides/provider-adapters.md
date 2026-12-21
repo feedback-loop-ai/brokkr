@@ -446,6 +446,7 @@ now hires or the adapter no longer maps.
 | `opencode` | `opencode-deepseek-flash`, `opencode-deepseek-v4-pro`, `opencode-gemini-helium`, `opencode-gemini4-carbon`, `opencode-gemini4-hydrogen`, `opencode-gemini4-neon`, `opencode-glm54`, `opencode-qwen4-max` |
 | `pi` | `pi-deepseek-flash`, `pi-deepseek-v4-pro`, `pi-gemini-helium`, `pi-gemini4-carbon`, `pi-gemini4-hydrogen`, `pi-gemini4-neon`, `pi-glm54`, `pi-qwen4-max` |
 | `grok` | `grok-47`, `grok-47-fast`, `grok-46`, `grok-45` |
+| `vibe` | `vibe-mistral-5-flash`, `vibe-mistral-5-nano`, `vibe-mistral-large-4` |
 
 Adding an alias is therefore an edit to its adapter file and, until an
 agent hires it, to its row above. An adapter file is bundle data, so
@@ -890,6 +891,64 @@ event counts as terminal and refuses if it is last. Unknown events without call
 evidence are ignored. Brokkr uses the provider tokens in `run.usage` and leaves cost
 unreported.
 [Controller's record](../evidence/adapters/muse-code-1-4.md#the-level-1-seat-shape-measured-by-the-controller-2026-12-12)
+
+### Mistral Vibe, a provisional harness
+
+Level 1 adds `brokkr driver vibe`. Copy [the example adapter](../examples/adapters/vibe.json)
+into your world's `adapters/` directory. `brokkr init` leaves it to the operator to
+install. List the work or review office under `provisional_offices`; gates refuse these
+provisional models. All three aliases are provisional.
+
+| Alias | Served model id | Efforts |
+| --- | --- | --- |
+| `vibe-mistral-large-4` | `mistral-large-4-0` | `low`, `medium`, `high` |
+| `vibe-mistral-5-flash` | `mistral-5-0-flash` | `off`, `low`, `medium`, `high` |
+| `vibe-mistral-5-nano` | `mistral-5-0-nano` | `off`, `low`, `high`, `max` |
+
+Supply `MISTRAL_API_KEY` for an unboxed seat, or sign in to the operator's
+`~/.vibe` OIDC token store for a boxed seat. `BROKKR_VIBE_BIN` selects the binary,
+which defaults to `vibe`. The driver refuses before launch when neither credential is
+present, stages only `~/.vibe/auth_mechanism.json`, `~/.vibe/oidc_tokens.json` and
+`~/.vibe/model_catalog_cache.json` with mode `0600` into a fresh private
+`VIBE_HOME`, and writes this strict isolation config:
+
+```toml
+enable_telemetry = false
+enable_auto_update = false
+enable_update_checks = false
+enable_otel = false
+enable_subagents = false
+enable_connectors = false
+enable_background_processes = false
+```
+
+OIDC-backed seats require boxed hands because an unboxed seat's native read tools can
+read `<VIBE_HOME>/oidc_tokens.json`; the driver refuses an OIDC launch without boxed hands
+before staging any credential. The driver passes `--workdir <CWD> --trust --model
+<MODEL> --thinking <EFFORT>`, the session selector, `--output streaming --output-dir
+<OUT_DIR> --prompt-file <PROMPT_FILE>`, and `--auto-approve` (with `--enabled-tools
+'brokkr*'` when boxed). It validates every model's effort list before launch, refuses
+authored options, and masks the OIDC token strings and `MISTRAL_API_KEY` through the
+seat's bindings. Vibe writes read-only `0555` files under its VIBE_HOME; the driver makes
+the staged tree user-writable before removal.
+
+A turn reads the NDJSON stream and `<OUT_DIR>/export.json` written on every exit. The export must
+carry schema 1, version `3.2.7`, the launched session UUID, an outcome matching the exit
+code, consistent input/output/cache token counts, a non-negative cost, and an
+`active_model` equal to the pinned served id. Input tokens, output tokens and cached
+input tokens are journaled; a zero cost on a subscription plan is recorded as cost not
+reported, and a positive cost is journaled as USD. Effort is checked at launch only.
+
+Level 2 keeps an unboxed work seat's private `VIBE_HOME` in the site's keyed seat
+directory. A cold visit passes `--session-id <UUID>`; a qualified unboxed rejoin passes
+`--resume <UUID>` and requires the stream and export to repeat the exact offered UUID.
+Boxed seats are cold only and refuse a rejoin offer. Level 3 writes `enable_mcp = true`,
+`enabled_tools = ["brokkr*"]` and one stdio `mcp_servers` entry for `brokkr hands
+serve` into `<VIBE_HOME>/config.toml`, and passes `--auto-approve --enabled-tools
+'brokkr*'`. Measured live, the workspace hands tool ran inside Brokkr's box while native
+`file_system.bash` was denied even with `--auto-approve`, and Vibe's `run_typescript`
+sandbox could not reach a canary in `VIBE_HOME` or read processes.
+[Mistral Vibe 3.2.7 record](../evidence/adapters/mistral-vibe-3-2.md)
 
 ### opencode, a provisional harness
 
@@ -1974,7 +2033,7 @@ different major version, whatever else matches.
 Before spawning a seat whose adapter declares MCP shapes, the driver reads
 the installed binary's version token once through the bounded `--version`
 probe. The guard covers `claude`, `lanetally`, `codex`, `dsh`, `agy`, `qoder`,
-`opencode`, `pi`, `grok`, and `muse` (for `muse`, the probe runs inside its clean
+`opencode`, `pi`, `grok`, `muse`, and `vibe` (for `muse`, the probe runs inside its clean
 staged HOME after the login lock is acquired, and `muse` has no `brokkr doctor`
 row at level 1). The driver runs the shared rule
 (`brokkr_protocol::adapter_data::assess_harness_versions`) against the record's
@@ -2535,6 +2594,7 @@ and what such a driver then does is its own.
 | `grok` (example) | Native web search and fetch are disabled. | Level 1 passes `--disable-web-search`. [Grok Build record](../evidence/adapters/grok-build-1-0.md) |
 | `pi` (example) | Native web-fetch and web-search are unavailable. | pi 1.9.0 exposes no such built-in tool. The unboxed launch uses the fixed `read,bash,edit,write` list with `--no-mcp`. Level 3 disables all built-ins and requires the engine workspace tool alone. |
 | `muse` (example) | The seat declares no native web capability controls. | Execution of the native web tools remains unmeasured. [Controller’s record](../evidence/adapters/muse-code-1-4.md#not-measured) |
+| `vibe` (example) | The seat declares no native web capability controls. | No native web capability was measured; the adapter's inventory is empty. [Mistral Vibe record](../evidence/adapters/mistral-vibe-3-2.md) |
 | `agy` (example, not shipped in `adapters/`) | `web-search` → `search_web` (ON appends `search_web` to the gate's list; OFF is the gate's default); `web-fetch` → `read_url_content` (ON is `unsupported`, OFF is the gate's default) | Native `web-search` is off until a realm grants it through `agy-native-search`; when granted, `search_web` runs with no permission rule on both unboxed (`web-03-on-prior-search`, `web25-03-on-prior-search`, `web25-03n-on-prior-search-neon`) and boxed seats beside `call_mcp_tool` (`web-10-box-search-and-hands`, `web25-10-box-search-and-hands`), while unlisted native tools remain denied by name (`web-01-off-search`, `web25-01-off-search`, `web-11-box-native-still-off`, `web25-11-box-native-still-off`). Native `web-fetch` cannot be switched on because 1.5.14 and 1.5.25 give the model no URL-fetching tool in print mode (`web-02`, `web-04`, `web-06`–`web-09`, `web-12-*`, `web25-04`, `web25-07`–`web25-09`, `web25-12-*`), and any call would be denied by name. A model with search and a shell may fetch with the shell (command authority unboxed; no network boxed). A `search_web` call is stamped with its tool, capability, dialect and call id only once its step reads a terminal state under a held `web-search` capability (an unheld call is refused and yields no checkpoint, and a call left at `ACTIVE` yields no row); `tool_info` is not read, its query is not journaled, by the seat record's rule, and MCP calls through `call_mcp_tool` are not observed by this reader. Restrictions on `search_web` and whether a hook sees a subagent's calls are not measured. |
 
 Every "unmeasured" above is the controller's to measure, and
@@ -2584,6 +2644,7 @@ stands and nothing here is claimed. The evidence is
 | `grok` (example) | Unboxed cold and replacement on Linux use a fresh engine HOME and an untrusted workdir. | No MCP carriage. [Grok Build record](../evidence/adapters/grok-build-1-0.md#mcp-isolation-si2) |
 | `pi` (example) | Cold and replacement on Linux. The unboxed flags kept the planted servers from starting on fresh turns (iso-13 and iso-14) and on a kept session and rejoin (iso-16 and iso-17). The boxed flags started the engine sentinel alone (iso-19 to iso-21). The capture proxy recorded only sentinel tools for the boxed shape, and the native Bash and write request used the workspace tool (l3-native-slip-attempt in the [pi record](../evidence/adapters/pi-cli-1-9.md#level-3-boxed-hands)). | Native write for the unboxed shape, store read, process read, the production box's reach and macOS are unmeasured. |
 | `muse` (example) | Cold and replacement, without hands, on Muse Code 1.4.28. The private HOME excludes user MCP configuration, and an untrusted workspace withholds project and run servers. | Native write, store read, process read and macOS are unmeasured. [Controller’s record](../evidence/adapters/muse-code-1-4.md#mcp-isolation-si2) |
+| `vibe` (example) | Cold and replacement on Linux on Vibe 3.2.7, with and without boxed hands, and resume `vibe-work-site` without hands. Every launch uses a fresh private VIBE_HOME with strict isolation defaults and copies only the measured credential files. | Unboxed native write, store read and process read; boxed rejoin, macOS and reach beyond the measured `run_typescript` canary. [Mistral Vibe record](../evidence/adapters/mistral-vibe-3-2.md) |
 | `agy` (example) | Cold and replacement without hands: Antigravity CLI 1.5.13, against planted user, plugin, workspace, parent, workspace-plugin and added-directory sentinels (`iso-01` to `iso-06` in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#mcp-isolation-si2)). Every launch runs under an engine HOME of its own, which started none of the user's servers, and a workspace carrying `<dir>/.agents/mcp_config.json`, `<dir>/.agents/plugins` or `<dir>/.agents/hooks.json` in the working directory or any directory above it is refused before spawn, because agy starts those in a workspace nobody trusted (`iso-02`). Cold and replacement, boxed: Antigravity CLI 1.5.14, under a HOME whose one server is the engine's, which started and answered (`iso-07-engine-carriage-cold-v14`, `box-engine-workspace-tool-v14`); under the driver's gate listing `call_mcp_tool` alone, native writes and the native shell were refused by name, and the hands tool's command saw 4 entries in `/proc` (`box-other-natives-v14`, `box-reach-v14`, in the [sixth measurement](../evidence/adapters/agy-cli-1-5.md#sixth-measurement-on-1514-the-short-security-set-and-a-commands-stdin-2026-11-21)). Store read is two facts, kept apart as the [boxed seat's paragraph](#a-boxed-agy-seat) keeps them: the box's seal denied a store at its production path to the hands tool, which read it with no seal (`box-store-drive`, `box-store-drive-control`); and the driver's gate refused the native `read_file` and `run_command` by name before either reached the path (`box-store`), which shows the gate, not the seal. The native denial is the gate's, in agy's own process on the host, not a boundary of the operating system. Resume `stream-work-site` without hands: Antigravity CLI 1.5.20 (`l4-02` in the [eleventh measurement](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01)): through the driver the rejoin ran in a fresh HOME holding the driver's empty MCP set `{"mcpServers":{}}`; servers planted in a user's configuration were measured on rejoins without the driver (`l2b-02` and `l2b-03` on 1.5.14, `l2c-11` on 1.5.18). Resume `stream-work-site-boxed`, boxed: Antigravity CLI 1.5.20 (`l4-04`, `l4-06`, `l4-08` and `l4-14` in the [twelfth measurement](../evidence/adapters/agy-cli-1-5.md#twelfth-measurement-boxed-on-1520-2026-12-01)): fresh HOME naming only `brokkr` (`hands serve`), five native tools denied by name by the pre-tool hook in `l4-14` transcript turns 15-19 (and `read_file`/`search_web` in `l4-04` turns 12-13; `l4-06`/`l4-08` hold the seat's report in `l4-box-facts.log`), and `l4-box-facts.log` `after:` recording 4 `/proc` entries with `bwrap` as pid 1 and reading the lab journal denied to the hands tool (while planted servers, the cold sealed/unsealed pair control, the nine other native tools, and extra reach checks were not repeated on a rejoin). | Without hands: native write, store read and process read, since the record's host has no terminal sandbox, and servers planted in the operator's own configuration during a driver rejoin. Boxed: a box whose reach names a bind or the network; a boxed turn on Argon; any recorded boxed turn through `brokkr driver agy` on Carbon, Hydrogen or Argon (the earlier 1.5.14 boxed turns ran agy by hand under the driver's gate, four cold boxed driver runs across the Gemini 4 models are engine runs on #1224 rather than recorded turns, and the twelfth measurement on 1.5.20 recorded boxed driver turns on Neon at `low` effort alone); and any recorded driver run on `claude-opus-5-5` or `claude-sonnet-5-5` above `low` effort (the eighth measurement on 1.5.17 records two `low`-effort boxed work-seat driver runs through the released 0.16.0 engine, `claude-engine-0160-*`, captured as launch argv, MCP config, the reader's rendered kept transcript and a run-view seat extract, without probing bind or network reach). macOS. |
 
 `brokkr doctor` compares each distinct `measured_on.version` on an adapter's
@@ -2702,6 +2763,7 @@ Only `qoder` and `exec` and `grok` and `muse` declare no `resume` receipt.
 | `opencode` (example) | `work-site` | `supported` | Linux, OpenCode 2.5.1, unboxed work with hands `none`. Cold turns pass an engine-chosen `-s` id; every resumed row must name the offered id, and export must prove the recorded pre-turn history and current turn appended at the kept directory with the pinned model and effort. |
 | `grok` (example) | `print-work-site` | `unsupported` | Level 1 checks its temporary session history and keeps no root. The driver declares no `resume` receipt. |
 | `muse` (example) | — | No receipt | The level-one driver declares no `resume` receipt. |
+| `vibe` (example) | `vibe-work-site` | `supported` (unboxed, **3.2.7**) | The driver rejoins the exact engine-chosen UUID with `--resume` in the kept private VIBE_HOME. OIDC-backed seats are boxed-only; boxed rejoin and macOS are unmeasured and refused. |
 | `pi` (example) | `print-work-site` | `supported` (unboxed, **1.9.0**) | The driver rejoins the exact retained session file and checks the ID, creation timestamp and working directory. Rejoin under the boxed shape is unmeasured and refused. |
 | `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.20** on Linux (eleventh measurement `l4-01`, `l4-02`, `l4-11` and `l4-12`, with seventh and ninth measurements; the tenth, `l3-01` through `l3-06`, was taken on 1.5.19): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. Paired with `("not applicable", "none")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6); exact version match per shape, so another `agy` version declines cold with `unverified-harness`. |
 | `agy` (example) | `stream-work-site-boxed` | `supported` | Measured for boxed work seats (`class: "work"`, `boundary: "namespace"`, `hands: "boxed"`) on Antigravity CLI **1.5.20** on Linux with no network and no binds (twelfth measurement `l4-03` to `l4-10`, `l4-13` and `l4-14`; the standing does not read network or binds — the box's reach is the engine's and is rebuilt on every visit from the site — while a boxed rejoin with network or binds is not measured): `brokkr driver agy` rejoins with `--conversation <id>`, same `--settings` (`mcp(brokkr/workspace)` alone, no `--mode`), fresh HOME naming only `brokkr`, same `agy-conversation` root confirmation, and gate and box enforcement (`l4-14`), beside the `l4-09`/`l4-10` cold control. Paired with `("namespace", "boxed")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6): no third standing is offered or rejoined, another shape name buys nothing, and exact version match holds per shape. |

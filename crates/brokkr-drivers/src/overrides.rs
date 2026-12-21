@@ -35,6 +35,8 @@ pub enum Override {
     GrokBin,
     /// The versioned Muse Code executable.
     MuseBin,
+    /// The Mistral Vibe CLI an unboxed or boxed seat runs.
+    VibeBin,
     /// The Antigravity CLI an `agy` seat runs (#1200). Born after decision
     /// 0019, so it never had a retired spelling.
     AgyBin,
@@ -78,6 +80,7 @@ impl Override {
             Override::PiBin => "BROKKR_PI_BIN",
             Override::GrokBin => "BROKKR_GROK_BIN",
             Override::MuseBin => "BROKKR_MUSE_BIN",
+            Override::VibeBin => "BROKKR_VIBE_BIN",
             Override::AgyBin => "BROKKR_AGY_BIN",
             Override::ExecName => "BROKKR_EXEC_NAME",
             Override::BrowserBin => "BROKKR_BROWSER_BIN",
@@ -99,6 +102,7 @@ impl Override {
             Override::PiBin => "pi",
             Override::GrokBin => "grok",
             Override::MuseBin => "muse",
+            Override::VibeBin => "vibe",
             Override::AgyBin => "agy",
             Override::ExecName => crate::adapter_data::AdapterKind::Exec.capability_name(),
             Override::BrowserBin => "xdg-open",
@@ -126,6 +130,7 @@ impl Override {
             | Override::PiBin
             | Override::GrokBin
             | Override::MuseBin
+            | Override::VibeBin
             | Override::DshRunner => None,
         }
     }

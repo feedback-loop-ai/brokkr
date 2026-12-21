@@ -203,3 +203,16 @@ fn muse_binary_override_has_its_own_name_and_default() {
         Ok("/pinned/muse-bin-1.4.28".into())
     );
 }
+
+#[test]
+fn vibe_binary_override_uses_the_current_name_and_the_vibe_default() {
+    let kind = Override::of_driver(AdapterKind::Vibe);
+    assert_eq!(kind, Override::VibeBin);
+    assert_eq!(kind.name(), "BROKKR_VIBE_BIN");
+    assert_eq!(kind.retired(), None);
+    assert_eq!(read_with(kind, environment(&[])), Ok("vibe".into()));
+    assert_eq!(
+        read_with(kind, environment(&[("BROKKR_VIBE_BIN", "/pinned/vibe")])),
+        Ok("/pinned/vibe".into())
+    );
+}

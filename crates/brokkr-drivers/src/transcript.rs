@@ -45,7 +45,10 @@ impl Transcript {
                 Kind::ClaudeSession => claude_home_from(operator_home),
                 Kind::CodexThread => codex_home_from(std::env::var_os("CODEX_HOME"), operator_home),
                 Kind::DshSession => dsh_home(),
-                Kind::AgyConversation | Kind::PiSession | Kind::OpencodeSession => None,
+                Kind::AgyConversation
+                | Kind::PiSession
+                | Kind::OpencodeSession
+                | Kind::VibeSession => None,
                 Kind::None => Some(PathBuf::new()),
             },
         )
@@ -82,6 +85,10 @@ impl Transcript {
         let mut transcript = Transcript::at(Kind::OpencodeSession, home);
         transcript.locator = locator;
         transcript
+    }
+
+    pub(crate) fn vibe(home: PathBuf, locator: &str) -> Self {
+        Transcript::retained(Kind::VibeSession, home, locator)
     }
 
     pub(crate) fn none() -> Self {

@@ -767,10 +767,12 @@ pub(crate) struct BindingConflict {
 /// harness's linked login or provider configuration (decision 0012 layer 3;
 /// decision 0071 ruling 5). Muse Code 1.4.28 measured `META_API_KEY` (which
 /// wins over the linked login), `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
-/// `OTEL_EXPORTER_OTLP_ENDPOINT`; Grok Build 1.0.106 measured `XAI_API_KEY`.
-const DISPLACING_CONFIG_NAMES: [&str; 5] = [
+/// `OTEL_EXPORTER_OTLP_ENDPOINT`; Grok Build 1.0.106 measured `XAI_API_KEY`;
+/// Mistral Vibe 3.2.7 measured `MISTRAL_API_KEY` beside its staged OIDC tokens.
+const DISPLACING_CONFIG_NAMES: [&str; 6] = [
     "META_API_KEY",
     "XAI_API_KEY",
+    "MISTRAL_API_KEY",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -804,13 +806,26 @@ pub(crate) fn refuse_config_bindings(
     prefixes: &[&str],
     key: Option<&str>,
 ) -> Result<(), BindingConflict> {
-    for binding in bindings {
-        let name = binding.name();
-        if name.starts_with("XDG_")
-            || prefixes.iter().any(|prefix| name.starts_with(*prefix))
-            || (Some(name) != key && displaces_config(name))
-            || (env.contains_key(name) && Some(name) != key)
-        {
+    refuse_config_names(
+        harness,
+        bindings.iter().map(secret::BoundSecret::name),
+        env,
+        prefixes,
+        key,
+    )
+}
+
+/// [`refuse_config_bindings`] over declared binding names, so a driver's own
+/// mask-only staged secrets never conflict with its fixed configuration.
+pub(crate) fn refuse_config_names<'a>(
+    harness: &'static str,
+    names: impl IntoIterator<Item = &'a str>,
+    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
+    prefixes: &[&str],
+    key: Option<&str>,
+) -> Result<(), BindingConflict> {
+    for name in names {
+        if refuses_config_name(name, env, prefixes, key) {
             return Err(BindingConflict {
                 harness,
                 name: name.to_owned(),
@@ -818,6 +833,36 @@ pub(crate) fn refuse_config_bindings(
         }
     }
     Ok(())
+}
+
+/// Refuse a seat's own declared bindings beside the clean environment, using
+/// the driver's own mask set before staged or observed secrets join it.
+pub(crate) fn refuse_declared_bindings(
+    harness: &'static str,
+    secrets: &crate::drivers::secret_mask::AttemptSecrets,
+    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
+    prefixes: &[&str],
+) -> Result<(), BindingConflict> {
+    let names = secrets.declared_names();
+    refuse_config_names(
+        harness,
+        names.iter().map(String::as_str),
+        env,
+        prefixes,
+        None,
+    )
+}
+
+fn refuses_config_name(
+    name: &str,
+    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
+    prefixes: &[&str],
+    key: Option<&str>,
+) -> bool {
+    name.starts_with("XDG_")
+        || prefixes.iter().any(|prefix| name.starts_with(*prefix))
+        || (Some(name) != key && displaces_config(name))
+        || (env.contains_key(name) && Some(name) != key)
 }
 
 fn harness_command_clean(

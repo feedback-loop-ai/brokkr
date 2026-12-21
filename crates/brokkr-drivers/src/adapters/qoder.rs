@@ -737,6 +737,7 @@ pub(crate) fn invoke_on(
         exit_code,
         session_meta: state.session_meta,
         notes: String::new(),
+        failure_diagnostic: String::new(),
         stderr: captured.evidence(|raw| plain_evidence(raw, bindings)),
         state: None,
         refusal,

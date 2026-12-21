@@ -554,6 +554,7 @@ fn staged_model_drivers_report_their_unmodelled_serving_shape() {
     for (shape, refusal) in [
         (ServingShape::Opencode, RebuildRefusal::UnmodelledOpencode),
         (ServingShape::Muse, RebuildRefusal::UnmodelledMuse),
+        (ServingShape::Vibe, RebuildRefusal::UnmodelledVibe),
     ] {
         assert_eq!(
             crate::adapters::serving_command(shape, &Serving::default(), &composed, None),

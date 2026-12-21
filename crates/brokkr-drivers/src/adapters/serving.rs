@@ -40,22 +40,28 @@ pub(crate) fn serving_command(
         ServingShape::Codex => {
             crate::drivers::codex::rejoin::codex_serving_command(serving, composed, boxed_hands)
         }
-        ServingShape::Dsh => {
-            let (Some(overlay), Some(prompt)) = (serving.overlay, serving.prompt) else {
-                return Err(RebuildRefusal::DshMissingOverlayOrPrompt);
-            };
-            if serving.session.is_some() && serving.stream.is_none() {
-                return Err(RebuildRefusal::DshRejoinWithoutStream);
-            }
-            let mut command = dsh_command(program, overlay, serving.stream, serving.session);
-            command.push(prompt.to_string());
-            Ok(command)
-        }
+        ServingShape::Dsh => dsh_serving_command(serving),
         ServingShape::Qoder => Err(RebuildRefusal::UnmodelledQoder),
         ServingShape::Opencode => Err(RebuildRefusal::UnmodelledOpencode),
         ServingShape::Agy => Err(RebuildRefusal::UnmodelledAgy),
         ServingShape::Pi => Err(RebuildRefusal::UnmodelledPi),
         ServingShape::Grok => Err(RebuildRefusal::UnmodelledGrok),
         ServingShape::Muse => Err(RebuildRefusal::UnmodelledMuse),
+        ServingShape::Vibe => Err(RebuildRefusal::UnmodelledVibe),
     }
+}
+
+fn dsh_serving_command(
+    serving: &crate::native_controls::Serving<'_>,
+) -> Result<Vec<String>, crate::native_controls::RebuildRefusal> {
+    use crate::native_controls::RebuildRefusal;
+    let (Some(overlay), Some(prompt)) = (serving.overlay, serving.prompt) else {
+        return Err(RebuildRefusal::DshMissingOverlayOrPrompt);
+    };
+    if serving.session.is_some() && serving.stream.is_none() {
+        return Err(RebuildRefusal::DshRejoinWithoutStream);
+    }
+    let mut command = dsh_command(serving.program, overlay, serving.stream, serving.session);
+    command.push(prompt.to_string());
+    Ok(command)
 }

@@ -155,6 +155,7 @@ impl HarnessDriver for ExecDriver {
             exit_code: lost::exit_code(out.status),
             session_meta,
             notes,
+            failure_diagnostic: String::new(),
             stderr: stderr_text.into_owned(),
             state,
             // Decision 0053: exec has no model turn and no provider to refuse

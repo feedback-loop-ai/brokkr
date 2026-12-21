@@ -394,3 +394,32 @@ fn run_bounded_propagates_worker_panic_and_reports_timeout() {
         Some("teardown timed out")
     );
 }
+
+/// A keyed seat home under `temp`'s seat scratch tree, shared by kept-session
+/// driver tests.
+pub(crate) fn keyed_seat_home(temp: &Path, seat: &str) -> std::path::PathBuf {
+    use brokkr_hands::hands::{Keyed, SEAT_SCRATCH};
+    let root = temp.canonicalize().unwrap();
+    let keyed = Keyed::of(&root, &root.join("workspace/.forge"));
+    keyed
+        .path()
+        .join(SEAT_SCRATCH)
+        .join(uuid::Uuid::from_u128(1).to_string())
+        .join(seat)
+}
+
+/// Build the unboxed kept-session input two driver test suites share.
+pub(crate) fn kept_session_input(mut input: Value, home: &Path, root: &Path) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/adapters/vibe.json");
+    let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let _ = root;
+    input[crate::adapter_data::KEPT_SESSION_HOME] = serde_json::json!(home);
+    input["boundary"] = serde_json::json!("not applicable");
+    input["hands"] = serde_json::json!("none");
+    input["resume_context"] = serde_json::json!({
+        "assessment": data["resume"],
+        "declared_transcript_kind": data["record_kinds"]["transcript"],
+        "declared_root_session_kind": data["record_kinds"]["root_session"],
+    });
+    input
+}

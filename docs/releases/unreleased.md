@@ -51,6 +51,13 @@ Changes merged since v0.20.0 that the next release's notes carry.
   (opened read-only/immutable) into an ephemeral mode-0600 `OPENCODE_DB`,
   mask initial and refreshed credential secrets, classify Ultra quota/limit
   errors into the rate-limit refusal class, and record cost as not reported.
+- **Mistral Vibe provisional driver (levels 1 to 3).** `brokkr driver vibe`
+  adds the example `vibe` adapter with provisional aliases
+  `vibe-mistral-large-4`, `vibe-mistral-5-flash` and `vibe-mistral-5-nano`,
+  isolated `VIBE_HOME` credential and config staging, per-model thinking
+  level checks, typed stream and `export.json` folding, unboxed kept
+  sessions and boxed workspace MCP hands. Set `BROKKR_VIBE_BIN` to pin the
+  CLI; decision 0177 records the rulings.
 
 ## Changed
 

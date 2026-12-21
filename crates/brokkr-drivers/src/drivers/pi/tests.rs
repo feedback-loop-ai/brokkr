@@ -1483,15 +1483,7 @@ fn assert_pi_locator_grammar() {
 }
 
 pub(super) fn keyed_pi_home(temp: &Path) -> std::path::PathBuf {
-    use brokkr_hands::hands::{Keyed, SEAT_SCRATCH};
-
-    let root = temp.canonicalize().unwrap();
-    let keyed = Keyed::of(&root, &root.join("workspace/.forge"));
-    keyed
-        .path()
-        .join(SEAT_SCRATCH)
-        .join(uuid::Uuid::from_u128(1).to_string())
-        .join("kept-pi-test")
+    crate::drivers::tests::helpers::keyed_seat_home(temp, "kept-pi-test")
 }
 
 #[test]

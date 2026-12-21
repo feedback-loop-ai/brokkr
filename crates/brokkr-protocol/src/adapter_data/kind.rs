@@ -23,6 +23,8 @@ pub enum AdapterKind {
     Grok,
     /// Muse Code, a provisional level-one harness (#1682).
     Muse,
+    /// Mistral Vibe, a provisional harness with unboxed resume and boxed hands (#1743).
+    Vibe,
 }
 
 impl AdapterKind {

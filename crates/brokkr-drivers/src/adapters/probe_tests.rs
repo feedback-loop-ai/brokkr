@@ -171,6 +171,7 @@ fn a_probe_that_answers_then_hangs_reports_its_answer() {
             | AdapterKind::Pi
             | AdapterKind::Grok
             | AdapterKind::Muse
+            | AdapterKind::Vibe
             | AdapterKind::Agy
             | AdapterKind::Exec => {
                 unreachable!("the probe answers on claude, codex and dsh")
@@ -236,6 +237,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"a
             | AdapterKind::Pi
             | AdapterKind::Grok
             | AdapterKind::Muse
+            | AdapterKind::Vibe
             | AdapterKind::Agy
             | AdapterKind::Exec => {
                 unreachable!("the stop's stderr is proven on claude and codex")

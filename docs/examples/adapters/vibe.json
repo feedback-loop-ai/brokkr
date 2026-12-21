@@ -1,0 +1,203 @@
+{
+  "provider": "vibe",
+  "trust_tier": "untrusted",
+  "egress": "uncontracted",
+  "harness_auth": {
+    "names": [
+      "MISTRAL_API_KEY"
+    ],
+    "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions and Credential staging: vibe 3.2.7 accepts MISTRAL_API_KEY or the operator's ~/.vibe OIDC token files. The driver stages the OIDC files into a private VIBE_HOME and refuses seat secret bindings that would displace them."
+  },
+  "binary": "vibe",
+  "hint": "Set MISTRAL_API_KEY or sign in to Mistral Vibe on the host. The driver copies only auth_mechanism.json, oidc_tokens.json and model_catalog_cache.json into a fresh VIBE_HOME with mode 0600, writes strict isolation defaults, and refuses an OIDC seat without boxed hands. Set BROKKR_VIBE_BIN to pin the executable. Level 1 and unboxed level 2 require MISTRAL_API_KEY; level 3 uses boxed hands and is cold only. docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3.",
+  "driver": [
+    "{brokkr}",
+    "driver",
+    "vibe",
+    "--"
+  ],
+  "models": {
+    "vibe-mistral-large-4": {
+      "id": "mistral-large-4-0",
+      "tier": "provisional"
+    },
+    "vibe-mistral-5-flash": {
+      "id": "mistral-5-0-flash",
+      "tier": "provisional"
+    },
+    "vibe-mistral-5-nano": {
+      "id": "mistral-5-0-nano",
+      "tier": "provisional"
+    }
+  },
+  "judges": [],
+  "model_flag": "--model",
+  "efforts": [
+    "off",
+    "low",
+    "medium",
+    "high",
+    "max"
+  ],
+  "effort_flag": "--thinking",
+  "tool_permissions": {
+    "unsupported": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions: the driver admits no authored shell-grant flag for vibe 3.2.7. An unboxed seat's own tools run with the seat's authority and a boxed seat carries only the engine workspace hands server."
+  },
+  "mcp": {
+    "carriage": {
+      "unsupported": "The Vibe driver admits only the engine workspace MCP server in its private VIBE_HOME/config.toml. Brokered capability servers are unsupported."
+    },
+    "shapes": [
+      {
+        "invocation": "cold",
+        "hands": "none",
+        "measured_on": {
+          "harness": "vibe",
+          "binary": "vibe",
+          "version": "3.2.7",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions: the driver generates enable_telemetry, enable_auto_update, enable_update_checks, enable_otel, enable_subagents, enable_connectors and enable_background_processes false in a fresh VIBE_HOME and copies no user config, skills or MCP servers."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: the unboxed seat's native tools run with the seat's authority; the driver passes --trust and --auto-approve."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: an unboxed seat can read its private VIBE_HOME, so OIDC-backed seats require boxed hands and only MISTRAL_API_KEY seats run unboxed."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: the unboxed seat keeps the user's process view."
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "none",
+        "measured_on": {
+          "harness": "vibe",
+          "binary": "vibe",
+          "version": "3.2.7",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions: a replacement stages a fresh VIBE_HOME with the same isolation defaults and copies no ambient configuration."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: the unboxed seat's native tools run with the seat's authority."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: an unboxed seat can read its private VIBE_HOME, so OIDC-backed seats require boxed hands."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: the unboxed seat keeps the user's process view."
+        }
+      },
+      {
+        "invocation": {
+          "resume": "vibe-work-site"
+        },
+        "hands": "none",
+        "measured_on": {
+          "harness": "vibe",
+          "binary": "vibe",
+          "version": "3.2.7",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 2: the driver keeps its private VIBE_HOME in the site's keyed seat directory and reopens it with --resume on the exact engine-chosen UUID; user configuration is never staged."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: the unboxed seat's native tools run with the seat's authority."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: an unboxed seat can read its private VIBE_HOME, so OIDC-backed seats require boxed hands."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: the unboxed seat keeps the user's process view."
+        }
+      },
+      {
+        "invocation": "cold",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "vibe",
+          "binary": "vibe",
+          "version": "3.2.7",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 3: the private config.toml sets enable_mcp true, enabled_tools [\"brokkr*\"], and one stdio mcp_servers entry running brokkr hands serve; the launch adds --auto-approve --enabled-tools 'brokkr*'."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 3: native file_system.bash was denied by Vibe's approval policy even with --auto-approve; the brokkr workspace hands tool wrote inside Brokkr's box."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 3: the run_typescript sandbox had no process, require, Bun, Deno or working fetch, and a canary file inside VIBE_HOME was unreachable (0 bytes leaked); store reach through the real box is otherwise unmeasured."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 3: the run_typescript sandbox exposed no process or require; process reach through the real box is unmeasured."
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "vibe",
+          "binary": "vibe",
+          "version": "3.2.7",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 3: a replacement stages a fresh private VIBE_HOME with the same single workspace MCP server and strict isolation defaults."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 3: native file_system.bash was denied by Vibe's approval policy even with --auto-approve; the enabled tool surface is the brokkr MCP wildcard."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 3: the run_typescript sandbox had no process, require, Bun, Deno or working fetch, and a canary file inside VIBE_HOME was unreachable (0 bytes leaked); store reach through the real box is otherwise unmeasured."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 3: the run_typescript sandbox exposed no process or require; process reach through the real box is unmeasured."
+        }
+      }
+    ]
+  },
+  "native_capabilities": {
+    "known": {}
+  },
+  "hands": {
+    "workspace": []
+  },
+  "resume": {
+    "vibe-work-site": {
+      "status": "supported",
+      "identity": {
+        "version": "3.2.7",
+        "applies_to": "3.2.7"
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "not applicable"
+      ],
+      "hands": "none",
+      "evidence": {
+        "interface": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 2 uses --resume <UUID> on the exact engine-chosen session id.",
+        "restrictions": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions: the driver stages a fresh private VIBE_HOME with VIBE_HOME and VIBE_TOKEN_STORE=file, copies only the measured OIDC files and writes isolation defaults.",
+        "root": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 2: Turn 2 remembered Turn 1's reply on the exact engine-chosen UUID with cached_input_tokens 512, and every stream row and export.json named that UUID.",
+        "accounting": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 2: the resumed export reports input_tokens, output_tokens, cached_input_tokens and total_tokens for the turn."
+      },
+      "limitations": [
+        "Measured on Linux without Brokkr hands using the operator's OIDC token store. The unboxed rejoin requires MISTRAL_API_KEY because OIDC-backed seats are boxed-only; boxed rejoin and macOS are unmeasured."
+      ]
+    }
+  },
+  "record_kinds": {
+    "transcript": "vibe-session",
+    "root_session": "vibe-session",
+    "resume_shape": [
+      "vibe-work-site"
+    ]
+  }
+}

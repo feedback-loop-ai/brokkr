@@ -841,6 +841,15 @@ fn qoder_workspace() -> Workspace {
     provisional_workspace("qoder", "qoder-fast")
 }
 
+fn write_office(workspace: &Workspace, body: &Value) {
+    std::fs::write(
+        workspace.path("agents/charters/researcher.md"),
+        "# charter\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.path("agents/researcher.json"), body.to_string()).unwrap();
+}
+
 fn provisional_workspace(provider: &str, model: &str) -> Workspace {
     let workspace = Workspace::new();
     let adapter = format!("adapters/{provider}.json");
@@ -851,12 +860,7 @@ fn provisional_workspace(provider: &str, model: &str) -> Workspace {
         "models": [model], "efforts": {(model): "high"},
         "tools": {"allow": ["cargo", "git"]},
     });
-    std::fs::write(
-        workspace.path("agents/charters/researcher.md"),
-        "# charter\n",
-    )
-    .unwrap();
-    std::fs::write(workspace.path("agents/researcher.json"), body.to_string()).unwrap();
+    write_office(&workspace, &body);
     workspace
 }
 
@@ -1985,7 +1989,7 @@ fn the_opencode_example_serves_only_listed_work_offices() {
 }
 
 #[cfg(target_os = "linux")]
-fn assert_boxed_opencode_argv(workspace: &Workspace, concrete: &str) {
+fn assert_boxed_hands_argv(workspace: &Workspace, provider: &str, tail: &[&str]) {
     let compiled = si2(workspace).unwrap();
     let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &compiled.seats["work"].body
     else {
@@ -1995,17 +1999,17 @@ fn assert_boxed_opencode_argv(workspace: &Workspace, concrete: &str) {
         crate::bundle::mcp::McpIntent::of_candidate(&candidates[0]),
         Some(crate::bundle::mcp::McpIntent::Hands)
     );
-    assert_eq!(
-        candidates[0].argv[1..],
-        [
-            "driver",
-            "opencode",
-            "--",
-            "-m",
-            concrete,
-            "--variant",
-            "high"
-        ]
+    let mut expected = vec!["driver", provider, "--"];
+    expected.extend_from_slice(tail);
+    assert_eq!(candidates[0].argv[1..], expected[..]);
+}
+
+#[cfg(target_os = "linux")]
+fn assert_boxed_opencode_argv(workspace: &Workspace, concrete: &str) {
+    assert_boxed_hands_argv(
+        workspace,
+        "opencode",
+        &["-m", concrete, "--variant", "high"],
     );
 }
 
@@ -2138,4 +2142,71 @@ fn a_grok_adapter_cannot_promote_its_models_or_advertise_judges() {
             "{field}"
         );
     }
+}
+
+fn vibe_workspace(hands: bool) -> Workspace {
+    let workspace = Workspace::new();
+    let file = workspace.path("adapters/vibe.json");
+    let example = shipped().join("docs/examples/adapters/vibe.json");
+    std::fs::copy(example, &file).unwrap();
+    let mut body = json!({
+        "description": "a fixture office",
+        "charter": "charters/researcher.md",
+        "models": ["vibe-mistral-large-4"],
+        "efforts": {"vibe-mistral-large-4": "high"},
+    });
+    if hands {
+        body["hands"] = json!("workspace");
+    }
+    write_office(&workspace, &body);
+    workspace
+}
+
+#[test]
+fn the_vibe_example_is_provisional_with_boxed_hands_and_listed_work_offices() {
+    let workspace = vibe_workspace(false);
+    let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
+    let vibe = adapters.adapter("vibe").unwrap();
+    assert_eq!(
+        vibe.models
+            .iter()
+            .map(|(alias, id)| (alias.as_str(), id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("vibe-mistral-5-flash", "mistral-5-0-flash"),
+            ("vibe-mistral-5-nano", "mistral-5-0-nano"),
+            ("vibe-mistral-large-4", "mistral-large-4-0"),
+        ],
+    );
+    assert_eq!(
+        vibe.provisional.iter().collect::<Vec<_>>(),
+        vibe.models.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(vibe.judges, Vec::<String>::new());
+    assert_eq!(vibe.hands, Some(Vec::new()));
+    assert_eq!(vibe.trust_tier, TrustTier::Untrusted);
+    assert_eq!(
+        example_argv(&workspace)[1..],
+        [
+            "driver",
+            "vibe",
+            "--",
+            "--model",
+            "mistral-large-4-0",
+            "--thinking",
+            "high",
+        ]
+    );
+    provisional_office_refusals(&workspace, "vibe-mistral-large-4", "vibe");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn si2_admits_vibe_in_the_boxed_shape_without_native_grants() {
+    let workspace = vibe_workspace(true);
+    assert_boxed_hands_argv(
+        &workspace,
+        "vibe",
+        &["--model", "mistral-large-4-0", "--thinking", "high"],
+    );
 }

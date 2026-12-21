@@ -3,15 +3,17 @@
 use std::{error::Error as StdError, path::PathBuf};
 
 use brokkr_protocol::{DeclaredTranscriptKind, InvalidDeclaredRootSessionKind};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 use brokkr_protocol::adapter_data::AdapterKind;
 
 use crate::adapters::resume_gate::{resume_gate, standing_markers, ResumeGate};
+use crate::adapters::row::Ident;
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::{originating_harness_version, probe, LaunchHold, LaunchPlan, RootSession};
 use crate::secret::BoundSecret;
+use crate::transcript::Transcript;
 
 #[derive(Debug, Error)]
 pub(crate) enum Decline {
@@ -191,4 +193,20 @@ pub(crate) fn track_launch<T>(
         emit(event);
     });
     (outcome, started)
+}
+
+/// Publish one confirmed launch and its transcript row through the shared
+/// keep boundary, so every kept driver settles the two in one order.
+pub(crate) fn settle_launch(
+    hold: &mut LaunchHold,
+    transcript: &mut Transcript,
+    root: Option<RootSession>,
+    address: Option<serde_json::Value>,
+    id: &str,
+    session_meta: &mut Map<String, serde_json::Value>,
+    emit: &mut dyn FnMut(&Emitted),
+) {
+    hold.confirm_deferred(&Ident::from_offered(id));
+    hold.publish_settled(root, address, &mut |row| emit(row));
+    transcript.finish(session_meta, &mut |row| emit(row));
 }

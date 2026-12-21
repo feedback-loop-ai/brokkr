@@ -1856,6 +1856,15 @@ const DISPATCH_CASES: &[DispatchCase] = &[
         false,
         (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
     ),
+    (
+        AdapterKind::Vibe,
+        Override::VibeBin,
+        "vibe-cli",
+        "vibe",
+        true,
+        false,
+        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
+    ),
 ];
 
 #[test]

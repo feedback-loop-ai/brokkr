@@ -18,6 +18,7 @@ pub enum ServingShape {
     Pi,
     Grok,
     Muse,
+    Vibe,
 }
 
 impl ServingShape {

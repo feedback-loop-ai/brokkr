@@ -150,6 +150,7 @@ struct StagedCredential {
 
 struct MaskState {
     bindings: Vec<BoundSecret>,
+    mask_only_seen: HashSet<(String, [u8; 32])>,
     staged: Option<StagedCredential>,
     stale: bool,
     violation: Option<StagedRefreshError>,
@@ -158,6 +159,7 @@ struct MaskState {
 struct MaskInner {
     has_staged: Cell<bool>,
     ever_staged: Cell<bool>,
+    declared: Vec<String>,
     state: RefCell<MaskState>,
 }
 
@@ -177,17 +179,45 @@ pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 impl AttemptSecrets {
     pub(crate) fn new(bindings: Vec<BoundSecret>) -> Self {
+        let declared = bindings
+            .iter()
+            .map(|binding| binding.name().to_owned())
+            .collect();
         Self {
             inner: Rc::new(MaskInner {
                 has_staged: Cell::new(false),
                 ever_staged: Cell::new(false),
+                declared,
                 state: RefCell::new(MaskState {
                     bindings,
+                    mask_only_seen: HashSet::new(),
                     staged: None,
                     stale: false,
                     violation: None,
                 }),
             }),
+        }
+    }
+
+    /// The names the seat itself declared, before any mask-only staged or
+    /// driver-observed secret joined the attempt's mask set.
+    pub(crate) fn declared_names(&self) -> Vec<String> {
+        self.inner.declared.clone()
+    }
+
+    /// Add one mask-only secret (for example an operator environment
+    /// credential or a staged file's string leaves) to every masker of this
+    /// attempt without injecting it into any child environment.
+    pub(crate) fn add_mask_only(&self, name: &str, value: Vec<u8>) {
+        if value.is_empty() {
+            return;
+        }
+        let (name, digest) = (name.to_owned(), sha256(&value));
+        let mut state = self.inner.state.borrow_mut();
+        if state.mask_only_seen.insert((name.clone(), digest)) {
+            state
+                .bindings
+                .push(BoundSecret::mask_only(name, Secret::new(value)));
         }
     }
 
@@ -280,6 +310,7 @@ impl AttemptSecrets {
         let mut state = self.inner.state.borrow_mut();
         let MaskState {
             bindings,
+            mask_only_seen: _,
             staged,
             stale,
             violation,

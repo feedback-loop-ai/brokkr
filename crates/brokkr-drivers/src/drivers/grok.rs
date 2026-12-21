@@ -124,22 +124,17 @@ fn settle(
         Ok(finished) => {
             let session_meta = finished.telemetry(plan.pin.served);
             let answer = finished.emit(bindings, emit);
-            Ok(Invocation {
-                exit_code: 0,
+            Ok(super::success_invocation(
                 session_meta,
-                notes: String::new(),
-                stderr: String::new(),
-                state: None,
-                refusal: None,
-                answer: Some(answer),
-                launch: LaunchTerminal::Cold,
-                result_exists: None,
-            })
+                String::new(),
+                Some(answer),
+            ))
         }
         Err(_) if turn.exit_code < 0 => Ok(Invocation {
             exit_code: turn.exit_code,
             session_meta: Map::new(),
             notes: String::new(),
+            failure_diagnostic: String::new(),
             stderr: String::new(),
             state: None,
             refusal: None,
@@ -286,6 +281,7 @@ fn refused(error: fold::Error, exit_code: i32, bindings: &[secret::BoundSecret])
         exit_code,
         session_meta: Map::new(),
         notes: String::new(),
+        failure_diagnostic: String::new(),
         stderr: String::new(),
         state: None,
         refusal: Some(PreSessionRefusal::from_parts(

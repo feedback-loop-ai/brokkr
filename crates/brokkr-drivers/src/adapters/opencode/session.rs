@@ -9,7 +9,7 @@ use brokkr_core::seat::{
 
 use super::super::escapes::without_ansi;
 use super::super::{
-    lost, stop_harness, AdapterKind, Ident, Invocation, LaunchHold, LaunchPlan, RootSession,
+    lost, stop_harness, AdapterKind, Invocation, LaunchHold, LaunchPlan, RootSession,
 };
 use super::export::{Export, WarmExport};
 use super::{
@@ -67,7 +67,7 @@ impl ExportLimits {
     };
 }
 use crate::drivers::kept_rejoin::{
-    checked_decline, checked_retraction, masks, publish_decline, Decline,
+    checked_decline, checked_retraction, masks, publish_decline, settle_launch, Decline,
 };
 use crate::drivers::opencode::launch::{LaunchError, Store, INVOCATION_FLAGS, REJOIN};
 use crate::drivers::{ArgvBuilder, LaunchContext};
@@ -330,9 +330,15 @@ impl ConfirmedTurn {
         let resumed = plan.offered.is_some();
         let launch = hold.build_launch_row(resumed, root.as_ref(), address.as_ref());
         check_address(&launch, &transcript, &ctx.secrets.current())?;
-        hold.confirm_deferred(&Ident::from_offered(&id));
-        hold.publish_settled(root, address, &mut |row| emit(row));
-        transcript.finish(&mut invocation.session_meta, &mut |row| emit(row));
+        settle_launch(
+            &mut hold,
+            &mut transcript,
+            root,
+            address,
+            &id,
+            &mut invocation.session_meta,
+            emit,
+        );
         invocation.launch = hold.terminal();
         Ok(())
     }
