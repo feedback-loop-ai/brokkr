@@ -1,11 +1,19 @@
 //! Shared observation records and their compare keys (design DD3, DD6).
 
-use std::path::PathBuf;
+use std::fs::Metadata;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
-use super::budget::BudgetOwner;
+use sha2::{Digest, Sha256};
+
+use super::super::route;
+use super::super::GitPinError;
+use super::budget::{BudgetOwner, Budgets, DIRECTION_FILE_BYTE_LIMIT};
+use super::data::FileKind;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum Record {
+pub(in crate::hands) enum Record {
     Present,
     Identified { device: u64, inode: u64 },
     Regular { digest: [u8; 32], executable: bool },
@@ -55,7 +63,7 @@ pub(super) struct OrderKey {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ArmedEntry {
+pub(in crate::hands) struct ArmedEntry {
     pub(super) record: Record,
     pub(super) bytes: usize,
     pub(super) owners: Vec<BudgetOwner>,
@@ -63,6 +71,15 @@ pub(super) struct ArmedEntry {
 }
 
 impl ArmedEntry {
+    pub(in crate::hands) fn is_symlink(&self) -> bool {
+        matches!(self.record, Record::Symlink { .. })
+    }
+
+    #[cfg(test)]
+    pub(in crate::hands) fn observed(&self) -> &Record {
+        &self.record
+    }
+
     pub(super) fn new(
         record: Record,
         bytes: usize,
@@ -90,4 +107,67 @@ impl ArmedEntry {
             self.owners.push(owner);
         }
     }
+}
+
+pub(super) fn file_kind(meta: &Metadata) -> FileKind {
+    let ty = meta.file_type();
+    if ty.is_dir() {
+        FileKind::Dir
+    } else if ty.is_file() {
+        FileKind::File
+    } else if ty.is_symlink() {
+        FileKind::Symlink
+    } else {
+        FileKind::Special(meta.mode() & libc::S_IFMT)
+    }
+}
+
+pub(super) fn hash_regular(path: &Path) -> Result<([u8; 32], bool, u64), GitPinError> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|error| route::entry_io(path, error))?;
+    let meta = file
+        .metadata()
+        .map_err(|error| route::entry_io(path, error))?;
+    if !meta.file_type().is_file() {
+        return Err(route::entry_io(
+            path,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "direction entry ceased to be a regular file",
+            ),
+        ));
+    }
+    Budgets::check_file_size(path, meta.len())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    let mut total = 0u64;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| route::entry_io(path, error))?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total > DIRECTION_FILE_BYTE_LIMIT {
+            return Err(GitPinError::DirectionEntryTooLarge {
+                path: path.to_path_buf(),
+                limit: DIRECTION_FILE_BYTE_LIMIT as usize,
+            });
+        }
+        hasher.update(&buffer[..read]);
+    }
+    if total != meta.len() {
+        return Err(route::entry_io(
+            path,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "direction file changed size",
+            ),
+        ));
+    }
+    Ok((hasher.finalize().into(), meta.mode() & 0o111 != 0, total))
 }

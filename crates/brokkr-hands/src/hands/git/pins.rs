@@ -310,6 +310,11 @@ impl GitPins {
         &self.cwd
     }
 
+    #[cfg(test)]
+    pub(super) fn direction_manifest(&self) -> Option<&DirectionManifest> {
+        self.direction.as_ref()
+    }
+
     pub(super) fn pin(&self, cmd: &mut Command) {
         if let Some((git_dir, common_dir)) = &self.dirs {
             pin_git_dirs(cmd, self.worktree.as_deref(), git_dir, common_dir);
