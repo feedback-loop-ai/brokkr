@@ -2563,6 +2563,57 @@ filter except where named below.
   `scripts/test-shards.sh plan test` exited 0 and its lib shard includes
   the hands/runtime in-box and census tests.
 
+### Returned verify failures fixed (r7)
+
+The verifier's full-workspace run at `5b74f26d92` failed in five classes;
+each fix below is local to this change and was re-run in this session.
+
+- **Sealed namespace arm check.** `namespace/workspace.rs::git_checked` now
+  rechecks the primary `commondir` at arm through
+  `refuse_commondir_at_arm` after `Sealed::confirm` and before any mount,
+  without asking Git a new question, so the build's two configuration
+  listings keep their count. `hands::tests::sealed::a_box_binds_the_sealed_common_directory_whatever_git_answers_meanwhile`
+  passes; `a_reach_that_no_longer_resolves_as_sealed_refuses_before_the_box_starts`
+  now expects decision 0164's `GitArmRefusal::PrimaryCommonDir` at the
+  canonical `commondir` because the DD12 build preflight runs before the
+  drift observation. Command:
+  `cargo test -p brokkr-hands --lib --locked -- --test-threads=8 hands::namespace::workspace::tests hands::tests::sealed`
+  gave 35 passed, 0 failed.
+- **Refused arm park journal.** `engine::private_git::tests::gate_head::an_admission_refusal_the_journal_refuses_ends_the_drive`
+  now fails `run/parked` and asserts no `effect/started`, per DD11's
+  park-before-start contract. Command:
+  `cargo test -p brokkr-runtime --lib --locked -- --exact engine::private_git::tests::gate_head::an_admission_refusal_the_journal_refuses_ends_the_drive`
+  gave 1 passed.
+- **Container subdir empty `.git`.** The CL refusal-1 scenario refuses an
+  empty `.git` entry; the trial test is now
+  `container_subdir_with_empty_dot_git_refuses_arm_with_refusal_one` and
+  asserts the ruled `GATE-CHANGED-TREE` park, canonical `arm_refused` path
+  and refusal 1 with no attempt start. Command:
+  `cargo test -p brokkr-cli --test it --locked --all-features -- --exact container_boundary::trial_tests::container_subdir_with_empty_dot_git_refuses_arm_with_refusal_one`
+  gave 1 passed.
+- **Panel carry test workspace.** `machine_proof::panel_carry` keeps its
+  test HOME inside the operated tree (`home_in(dir)`); its fixture
+  `.gitignore` now names `home/`, so the engine's coordination root under
+  that HOME is ignored by the direction walk instead of read as an
+  addition at the intake close. Reproduced before the fix with
+  `umask 022; TMPDIR=/tmp`, then five panel_carry tests passed after it.
+- **Shared test-process tracker isolation.** New engine-level tests in
+  `engine::heads::direction_tests`, its `boxed::` modules,
+  `engine::arm_refusal_tests` and `engine::gate_head_tests` now call
+  `own_engine!()` before starting an engine, so their process trees no
+  longer poison other tests in the shared `brokkr-runtime` libtest binary.
+  Observed: `cargo test -p brokkr-runtime --lib --locked -- --test-threads=16 engine::resume_tests engine::heads::direction_tests engine::broker::admission::tests::coordination`
+  gave 98 passed; `every_arms_layout_operation_group` 13 passed in 38.22 s;
+  `engine::gate_head_tests engine::arm_refusal_tests` 54 passed in 21.14 s;
+  `engine::broker::admission::tests` 249 passed in 11.80 s.
+- **Gates after the fixes.** `cargo fmt --all -- --check` clean,
+  `cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`
+  exit 0, `bash quality/ratchet.sh files` `ratchet: file size holds`, and
+  `cargo test --locked --offline -p brokkr-cli --test it --all-features -- openspec_retention provenance`
+  15 passed. Still pending: the verifier's full-workspace rerun on the host
+  with real boxed tests, macOS, exact coverage, `jscpd`, `cargo-public-api`
+  and `typos`.
+
 ## 11.4 — quality gates
 
 - `cargo fmt --all -- --check`: clean (`FMT_OK`).

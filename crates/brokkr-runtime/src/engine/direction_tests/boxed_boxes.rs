@@ -1,7 +1,9 @@
 use super::*;
+use crate::engine::tests::own_engine;
 
 #[test]
 fn boxed_seat_administration_additions_build_two_boxes_and_refuse() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };
@@ -103,6 +105,7 @@ fn boxed_seat_administration_additions_build_two_boxes_and_refuse() {
 
 #[test]
 fn boxed_seat_included_fifo_build_failure_closes_at_the_include() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };
@@ -143,6 +146,7 @@ fn boxed_seat_included_fifo_build_failure_closes_at_the_include() {
 
 #[test]
 fn boxed_seat_later_call_over_fifo_ignore_reaches_the_ignored_deadline() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };
@@ -197,6 +201,7 @@ fn boxed_seat_later_call_over_fifo_ignore_reaches_the_ignored_deadline() {
 
 #[test]
 fn boxed_seat_other_successful_writes_refuse_at_their_paths() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };
@@ -303,6 +308,7 @@ fn boxed_seat_other_successful_writes_refuse_at_their_paths() {
 
 #[test]
 fn boxed_seat_nested_writes_refuse_at_their_own_files() {
+    own_engine!();
     let Some(brokkr) = boxed_ready() else {
         return;
     };

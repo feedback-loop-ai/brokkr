@@ -31,6 +31,18 @@ fn drifted_of(built: std::io::Result<Vec<String>>) -> Drifted {
     *error.into_inner().unwrap().downcast::<Drifted>().unwrap()
 }
 
+/// The typed Git arm refusal a box build returned.
+fn arm_refusal_of(
+    built: std::io::Result<Vec<String>>,
+) -> super::super::namespace::workspace::GitArmRefusal {
+    let error = built.expect_err("the box was built");
+    error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<super::super::namespace::workspace::GitArmRefusal>())
+        .cloned()
+        .unwrap_or_else(|| panic!("expected GitArmRefusal, got {error}"))
+}
+
 /// The argv of a box of `spec` in `work`, built from `reach`, its private
 /// tree and session under `dir`.
 fn built(
@@ -150,18 +162,12 @@ fn a_box_binds_the_sealed_common_directory_whatever_git_answers_meanwhile() {
     })));
     let outcome = built(&spec, &linked, &reach, dir.path());
     std::fs::write(&commondir, was).unwrap();
-    let error = outcome.expect_err("redirected linked commondir must refuse");
-    let refusal = error
-        .get_ref()
-        .and_then(|e| e.downcast_ref::<super::super::namespace::workspace::GitArmRefusal>())
-        .cloned()
-        .unwrap_or_else(|| panic!("expected GitArmRefusal, got {error}"));
     let expected = main
         .canonicalize()
         .unwrap()
         .join(".git/worktrees/linked/commondir");
     assert_eq!(
-        refusal,
+        arm_refusal_of(outcome),
         super::super::namespace::workspace::GitArmRefusal::PrimaryCommonDir { path: expected }
     );
     let _ = &elsewhere;
@@ -239,7 +245,14 @@ fn a_reach_that_no_longer_resolves_as_sealed_refuses_before_the_box_starts() {
         format!("{}\n", other.join(".git").display()),
     )
     .unwrap();
-    assert_eq!(drifted_of(build()), Drifted::Moved(main.join(".git")));
+    // The build preflight runs before the drift observation (design DD12), so
+    // a `commondir` naming another repository refuses as decision 0164's
+    // primary-commondir error at the canonical file, never followed.
+    let expected = std::fs::canonicalize(git_dir.join("commondir")).unwrap();
+    assert_eq!(
+        arm_refusal_of(build()),
+        super::super::namespace::workspace::GitArmRefusal::PrimaryCommonDir { path: expected }
+    );
 }
 
 /// The reach is observed again once the box's argv is final, as U8a's
