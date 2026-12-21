@@ -758,11 +758,11 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
 ## 11. The workspace gates, and the handoff (checks: each command exits clean, or its output is recorded)
 
-- [ ] 11.1 Run `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`.
+- [x] 11.1 Run `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`.
   - Serves: all codes (house gates).
 - [ ] 11.2 Run `cargo test --workspace --all-features --locked`, split by crate or target around the seat's command limit. A failure is fixed if it is this change's, and recorded by signature if not.
   - Serves: all codes.
-- [ ] 11.3 Run `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self` and `… recipes/verify`.
+- [x] 11.3 Run `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self` and `… recipes/verify`.
   - Serves: all codes (house gates).
 - [ ] 11.4 Run the quality gates by their own invocations (Q103).
   - **Locally:**
@@ -777,10 +777,10 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - **API inventory** (Q140, rulings 3 and 11). Recheck every affected crate after its final public change, including `brokkr-protocol.txt` (2.5), `brokkr-hands.txt` (6.6) and `brokkr-runtime.txt` (8.2) under `quality/public-api/`. Regenerate any further changed snapshots with the pinned tools, review each diff and run `bash quality/ratchet.sh api` across all libraries. If tooling is unavailable, record each pending path and the gate separately in `evidence.md`. Never claim a pass from regeneration alone.
   - There is no new `jscpd` clone and no new `#[allow]`.
   - Serves: all codes (ruling 4).
-- [ ] 11.5 Check that `git diff --exit-code d089a694b3 -- contracts fixtures policy/phase-machine.json reference` is empty.
+- [x] 11.5 Check that `git diff --exit-code d089a694b3 -- contracts fixtures policy/phase-machine.json reference` is empty.
   - Serves: CL8 (frozen surfaces).
-- [ ] 11.6 Prepare the external handoff in `evidence.md`. List every 11.8 check with its command or job, the host required and its status. Record a pending check without an invented run ID. Include the 390 dispositions, the open `ENOENT` measurement and the CI-only mutations. Verify that every outstanding CI obligation has an owner in 11.8. Serves: MS7.
-- [ ] 11.7 Commit the completed local work, gate fixes and observed evidence for the implementation candidate.
+- [x] 11.6 Prepare the external handoff in `evidence.md`. List every 11.8 check with its command or job, the host required and its status. Record a pending check without an invented run ID. Include the 390 dispositions, the open `ENOENT` measurement and the CI-only mutations. Verify that every outstanding CI obligation has an owner in 11.8. Serves: MS7.
+- [x] 11.7 Commit the completed local work, gate fixes and observed evidence for the implementation candidate.
   - Check: `git status --short` is clean and the candidate commit contains the recorded local results and pending external handoff.
   - Serves: MS7.
 - [ ] 11.8 Reconcile the external acceptance checks in `evidence.md`. Start pending. For each result record the tested revision, host, command or job, Git version, run ID and observed outcome when available. Require Linux and macOS workspace checks, the Linux hands and runtime in-box tests (6.4–6.5), both Linux census revisions with 7.4’s separate baseline cases, 7.7’s eighteen Linux boundary baseline results at `d089a694b3` for comparison with all eight 6.4 namespace component cases, the nested-link and private-common checks and both CL3 settlement controls in 5.5 and 6.4, the sweep and its timing on both hosts, macOS canonical-path coverage, and 100% exact lines, branches and functions. Track remaining API and quality checks from 11.4 by their own outcomes. Close the pending CI acceptances listed in earlier groups only when their evidence exists. Keep the unrelated macOS failures attributed to the baseline. The seat never pushes.

@@ -2282,3 +2282,56 @@ tests (`7.6`), CI wiring (`7.7`) and the 1.3 comparison (`7.8`) are not yet
 written; group 6.5's exhaustive boxed journal cases remain open too. All
 remote CI, census/sweep, in-box, macOS and exact-coverage evidence stays
 pending under 11.8.
+
+### Local workspace gates (ninth delivery run)
+
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`:
+  clean.
+- `cargo run --locked --offline -q -p brokkr-cli -- library compile --bundle recipes/self`:
+  exit 0 (policy sweep 48 valuations over 11 groups).
+- `cargo run --locked --offline -q -p brokkr-cli -- library compile --bundle recipes/verify`:
+  exit 0 (policy sweep 16 valuations over 5 groups).
+- `bash quality/ratchet.sh files`: `ratchet: file size holds`.
+- `bash quality/ratchet.sh baselines d089a694b3`: no baseline raised.
+- `cargo test --locked --offline -p brokkr-cli --test it -- suppressions ratchets`:
+  22 passed, 1 ignored (CI-only added-suppression check).
+- `git diff --exit-code d089a694b3 -- contracts fixtures policy/phase-machine.json reference`:
+  empty.
+- `bash quality/ratchet.sh clones`: refused by the box because `jscpd` is not
+  installed; pending CI.
+- `bash quality/ratchet.sh api`: refused because `cargo public-api` is not
+  installed; pending. `SkipError::Git` gained the typed `kind` field in
+  `brokkr-runtime`, so `quality/public-api/brokkr-runtime.txt` needs
+  regeneration when the tool is available (11.4).
+- `bash quality/ratchet.sh crap` and exact coverage: need the Linux CI
+  coverage run; pending 11.8.
+- `cargo test --workspace --all-features --locked` (11.2): not run to
+  completion in this seat; the focused hands namespace suite (42 passed),
+  corpus expectation tests (4 passed), runtime `walk_908`/pinned-refusal
+  group (11 passed), CLI `doc_truth` (38 passed) and opener inventory
+  (passed) were run.
+
+### External handoff — pending checks (11.6, 11.8)
+
+| Check | Host | Command or job | Status |
+|---|---|---|---|
+| Linux workspace gates | Linux | `cargo fmt --all -- --check`, full workspace clippy, `cargo test --workspace --all-features --locked` | local fmt/clippy/recipes/partial tests observed; full workspace test pending CI |
+| macOS workspace gates | macOS | the same workspace gates | pending CI (`unavailable in this Linux seat`) |
+| Linux hands in-box tests (6.4) | Linux | `cargo test -p brokkr-hands --lib -- hands::namespace::workspace::direction_box_tests` | pending CI; 13 skipped here with namespace reason, build-preflight passed |
+| Linux runtime boxed tests (6.5) | Linux | `cargo test -p brokkr-runtime --lib -- engine::direction_tests::boxed` | pending CI; only the first boxed cases are written, remainder open |
+| Linux census both revisions (7.4, 7.7) | Linux | `cargo test -p brokkr-hands --lib -- r19_census --nocapture` in the round-19 export and `hands::git::tests::census --nocapture` on the candidate | not written; pending |
+| Linux boundary baseline (7.7) | Linux | `r19_namespace_baseline_nested_link`, `r19_namespace_baseline_private_common_module`, `r19_namespace_baseline_settlement`, `r19_container_baseline_settlement` plus six held-write and eight component IDs at `d089a694b3` | not staged; pending |
+| Linux and macOS sweep (7.5) | both | sweep timing and counts | not written; pending |
+| git-lfs adds (7.2, 7.3) | Linux | LFS operation on both starting states | `git-lfs` absent in this box; pending CI |
+| Exact coverage (11.8) | Linux | `bash scripts/coverage-exact.sh` | pending CI; 390 baseline rows recorded above, measured coverage pending |
+| Clones and CRAP (11.4) | Linux CI | `bash quality/ratchet.sh clones`, `bash quality/ratchet.sh crap` | `jscpd` absent and CRAP needs coverage; pending CI |
+| Public API (11.4) | Linux CI | `bash quality/ratchet.sh api` after regenerating `quality/public-api/brokkr-runtime.txt` | `cargo public-api` absent; pending CI |
+
+Open implementation gaps for a re-run: complete 6.5's boxed engine cases
+(included FIFO seat close, system-file creation, branch switches, item-93
+administration additions, six held writes through journal/replay, FIFO
+ignore close prefix and per-case mutations); add 7.3 boxed ordinary work,
+7.4 census, 7.5 sweep, 7.6 outside-class tests, 7.7 CI wiring, 7.8
+comparison; run 11.2 full workspace tests and reconcile 11.8 CI evidence
+before group 12's archive.
