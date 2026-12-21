@@ -443,7 +443,7 @@ now hires or the adapter no longer maps.
 | `dsh` | `glm`, `glm53`, `muse`, `pro`, `qwen-flash`, `qwen-max`, `qwen-plus`, `qwen36-flash`, `qwen37-max`, `qwen4-max`, `spark-flash`, `studio-flash`, `studio-flash41`, `studio-pro` |
 | `lanetally` | `fable-tallied`, `opus-tallied`, `sonnet-tallied` |
 | `muse` | `muse-ember-1-0`, `muse-ember-1-1`, `muse-spark-1-2`, `muse-spark-1-3`, `muse-wonder-1-0` |
-| `opencode` | `opencode-deepseek-flash`, `opencode-deepseek-v4-pro`, `opencode-glm54`, `opencode-qwen4-max` |
+| `opencode` | `opencode-deepseek-flash`, `opencode-deepseek-v4-pro`, `opencode-gemini-helium`, `opencode-gemini4-carbon`, `opencode-gemini4-hydrogen`, `opencode-gemini4-neon`, `opencode-glm54`, `opencode-qwen4-max` |
 | `pi` | `pi-deepseek-flash`, `pi-deepseek-v4-pro`, `pi-gemini-helium`, `pi-gemini4-carbon`, `pi-gemini4-hydrogen`, `pi-gemini4-neon`, `pi-glm54`, `pi-qwen4-max` |
 | `grok` | `grok-47`, `grok-47-fast`, `grok-46`, `grok-45` |
 
@@ -900,12 +900,18 @@ with workspace hands at level 3. Level 2 supports rejoin for eligible unboxed
 work seats. Gates are unavailable. `brokkr init` leaves the example adapter for
 the operator to install.
 
-| Alias | Pinned model | Efforts | Provider key |
+The Google AI Ultra aliases require boxed hands.
+
+| Alias | Pinned model | Efforts | Credential |
 |---|---|---|---|
 | `opencode-deepseek-flash` | `deepseek/deepseek-flash` | `low`, `high`, `max` | `DEEPSEEK_API_KEY` |
 | `opencode-deepseek-v4-pro` | `deepseek/deepseek-v4-pro` | `low`, `high`, `max` | `DEEPSEEK_API_KEY` |
 | `opencode-qwen4-max` | `alibaba-token-plan/qwen4-max` | `low`, `high`, `xhigh` | `ALIBABA_TOKEN_PLAN_API_KEY` |
 | `opencode-glm54` | `alibaba-token-plan/glm-5.4` | `low`, `high`, `max` | `ALIBABA_TOKEN_PLAN_API_KEY` |
+| `opencode-gemini4-neon` | `google-ai-plan/gemini-4-neon` | `low`, `medium`, `high`, `xhigh` | `google-ai-plan` login |
+| `opencode-gemini4-carbon` | `google-ai-plan/gemini-4-carbon` | `low`, `medium`, `high` | `google-ai-plan` login |
+| `opencode-gemini4-hydrogen` | `google-ai-plan/gemini-4-hydrogen` | `low`, `medium`, `high`, `xhigh` | `google-ai-plan` login |
+| `opencode-gemini-helium` | `google-ai-plan/gemini-helium` | `low`, `medium`, `high`, `xhigh` | `google-ai-plan` login |
 
 Install OpenCode 2.5.1. The adapter passes the model and effort to Brokkr,
 which sends a single `-m provider/model#effort` to OpenCode. The engine
@@ -1014,6 +1020,32 @@ completed call to another tool. A tool-less turn may answer if the other
 checks pass. The measured provider request offered exactly the hands
 tool. The recording uses a sentinel in place of the real box.
 [Controller's level 3 record](../evidence/adapters/opencode-cli-2-5.md#level-3-native-tools-off-the-engines-mcp-server-on)
+
+#### Google AI Ultra
+
+Sign in with `opencode auth login google-ai-plan --standalone`. The four
+`google-ai-plan/*` aliases (`opencode-gemini4-neon`, `opencode-gemini4-carbon`,
+`opencode-gemini4-hydrogen`, and `opencode-gemini-helium`) require boxed hands
+(level 3) at both compilation and launch because native read could reach the
+copied refresh token and DPoP private key in `OPENCODE_DB`.
+
+Before each Ultra launch, the driver opens the operator's
+`$XDG_DATA_HOME/opencode/opencode.db` (or `~/.local/share/opencode/opencode.db`)
+read-only/immutable without modifying it, initializes a fresh mode-0600
+`OPENCODE_DB` inside the seat's private launch directory (mode 0700, removed on
+drop), and copies only the single `credential` row where
+`integration_id = 'google-ai-plan'` (never linking or sharing the operator's
+store, and requiring no environment API key). Missing or malformed credentials
+refuse before launch. Both initial and in-turn refreshed secret strings are
+masked from all driver output.
+
+The pinned catalog includes the `google` provider entries for Neon, Carbon and
+Hydrogen, and selecting `google-ai-plan/gemini-helium` emits the measured
+`provider.google-ai-plan.models.gemini-helium` model and thinking-level variant
+declaration in `OPENCODE_CONFIG_CONTENT`. Google AI Ultra quota and rate-limit
+errors classify into the rate-limit refusal class (`quota_exhausted`), and cost
+is omitted ("not reported"). Google's third-party pilot ends 2027-01-09.
+[Controller's Ultra record](../evidence/adapters/opencode-cli-2-5.md#12-google-ai-ultra-plan)
 
 ### pi, a provisional harness
 

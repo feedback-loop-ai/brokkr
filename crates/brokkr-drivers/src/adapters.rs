@@ -63,6 +63,7 @@ pub(crate) mod qoder;
 mod reaper_tests;
 pub(crate) mod refusal;
 use refusal::masked_refusal;
+mod result_artifact;
 mod result_record;
 pub(crate) use result_record::{insert_positive, insert_subset_positive, subset_admitted};
 pub(crate) mod resume_gate;
@@ -3684,6 +3685,130 @@ fn run_seat(
     })
 }
 
+/// A staged-credential attempt's result file is sanitised on every exit
+/// path, success or error, so no workspace artifact retains a credential the
+/// wire redacts (#1705). Cleanup only touches a result this attempt could
+/// have written: a pre-spawn refusal such as `StaleResult` leaves a
+/// pre-existing file untouched. A cleanup failure is returned rather than
+/// discarded so a caller can refuse success or surface it on the error path.
+fn scrub_staged_result(
+    kind: AdapterKind,
+    secrets: &AttemptSecrets,
+    result_path: Option<&Path>,
+) -> Result<(), String> {
+    if !secrets.ever_staged() || !lost::was_spawned() {
+        return Ok(());
+    }
+    let Some(path) = result_path else {
+        return Ok(());
+    };
+    let bindings = secrets.current();
+    let outcome = if kind == AdapterKind::Opencode && secrets.violation().is_some() {
+        result_artifact::remove_fail_closed(path)
+    } else {
+        result_artifact::scrub(path, &bindings)
+    };
+    outcome
+        .map(|_| ())
+        .map_err(|error| format!("could not clean the staged-credential result file: {error}"))
+}
+
+/// Keep an error path's own failure and append any cleanup failure so it is
+/// surfaced instead of silently discarded.
+fn join_cleanup(error: String, cleanup: Result<(), String>) -> String {
+    match cleanup {
+        Ok(()) => error,
+        Err(cleanup) => format!("{error}; {cleanup}"),
+    }
+}
+
+/// Report a cleanup failure on a path that sends no result of its own.
+fn report_cleanup_failure(cleanup: Result<(), String>) {
+    if let Err(cleanup) = cleanup {
+        eprintln!("{cleanup}");
+    }
+}
+
+/// Refuse an otherwise successful turn whose staged-credential result file
+/// could not be cleaned up.
+fn send_cleanup_failure(
+    send: &mut impl FnMut(Body),
+    effect_id: String,
+    attempt_id: String,
+    cleanup: String,
+) {
+    send(Body::Result {
+        refusal: None,
+        effect_id,
+        attempt_id,
+        status: ResultStatus::Failed,
+        result: None,
+        error: Some(cleanup),
+    });
+}
+
+/// The terminal result emission inputs after parsing and masking the result
+/// file, kept together so the staged-artifact fail-closed branch has one home.
+struct TerminalResult<'a> {
+    kind: AdapterKind,
+    effect_id: String,
+    attempt_id: String,
+    staged_artifact: Option<&'a result_artifact::ResultFile>,
+    served_model: String,
+    applied_effort: String,
+    result_record: Map<String, Value>,
+    seat_result: Value,
+}
+
+fn send_terminal_result(terminal: TerminalResult<'_>, send: &mut impl FnMut(Body)) {
+    let TerminalResult {
+        kind,
+        effect_id,
+        attempt_id,
+        staged_artifact,
+        served_model,
+        applied_effort,
+        result_record,
+        mut seat_result,
+    } = terminal;
+    // A staged credential attempt (opencode's Google AI Ultra) also replaces
+    // the child-written result file with its masked copy, so the workspace
+    // artifact does not retain a credential that the wire result redacted.
+    // The rewrite is identity-checked and fails closed: a file it cannot
+    // mask is removed, and if removal also fails the turn is not succeeded.
+    if let Some(artifact) = staged_artifact {
+        if let Err(error) = artifact.write_masked(seat_result.to_string().as_bytes()) {
+            send(Body::Result {
+                refusal: None,
+                effect_id,
+                attempt_id,
+                status: ResultStatus::Failed,
+                result: None,
+                error: Some(format!(
+                    "could not redact the staged-credential result file: {error}"
+                )),
+            });
+            return;
+        }
+    }
+    // Result contracts are objects. Enrich the driver's copy with the
+    // provider report after masking/parsing so seat-authored content can
+    // neither forge nor suppress the model in the final result.
+    if let Some(result) = seat_result.as_object_mut() {
+        result.insert("model".into(), Value::String(served_model));
+        result.insert("effort".into(), Value::String(applied_effort));
+        result_record::apply(kind, result, &result_record);
+    }
+    send(Body::Result {
+        refusal: None,
+        effect_id,
+        attempt_id,
+        status: ResultStatus::Succeeded,
+        result: Some(seat_result),
+        error: None,
+    });
+}
+
 /// `run_seat` over the ONE thing it delegates: the invocation itself.
 /// Everything else a seat's terminal result turns on lives in this body —
 /// the prompt and secret bindings, decision 0053's checkpoint buffer, the
@@ -3786,11 +3911,12 @@ fn run_seat_with(
             // `accepted` exactly as it always was, so only the refusal
             // moves the fail-to-start boundary. A probe admits no
             // `accepted`, so its failure carries none.
+            let cleanup = scrub_staged_result(kind, &secrets, result_path);
             if !probe {
                 checkpoints.flush_held(&secrets, send);
                 checkpoints.accept_and_flush(send);
             }
-            lost::invocation_failed(send, effect_id, attempt_id, error);
+            lost::invocation_failed(send, effect_id, attempt_id, join_cleanup(error, cleanup));
             return;
         }
     };
@@ -3798,6 +3924,13 @@ fn run_seat_with(
     // refusal travels exactly as an ordinary attempt's does (decision 0103
     // rulings 1(a) and 4(a)).
     if probe {
+        let cleanup = scrub_staged_result(kind, &secrets, result_path);
+        if probe::unanswered_signal(invocation.answer.is_some(), invocation.exit_code) {
+            report_cleanup_failure(cleanup);
+        } else if let Err(cleanup) = cleanup {
+            send_cleanup_failure(send, effect_id, attempt_id, cleanup);
+            return;
+        }
         let bindings = secrets.current();
         let began_work = checkpoints.began_work();
         let refusal = masked_refusal(invocation.refusal, &bindings);
@@ -3864,6 +3997,7 @@ fn run_seat_with(
         exit_code,
         launch,
     ) {
+        let cleanup = scrub_staged_result(kind, &secrets, result_path);
         let stderr_tail_start = stderr_tail_start(&stderr);
         eprint!("{}", &stderr[stderr_tail_start..]);
         let error = match transcript_locator(&session_meta) {
@@ -3876,7 +4010,7 @@ fn run_seat_with(
             attempt_id,
             status: ResultStatus::Failed,
             result: None,
-            error: Some(error),
+            error: Some(join_cleanup(error, cleanup)),
         });
         return;
     }
@@ -3893,6 +4027,7 @@ fn run_seat_with(
     // diagnosis; it is not this attempt's accepted work. The harness ran,
     // so the attempt ends with no result (`lost`).
     if launch.is_unsettled() {
+        report_cleanup_failure(scrub_staged_result(kind, &secrets, result_path));
         lost::unsettled(launch);
         return;
     }
@@ -3946,6 +4081,7 @@ fn run_seat_with(
 
     // A signal leaves no result, a dialect step's included (`lost`).
     if lost::by_signal(exit_code) {
+        report_cleanup_failure(scrub_staged_result(kind, &secrets, result_path));
         return;
     }
     if let Some(dialect) = input.get("dialect_exec") {
@@ -3967,6 +4103,10 @@ fn run_seat_with(
         if let Some(state) = state {
             result["state"] = Value::String(state);
         }
+        if let Err(cleanup) = scrub_staged_result(kind, &secrets, result_path) {
+            send_cleanup_failure(send, effect_id, attempt_id, cleanup);
+            return;
+        }
         send(Body::Result {
             refusal: None,
             effect_id,
@@ -3979,17 +4119,41 @@ fn run_seat_with(
     }
 
     if exit_code != 0 {
+        let cleanup = scrub_staged_result(kind, &secrets, result_path);
         send(Body::Result {
             refusal: None,
             effect_id,
             attempt_id,
             status: ResultStatus::Failed,
             result: None,
-            error: Some(format!("agent CLI exited {exit_code}")),
+            error: Some(join_cleanup(
+                format!("agent CLI exited {exit_code}"),
+                cleanup,
+            )),
         });
         return;
     }
-    let Some(Ok(raw)) = result_path.map(std::fs::read) else {
+    let mut staged_artifact = None;
+    let raw = result_path.and_then(|path| {
+        if secrets.ever_staged() {
+            match result_artifact::open_result(path).and_then(|mut artifact| {
+                let raw = artifact.read()?;
+                Ok((artifact, raw))
+            }) {
+                Ok((artifact, raw)) => {
+                    staged_artifact = Some(artifact);
+                    Some(raw)
+                }
+                Err(_) => {
+                    report_cleanup_failure(scrub_staged_result(kind, &secrets, result_path));
+                    None
+                }
+            }
+        } else {
+            std::fs::read(path).ok()
+        }
+    });
+    let Some(raw) = raw else {
         lost::no_result_file();
         return;
     };
@@ -4006,7 +4170,7 @@ fn run_seat_with(
     // raw evidence (decision 0001); adapters repair nothing. The parse
     // error is masked too, since it is the one string here that can quote
     // the file.
-    let mut seat_result = match serde_json::from_str::<Value>(&raw) {
+    let seat_result = match serde_json::from_str::<Value>(&raw) {
         Ok(mut result) => {
             secret::mask_json(&mut result, &bindings);
             result
@@ -4015,22 +4179,19 @@ fn run_seat_with(
             json!({"__unparseable_result_file__": secret::mask_text(error.to_string().as_bytes(), &bindings)})
         }
     };
-    // Result contracts are objects. Enrich the driver's copy with the
-    // provider report after masking/parsing so seat-authored content can
-    // neither forge nor suppress the model in the final result.
-    if let Some(result) = seat_result.as_object_mut() {
-        result.insert("model".into(), Value::String(served_model));
-        result.insert("effort".into(), Value::String(applied_effort));
-        result_record::apply(kind, result, &result_record);
-    }
-    send(Body::Result {
-        refusal: None,
-        effect_id,
-        attempt_id,
-        status: ResultStatus::Succeeded,
-        result: Some(seat_result),
-        error: None,
-    });
+    send_terminal_result(
+        TerminalResult {
+            kind,
+            effect_id,
+            attempt_id,
+            staged_artifact: staged_artifact.as_ref(),
+            served_model,
+            applied_effort,
+            result_record,
+            seat_result,
+        },
+        send,
+    );
 }
 
 /// The longest session handle this adapter will hold. Every provider's

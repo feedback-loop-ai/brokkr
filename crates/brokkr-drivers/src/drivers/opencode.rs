@@ -11,6 +11,7 @@ use crate::hands::{SERVER_NAME, TOOL_NAME};
 use crate::overrides::Override;
 use crate::secret;
 
+pub(crate) mod auth;
 pub(crate) mod launch;
 use launch::Plan;
 
@@ -72,16 +73,28 @@ impl HarnessDriver for OpencodeDriver {
     }
 
     fn plan_launch(&self, ctx: &LaunchContext<'_>, _probe: bool) -> Result<Plan, DriverError> {
-        Plan::build(ctx, launch::managed_dir())
-            .map_err(|error| masked(error, &ctx.secrets.current()))
+        match Plan::build(ctx, launch::managed_dir()) {
+            Ok(plan) => Ok(plan),
+            Err(launch::LaunchError::UltraUnboxed) => Err(DriverError::OpencodeUltraUnboxed),
+            Err(launch::LaunchError::UltraCredential(error)) => {
+                Err(DriverError::OpencodeUltraCredential(error))
+            }
+            Err(error) => Err(masked(error, &ctx.secrets.current())),
+        }
     }
 
     fn pre_spawn_check(&self, plan: &Plan, ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
         let bindings = ctx.secrets.current();
         plan.check_isolation()
             .map_err(|error| masked(error, &bindings))?;
-        adapters::opencode::check_bindings(&bindings, &plan.env, &plan.pin.key)
+        adapters::opencode::check_bindings(&bindings, &plan.env, plan.pin.key())
             .map_err(|error| masked(error, &bindings))
+    }
+
+    fn verify_staged(&self, ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
+        ctx.secrets
+            .verify_staged()
+            .map_err(DriverError::OpencodeStagedRefresh)
     }
 
     fn version_probe_target<'a>(
@@ -125,6 +138,9 @@ pub(super) fn masked_turn(
 ) -> DriverError {
     match error {
         adapters::opencode::TurnError::ConfigWarning => DriverError::OpencodeConfigWarning,
+        adapters::opencode::TurnError::StagedRefresh(error) => {
+            DriverError::OpencodeStagedRefresh(error)
+        }
         other => masked(other, bindings),
     }
 }

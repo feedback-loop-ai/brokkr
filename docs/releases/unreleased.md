@@ -42,6 +42,15 @@ Changes merged since v0.20.0 that the next release's notes carry.
   stays `uncontracted` and its `judges` stay empty; decision 0115 (proposed)
   records the rules ([Qoder boxed
   hands](../guides/provider-adapters.md#qoder-boxed-hands)).
+- OpenCode seats can now run Gemini 4 Neon (`google-ai-plan/gemini-4-neon`),
+  Gemini 4 Carbon (`google-ai-plan/gemini-4-carbon`), Gemini 4 Hydrogen
+  (`google-ai-plan/gemini-4-hydrogen`), and Gemini Helium
+  (`google-ai-plan/gemini-helium`) through the Google AI Ultra plan (#1705).
+  Seats on `google-ai-plan/*` require boxed hands by default, stage only the
+  single `google-ai-plan` credential row from the operator's `opencode.db`
+  (opened read-only/immutable) into an ephemeral mode-0600 `OPENCODE_DB`,
+  mask initial and refreshed credential secrets, classify Ultra quota/limit
+  errors into the rate-limit refusal class, and record cost as not reported.
 
 ## Changed
 

@@ -1947,7 +1947,18 @@ fn the_opencode_example_serves_only_listed_work_offices() {
     let workspace = example_workspace("opencode", OPENCODE_ALIAS, false);
     let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
     let opencode = adapters.adapter("opencode").unwrap();
-    assert_eq!(opencode.models.len(), 4);
+    assert_eq!(opencode.models.len(), 8);
+    for (alias, pin) in [
+        ("opencode-gemini4-neon", "google-ai-plan/gemini-4-neon"),
+        ("opencode-gemini4-carbon", "google-ai-plan/gemini-4-carbon"),
+        (
+            "opencode-gemini4-hydrogen",
+            "google-ai-plan/gemini-4-hydrogen",
+        ),
+        ("opencode-gemini-helium", "google-ai-plan/gemini-helium"),
+    ] {
+        assert_eq!(opencode.models[alias], pin);
+    }
     assert_eq!(
         opencode.provisional.iter().collect::<Vec<_>>(),
         opencode.models.keys().collect::<Vec<_>>()
@@ -1974,10 +1985,8 @@ fn the_opencode_example_serves_only_listed_work_offices() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
-    let workspace = example_workspace("opencode", OPENCODE_ALIAS, true);
-    let compiled = si2(&workspace).unwrap();
+fn assert_boxed_opencode_argv(workspace: &Workspace, concrete: &str) {
+    let compiled = si2(workspace).unwrap();
     let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &compiled.seats["work"].body
     else {
         panic!("one candidate");
@@ -1993,11 +2002,61 @@ fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
             "opencode",
             "--",
             "-m",
-            "alibaba-token-plan/qwen4-max",
+            concrete,
             "--variant",
             "high"
         ]
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
+    let workspace = example_workspace("opencode", OPENCODE_ALIAS, true);
+    assert_boxed_opencode_argv(&workspace, "alibaba-token-plan/qwen4-max");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn opencode_ultra_office_compiles_only_with_boxed_hands() {
+    for (alias, concrete) in [
+        ("opencode-gemini4-carbon", "google-ai-plan/gemini-4-carbon"),
+        ("opencode-gemini-helium", "google-ai-plan/gemini-helium"),
+    ] {
+        let unboxed = example_workspace("opencode", alias, false);
+        let refusal = si2(&unboxed).unwrap_err();
+        assert!(matches!(refusal, CompileError::Invalid(_)), "{refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .contains(brokkr_protocol::adapter_data::OPENCODE_ULTRA_BOXING),
+            "{refusal}"
+        );
+        let boxed = example_workspace("opencode", alias, true);
+        assert_boxed_opencode_argv(&boxed, concrete);
+    }
+}
+
+#[test]
+fn opencode_ultra_inline_pin_refuses_unboxed_hands_at_compile_time() {
+    for flag in ["-m", "--model"] {
+        let workspace = example_workspace("opencode", "opencode-gemini4-neon", false);
+        let command = inline_on(
+            "opencode",
+            "work",
+            &[flag, "google-ai-plan/gemini-4-neon", "--variant", "high"],
+        );
+        let Err(CompileError::Invalid(words)) = workspace.compile(command, &[]) else {
+            panic!("expected the inline boxing refusal for {flag}");
+        };
+        assert_eq!(
+            words,
+            format!(
+                "seat 'work': {}",
+                brokkr_protocol::adapter_data::OPENCODE_ULTRA_BOXING
+            )
+        );
+    }
 }
 
 #[test]

@@ -431,6 +431,7 @@ dependencies = [
  "brokkr-protocol",
  "hex",
  "libc",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

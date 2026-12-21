@@ -1,22 +1,23 @@
 //! Stage pi's Ultra login in the private launch directory (decision 0166).
 
-use std::collections::HashSet;
-use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::Value;
-
 use crate::adapters::mcp::UltraStageDir;
 use crate::drivers::secret_mask::{sha256, StagedRead};
+#[cfg(test)]
+pub(super) use crate::drivers::ultra_json::RawJsonVisitor;
+pub(super) use crate::drivers::ultra_json::SecretWalkError;
+use crate::drivers::ultra_json::{
+    recorded_entry_metadata, repeated_keys, safe_field_segment, walk_members, walk_value, RawJson,
+    WalkLevel, WalkRules, WalkViolation,
+};
 
 use super::{AGENT_DIR_ENV, PI_ULTRA_ROUTE};
 
 const FILE: &str = "auth.json";
 const MASK_NAME: &str = "GOOGLE_AI_ULTRA_CREDENTIAL";
-const MIN_STAGED_SECRET_BYTES: usize = 8;
 pub(super) const SIGN_IN: &str = "pi auth login google-ai-ultra";
 
 /// Recorded public schema field names of pi 1.9's `google-ai-ultra` entry.
@@ -35,87 +36,6 @@ const KNOWN_FIELDS: &[&str] = &[
     "y",
     "d",
 ];
-
-/// Lossless JSON tree that preserves repeated object members in wire order so
-/// validation never drops an observed string behind a lossy map decode.
-pub(super) enum RawJson {
-    Scalar(Value),
-    String(String),
-    Array(Vec<RawJson>),
-    Object(Vec<(String, RawJson)>),
-}
-
-impl RawJson {
-    fn into_value(self) -> Value {
-        match self {
-            Self::Scalar(value) => value,
-            Self::String(text) => Value::String(text),
-            Self::Array(items) => Value::Array(items.into_iter().map(Self::into_value).collect()),
-            Self::Object(entries) => Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key, value.into_value()))
-                    .collect(),
-            ),
-        }
-    }
-}
-
-pub(super) struct RawJsonVisitor;
-
-impl<'de> Visitor<'de> for RawJsonVisitor {
-    type Value = RawJson;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON value")
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<RawJson, E> {
-        Ok(RawJson::Scalar(Value::Bool(value)))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<RawJson, E> {
-        Ok(RawJson::Scalar(Value::from(value)))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<RawJson, E> {
-        Ok(RawJson::Scalar(Value::from(value)))
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<RawJson, E> {
-        Ok(RawJson::Scalar(Value::from(value)))
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<RawJson, E> {
-        Ok(RawJson::String(value.to_owned()))
-    }
-
-    fn visit_unit<E>(self) -> Result<RawJson, E> {
-        Ok(RawJson::Scalar(Value::Null))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RawJson, A::Error> {
-        let mut items = Vec::new();
-        while let Some(item) = seq.next_element()? {
-            items.push(item);
-        }
-        Ok(RawJson::Array(items))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RawJson, A::Error> {
-        let mut entries = Vec::new();
-        while let Some((key, value)) = map.next_entry::<String, RawJson>()? {
-            entries.push((key, value));
-        }
-        Ok(RawJson::Object(entries))
-    }
-}
-
-impl<'de> Deserialize<'de> for RawJson {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(RawJsonVisitor)
-    }
-}
 
 enum AuthDoc {
     SingleValid {
@@ -138,20 +58,14 @@ pub(super) struct StagedAuth {
 pub(crate) enum StageError {
     #[error("not_logged_in: pi could not read a {PI_ULTRA_ROUTE} credential; run `{SIGN_IN}`")]
     SignIn,
-    #[error(
-        "pi's {PI_ULTRA_ROUTE} credential field '{field}' is shorter than {MIN_STAGED_SECRET_BYTES} bytes and cannot be safely staged"
-    )]
-    ShortSecret { field: String },
-    #[error(
-        "pi's {PI_ULTRA_ROUTE} credential field '{field}' is not a string and cannot be safely staged"
-    )]
-    NonStringSecret { field: String },
-    #[error(
-        "pi's {PI_ULTRA_ROUTE} credential contains a duplicate JSON member and cannot be safely staged"
-    )]
-    DuplicateMember,
+    #[error(transparent)]
+    Walk(#[from] SecretWalkError),
     #[error("could not write pi's private {PI_ULTRA_ROUTE} credential file: {}", .0.kind())]
     Write(#[source] io::Error),
+}
+
+fn walk_error(violation: WalkViolation) -> StageError {
+    StageError::Walk(violation.into_error("pi", PI_ULTRA_ROUTE))
 }
 
 fn non_empty_env(name: &str) -> Option<PathBuf> {
@@ -207,25 +121,6 @@ pub(super) fn read_refreshed_secrets(raw: &[u8]) -> StagedRead {
     }
 }
 
-fn safe_field_segment(key: &str) -> &str {
-    if KNOWN_FIELDS.contains(&key) {
-        key
-    } else {
-        "<redacted>"
-    }
-}
-
-fn repeated_keys(entries: &[(String, RawJson)]) -> HashSet<&str> {
-    let mut seen = HashSet::with_capacity(entries.len());
-    let mut repeated = HashSet::new();
-    for (key, _) in entries {
-        if !seen.insert(key.as_str()) {
-            repeated.insert(key.as_str());
-        }
-    }
-    repeated
-}
-
 /// Collect every string leaf reachable from the document. For an operator's
 /// `auth.json` (`walk_extras` false) only the Ultra entries matter; for a
 /// staged refresh (`walk_extras` true) every non-Ultra member is walked too
@@ -237,7 +132,15 @@ fn inspect_document(root: RawJson, walk_extras: bool) -> AuthDoc {
         other => {
             let mut secrets = Vec::new();
             let mut violation = None;
-            walk_value(PI_ULTRA_ROUTE, false, &other, &mut secrets, &mut violation);
+            walk_value(
+                &WALK_RULES,
+                PI_ULTRA_ROUTE,
+                false,
+                &other,
+                &mut secrets,
+                &mut violation,
+                walk_error,
+            );
             return AuthDoc::Invalid {
                 error: StageError::SignIn,
                 secrets,
@@ -256,11 +159,11 @@ fn inspect_document(root: RawJson, walk_extras: bool) -> AuthDoc {
     }
     if has_top_dup {
         let mut secrets = Vec::new();
-        let mut violation = Some(StageError::DuplicateMember);
+        let mut violation = Some(walk_error(WalkViolation::DuplicateMember));
         collect_entries(ultra_entries, &mut secrets, &mut violation);
         collect_extras(extras, &mut secrets, &mut violation);
         return AuthDoc::Invalid {
-            error: StageError::DuplicateMember,
+            error: walk_error(WalkViolation::DuplicateMember),
             secrets,
         };
     }
@@ -281,7 +184,15 @@ fn inspect_document(root: RawJson, walk_extras: bool) -> AuthDoc {
             Some(entry)
         }
         other => {
-            walk_value(PI_ULTRA_ROUTE, false, &other, &mut secrets, &mut violation);
+            walk_value(
+                &WALK_RULES,
+                PI_ULTRA_ROUTE,
+                false,
+                &other,
+                &mut secrets,
+                &mut violation,
+                walk_error,
+            );
             None
         }
     };
@@ -310,7 +221,15 @@ fn collect_entries(
     for entry in entries {
         match entry {
             RawJson::Object(fields) => walk_entry(&fields, false, secrets, violation),
-            other => walk_value(PI_ULTRA_ROUTE, false, &other, secrets, violation),
+            other => walk_value(
+                &WALK_RULES,
+                PI_ULTRA_ROUTE,
+                false,
+                &other,
+                secrets,
+                violation,
+                walk_error,
+            ),
         }
     }
 }
@@ -321,7 +240,15 @@ fn collect_extras(
     violation: &mut Option<StageError>,
 ) {
     for (key, value) in extras {
-        walk_value(safe_field_segment(&key), false, &value, secrets, violation);
+        walk_value(
+            &WALK_RULES,
+            safe_field_segment(&key, KNOWN_FIELDS),
+            false,
+            &value,
+            secrets,
+            violation,
+            walk_error,
+        );
     }
 }
 
@@ -329,10 +256,7 @@ fn collect_extras(
 /// when carrying their recorded JSON type: `type` (string `"oauth"`) and
 /// `expires` (numeric millisecond epoch).
 fn is_recorded_entry_metadata(key: &str, value: &RawJson) -> bool {
-    matches!(
-        (key, value),
-        ("type", RawJson::String(_)) | ("expires", RawJson::Scalar(Value::Number(_)))
-    )
+    recorded_entry_metadata(key, value, &["type"])
 }
 
 fn is_recorded_dpop_metadata(key: &str, value: &RawJson) -> bool {
@@ -345,64 +269,24 @@ fn walk_entry(
     out: &mut Vec<(&'static str, Vec<u8>)>,
     violation: &mut Option<StageError>,
 ) {
-    let repeated = repeated_keys(entries);
-    if !repeated.is_empty() {
-        violation.get_or_insert(StageError::DuplicateMember);
-    }
-    for (key, value) in entries {
-        let is_repeated = repeated.contains(key.as_str());
-        if allow_metadata && !is_repeated && is_recorded_entry_metadata(key, value) {
-            continue;
-        }
-        walk_value(
-            safe_field_segment(key),
-            allow_metadata && !is_repeated && key == "dpopKey",
-            value,
-            out,
-            violation,
-        );
-    }
+    walk_members(
+        &WALK_RULES,
+        "",
+        entries,
+        WalkLevel {
+            skip_entry_metadata: allow_metadata,
+            allow_dpop_at_level: allow_metadata,
+        },
+        out,
+        violation,
+        &walk_error,
+    );
 }
 
-fn walk_value(
-    field: &str,
-    allow_dpop_metadata: bool,
-    value: &RawJson,
-    out: &mut Vec<(&'static str, Vec<u8>)>,
-    violation: &mut Option<StageError>,
-) {
-    match value {
-        RawJson::String(text) => {
-            if text.len() < MIN_STAGED_SECRET_BYTES {
-                violation.get_or_insert(StageError::ShortSecret {
-                    field: field.to_owned(),
-                });
-            }
-            out.push((MASK_NAME, text.as_bytes().to_vec()));
-        }
-        RawJson::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                walk_value(&format!("{field}[{index}]"), false, item, out, violation);
-            }
-        }
-        RawJson::Object(entries) => {
-            let repeated = repeated_keys(entries);
-            if !repeated.is_empty() {
-                violation.get_or_insert(StageError::DuplicateMember);
-            }
-            for (key, inner) in entries {
-                let is_repeated = repeated.contains(key.as_str());
-                if allow_dpop_metadata && !is_repeated && is_recorded_dpop_metadata(key, inner) {
-                    continue;
-                }
-                let child = format!("{field}.{}", safe_field_segment(key));
-                walk_value(&child, false, inner, out, violation);
-            }
-        }
-        RawJson::Scalar(_) => {
-            violation.get_or_insert(StageError::NonStringSecret {
-                field: field.to_owned(),
-            });
-        }
-    }
-}
+const WALK_RULES: WalkRules = WalkRules {
+    mask_name: MASK_NAME,
+    known_fields: KNOWN_FIELDS,
+    dpop_metadata: is_recorded_dpop_metadata,
+    entry_metadata: is_recorded_entry_metadata,
+    metadata_container: None,
+};

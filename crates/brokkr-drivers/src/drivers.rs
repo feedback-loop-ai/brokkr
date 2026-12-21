@@ -39,6 +39,7 @@ pub(crate) mod seat_argv;
 pub(crate) mod secret_mask;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod ultra_json;
 pub(crate) mod version_check;
 
 pub(crate) use seat_argv::{ArgvBuilder, SeatArgv};
@@ -130,6 +131,12 @@ pub(crate) enum DriverError {
     MaskedQoder(String),
     #[error("{}", crate::adapters::opencode::TurnError::ConfigWarning)]
     OpencodeConfigWarning,
+    #[error("{}", brokkr_protocol::adapter_data::OPENCODE_ULTRA_BOXING)]
+    OpencodeUltraUnboxed,
+    #[error(transparent)]
+    OpencodeUltraCredential(#[from] crate::drivers::opencode::auth::StageError),
+    #[error(transparent)]
+    OpencodeStagedRefresh(#[from] crate::drivers::secret_mask::StagedRefreshError),
     #[error("opencode version probe's stderr could not be read to EOF")]
     OpencodeVersionStderr,
     #[error("could not capture opencode version probe stderr: {0}")]
@@ -297,6 +304,13 @@ pub(crate) trait HarnessDriver {
     /// Validate seat inputs and construct the outgoing launch plan before
     /// emitting checkpoints, staging files, or spawning any process.
     fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError>;
+
+    /// Authoritative post-probe check of any staged credential, mapped to
+    /// the driver's own typed refusal. Drivers without staged credentials
+    /// accept without reading anything.
+    fn verify_staged(&self, _ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
+        Ok(())
+    }
 
     /// Pre-spawn refusals that run after planning and before spawning any
     /// harness child (including `--version`), so no harness process starts for
@@ -565,7 +579,7 @@ pub(crate) fn invoke_planned_with<D: HarnessDriver>(
         driver.qualifies_rejoin(&plan),
         probe_clean,
     );
-    ctx.secrets.verify_staged().map_err(pi::LaunchError::from)?;
+    driver.verify_staged(ctx)?;
     run.observed_version = observed?;
     driver.execute(plan, ctx, run)
 }

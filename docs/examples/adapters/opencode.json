@@ -32,12 +32,33 @@
     "opencode-glm54": {
       "id": "alibaba-token-plan/glm-5.4",
       "tier": "provisional"
+    },
+    "opencode-gemini4-neon": {
+      "id": "google-ai-plan/gemini-4-neon",
+      "tier": "provisional",
+      "measured": "docs/evidence/adapters/opencode-cli-2-5.md, 12. Google AI Ultra plan (ultra-neon-tool-less, export-ultra-neon-xhigh). The served-model check compares opencode's export info.model and assistant model. Google's third-party pilot ends 2027-01-09."
+    },
+    "opencode-gemini4-carbon": {
+      "id": "google-ai-plan/gemini-4-carbon",
+      "tier": "provisional",
+      "measured": "docs/evidence/adapters/opencode-cli-2-5.md, 12. Google AI Ultra plan (ultra-carbon-tool-less, ultra-pin-with-google-carbon-turn). These aliases require boxed hands. An unboxed seat needs a later, explicit operator grant because native read can reach the refresh token and DPoP private key in OPENCODE_DB. Google's third-party pilot ends 2027-01-09."
+    },
+    "opencode-gemini4-hydrogen": {
+      "id": "google-ai-plan/gemini-4-hydrogen",
+      "tier": "provisional",
+      "measured": "docs/evidence/adapters/opencode-cli-2-5.md, 12. Google AI Ultra plan (ultra-hydrogen-tool-less, ultra2-hydrogen-second-copy-refresh). Each launch copies only the google-ai-plan credential row into a private mode-0600 OPENCODE_DB. OpenCode refreshes the copy in place and retains the refresh token, so the operator's database needs no write-back. Google's third-party pilot ends 2027-01-09."
+    },
+    "opencode-gemini-helium": {
+      "id": "google-ai-plan/gemini-helium",
+      "tier": "provisional",
+      "measured": "docs/evidence/adapters/opencode-cli-2-5.md, Addendum (2026-12-18): google-ai-plan/gemini-helium. Declared under provider.google-ai-plan.models.gemini-helium in the seat's pinned opencode.json; requires boxed hands and serves low, medium, high and xhigh on opencode 2.5.1 and 2.6.4. Google's third-party pilot ends 2027-01-09."
     }
   },
   "judges": [],
   "model_flag": "-m",
   "efforts": [
     "low",
+    "medium",
     "high",
     "xhigh",
     "max"

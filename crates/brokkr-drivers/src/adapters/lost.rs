@@ -30,6 +30,13 @@ pub(super) fn spawned() {
     SPAWNED.with(|spawned| spawned.set(true));
 }
 
+/// Did this invocation spawn a harness yet? Result cleanup uses it so a
+/// pre-spawn refusal (such as a stale pre-existing result file) never
+/// deletes or rewrites a file this attempt did not write.
+pub(super) fn was_spawned() -> bool {
+    SPAWNED.with(Cell::get)
+}
+
 /// Run `probe`, which observes the harness and is not the seat's spawn: a
 /// version probe acts on nothing, so a spawn it made leaves the fact as
 /// it found it, and a refusal after it is still one before the session.
@@ -143,11 +150,16 @@ pub(crate) fn refusal_to_start(
 /// Did the command end by a signal? It then returned no exit status, and
 /// so no result of its own.
 pub(super) fn by_signal(exit_code: i32) -> bool {
-    let signalled = exit_code == SIGNALLED;
+    let signalled = ended_by_signal(exit_code);
     if signalled {
         eprintln!("agent CLI ended by a signal, so no result is sent");
     }
     signalled
+}
+
+/// Whether the command ended by a signal, without reporting it.
+pub(super) fn ended_by_signal(exit_code: i32) -> bool {
+    exit_code == SIGNALLED
 }
 
 /// The command exited 0 and wrote no result file.

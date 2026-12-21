@@ -70,6 +70,16 @@ pub(crate) enum TurnError {
         "opencode reported provider.no-route: model '{model}' is unavailable or {key} is unset"
     )]
     Unavailable { model: String, key: String },
+    #[error(
+        "not_logged_in: opencode reported provider.no-route for '{model}'; run `{sign_in}`",
+        sign_in = crate::drivers::opencode::auth::SIGN_IN
+    )]
+    UltraUnavailable { model: String },
+    #[error(
+        "quota_exhausted: opencode's Google AI Ultra plan allowance or limit was reached{status}",
+        status = .status.map(|code| format!(" (HTTP {code})")).unwrap_or_default()
+    )]
+    UltraQuota { status: Option<u16> },
     #[error("opencode export could not be read for the turn")]
     Export,
     #[error("opencode export could not be spawned for the turn")]
@@ -97,6 +107,8 @@ pub(crate) enum TurnError {
     },
     #[error(transparent)]
     Launch(#[from] LaunchError),
+    #[error(transparent)]
+    StagedRefresh(#[from] crate::drivers::secret_mask::StagedRefreshError),
     #[error(transparent)]
     Spawn(#[from] Unstarted),
     #[error(transparent)]
@@ -248,6 +260,7 @@ pub(crate) fn invoke(
             checkpoint?;
         }
     }
+    ctx.secrets.verify_staged().map_err(TurnError::from)?;
     outcome
 }
 
@@ -347,7 +360,8 @@ fn run_turn(
             }
         },
         |fold| fold.finish.is_some(),
-    )?;
+    );
+    let turn = turn?;
     check_logs(turn.captured.bytes(), plan.boxed)?;
     if let Some(error) = fold.error.take() {
         return refused_row(error, fold.worked, &ctx.secrets.current()).map(TurnOutcome::Refused);
@@ -445,15 +459,23 @@ fn refused_row(
     worked: bool,
     bindings: &[secret::BoundSecret],
 ) -> Result<Invocation, TurnError> {
-    let status = match &error {
-        TurnError::Provider { status, .. } if !worked => status.map(i64::from),
-        TurnError::Unavailable { .. } if !worked => None,
+    let (class, status) = match &error {
+        TurnError::UltraQuota { status } if !worked => {
+            (RefusalClass::RateLimit, status.map(i64::from))
+        }
+        TurnError::Provider { status, .. } if !worked => {
+            let code = status.map(i64::from);
+            let class = if code == Some(429) {
+                RefusalClass::RateLimit
+            } else {
+                RefusalClass::Other
+            };
+            (class, code)
+        }
+        TurnError::Unavailable { .. } | TurnError::UltraUnavailable { .. } if !worked => {
+            (RefusalClass::Other, None)
+        }
         _ => return Err(error),
-    };
-    let class = if status == Some(429) {
-        RefusalClass::RateLimit
-    } else {
-        RefusalClass::Other
     };
     let words = secret::mask_projected(&without_ansi(&error.to_string()), bindings);
     let refusal = PreSessionRefusal::from_parts(class, words, status, None);
@@ -463,9 +485,9 @@ fn refused_row(
 pub(crate) fn check_bindings(
     bindings: &[secret::BoundSecret],
     env: &std::collections::BTreeMap<String, std::ffi::OsString>,
-    key: &str,
+    key: Option<&str>,
 ) -> Result<(), BindingConflict> {
-    refuse_config_bindings("opencode", bindings, env, &["OPENCODE_"], Some(key))
+    refuse_config_bindings("opencode", bindings, env, &["OPENCODE_"], key)
 }
 
 fn answer(fold: Fold, pin: &Pin, bindings: &[secret::BoundSecret]) -> Invocation {
@@ -473,7 +495,7 @@ fn answer(fold: Fold, pin: &Pin, bindings: &[secret::BoundSecret]) -> Invocation
     session_meta.insert("model".into(), Value::from(pin.model.as_str()));
     session_meta.insert("effort".into(), Value::from(pin.effort.as_str()));
     session_meta.insert("num_turns".into(), Value::from(1));
-    session_meta.extend(fold.totals.record());
+    session_meta.extend(fold.totals.record(!pin.is_ultra()));
     session_meta.insert(
         "transcript".into(),
         crate::transcript::Transcript::none().value(),

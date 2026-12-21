@@ -1,6 +1,7 @@
-use std::fs::{self, File};
+use std::fs::{DirBuilder, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::seat::{is_opencode_session_id, OPENCODE_TRANSCRIPT_FILE, TRANSCRIPT_SOURCE_CAP};
@@ -37,14 +38,17 @@ struct OwnedTarget {
 }
 
 impl Store {
-    pub(super) fn cold(durable: Option<&DurableHome>, engine: &Path) -> Result<Self, LaunchError> {
+    pub(crate) fn cold(durable: Option<&DurableHome>, engine: &Path) -> Result<Self, LaunchError> {
         if let Some(durable) = durable {
             let (home, held) = durable.create_store(PREFIX).map_err(LaunchError::Stage)?;
             let lease = lock(&held, ".").map_err(LaunchError::Stage)?;
             return Ok(Self { home, lease });
         }
         let home = engine.join("store");
-        fs::create_dir(&home).map_err(LaunchError::Stage)?;
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&home)
+            .map_err(LaunchError::Stage)?;
         let lease = lock(CWD, &home).map_err(LaunchError::Stage)?;
         Ok(Self { home, lease })
     }
@@ -91,8 +95,15 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn database(&self) -> PathBuf {
+    pub(crate) fn database(&self) -> PathBuf {
         self.home.join(DATABASE)
+    }
+
+    pub(crate) fn create_database(&self) -> io::Result<File> {
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = openat(&self.lease, DATABASE, flags, Mode::from_raw_mode(0o600))?;
+        Ok(File::from(fd))
     }
 
     pub(crate) fn retained_export(&self) -> io::Result<Vec<u8>> {

@@ -755,10 +755,12 @@ fn ultra_skipped_metadata_fields_require_their_recorded_types() {
             .err()
             .unwrap_or_else(|| panic!("{patch} must refuse"));
         if short {
-            assert!(matches!(err, auth::StageError::ShortSecret { field } if field == field_name));
+            assert!(
+                matches!(err, auth::StageError::Walk(auth::SecretWalkError::ShortSecret { field, .. }) if field == field_name)
+            );
         } else {
             assert!(
-                matches!(err, auth::StageError::NonStringSecret { field } if field == field_name)
+                matches!(err, auth::StageError::Walk(auth::SecretWalkError::NonStringSecret { field, .. }) if field == field_name)
             );
         }
     }
@@ -1350,7 +1352,10 @@ fn assert_dup_stage_refuses_cleanly(
         .err()
         .unwrap_or_else(|| panic!("{label}: stage must refuse duplicate JSON member"));
     assert!(
-        matches!(err, auth::StageError::DuplicateMember),
+        matches!(
+            err,
+            auth::StageError::Walk(auth::SecretWalkError::DuplicateMember { .. })
+        ),
         "{label}: expected DuplicateMember, got {err:?}"
     );
     let text = err.to_string();
@@ -1594,7 +1599,7 @@ fn ultra_raw_json_visitor_covers_scalar_shapes_and_non_object_entries() {
             .err()
             .unwrap_or_else(|| panic!("{num_case} must refuse"));
         assert!(
-            matches!(err, auth::StageError::NonStringSecret { ref field } if field == "dpopKey.d"),
+            matches!(err, auth::StageError::Walk(auth::SecretWalkError::NonStringSecret { ref field, .. }) if field == "dpopKey.d"),
             "{num_case}: got {err:?}"
         );
     }

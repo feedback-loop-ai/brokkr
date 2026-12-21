@@ -118,8 +118,32 @@ class ShardRunner(unittest.TestCase):
                 os.kill(pid, 0)
             except ProcessLookupError:
                 return True
+            # An exited child its parent has not reaped is a zombie: the
+            # runner's group proof treats it as ended, and it still answers
+            # the null signal. Linux names its state; elsewhere stay on it.
+            if sys.platform == "linux" and self.runner.exited(Path(f"/proc/{pid}")):
+                return True
             time.sleep(0.02)
         return False
+
+    def test_a_zombie_child_counts_as_killed(self):
+        if sys.platform != "linux":
+            self.skipTest("a zombie is named by /proc only on Linux")
+        child = subprocess.Popen(["/bin/true"])
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                stat = Path(f"/proc/{child.pid}/stat").read_text(
+                    encoding="utf-8", errors="replace")
+                fields = stat[stat.rfind(")") + 1:].split()
+                if fields and fields[0] in ("Z", "X"):
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("the child did not become a zombie")
+            self.assertTrue(self.killed_after(child.pid, timeout=0.2))
+        finally:
+            child.wait()
 
     def test_a_deps_binary_past_the_bound_is_named_ended_and_recorded(self):
         self.assert_past_the_bound_is_named_ended_and_recorded("target/debug/deps")

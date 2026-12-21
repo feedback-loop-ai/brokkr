@@ -641,3 +641,23 @@ shell grant) is not among the six. The questions as the lab put them:
 10. **Code Mode.** With MCP servers present and `execute` allowed, the model reaches MCP tools and
     `fetch` through JavaScript. *Recommended:* deny `execute` at every office (the allow-list does),
     and offer MCP tools only by explicit name.
+
+## Addendum (2026-12-18): `google-ai-plan/gemini-helium` on opencode 2.5.1 and 2.6.4
+
+Measured live on opencode `2.5.1` and `2.6.4` on 2026-12-18 using the same private-store Ultra
+staging shape (single `credential` row copied for `integration_id = 'google-ai-plan'`):
+
+- **Catalog status**: `gemini-helium` is not in opencode 2.5.1 or 2.6.4's built-in
+  `google-ai-plan` catalog.
+- **Pinned model declaration**: declaring `provider.google-ai-plan.models.gemini-helium` in the
+  seat's pinned `opencode.json` (`id: "gemini-helium"`, `name: "Gemini Helium"`,
+  `limit: {"context": 1000000, "output": 65536}`, and `variants` mapping `low`, `medium`, `high`,
+  and `xhigh` to `{"thinkingLevel": "<effort>"}`) serves live cleanly on both `2.5.1` and `2.6.4`.
+- **Wire capture**: confirmed `POST /interactions:createPerUserQuota` with `"model": "gemini-helium"`
+  and `"generation_config": {"max_output_tokens": 65536, "thinking_level": "<effort>"}` for all
+  four efforts (`low`, `medium`, `high`, `xhigh`).
+- **Unsupported effort refusal**: `max` is refused before any upstream request with
+  `provider.no-route`: `"Variant unavailable for google-ai-plan/gemini-helium: max"`.
+- **Session export**: `opencode session export` reports both `info.model` and each assistant
+  message's `model` as `{"id": "gemini-helium", "providerID": "google-ai-plan", "variant": "<effort>"}`
+  with `"cost": 0`.

@@ -16,7 +16,7 @@ use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -49,6 +49,10 @@ pub(crate) enum StagedRead {
 
 /// Parses `(mask_name, secret_bytes)` entries from raw credential-file bytes.
 pub(crate) type SecretReader = fn(&[u8]) -> StagedRead;
+
+/// Reads a staged SQLite credential store through its own path so committed
+/// WAL frames are observed and one read never parses a torn byte copy.
+pub(crate) type StagedPathReader = fn(&Path) -> StagedRead;
 
 /// Why reading a watched staged credential file refused the turn. Names only
 /// the staged path and violation kind, never any file bytes.
@@ -105,16 +109,43 @@ enum RefreshMode {
     Final,
 }
 
-struct StagedCredential {
-    path: PathBuf,
+struct StagedFile {
     last_digest: [u8; 32],
     parsed_digests: HashSet<[u8; 32]>,
-    seen: HashSet<[u8; 32]>,
     /// Longest unparseable snapshot seen since the last accepted version when
     /// every snapshot in the window is a byte prefix of it; `None` outside a
     /// stale window. Bounded by [`MAX_STAGED_REFRESH_BYTES`].
     stale_prefix: Option<Vec<u8>>,
     reader: SecretReader,
+}
+
+/// Identity carried by one staged SQLite database: the file it was created
+/// as, the random generation stamped into its header, and its last observed
+/// SQLite change counter. A replacement file, a replayed older snapshot or a
+/// tampered template with a different generation disagrees with this and
+/// latches a refusal instead of publishing under a stale mask.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DatabaseIdentity {
+    file_id: u128,
+    generation: [u8; 8],
+    change_counter: u32,
+}
+
+struct DatabaseWatch {
+    reader: StagedPathReader,
+    identity: Option<DatabaseIdentity>,
+    last_counter: u32,
+}
+
+enum StagedSource {
+    File(StagedFile),
+    Database(DatabaseWatch),
+}
+
+struct StagedCredential {
+    path: PathBuf,
+    seen: HashSet<[u8; 32]>,
+    source: StagedSource,
 }
 
 struct MaskState {
@@ -126,6 +157,7 @@ struct MaskState {
 
 struct MaskInner {
     has_staged: Cell<bool>,
+    ever_staged: Cell<bool>,
     state: RefCell<MaskState>,
 }
 
@@ -148,6 +180,7 @@ impl AttemptSecrets {
         Self {
             inner: Rc::new(MaskInner {
                 has_staged: Cell::new(false),
+                ever_staged: Cell::new(false),
                 state: RefCell::new(MaskState {
                     bindings,
                     staged: None,
@@ -165,19 +198,68 @@ impl AttemptSecrets {
         initial: Vec<(&'static str, Vec<u8>)>,
         reader: SecretReader,
     ) {
+        self.watch(
+            path,
+            initial,
+            StagedSource::File(StagedFile {
+                last_digest,
+                parsed_digests: HashSet::from([last_digest]),
+                stale_prefix: None,
+                reader,
+            }),
+        );
+    }
+
+    /// Watch a staged SQLite credential database. Its reader opens the
+    /// database path read-only, so each live check sees every committed WAL
+    /// change and an unreadable or malformed credential latches a refusal
+    /// before any row is published under a stale mask.
+    pub(crate) fn watch_staged_database(
+        &self,
+        path: PathBuf,
+        initial: Vec<(&'static str, Vec<u8>)>,
+        reader: StagedPathReader,
+    ) {
+        // A staged database whose header identity cannot be read is refused
+        // immediately rather than watched with its identity check omitted.
+        let identity = match read_database_identity(&path) {
+            Ok(Some(identity)) => Some(identity),
+            Ok(None) | Err(_) => None,
+        };
+        let last_counter = identity.map_or(0, |identity| identity.change_counter);
+        let unreadable = identity.is_none();
+        self.watch(
+            path.clone(),
+            initial,
+            StagedSource::Database(DatabaseWatch {
+                reader,
+                identity,
+                last_counter,
+            }),
+        );
+        if unreadable {
+            self.inner
+                .state
+                .borrow_mut()
+                .violation
+                .get_or_insert(StagedRefreshError::InvalidContent { path });
+        }
+    }
+
+    fn watch(&self, path: PathBuf, initial: Vec<(&'static str, Vec<u8>)>, source: StagedSource) {
         let mut state = self.inner.state.borrow_mut();
         let mut seen = HashSet::new();
         append_unseen(&mut state.bindings, &mut seen, initial);
-        state.staged = Some(StagedCredential {
-            path,
-            last_digest,
-            parsed_digests: HashSet::from([last_digest]),
-            seen,
-            stale_prefix: None,
-            reader,
-        });
+        state.staged = Some(StagedCredential { path, seen, source });
         state.stale = false;
         self.inner.has_staged.set(true);
+        self.inner.ever_staged.set(true);
+    }
+
+    /// Whether this attempt ever watched a staged credential, including after
+    /// the private stage directory and its watch were dropped.
+    pub(crate) fn ever_staged(&self) -> bool {
+        self.inner.ever_staged.get()
     }
 
     /// Re-read the watched staged credential file while a child runs if its
@@ -201,60 +283,16 @@ impl AttemptSecrets {
             staged,
             stale,
             violation,
+            ..
         } = &mut *state;
         let staged = staged.as_mut().expect("has_staged implies staged");
-        let raw = match read_bounded_regular(&staged.path, MAX_STAGED_REFRESH_BYTES) {
-            Ok(raw) => raw,
-            Err(err) => {
-                violation.get_or_insert(err);
-                return;
+        let StagedCredential { path, seen, source } = staged;
+        match source {
+            StagedSource::File(file) => {
+                refresh_file(path, seen, file, bindings, stale, violation, mode);
             }
-        };
-        let digest = sha256(&raw);
-        if digest == staged.last_digest && !*stale {
-            return;
-        }
-        if staged.parsed_digests.contains(&digest) {
-            violation.get_or_insert(StagedRefreshError::Reverted {
-                path: staged.path.clone(),
-            });
-            return;
-        }
-        match (staged.reader)(&raw) {
-            StagedRead::Valid(entries) => {
-                append_unseen(bindings, &mut staged.seen, entries);
-                if staged
-                    .stale_prefix
-                    .as_deref()
-                    .is_some_and(|prefix| !raw.starts_with(prefix))
-                {
-                    *stale = true;
-                    violation.get_or_insert(StagedRefreshError::InvalidContent {
-                        path: staged.path.clone(),
-                    });
-                    return;
-                }
-                staged.parsed_digests.insert(digest);
-                staged.last_digest = digest;
-                *stale = false;
-                staged.stale_prefix = None;
-            }
-            StagedRead::Invalid { secrets } => {
-                append_unseen(bindings, &mut staged.seen, secrets);
-                *stale = true;
-                violation.get_or_insert(StagedRefreshError::InvalidContent {
-                    path: staged.path.clone(),
-                });
-            }
-            StagedRead::Unparseable => {
-                *stale = true;
-                if matches!(mode, RefreshMode::Final) {
-                    violation.get_or_insert(StagedRefreshError::InvalidContent {
-                        path: staged.path.clone(),
-                    });
-                } else {
-                    record_unparseable(staged, raw, violation);
-                }
+            StagedSource::Database(watch) => {
+                refresh_database(path, watch, seen, bindings, violation);
             }
         }
     }
@@ -328,29 +366,176 @@ impl AttemptSecrets {
     }
 }
 
+fn refresh_file(
+    path: &Path,
+    seen: &mut HashSet<[u8; 32]>,
+    file: &mut StagedFile,
+    bindings: &mut Vec<BoundSecret>,
+    stale: &mut bool,
+    violation: &mut Option<StagedRefreshError>,
+    mode: RefreshMode,
+) {
+    let raw = match read_bounded_regular(path, MAX_STAGED_REFRESH_BYTES) {
+        Ok(raw) => raw,
+        Err(err) => {
+            violation.get_or_insert(err);
+            return;
+        }
+    };
+    let digest = sha256(&raw);
+    if digest == file.last_digest && !*stale {
+        return;
+    }
+    if file.parsed_digests.contains(&digest) {
+        violation.get_or_insert(StagedRefreshError::Reverted {
+            path: path.to_path_buf(),
+        });
+        return;
+    }
+    match (file.reader)(&raw) {
+        StagedRead::Valid(entries) => {
+            append_unseen(bindings, seen, entries);
+            if file
+                .stale_prefix
+                .as_deref()
+                .is_some_and(|prefix| !raw.starts_with(prefix))
+            {
+                *stale = true;
+                violation.get_or_insert(StagedRefreshError::InvalidContent {
+                    path: path.to_path_buf(),
+                });
+                return;
+            }
+            file.parsed_digests.insert(digest);
+            file.last_digest = digest;
+            *stale = false;
+            file.stale_prefix = None;
+        }
+        StagedRead::Invalid { secrets } => {
+            append_unseen(bindings, seen, secrets);
+            *stale = true;
+            violation.get_or_insert(StagedRefreshError::InvalidContent {
+                path: path.to_path_buf(),
+            });
+        }
+        StagedRead::Unparseable => {
+            *stale = true;
+            if matches!(mode, RefreshMode::Final) {
+                violation.get_or_insert(StagedRefreshError::InvalidContent {
+                    path: path.to_path_buf(),
+                });
+            } else {
+                record_unparseable(path, file, raw, violation);
+            }
+        }
+    }
+}
+
+fn refresh_database(
+    path: &Path,
+    watch: &mut DatabaseWatch,
+    seen: &mut HashSet<[u8; 32]>,
+    bindings: &mut Vec<BoundSecret>,
+    violation: &mut Option<StagedRefreshError>,
+) {
+    let replaced = match (watch.identity, read_database_identity(path)) {
+        (Some(initial), Ok(Some(current)))
+            if current.file_id == initial.file_id
+                && current.generation == initial.generation
+                && current.change_counter >= watch.last_counter =>
+        {
+            watch.last_counter = current.change_counter;
+            false
+        }
+        _ => true,
+    };
+    if replaced {
+        violation.get_or_insert(StagedRefreshError::InvalidContent {
+            path: path.to_path_buf(),
+        });
+    }
+    match (watch.reader)(path) {
+        StagedRead::Valid(entries) => {
+            // The staged credential history is append-only, so a valid read
+            // that drops a previously learned credential means the store was
+            // replaced or truncated between two observations: refuse instead
+            // of publishing under a mask that lost the dropped version.
+            let dropped = seen
+                .iter()
+                .any(|known| !entries.iter().any(|(_, bytes)| sha256(bytes) == *known));
+            if dropped {
+                violation.get_or_insert(StagedRefreshError::InvalidContent {
+                    path: path.to_path_buf(),
+                });
+            }
+            append_unseen(bindings, seen, entries);
+        }
+        StagedRead::Invalid { secrets } => {
+            append_unseen(bindings, seen, secrets);
+            violation.get_or_insert(StagedRefreshError::InvalidContent {
+                path: path.to_path_buf(),
+            });
+        }
+        StagedRead::Unparseable => {
+            violation.get_or_insert(StagedRefreshError::InvalidContent {
+                path: path.to_path_buf(),
+            });
+        }
+    }
+}
+
 /// Track one unparseable mid-turn snapshot as a candidate prefix of the
 /// recovering valid version. Snapshots that extend the recorded one replace
 /// it; a snapshot already prefixing it changes nothing. Two incompatible
 /// snapshots cannot both prefix any later version, so that latches a refusal.
 fn record_unparseable(
-    staged: &mut StagedCredential,
+    path: &Path,
+    file: &mut StagedFile,
     raw: Vec<u8>,
     violation: &mut Option<StagedRefreshError>,
 ) {
-    let replace = match staged.stale_prefix.as_deref() {
+    let replace = match file.stale_prefix.as_deref() {
         None => true,
         Some(prefix) if raw.starts_with(prefix) => true,
         Some(prefix) if prefix.starts_with(&raw) => false,
         Some(_) => {
             violation.get_or_insert(StagedRefreshError::InvalidContent {
-                path: staged.path.clone(),
+                path: path.to_path_buf(),
             });
             return;
         }
     };
     if replace {
-        staged.stale_prefix = Some(raw);
+        file.stale_prefix = Some(raw);
     }
+}
+
+fn read_database_identity(path: &Path) -> io::Result<Option<DatabaseIdentity>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    let mut header = [0_u8; 100];
+    let mut read = 0;
+    while read < header.len() {
+        let count = file.read(&mut header[read..])?;
+        if count == 0 {
+            break;
+        }
+        read += count;
+    }
+    if read < header.len() || !header.starts_with(b"SQLite format 3\0") {
+        return Ok(None);
+    }
+    let mut generation = [0_u8; 8];
+    generation[..4].copy_from_slice(&header[60..64]);
+    generation[4..].copy_from_slice(&header[68..72]);
+    Ok(Some(DatabaseIdentity {
+        file_id: (u128::from(meta.dev()) << 64) | u128::from(meta.ino()),
+        generation,
+        change_counter: u32::from_be_bytes(header[24..28].try_into().expect("four bytes")),
+    }))
 }
 
 fn read_bounded_regular(path: &Path, limit: usize) -> Result<Vec<u8>, StagedRefreshError> {

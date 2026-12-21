@@ -6,7 +6,9 @@ use std::fs;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
+use brokkr_protocol::adapter_data::{
+    AdapterKind, KEPT_SESSION_HOME, OPENCODE_ULTRA_BOXING, OPENCODE_ULTRA_ROUTE,
+};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::{ser::SerializeMap, Deserialize, Serialize};
 use thiserror::Error;
@@ -33,15 +35,28 @@ pub(crate) const REJOIN: Rule = Rule::kept(
 pub(crate) const GRANTS_FLAG: &str = "--brokkr-bash-globs";
 const CATALOG: &[u8] = include_bytes!("catalog-pin.json");
 const STANDARD_EFFORTS: &[&str] = &["low", "high", "max"];
+const ULTRA_FOUR_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+const ULTRA_CARBON_EFFORTS: &[&str] = &["low", "medium", "high"];
+const HELIUM_MODEL_ID: &str = "gemini-helium";
 const MODEL_EFFORTS: &[(&str, &[&str])] = &[
     ("deepseek/deepseek-flash", STANDARD_EFFORTS),
     ("deepseek/deepseek-v4-pro", STANDARD_EFFORTS),
     ("alibaba-token-plan/qwen4-max", &["low", "high", "xhigh"]),
     ("alibaba-token-plan/glm-5.4", STANDARD_EFFORTS),
+    ("google-ai-plan/gemini-4-neon", ULTRA_FOUR_EFFORTS),
+    ("google-ai-plan/gemini-4-carbon", ULTRA_CARBON_EFFORTS),
+    ("google-ai-plan/gemini-4-hydrogen", ULTRA_FOUR_EFFORTS),
+    ("google-ai-plan/gemini-helium", ULTRA_FOUR_EFFORTS),
 ];
 
 #[derive(Debug, Error)]
 pub(crate) enum LaunchError {
+    #[error("{OPENCODE_ULTRA_BOXING}")]
+    UltraUnboxed,
+    #[error(transparent)]
+    UltraCredential(#[from] super::auth::StageError),
+    #[error(transparent)]
+    StageRoot(#[from] mcp::StageRootError),
     #[error("opencode cannot rejoin with boxed hands")]
     BoxedResume,
     #[error("opencode cannot rejoin: the owned session store address differs")]
@@ -58,10 +73,10 @@ pub(crate) enum LaunchError {
     RootKind(#[from] brokkr_protocol::InvalidDeclaredRootSessionKind),
     #[error("opencode needs an explicit -m provider/model and --variant effort")]
     MissingPin,
-    #[error("opencode model '{0}' is outside the pinned catalog")]
-    Model(String),
-    #[error("opencode model '{model}' does not offer effort '{effort}'")]
-    Effort { model: String, effort: String },
+    #[error("opencode model is outside the pinned catalog")]
+    Model,
+    #[error("opencode model '{model}' does not offer the requested effort")]
+    Effort { model: String },
     #[error("opencode does not admit these seat arguments: {0}")]
     Options(String),
     #[error("opencode does not admit the bash grant '{0}'")]
@@ -84,8 +99,16 @@ pub(crate) enum LaunchError {
 
 #[derive(Deserialize)]
 struct CatalogProvider {
-    api: String,
-    env: [String; 1],
+    #[serde(default)]
+    api: Option<String>,
+    #[serde(default)]
+    env: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum PinAuth {
+    ApiKey { key: String, base_url: String },
+    GoogleAiPlan,
 }
 
 #[derive(Debug)]
@@ -94,8 +117,7 @@ pub(crate) struct Pin {
     pub(crate) effort: String,
     pub(crate) provider: String,
     pub(crate) model_id: String,
-    pub(crate) key: String,
-    base_url: String,
+    pub(crate) auth: PinAuth,
 }
 
 impl Pin {
@@ -106,29 +128,48 @@ impl Pin {
     }
 
     pub(crate) fn new(model: &str, effort: &str) -> Result<Self, LaunchError> {
+        Self::new_in(model, effort, CATALOG)
+    }
+
+    fn new_in(model: &str, effort: &str, catalog: &[u8]) -> Result<Self, LaunchError> {
         let ((_, efforts), (provider, model_id)) = MODEL_EFFORTS
             .iter()
             .find(|(id, _)| *id == model)
             .zip(model.split_once('/'))
-            .ok_or(LaunchError::Model(model.into()))?;
+            .ok_or(LaunchError::Model)?;
         if !efforts.contains(&effort) {
             return Err(LaunchError::Effort {
                 model: model.into(),
-                effort: effort.into(),
             });
         }
-        let mut catalog: HashMap<String, CatalogProvider> = serde_json::from_slice(CATALOG)?;
-        let CatalogProvider { api, env: [key] } = catalog
-            .remove(provider)
-            .ok_or(LaunchError::Model(model.into()))?;
+        let auth = if provider == OPENCODE_ULTRA_ROUTE {
+            PinAuth::GoogleAiPlan
+        } else {
+            let mut catalog: HashMap<String, CatalogProvider> = serde_json::from_slice(catalog)?;
+            let CatalogProvider { api, mut env } =
+                catalog.remove(provider).ok_or(LaunchError::Model)?;
+            let base_url = api.ok_or(LaunchError::Model)?;
+            let key = env.pop().ok_or(LaunchError::Model)?;
+            PinAuth::ApiKey { key, base_url }
+        };
         Ok(Self {
             model: model.into(),
             effort: effort.into(),
             provider: provider.into(),
             model_id: model_id.into(),
-            key,
-            base_url: api,
+            auth,
         })
+    }
+
+    pub(crate) fn is_ultra(&self) -> bool {
+        matches!(self.auth, PinAuth::GoogleAiPlan)
+    }
+
+    pub(crate) fn key(&self) -> Option<&str> {
+        match &self.auth {
+            PinAuth::ApiKey { key, .. } => Some(key.as_str()),
+            PinAuth::GoogleAiPlan => None,
+        }
     }
 }
 
@@ -218,7 +259,10 @@ enum Hands<'a> {
 
 #[derive(Serialize)]
 struct Provider<'a> {
-    options: ProviderOptions<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<ProviderOptions<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<BTreeMap<&'static str, DeclaredModel>>,
 }
 
 #[derive(Serialize)]
@@ -228,8 +272,56 @@ struct ProviderOptions<'a> {
 }
 
 #[derive(Serialize)]
+struct DeclaredModel {
+    id: &'static str,
+    name: &'static str,
+    limit: ModelLimit,
+    variants: BTreeMap<&'static str, ModelVariant>,
+}
+
+#[derive(Serialize)]
+struct ModelLimit {
+    context: u64,
+    output: u64,
+}
+
+#[derive(Serialize)]
+struct ModelVariant {
+    #[serde(rename = "thinkingLevel")]
+    thinking_level: &'static str,
+}
+
+fn helium_provider<'a>() -> Provider<'a> {
+    let variants = ULTRA_FOUR_EFFORTS
+        .iter()
+        .map(|&level| {
+            (
+                level,
+                ModelVariant {
+                    thinking_level: level,
+                },
+            )
+        })
+        .collect();
+    let model = DeclaredModel {
+        id: HELIUM_MODEL_ID,
+        name: "Gemini Helium",
+        limit: ModelLimit {
+            context: 1_000_000,
+            output: 65_536,
+        },
+        variants,
+    };
+    Provider {
+        options: None,
+        models: Some(BTreeMap::from([(HELIUM_MODEL_ID, model)])),
+    }
+}
+
+#[derive(Serialize)]
 struct Config<'a> {
     enabled_providers: [&'a str; 1],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     provider: BTreeMap<&'a str, Provider<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     instructions: Option<[&'a Path; 1]>,
@@ -278,16 +370,25 @@ impl<'a> Config<'a> {
                 (permission, Some(BTreeMap::from([(SERVER_NAME, server)])))
             }
         };
+        let mut provider = BTreeMap::new();
+        match &pin.auth {
+            PinAuth::ApiKey { base_url, .. } => {
+                provider.insert(
+                    pin.provider.as_str(),
+                    Provider {
+                        options: Some(ProviderOptions { base_url }),
+                        models: None,
+                    },
+                );
+            }
+            PinAuth::GoogleAiPlan if pin.model_id == HELIUM_MODEL_ID => {
+                provider.insert(pin.provider.as_str(), helium_provider());
+            }
+            PinAuth::GoogleAiPlan => {}
+        }
         Self {
             enabled_providers: [&pin.provider],
-            provider: BTreeMap::from([(
-                pin.provider.as_str(),
-                Provider {
-                    options: ProviderOptions {
-                        base_url: &pin.base_url,
-                    },
-                },
-            )]),
+            provider,
             instructions: instructions.map(|path| [path]),
             permission,
             mcp,
@@ -311,6 +412,35 @@ pub(crate) struct Plan {
     pub(crate) argv: Vec<String>,
     pub(crate) pin: Pin,
     pub(crate) boxed: bool,
+    watched_secrets: Option<crate::drivers::secret_mask::AttemptSecrets>,
+}
+
+fn check_boxed_constraints(pin: &Pin, boxed: bool, has_session: bool) -> Result<(), LaunchError> {
+    if pin.is_ultra() && !boxed {
+        return Err(LaunchError::UltraUnboxed);
+    }
+    if boxed && has_session {
+        return Err(LaunchError::BoxedResume);
+    }
+    Ok(())
+}
+
+fn stage_ultra_secrets(
+    ctx: &LaunchContext<'_>,
+    pin: &Pin,
+    store: &Store,
+    engine_path: &Path,
+) -> Result<Option<crate::drivers::secret_mask::AttemptSecrets>, LaunchError> {
+    if !pin.is_ultra() {
+        return Ok(None);
+    }
+    let secrets = super::auth::stage(store, engine_path)?;
+    ctx.secrets.watch_staged_database(
+        store.database(),
+        secrets,
+        super::auth::read_refreshed_secrets,
+    );
+    Ok(Some(ctx.secrets.clone()))
 }
 
 impl Plan {
@@ -319,19 +449,18 @@ impl Plan {
         let pin = Pin::read(ctx)?;
         let (hands, isolated) = planned_hands(ctx)?;
         let boxed = matches!(hands, Hands::Boxed(_));
-        if boxed && ctx.session.is_some() {
-            return Err(LaunchError::BoxedResume);
-        }
+        check_boxed_constraints(&pin, boxed, ctx.session.is_some())?;
         let (declared, durable) = declared_home(ctx, boxed)?;
         let standing = REJOIN.assess(ctx.input, declared, isolated, durable.as_ref())?;
         let qualify = standing.is_ok();
         let directory = working_directory(ctx.workdir).map_err(LaunchError::Stage)?;
-        let engine = stage(ctx).map_err(LaunchError::Stage)?;
+        let engine = stage(ctx, pin.is_ultra())?;
         let StoreChoice {
             offered,
             store,
             decline,
         } = choose_store(ctx, &directory, engine.path(), durable.as_ref(), standing)?;
+        let watched_secrets = stage_ultra_secrets(ctx, &pin, &store, engine.path())?;
         let mut env = configured_environment(engine.path(), &directory, &pin, hands, &store)?;
         if mcp::sealed_container(ctx.input).is_some() {
             let (key, value) = crate::hands::environment::seat_git_environment_for(&directory);
@@ -354,6 +483,7 @@ impl Plan {
             argv,
             pin,
             boxed,
+            watched_secrets,
         })
     }
 
@@ -375,6 +505,14 @@ impl Plan {
         self.session = cold_session();
         self.argv = argv(bin, &self.pin, &self.session);
         Ok(())
+    }
+}
+
+impl Drop for Plan {
+    fn drop(&mut self) {
+        if let Some(secrets) = &self.watched_secrets {
+            secrets.unwatch_staged();
+        }
     }
 }
 
@@ -486,20 +624,21 @@ fn check_composition(
     // Opaque composition keeps the verified authored and fragment argv
     // intact. opencode_composition_keeps_the_verified_argv binds that invariant.
     if !composed.managed.is_empty() {
-        return Err(LaunchError::Options(
-            [composed.extra, composed.managed].concat().join(" "),
-        ));
+        return Err(LaunchError::Options(options_diagnostic(
+            &[composed.extra, composed.managed].concat(),
+        )));
     }
     Ok(mcp::isolated(provider, edge, extra, ctx.session.is_some())?)
 }
 
 fn child_environment(
     fixed: BTreeMap<&str, OsString>,
-    key: &str,
+    key: Option<&str>,
     read: impl Fn(&str) -> Option<OsString>,
 ) -> BTreeMap<String, OsString> {
-    let extra = ["PATH", "LANG", "LC_ALL", key]
+    let extra = ["PATH", "LANG", "LC_ALL"]
         .into_iter()
+        .chain(key)
         .filter_map(|name| read(name).map(|value| (name, value)));
     fixed
         .into_iter()
@@ -508,11 +647,48 @@ fn child_environment(
         .collect()
 }
 
+/// Name the refused options without echoing any flag value: a duplicate
+/// `--variant` (or any other unadmitted option) can carry a secret, and this
+/// refusal runs before credential staging so no mask knows it.
+fn options_diagnostic(extra: &[String]) -> String {
+    let mut flags = Vec::new();
+    let mut at = 0;
+    while at < extra.len() {
+        let token = &extra[at];
+        if matches!(token.as_str(), "-m" | "--variant" | GRANTS_FLAG) {
+            flags.push(token.as_str());
+            at += 2;
+            continue;
+        }
+        if let Some(flag) = option_flag(token) {
+            flags.push(flag);
+        }
+        at += 1;
+    }
+    if flags.is_empty() {
+        "unadmitted seat arguments".to_owned()
+    } else {
+        flags.join(" ")
+    }
+}
+
+/// Name only the flag itself: a joined short option like `-mVALUE` carries
+/// its value after the flag character, which must never enter a diagnostic.
+fn option_flag(token: &str) -> Option<&str> {
+    let rest = token.strip_prefix('-')?;
+    if let Some(long) = rest.strip_prefix('-') {
+        let flag = long.split_once('=').map_or(long, |(flag, _)| flag);
+        return (!flag.is_empty()).then_some(&token[..2 + flag.len()]);
+    }
+    let short = rest.chars().next()?;
+    Some(&token[..1 + short.len_utf8()])
+}
+
 fn bash_grants(extra: &[String]) -> Result<Vec<&str>, LaunchError> {
     let raw = match extra {
         [] => return Ok(Vec::new()),
         [flag, raw] if flag == GRANTS_FLAG => raw,
-        _ => return Err(LaunchError::Options(extra.join(" "))),
+        _ => return Err(LaunchError::Options(options_diagnostic(extra))),
     };
     raw.split(',')
         .map(|glob| {
@@ -565,8 +741,22 @@ fn working_directory(workdir: &str) -> std::io::Result<PathBuf> {
     }
 }
 
+enum EngineRoot {
+    Standard(tempfile::TempDir),
+    Ultra(mcp::UltraStageDir),
+}
+
+impl EngineRoot {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Standard(dir) => dir.path(),
+            Self::Ultra(dir) => dir.path(),
+        }
+    }
+}
+
 struct EngineHome {
-    root: tempfile::TempDir,
+    root: EngineRoot,
     config: fs::File,
 }
 
@@ -585,10 +775,24 @@ impl Drop for EngineHome {
     }
 }
 
-fn stage(ctx: &LaunchContext<'_>) -> Result<EngineHome, std::io::Error> {
+fn stage(ctx: &LaunchContext<'_>, ultra: bool) -> Result<EngineHome, LaunchError> {
+    let root = if ultra {
+        EngineRoot::Ultra(mcp::create_ultra_stage_dir(
+            ctx.workdir,
+            ctx.input,
+            "brokkr-opencode-",
+        )?)
+    } else {
+        let base = mcp::host_config_root(ctx.workdir, ctx.input).map_err(LaunchError::Stage)?;
+        EngineRoot::Standard(
+            mcp::private_config_dir(&base, "brokkr-opencode-").map_err(LaunchError::Stage)?,
+        )
+    };
+    populate_engine_home(root).map_err(LaunchError::Stage)
+}
+
+fn populate_engine_home(root: EngineRoot) -> Result<EngineHome, std::io::Error> {
     use std::io::Write;
-    let root = mcp::host_config_root(ctx.workdir, ctx.input)?;
-    let root = mcp::private_config_dir(&root, "brokkr-opencode-")?;
     for name in ["config/opencode", "data", "cache", "state", "tmp"] {
         fs::create_dir_all(root.path().join(name))?;
     }
@@ -620,7 +824,7 @@ fn configured_environment(
     );
     let mut env = environment(engine, &config)?;
     env.insert("OPENCODE_DB", store.database().into());
-    Ok(child_environment(env, &pin.key, |name| {
+    Ok(child_environment(env, pin.key(), |name| {
         std::env::var_os(name)
     }))
 }

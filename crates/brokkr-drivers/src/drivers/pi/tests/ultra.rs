@@ -1325,7 +1325,8 @@ fn ultra_staging_refuses_short_secret_fields_and_preserves_non_secret_fields() {
         let Err(err) = auth::stage(&ultra_stage) else {
             panic!("expected short secret refusal for {expected_field}");
         };
-        let auth::StageError::ShortSecret { ref field } = err else {
+        let auth::StageError::Walk(auth::SecretWalkError::ShortSecret { ref field, .. }) = err
+        else {
             panic!("expected ShortSecret for {expected_field}, got {err:?}");
         };
         assert_eq!(field, expected_field);
@@ -1377,7 +1378,7 @@ fn ultra_dpop_key_metadata_is_skipped_only_at_the_recorded_depth() {
         write_ultra_auth(&fx.op_agent, &short.to_string());
         assert!(matches!(
             auth::stage(&test_ultra_stage_dir(tempfile::tempdir().unwrap().path())),
-            Err(auth::StageError::ShortSecret { field }) if field == format!("dpopKey.d.{key}")
+            Err(auth::StageError::Walk(auth::SecretWalkError::ShortSecret { field, .. })) if field == format!("dpopKey.d.{key}")
         ));
     }
 }
@@ -1725,7 +1726,7 @@ fn ultra_secret_walk_covers_arrays_and_refuses_non_string_secrets() {
         .expect("short string inside array must refuse");
     let text = err.to_string();
     assert!(
-        matches!(err, auth::StageError::ShortSecret { ref field } if field == "dpopKey.d[0]"),
+        matches!(err, auth::StageError::Walk(auth::SecretWalkError::ShortSecret { ref field, .. }) if field == "dpopKey.d[0]"),
         "expected ShortSecret on dpopKey.d[0], got: {err:?}"
     );
     assert!(text.contains("dpopKey.d[0]"), "{text}");
@@ -1757,7 +1758,7 @@ fn ultra_secret_walk_covers_arrays_and_refuses_non_string_secrets() {
             .unwrap_or_else(|| panic!("{case_name} must refuse"));
         let text = err.to_string();
         assert!(
-            matches!(err, auth::StageError::NonStringSecret { ref field } if field == expected_field),
+            matches!(err, auth::StageError::Walk(auth::SecretWalkError::NonStringSecret { ref field, .. }) if field == expected_field),
             "{case_name}: expected NonStringSecret on {expected_field}, got: {err:?}"
         );
         assert!(text.contains(expected_field), "{case_name}: {text}");

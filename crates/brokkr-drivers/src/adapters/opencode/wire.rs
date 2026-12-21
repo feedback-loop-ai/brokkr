@@ -124,7 +124,7 @@ impl Usage {
         self.cost += step.cost;
     }
 
-    pub(super) fn record(&self) -> Map<String, Value> {
+    pub(super) fn record(&self, report_cost: bool) -> Map<String, Value> {
         let tokens = &self.tokens;
         // The journal represents token counts as integers. Round only the
         // final sums, never the individual usage samples.
@@ -153,10 +153,29 @@ impl Usage {
         );
         // seat-record v9 requires total_cost_usd > 0 when present, so a zero
         // or non-positive report stays absent.
-        if self.cost.is_finite() && self.cost > 0.0 {
+        if report_cost && self.cost.is_finite() && self.cost > 0.0 {
             record.insert("total_cost_usd".into(), Value::from(self.cost));
         }
         record
+    }
+}
+
+const ULTRA_LIMITING_TEXT: &str = "Google is limiting requests right now";
+const ULTRA_UNAVAILABLE_PLAN_TEXT: &str = "isn't available on the";
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProviderMessage {
+    Text(String),
+    Other(serde::de::IgnoredAny),
+}
+
+impl ProviderMessage {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Other(_) => None,
+        }
     }
 }
 
@@ -164,18 +183,35 @@ impl Usage {
 pub(super) struct ProviderError {
     #[serde(rename = "type")]
     name: String,
-    // Messages and response bodies can echo parts of credentials.
-    #[serde(rename = "message")]
-    _message: serde::de::IgnoredAny,
+    // Messages and response bodies can echo parts of credentials, so the text
+    // is inspected only for fixed Ultra quota signatures and never echoed out.
+    // A provider may also shape a non-text message as an object; those rows
+    // still classify from type and status instead of becoming unreadable.
+    #[serde(default)]
+    message: Option<ProviderMessage>,
     status: Option<u16>,
 }
 
 impl ProviderError {
     pub(super) fn refusal(self, pin: &Pin) -> TurnError {
+        // Google AI Ultra's plan-limit refusal can arrive inside
+        // provider.no-route with the measured plan-limit message, so the
+        // quota signature is checked before the sign-in/no-route branch.
+        let message = self.message.as_ref().and_then(ProviderMessage::text);
+        if pin.is_ultra() && (self.status == Some(429) || is_ultra_quota(message)) {
+            return TurnError::UltraQuota {
+                status: self.status,
+            };
+        }
         if self.name == "provider.no-route" {
-            return TurnError::Unavailable {
-                model: pin.model.clone(),
-                key: pin.key.clone(),
+            return match pin.key() {
+                Some(key) => TurnError::Unavailable {
+                    model: pin.model.clone(),
+                    key: key.to_owned(),
+                },
+                None => TurnError::UltraUnavailable {
+                    model: pin.model.clone(),
+                },
             };
         }
         let name = if plain(&self.name) {
@@ -188,4 +224,10 @@ impl ProviderError {
             status: self.status,
         }
     }
+}
+
+fn is_ultra_quota(message: Option<&str>) -> bool {
+    message.is_some_and(|text| {
+        text.contains(ULTRA_LIMITING_TEXT) || text.contains(ULTRA_UNAVAILABLE_PLAN_TEXT)
+    })
 }
