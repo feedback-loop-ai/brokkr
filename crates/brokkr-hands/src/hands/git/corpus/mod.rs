@@ -750,3 +750,238 @@ fn discovery_plan_keeps_tracked_parents_links_and_the_negative_start() {
         assert!(starts.contains(&start), "{start:?} missing in {starts:?}");
     }
 }
+
+#[test]
+fn expectations_cover_refusal_kinds_and_the_named_layouts() {
+    use super::refusal::{ArmRefusalKind, Decision0164Kind, RefusalKind};
+    use crate::hands::HandsBoundary::{Container, Namespace};
+    let mut kinds = std::collections::BTreeSet::new();
+    for &layout in Layout::ALL {
+        for boundary in [Container, Namespace] {
+            if let Expect::RefusedAtArm(RefusalKind::Numbered(kind)) = expect(layout, boundary) {
+                kinds.insert(kind.number());
+            }
+        }
+    }
+    let expected: std::collections::BTreeSet<u8> = ArmRefusalKind::ALL
+        .into_iter()
+        .map(ArmRefusalKind::number)
+        .filter(|number| *number != 9)
+        .collect();
+    assert_eq!(kinds, expected, "every refusal kind but 9 has a layout");
+
+    let namespace = |layout| expect(layout, Namespace);
+    for (layout, expected) in [
+        (
+            Layout::Ordinary(Ordinary::Shared(Store::NewWorkdir)),
+            Expect::BoxRefused(BoxRefusal::LeafIsSymlink),
+        ),
+        (
+            Layout::Ordinary(Ordinary::Shared(Store::Classic)),
+            Expect::BoxRefused(BoxRefusal::LeafIsSymlink),
+        ),
+        (
+            Layout::Ordinary(Ordinary::Shared(Store::Current)),
+            Expect::BoxRefused(BoxRefusal::StoreNotShown),
+        ),
+        (
+            Layout::Route(Route::InfoLink),
+            Expect::BoxRefused(BoxRefusal::LeafIsSymlink),
+        ),
+        (
+            Layout::Route(Route::RelativeFile(RelativeFile::Common)),
+            Expect::BoxRefused(BoxRefusal::LeafIsSymlink),
+        ),
+        (
+            Layout::Route(Route::Reference),
+            Expect::BoxRefused(BoxRefusal::AlternateNotShown),
+        ),
+        (
+            Layout::Route(Route::RelativeFile(RelativeFile::Alternates)),
+            Expect::BoxRefused(BoxRefusal::AlternateNotShown),
+        ),
+        (
+            Layout::Route(Route::PrimaryStoreLink),
+            Expect::BoxRefused(BoxRefusal::StoreNotShown),
+        ),
+        (
+            Layout::Route(Route::SparseRestored { update: false }),
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::SparseRestored { update: true }),
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::CopyTemplate(CopyTemplate::Template)),
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::CopyTemplate(CopyTemplate::TemplateTree)),
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::CopyTemplate(CopyTemplate::TemplateInclude)),
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::CopyTemplate(CopyTemplate::TemplateWorktree)),
+            Expect::Arms,
+        ),
+        (
+            Layout::Refusal(Refusal::Sparse { held: false }),
+            Expect::RefusedAtArm(RefusalKind::Decision0164(
+                Decision0164Kind::WorktreeConfigEnabled,
+            )),
+        ),
+        (
+            Layout::Refusal(Refusal::Masked { linked: true }),
+            Expect::RefusedAtArm(RefusalKind::Decision0164(
+                Decision0164Kind::WorktreeConfigEnabled,
+            )),
+        ),
+        (
+            Layout::Refusal(Refusal::NestedExtension),
+            Expect::RefusedAtArm(RefusalKind::Decision0164(
+                Decision0164Kind::WorktreeConfigEnabled,
+            )),
+        ),
+        (
+            Layout::Refusal(Refusal::ModuleBudget),
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal11)),
+        ),
+        (
+            Layout::Route(Route::Converging { overflow: false }),
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::Converging { overflow: true }),
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal11)),
+        ),
+        (Layout::Route(Route::IncludedExtension), Expect::Arms),
+        (
+            Layout::Route(Route::NestedKind(NestedKind::ExternalObjects)),
+            Expect::Arms,
+        ),
+    ] {
+        assert_eq!(namespace(layout), expected, "{layout:?}");
+    }
+
+    // Q110, Q111 and Q114 route expectations.
+    for (layout, boundary, expected) in [
+        (
+            Layout::Route(Route::Held {
+                module: Held::Lib,
+                hook: false,
+            }),
+            Namespace,
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::Held {
+                module: Held::Lib,
+                hook: true,
+            }),
+            Namespace,
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::Intermediate(Intermediate::LinkedHooks)),
+            Container,
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::Intermediate(Intermediate::LinkedHooks)),
+            Namespace,
+            Expect::Arms,
+        ),
+        (
+            Layout::Route(Route::Include(Include::TrackedInclude)),
+            Namespace,
+            Expect::Arms,
+        ),
+        (
+            Layout::Refusal(Refusal::Setting(Setting::GlobalRelativeHooks)),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal8)),
+        ),
+        (
+            Layout::Refusal(Refusal::Setting(Setting::HeldRelativeHooks)),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal8)),
+        ),
+        (
+            Layout::Refusal(Refusal::Setting(Setting::RelativeTemplate)),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal8)),
+        ),
+        (
+            Layout::Refusal(Refusal::Template(Template::Worktree)),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal8)),
+        ),
+        (
+            Layout::Refusal(Refusal::Command(
+                Encoding::Pairs,
+                CommandValue::RelativeInclude { active: true },
+            )),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal10)),
+        ),
+        (
+            Layout::Refusal(Refusal::Command(
+                Encoding::Pairs,
+                CommandValue::RelativeInclude { active: false },
+            )),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal8)),
+        ),
+        (
+            Layout::Refusal(Refusal::Setting(Setting::HooksEmpty { effective: true })),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal10)),
+        ),
+        (
+            Layout::Refusal(Refusal::Setting(Setting::HooksEmpty { effective: false })),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal8)),
+        ),
+        (
+            Layout::Refusal(Refusal::FileInclude {
+                active: true,
+                bare: true,
+            }),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal10)),
+        ),
+        (
+            Layout::Refusal(Refusal::FileInclude {
+                active: false,
+                bare: true,
+            }),
+            Namespace,
+            Expect::RefusedAtArm(RefusalKind::Numbered(ArmRefusalKind::Refusal8)),
+        ),
+    ] {
+        assert_eq!(expect(layout, boundary), expected, "{layout:?}");
+    }
+}
+
+#[test]
+fn every_arms_layout_has_applicable_operations_and_others_have_none() {
+    use crate::hands::HandsBoundary::{Container, Namespace};
+    for &layout in Layout::ALL {
+        for boundary in [Container, Namespace] {
+            let expected = matches!(expect(layout, boundary), Expect::Arms);
+            let ops = operations(layout, boundary);
+            assert_eq!(
+                !ops.is_empty(),
+                expected,
+                "{layout:?} {boundary:?}: {ops:?}"
+            );
+            for op in ops {
+                assert!(op.applies(boundary), "{layout:?} {boundary:?}: {op:?}");
+            }
+        }
+    }
+}

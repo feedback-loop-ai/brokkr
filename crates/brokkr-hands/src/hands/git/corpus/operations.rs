@@ -181,7 +181,9 @@ impl Operation {
             }
             Self::LfsAdd => verify_lfs(layout, fixture),
             Self::RewriteHooks => verify_hooks(layout, fixture),
-            Self::CloneIntoIgnored | Self::FillIgnoredEmpty => verify_ignored(layout, fixture),
+            Self::CloneIntoIgnored | Self::FillIgnoredEmpty => {
+                verify_ignored(self, layout, fixture)
+            }
             Self::GcStale => verify_gc_stale(layout, fixture, boundary),
             Self::WorktreeOutside | Self::RelativeWorktreeAdd => {
                 verify_added_worktree(self, layout, fixture);
@@ -345,23 +347,26 @@ fn verify_hooks(layout: Layout, fixture: &super::Fixture) {
     assert!(found > 0, "{layout:?}: no hook entry was rewritten");
 }
 
-fn verify_ignored(layout: Layout, fixture: &super::Fixture) {
-    if layout == Layout::Route(Route::DirectoryLinks) {
-        let nested = fixture.repo.join("lib/build/nested");
-        assert_eq!(
-            fixture
-                .run(&nested, &["rev-parse", "--show-toplevel"])
-                .trim_end(),
-            nested.canonicalize().unwrap().display().to_string(),
-            "{layout:?}: nested clone not created"
-        );
-        return;
+fn verify_ignored(op: Operation, layout: Layout, fixture: &super::Fixture) {
+    match op {
+        Operation::CloneIntoIgnored => {
+            let nested = fixture.repo.join("lib/build/nested");
+            assert_eq!(
+                fixture
+                    .run(&nested, &["rev-parse", "--show-toplevel"])
+                    .trim_end(),
+                nested.canonicalize().unwrap().display().to_string(),
+                "{layout:?}: nested clone not created"
+            );
+        }
+        Operation::FillIgnoredEmpty => {
+            assert_eq!(
+                std::fs::read(fixture.repo.join("empty/new.txt")).unwrap(),
+                b"ignored data"
+            );
+        }
+        _ => unreachable!("ignored verifier called with another operation"),
     }
-    assert!(matches!(layout, Layout::Ordinary(_)));
-    assert_eq!(
-        std::fs::read(fixture.repo.join("empty/new.txt")).unwrap(),
-        b"ignored data"
-    );
 }
 
 fn verify_added_worktree(op: Operation, layout: Layout, fixture: &super::Fixture) {
