@@ -229,6 +229,9 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
             |_| {},
         );
         assert_eq!(report.cleanup, Cleanup::Settled);
+        for checkpoint in &report.checkpoints {
+            crate::driver_dispatch::assert_v9_checkpoint(checkpoint);
+        }
         assert_eq!(
             root.join("did-export").exists(),
             refused_server.is_none(),
@@ -257,6 +260,7 @@ fn boxed_opencode_checks_startup_before_exporting_the_answer() {
                 panic!("boxed turn did not succeed: {report:?}");
             };
             assert_eq!(result["result"], "complete");
+            crate::driver_dispatch::assert_v9_result(&result);
         }
         assert!(!report.stderr.contains("timestamp="), "{}", report.stderr);
         assert!(

@@ -151,13 +151,13 @@ fn recorded_qwen_usage_keeps_cache_writes_separate_and_counts_reasoning_in_outpu
     assert_eq!(meta["input_tokens"], 6);
     assert_eq!(meta["output_tokens"], 94);
     assert_eq!(meta["reasoning_output_tokens"], 91);
-    assert_eq!(meta["cache_read_tokens"], 0);
+    assert_eq!(meta.get("cache_read_tokens"), None);
     assert_eq!(meta["cache_write_tokens"], 2718);
     assert_eq!(meta.get("total_cost_usd"), None);
 }
 
 #[test]
-fn cache_writes_alone_do_not_count_towards_the_zero_usage_cost_check() {
+fn cache_writes_alone_omit_zero_tokens_and_cost() {
     let row = json!({
         "type": "step_finish", "sessionID": SESSION, "part": {
             "reason": "stop", "cost": 0.0,
@@ -167,21 +167,47 @@ fn cache_writes_alone_do_not_count_towards_the_zero_usage_cost_check() {
     let pin = pin(QWEN, "high");
     let turn = fold(&row.to_string(), &pin, &mut |_| {}).unwrap();
     let meta = answer(turn, &pin, &[]).session_meta;
-    assert_eq!(meta["input_tokens"], 0);
-    assert_eq!(meta["output_tokens"], 0);
+    assert_eq!(meta.get("input_tokens"), None);
+    assert_eq!(meta.get("output_tokens"), None);
+    assert_eq!(meta.get("reasoning_output_tokens"), None);
     assert_eq!(meta["cache_write_tokens"], 5);
-    assert_eq!(meta["total_cost_usd"], 0.0);
+    assert_eq!(meta.get("total_cost_usd"), None);
+}
+
+#[test]
+fn contradictory_reasoning_and_cache_read_above_totals_are_omitted() {
+    let pin = pin(QWEN, "high");
+    let record = |tokens: Value| {
+        let row = json!({
+            "type": "step_finish", "sessionID": SESSION, "part": {
+                "reason": "stop", "cost": 0.0, "tokens": tokens,
+            },
+        });
+        let turn = fold(&row.to_string(), &pin, &mut |_| {}).unwrap();
+        answer(turn, &pin, &[]).session_meta
+    };
+    // output -1 + reasoning 2 rounds to output_tokens 1 beside reasoning 2.
+    let reasoning = record(json!({
+        "input": 1, "output": -1, "reasoning": 2,
+        "cache": {"read": 0, "write": 0},
+    }));
+    assert_eq!(reasoning["input_tokens"], 1);
+    assert_eq!(reasoning["output_tokens"], 1);
+    assert_eq!(reasoning.get("reasoning_output_tokens"), None);
+
+    // input -1 + cache read 2 rounds to input_tokens 1 beside cache_read 2.
+    let cache = record(json!({
+        "input": -1, "output": 0, "reasoning": 0,
+        "cache": {"read": 2, "write": 0},
+    }));
+    assert_eq!(cache["input_tokens"], 1);
+    assert_eq!(cache.get("cache_read_tokens"), None);
 }
 
 #[test]
 fn recorded_boxed_turns_fold_hands_and_refused_native_calls() {
-    let hands = [("brokkr-hands_workspace_exec", "completed")];
-    let refused = [
-        ("shell", "error"),
-        ("write", "error"),
-        ("webfetch", "error"),
-        ("execute", "error"),
-    ];
+    let hands = ["brokkr-hands_workspace_exec"];
+    let refused = ["shell", "write", "webfetch", "execute"];
     for (rows, model, effort, calls, text) in [
         (
             record!("l3-scripted-hands-call", "ndjson"), FLASH, "high", hands.as_slice(),
@@ -215,8 +241,8 @@ fn recorded_boxed_turns_fold_hands_and_refused_native_calls() {
             }
         }).unwrap();
         turn.ended(0).unwrap();
-        let expected: Vec<_> = calls.iter().map(|(tool, status)| {
-            json!({"step":"seat-turn", "tool": tool, "status": status})
+        let expected: Vec<_> = calls.iter().map(|tool| {
+            json!({"step": "seat-turn", "turn": 1, "tool": tool})
         }).collect();
         assert_eq!(tools, expected);
         assert_eq!(answer(turn, pin, &[]).answer, Some(json!(text)));
@@ -224,26 +250,59 @@ fn recorded_boxed_turns_fold_hands_and_refused_native_calls() {
 }
 
 #[test]
-fn recorded_tool_turns_keep_completed_and_denied_calls() {
+fn an_invalid_tool_name_refuses_even_on_an_error_row() {
+    let pin = pin(FLASH, "high");
+    let over_long = "a".repeat(81);
+    for tool in ["", "bad name", "-bad", over_long.as_str()] {
+        let malformed: Vec<String> = record!("l3-scripted-hands-call", "ndjson")
+            .lines()
+            .map(|line| {
+                let mut row: Value = serde_json::from_str(line).unwrap();
+                if row["type"] == "tool_use" {
+                    row["part"]["tool"] = json!(tool);
+                    row["part"]["state"]["status"] = json!("error");
+                }
+                row.to_string()
+            })
+            .collect();
+        let mut fold = Fold {
+            boxed: true,
+            ..Fold::default()
+        };
+        let mut turns = Vec::new();
+        let mut error = None;
+        for line in malformed {
+            match fold.read(line.as_bytes(), &pin, &mut |event| {
+                if event.step == Step::SeatTurn {
+                    turns.push(event.row.clone());
+                }
+            }) {
+                Ok(()) => {}
+                Err(err) => {
+                    error = Some(err);
+                    break;
+                }
+            }
+        }
+        assert!(matches!(error, Some(TurnError::Row)), "{tool:?}: {error:?}");
+        assert!(turns.is_empty(), "{tool:?}: {turns:?}");
+    }
+}
+
+#[test]
+fn recorded_tool_turns_emit_one_positive_seat_turn_per_call() {
     for (rows, expected) in [
-        (
-            record!("tools-turn", "ndjson"),
-            &[("write", "completed"), ("shell", "completed")][..],
-        ),
+        (record!("tools-turn", "ndjson"), &["write", "shell"][..]),
         (
             record!("pin-l1-seat-shape", "ndjson"),
-            &[
-                ("shell", "error"),
-                ("read", "error"),
-                ("shell", "completed"),
-            ][..],
+            &["shell", "read", "shell"][..],
         ),
     ] {
         let mut tools = Vec::new();
         let pin = pin(FLASH, "high");
         let turn = fold(rows, &pin, &mut |event| {
             if event.step == Step::SeatTurn {
-                tools.push((event.row["tool"].clone(), event.row["status"].clone()));
+                tools.push(event.row.clone());
             }
         })
         .unwrap();
@@ -251,16 +310,17 @@ fn recorded_tool_turns_keep_completed_and_denied_calls() {
             tools,
             expected
                 .iter()
-                .map(|(tool, status)| (json!(tool), json!(status)))
+                .map(|tool| json!({"step": "seat-turn", "turn": 1, "tool": tool}))
                 .collect::<Vec<_>>()
         );
+        assert!(tools.iter().all(|row| row.get("status").is_none()));
         turn.ended(0).unwrap();
         if expected.len() == 3 {
             assert!(turn.answer.ends_with("**MARLIN**."));
             let record = answer(turn, &pin, &[]).session_meta;
             assert_eq!(record["input_tokens"], 5920);
             assert_eq!(record["output_tokens"], 242);
-            assert_eq!(record["reasoning_output_tokens"], 0);
+            assert_eq!(record.get("reasoning_output_tokens"), None);
             assert_eq!(record["cache_read_tokens"], 3072);
         }
     }

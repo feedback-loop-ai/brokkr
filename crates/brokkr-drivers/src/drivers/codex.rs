@@ -201,6 +201,7 @@ impl CodexDriver {
                 transcript,
                 echo,
                 usage,
+                cold_usage: Default::default(),
                 resumed_thread: ResumedThread::from_offered(hold.plan.rejoining.clone()),
             },
             started,

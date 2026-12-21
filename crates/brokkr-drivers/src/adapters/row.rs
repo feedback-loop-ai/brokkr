@@ -153,6 +153,13 @@ impl<'a> Row<'a> {
         self.string(path).map(|text| self.masked(text))
     }
 
+    /// The harness's raw string at `path` before secret masking, for a wire
+    /// grammar check at the edge (decision 0071 ruling 3). A reported value
+    /// is displayed masked, through [`Self::text`].
+    pub(super) fn wire_text(&self, path: &str) -> Option<&'a str> {
+        self.string(path)
+    }
+
     pub(super) fn tool(&self, path: &str) -> Tool {
         let Some(name) = self.string(path) else {
             return Tool::Missing;

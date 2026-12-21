@@ -26,8 +26,8 @@ use super::claude_refusal;
 use super::row::{CapturedId, FoldInput, Ident, Row};
 use super::step::{Emitted, Step};
 use super::{
-    add_usage, effort_in_json, fold_result_meta, model_in_json, EFFORT_NOT_REPORTED,
-    MODEL_NOT_REPORTED,
+    add_usage, effort_in_json, fold_result_meta, model_in_json, subset_admitted,
+    EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
 };
 use crate::transcript::{Locator, Transcript};
 use crate::PreSessionRefusal;
@@ -184,9 +184,13 @@ impl ClaudeFold {
         // only (decision 0035 ruling 4), and a SUBSET of output_tokens
         // (seat-record v6). Which of Claude's two figures is off when it
         // is not cannot be told from the stream, so it is then absent.
-        let output = self.settled.get("output_tokens").and_then(Value::as_u64);
-        let thought = self.settled.get(REASONING).and_then(Value::as_u64);
-        if thought.is_some_and(|thought| output.is_none_or(|output| output < thought)) {
+        // Compare against the output total the record will actually carry:
+        // `claude_usage` drops an explicit zero result output, so a live
+        // assistant estimate may remain in `session_meta` and must bound the
+        // settled thinking count (decision 0071 rulings 3 and 5).
+        let output = session_meta.get("output_tokens").and_then(Value::as_u64);
+        let thought = session_meta.get(REASONING).and_then(Value::as_u64);
+        if thought.is_some_and(|thought| !subset_admitted(thought, output)) {
             session_meta.remove(REASONING);
         }
         enforce_cache_write_tiers(session_meta);

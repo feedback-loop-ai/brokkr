@@ -15,6 +15,7 @@ use super::{
 };
 use crate::adapters::{
     escapes::{plain_evidence, without_ansi},
+    insert_positive, insert_subset_positive,
     step::{Emitted, Step},
     stream_turn::Line,
 };
@@ -267,8 +268,8 @@ impl Fold {
     }
 
     fn observe_tool(&mut self, row: ToolCallRow, emit: &mut dyn FnMut(&Emitted)) -> Line {
-        let (name, args, error) = match row.body {
-            Ok(ToolBody::Admitted { name, args, error }) => (name, args, error),
+        let (name, args) = match row.body {
+            Ok(ToolBody::Admitted { name, args }) => (name, args),
             Ok(ToolBody::Unadmitted(name)) => {
                 return self.fail_decode(Error::UnadmittedTool(name));
             }
@@ -296,16 +297,14 @@ impl Fold {
                 self.calls.insert(row.call_id.clone(), call);
             }
         }
-        let (step, is_error) = match row.subtype {
-            ToolSubtype::Started => (Step::ItemStarted, false),
-            ToolSubtype::Completed => (Step::ItemCompleted, error),
+        let step = match row.subtype {
+            ToolSubtype::Started => Step::ItemStarted,
+            ToolSubtype::Completed => Step::ItemCompleted,
         };
-        emit(&Emitted::new(
-            step,
-            json!({
-                "tool_use_id": row.call_id, "tool": name, "is_error": is_error
-            }),
-        ));
+        // One invocation is one judged turn: a tool checkpoint names that
+        // positive turn so v9's tool->turn dependency admits it, and carries
+        // only seat-record checkpoint fields (decision 0175).
+        emit(&Emitted::new(step, json!({"turn": 1, "tool": name})));
         Line::Read
     }
 
@@ -542,30 +541,29 @@ impl Finished {
             .usage
             .input_tokens
             .saturating_add(self.usage.cache_read_tokens);
-        Map::from_iter([
+        let output = self.usage.output_tokens;
+        let mut meta = Map::from_iter([
             ("model".into(), Value::from(model)),
             (
                 "transcript".into(),
                 crate::transcript::Transcript::none().value(),
             ),
-            ("input_tokens".into(), Value::from(input)),
-            (
-                "output_tokens".into(),
-                Value::from(self.usage.output_tokens),
-            ),
-            (
-                "cache_read_tokens".into(),
-                Value::from(self.usage.cache_read_tokens),
-            ),
-            (
-                "cache_write_tokens".into(),
-                Value::from(self.usage.cache_write_tokens),
-            ),
-            (
-                "reasoning_output_tokens".into(),
-                Value::from(self.usage.reasoning_tokens),
-            ),
-        ])
+        ]);
+        for (key, count) in [
+            ("input_tokens", input),
+            ("output_tokens", output),
+            ("cache_read_tokens", self.usage.cache_read_tokens),
+            ("cache_write_tokens", self.usage.cache_write_tokens),
+        ] {
+            insert_positive(&mut meta, key, count);
+        }
+        insert_subset_positive(
+            &mut meta,
+            "reasoning_output_tokens",
+            self.usage.reasoning_tokens,
+            output,
+        );
+        meta
     }
 
     pub(super) fn emit(self, bindings: &[BoundSecret], emit: &mut dyn FnMut(&Emitted)) -> Value {

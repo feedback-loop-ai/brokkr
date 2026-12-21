@@ -1,4 +1,5 @@
 use super::claude_fold::Source::Claude;
+use super::codex_fold::ColdUsage;
 use super::dsh_native::{owned_dsh_root, OwnedDshTargetError};
 use super::raw_fold_tests::claude_refusal;
 use super::start::{run_seat_unread as run_seat, run_seat_with};
@@ -86,11 +87,20 @@ pub(super) fn fold_codex_into(
     meta: &mut Map<String, Value>,
     transcript: &mut Transcript,
     echo: &mut CodexThreadEcho<'_>,
+    cold_usage: &mut ColdUsage,
     emitted: &mut Vec<Value>,
 ) -> Option<PreSessionRefusal> {
-    fold_codex_row(row, turn, meta, transcript, echo, &mut |value| {
-        emitted.push(value.row.clone());
-    })
+    fold_codex_row(
+        row,
+        turn,
+        meta,
+        transcript,
+        echo,
+        cold_usage,
+        &mut |value| {
+            emitted.push(value.row.clone());
+        },
+    )
     .refusal
 }
 
@@ -106,6 +116,7 @@ pub(super) struct CodexFold {
     pub(super) turn: u64,
     pub(super) meta: Map<String, Value>,
     pub(super) transcript: Transcript,
+    cold_usage: ColdUsage,
     pub(super) emitted: Vec<Value>,
 }
 
@@ -115,6 +126,7 @@ impl CodexFold {
             turn: 0,
             meta: Map::new(),
             transcript: Transcript::resolve(TranscriptKind::CodexThread).unwrap(),
+            cold_usage: ColdUsage::default(),
             emitted: Vec::new(),
         }
     }
@@ -127,6 +139,7 @@ impl CodexFold {
             &mut self.meta,
             &mut self.transcript,
             echo,
+            &mut self.cold_usage,
             &mut self.emitted,
         );
     }
@@ -425,6 +438,7 @@ fn adapter_vocabulary_prompt_and_fold_edges_are_closed() {
 
     let mut codex_transcript = Transcript::resolve(TranscriptKind::CodexThread).unwrap();
     let mut echo = CodexThreadEcho::default();
+    let mut cold_usage = ColdUsage::default();
     for event in [
         json!({"type": "thread.started", "thread_id": "thread"}),
         // An empty thread id locates nothing rather than walking the
@@ -450,6 +464,7 @@ fn adapter_vocabulary_prompt_and_fold_edges_are_closed() {
             &mut meta,
             &mut codex_transcript,
             &mut echo,
+            &mut cold_usage,
             &mut emitted,
         );
     }

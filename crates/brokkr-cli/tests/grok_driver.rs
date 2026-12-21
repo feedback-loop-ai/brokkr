@@ -126,6 +126,24 @@ fn hook_reply(root: &Path, file: &str) -> Value {
     payload["hookSpecificOutput"]["permissionDecision"].clone()
 }
 
+/// Drive the recorded Grok turn to a settled success report.
+fn succeeded(root: &Path, effort: &str) -> AttemptReport {
+    let report = run(driver(root, PIN, effort, 8), root, None);
+    assert_eq!(report.cleanup, Cleanup::Settled);
+    assert!(
+        matches!(&report.outcome, AttemptOutcome::Succeeded { .. }),
+        "{report:?}"
+    );
+    report
+}
+
+fn success_result(report: &AttemptReport) -> &Value {
+    let AttemptOutcome::Succeeded { result } = &report.outcome else {
+        panic!("{report:?}");
+    };
+    result
+}
+
 #[test]
 fn grok_driver_accepts_the_recorded_turn_after_its_own_hook_runs() {
     if !in_its_own_engine(
@@ -135,11 +153,8 @@ fn grok_driver_accepts_the_recorded_turn_after_its_own_hook_runs() {
     }
     let (_temp, root) = root();
     fake(&root);
-    let report = run(driver(&root, PIN, "high", 8), &root, None);
-    assert_eq!(report.cleanup, Cleanup::Settled);
-    let AttemptOutcome::Succeeded { result } = &report.outcome else {
-        panic!("{report:?}");
-    };
+    let report = succeeded(&root, "high");
+    let result = success_result(&report);
     assert_eq!(result["result"], "complete");
     assert_eq!(result["model"], "grok-4.7-build");
     assert_eq!(result["effort"], "not reported");
@@ -151,11 +166,50 @@ fn grok_driver_accepts_the_recorded_turn_after_its_own_hook_runs() {
         report
             .checkpoints
             .iter()
-            .filter(|row| row["step"] == "item-completed" && row["is_error"] == true)
+            .filter(|row| row["step"] == "item-completed")
             .count(),
-        3
+        5
     );
     assert!(result.get("session_id").is_none());
+}
+
+#[test]
+fn grok_turn_omits_zero_counters_and_validates_under_v9() {
+    if !in_its_own_engine("grok_driver::grok_turn_omits_zero_counters_and_validates_under_v9") {
+        return;
+    }
+    let (_temp, root) = root();
+    fake(&root);
+    let recorded = recording("seat-hook-gate.ndjson");
+    let mut lines: Vec<&str> = recorded.lines().collect();
+    let last = lines.pop().unwrap();
+    let mut result_row: Value = serde_json::from_str(last).unwrap();
+    result_row["usage"]["cacheReadTokens"] = json!(0);
+    result_row["usage"]["cacheWriteTokens"] = json!(0);
+    result_row["usage"]["reasoningTokens"] = json!(0);
+    let mut stream = lines.join("\n");
+    stream.push('\n');
+    stream.push_str(&result_row.to_string());
+    stream.push('\n');
+    fs::write(root.join("stream.ndjson"), stream).unwrap();
+
+    let report = succeeded(&root, "high");
+    let result = success_result(&report);
+    assert_eq!(result["result"], "complete");
+    assert_eq!(result["input_tokens"], 14816);
+    assert_eq!(result["output_tokens"], 945);
+    assert_eq!(result.get("cache_read_tokens"), None);
+    assert_eq!(result.get("cache_write_tokens"), None);
+    assert_eq!(result.get("reasoning_output_tokens"), None);
+    assert!(!report.checkpoints.is_empty());
+    assert!(report
+        .checkpoints
+        .iter()
+        .any(|row| row["step"] == "item-completed" && row["turn"] == 1));
+    for checkpoint in &report.checkpoints {
+        crate::driver_dispatch::assert_v9_checkpoint(checkpoint);
+    }
+    crate::driver_dispatch::assert_v9_result(result);
 }
 
 #[test]

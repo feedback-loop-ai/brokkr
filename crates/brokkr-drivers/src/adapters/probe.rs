@@ -121,21 +121,54 @@ pub(super) fn seat_checkpoint(
         return seat_row(kind, bindings, &data.row);
     };
     let mut row = data.row.clone();
-    row["target"] = Value::Null;
+    let bounded = bounded_target(&crate::secret::mask_projected(target, bindings));
+    let object = row
+        .as_object_mut()
+        .expect("driver checkpoints are JSON objects");
+    if bounded.is_empty() {
+        object.remove("target");
+    } else {
+        object.insert("target".into(), Value::String(bounded));
+    }
+    // `seat_row` masks the whole row last, including the projected target
+    // and its key, so no bound value can ride in unmasked or bypass the
+    // engine's masked-key refusal (decision 0114 D3 invariants 1-3).
     let mut row = seat_row(kind, bindings, &row);
-    // The row mask can redact the key as well. Attach the bounded display
-    // only if the wire row still has the target field.
-    if let Some(field) = row.get_mut("target") {
-        let masked = crate::secret::mask_projected(target, bindings);
-        *field = Value::String(
-            masked
-                .chars()
-                .take(80)
-                .take_while(|character| !character.is_control())
-                .collect(),
-        );
+    // That second mask can expand a marker whose text contains a bound
+    // value (a binding spelling `secret`, say), so the 80-character bound
+    // must hold on the value emitted AFTER the final mask (decision 0175
+    // rulings 2 and 3). Find the field by its masked key, the same key
+    // `seat_row` wrote.
+    let key = crate::secret::mask_text(b"target", bindings);
+    if let Some(Value::String(text)) = row.get_mut(&key) {
+        *text = bounded_target(text);
     }
     row
+}
+
+/// A target projection bounded to the seat-record `target` ceiling,
+/// stopping at the first control character so a clipped value never
+/// carries one (decision 0175 rulings 2 and 3).
+fn bounded_target(text: &str) -> String {
+    text.chars()
+        .take(80)
+        .take_while(|character| !character.is_control())
+        .collect()
+}
+
+/// A wire tool name must be one the seat-record checkpoint `tool` field
+/// accepts: a non-empty ASCII identifier at most 80 bytes, beginning with
+/// an alphanumeric. Anything else fails the wire decode (decision 0071
+/// ruling 3).
+pub(crate) fn admitted_tool_name(name: &str) -> bool {
+    let Some(first) = name.bytes().next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && name.len() <= 80
+        && name.bytes().skip(1).all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'/' | b'-')
+        })
 }
 
 /// The short alias for `--model` in `kind`'s native command grammar.

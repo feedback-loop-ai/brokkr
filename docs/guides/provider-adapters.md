@@ -1164,13 +1164,16 @@ native capability inventory and does not carry brokered capabilities.
 The driver requires a system message whose `toolsAdded` lists exactly
 `mcp__brokkr__workspace` before it accepts an assistant message or a tool
 checkpoint. A missing declaration or an extra tool refuses the turn and
-reports the declared names. A malformed declaration or a tool start
-with a different name also refuses the turn.
+reports the declared names. A malformed declaration, a tool event with a
+missing or malformed name, or a boxed tool completion with a different
+name also refuses the turn.
 In the recording where the server failed to start, pi exited zero with
-empty stderr and no declared tools. If a server dies during a call, the
-driver records the failed tool result.
-A subsequent answer still stands if the turn settles and passes the
-ordinary model, effort and stream checks.
+empty stderr and no declared tools. If a server dies during a call, pi
+reports `isError: true`; the driver still requires the wire `toolCallId`
+and `isError` fields and journals the completion checkpoint without that
+outside-contract detail (decision 0175). A subsequent answer still stands
+if the turn settles and passes the ordinary model, effort and stream
+checks.
 
 The [pi 1.9.0 record](../evidence/adapters/pi-cli-1-9.md#level-3-boxed-hands)
 shows the Linux cold and replacement launches declaring only the lab

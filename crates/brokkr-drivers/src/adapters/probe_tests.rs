@@ -756,6 +756,7 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
     let mut meta = Map::new();
     let mut transcript = Transcript::resolve(TranscriptKind::None).unwrap();
     let mut echo = CodexThreadEcho::default();
+    let mut cold_usage = Default::default();
     let mut emitted: Vec<Value> = Vec::new();
     let error = json!({"type":"error","message":"rate limit"});
     let row = Row::new(&error, &[]);
@@ -766,6 +767,7 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
             &mut meta,
             &mut transcript,
             &mut echo,
+            &mut cold_usage,
             &mut emitted
         )
         .map(|refusal| refusal.class()),
@@ -778,6 +780,7 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
         &mut meta,
         &mut transcript,
         &mut echo,
+        &mut cold_usage,
         &mut emitted,
     );
     assert_eq!(turn, 1);
@@ -788,6 +791,7 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
             &mut meta,
             &mut transcript,
             &mut echo,
+            &mut cold_usage,
             &mut emitted
         ),
         None

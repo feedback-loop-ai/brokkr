@@ -33,8 +33,8 @@ fn ultra_l1_answers_confirm_served_pin_cost_and_usage() {
         assert_eq!(meta["input_tokens"], 1302);
         assert_eq!(meta["output_tokens"], output);
         assert_eq!(meta["reasoning_output_tokens"], reasoning);
-        assert_eq!(meta["cache_read_tokens"], 0);
-        assert_eq!(meta["cache_write_tokens"], 0);
+        assert_eq!(meta.get("cache_read_tokens"), None);
+        assert_eq!(meta.get("cache_write_tokens"), None);
         assert_eq!(meta.get("total_cost_usd"), None);
         assert!(rows.is_empty());
     }
@@ -52,15 +52,13 @@ fn ultra_tools_neon_preserves_the_gate_decisions() {
     assert_eq!(rows.len(), 6);
     assert_eq!(rows[0]["target"], "probe.txt");
     let (calls, _) = rows.as_chunks::<2>();
-    for ([start, end], (tool, error)) in
-        calls
-            .iter()
-            .zip([("write", false), ("bash", false), ("bash", true)])
-    {
+    for ([start, end], (tool, turn)) in calls.iter().zip([("write", 1), ("bash", 2), ("bash", 3)]) {
         assert_eq!(start["tool"], tool);
         assert_eq!(end["tool"], tool);
-        assert_eq!(end["tool_use_id"], start["tool_use_id"]);
-        assert_eq!(end["is_error"], error);
+        assert_eq!(start["turn"], turn);
+        assert_eq!(end["turn"], turn);
+        assert_eq!(start.get("tool_use_id"), None);
+        assert_eq!(end.get("is_error"), None);
     }
 }
 
@@ -79,7 +77,9 @@ fn ultra_l3_carbon_confirms_the_boxed_shape() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["tool"], workspace);
     assert_eq!(rows[1]["tool"], workspace);
-    assert_eq!(rows[1]["is_error"], false);
+    assert_eq!(rows[0]["turn"], 1);
+    assert_eq!(rows[1]["turn"], 1);
+    assert_eq!(rows[1].get("is_error"), None);
 
     let (refusal, rows) = replay!("ultra-l3-carbon").drive_with_tools(
         (CARBON, "high"),
@@ -700,7 +700,6 @@ fn capture_seat(
 }
 
 struct MaskedTurnExpectation<'a> {
-    tool_id: &'a str,
     target: &'a str,
     notes: &'a str,
     needles: &'a [&'a str],
@@ -729,7 +728,7 @@ fn assert_seat_masked_turn(
     let tool_rows: Vec<&Value> = bodies
         .iter()
         .filter_map(|body| match body {
-            crate::Body::Checkpoint { data, .. } if data.get("tool_use_id").is_some() => Some(data),
+            crate::Body::Checkpoint { data, .. } if data.get("tool").is_some() => Some(data),
             _ => None,
         })
         .collect();
@@ -738,18 +737,14 @@ fn assert_seat_masked_turn(
         2,
         "expected both tool checkpoints (start and end): {wire}"
     );
-    assert_eq!(
-        tool_rows[0].get("tool_use_id").and_then(Value::as_str),
-        Some(expected.tool_id)
-    );
+    assert_eq!(tool_rows[0]["turn"], 1);
     assert_eq!(
         tool_rows[0].get("target").and_then(Value::as_str),
         Some(expected.target)
     );
-    assert_eq!(
-        tool_rows[1].get("tool_use_id").and_then(Value::as_str),
-        Some(expected.tool_id)
-    );
+    assert_eq!(tool_rows[1]["turn"], 1);
+    assert_eq!(tool_rows[0].get("tool_use_id"), None);
+    assert_eq!(tool_rows[1].get("is_error"), None);
     let result = bodies
         .iter()
         .find_map(|body| match body {
@@ -834,7 +829,8 @@ fn assert_masked_ultra_answer_and_result(
     let checkpoints = checkpoint_rows(&bodies);
     assert!(
         checkpoints.iter().any(|row| {
-            row["tool_use_id"] == "call-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]"
+            row["turn"] == 1
+                && row["tool"] == crate::adapters::DEFAULT_WORKSPACE_TOOL
                 && row["target"] == "dir/[secret:GOOGLE_AI_ULTRA_CREDENTIAL].txt"
         }),
         "masked tool checkpoint missing: {checkpoints:?}"
@@ -1175,7 +1171,6 @@ fn ultra_mid_turn_credential_refresh_is_masked_on_rows_answer_stderr_and_refusal
         &bin,
         &result_file,
         &MaskedTurnExpectation {
-            tool_id: "call-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
             target: "nonce/[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
             notes: "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
             needles: &[
@@ -1247,7 +1242,6 @@ fn ultra_half_written_refresh_keeps_prior_secrets_and_recovers_on_next_valid_wri
         &bin,
         &result_file,
         &MaskedTurnExpectation {
-            tool_id: "call-[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
             target: "keep/[secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
             notes: "[secret:GOOGLE_AI_ULTRA_CREDENTIAL] [secret:GOOGLE_AI_ULTRA_CREDENTIAL]",
             needles: &[

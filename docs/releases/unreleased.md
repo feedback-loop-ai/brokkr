@@ -46,3 +46,16 @@ Changes merged since v0.20.0 that the next release's notes carry.
 ## Changed
 
 ## Fixed
+
+- **Driver seat records omit zero counters and zero cost.** pi, grok,
+  opencode and codex write token counts, `num_turns` and checkpoint `turn`
+  only when positive, and opencode omits a zero `total_cost_usd`. Tool
+  checkpoints in pi, grok and opencode now carry only seat-record fields
+  (`tool`, `target`, a positive `turn`) instead of unadmitted
+  `tool_use_id`/`is_error`/`status`, so finished turns' checkpoints and
+  results satisfy `seat-record.v9` instead of failing at journal commit.
+  pi's `input_tokens` now includes `cache_read_tokens`, as the contract
+  requires and claude, grok and opencode already did. Pi still requires the
+  wire `toolCallId` and `isError` fields before folding a tool event,
+  refuses a tool name the seat record's `tool` field would refuse, and
+  omits a projected checkpoint `target` that is empty.

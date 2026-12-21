@@ -53,7 +53,7 @@ fn pi_driver_uses_the_binary_override_and_refuses_exit_zero_provider_errors() {
 }
 
 #[test]
-fn pi_driver_masks_tool_checkpoints_once_before_bounding_the_target() {
+fn pi_driver_masks_tool_checkpoints_and_bounds_the_masked_target() {
     let (_temp, root) = root();
     let fake = fake_pi(&root);
     let token = format!("bound-{}-end", "abcdefghij".repeat(9));
@@ -103,24 +103,29 @@ fn pi_driver_masks_tool_checkpoints_once_before_bounding_the_target() {
             )
         })
         .collect();
+    let projected =
+        json!("/work/[[secret:PLACEHOLDER_WORD]:TOOL_TOKEN]/[[secret:PLACEHOLDER_WORD]:QUOTED]/");
     assert_eq!(
         checkpoints,
         [
             &json!({
-                "step": "item-started", "tool_use_id": "[secret:TOOL_TOKEN]", "tool": "write",
-                "target": format!("/work/[secret:TOOL_TOKEN]/[secret:QUOTED]/{}", "x".repeat(38)),
+                "step": "item-started", "turn": 1, "tool": "write",
+                "target": projected,
                 "model": "deepseek/deepseek-flash", "effort": "high"
             }),
             &json!({
-                "step": "item-completed", "tool_use_id": "[secret:TOOL_TOKEN]", "tool": "write",
-                "is_error": false, "model": "deepseek/deepseek-flash", "effort": "high"
+                "step": "item-completed", "turn": 1, "tool": "write",
+                "model": "deepseek/deepseek-flash", "effort": "high"
             }),
             &json!({
-                "step": "item-started", "tool_use_id": "read-2", "tool": "read",
+                "step": "item-started", "turn": 1, "tool": "read",
                 "target": "/work/file", "model": "deepseek/deepseek-flash", "effort": "high"
             }),
         ]
     );
+    for checkpoint in &checkpoints {
+        crate::driver_dispatch::assert_v9_checkpoint(checkpoint);
+    }
 
     start["input"]["secrets"]
         .as_array_mut()
@@ -132,7 +137,34 @@ fn pi_driver_masks_tool_checkpoints_once_before_bounding_the_target() {
         .find(|message| message["data"]["step"] == "item-started")
         .unwrap()["data"];
     assert_eq!(row.get("target"), None);
-    assert_eq!(row.get("[secret:FIELD]"), Some(&Value::Null));
+    assert_eq!(row["[secret:FIELD]"], projected);
+}
+
+/// The boxed namespace start both boxed pi driver tests build on.
+fn boxed_start(root: &Path) -> Value {
+    use brokkr_protocol::native_controls::{
+        SealedAssessment, SealedBoundary, SealedDialect, SealedIsolation, SealedServers,
+        SealedServing, ARTIFACT_ROOT, SERVING_INPUTS,
+    };
+    let sealed = SealedServing {
+        spec: Some(Default::default()),
+        dialect: SealedDialect {
+            stands: Some(SealedBoundary::Namespace),
+            ..SealedDialect::default()
+        },
+        isolation: SealedIsolation {
+            servers: SealedServers::Hands,
+            cold: SealedAssessment::Measured,
+            ..SealedIsolation::default()
+        },
+        pins: Vec::new(),
+    };
+    let mut start: Value = serde_json::from_slice(&start_message(root, "pi")).unwrap();
+    start["input"][SERVING_INPUTS] = sealed.value();
+    start["input"][ARTIFACT_ROOT] = json!(root);
+    start["input"]["hands"] = json!("boxed");
+    start["input"]["boundary"] = json!("namespace");
+    start
 }
 
 fn fake_pi(root: &Path) -> std::path::PathBuf {
@@ -159,22 +191,19 @@ fn drive(fake: &Path, start: &[u8]) -> Vec<Value> {
 }
 
 fn drive_with_effort(fake: &Path, start: &[u8], effort: &str) -> Vec<Value> {
-    let mut driver = crate::built::brokkr([
-        "driver",
-        "pi",
-        "--",
-        "--model",
-        "deepseek/deepseek-flash",
-        "--thinking",
-        effort,
-    ])
-    .env("BROKKR_PI_BIN", fake)
-    .env("PI_CODING_AGENT_DIR", fake.parent().unwrap())
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .unwrap();
+    drive_pin(fake, start, "deepseek/deepseek-flash", effort)
+}
+
+fn drive_pin(fake: &Path, start: &[u8], pin: &str, effort: &str) -> Vec<Value> {
+    let mut driver =
+        crate::built::brokkr(["driver", "pi", "--", "--model", pin, "--thinking", effort])
+            .env("BROKKR_PI_BIN", fake)
+            .env("PI_CODING_AGENT_DIR", fake.parent().unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
     driver.stdin.take().unwrap().write_all(start).unwrap();
     let out = driver.wait_with_output().unwrap();
     assert_eq!(
@@ -190,13 +219,134 @@ fn drive_with_effort(fake: &Path, start: &[u8], effort: &str) -> Vec<Value> {
         .collect()
 }
 
+fn assert_ultra_v9_turn(messages: &[Value], path: &str, expected_target: Option<&str>) {
+    let result = messages.iter().find(|msg| msg["type"] == "result").unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    let record = &result["result"];
+    assert_eq!(record["result"], "complete");
+    assert_eq!(record["model"], "google-ai-ultra/gemini-4-neon");
+    // input_tokens includes the cache-read subset (1302 + 2944).
+    assert_eq!(record["input_tokens"], 1302 + 2944);
+    assert_eq!(record["output_tokens"], 19);
+    assert_eq!(record["cache_read_tokens"], 2944);
+    assert_eq!(record.get("cache_write_tokens"), None);
+    assert_eq!(record.get("reasoning_output_tokens"), None);
+    let checkpoints: Vec<&Value> = messages
+        .iter()
+        .filter(|msg| msg["type"] == "checkpoint")
+        .map(|msg| &msg["data"])
+        .collect();
+    assert_eq!(checkpoints.len(), 3, "{checkpoints:?}");
+    assert_eq!(checkpoints[0]["step"], "item-started");
+    assert_eq!(checkpoints[0]["turn"], 1);
+    assert_eq!(checkpoints[0]["tool"], "mcp__brokkr__workspace");
+    assert_eq!(
+        checkpoints[0].get("target"),
+        None,
+        "{path:?}: {checkpoints:?}"
+    );
+    assert_eq!(
+        checkpoints[0].get("[secret:FIELD]").and_then(Value::as_str),
+        expected_target,
+        "{path:?}: {checkpoints:?}"
+    );
+    assert_eq!(checkpoints[1]["step"], "item-completed");
+    assert_eq!(checkpoints[1]["turn"], 1);
+    assert_eq!(checkpoints[1]["tool"], "mcp__brokkr__workspace");
+    assert_eq!(checkpoints[2]["step"], "pi-session-finished");
+    for checkpoint in &checkpoints {
+        // The frozen v9 schema admits no masked key; the engine refuses a
+        // checkpoint whose key carries a marker as Unattributable before
+        // journaling (decision 0114 D3 invariant 3).
+        if checkpoint.get("[secret:FIELD]").is_none() {
+            crate::driver_dispatch::assert_v9_checkpoint(checkpoint);
+        }
+    }
+    crate::driver_dispatch::assert_v9_result(record);
+}
+
+#[test]
+fn pi_ultra_turn_omits_zero_counters_and_validates_under_v9() {
+    let (_temp, root) = root();
+    let fake = root.join("fake-pi");
+    write_mode(
+        &fake,
+        br#"#!/bin/sh
+set -eu
+cat > prompt
+[ "$4" = "--no-session" ]
+[ "$PI_CODING_AGENT_DIR" = "$6" ]
+[ -r "${6}/mcp.json" ]
+printf '{"result":"complete","total_cost_usd":0}' > result-pi.json
+cat recording.ndjson
+"#,
+        0o755,
+    );
+    write_mode(
+        &root.join("auth.json"),
+        br#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"fixture-dpop-nonce"}}"#,
+        0o600,
+    );
+    let store = root.join("bindings.env");
+    write_mode(&store, b"FIELD=target\n", 0o600);
+    let mut start = boxed_start(&root);
+    start["input"]["secrets"] = json!(["FIELD"]);
+    start["input"]["secrets_file"] = json!(store);
+    let start = format!("{start}\n");
+    let session = recording("ultra-l1-neon.ndjson")
+        .lines()
+        .next()
+        .unwrap()
+        .to_owned();
+    let declared = json!({
+        "type": "message_end",
+        "message": {
+            "role": "system",
+            "toolsAdded": [{"name": "mcp__brokkr__workspace"}]
+        }
+    });
+    let answer = json!({
+        "type": "message_end",
+        "message": {
+            "role": "assistant", "provider": "google-ai-ultra", "model": "gemini-4-neon",
+            "thinkingLevel": "high", "stopReason": "stop",
+            "usage": {"input": 1302, "output": 19, "cacheRead": 2944, "cacheWrite": 0, "reasoning": 0},
+            "content": [{"type": "text", "text": "READY"}]
+        }
+    });
+    let tool_end = json!({
+        "type": "tool_execution_end", "toolCallId": "call-ultra-1",
+        "toolName": "mcp__brokkr__workspace", "isError": false
+    });
+    let settled = json!({"type": "agent_settled", "aborted": false});
+    for (path, expected_target) in [
+        ("note.txt", Some("note.txt")),
+        ("", None),
+        ("\nnote.txt", None),
+    ] {
+        let tool_start = json!({
+            "type": "tool_execution_start", "toolCallId": "call-ultra-1",
+            "toolName": "mcp__brokkr__workspace", "args": {"path": path}
+        });
+        std::fs::write(
+            root.join("recording.ndjson"),
+            format!("{session}\n{declared}\n{tool_start}\n{tool_end}\n{answer}\n{settled}\n"),
+        )
+        .unwrap();
+
+        let messages = drive_pin(
+            &fake,
+            start.as_bytes(),
+            "google-ai-ultra/gemini-4-neon",
+            "high",
+        );
+        assert_ultra_v9_turn(&messages, path, expected_target);
+    }
+}
+
 #[test]
 fn pi_driver_requires_the_boxed_workspace_tool_before_answering() {
     use brokkr_protocol::adapter_data::KEPT_SESSION_HOME;
-    use brokkr_protocol::native_controls::{
-        SealedAssessment, SealedBoundary, SealedDialect, SealedIsolation, SealedServers,
-        SealedServing, ARTIFACT_ROOT, SERVING_INPUTS,
-    };
 
     let (_temp, root) = root();
     let fake = root.join("fake-pi");
@@ -213,24 +363,7 @@ cat recording.ndjson
 "#,
         0o755,
     );
-    let sealed = SealedServing {
-        spec: Some(Default::default()),
-        dialect: SealedDialect {
-            stands: Some(SealedBoundary::Namespace),
-            ..SealedDialect::default()
-        },
-        isolation: SealedIsolation {
-            servers: SealedServers::Hands,
-            cold: SealedAssessment::Measured,
-            ..SealedIsolation::default()
-        },
-        pins: Vec::new(),
-    };
-    let mut start: Value = serde_json::from_slice(&start_message(&root, "pi")).unwrap();
-    start["input"][SERVING_INPUTS] = sealed.value();
-    start["input"][ARTIFACT_ROOT] = json!(root);
-    start["input"]["hands"] = json!("boxed");
-    start["input"]["boundary"] = json!("namespace");
+    let mut start = boxed_start(&root);
     let store = root.join("kept");
     start["input"][KEPT_SESSION_HOME] = json!(store);
     start["input"]["resume_context"] = json!({
@@ -273,7 +406,9 @@ cat recording.ndjson
         .find(|message| message["data"]["step"] == "item-completed")
         .unwrap();
     assert_eq!(tool["data"]["tool"], "mcp__brokkr__workspace");
-    assert_eq!(tool["data"]["is_error"], false);
+    assert_eq!(tool["data"]["turn"], 1);
+    assert_eq!(tool["data"].get("tool_use_id"), None);
+    assert_eq!(tool["data"].get("is_error"), None);
     let prompt = std::fs::read_to_string(root.join("prompt")).unwrap();
     assert!(prompt.contains("Your hands are boxed:"));
     assert!(prompt.contains("through the `mcp__brokkr__workspace` tool"));

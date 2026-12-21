@@ -1,9 +1,10 @@
 //! The opencode NDJSON projection. Extra fields of known records stay at the edge.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use super::{plain, Pin, TurnError};
+use crate::adapters::{insert_positive, insert_subset_positive, probe::admitted_tool_name};
 
 #[derive(Deserialize)]
 pub(super) struct Row {
@@ -41,8 +42,26 @@ pub(super) struct Text {
 
 #[derive(Deserialize)]
 pub(super) struct Tool {
+    #[serde(deserialize_with = "seat_record_tool")]
     pub(super) tool: String,
     pub(super) state: ToolState,
+}
+
+/// An opencode tool name is a seat-record `tool` value: it must match
+/// the schema's `^[A-Za-z0-9][A-Za-z0-9._:/-]*$` grammar and 80-byte
+/// bound (`minLength: 1`), whichever status the row carries, so the
+/// typed edge refuses a row the checkpoint would reject (decision 0071
+/// ruling 3).
+fn seat_record_tool<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let tool = String::deserialize(deserializer)?;
+    if admitted_tool_name(&tool) {
+        Ok(tool)
+    } else {
+        Err(serde::de::Error::custom("invalid opencode tool name"))
+    }
 }
 
 #[derive(Deserialize)]
@@ -50,7 +69,7 @@ pub(super) struct ToolState {
     pub(super) status: ToolStatus,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum ToolStatus {
     Completed,
@@ -105,27 +124,39 @@ impl Usage {
         self.cost += step.cost;
     }
 
-    pub(super) fn record(&self) -> impl Iterator<Item = (String, Value)> {
+    pub(super) fn record(&self) -> Map<String, Value> {
         let tokens = &self.tokens;
         // The journal represents token counts as integers. Round only the
         // final sums, never the individual usage samples.
-        let input = tokens.input + tokens.cache.read;
-        let output = tokens.output + tokens.reasoning;
+        let input = (tokens.input + tokens.cache.read).round() as u64;
+        let output = (tokens.output + tokens.reasoning).round() as u64;
         // Decision 0035 ruling 4 keeps cache writes on their own axis.
-        let total = input + output;
-        let counts = [
-            ("input_tokens", input),
-            ("output_tokens", output),
-            ("reasoning_output_tokens", tokens.reasoning),
-            ("cache_read_tokens", tokens.cache.read),
-            ("cache_write_tokens", tokens.cache.write),
-        ];
-        let cost = (self.cost.is_finite() && (self.cost > 0.0 || total == 0.0))
-            .then_some(("total_cost_usd".into(), Value::from(self.cost)));
-        counts
-            .into_iter()
-            .map(|(key, value)| (key.into(), Value::from(value.round() as u64)))
-            .chain(cost)
+        let mut record = Map::new();
+        insert_positive(&mut record, "input_tokens", input);
+        insert_positive(&mut record, "output_tokens", output);
+        insert_subset_positive(
+            &mut record,
+            "reasoning_output_tokens",
+            tokens.reasoning.round() as u64,
+            output,
+        );
+        insert_subset_positive(
+            &mut record,
+            "cache_read_tokens",
+            tokens.cache.read.round() as u64,
+            input,
+        );
+        insert_positive(
+            &mut record,
+            "cache_write_tokens",
+            tokens.cache.write.round() as u64,
+        );
+        // seat-record v9 requires total_cost_usd > 0 when present, so a zero
+        // or non-positive report stays absent.
+        if self.cost.is_finite() && self.cost > 0.0 {
+            record.insert("total_cost_usd".into(), Value::from(self.cost));
+        }
+        record
     }
 }
 
