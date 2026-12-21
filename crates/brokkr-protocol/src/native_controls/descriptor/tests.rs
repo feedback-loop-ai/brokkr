@@ -11,8 +11,8 @@ use crate::native_controls::{delivers_flagless_selection, grammar, known_powers}
 
 use super::{
     by_name, composition, delivery, final_argv, mcp_carrier, of, sandbox_flag, supports_tool_lists,
-    CompositionKind, DeliveryCheck, FinalArgvShape, McpCarrier, SelectionDelivery, ALL,
-    DSH_DEFAULT_ROUTE,
+    BoxedLaunch, CompositionKind, DeliveryCheck, FinalArgvShape, McpCarrier, SelectionDelivery,
+    ALL, DSH_DEFAULT_ROUTE,
 };
 
 struct Expected {
@@ -32,6 +32,7 @@ struct Expected {
     declared_root: DeclaredRootRejoin,
     mcp_brokers: bool,
     model_mcp: bool,
+    boxed_launch: BoxedLaunch,
     sandbox: Option<&'static str>,
 }
 
@@ -52,6 +53,7 @@ const OPAQUE_EXPECTED: Expected = Expected {
     declared_root: DeclaredRootRejoin::Closed,
     mcp_brokers: false,
     model_mcp: true,
+    boxed_launch: BoxedLaunch::Compiled,
     sandbox: None,
 };
 
@@ -120,6 +122,7 @@ const EXPECTED: [Expected; 11] = [
         kind: AdapterKind::Qoder,
         name: "qoder",
         shape: Some(ServingShape::Qoder),
+        boxed_launch: BoxedLaunch::DriverComposed,
         ..OPAQUE_EXPECTED
     },
     Expected {
@@ -269,6 +272,13 @@ fn every_adapter_kind_carries_its_exact_descriptor_facts() {
         assert_eq!(e.kind.carries_mcp_brokers(), e.mcp_brokers, "{:?}", e.kind);
         assert_eq!(d.has_model_mcp_surface, e.model_mcp, "{:?}", e.kind);
         assert_eq!(e.kind.has_model_mcp_surface(), e.model_mcp, "{:?}", e.kind);
+        assert_eq!(d.boxed_launch, e.boxed_launch, "{:?}", e.kind);
+        assert_eq!(
+            e.kind.composes_boxed_launch_whole(),
+            e.boxed_launch == BoxedLaunch::DriverComposed,
+            "{:?}",
+            e.kind
+        );
         assert_eq!(d.selection_delivery, e.selection, "{:?}", e.kind);
         assert_eq!(
             delivers_flagless_selection(e.name),

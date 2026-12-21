@@ -20,6 +20,7 @@ pub fn brokkr_protocol::adapter_data::AdapterKind::capability_name(self) -> &'st
 pub const fn brokkr_protocol::adapter_data::AdapterKind::carries_mcp_brokers(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::checkpoint_harness(self) -> &'static str
 pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'static str
+pub const fn brokkr_protocol::adapter_data::AdapterKind::composes_boxed_launch_whole(self) -> bool
 pub const fn brokkr_protocol::adapter_data::AdapterKind::declared_root_rejoin(self) -> brokkr_protocol::adapter_data::DeclaredRootRejoin
 pub const fn brokkr_protocol::adapter_data::AdapterKind::has_model_mcp_surface(self) -> bool
 pub fn brokkr_protocol::adapter_data::AdapterKind::keeps_sessions_in_engine_tree(self) -> bool
