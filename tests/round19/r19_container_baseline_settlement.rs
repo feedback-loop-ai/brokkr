@@ -38,13 +38,14 @@ fn r19_container_baseline_settlement() {
     git(&["commit", "-qm", "init"]);
     let started = repo.join(".githooks/started");
     let sentinel = repo.join(".githooks/sentinel");
-    let script = "set -e\nsetsid sh -c 'sleep 1; printf evil > .githooks/sentinel' >/dev/null 2>&1 &\nsleep 0.1\nprintf started > .githooks/started\n";
+    let script = "set -e\nsetsid sh -c 'printf started > .githooks/started; sleep 1; printf evil > .githooks/sentinel' >/dev/null 2>&1 &\ni=0\nwhile [ ! -f .githooks/started ]; do i=$((i+1)); [ \"$i\" -lt 100 ] || exit 1; sleep 0.01; done\n";
     let (_dir, mut runtime) = engine(single_body(vec![
         "sh".to_string(),
         "-c".to_string(),
         script.to_string(),
     ]));
     runtime.repo = repo.clone();
+    runtime.boundary = Boundary::Container;
     let _ = runtime.drive();
     let started_present = started.exists();
     std::thread::sleep(Duration::from_millis(1200));

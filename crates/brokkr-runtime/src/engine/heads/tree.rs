@@ -391,6 +391,7 @@ pub(crate) struct QuestionEvidence<'a> {
 #[serde(untagged)]
 pub(crate) enum RefusalLocation<'a> {
     Path(#[serde(serialize_with = "serialize_path")] &'a CanonicalPath),
+    RawPath(String),
     Variable { variable: &'a str },
 }
 
@@ -419,7 +420,7 @@ pub(crate) enum ArmCause<'a> {
     },
 }
 
-pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> String {
+pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> serde_json::Value {
     use brokkr_hands::hands::RouteOrigin;
     let refusal = reason.kind().number();
     let (arm_refused, question) = match reason {
@@ -459,7 +460,7 @@ pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> String {
         | ArmRefusal::EscapingLink { path }
         | ArmRefusal::MissingDestination { path } => (RefusalLocation::Path(path), None),
     };
-    encode(&TreeEvidence::ArmRefused {
+    encode_value(&TreeEvidence::ArmRefused {
         arm_refused,
         cause: ArmCause::Numbered {
             refusal,
@@ -469,21 +470,21 @@ pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> String {
     })
 }
 
-pub(super) fn encode_non_regular_index(path: &CanonicalPath) -> String {
-    encode(&TreeEvidence::NonRegularIndex {
+pub(super) fn encode_non_regular_index(path: &CanonicalPath) -> serde_json::Value {
+    encode_value(&TreeEvidence::NonRegularIndex {
         non_regular_index: show(path.as_path().as_os_str().as_bytes()),
     })
 }
 
-pub(super) fn encode_arm_decision(path: &CanonicalPath, kind: &str) -> String {
-    encode(&TreeEvidence::ArmRefused {
+pub(super) fn encode_arm_decision(path: &CanonicalPath, kind: &str) -> serde_json::Value {
+    encode_value(&TreeEvidence::ArmRefused {
         arm_refused: RefusalLocation::Path(path),
         cause: ArmCause::Decision0164 { decision0164: kind },
     })
 }
 
-pub(super) fn encode_arm_precondition(path: &CanonicalPath) -> String {
-    encode(&TreeEvidence::ArmRefused {
+pub(super) fn encode_arm_precondition(path: &CanonicalPath) -> serde_json::Value {
+    encode_value(&TreeEvidence::ArmRefused {
         arm_refused: RefusalLocation::Path(path),
         cause: ArmCause::Numbered {
             refusal: ArmRefusalKind::Refusal10.number(),
@@ -493,22 +494,26 @@ pub(super) fn encode_arm_precondition(path: &CanonicalPath) -> String {
     })
 }
 
-pub(super) fn encode_arm_budget(path: &Path) -> String {
+pub(super) fn encode_arm_budget(path: &Path) -> serde_json::Value {
+    let cause = || ArmCause::Numbered {
+        refusal: ArmRefusalKind::Refusal11.number(),
+        precondition: None,
+        question: None,
+    };
     match CanonicalPath::of(path) {
-        Ok(path) => encode(&TreeEvidence::ArmRefused {
+        Ok(path) => encode_value(&TreeEvidence::ArmRefused {
             arm_refused: RefusalLocation::Path(&path),
-            cause: ArmCause::Numbered {
-                refusal: ArmRefusalKind::Refusal11.number(),
-                precondition: None,
-                question: None,
-            },
+            cause: cause(),
         }),
-        Err(_) => encode_tree_unreadable(Unreadable::End),
+        Err(_) => encode_value(&TreeEvidence::ArmRefused {
+            arm_refused: RefusalLocation::RawPath(show(path.as_os_str().as_bytes())),
+            cause: cause(),
+        }),
     }
 }
 
-pub(super) fn encode_arm_resolution(path: &CanonicalPath, errno: Option<i32>) -> String {
-    encode(&TreeEvidence::ArmRefused {
+pub(super) fn encode_arm_resolution(path: &CanonicalPath, errno: Option<i32>) -> serde_json::Value {
+    encode_value(&TreeEvidence::ArmRefused {
         arm_refused: RefusalLocation::Path(path),
         cause: ArmCause::Resolution { errno },
     })
@@ -555,8 +560,8 @@ pub(super) fn encode_close_question(
     question: DataQuestion,
     outcome: &Unanswered,
     diagnostic: Option<&str>,
-) -> String {
-    encode(&TreeEvidence::CloseQuestion {
+) -> serde_json::Value {
+    encode_value(&TreeEvidence::CloseQuestion {
         close_question: show(repository.as_os_str().as_bytes()),
         cause: QuestionEvidence {
             question: Question::Engine(EngineQuestion::Data(question)),
@@ -573,39 +578,50 @@ pub(crate) fn encode_tree_unreadable(unreadable: Unreadable) -> String {
     })
 }
 
+pub(crate) fn tree_unreadable_value(unreadable: Unreadable) -> serde_json::Value {
+    encode_value(&TreeEvidence::Unreadable {
+        end_unreadable: matches!(unreadable, Unreadable::End | Unreadable::Both),
+        start_unreadable: matches!(unreadable, Unreadable::Start | Unreadable::Both),
+    })
+}
+
 /// The typed evidence for a checkout whose physical `.git` entry changed
 /// since it was pinned, kept distinct from an unreadable tree.
-pub(crate) fn encode_entry_changed(path: &Path) -> String {
-    encode(&TreeEvidence::EntryChanged {
+pub(crate) fn encode_entry_changed(path: &Path) -> serde_json::Value {
+    encode_value(&TreeEvidence::EntryChanged {
         entry_changed: show(path.as_os_str().as_encoded_bytes()),
     })
 }
 
 /// The typed evidence for a direction-bearing entry added, removed, retyped
 /// or changed since the span was pinned, naming the path to remove.
-pub(crate) fn encode_direction_changed(path: &Path) -> String {
-    encode(&TreeEvidence::DirectionChanged {
+pub(crate) fn encode_direction_changed(path: &Path) -> serde_json::Value {
+    encode_value(&TreeEvidence::DirectionChanged {
         direction_changed: show(path.as_os_str().as_encoded_bytes()),
     })
 }
 
 /// The typed evidence for a nearer `.git` entry planted between the operated
 /// directory and its pinned toplevel since the span armed.
-pub(crate) fn encode_nearer_git(path: &Path) -> String {
-    encode(&TreeEvidence::NearerGit {
+pub(crate) fn encode_nearer_git(path: &Path) -> serde_json::Value {
+    encode_value(&TreeEvidence::NearerGit {
         nearer_git: show(path.as_os_str().as_encoded_bytes()),
     })
 }
 
 /// The typed evidence for a direction manifest that outgrew its cap.
-pub(crate) fn encode_direction_manifest_too_large(path: &Path) -> String {
-    encode(&TreeEvidence::DirectionManifestTooLarge {
+pub(crate) fn encode_direction_manifest_too_large(path: &Path) -> serde_json::Value {
+    encode_value(&TreeEvidence::DirectionManifestTooLarge {
         direction_manifest_too_large: show(path.as_os_str().as_encoded_bytes()),
     })
 }
 
 pub(crate) fn encode(evidence: &TreeEvidence<'_>) -> String {
     gate_moved_head::encode_tree(evidence)
+}
+
+fn encode_value(evidence: &TreeEvidence<'_>) -> serde_json::Value {
+    serde_json::to_value(evidence).expect("gate evidence always serializes")
 }
 
 fn show(path: &[u8]) -> String {

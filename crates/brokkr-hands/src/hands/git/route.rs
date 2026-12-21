@@ -306,6 +306,48 @@ pub(super) fn read_small_file(path: &Path) -> Result<Option<Vec<u8>>, GitPinErro
     Ok((bytes.len() as u64 <= DIRECTION_FILE_BYTE_LIMIT).then_some(bytes))
 }
 
+/// Read a regular file without blocking, following a final symlink as Git
+/// does, with the direction file cap enforced before reading its bytes.
+/// A FIFO or other non-regular file refuses immediately.
+pub(in crate::hands) fn read_regular_bounded(path: &Path) -> Result<Option<Vec<u8>>, GitPinError> {
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(entry_io(path, error)),
+    };
+    let meta = file.metadata().map_err(|error| entry_io(path, error))?;
+    if !meta.file_type().is_file() {
+        return Err(entry_io(
+            path,
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "direction file is not a regular file",
+            ),
+        ));
+    }
+    if meta.len() > DIRECTION_FILE_BYTE_LIMIT {
+        return Err(GitPinError::DirectionEntryTooLarge {
+            path: path.to_path_buf(),
+            limit: DIRECTION_FILE_BYTE_LIMIT as usize,
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(DIRECTION_FILE_BYTE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| entry_io(path, error))?;
+    if bytes.len() as u64 > DIRECTION_FILE_BYTE_LIMIT {
+        return Err(GitPinError::DirectionEntryTooLarge {
+            path: path.to_path_buf(),
+            limit: DIRECTION_FILE_BYTE_LIMIT as usize,
+        });
+    }
+    Ok(Some(bytes))
+}
+
 pub(in crate::hands) fn strip_line_ending(mut bytes: &[u8]) -> &[u8] {
     while let Some(&b'\n' | &b'\r') = bytes.last() {
         bytes = &bytes[..bytes.len() - 1];

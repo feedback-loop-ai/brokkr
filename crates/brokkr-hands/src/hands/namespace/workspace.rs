@@ -657,8 +657,23 @@ fn refuse_stores_not_shown(
     if !same_path(git.dir().path(), git.common().path()) {
         dirs.push(git.common().path());
     }
+    refuse_store_links(&dirs, namespace, sealed, workdir, opened)?;
+    let mut roots: Vec<PathBuf> = dirs.iter().map(|dir| dir.join("objects")).collect();
+    if let Some(private) = sealed.private_common() {
+        roots.push(private.store().path().join("objects"));
+    }
+    refuse_alternates_not_shown(roots, namespace, sealed, workdir, opened)
+}
+
+fn refuse_store_links(
+    dirs: &[&Path],
+    namespace: &Namespace,
+    sealed: &Sealed,
+    workdir: &Path,
+    opened: &[(PathBuf, Option<OwnedFd>)],
+) -> std::io::Result<()> {
     let present = |host: &Path| present_in(opened, host);
-    for dir in &dirs {
+    for dir in dirs {
         for name in ["objects", "refs"] {
             let link = dir.join(name);
             let meta = match std::fs::symlink_metadata(&link) {
@@ -686,26 +701,32 @@ fn refuse_stores_not_shown(
             }
         }
     }
-    let mut roots: Vec<PathBuf> = dirs.iter().map(|dir| dir.join("objects")).collect();
-    if let Some(private) = sealed.private_common() {
-        roots.push(private.store().path().join("objects"));
-    }
+    Ok(())
+}
+
+fn refuse_alternates_not_shown(
+    mut stack: Vec<PathBuf>,
+    namespace: &Namespace,
+    sealed: &Sealed,
+    workdir: &Path,
+    opened: &[(PathBuf, Option<OwnedFd>)],
+) -> std::io::Result<()> {
+    let present = |host: &Path| present_in(opened, host);
     let mut seen = std::collections::BTreeSet::new();
-    let mut stack: Vec<PathBuf> = roots;
     while let Some(objects) = stack.pop() {
         let key = std::fs::canonicalize(&objects).unwrap_or_else(|_| objects.clone());
         if !seen.insert(key) {
             continue;
         }
         let file = objects.join("info/alternates");
-        let bytes = match std::fs::read(&file) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+        let bytes = match super::super::git::route::read_regular_bounded(&file) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(error) => return Err(std::io::Error::other(error)),
         };
         for line in bytes.split(|&byte| byte == b'\n') {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
-            if line.is_empty() {
+            if line.is_empty() || line.starts_with(b"#") {
                 continue;
             }
             let Ok(raw) = super::super::git::answers_unquote(line) else {

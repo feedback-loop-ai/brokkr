@@ -152,74 +152,92 @@ fn directory_match(name: &[u8]) -> Option<DataName> {
     })
 }
 
+fn classify_store(name: &OsStr, kind: FileKind) -> Classified {
+    match (name, kind) {
+        (n, FileKind::Dir) if n == "info" => Classified::Descend(Scope::Store),
+        _ => Classified::Data(DataName::Objects),
+    }
+}
+
+fn classify_info(bytes: &[u8], kind: FileKind) -> Classified {
+    match kind {
+        FileKind::Dir => Classified::Descend(Scope::Whole),
+        FileKind::File if bytes == b"refs" => Classified::Data(DataName::InfoRefs),
+        FileKind::Symlink if bytes == b"refs" => Classified::DataLink(DataName::InfoRefs),
+        _ => Classified::Record,
+    }
+}
+
+fn classify_lfs(bytes: &[u8], kind: FileKind) -> Classified {
+    match kind {
+        FileKind::Dir if bytes == b"objects" => Classified::Data(DataName::LfsObjects),
+        FileKind::Dir if bytes == b"tmp" => Classified::Data(DataName::LfsTmp),
+        FileKind::Dir | FileKind::File => Classified::Record,
+        FileKind::Symlink if bytes == b"objects" => Classified::DataLink(DataName::LfsObjects),
+        FileKind::Symlink if bytes == b"tmp" => Classified::DataLink(DataName::LfsTmp),
+        FileKind::Symlink | FileKind::Special(_) => Classified::Record,
+    }
+}
+
+fn classify_whole(kind: FileKind) -> Classified {
+    match kind {
+        FileKind::Dir => Classified::Descend(Scope::Whole),
+        FileKind::File | FileKind::Symlink | FileKind::Special(_) => Classified::Record,
+    }
+}
+
+fn classify_git_entry(bytes: &[u8], kind: FileKind, scope: Scope) -> Classified {
+    match kind {
+        FileKind::Dir => {
+            if let Some(data) = directory_match(bytes) {
+                if data == DataName::Objects && scope == Scope::Admin {
+                    return Classified::Descend(Scope::Store);
+                }
+                return Classified::Data(data);
+            }
+            if scope == Scope::Admin {
+                match bytes {
+                    b"lfs" => return Classified::Descend(Scope::Lfs),
+                    b"info" => return Classified::Descend(Scope::Info),
+                    b"modules" => return Classified::Descend(Scope::Modules),
+                    b"worktrees" => return Classified::Descend(Scope::Worktrees),
+                    _ => {}
+                }
+            }
+            Classified::Descend(Scope::Whole)
+        }
+        FileKind::File | FileKind::Special(_) => {
+            if let Some((data, socket_only)) = name_match(bytes) {
+                if socket_only && !matches!(kind, FileKind::Special(mode) if mode == libc::S_IFSOCK)
+                {
+                    return Classified::Record;
+                }
+                return Classified::Data(data);
+            }
+            Classified::Record
+        }
+        FileKind::Symlink => {
+            if let Some((data, _)) = name_match(bytes) {
+                return Classified::DataLink(data);
+            }
+            if let Some(data) = directory_match(bytes) {
+                return Classified::DataLink(data);
+            }
+            Classified::Record
+        }
+    }
+}
+
 pub(super) fn classify(scope: Scope, name: &OsStr, kind: FileKind) -> Classified {
     debug_assert!(!DATA_NAMES.is_empty());
     let bytes = name.as_bytes();
     match scope {
         Scope::Template => Classified::Record,
-        Scope::Store => match (name, kind) {
-            (n, FileKind::Dir) if n == "info" => Classified::Descend(Scope::Store),
-            _ => Classified::Data(DataName::Objects),
-        },
-        Scope::Info => match kind {
-            FileKind::Dir => Classified::Descend(Scope::Whole),
-            FileKind::File if bytes == b"refs" => Classified::Data(DataName::InfoRefs),
-            FileKind::Symlink if bytes == b"refs" => Classified::DataLink(DataName::InfoRefs),
-            _ => Classified::Record,
-        },
-        Scope::Lfs => match kind {
-            FileKind::Dir if bytes == b"objects" => Classified::Data(DataName::LfsObjects),
-            FileKind::Dir if bytes == b"tmp" => Classified::Data(DataName::LfsTmp),
-            FileKind::Dir => Classified::Record,
-            FileKind::File => Classified::Record,
-            FileKind::Symlink if bytes == b"objects" => Classified::DataLink(DataName::LfsObjects),
-            FileKind::Symlink if bytes == b"tmp" => Classified::DataLink(DataName::LfsTmp),
-            FileKind::Symlink | FileKind::Special(_) => Classified::Record,
-        },
-        Scope::Whole => match kind {
-            FileKind::Dir => Classified::Descend(Scope::Whole),
-            FileKind::File | FileKind::Symlink | FileKind::Special(_) => Classified::Record,
-        },
-        Scope::Admin | Scope::Modules | Scope::Worktrees => match kind {
-            FileKind::Dir => {
-                if let Some(data) = directory_match(bytes) {
-                    if data == DataName::Objects && scope == Scope::Admin {
-                        return Classified::Descend(Scope::Store);
-                    }
-                    return Classified::Data(data);
-                }
-                if scope == Scope::Admin {
-                    match bytes {
-                        b"lfs" => return Classified::Descend(Scope::Lfs),
-                        b"info" => return Classified::Descend(Scope::Info),
-                        b"modules" => return Classified::Descend(Scope::Modules),
-                        b"worktrees" => return Classified::Descend(Scope::Worktrees),
-                        _ => {}
-                    }
-                }
-                Classified::Descend(Scope::Whole)
-            }
-            FileKind::File | FileKind::Special(_) => {
-                if let Some((data, socket_only)) = name_match(bytes) {
-                    if socket_only
-                        && !matches!(kind, FileKind::Special(mode) if mode == libc::S_IFSOCK)
-                    {
-                        return Classified::Record;
-                    }
-                    return Classified::Data(data);
-                }
-                Classified::Record
-            }
-            FileKind::Symlink => {
-                if let Some((data, _)) = name_match(bytes) {
-                    return Classified::DataLink(data);
-                }
-                if let Some(data) = directory_match(bytes) {
-                    return Classified::DataLink(data);
-                }
-                Classified::Record
-            }
-        },
+        Scope::Store => classify_store(name, kind),
+        Scope::Info => classify_info(bytes, kind),
+        Scope::Lfs => classify_lfs(bytes, kind),
+        Scope::Whole => classify_whole(kind),
+        Scope::Admin | Scope::Modules | Scope::Worktrees => classify_git_entry(bytes, kind, scope),
     }
 }
 

@@ -1654,3 +1654,40 @@ fn corpus_boxes_mount_from_held_handles_and_observed_hook_directories() {
     }
     assert!(checked > 0, "no buildable Arms layouts checked");
 }
+
+#[test]
+fn alternates_comments_are_skipped_and_a_fifo_refuses_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (repo, git_dir) = init_test_repo(&root);
+    let mirror = root.join("mirror");
+    std::fs::create_dir_all(&mirror).unwrap();
+    let objects = git_dir.join("objects");
+    std::fs::create_dir_all(objects.join("#")).unwrap();
+    std::fs::create_dir_all(objects.join("info")).unwrap();
+    std::fs::write(objects.join("info/alternates"), "#/../../../../mirror\n").unwrap();
+    assert_eq!(
+        std::fs::canonicalize(objects.join("#/../../../../mirror")).unwrap(),
+        std::fs::canonicalize(&mirror).unwrap()
+    );
+    let boxed = build_lockdown_box(&root, &repo, &git_dir, &git_dir);
+    assert!(
+        boxed.is_ok(),
+        "a comment line must not be read as an alternate destination: {:?}",
+        boxed.err().map(|error| error.to_string())
+    );
+
+    let alternates = objects.join("info/alternates");
+    std::fs::remove_file(&alternates).unwrap();
+    rustix::fs::mkfifoat(rustix::fs::CWD, &alternates, rustix::fs::Mode::RUSR).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let (root, repo, git_dir) = (root.clone(), repo.clone(), git_dir.clone());
+    std::thread::spawn(move || {
+        let _ = send.send(build_lockdown_box(&root, &repo, &git_dir, &git_dir));
+    });
+    let result = receive
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("building the box must not block on a FIFO alternates file");
+    let error = result.expect_err("a FIFO alternates file is refused");
+    assert!(error.to_string().contains("not a regular file"), "{error}");
+}

@@ -3,13 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::super::route::{CanonicalPath, NextStepFile};
 use super::super::{GitPinError, GitPinTrust, GitPins};
-use super::budget::BudgetOwner;
+use super::budget::{BudgetOwner, DIRECTION_FILE_BYTE_LIMIT};
 use super::observe::Observer;
 use super::record::Record;
 use super::walk::{self, WalkContext};
@@ -89,23 +88,13 @@ fn fresh_meta_record(
         });
     }
     if meta.file_type().is_file() {
-        let bytes =
-            std::fs::read(path).map_err(|error| super::super::route::entry_io(path, error))?;
-        super::budget::Budgets::check_file_size(path, bytes.len() as u64)?;
-        return Ok(Record::Regular {
-            digest: sha(&bytes),
-            executable: meta.mode() & 0o111 != 0,
-        });
+        let (digest, executable, _bytes) = super::record::hash_regular(path)?;
+        return Ok(Record::Regular { digest, executable });
     }
     Ok(Record::Special {
         format: meta.mode() & libc::S_IFMT,
         rdev: meta.rdev(),
     })
-}
-
-fn sha(bytes: &[u8]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).into()
 }
 
 fn missing(path: &Path) -> bool {
@@ -197,7 +186,7 @@ fn gitfile_points_to(target: &Path, admin: &Path) -> bool {
     if !meta.file_type().is_file() {
         return false;
     }
-    let Ok(bytes) = std::fs::read(target) else {
+    let Ok(Some(bytes)) = super::super::route::read_regular_bounded(target) else {
         return false;
     };
     let Some(spelled) = super::super::route::gitfile_target(target, &bytes) else {
@@ -208,7 +197,7 @@ fn gitfile_points_to(target: &Path, admin: &Path) -> bool {
 
 fn valid_external_worktree(manifest: &DirectionManifest, admin: &Path) -> bool {
     let commondir = admin.join("commondir");
-    let Ok(bytes) = std::fs::read(&commondir) else {
+    let Ok(Some(bytes)) = super::super::route::read_regular_bounded(&commondir) else {
         return false;
     };
     let text = String::from_utf8_lossy(&bytes);
@@ -227,7 +216,7 @@ fn valid_external_worktree(manifest: &DirectionManifest, admin: &Path) -> bool {
         return false;
     }
     let gitdir = admin.join("gitdir");
-    let Ok(bytes) = std::fs::read(&gitdir) else {
+    let Ok(Some(bytes)) = super::super::route::read_regular_bounded(&gitdir) else {
         return false;
     };
     let text = String::from_utf8_lossy(&bytes);
@@ -350,7 +339,7 @@ fn invalid_worktree_backpointer(
         if !roots.contains(root) {
             continue;
         }
-        let Ok(bytes) = std::fs::read(path) else {
+        let Ok(Some(bytes)) = super::super::route::read_regular_bounded(path) else {
             return Some(path.clone());
         };
         let text = String::from_utf8_lossy(&bytes);
@@ -417,6 +406,12 @@ fn compare_additions(manifest: &DirectionManifest) -> Result<(), GitPinError> {
         .map(|(p, e)| (p.clone(), e.clone()))
         .collect();
     for (path, entry) in &sorted {
+        if entry.bytes as u64 > DIRECTION_FILE_BYTE_LIMIT {
+            return Err(GitPinError::DirectionEntryTooLarge {
+                path: path.clone(),
+                limit: DIRECTION_FILE_BYTE_LIMIT as usize,
+            });
+        }
         let owner = entry
             .owners
             .first()
@@ -458,46 +453,7 @@ fn walk_context(manifest: &DirectionManifest) -> Option<WalkContext> {
     })
 }
 
-pub(super) fn verify(manifest: &DirectionManifest) -> Result<(), GitPinError> {
-    compare_existing(manifest)?;
-    compare_additions(manifest)?;
-    check_scope_links(manifest)?;
-    let Some(ctx) = walk_context(manifest) else {
-        return Ok(());
-    };
-    let answers = walk::close_region_answers(&ctx, &manifest.regions)?;
-    let walked = walk::walk_close(&ctx, &manifest.regions, &answers);
-    // New nested entries, aliases, bare shapes and symlinks.
-    let new_nested: Vec<&PathBuf> = walked
-        .nested_entries
-        .iter()
-        .filter(|path| !manifest.nested_entries.contains(*path))
-        .collect();
-    if let Some(path) = new_nested.into_iter().min() {
-        return Err(GitPinError::DirectionChanged { path: path.clone() });
-    }
-    if let Some(path) = walked.aliases.iter().min() {
-        return Err(GitPinError::DirectionChanged { path: path.clone() });
-    }
-    if let Some(path) = walked.bares.iter().min() {
-        return Err(GitPinError::DirectionChanged { path: path.clone() });
-    }
-    let checkout_roots = [&ctx.operated_top, &ctx.operated_git, &ctx.operated_common];
-    let mut new_symlink = None;
-    for (link, target) in &walked.symlinks {
-        if manifest.entries.contains_key(link) {
-            continue;
-        }
-        let inside = checkout_roots.iter().any(|root| target.starts_with(root));
-        if inside && !walked.scope.contains(target) {
-            new_symlink = Some(link.clone());
-            break;
-        }
-    }
-    if let Some(path) = new_symlink {
-        return Err(GitPinError::DirectionChanged { path });
-    }
-    // Lost scope eligibility; scope-only removals are allowed.
+fn first_lost_scope(manifest: &DirectionManifest, walked: &walk::ScopeWalk) -> Option<PathBuf> {
     let mut scope: Vec<&PathBuf> = manifest.scope.iter().collect();
     scope.sort();
     for dir in scope {
@@ -508,24 +464,83 @@ pub(super) fn verify(manifest: &DirectionManifest) -> Result<(), GitPinError> {
             continue;
         }
         if !walked.scope.contains(dir) {
-            return Err(GitPinError::DirectionChanged { path: dir.clone() });
+            return Some(dir.clone());
         }
     }
-    // New gitlinks at existing nested entries.
-    let mut new_links: Vec<&Vec<u8>> = walked
+    None
+}
+
+fn first_refused_shape(
+    manifest: &DirectionManifest,
+    ctx: &WalkContext,
+    walked: &walk::ScopeWalk,
+) -> Option<PathBuf> {
+    let mut roots = vec![
+        ctx.operated_top.clone(),
+        ctx.operated_git.clone(),
+        ctx.operated_common.clone(),
+    ];
+    for region in &manifest.regions {
+        roots.push(region.git_dir.clone());
+        roots.push(region.common_dir.clone());
+    }
+    let escaping = walked
+        .symlinks
+        .iter()
+        .filter(|(link, _)| !manifest.entries.contains_key(link))
+        .filter(|(_, target)| {
+            roots.iter().any(|root| target.starts_with(root)) && !walked.scope.contains(target)
+        })
+        .map(|(link, _)| link.clone());
+    walked
+        .aliases
+        .iter()
+        .chain(walked.bares.iter())
+        .cloned()
+        .chain(escaping)
+        .min()
+}
+
+fn first_walk_addition(manifest: &DirectionManifest, walked: &walk::ScopeWalk) -> Option<PathBuf> {
+    let new_nested = walked
+        .nested_entries
+        .iter()
+        .filter(|path| !manifest.nested_entries.contains(*path))
+        .cloned();
+    let new_links = walked
         .gitlinks
         .iter()
         .filter(|link| !manifest.gitlinks.contains(*link))
-        .collect();
-    new_links.sort();
-    if let Some(link) = new_links.first() {
-        let candidate = ctx.operated_top.join(OsStr::from_bytes(link));
-        let nested_entry = canonical_or(&candidate.join(".git"));
-        let path = if manifest.nested_entries.contains(&nested_entry) {
-            candidate
-        } else {
-            nested_entry
-        };
+        .map(|link| {
+            let nested_entry = canonical_or(&link.join(".git"));
+            if manifest.nested_entries.contains(&nested_entry) {
+                link.clone()
+            } else {
+                nested_entry
+            }
+        });
+    new_nested.chain(new_links).min()
+}
+
+pub(super) fn verify(manifest: &DirectionManifest) -> Result<(), GitPinError> {
+    compare_existing(manifest)?;
+    compare_additions(manifest)?;
+    check_scope_links(manifest)?;
+    let Some(ctx) = walk_context(manifest) else {
+        return Ok(());
+    };
+    let answers = walk::close_region_answers(&ctx, &manifest.regions)?;
+    let walked = walk::walk_close(&ctx, &manifest.regions, &answers);
+    // Step 5: lost scope eligibility; scope-only removals are allowed.
+    if let Some(path) = first_lost_scope(manifest, &walked) {
+        return Err(GitPinError::DirectionChanged { path });
+    }
+    // Step 6: shapes the arm refuses, by canonical path.
+    if let Some(path) = first_refused_shape(manifest, &ctx, &walked) {
+        return Err(GitPinError::DirectionChanged { path });
+    }
+    // Step 7: repositories that came into scope and new gitlinks.
+    if let Some(path) = first_walk_addition(manifest, &walked) {
         return Err(GitPinError::DirectionChanged { path });
     }
     let _ = GitPins::from_dirs;

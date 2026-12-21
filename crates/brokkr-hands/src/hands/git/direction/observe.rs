@@ -284,6 +284,20 @@ impl<'a> Observer<'a> {
                 place,
             )
         } else if kind.is_file() {
+            if self.dry_run {
+                let meta = std::fs::symlink_metadata(canonical)
+                    .map_err(|error| route::entry_io(canonical, error))?;
+                return self.record(
+                    canonical.to_path_buf(),
+                    Record::Regular {
+                        digest: [0; 32],
+                        executable: meta.mode() & 0o111 != 0,
+                    },
+                    Some(meta.len()),
+                    owner.clone(),
+                    place,
+                );
+            }
             match super::record::hash_regular(canonical) {
                 Ok((digest, executable, bytes)) => self.record(
                     canonical.to_path_buf(),
@@ -343,14 +357,19 @@ impl<'a> Observer<'a> {
             },
             FileKind::Dir => Record::Present,
             FileKind::File => {
-                let (digest, executable, bytes) = super::record::hash_regular(&canonical)?;
-                return self.record(
-                    canonical,
-                    Record::Regular { digest, executable },
-                    Some(bytes),
-                    owner.clone(),
-                    place,
-                );
+                let (record, bytes) = if self.dry_run {
+                    (
+                        Record::Regular {
+                            digest: [0; 32],
+                            executable: meta.mode() & 0o111 != 0,
+                        },
+                        meta.len(),
+                    )
+                } else {
+                    let (digest, executable, bytes) = super::record::hash_regular(&canonical)?;
+                    (Record::Regular { digest, executable }, bytes)
+                };
+                return self.record(canonical, record, Some(bytes), owner.clone(), place);
             }
             FileKind::Special(_) => Record::Special {
                 format: meta.mode() & libc::S_IFMT,
@@ -643,17 +662,23 @@ impl<'a> Observer<'a> {
             .as_os_str()
             .as_encoded_bytes()
             .to_vec();
+        let target_place = Place::new(place.phase, place.repository, RecordClass::Content);
         self.record(
             canonical,
-            Record::Symlink { link },
+            Record::Symlink { link: link.clone() },
             None,
             owner.clone(),
-            Place::new(place.phase, place.repository, RecordClass::Content),
+            target_place,
         )?;
-        let Ok(target_meta) = std::fs::metadata(path) else {
-            return Ok(());
-        };
-        if !target_meta.file_type().is_dir() {
+        let target = super::symlink::observe_target(path, &link, self.dry_run)?;
+        self.record(
+            target.path.clone(),
+            target.record,
+            target.bytes,
+            owner.clone(),
+            target_place,
+        )?;
+        if !target.is_directory {
             return Ok(());
         }
         let name = path.file_name().unwrap_or(OsStr::new(""));
@@ -672,13 +697,12 @@ impl<'a> Observer<'a> {
             (other, _) => other,
         };
         let _ = spelled_child;
-        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.start_content_root(
-            &target,
-            &target,
+            &target.path,
+            &target.path,
             link_scope,
             owner.clone(),
-            Place::new(place.phase, place.repository, RecordClass::Content),
+            target_place,
             false,
         )
     }
@@ -765,12 +789,12 @@ impl<'a> Observer<'a> {
         if !kind.is_file() {
             return Ok(());
         }
-        let bytes = std::fs::read(path.as_path())
-            .map_err(|error| route::entry_io(path.as_path(), error))?;
-        Budgets::check_file_size(path.as_path(), bytes.len() as u64)?;
+        let Some(bytes) = route::read_regular_bounded(path.as_path())? else {
+            return Ok(());
+        };
         for line in bytes.split(|&byte| byte == b'\n') {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
-            if line.is_empty() {
+            if line.is_empty() || line.starts_with(b"#") {
                 continue;
             }
             let raw = super::super::answers_unquote(line).map_err(|shape| {

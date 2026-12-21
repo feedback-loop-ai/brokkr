@@ -87,6 +87,17 @@ fn canonical(path: &Path) -> String {
         .to_string()
 }
 
+fn link_location(path: &Path) -> String {
+    let parent = path
+        .parent()
+        .and_then(|parent| std::fs::canonicalize(parent).ok())
+        .unwrap_or_else(|| path.parent().unwrap_or(path).to_path_buf());
+    parent
+        .join(path.file_name().unwrap_or_default())
+        .display()
+        .to_string()
+}
+
 #[test]
 fn r19_census_conf_include() {
     let (dir, repo) = repo();
@@ -105,14 +116,16 @@ fn r19_census_conf_include() {
     let conf = repo.join("conf");
     let included = repo.join("shared/conf/x.cfg");
     assert!(trace.contains("conf/x.cfg"), "trace spells conf route");
-    assert!(trace.contains(&canonical(&included)), "trace reads the included file");
+    assert!(
+        trace.contains(".git/../conf/x.cfg"),
+        "trace reads the included file through the symlinked route"
+    );
     // Old arm records neither the symlinked route component nor the
     // included file: a change at each closes clean (both class-1 misses).
-    let probe = repo.parent().unwrap().join("probe");
-    fs::create_dir_all(&probe).unwrap();
     let original = fs::read_link(&conf).unwrap();
+    fs::create_dir_all(repo.join("shared/other")).unwrap();
     fs::remove_file(&conf).unwrap();
-    std::os::unix::fs::symlink("shared/conf", &conf).unwrap();
+    std::os::unix::fs::symlink("shared/other", &conf).unwrap();
     assert!(pins.verify_entry().is_ok(), "old close misses conf");
     fs::remove_file(&conf).unwrap();
     std::os::unix::fs::symlink(&original, &conf).unwrap();
@@ -120,7 +133,7 @@ fn r19_census_conf_include() {
     fs::write(&included, b"[fixture]\n\tobservation = edited\n").unwrap();
     assert!(pins.verify_entry().is_ok(), "old close misses included file");
     fs::write(&included, bytes).unwrap();
-    println!("R19-CLASS1-MISS {}", canonical(&conf));
+    println!("R19-CLASS1-MISS {}", link_location(&conf));
     println!("R19-CLASS1-MISS {}", canonical(&included));
     println!("R19-CENSUS-CASE conf_include observed=2 misses=2");
     drop(dir);
