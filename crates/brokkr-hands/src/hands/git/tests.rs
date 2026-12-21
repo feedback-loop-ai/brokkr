@@ -1378,7 +1378,7 @@ fn direction_manifest_records_a_symlink_target_identity_and_digest() {
     pins.verify_entry().unwrap();
 
     let mut changed = std::fs::read(&external).unwrap();
-    changed.extend_from_slice(b"[core]\n\tfsmonitor = touch M\n");
+    changed.extend_from_slice(b"[fixture]\n\tobservation = inert\n");
     std::fs::write(&external, &changed).unwrap();
     assert_eq!(
         pins.verify_entry(),
@@ -1478,7 +1478,7 @@ fn direction_manifest_does_not_skip_directories_named_like_volatile_files() {
     for dirname in ["evil.lock", "MERGE_dir", "REBASE_dir"] {
         let path = git.join(dirname);
         std::fs::create_dir(&path).unwrap();
-        std::fs::write(path.join("config"), "[core]\n\tfsmonitor = touch M\n").unwrap();
+        std::fs::write(path.join("config"), "[fixture]\n\tobservation = inert\n").unwrap();
         assert!(
             matches!(
                 pins.verify_entry(),
@@ -1576,7 +1576,7 @@ fn direction_manifest_refuses_new_and_changed_nested_git_entries() {
     pins.verify_entry().unwrap();
     std::fs::write(
         nested.join(".git/config"),
-        "[core]\n\tfsmonitor = touch M\n",
+        "[fixture]\n\tobservation = inert\n",
     )
     .unwrap();
     assert_eq!(
@@ -1680,7 +1680,7 @@ fn direction_manifest_follows_a_symlinked_nested_git_and_its_config() {
     let config = root.join(".libgit/config");
     let original = std::fs::read(&config).unwrap();
     let mut changed = original.clone();
-    changed.extend_from_slice(b"\n[core]\n\tfsmonitor = touch M\n");
+    changed.extend_from_slice(b"\n[fixture]\n\tobservation = inert\n");
     std::fs::write(&config, changed).unwrap();
     assert_eq!(
         pins.verify_entry(),
@@ -1754,7 +1754,7 @@ fn direction_manifest_follows_a_nested_commondir_into_a_bare_repository() {
     let config = root.join("mirror.git/config");
     let original = std::fs::read(&config).unwrap();
     let mut changed = original.clone();
-    changed.extend_from_slice(b"\n[core]\n\tfsmonitor = touch M\n");
+    changed.extend_from_slice(b"\n[fixture]\n\tobservation = inert\n");
     std::fs::write(&config, changed).unwrap();
     assert_eq!(
         pins.verify_entry(),
@@ -2124,7 +2124,7 @@ fn direction_manifest_covers_nested_gitfile_and_symlink_edges() {
 
     let config = shared.join("config");
     let original = std::fs::read(&config).unwrap();
-    std::fs::write(&config, b"[core]\n\tfsmonitor = touch M\n").unwrap();
+    std::fs::write(&config, b"[fixture]\n\tobservation = inert\n").unwrap();
     assert_eq!(
         pins.verify_entry(),
         Err(GitPinError::DirectionChanged {

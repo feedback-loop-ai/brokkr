@@ -159,4 +159,18 @@ impl Budgets {
     pub(in crate::hands) fn used(&self, owner: &BudgetOwner) -> (usize, u64) {
         self.used.get(owner).copied().unwrap_or((0, 0))
     }
+
+    /// Combined remaining capacity of the owners that could pay a pending
+    /// charge (design DD5 step 1), counting each owner once.
+    pub(in crate::hands) fn remaining(&self, owners: &BTreeSet<BudgetOwner>) -> (usize, u64) {
+        owners
+            .iter()
+            .fold((0usize, 0u64), |(entries, bytes), owner| {
+                let (used_entries, used_bytes) = self.used.get(owner).copied().unwrap_or((0, 0));
+                (
+                    entries.saturating_add(DIRECTION_ENTRY_LIMIT.saturating_sub(used_entries)),
+                    bytes.saturating_add(DIRECTION_TOTAL_BYTE_LIMIT.saturating_sub(used_bytes)),
+                )
+            })
+    }
 }

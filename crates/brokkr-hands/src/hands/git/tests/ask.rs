@@ -546,3 +546,64 @@ fn route_failures_name_the_question_and_only_var_accepts_empty_exit_one() {
         }
     });
 }
+
+#[test]
+fn a_reported_worktree_origin_refuses_step_two_at_its_own_path() {
+    use crate::hands::git::corpus::Ordinary;
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let git = GitEnvironment::from(&f);
+    let observed = ObservedEnv::judge(&git.inherited).unwrap();
+    let routes = Routes {
+        git: &git,
+        observed: &observed,
+        entry: &f.repo,
+        trust: GitPinTrust::Namespace,
+    };
+    let common = f.repo.join(".git");
+    let reported = f.root.join("outside.worktree");
+    let report = format!(
+        "worktree\0file:{}\0fixture.observation\nvalue\0",
+        reported.display()
+    )
+    .into_bytes();
+    let seen = RefCell::new(Vec::new());
+    let error = routes
+        .check_operated_with(&common, |invocation, _| {
+            seen.borrow_mut().push(invocation.question());
+            match invocation.question() {
+                Question::Route(RouteQuestion::ConfigFile(_))
+                | Question::Engine(EngineQuestion::Decision0164(
+                    crate::hands::git::ask::Listing::IncludingFile,
+                )) => Ran::Exited {
+                    status: ExitStatusKind::Code(0),
+                    stdout: Vec::new(),
+                    first_line: None,
+                },
+                Question::Route(RouteQuestion::ConfigList) => Ran::Exited {
+                    status: ExitStatusKind::Code(0),
+                    stdout: report.clone(),
+                    first_line: None,
+                },
+                other => panic!("unexpected question {other:?}"),
+            }
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        GitPinError::WorktreeConfigEnabled {
+            path: CanonicalPath::of(&reported).unwrap(),
+        }
+    );
+    assert_eq!(
+        seen.into_inner(),
+        vec![
+            Question::Route(RouteQuestion::ConfigFile(
+                CanonicalPath::of(&common.join("config")).unwrap()
+            )),
+            Question::Engine(EngineQuestion::Decision0164(
+                crate::hands::git::ask::Listing::IncludingFile,
+            )),
+            Question::Route(RouteQuestion::ConfigList),
+        ]
+    );
+}

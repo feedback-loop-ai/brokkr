@@ -19,26 +19,16 @@ use std::path::{Path, PathBuf};
 impl<'a> Discovery<'a> {
     pub(super) fn add_command_scope(&mut self) -> Result<(), GitPinError> {
         let rows = std::mem::take(&mut self.command_rows);
-        let count = self.command_keys.len();
-        if rows.len() < count {
+        let Some(attributed) = attribute_command_rows(rows, &self.command_keys) else {
             return Err(self.unmatched_command()?);
-        }
-        for (index, (key, value)) in rows.iter().enumerate() {
-            let variable = if index < count {
-                let expected = &self.command_keys[index].1;
-                if normalize_key(key) != normalize_key(expected) {
-                    return Err(self.unmatched_command()?);
-                }
-                self.command_keys[index].0.clone()
-            } else {
-                "GIT_CONFIG_PARAMETERS".to_string()
-            };
+        };
+        for (variable, key, value) in &attributed {
             if is_include_key(key) {
-                self.command_include(&variable, value)?;
+                self.command_include(variable, value)?;
             } else if is_hooks_key(key) {
-                self.command_hooks(&variable, value);
+                self.command_hooks(variable, value);
             } else if is_template_key(key) {
-                self.command_template(&variable, value)?;
+                self.command_template(variable, value)?;
             }
         }
         Ok(())
@@ -171,7 +161,10 @@ impl<'a> Discovery<'a> {
                 entry: &entry_dir,
                 trust: self.trust,
             };
-            let listing = profile.config_list()?;
+            let listing = match &self.cached_report {
+                Some((entry, report)) if first && *entry == entry_dir => report.clone(),
+                _ => profile.config_list()?,
+            };
             for row in listing.entries() {
                 match &row.source {
                     ConfigSource::Report(scope, ConfigOrigin::CommandLine)
@@ -223,4 +216,60 @@ pub(super) fn command_scope_keys(observed: &ObservedEnv<'_>) -> Vec<(String, Vec
         }
     }
     keys
+}
+
+/// Attribute the command-origin rows by position (design DD9, Q91): each pair
+/// is checked against its `GIT_CONFIG_KEY_<n>` in Git's listed form, and the
+/// remaining rows come from `GIT_CONFIG_PARAMETERS`.
+fn attribute_command_rows(
+    rows: Vec<(Vec<u8>, ConfigValue)>,
+    keys: &[(String, Vec<u8>)],
+) -> Option<Vec<(String, Vec<u8>, ConfigValue)>> {
+    if rows.len() < keys.len() {
+        return None;
+    }
+    let mut attributed = Vec::with_capacity(rows.len());
+    for (index, (key, value)) in rows.into_iter().enumerate() {
+        let variable = if index < keys.len() {
+            if normalize_key(&key) != normalize_key(&keys[index].1) {
+                return None;
+            }
+            keys[index].0.clone()
+        } else {
+            "GIT_CONFIG_PARAMETERS".to_string()
+        };
+        attributed.push((variable, key, value));
+    }
+    Some(attributed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_pair_mismatch_is_unreadable_and_parameters_follow_the_pairs() {
+        let rows = vec![
+            (b"core.hookspath".to_vec(), ConfigValue::Bare),
+            (b"include.path".to_vec(), ConfigValue::Bare),
+        ];
+        let keys = vec![
+            ("GIT_CONFIG_KEY_0".to_string(), b"include.path".to_vec()),
+            ("GIT_CONFIG_KEY_1".to_string(), b"core.hookspath".to_vec()),
+        ];
+        // A pair whose listed key is not the key its variable names is an
+        // unreadable answer.
+        assert_eq!(attribute_command_rows(rows.clone(), &keys), None);
+        let matched = vec![
+            (b"include.path".to_vec(), ConfigValue::Bare),
+            (b"core.hookspath".to_vec(), ConfigValue::Bare),
+        ];
+        let attributed = attribute_command_rows(matched, &keys).unwrap();
+        assert_eq!(attributed[0].0, "GIT_CONFIG_KEY_0");
+        assert_eq!(attributed[1].0, "GIT_CONFIG_KEY_1");
+        let parameter_rows = vec![(b"core.hookspath".to_vec(), ConfigValue::Bare)];
+        let attributed = attribute_command_rows(parameter_rows, &[]).unwrap();
+        assert_eq!(attributed[0].0, "GIT_CONFIG_PARAMETERS");
+        assert_eq!(attribute_command_rows(Vec::new(), &keys), None);
+    }
 }

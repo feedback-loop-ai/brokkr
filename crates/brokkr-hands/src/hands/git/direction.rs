@@ -399,7 +399,7 @@ impl DirectionManifest {
     ) -> Result<Self, GitPinError> {
         let observed = super::env::ObservedEnv::judge(&git.inherited)?;
         let top = worktree.map(canonical_or);
-        check_operated_step2(
+        let step2 = check_operated_step2(
             git,
             trust,
             top.as_deref().unwrap_or(git_dir),
@@ -426,7 +426,18 @@ impl DirectionManifest {
             .collect();
         let entry = paths.top.clone().unwrap_or_else(|| paths.git.clone());
         let seeds = region_seeds(&regions);
-        let plan = config_record::discover(git, trust, &entry, &seeds, &modules)?;
+        let definite: BTreeSet<PathBuf> = observer.entries.keys().cloned().collect();
+        let budgets = observer.budgets.clone();
+        let plan = config_record::discover(config_record::DiscoveryInputs {
+            git,
+            trust,
+            entry: &entry,
+            regions: &seeds,
+            held: &modules,
+            definite: &definite,
+            budgets: &budgets,
+            step2: &step2,
+        })?;
         apply_config_plan(&mut observer, &plan)?;
         record_default_hooks(&mut observer, &regions, &modules)?;
         let prune = prune_candidates(&[&paths.git, &paths.common]);
@@ -496,7 +507,7 @@ fn check_operated_step2(
     entry: &Path,
     common_dir: &Path,
     observed: &super::env::ObservedEnv<'_>,
-) -> Result<(), GitPinError> {
+) -> Result<super::ask::Step2Answers, GitPinError> {
     let routes = super::ask::Routes {
         git,
         observed,

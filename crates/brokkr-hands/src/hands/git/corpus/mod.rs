@@ -462,6 +462,8 @@ impl Layout {
         Self::Route(Route::Registered { sibling: false }),
         Self::Route(Route::Converging { overflow: false }),
         Self::Route(Route::Converging { overflow: true }),
+        Self::Route(Route::ConvergingLate { overflow: false }),
+        Self::Route(Route::ConvergingLate { overflow: true }),
         Self::Route(Route::Inactive(Special::Socket)),
         Self::Route(Route::Inactive(Special::Fifo)),
         Self::Route(Route::Inactive(Special::Directory)),

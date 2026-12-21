@@ -1461,13 +1461,48 @@ reported `Unsettled(Strays)` flakes (2 in the 215-test `hands::git hands::snapsh
 `cargo test --locked --offline -p brokkr-hands --lib -- hands::git --test-threads=4`
 reported 144 passed before the Group 3 additions. `cargo clippy --locked --offline -p brokkr-hands --all-targets --all-features -- -D warnings` finished; `cargo fmt --all -- --check` and `git diff --check` gave no diff; `bash quality/ratchet.sh files` held.
 
-Pending in Group 3: the combined pending-discovery reservation bound
-(3.3), union of records across distinct include bases, arrival-order
-tests, Q91 command-key mismatch coverage and Q64 location-type coverage
-(3.4), the DD27 changed-close nested truncated-index case and short
-deadline FIFO ignore control (3.5), and the remaining full Q152
-ownership/listing assertions, CC4 ordering variants and LFS synthetic
-add controls (3.6). All CI-only checks remain pending under 11.8.
+### Group 3 completion (third delivery run)
+
+The combined pending-discovery bound (DD5 step 1), reader/record union
+across distinct bases, both arrival orders including the late Shared
+reader, Q91 command-key mismatch attribution, Q64 location kinds, step-2
+answer reuse, the DD27 changed-close nested index prefix, Q152 ownership
+and listing checks, CC4 comparison orders and the synthetic LFS controls
+were added. Every mutation below compiled, failed the named test, and was
+restored. Commands ran on Linux x86_64 with Git 2.53.0, umask 022:
+
+- `cargo test --locked --offline -p brokkr-hands --lib -- <filter> --test-threads=1`.
+- `python3 -u .forge/mutate.py` recorded each mutation result in
+  `.forge/mutations.log` during the session.
+
+| Test under `hands::git::` | Compiling mutation | Observed failing assertion |
+| --- | --- | --- |
+| `tests::routes::inactive_include_loop_arms` | m_pending_spelled: key nodes and pending listings on the spelling | failed arm: refusal 11 instead of arm (48.84 s) |
+| `tests::routes::converging_includes_keep_totals_and_crossing_in_both_arrival_orders` | m_no_late_propagation: do not propagate new readers to a node that already propagated | failed: late Shared reader did not reach `b.cfg` |
+| `tests::routes::converging_includes_keep_totals_and_crossing_in_both_arrival_orders` | m_shared_owner: disable SharedConfig override in `owner_of` | failed: shared entries 4 vs 512 |
+| `tests::routes::distinct_bases_share_one_record_and_charge_each_listing_once` | m_distinct_base: derive the base from the canonical file's directory | failed: one listing, expected two |
+| `tests::routes::non_regular_configuration_locations_are_never_listed` | m_list_nonregular: treat a directory as listable | failed: arm refused on the directory listing |
+| `tests::routes::step2_route_answers_are_reused_once_per_pair` | m_step2_report_twice: ignore the cached ConfigList report | failed: 2 ConfigList questions, expected 1 |
+| `tests::routes::changed_nested_index_stops_the_close_at_its_exact_question` | m_index_order: ask Ignored before IndexStage in the data pair | failed: question order `[Ignored, IndexStage, Ignored]` |
+| `tests::routes::close::retained_slashed_modules_charge_roots_and_list_once` | m_held_owner_ignored: pass empty held set to `owner_of` | failed: owner was not `GitDir(module)` |
+| `tests::routes::close::repository_config_precedes_shared_config_and_a_component_precedes_its_resolution` | m_reverse_compare_order: reverse existing-entry order | failed: named shared `~/.gitconfig` instead of repository config |
+| `tests::routes::close::ignored_nested_git_layouts_match_independent_git_and_close_their_inert_row` | m_skip_existing_compare: skip existing comparison | failed: close returned Ok instead of `DirectionChanged` at hidden/config |
+| `tests::routes::close::large_lfs_objects_and_partial_tmp_writes_close_clean` | m_lfs_extra_data: classify files under `lfs/` as data | failed: close returned Ok instead of `DirectionChanged` at `lfs/extra` |
+| `tests::routes::lfs_first_parent_allowance_is_narrow` | m_lfs_no_parent: disable the first LFS parent allowance | failed: first add refused |
+| `tests::routes::literal_home_with_tilde_records_global_paths_preserving_the_tilde` | m_literal_home: emit `~/.gitconfig` instead of the literal HOME path | failed: missing `Absent` record at literal HOME |
+| `tests::routes::operated_worktree_extension_enable_refuses_even_when_masked` | m_mask_own_check: skip the own-file extension refusal | failed: no step-2 refusal before data questions |
+| `config_record::command::tests::command_pair_mismatch_is_unreadable_and_parameters_follow_the_pairs` | m_command_mismatch: ignore the per-position key mismatch | failed: returned Some instead of None |
+| `ask::tests::a_reported_worktree_origin_refuses_step_two_at_its_own_path` | m_reported_worktree: ignore the reported worktree row | failed: unwrap_err on Ok |
+| `tests::routes::scope_symlink_beside_a_fifo_ignore_file_refuses_without_asking_git` | m_scope_symlink_path: name a wrong path in `check_scope_links` | failed: named `/R/wrong` instead of `/R/src` |
+| `tests::routes::template_content_records_symlinks_and_refuses_next_step_names` | m_template_none: `decide_template` returns None | failed: template layout armed |
+| `tests::routes::module_flood_refuses_naming_a_path_in_it` | m_module_flood: entry limit `usize::MAX` | failed: unwrap_err on arm success |
+| `tests::routes::sparse_huge_file_refuses_before_reading_and_empty_dirs_close_clean` | m_sparse_limit: file limit 2 MiB | failed: limit 2097152 vs 1048576 |
+
+The existing `ask::tests::fifo_ignore_deadline_reaps_the_git_that_followed_the_stage`
+covers the CC5 FIFO `.gitignore` short deadline at the data-question seam
+with reaped children and ordered calls. All CI-only checks, including
+boxed namespace cases, macOS canonical paths, census, sweep and exact
+coverage, remain pending under 11.8.
 
 ## CI
 
