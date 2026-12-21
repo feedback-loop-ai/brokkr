@@ -2,6 +2,10 @@
 //! DD11, DD15; task 5.5). Each case observes the typed refusal, the settled
 //! journal and replay without executing any fixture hook.
 
+#[cfg(target_os = "linux")]
+#[path = "direction_tests/boxed.rs"]
+mod boxed;
+
 use std::path::Path;
 use std::time::Duration;
 

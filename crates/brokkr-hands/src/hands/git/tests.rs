@@ -2041,13 +2041,6 @@ fn nested_git_resolver_and_stage_parser_handle_gitfile_and_stage_edges() {
     let resolved = super::index::resolve_nested_git(&gitfile).unwrap().unwrap();
     assert_eq!(resolved.git_dir, git.canonicalize().unwrap());
 
-    let denied = super::index::is_git_dir_with(&git, |_| {
-        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-    })
-    .unwrap_err();
-    assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
-    assert!(!super::index::is_git_dir(root).unwrap());
-
     for record in [
         b"no-tab\0".as_slice(),
         b"160000\tpath\0",

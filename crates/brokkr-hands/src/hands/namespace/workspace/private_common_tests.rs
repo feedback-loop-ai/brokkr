@@ -64,13 +64,17 @@ impl BoxFixture {
     }
 
     fn build_box(&self, reach: &Sealed) -> std::io::Result<Boxed> {
+        let spec = HandsSpec::default();
+        self.build_box_with_spec(reach, &spec)
+    }
+
+    fn build_box_with_spec(&self, reach: &Sealed, spec: &HandsSpec) -> std::io::Result<Boxed> {
         let session_dir = self.root.join("session");
         std::fs::create_dir_all(&session_dir).unwrap();
         let held = session::Anchor::open(&session_dir).unwrap();
         let scratch = held.below(Path::new("call")).unwrap();
-        let spec = HandsSpec::default();
         let workspace = Workspace {
-            spec: &spec,
+            spec,
             workdir: &self.wt_a,
             artifacts: &self.artifacts,
             sealed: reach,
@@ -196,7 +200,9 @@ fn workspace_box_mounts_private_common_dir_and_shared_objects_read_only() {
         trusted.join(MASK_FILE),
         git_dir.join("config.worktree")
     ));
-    assert!(has("--tmpfs", PathBuf::new(), git_dir.join("hooks")));
+    // Q111: the default hooks tmpfs lives on the common directory's hooks,
+    // never on the per-worktree administration directory's.
+    assert!(!has("--tmpfs", PathBuf::new(), git_dir.join("hooks")));
     // Commission 1088b15 item 1: the linked worktree's `.git` gitfile in the
     // writable worktree is a read-only self bind, so the seat cannot replace
     // or re-point it.
@@ -463,4 +469,112 @@ fn git_private_refuses_missing_git_or_non_administrative_git_dir() {
             administrative: fx.scope.common_dir.join("worktrees"),
         })
     );
+}
+
+#[test]
+fn private_build_checks_host_common_config_before_store_mounts() {
+    let fx = BoxFixture::new();
+    let (staged, reach) = fx.stage("run-config");
+    let config = fx.scope.common_dir.join("config");
+    let include = fx.scope.common_dir.join("inc.cfg");
+    let original = std::fs::read(&config).unwrap();
+    let write = |text: &str| {
+        let mut bytes = original.clone();
+        bytes.extend_from_slice(text.as_bytes());
+        std::fs::write(&config, &bytes).unwrap();
+    };
+
+    // Disabled (own and included) builds with the private store mounts.
+    write("[extensions]\n worktreeConfig = false\n[include]\n path = inc.cfg\n");
+    std::fs::write(&include, "[extensions]\n worktreeConfig = false\n").unwrap();
+    let boxed = fx.build_box(&reach).unwrap();
+    let mounts = describe_mounts(&boxed);
+    assert!(mounts.iter().any(|(flag, host, target)| flag == "--bind-fd"
+        && host == staged.store_path()
+        && target == staged.store_path()));
+
+    // Own true then included false, with no config.worktree, refuses.
+    write("[extensions]\n worktreeConfig = true\n[include]\n path = inc.cfg\n");
+    std::fs::write(&include, "[extensions]\n worktreeConfig = false\n").unwrap();
+    assert!(!fx
+        .scope
+        .common_dir
+        .join("worktrees")
+        .join("wt-a")
+        .join("config.worktree")
+        .exists());
+    let refusal = |result: std::io::Result<Boxed>| {
+        let err = result.unwrap_err();
+        err.get_ref()
+            .and_then(|inner| inner.downcast_ref::<GitArmRefusal>())
+            .cloned()
+            .unwrap_or_else(|| panic!("expected GitArmRefusal, got {err}"))
+    };
+    assert_eq!(
+        refusal(fx.build_box(&reach)),
+        GitArmRefusal::WorktreeConfigEnabled {
+            path: config.canonicalize().unwrap()
+        }
+    );
+
+    // A bare enable refuses.
+    write("[extensions]\n worktreeConfig\n[include]\n path = inc.cfg\n");
+    assert_eq!(
+        refusal(fx.build_box(&reach)),
+        GitArmRefusal::WorktreeConfigEnabled {
+            path: config.canonicalize().unwrap()
+        }
+    );
+
+    // An enabled included value alone refuses too.
+    write("[include]\n path = inc.cfg\n");
+    std::fs::write(&include, "[extensions]\n worktreeConfig = yes\n").unwrap();
+    assert_eq!(
+        refusal(fx.build_box(&reach)),
+        GitArmRefusal::WorktreeConfigEnabled {
+            path: config.canonicalize().unwrap()
+        }
+    );
+    std::fs::write(&config, original).unwrap();
+}
+
+#[test]
+fn private_build_reaches_through_to_a_further_hidden_alternate() {
+    let fx = BoxFixture::new();
+    let staged =
+        stage_seat_store_for_box(&fx.scope, Some("run-alt"), BranchPolicy::RequireBranch).unwrap();
+    let reach = fx.seal_with_facts(&git_facts(&fx.wt_a), staged.private_common());
+    let mirror = fx.root.join("mirror-objects");
+    std::fs::create_dir_all(&mirror).unwrap();
+    let objects = fx.scope.common_dir.join("objects");
+    std::fs::write(
+        objects.join("info/alternates"),
+        format!("{}\n", mirror.display()),
+    )
+    .unwrap();
+    let err = fx.build_box(&reach).unwrap_err();
+    assert_eq!(
+        err.get_ref()
+            .and_then(|inner| inner.downcast_ref::<GitArmRefusal>()),
+        Some(&GitArmRefusal::AlternateNotShown {
+            path: mirror.canonicalize().unwrap()
+        })
+    );
+
+    // A declared read-only bind of the mirror serves it.
+    let mut spec = HandsSpec::default();
+    spec.binds.push(crate::hands::Bind {
+        path: mirror.display().to_string(),
+        mode: crate::hands::BindMode::Ro,
+        mask: Vec::new(),
+    });
+    let reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None)
+        .with_private_common(staged.private_common());
+    let boxed = fx.build_box_with_spec(&reach, &spec).unwrap();
+    let mounts = describe_mounts(&boxed);
+    assert!(mounts
+        .iter()
+        .any(|(flag, host, target)| flag == "--ro-bind-fd"
+            && host == &mirror.canonicalize().unwrap()
+            && target == &mirror.canonicalize().unwrap()));
 }

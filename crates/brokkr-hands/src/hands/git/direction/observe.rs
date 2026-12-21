@@ -567,7 +567,7 @@ impl<'a> Observer<'a> {
         owner: &BudgetOwner,
         place: Place,
     ) -> Result<(), GitPinError> {
-        if self.is_module_root(path) {
+        if self.is_module_root(path)? {
             let canonical = canonical_or(path);
             self.module_roots.push(canonical.clone());
             return self.start_content_root(
@@ -728,13 +728,15 @@ impl<'a> Observer<'a> {
         }
     }
 
-    fn is_module_root(&self, path: &Path) -> bool {
-        match self.meta(&path.join("HEAD")) {
+    fn is_module_root(&self, path: &Path) -> Result<bool, GitPinError> {
+        let head = path.join("HEAD");
+        match self.meta(&head) {
             Ok(meta) => {
                 let ty = meta.file_type();
-                ty.is_file() || ty.is_symlink()
+                Ok(ty.is_file() || ty.is_symlink())
             }
-            Err(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(route::entry_io(&head, error)),
         }
     }
 

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::super::sealed::{self, BindRefused};
-use super::{Mount, Namespace};
+use super::{Layer, Mount, Namespace};
 
 /// What the box's mounts after its private `/tmp` met: whether that `/tmp`
 /// is mounted yet, the first destination refused, and, for a test, every
@@ -17,8 +17,16 @@ use super::{Mount, Namespace};
 pub(super) struct Covered {
     armed: bool,
     refused: Option<BindRefused>,
+    /// Every masking mount's `(argv position, target)`, recorded after
+    /// admission (design DD12). A directory creation (`--dir`) hides nothing
+    /// and is omitted.
+    masks: Vec<(usize, String)>,
     #[cfg(test)]
     checked: Vec<PathBuf>,
+}
+
+fn component_prefix(root: &Path, path: &Path) -> bool {
+    path.starts_with(root)
 }
 
 impl Namespace {
@@ -30,6 +38,11 @@ impl Namespace {
             return;
         }
         self.targets.push(PathBuf::from(target));
+        if flag != "--dir" {
+            self.covered
+                .masks
+                .push((self.argv.len(), target.to_string()));
+        }
         self.argv.extend([flag, target].map(String::from));
     }
 
@@ -46,8 +59,59 @@ impl Namespace {
             return;
         }
         self.targets.push(PathBuf::from(target));
+        self.covered
+            .masks
+            .push((self.argv.len(), target.to_string()));
         self.argv
             .extend(["--perms", "0700", "--tmpfs", target].map(String::from));
+    }
+
+    /// Where the box shows the host object at `box_path`, under the final
+    /// mount plan: the last effective covering bind maps its suffix onto the
+    /// bind's host source, unless a later covering mask hides it or no bind
+    /// covers the path. A bind `present` reports absent (an optional source
+    /// sealed where nothing stood) has no effect; a directory creation does
+    /// not hide anything. The caller compares the mapped host path with the
+    /// intended object (design DD12).
+    pub(in crate::hands) fn shows(
+        &self,
+        box_path: &Path,
+        present: impl Fn(&Path) -> bool,
+    ) -> Option<PathBuf> {
+        let covering = |target: &str| component_prefix(Path::new(target), box_path);
+        let bind = self
+            .binds
+            .iter()
+            .filter(|bind| covering(&bind.target))
+            .filter(|bind| match bind.layer {
+                Layer::Mounted(mount) => {
+                    present(&bind.host)
+                        && (matches!(mount, Mount::Bind)
+                            || matches!(mount, Mount::RoBind)
+                            || std::fs::metadata(&bind.host).is_ok())
+                }
+                Layer::Lower => present(&bind.host),
+            })
+            .max_by_key(|bind| bind.at);
+        let mask = self
+            .covered
+            .masks
+            .iter()
+            .filter(|(_, target)| covering(target))
+            .map(|(at, _)| *at)
+            .max();
+        let bind = match (bind, mask) {
+            (Some(bind), Some(mask_at)) if mask_at > bind.at => return None,
+            (Some(bind), _) => bind,
+            (None, _) => return None,
+        };
+        let target = Path::new(&bind.target);
+        let suffix = box_path.strip_prefix(target).ok()?;
+        Some(if suffix.as_os_str().is_empty() {
+            bind.host.clone()
+        } else {
+            bind.host.join(suffix)
+        })
     }
 
     /// Mount the call's private tmp, `host`, at `/tmp`; every mount after
@@ -93,5 +157,60 @@ impl Namespace {
     #[cfg(test)]
     pub(in crate::hands) fn checked(&self) -> Vec<PathBuf> {
         self.covered.checked.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_maps_the_last_effective_bind_under_masks_and_rebinds() {
+        let mut namespace = Namespace::open(super::super::Profile::Workspace, false);
+        namespace.mount(
+            Mount::RoBind,
+            Path::new("/mirror/objects"),
+            "/mirror/objects",
+        );
+        assert_eq!(
+            namespace.shows(Path::new("/mirror/objects/pack"), |_| true),
+            Some(PathBuf::from("/mirror/objects/pack"))
+        );
+        // A later covering mask hides the mirror.
+        namespace.mask("/mirror");
+        assert_eq!(
+            namespace.shows(Path::new("/mirror/objects/pack"), |_| true),
+            None
+        );
+        // A still later visible rebind restores it.
+        namespace.mount(
+            Mount::RoBind,
+            Path::new("/mirror/objects"),
+            "/mirror/objects",
+        );
+        assert_eq!(
+            namespace.shows(Path::new("/mirror/objects/pack"), |_| true),
+            Some(PathBuf::from("/mirror/objects/pack"))
+        );
+        // A dropped optional rebind has no effect; the earlier bind remains.
+        namespace.mount(Mount::BindTry, Path::new("/absent"), "/mirror/objects");
+        assert_eq!(
+            namespace.shows(Path::new("/mirror/objects/pack"), |host| {
+                host != Path::new("/absent")
+            }),
+            Some(PathBuf::from("/mirror/objects/pack"))
+        );
+        // An intervening directory creation hides nothing.
+        namespace.mount(Mount::Bind, Path::new("/view"), "/view");
+        namespace.made("--dir", "/view/dir");
+        assert_eq!(
+            namespace.shows(Path::new("/view/dir/file"), |_| true),
+            Some(PathBuf::from("/view/dir/file"))
+        );
+        // An unrelated destination supplies nothing.
+        assert_eq!(
+            namespace.shows(Path::new("/unmapped/objects"), |_| true),
+            None
+        );
     }
 }

@@ -1816,3 +1816,29 @@ fn changed_nested_index_stops_the_close_at_its_exact_question() {
         }
     );
 }
+
+#[test]
+fn module_marker_metadata_error_is_propagated() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = crate::git_signed_fixture::base_repo(dir.path());
+    let git = std::fs::canonicalize(&repo).unwrap().join(".git");
+    let module = git.join("modules/lib");
+    std::fs::create_dir_all(&module).unwrap();
+    let head = module.join("HEAD");
+    std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
+    std::fs::write(module.join("config"), "[core]\n\tbare = false\n").unwrap();
+    let read_meta = |path: &Path| -> std::io::Result<std::fs::Metadata> {
+        if path == head {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
+        std::fs::symlink_metadata(path)
+    };
+    assert!(matches!(
+        super::super::direction::DirectionManifest::observe_with(&[&git], &read_meta),
+        Err(GitPinError::Io {
+            path,
+            kind: std::io::ErrorKind::PermissionDenied,
+            ..
+        }) if path.as_path() == head
+    ));
+}

@@ -26,7 +26,7 @@ pub(super) struct Bounded<'a> {
     pub(super) sealed: &'a Sealed,
     pub(super) scratch: &'a Anchor,
     pub(super) writes: &'a Anchor,
-    pub(super) identity: &'a [(String, String)],
+    pub(super) identity: Option<&'a [(String, String)]>,
     pub(super) masks: Masks<'a>,
 }
 
@@ -43,6 +43,18 @@ impl Bounded<'_> {
             "-lc".to_string(),
             command.to_string(),
         ];
+        io_context(
+            crate::hands::namespace::workspace::refuse_git_at_build(self.sealed),
+            "namespace",
+        )?;
+        let computed;
+        let identity = match self.identity {
+            Some(identity) => identity,
+            None => {
+                computed = super::git_identity(self.workdir);
+                &computed
+            }
+        };
         let workspace = Workspace {
             spec: self.spec,
             workdir: self.workdir,
@@ -50,11 +62,11 @@ impl Bounded<'_> {
             sealed: self.sealed,
             scratch: self.scratch,
             writes: OverlayWrites::Session(self.writes),
-            identity: self.identity,
+            identity,
             bundle_root: None,
             masks: self.masks,
         };
-        let boxed = io_context(workspace.boxed(&inner), "namespace")?;
+        let boxed = io_context(workspace.boxed_preflighted(&inner), "namespace")?;
         let spawned = boxed.launch_io(bwrap, |bwrap| {
             let bwrap = bwrap
                 .current_dir("/")
@@ -189,7 +201,7 @@ pub(super) struct Passed<'a> {
     pub(super) artifacts: &'a Path,
     pub(super) sealed: &'a Sealed,
     pub(super) session: &'a Anchor,
-    pub(super) identity: &'a [(String, String)],
+    pub(super) identity: Option<&'a [(String, String)]>,
     pub(super) bundle_root: Option<&'a Path>,
     pub(super) masks: Masks<'a>,
 }
@@ -212,6 +224,16 @@ impl Passed<'_> {
         }));
         // The scratch is made in the held session and held itself, so all
         // the box makes there is made relative to it (#1091 ar10, P3).
+        crate::hands::namespace::workspace::refuse_git_at_build(&sealed)
+            .map_err(|error| format!("namespace: {error}"))?;
+        let computed;
+        let identity = match self.identity {
+            Some(identity) => identity,
+            None => {
+                computed = super::git_identity(self.workdir);
+                &computed
+            }
+        };
         let scratch = self.session.below(Path::new("call"));
         let workspace = Workspace {
             spec: &with_self,
@@ -220,11 +242,11 @@ impl Passed<'_> {
             sealed: &sealed,
             scratch: &io_context(scratch, "namespace")?,
             writes: OverlayWrites::Ram,
-            identity: self.identity,
+            identity,
             bundle_root: self.bundle_root,
             masks: self.masks,
         };
-        let boxed = io_context(workspace.boxed(command), "namespace")?;
+        let boxed = io_context(workspace.boxed_preflighted(command), "namespace")?;
         let spawned = boxed.launch_io(bwrap, |bwrap| {
             let bwrap = bwrap.current_dir("/").env_clear();
             crate::process::spawned::spawn(bwrap.env("PATH", "/usr/bin:/bin"))
