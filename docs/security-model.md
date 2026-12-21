@@ -120,12 +120,17 @@ reaches the box.
   are generated per call. `HOME` and `/tmp` are private per call and
   removed after it. The host home is not bound. The worktree is
   read-write at its own path. An exec seat's bundle is read-only at
-  `/runtime/bundle`. The common git directory's `hooks` sit behind an
-  empty tmpfs and its `config` is read-only, but the rest of that
-  directory is read-write, so neither cover stops a boxed command from
-  planting a hook (see [what the box does not
-  do](#what-the-box-does-not-do)). A declared bind's mode is `ro`,
-  `rw` or `overlay` (an upper layer that never reaches the host), and
+  `/runtime/bundle`. The operated repository's `.git` entry is a mountpoint
+  (a `.git` directory read-write, a gitfile read-only), and its existing
+  direction leaves — `config`, `config.worktree`, `commondir`, `gitdir`,
+  `info/`, every `worktrees/*/{commondir,config.worktree,gitdir}` — are
+  read-only self binds from their held handles. The common directory's
+  `hooks` is an empty tmpfs only where it is observed as a real directory
+  with no symlink on its path; an absent or symlinked hooks directory gets
+  no mount. No nested repository's `.git`, git directory, config or hooks
+  is mounted: the close check holds those, and the box mounts only the
+  operated repository's own direction objects. A declared bind's mode is
+  `ro`, `rw` or `overlay` (an upper layer that never reaches the host), and
   its `mask` names files under it that the box covers with `/dev/null`.
 - **Bounds.** A call times out after 30 seconds by default and 600 at
   most, and each output stream is capped at 256 KiB.
@@ -616,17 +621,25 @@ provisioning hashes the whole running binary.
   the operator's host and sends native search queries to DeepSeek. The
   driver stages the measured ON or OFF keys in the seat's patch.
   Decision 0126 scopes both native holdings to the `researcher` office.
-- **The git common directory is writable.** The box binds the
-  repository's common git directory read-write, with only its `hooks`
-  and `config` covered; a plain checkout's lies inside the read-write
-  worktree. So a boxed command can move a sibling worktree's branch,
-  rewrite or corrupt the object store, and write any worktree's
-  `config.worktree`, and in a repository with `extensions.worktreeConfig`
-  a `core.hooksPath` written there plants a hook the host's next `git`
-  runs. `hands/namespace/workspace.rs` records this as known open
-  (decision [0054](decisions/0054-the-dsh-harness-sandbox-reaches-a-linked-worktree-s-git-metadata.md)'s
-  consequences). The dsh runner closes it for dsh seats by giving the
-  seat a private common directory.
+- **The git common directory is writable, but its direction is checked.**
+  The box binds the repository's common git directory read-write (a plain
+  checkout's lies inside the read-write worktree), so a boxed command can
+  still move a sibling worktree's branch or rewrite object data. The
+  direction entries are pinned and checked instead: the operated leaves
+  above are read-only mounts, `extensions.worktreeConfig` is refused at
+  build and at arm on every repository the arm records and on the host
+  common `config` (decision [0164](decisions/0164-pin-git-observations.md)
+  ruling 4, [0166](decisions/0166-nested-git-indirections.md) ruling 7),
+  and any changed or created direction file — including a
+  `config.worktree`, `hooks/*`, `info/*`, `worktrees/**` or nested
+  repository entry, or a newly written `core.hooksPath` route — refuses at
+  close with `DirectionChanged` naming the canonical path before the host's
+  next plain Git runs. What remains open is the writable data of the common
+  and object stores themselves, not a direction route the close accepts.
+  The dsh runner additionally gives dsh seats a private common directory
+  (decision
+  [0054](decisions/0054-the-dsh-harness-sandbox-reaches-a-linked-worktree-s-git-metadata.md)'s
+  consequences).
 - **Tool-list offices are not boxed, and their tool list does not
   bound them.** `implementer` and `implementer-sdd` (`cargo` and `git`),
   `intake` (`git`) and `researcher` (`git`, `ls` and `rg`, and it asks

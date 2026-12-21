@@ -69,11 +69,16 @@ fn git_unreadable(bundle: &Path, detail: &str) -> String {
 /// chdir reports ENOTDIR, and macOS's spawn path has reported both ENOENT and
 /// ENOTDIR across platforms (decision 0063: both are hosts). Accept either
 /// errno; the refusal's kind and its rendered reason are what the tests bind.
-fn assert_spawn_errno(detail: &str) {
-    assert!(
-        detail.ends_with("(os error 20)") || detail.ends_with("(os error 2)"),
-        "expected ENOTDIR (20) or ENOENT (2), got {detail}"
-    );
+fn assert_spawn_kind(kind: Option<std::io::ErrorKind>) {
+    let accepted = if cfg!(target_os = "linux") {
+        matches!(kind, Some(std::io::ErrorKind::NotADirectory))
+    } else {
+        matches!(
+            kind,
+            Some(std::io::ErrorKind::NotADirectory | std::io::ErrorKind::NotFound)
+        )
+    };
+    assert!(accepted, "expected the spawn I/O kind, got {kind:?}");
 }
 
 /// A fixture that is a git repository root whose `target/` is ignored.
@@ -376,12 +381,16 @@ fn a_pinned_script_lookup_that_cannot_ask_git_refuses_by_name() {
     let not_a_directory = holder.path().join("bundle");
     std::fs::write(&not_a_directory, "not a directory").unwrap();
     let refused = super::super::pinned_key(&not_a_directory, "./x/run.sh", "x/run.sh").unwrap_err();
-    let PinnedScriptRefusal::Git(crate::places::SkipError::Git { bundle, detail }) = &refused
+    let PinnedScriptRefusal::Git(crate::places::SkipError::Git {
+        bundle,
+        detail,
+        kind,
+    }) = &refused
     else {
         panic!("expected a git refusal, got {refused:?}");
     };
     assert_eq!(bundle, &not_a_directory);
-    assert_spawn_errno(detail);
+    assert_spawn_kind(*kind);
     assert_eq!(
         refused.to_string(),
         git_unreadable(&not_a_directory, detail)
@@ -521,10 +530,10 @@ fn a_git_that_cannot_be_asked_refuses_by_name() {
     let not_a_directory = holder.path().join("bundle");
     std::fs::write(&not_a_directory, "not a directory").unwrap();
     let refused = crate::places::unpinned_reason(&not_a_directory, Path::new("roles")).unwrap_err();
-    let crate::places::SkipError::Git { detail, .. } = &refused else {
+    let crate::places::SkipError::Git { detail, kind, .. } = &refused else {
         panic!("expected a git refusal, got {refused:?}");
     };
-    assert_spawn_errno(detail);
+    assert_spawn_kind(*kind);
     assert_eq!(
         refused.to_string(),
         git_unreadable(&not_a_directory, detail)

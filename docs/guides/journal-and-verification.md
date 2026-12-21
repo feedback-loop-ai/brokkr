@@ -179,23 +179,123 @@ adds or re-points a nested `.git` entry or gitlink parks with this same
 can delete the file before running Git. Only span arm and close walk the
 manifest, so a manifest over its cap never blocks ordinary readers; a
 manifest over its cap at arm keeps the typed evidence. A ship's dirty check
-counts a refused or unreadable tree reading as dirty. The direction check follows a nested `.git` that is a symlink, a gitfile or a
-directory, its resolved git directory and any `commondir` it names, walking
+counts a refused or unreadable tree reading as dirty.
+The direction check follows a nested `.git` that is a symlink, a gitfile or
+a directory, its resolved git directory and any `commondir` it names, walking
 each resolved directory as an administrative directory, and walks a
-symlinked directory entry's target with its in-place scope. Ordinary LFS
+symlinked directory entry's target with its in-place scope. It also records
+every route the arm resolves — an entry's, a gitfile's, a `commondir`'s, an
+alternates entry's, a `core.worktree` value's, every configuration file's
+and every hooks or template directory's — by spelling and component, and
+names the link at close when only a link was re-pointed. Ordinary LFS
 objects under `lfs/objects/` and `lfs/tmp/`, `info/refs`, `gc.pid` and
-`gc.log` are allow-listed; a changed gitlink object id for an unchanged
-nested `.git` entry is allowed, while a new or removed nested gitlink still
+`gc.log` are allow-listed, with `lfs/extra` and any other new file under
+`lfs/` still refused; a changed gitlink object id for an unchanged nested
+`.git` entry is allowed, while a new or removed nested gitlink still
 refuses. The entry and total-byte caps apply to each git directory (the
 top-level, each module, each linked-worktree administration dir and each
-nested repository's git dir). A namespace box refuses with
-`GitArmRefusal::NestedGitOutsideWorktree` when a nested `.git` indirection
-resolves outside every directory the box mounts, so such a layout parks the
-box build. The typed pin refusals
-are `GitPinError::EntryChanged`, `GitPinError::DirectionChanged`,
-`GitPinError::NearerGit`, `GitPinError::DirectionManifestTooLarge`,
+nested repository's git dir). A changed or created direction entry under a
+nested repository, an ignored or external link, or a held module's include
+or new hook refuses at that canonical path. A FIFO index or ignore file
+stops at the close data question with its typed deadline; the failed
+question is preserved in the settlement journal and park, and replay makes
+no new Git call. A refused checkout is better inspected and restored by the
+operator before running plain Git, and after any cleanup that cannot be
+proven complete the run is released under decision 0066's rule rather than
+resumed as clean. The namespace box refuses at build with
+`GitArmRefusal::WorktreeConfigEnabled`, `PrimaryCommonDir`,
+`ConfigUnanswered`, `StoreNotShown`, `AlternateNotShown`, or the sealed
+reach's symlinked-leaf refusal, each naming its canonical host path; it
+mounts only the operated repository's own direction objects, and puts no
+tmpfs on an absent or symlinked `hooks`. These are build refusals for the
+namespace boundary; the container boundary, unboxed close and both
+settlement paths keep the typed arm and close evidence separate (CC10).
+The instrument limits are those of MS7: a unix `strace` census is
+Linux-only and sees only successful process starts it can resolve, sweep
+mutations are in disposable fixtures rather than the operator's tree, and a
+boxed result is evidence about that host and Git version only.
+
+The typed pin refusals are `GitPinError::EntryChanged`,
+`GitPinError::DirectionChanged`, `GitPinError::NearerGit`,
+`GitPinError::DirectionManifestTooLarge`,
 `GitPinError::DirectionEntryTooLarge` and
-`GitPinError::DirectionManifestBytesTooLarge`. A moved HEAD takes
+`GitPinError::DirectionManifestBytesTooLarge`, alongside the typed arm
+refusals below. When a value names a variable rather than a file, the
+refusal names the variable (for example an inherited `GIT_DIR`, or a
+command-scope `GIT_CONFIG_KEY_n`) and no path; every file refusal names the
+canonical file. A new disallowed administration parent is named first when
+new (`modules` or `worktrees`), before its child, and beside a live sibling
+the child path is named. The index precondition is checked before either
+data question: an absent or regular index permits the pair, while any other
+chain kind stops with `NonRegularIndex` at the canonical entry; a failed
+index or ignore question is a typed close refusal rather than an empty
+answer. A Git failure is distinguished from an unsupported raw form: a
+failed question refuses with refusal 10 before the raw value is judged, and
+only a raw form Git cannot use reaches refusal 8. A relative command-scope
+include has no base and refuses with refusal 8, while a file reached by an
+absolute or `~/` command include keeps its own base; an explicit empty
+`core.hooksPath` refuses with refusal 8 even when Git's hooks question
+answers the default, while a Git-failed hooks question reaches refusal 10
+first.
+
+### Refused direction shapes
+
+One row per numbered refusal (`ArmRefusalKind::ALL`), plus decision 0164's
+and the box's own build refusals:
+
+| # | Shape | Remedy or follow-up |
+|---|---|---|
+| 1 | A nested `.git` entry names no usable git directory with `HEAD`. | Restore or remove the entry; a valid nested repository must have its `HEAD`. |
+| 2 | A directory entry can be opened as `.git` under another name (case/Unicode alias). | Rename the entry so it is not a `.git` alias. |
+| 3 | A bare repository shape stands at the operated directory or nearer than any `.git` entry. | Operate a worktree of the repository (`git worktree`), never the bare directory or a subdirectory of it (Q105). |
+| 4 | A nested repository names another worktree. | Remove the nested `.git` entry or point it at its own repository worktree. |
+| 5 | A worktree lies inside the checkout, or a linked worktree's main worktree is unnamed or placed by `core.worktree`. | Place the main worktree where Git records it, or remove the stray worktree link. |
+| 6 | A symlink names a directory outside the walk's scope. | Remove or re-point the link inside the checkout; ignored/external targets are outside the class. |
+| 7 | The inherited environment names direction (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`). | Unset the variable; a newline value refuses as this shape too (Q89). |
+| 8 | An unsupported route form: a non-absolute/`~/` include or hooks path, `~user/`, `%(prefix)/`, an empty hooks path, a relative command include, a relative hooks path read by a repository with no region, a relative template include or `core.worktree`, a template symlink or root `commondir`/alternates/`modules`/`worktrees` entry, or an active relative include in an included template file. | Spell the value absolute or under `~/`, without the prefix; set a relative hooks path in the operated repository's own configuration or spell it absolute; initialize a held module before the run or remove its key; unset a template's `core.worktree`; replace a template symlink by a copy of what it names or link the template directory itself, and remove `commondir`, alternates, `modules` or `worktrees` entries in the template (Q110, Q114). A refusal-8 residual whose diagnostic names a path Git could not expand uses the same remedy (Q108). |
+| 9 | A destination Git reports is missing from the manifest record. | No operator remedy: this is a resolver defect to report. |
+| 10 | A Git question or bounded input failed or was unanswered: an unreadable route, a non-regular index or configuration input, an over-budget convergence, an invalid index, or a failed `rev-parse`/`config`/`count-objects` answer. | Fix the named path or Git failure; for a path Git could not expand, spell it plain; for an invalid index restore the repository's index; a convergence budget overflow is refused with refusal 11. |
+| 11 | An entry or byte budget overflowed. | Reduce the administration or shared-config entries named by the refusal. |
+
+Decision 0164's shapes keep their own names: a primary `commondir`, a
+symlinked pinned leaf (`info/`, `worktrees/<name>/commondir`,
+`git-new-workdir` or classic `repo`'s `config`), an operated `objects` or
+`refs` symlink whose store no mount shows, a hidden existing alternate
+object directory, and `extensions.worktreeConfig` enabled on any recorded
+repository. The namespace box parks refusal 3/4/5/7/8/10/11 shapes only at
+arm or close (it runs no route walk at build); its build refusals are the
+0164 ones plus the store/link/alternate and symlinked-leaf checks. For
+`extensions.worktreeConfig`, disable sparse checkout then unset the key in
+the repository (initialize a held module first, or remove its git
+directory), with no `git submodule update` needed after; an alternate is
+served read-only by a declared bind or removed with
+`git repack -a -d` and the alternates file removed; a hidden store link is
+served by a declared bind or a layout the box can mount.
+
+**Operational costs and limits.** Every route component is recorded, so
+re-pointing any link on a hooks or template route refuses (Q104); a dotted
+`~` in a literal `HOME` is preserved, so an operator under another `HOME`
+should expect that `HOME`'s global files to be in the class (Q68, Q73).
+A branch switch can activate a conditional hooks directory and a seat-created
+file there refuses at the close (Q61); a template's entries refuse until
+fixed (Q114); an empty hooks path and the `:(optional)` prefix refuse
+(Q61). Any file Git reads through a symlink has its base where the link
+stands, not its target (Q65). The class records hooks and template
+directories wherever their routes resolve; a configured template directory
+or a large global configuration costs a walk of its entries (Q58). An
+alternate outside every mount refuses the namespace box (Q66); a
+symlinked `info/` or `worktrees/<name>/commondir` refuses it at build
+(Q82). A Git older than 2.42 records the documented `var` fallback, and
+`git var GIT_CONFIG_SYSTEM` is absent there; the 120-second Git question
+deadline bounds every question, with a short deadline accepted through the
+test seam. An indeterminate attempt is never resumed as clean: it parks and
+replays to the same park. In the namespace box a stale worktree's
+administration directory stays on the host because its pinned leaves are
+read-only, so a boxed `git gc` cannot prune it; prune it with
+`git worktree prune` outside the box (Q75). Q54/Q56/Q57/Q63 keep their
+arm-time refusals named in the table above.
+
+A moved HEAD takes
 precedence. The head check is
 per gate step, not per effect — the head is observed when a gate step
 starts, or when a gate seat that has no steps of its own starts, and it

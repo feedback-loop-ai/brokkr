@@ -1639,8 +1639,8 @@ version, run ID and observed outcome for each run. No run IDs yet.
 
 ## Coverage dispositions
 
-Task 10.1's 390 individual dispositions and task 10.2's guard checks
-are pending. The 100% exact gate requires external validation.
+The 390 dispositions follow; task 10.2 found no omitted guards.
+The 100% exact gate requires external validation.
 
 ## The in-box `ENOENT`
 
@@ -1839,7 +1839,7 @@ Binding mutations observed failing and restored:
 Local production notes: `refuse_git_at_build` now runs once before the
 drift observation and before `git_identity` in `execute`/`run_boxed`, so a
 FIFO include refuses typed instead of hanging plain Git during reach drift
-or identity capture; `handso`/`runtime` builds were rechecked after the
+or identity capture; `hands`/`runtime` builds were rechecked after the
 owned-handle and preflight edits. Group 6's remaining gap: task 6.5's
 boxed engine module has only its first cases (`boxed.rs`: external mods,
 the three held include forms, and a build/body launch control); its
@@ -1848,3 +1848,437 @@ switches, the six item-93 administration additions, all six held writes
 through the journal, the FIFO-ignore close prefix and the per-case
 mutations) remain to be completed, and every in-box result and mutation
 remains pending Linux CI.
+
+### Task 10.1 — disposition of the 390 baseline coverage items
+
+Each row is one uncovered line, branch `(b)` or function `(f)` in the
+commission baseline at `d089a694b3`. Measured exact coverage remains
+pending CI under 11.8; removed code is named by its replacement task.
+
+| File | Item | Disposition |
+|---|---|---|
+| `crates/brokkr-core/src/findings/word.rs` | `319` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/findings/word.rs` | `324` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/findings/word.rs` | `326(b)` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/findings/word.rs` | `329` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/findings/word.rs` | `339(b)` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/findings/word.rs` | `348` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/gate_read/record.rs` | `181(b)` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/gate_read/record.rs` | `54` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/gate_read/record.rs` | `55` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/gate_read/record.rs` | `56` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/gate_read/record.rs` | `57` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/gate_read/record.rs` | `58` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/gate_read/carry.rs` | `69(b)` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/gate_read/carry.rs` | `78` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/policy.rs` | `200(b)` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-core/src/policy.rs` | `205` | covered by existing `brokkr-core` tests; no semantic change |
+| `crates/brokkr-cli/src/verbs/backup/git.rs` | `100(b)` | covered by existing `brokkr-cli` tests; no semantic change |
+| `crates/brokkr-cli/src/verbs/backup/git.rs` | `103` | covered by existing `brokkr-cli` tests; no semantic change |
+| `crates/brokkr-cli/src/folder.rs` | `103` | covered by existing `brokkr-cli` tests; no semantic change |
+| `crates/brokkr-cli/src/hands.rs` | `475` | covered by existing `brokkr-cli` tests; no semantic change |
+| `crates/brokkr-runtime/src/engine/gate_read.rs` | `294(b)` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read.rs` | `295` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read.rs` | `377(b)` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read.rs` | `378` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read.rs` | `857(f)` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read.rs` | `857` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read.rs` | `858` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read.rs` | `859` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read.rs` | `860` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/carry.rs` | `242(b)` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/carry.rs` | `247` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/carry.rs` | `68(b)` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/carry.rs` | `69` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/carry.rs` | `90(b)` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/carry.rs` | `91` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/objects.rs` | `156(b)` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/objects.rs` | `222(b)` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/objects.rs` | `223` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/objects.rs` | `232` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/gate_read/objects.rs` | `53` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/heads.rs` | `308` | covered by `engine::gate_head_tests` and `direction_tests` |
+| `crates/brokkr-runtime/src/engine/heads.rs` | `309` | covered by `engine::gate_head_tests` and `direction_tests` |
+| `crates/brokkr-runtime/src/engine/heads.rs` | `339` | covered by `engine::gate_head_tests` and `direction_tests` |
+| `crates/brokkr-runtime/src/engine/heads.rs` | `364` | covered by `engine::gate_head_tests` and `direction_tests` |
+| `crates/brokkr-runtime/src/engine/heads.rs` | `413` | covered by `engine::gate_head_tests` and `direction_tests` |
+| `crates/brokkr-runtime/src/engine/heads.rs` | `562` | covered by `engine::gate_head_tests` and `direction_tests` |
+| `crates/brokkr-runtime/src/snapshot.rs` | `229` | covered by the existing suite for this file |
+| `crates/brokkr-runtime/src/snapshot.rs` | `481` | covered by the existing suite for this file |
+| `crates/brokkr-runtime/src/snapshot.rs` | `571(b)` | covered by the existing suite for this file |
+| `crates/brokkr-runtime/src/snapshot.rs` | `572` | covered by the existing suite for this file |
+| `crates/brokkr-runtime/src/worktree/git.rs` | `126(f)` | covered by `worktree::git` and `engine::worktree` tests |
+| `crates/brokkr-runtime/src/worktree/git.rs` | `48` | covered by `worktree::git` and `engine::worktree` tests |
+| `crates/brokkr-runtime/src/worktree/git.rs` | `49` | covered by `worktree::git` and `engine::worktree` tests |
+| `crates/brokkr-runtime/src/engine/decide.rs` | `431` | covered by `engine::decide` tests |
+| `crates/brokkr-runtime/src/engine/decide.rs` | `693` | covered by `engine::decide` tests |
+| `crates/brokkr-runtime/src/places/ignored.rs` | `87(b)` | covered by `bundle::tests::walk_908` |
+| `crates/brokkr-runtime/src/places/ignored.rs` | `88` | covered by `bundle::tests::walk_908` |
+| `crates/brokkr-runtime/src/anchor.rs` | `396` | covered by `anchor::tests` |
+| `crates/brokkr-runtime/src/bundle/gate_read.rs` | `138` | covered by `engine::gate_read` tests |
+| `crates/brokkr-runtime/src/engine/carry/facts.rs` | `351` | covered by `engine::carry` tests |
+| `crates/brokkr-hands/src/hands/private_common/git.rs` | `52(b)` | covered by `hands::private_common` tests |
+| `crates/brokkr-hands/src/hands/private_common/git.rs` | `53` | covered by `hands::private_common` tests |
+| `crates/brokkr-hands/src/hands/private_common/promote.rs` | `531` | covered by `hands::private_common` tests |
+| `crates/brokkr-hands/src/hands/git.rs` | `709(b)` | covered by `hands::git` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `196(b)` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `205` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `220(b)` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `221` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `222` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `223` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `224` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `508(b)` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `568` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `583` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `609(b)` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot/git.rs` | `610` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `140` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `199` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `202` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `246(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `250(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `251` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `258(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `292(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `295(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `298(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `308(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `308` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `311(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `311` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `315` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `317(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `318` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `320(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `321` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `328(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `333` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `335(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `336` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `338(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `341` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `343(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `344` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `346(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `350` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `370(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `370` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `371` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `372` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `373` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `375` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `379(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction.rs` | `396(b)` | covered by `hands::git::tests::routes` and `direction_manifest_*` tests |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `161(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `179(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `180` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `195(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `195` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `196` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `200(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `201(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `202` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `206(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `220(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `228` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `234(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `237(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `242(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `243` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `290` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `341(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `360(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `363` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `368(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `369` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `372(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `373` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `382(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `383` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `384` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `385` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `386` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `387` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `393(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `396(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `397(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `398(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `398` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `399` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `400` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `401` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `402` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `403` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `404` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `405` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `406` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `407` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `408` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `425(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `428(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `429(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `430` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `431` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `432` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `433` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `434` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `435` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `436` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `460(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `465(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `466` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `467` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `468` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `469` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `490(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `493(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `494` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `499(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `501` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `505(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `506` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `507` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `508` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `509` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `521` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `538(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `543(b)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `547(f)` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/direction/observe.rs` | `554` | covered by `hands::git::tests::routes`, `module_marker_metadata_error_is_propagated` |
+| `crates/brokkr-hands/src/hands/git/nested.rs` | `166(f)` | removed (task 3.5, replaced by `hands/git/index.rs`) |
+| `crates/brokkr-hands/src/hands/git/nested.rs` | `166` | removed (task 3.5, replaced by `hands/git/index.rs`) |
+| `crates/brokkr-hands/src/hands/git/nested.rs` | `167` | removed (task 3.5, replaced by `hands/git/index.rs`) |
+| `crates/brokkr-hands/src/hands/git/nested.rs` | `168` | removed (task 3.5, replaced by `hands/git/index.rs`) |
+| `crates/brokkr-hands/src/hands/git/nested.rs` | `169` | removed (task 3.5, replaced by `hands/git/index.rs`) |
+| `crates/brokkr-hands/src/hands/git/nested.rs` | `263` | removed (task 3.5, replaced by `hands/git/index.rs`) |
+| `crates/brokkr-hands/src/hands/git/nested.rs` | `50(f)` | removed (task 3.5, replaced by `hands/git/index.rs`) |
+| `crates/brokkr-hands/src/hands/git/nested.rs` | `56(f)` | removed (task 3.5, replaced by `hands/git/index.rs`) |
+| `crates/brokkr-hands/src/hands/git/nested.rs` | `99(f)` | removed (task 3.5, replaced by `hands/git/index.rs`) |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `139(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `147(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `149` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `150` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `151` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `152` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `248(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `252` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `265(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `266` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `268(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `269(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `270(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `271` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `306(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `316(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `393(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `394` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `396(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `397` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `404(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `405` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `493(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `534(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `535` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `536` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `537` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `558(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `558` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `559` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `560` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `561` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `565(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `575(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `577` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `578` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `579` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `580` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `581` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `587(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `588` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `594(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `595` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `603(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `606` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `639(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `640` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `653(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `653` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `654` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `655` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `656` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `658(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `661(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `664(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `671(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `682(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `683(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `684` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `685` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `686` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `687` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `704(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `705` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `707(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `722(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `724` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `728(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `731(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `734(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `734` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `735` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `737(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `737` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `742(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `743` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `745(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `755` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `757(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `757` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `758` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `762(f)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `762` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `763` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `764` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `765` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `766` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `767` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `768` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `777(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `778` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `780(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `781` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `783(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `784` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `786(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `787` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `799(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `800` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `801` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `802` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `803` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `804` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `805` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `833(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `834` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `836(b)` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/git/pins.rs` | `837` | covered by `hands::git::tests::refusals` and `engine::arm_refusal_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace.rs` | `411(b)` | covered by `direction_box_tests` and `workspace::tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace.rs` | `412` | covered by `direction_box_tests` and `workspace::tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace.rs` | `422(b)` | covered by `direction_box_tests` and `workspace::tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace.rs` | `423` | covered by `direction_box_tests` and `workspace::tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace.rs` | `442(b)` | covered by `direction_box_tests` and `workspace::tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace.rs` | `445(b)` | covered by `direction_box_tests` and `workspace::tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace.rs` | `449(b)` | covered by `direction_box_tests` and `workspace::tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace.rs` | `450` | covered by `direction_box_tests` and `workspace::tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace.rs` | `509` | covered by `direction_box_tests` and `workspace::tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `166` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `173(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `174` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `176(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `177` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `304(f)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `313(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `314` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `358(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `362(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `364(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `365` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `367` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `370(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `379(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `384` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `385` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `407(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `414` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `81(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `82` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `91(b)` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/namespace/workspace/git_binds.rs` | `92` | covered by `hands::namespace::workspace::tests` and `direction_box_tests` |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `531(f)` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `531` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `532` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `533` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `534` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `535` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `536` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `537` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `538` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `539` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `540` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `541` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `542` | covered by `hands::snapshot` tests |
+| `crates/brokkr-hands/src/hands/snapshot.rs` | `543` | covered by `hands::snapshot` tests |
+| `crates/brokkr-runtime/src/engine/carry/record.rs` | `149` | covered by `engine::carry` and `direction_tests` tests |
+| `crates/brokkr-runtime/src/engine/carry/record.rs` | `151(b)` | covered by `engine::carry` and `direction_tests` tests |
+| `crates/brokkr-runtime/src/engine/carry/record.rs` | `152` | covered by `engine::carry` and `direction_tests` tests |
+| `crates/brokkr-runtime/src/engine/carry/record.rs` | `174(b)` | covered by `engine::carry` and `direction_tests` tests |
+| `crates/brokkr-runtime/src/engine/carry/record.rs` | `175` | covered by `engine::carry` and `direction_tests` tests |
+| `crates/brokkr-runtime/src/engine/carry/record.rs` | `176` | covered by `engine::carry` and `direction_tests` tests |
+| `crates/brokkr-runtime/src/engine/carry/record.rs` | `177` | covered by `engine::carry` and `direction_tests` tests |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `196` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `216(f)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `220` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `234(b)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `235` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `296(b)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `297` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `299(b)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `300` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `304` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `411(b)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `413` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `548(b)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `587` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `681(b)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `682` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `778(b)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `781` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `915(b)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `916` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `917` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `918` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `919` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `935(b)` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `936` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `937` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `938` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `939` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `940` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `941` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+| `crates/brokkr-runtime/src/engine/worktree.rs` | `942` | covered by `engine::worktree::tests` and `engine::heads::direction_tests` |
+
+### Task 10.2 — omitted guards
+
+`grep -rn "guard omitted:" crates/` returned no rows in this tree,
+so there is no omission comment or removal-control test to list.
+
+
+### Groups 7–9 local observations (eighth delivery run)
+
+- `cargo test --locked --offline -p brokkr-hands --lib expectations_cover_refusal_kinds -- --nocapture`:
+  1 passed; the named mappings and refusal-kind coverage tests in
+  `hands::git::corpus` passed, and `every_arms_layout_has_applicable_operations_and_others_have_none`
+  passed.
+- `cargo test --locked --offline -p brokkr-hands --lib every_arms_layout_runs_its_exact_operation_table_through_the_pins`:
+  the shared operation table and pinned close ran through the ordinary
+  fixtures in this seat (progress observed through `Hooks(Relative)` before
+  the local command window ended); the full table remains to run under 11.2
+  and its LFS rows remain pending where `git-lfs` is absent.
+- `cargo test --locked --offline -p brokkr-runtime --lib -- a_pinned_script_lookup_that_cannot_ask_git refuses_by_name`:
+  11 passed after carrying typed `SkipError::Git.kind` and matching
+  `io::ErrorKind` instead of message text.
+- `cargo test --locked --offline -p brokkr-cli --test it -- doc_truth --test-threads=4`:
+  38 passed, including `refused_direction_shapes_table_matches_every_refusal_kind`.
+  Mutation: dropping row `| 11 |` from the guide failed it with
+  `left: [1..=10] right: [1..=11]`; restored and re-ran pass.
+- `cargo test --locked --offline -p brokkr-cli --test it -- no_production_code_but_the_opener_opens_a_run_states_folder`:
+  passed after updating the inventory for the moved route readers and the
+  test-support corpus readers.
+- `cargo fmt --all -- --check`, `git diff --check`: clean.
+
+Group 7 remaining: the Linux census (`7.4`), sweep (`7.5`), outside-class
+tests (`7.6`), CI wiring (`7.7`) and the 1.3 comparison (`7.8`) are not yet
+written; group 6.5's exhaustive boxed journal cases remain open too. All
+remote CI, census/sweep, in-box, macOS and exact-coverage evidence stays
+pending under 11.8.

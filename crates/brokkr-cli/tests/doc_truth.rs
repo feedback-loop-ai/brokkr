@@ -349,3 +349,29 @@ fn stale_allowances(allowed: &[(&str, &str, &str)], used: &[bool]) -> Vec<String
 fn escaped(text: &str, at: usize) -> bool {
     text[..at].chars().rev().take_while(|&c| c == '\\').count() % 2 == 1
 }
+
+#[test]
+fn refused_direction_shapes_table_matches_every_refusal_kind() {
+    let text = read("docs/guides/journal-and-verification.md");
+    let section = text
+        .split_once("### Refused direction shapes")
+        .map(|(_, rest)| {
+            rest.split_once("\n## ")
+                .map_or(rest, |(section, _)| section)
+        })
+        .expect("the guide has the refused direction shapes section");
+    let rows: Vec<u8> = section
+        .lines()
+        .filter_map(|line| {
+            let cells: Vec<&str> = line.strip_prefix("| ")?.split('|').collect();
+            cells
+                .first()
+                .and_then(|cell| cell.trim().parse::<u8>().ok())
+        })
+        .collect();
+    let expected: Vec<u8> = brokkr_hands::hands::ArmRefusalKind::ALL
+        .into_iter()
+        .map(brokkr_hands::hands::ArmRefusalKind::number)
+        .collect();
+    assert_eq!(rows, expected, "the table names each refusal number once");
+}

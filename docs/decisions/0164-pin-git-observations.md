@@ -48,11 +48,20 @@ relative diff configuration can hide a change outside the operated directory.
      Git reads (`--git-dir`, `--work-tree`, `GIT_COMMON_DIR`) so a seat-written
      `commondir` cannot redirect config, refs or objects; refuse reads and arm
      time when `extensions.worktreeConfig` is enabled or a primary `.git`
-     already carries `commondir`, with typed reasons.
-   - In the namespace workspace box, keep `config` read-only and `hooks` on a
-     tmpfs, and bind every other existing direction-bearing path read-only from
-     its sealed handle (`commondir`, `config.worktree`, `info/`, `gitdir`,
-     `worktrees/*/{commondir,config.worktree,gitdir}` and `modules/*/config`).
+     already carries `commondir`, with typed reasons. Decision 0166 ruling 4
+     widens this at arm to every repository the arm records, judged on its own
+     `config` and on the scopes Git lists, with an unconditional step 2
+     check, and at build over the host common `config` before either store
+     path (design DD23–DD24).
+   - In the namespace workspace box, keep `config` read-only and put `hooks`
+     on an empty tmpfs only where the common directory's `hooks` is a real
+     directory with no symlink on its path (decision 0166 ruling 7; Q111),
+     and bind every other existing direction-bearing path read-only from its
+     sealed handle (`commondir`, `config.worktree`, `info/`, `gitdir`,
+     `worktrees/*/{commondir,config.worktree,gitdir}`). `modules/*/config` is
+     no longer bound read-only: a boxed `git submodule update` rewrites that
+     file by lock and rename, and the close manifest holds it (item 58,
+     Q79).
    - Preflight every populated submodule for active content filters before
      worktree status descends into it, retain literal `filter` driver names
      that alias Git sentinels (`set`, `unset`, `unspecified`) when classifying

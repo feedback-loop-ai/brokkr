@@ -612,7 +612,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
 ## 7. Measurement: corpus expectations, ordinary work, census and sweep (checks: `cargo test -p brokkr-hands --lib -- hands::git::tests` green on this host; record any available local measurements separately from the required CI census and sweep)
 
-- [ ] 7.1 Complete and check the corpus mappings introduced in 5.5.
+- [x] 7.1 Complete and check the corpus mappings introduced in 5.5.
   - `fn expect(layout, boundary) -> Expect` is exhaustive, where `Expect` is `Arms`, `RefusedAtArm(RefusalKind)` (5.2) or `BoxRefused(BoxRefusal)`, and `BoxRefusal` is `LeafIsSymlink(leaf)`, `StoreNotShown` or `AlternateNotShown`. Under the namespace box, `LeafIsSymlink` is the expectation of git-new-workdir, `repo`'s classic form, and the operated symlinked `info/` and `worktrees/<name>/commondir` layouts (Q82).
   - `corpus/operations.rs` holds the one operation table, `fn operations(layout, boundary) -> &'static [Operation]` (Q102). Each `Operation` runs its command and asserts its host postcondition, never its exit alone. Beside a stale worktree, `git gc` leaves the administration directory gone unboxed with the parent removed only in the sole-entry case, and kept in the box with its pinned leaves unchanged (Q75). `git worktree add` outside the checkout applies unboxed only.
   - A test asserts that every `ArmRefusalKind` but refusal 9 has a layout naming it, `Budget` among them (Q92).
@@ -695,19 +695,19 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
 ## 8. Round 19's Low and Info items (checks: each item below shown fixed by a test or a grep)
 
-- [ ] 8.1 One home per rule (D17).
+- [x] 8.1 One home per rule (D17).
   - Check: `grep -rn "fn read_small_file\|fn entry_io\|fn parse_gitfile_target\|160000" crates/` shows one definition each, and no duplicated gitfile parse.
   - Serves: CC12.
-- [ ] 8.2 The errno tests in `crates/brokkr-runtime/src/bundle/pinned_refusal/tests.rs:104` and `bundle/tests/walk_908.rs`'s `assert_spawn_errno` match a typed `io::ErrorKind`, never `detail.ends_with`. Carry the I/O kind with `SkipError::Git` and assert the accepted ENOTDIR or ENOENT variants with their platform reason.
+- [x] 8.2 The errno tests in `crates/brokkr-runtime/src/bundle/pinned_refusal/tests.rs:104` and `bundle/tests/walk_908.rs`'s `assert_spawn_errno` match a typed `io::ErrorKind`, never `detail.ends_with`. Carry the I/O kind with `SkipError::Git` and assert the accepted ENOTDIR or ENOENT variants with their platform reason.
   - Regenerate `quality/public-api/brokkr-runtime.txt` after this and the earlier engine changes or mark its regeneration pending under 11.4 (Q140).
   - Serves: CC10, MS7.
-- [ ] 8.3 Wrap the long line in `docs/guides/journal-and-verification.md:182`.
+- [x] 8.3 Wrap the long line in `docs/guides/journal-and-verification.md:182`.
   - Check: `git diff --check` and review the changed paragraph for a wrap-only diff.
   - Serves: CL8.
 
 ## 9. Records: decisions, the guide and the security model (checks: the doc-truth tests green; `scripts/docs-lane.sh` or its tests where it applies)
 
-- [ ] 9.1 Amend decision 0166 in place, keeping its number and `proposed`. It states:
+- [x] 9.1 Amend decision 0166 in place, keeping its number and `proposed`. It states:
   - the class;
   - the predicate;
   - the supported layouts by boundary;
@@ -717,14 +717,14 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - the box's claims for the operated repository, including mounts from an operated subdirectory, real default hooks, the module marker and linked configuration, link identity and the widened per-worktree configuration judgement.
 
   It supersedes its ruling 2 (a pinned link, nested binds, out-of-root refusals) and ruling 3 (a symlinked data name's target walked). DD18's three readings are named as `proposed`. Serves: CL8, CL7.
-- [ ] 9.2 Amend decisions 0164 and 0165 in place, each naming 0166 and keeping `proposed`:
+- [x] 9.2 Amend decisions 0164 and 0165 in place, each naming 0166 and keeping `proposed`:
   - 0164 ruling 4's box bullet: a tmpfs only on a real `hooks`, and `modules/*/config` removed from the paths it binds read-only, on item 58's reason (Q79). Its opening operator words of 2026-12-15 stay verbatim.
   - 0165 ruling 2: no nested repository is bound, with item 58 and the threat model's reason.
   - 0165 ruling 4: a symlink records its link, and what it names is recorded in its own right.
   - 0164 ruling 4's refusal of `extensions.worktreeConfig` at arm: every repository the arm records, judged on its own `config` and on the scopes Git lists, with an unconditional step 2 check and the independent build preflight over the host common file before either store path (DD23–DD24).
 
   Update the decision index row. Serves: CL8.
-- [ ] 9.3 Update `docs/guides/journal-and-verification.md`.
+- [x] 9.3 Update `docs/guides/journal-and-verification.md`.
   - **The direction paragraph and box notes.** Include MS7's separate instrument limits where the guide describes the assurance, the need to inspect or restore a refused checkout before plain Git, and CL3's release rule after unproven cleanup.
   - **The refused-shapes table**, one row per `ArmRefusalKind::ALL` number with its remedy, and the box's refusals with their follow-up.
   - State when a refusal names a variable instead of a path, the first disallowed administration path and CC10’s distinct arm and close evidence for limits, the index precondition and failed data questions. Give CC2’s remedies for a relative command include and an empty hooks path, distinguishing Git failures from refused raw forms (Q124, Q125, Q147–Q149, Q151, Q154, Q156).
@@ -732,28 +732,28 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - **A doc-truth test** holds the table to `ArmRefusalKind::ALL` number for number. Its mutation is recorded: drop a row, or add a variant.
 
   Serves: CL8, CC2, CL3.
-- [ ] 9.4 Update `docs/security-model.md`'s box claims and its paragraph on the writable git common directory. It names what the close refuses in place of the `extensions.worktreeConfig` route it called known-open.
+- [x] 9.4 Update `docs/security-model.md`'s box claims and its paragraph on the writable git common directory. It names what the close refuses in place of the `extensions.worktreeConfig` route it called known-open.
   - Serves: CL8, BX4.
-- [ ] 9.5 Keep the CLI's opener inventory and doc-truth tests true for the moved and removed readers.
+- [x] 9.5 Keep the CLI's opener inventory and doc-truth tests true for the moved and removed readers.
   - Check: `cargo test -p brokkr-cli --test it -- opener doc_truth`, or the inventory's own test names.
   - Serves: CC12, CL8.
-- [ ] 9.6 Commit groups 8 and 9.
+- [x] 9.6 Commit groups 8 and 9.
   - Serves: CL8, CC12.
 
 ## 10. Exact coverage: every item of the commission's 390 (checks: a disposition row per item in `evidence.md`; the coverage gate pending CI)
 
-- [ ] 10.1 For each of the 390 items the commission lists at `d089a694b3`, record in `evidence.md` whether its code was removed (DD16, by the task that removed it) or is covered (by the test that covers it). The items that remain go first:
+- [x] 10.1 For each of the 390 items the commission lists at `d089a694b3`, record in `evidence.md` whether its code was removed (DD16, by the task that removed it) or is covered (by the test that covers it). The items that remain go first:
   - in `brokkr-core`: `findings/word.rs`, `gate_read/record.rs`, `gate_read/carry.rs` and `policy.rs`;
   - in `brokkr-cli`: `verbs/backup/git.rs`, `folder.rs` and `hands.rs`;
   - in `brokkr-runtime`: `gate_read.rs`, `gate_read/carry.rs`, `gate_read/objects.rs`, `heads.rs`, `snapshot.rs`, `worktree/git.rs`, `decide.rs`, `places/ignored.rs`, `anchor.rs`, `bundle/gate_read.rs` and `carry/facts.rs`;
   - in `brokkr-hands`: `private_common/git.rs`, `private_common/promote.rs`, `git.rs:709` and `snapshot/git.rs`.
 
   Record removed code by revision and replacement responsibility. For covered code record the precise test and assertion. Keep all 16 core items in the ledger and preserve core and view production behaviour. Mark the measured coverage result pending until the gate runs. Serves: MS7.
-- [ ] 10.2 Check every guard left out because the gate would count it unreachable (Q96; decision 0071 ruling 9).
+- [x] 10.2 Check every guard left out because the gate would count it unreachable (Q96; decision 0071 ruling 9).
   - Each has a comment at the omission, opening `guard omitted:`, that names the removal-control test of the invariant that makes the guard unreachable.
   - Check: `grep -rn "guard omitted:" crates/` lists each, and every test it names appears in `cargo test --workspace -- --list`. Each such test's binding mutation, the one that breaks the invariant, is recorded in `evidence.md`.
   - Serves: MS7.
-- [ ] 10.3 Commit group 10.
+- [x] 10.3 Commit group 10.
   - Serves: MS7.
 
 ## 11. The workspace gates, and the handoff (checks: each command exits clean, or its output is recorded)
