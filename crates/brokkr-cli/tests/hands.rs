@@ -334,7 +334,7 @@ fn the_boxed_dispatch_places_its_session_after_the_adopter_folder_moves() {
     let config = bundle.join("bundle.json");
     let mut authored: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
     authored["seats"]["work"]["limits"] =
-        serde_json::json!({"max_attempts": 1, "timeout_seconds": 10});
+        serde_json::json!({"max_attempts": 1, "timeout_seconds": 30});
     authored["seats"]["work"]["hands"] =
         serde_json::json!({"kind": "workspace", "binds": [{"path": overlay, "mode": "overlay"}]});
     std::fs::write(config, authored.to_string()).unwrap();

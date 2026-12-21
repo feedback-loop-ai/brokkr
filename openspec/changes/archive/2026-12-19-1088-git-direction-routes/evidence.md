@@ -2653,3 +2653,67 @@ Tested revision for the pending rows is the commit carrying this file on
 | Non-Rust lint including `typos --hidden` | ubuntu / `lint-non-rust` | repository non-Rust lint job | pending CI |
 | CI-only boxed mutations (6.5, 7.3) | ubuntu / `direction-boundaries` + shards | per-case compiling mutations in the boxed tests | pending CI |
 | BX5 host identity observation (3.6) and Linux in-box result (6.4) | ubuntu / boxed shards | 3.6/6.4 tests | pending CI |
+
+## Returned verify repair (r8)
+
+The verify run at `87a4ff4cab` failed 27 `brokkr-runtime` lib tests and one
+`brokkr-cli` `it` test. Every failure was a deadline or timing bound
+expiring under the full-suite parallel load of an overloaded host (the
+same class as #1099, #1124, #1319 and the r7 repair), not a changed
+production assertion:
+
+- The `brokkr-runtime` failures were the 16 `engine::resume_tests`, the
+  two `engine::cooldown::tests::held_settlement` cases, both
+  `engine::cooldown::tests::lift` cases, `competing_fifo_ignore_file...`,
+  `every_arms_layout_operation_group_zero`, `a_reseal_whose_undoing...`,
+  `provisioning_leaves...`, `a_declared_wrapper...`, `a_sequence...`
+  and `hands::the_boxed_dispatch...` in `brokkr-cli` `it`. The captured
+  output showed `admission did not complete before its startup deadline`
+  (the admission startup bound was 10 s in `resume_tests` and the cli
+  `hands` fixture), the 500 ms/300 ms question deadlines expired during
+  arm queries, `own_engine` killed the group-zero rerun at 180 s, the
+  5 s `to_outlast` deadline expired before its seal, and the 5..=6 s
+  provisioning window missed by load-slowed steps.
+
+Repairs (all test or test-seam only; production behaviour and public API
+unchanged):
+
+- `engine/resume_tests.rs` seats now use the shared fixture's 30-second
+  startup bound (`#1319, #1088`) instead of 10 seconds, and the cli
+  `tests/hands.rs` boxed-dispatch seat likewise uses 30 seconds.
+- `engine/tests.rs` defines `FIFO_QUESTION_DEADLINE` (10 seconds), used
+  by the runtime `direction_tests`, `arm_refusal_tests` and
+  `boxed_boxes` FIFO cases; `namespace/workspace/direction_box_tests.rs`
+  has its own 10-second constant. These stay short beside production's
+  120-second question deadline while letting the arm's non-FIFO
+  questions finish on a loaded host.
+- `process/own_engine.rs` `RERUN` is 600 seconds instead of 180.
+- `broker/admission/tests.rs` `to_outlast` is 15 seconds instead of 5.
+- `capability_tests/provision_tests.rs` computes the expected remaining
+  bound interval from the measured call window rather than a fixed
+  0.5-second slack, still failing a bound left whole or spent.
+
+Local commands run in this session (seat umask `022` where noted; the
+seat's default umask is `0002`):
+
+- `cargo fmt --all -- --check`: `FMT_OK`.
+- `cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`: exit 0.
+- `bash quality/ratchet.sh files`: `ratchet: file size holds`.
+- `bash quality/ratchet.sh baselines d089a694b3`: `ratchet: no baseline raised since d089a694b3`.
+- `cargo test -p brokkr-cli --test it --all-features --locked --offline -- suppressions ratchets --test-threads=4`: 22 passed, 1 ignored.
+- `cargo run --locked --offline -p brokkr-cli -- library compile --bundle recipes/self`: exit 0, 48 valuations, 0 unruled.
+- `engine::resume_tests`: 28 tests printed `ok` before the seat's 52-second command bound; the remaining two (`every_remaining_non_binding_shape_is_withheld_at_the_single_site`, `no_gate_topology_is_ever_offered_a_session`) passed separately (2 passed, 0 failed, 7.96 s).
+- `engine::capability_tests::provision_tests::provisioning_leaves_the_driver_only_what_it_did_not_spend`, `engine::broker::admission::tests::sealing::a_reseal_whose_undoing_fails_leaves_the_reservation_that_stood_read`, both failing `held_settlement` cases and `lift::a_lift_with_no_live_engine_is_taken_by_resume_once`: 5 passed, 0 failed, 30.13 s.
+- `engine::heads::direction_tests::competing_fifo_ignore_file_stops_at_the_earlier_close_record_or_reaches_the_ignored_deadline`: 1 passed, 0 failed, 11.37 s.
+- `engine::heads::direction_tests::a_fifo_ignore_file_left_after_a_successful_arm_refuses_as_a_close_deadline` and `engine::arm_refusal_tests::initial_fifo_ignore_file_hits_the_arm_deadline_under_a_short_test_deadline`: 2 passed, 0 failed, 10.44 s.
+- `hands::namespace::workspace::direction_box_tests`: 15 passed, 0 failed, 10.64 s.
+- `cargo test -p brokkr-cli --test it --all-features --locked --offline -- --exact hands::the_boxed_dispatch_places_its_session_after_the_adopter_folder_moves` under `umask 022`: 1 passed, 1.16 s. Under the seat's default `umask 0002` it fails earlier on the pre-existing protected-root mode check (tempdir mode 775); this is the same umask condition recorded in the round-19 baseline section.
+- `process::own_engine` tests: 6 passed, 0 failed, 10.06 s.
+- `engine::heads::direction_tests::boxed`: 10 passed, 0 failed, 0.02 s (boxed prerequisite skipped on this host).
+- `command -v typos jscpd cargo-public-api`: none installed; those gates remain pending as under 11.4.
+
+The full workspace suite was not run in one command in this session
+because the seat's command bound stops it; the remaining verify failures
+outside these repairs are deadline-bound pre-existing tests whose 30-second
+startup cap is production's `STARTUP` and cannot be lengthened by a test
+without changing production behaviour.

@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::bundle::{GateAssessment, SeatBody, WorkSite};
 use crate::engine::arm_refusal_tests::engine_for_fixture;
-use crate::engine::tests::{own_engine, single_body};
+use crate::engine::tests::{own_engine, single_body, FIFO_QUESTION_DEADLINE};
 use crate::engine::verdict::tests::driver;
 use crate::engine::Engine;
 
@@ -296,7 +296,7 @@ fn competing_fifo_info_addition() {
         body_with(&marker, &commands),
     );
     let (events, parked) =
-        with_question_deadline(Duration::from_millis(500), || drive_parked(&mut engine));
+        with_question_deadline(FIFO_QUESTION_DEADLINE, || drive_parked(&mut engine));
     assert_settled_refusal(&events, &parked);
     assert_eq!(
         parked["evidence"],
@@ -337,7 +337,7 @@ fn competing_fifo_scope_symlink() {
         body_with(&marker, &commands),
     );
     let (events, parked) =
-        with_question_deadline(Duration::from_millis(500), || drive_parked(&mut engine));
+        with_question_deadline(FIFO_QUESTION_DEADLINE, || drive_parked(&mut engine));
     assert_settled_refusal(&events, &parked);
     assert_eq!(
         parked["evidence"],
@@ -377,7 +377,7 @@ fn competing_fifo_removed_scope() {
         body_with(&marker, &commands),
     );
     let (events, parked) =
-        with_question_deadline(Duration::from_millis(300), || drive_parked(&mut engine));
+        with_question_deadline(FIFO_QUESTION_DEADLINE, || drive_parked(&mut engine));
     assert_settled_refusal(&events, &parked);
     assert_eq!(
         parked["evidence"]["close_question"],
@@ -642,7 +642,7 @@ fn a_fifo_ignore_file_left_after_a_successful_arm_refuses_as_a_close_deadline() 
         body_with(&marker, "rm -f .gitignore\nmkfifo .gitignore\n"),
     );
     let (events, parked) =
-        with_question_deadline(Duration::from_millis(300), || drive_parked(&mut engine));
+        with_question_deadline(FIFO_QUESTION_DEADLINE, || drive_parked(&mut engine));
     assert_settled_refusal(&events, &parked);
     assert_eq!(parked["evidence"]["cause"]["question"], "ignored");
     assert_eq!(parked["evidence"]["cause"]["outcome"], "deadline");

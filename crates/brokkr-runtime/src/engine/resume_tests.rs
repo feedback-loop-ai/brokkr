@@ -257,9 +257,12 @@ fn gate_seat(body: SeatBody, results: &[&str], max_attempts: u64, gate: bool) ->
             crate::bundle::GateAssessment::ContainsWork(crate::bundle::WorkSite::seat())
         },
         results: results.iter().map(|r| r.to_string()).collect(),
+        // The engine's 30-second startup deadline, as the shared fixture
+        // gives (#1319, #1088): a ten-second bound let admission expire
+        // under full-suite parallel load before any driver ran.
         limits: Limits {
             max_attempts,
-            timeout_seconds: 10,
+            timeout_seconds: 30,
         },
         inputs: Vec::new(),
         secrets: Vec::new(),

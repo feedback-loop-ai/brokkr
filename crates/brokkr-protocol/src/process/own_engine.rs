@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 /// an engine of its own.
 const OWN_ENGINE: &str = "BROKKR_TEST_OWN_ENGINE";
 
-/// How long a re-executed test may run before its parent fails it.
-const RERUN: Duration = Duration::from_secs(180);
+/// How long a re-executed test may run before its parent fails it: a
+/// loaded full-suite host slows the heavy operation matrices past the old
+/// 180 seconds without any test hanging.
+const RERUN: Duration = Duration::from_secs(600);
 
 /// How long a rerun killed at its deadline may take to be reaped, and one
 /// that ended may take, from its end, to close its output.
