@@ -70,6 +70,7 @@ pub(crate) fn git_ignored_under(
             .output()
             .map_err(|error| SkipError::Git {
                 bundle: dir.to_path_buf(),
+                kind: Some(error.kind()),
                 detail: error.to_string(),
             })
     };
@@ -82,6 +83,7 @@ pub(crate) fn git_ignored_under(
         return Err(SkipError::Git {
             bundle: dir.to_path_buf(),
             detail: git_refusal(&inside, "rev-parse"),
+            kind: None,
         });
     }
     if String::from_utf8_lossy(&inside.stdout).trim() != "true" {
@@ -118,6 +120,7 @@ fn check_ignore(
         _ => Err(SkipError::Git {
             bundle: dir.to_path_buf(),
             detail: git_refusal(&checked, "check-ignore"),
+            kind: None,
         }),
     }
 }

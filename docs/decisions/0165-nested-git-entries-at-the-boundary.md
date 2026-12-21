@@ -22,15 +22,14 @@ closed the class inside `.git`, but not the worktree's nested entries.
    Git command, run a program the seat chose is a security hold. The ruling
    of 2026-12-15 still binds: lock down `.git` by closing the class at the
    boundary, not one file at a time.
-2. In the namespace workspace box, every existing nested `.git` entry in the
-   worktree is as immovable as the top-level one: a gitfile is a read-only
-   self bind, a directory is a read-write self bind beneath read-only
-   `config`, `info` and `hooks` (and the ordinary direction leaves), with its
-   parent chain self-bound before it. The git directory a submodule gitfile
-   names (`.git/modules/<name>`, slashes included) receives the same
-   direction treatment. The container boundary builds no mount namespace and
-   keeps its full-tree read-only span; the close-time manifest below covers
-   both boundaries.
+2. No nested repository is bound by the namespace workspace box: a
+   submodule's `.git`, a nested clone, its git directory, configuration or
+   hooks are held by the close check alone (decision 0166 ruling 3).
+   Binding them broke ordinary work (`git submodule update` rewrites the
+   module `config` by lock and rename) and held nothing the close does not
+   (item 58; design DD12). The container boundary builds no mount namespace
+   and keeps its full-tree read-only span; the close-time manifest below
+   covers both boundaries.
 3. At arm, record a direction manifest of the pinned git and common
    directories, every nested `.git` entry in the worktree, and the index's
    gitlinks; at close, refuse with a typed reason naming the path when any
@@ -44,12 +43,12 @@ closed the class inside `.git`, but not the worktree's nested entries.
    `.lock` suffix, and only the explicitly named directories, are skipped;
    directories never match file patterns. It includes ordinary `FETCH_HEAD`,
    cherry-pick/revert/squash/bisect state and new back-pointing worktrees.
-   Regular entries record the executable bit, symlink entries record their
-   target's identity and digest as well as their link bytes, module git dirs
-   under `modules/**` are found by holding `HEAD` and `config` at any depth,
-   and hashing is bounded per file and in total with `O_NONBLOCK` opens.
-   The implementation records the symlink target rather than refusing an
-   operator's legitimate git-new-workdir or dotfile-managed config layout.
+   Regular entries record the executable bit; a symlink records its link,
+   and what it names is recorded in its own right (decision 0166 ruling 7),
+   never refusing an operator's legitimate git-new-workdir or dotfile-managed
+   config layout. Module git dirs under `modules/**` are found by holding
+   `HEAD` at any depth independently of `config` kind (Q152), and hashing is
+   bounded per file and in total with `O_NONBLOCK` opens.
 
 ## Consequences
 

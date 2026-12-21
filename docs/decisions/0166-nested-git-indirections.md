@@ -21,39 +21,119 @@ required `<box worktree>/.git`, and ordinary layouts — large LFS objects and
    already the operator, so its `.git` direction findings are defence in
    depth (Medium at most); a boxed seat's reach is a security hold. The
    ruling of 2026-12-15 binds: close the class at the boundary.
-2. Every nested `.git` entry (symlink, gitfile or directory) is resolved the
-   way Git does — following a symlink, a gitfile target and any `commondir`
-   file — and the resolved git and common directories receive the nested
-   `.git` directory treatment: in the box, a read-write self bind beneath
-   read-only `config`, `info` and `hooks`, with the link or gitfile itself
-   bound read-only; at close, walked as administrative directories and
-   recorded so re-pointing the link or gitfile is a change. A resolved
-   directory outside every directory the box mounts refuses the box with the
-   typed `GitArmRefusal::NestedGitOutsideWorktree` naming the path; no such
-   layout is silently accepted.
-3. A symlinked direction entry whose target is a directory is walked with the
-   scope it would have in place, under the same per-git-dir caps, so a file
-   written through a shared hooks directory is seen at close.
-4. In a box over a subdirectory of a repository, nested `.git` entries are
-   discovered from the pinned toplevel and every entry inside the box's
-   worktree is bound. A path with any `.git` entry between it and the
-   filesystem root that Git cannot resolve arms refused, never unchecked,
-   including a subdirectory of the corrupt checkout.
-5. The entry and total-byte caps apply per git directory (the top-level
-   git/common directory, each module git directory, each linked-worktree
-   administration directory and each nested repository's git directory), not
-   per worktree, so 24 ordinary submodules arm and close clean. The allow-list
-   also names `lfs/objects/**` and `lfs/tmp/**` (content-addressed objects and
-   temporary upload state; any other file under `lfs/` stays recorded),
-   `info/refs`, `gc.pid` and `gc.log` (Git's own gc output). A changed
-   gitlink object id for an unchanged nested `.git` entry and git directory
-   is ordinary submodule work and allowed; a new or removed gitlink at a
-   nested entry still refuses.
+2. **The class and its predicate.** Direction is every fact Git takes from
+   the filesystem for a repository: its git, common and worktree
+   directories, every configuration file it reads (system, global, local,
+   worktree, command, included and held-module or template configuration),
+   its hooks directory, its object directories and their alternates, and the
+   template directory a repository Git creates copies. A path is in the class
+   when Git reads it to decide one of those facts, or when a link in that
+   read path carries it.
+3. **The layouts by boundary.** The unboxed seat and the container boundary
+   arm every ordinary and route layout in the corpus, including linked
+   worktrees with initialized modules, a private-common store, shared hooks,
+   external module stores, sparse repositories and alternates, and close
+   clean within the allowances below. The namespace box builds the same
+   layouts except those decision 0164 refuses at build, a symlinked pinned
+   leaf (`git-new-workdir`, classic `repo`, a symlinked `info/` or
+   `worktrees/<name>/commondir`), an operated repository whose `objects` or
+   `refs` link or recursive alternate no mount shows, and the arms refused
+   by the numbered shapes. In the namespace box only the operated
+   repository's own direction objects are mounted: its `.git` entry, its
+   git and common directories, the existing leaves beneath them
+   (`config`, `config.worktree`, `commondir`, `gitdir`, `info/` and every
+   `worktrees/*/{commondir,config.worktree,gitdir}`), and an empty tmpfs on
+   the common directory's `hooks` only where that path is a real directory
+   with no symlink on its path. No nested repository, symlinked entry,
+   absent path or unoperated object is mounted, and no route or region walk
+   runs at build.
+4. **The refusals.** The numbered shapes are: 1 a nested `.git` entry naming
+   no usable git directory with `HEAD`; 2 a `.git` alias under another name;
+   3 a bare repository shape at or above the operated directory; 4 a nested
+   repository naming another worktree; 5 a worktree inside the checkout or a
+   linked worktree whose main worktree no record names or `core.worktree`
+   places; 6 a symlink naming a directory outside the walk's scope; 7 one of
+   the six inherited variables naming Git's direction; 8 an unsupported
+   route form, including an empty hooks path, a relative hooks path read by
+   a repository with no region, a relative template include or worktree, a
+   template entry that names the next step, and a refusal-10 path whose
+   diagnostic names a path Git could not expand; 9 a Git-reported
+   destination the manifest does not record; 10 an unanswered question or an
+   unreadable, non-regular or bounded input, including an invalid index and
+   an over-budget convergence; and 11 a budget overflow. Decision 0164's
+   build and arm refusals stay distinct: a primary `commondir`, a symlinked
+   pinned leaf, an operated `objects`/`refs` link no mount shows, an
+   alternate directory no mount shows, and `extensions.worktreeConfig`
+   judged on every repository the arm records and on the operated host
+   common `config` at every build.
+5. **What lies outside the class.** (1) What a configured command line or a
+   hook runs or reads in turn; the line and hook are recorded, the program
+   is the operator's delegation. (2) Data Git reads from the worktree and
+   attribute or ignore rules of every scope (`.gitignore`, `.gitattributes`,
+   `.mailmap`, `.gitmodules`, global and system attributes and excludes).
+   (3) What a seat writes into the object and ref stores, and `shallow`;
+   object integrity remains a delta-read follow-up. (4) The operator's
+   environment: its values, Git's other variables, the installation's
+   programs and its own unnamed templates, and the installation's own
+   system location where no file stands there; the six variables naming a
+   repository's direction refuse instead. (5) Discovery started from a
+   directory the walk does not enter: an ignored directory holding no
+   tracked path (including one removed and remade ignored across spans), a
+   directory beneath a `.git` entry reached by its own path, and any
+   directory outside the checkout, except a link from a walked directory
+   into the unwalked checkout, which refuses. (6) Which file a configuration
+   condition selects; every named file and hooks directory is recorded
+   whatever its condition, and `:(optional)` on a route key refuses. (7) A
+   private-common lane's own staged store, which only the box's Git and
+   promotion read.
+6. **The close's rules and order.** Arm records every route, record and
+   repository reachable under the predicate, with per-git-directory entry and
+   total-byte caps. Close compares the record in order: (1) the recorded
+   repositories, operated first then by canonical path, each entry, route
+   component, route resolution and walked content; (2) the configuration the
+   repositories share, with one listing per `(file, base)` pair and readers
+   propagated transitively; (3) additions found without Git (a new
+   disallowed parent precedes its child, beside a live sibling the child, an
+   earlier configuration edit winning); (4) a scope directory now a symlink;
+   (5) a scope directory no longer qualifying; (6) refused shapes; (7) the
+   walk's additions. The first difference is named; a changed link is named
+   at the link and an existing file's edit at the file, an addition at its
+   first new component. LFS work is the first use exempt from the ordinary
+   data allowance for its parent (`lfs/objects/**` and `lfs/tmp/**`, with
+   `lfs/extra` named at close); shared configuration charges converge before
+   an owner's charge, and an observed change is reported before an overflow
+   (Q141, Q143, Q148). A FIFO index or ignore file stops at its question with
+   the typed deadline. Settlement preserves that failure in its journal and
+   park, and replay makes no further Git call.
+7. **The box's claims.** The namespace box claims the operated repository
+   only: its `.git` entry is immovable, its existing direction leaves are
+   read-only, and its default hooks directory is a throwaway tmpfs only when
+   observed as a real directory (so a symlinked or absent `.git/hooks` gets
+   none). Mount targets follow the operated worktree even from a
+   subdirectory box, and outside common binds sit below entry pins while the
+   private-common overlay order is preserved. A module git directory is
+   discovered by its `HEAD` marker rather than `config`, so a linked module
+   configuration (`config` symlink) is still recorded with its base. Every
+   mount of this class is from a held handle opened beneath the sealed
+   reach, or a tmpfs observed on a path with no symlink. Link identity is
+   recorded as link bytes plus destination identity; a changed link is
+   refused at the link. Decision 0164's per-worktree configuration judgement
+   is widened to every repository the arm records and every build judges the
+   host common `config` on its own listing and then its include-aware
+   listing, independently of a staged copy.
+8. **Supersession.** This decision supersedes ruling 2 of decision 0165 (a
+   pinned link, nested binds and out-of-root refusals) and its ruling 3's
+   reading that a symlinked data name's target is walked as direction of its
+   own. The three readings of design DD18 remain `proposed` for the
+   operator: support beyond the ordinary floor follows from holding every
+   route under the general rules; namespace serving of a second mutable
+   repository is out of scope; and an operated linked worktree whose main
+   worktree no record names refuses at the common directory.
 
 ## Consequences
 
-The direction manifest and the namespace box both follow nested `.git`
-indirections the way Git does, a symlinked shared hooks directory is covered,
-subdirectory boxes bind the nested entries they can see, and ordinary LFS and
-submodule layouts are not refused by the direction caps. The unboxed close
-check remains defence in depth; the boxed boundary closes the reach.
+The close check follows every indirection Git follows, the namespace box
+mounts only operated objects and refuses only at build where no mount can
+serve, and ordinary LFS, submodule and shared-store layouts work. Unboxed
+findings remain defence in depth (Medium at most); the boxed reach is the
+security boundary.

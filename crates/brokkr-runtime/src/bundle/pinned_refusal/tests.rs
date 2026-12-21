@@ -92,17 +92,26 @@ fn a_lookup_git_cannot_answer_carries_git_s_refusal() {
     let layer = Layer::new();
     let file = layer.path().join("scripts/check.sh");
     let refused = pinned_key(&file, "./x/run.sh", "x/run.sh").unwrap_err();
-    let PinnedScriptRefusal::Git(SkipError::Git { bundle, detail }) = &refused else {
+    let PinnedScriptRefusal::Git(SkipError::Git {
+        bundle,
+        detail,
+        kind,
+    }) = &refused
+    else {
         panic!("expected a git refusal, got {refused:?}");
     };
     assert_eq!(bundle, &file);
-    // Git started in a file reports ENOTDIR on Linux and has reported either
-    // ENOENT or ENOTDIR on macOS across spawn paths (decision 0063): accept
-    // either errno, binding the refusal's kind rather than its message text.
-    assert!(
-        detail.ends_with("(os error 20)") || detail.ends_with("(os error 2)"),
-        "expected ENOTDIR (20) or ENOENT (2), got {detail}"
-    );
+    // Linux reports ENOTDIR spawning git in a regular file; macOS has
+    // reported ENOENT or ENOTDIR across spawn paths (decision 0063).
+    let accepted = if cfg!(target_os = "linux") {
+        matches!(kind, Some(std::io::ErrorKind::NotADirectory))
+    } else {
+        matches!(
+            kind,
+            Some(std::io::ErrorKind::NotADirectory | std::io::ErrorKind::NotFound)
+        )
+    };
+    assert!(accepted, "expected the spawn I/O kind, got {kind:?}");
     assert_eq!(
         refused.to_string(),
         format!(
@@ -119,6 +128,7 @@ fn every_pinned_script_refusal_reads_as_it_always_has() {
     let skip = SkipError::Git {
         bundle: "/layer".into(),
         detail: "spawn failed".to_string(),
+        kind: None,
     };
     let cases = [
         (
