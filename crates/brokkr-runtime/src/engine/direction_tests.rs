@@ -858,3 +858,203 @@ fn container_boundary_settles_a_setsid_child_before_drive_returns() {
     );
     drop(dir);
 }
+
+#[test]
+fn lfs_extra_file_refuses_for_both_starting_states() {
+    use brokkr_hands::hands::corpus::Ordinary as Case;
+    for seeded in [false, true] {
+        let fixture = Layout::Ordinary(Case::Lfs { seeded }).build();
+        let probe = tempfile::tempdir().unwrap();
+        let marker = probe.path().join("ran");
+        let extra = fixture.repo.join(".git/lfs/extra");
+        let commands = "mkdir -p .git/lfs/objects/aa/bb\nprintf 'data\\n' > .git/lfs/objects/aa/bb/object\nprintf 'x\\n' > .git/lfs/extra\n";
+        let (dir, mut engine) = engine_for_fixture(
+            &fixture,
+            Boundary::Namespace,
+            GateAssessment::ContainsWork(WorkSite::seat()),
+            body_with(&marker, commands),
+        );
+        let (events, parked) = drive_parked(&mut engine);
+        assert_settled_refusal(&events, &parked);
+        assert_eq!(
+            parked["evidence"],
+            json!({"direction_changed": canonical(&extra)}),
+            "seeded={seeded}"
+        );
+        assert_eq!(std::fs::read(&extra).unwrap(), b"x\n");
+        replay_same_park(&mut engine, &events);
+        drop(dir);
+    }
+}
+
+#[test]
+fn initialized_module_invalid_index_close_stops_at_the_module_question() {
+    let fixture = Layout::Ordinary(Ordinary::Module).build();
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("ran");
+    let module_store = fixture.repo.join(".git/modules/lib");
+    let module_top = fixture.repo.join("lib");
+    let index = module_store.join("index");
+    let commands = format!("printf 'bad' > '{}'\n", index.display());
+    let (dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::ContainsWork(WorkSite::seat()),
+        body_with(&marker, &commands),
+    );
+    let (events, parked) = drive_parked(&mut engine);
+    assert_settled_refusal(&events, &parked);
+    assert_eq!(
+        parked["evidence"]["close_question"],
+        json!(canonical(&module_top)),
+        "{}",
+        parked["evidence"]
+    );
+    assert_eq!(parked["evidence"]["cause"]["question"], "index-stage");
+    assert_eq!(
+        parked["evidence"]["cause"]["outcome"],
+        json!({"failed": {"code": 128}})
+    );
+    let diagnostic = parked["evidence"]["cause"]["diagnostic"].as_str().unwrap();
+    assert!(diagnostic.contains("index"), "{diagnostic}");
+    replay_same_park(&mut engine, &events);
+    drop(dir);
+}
+
+fn data_question_starts(starts: &[brokkr_hands::hands::corpus::LaunchStart]) -> usize {
+    starts
+        .iter()
+        .filter(|start| {
+            let argv = start.argv_strings();
+            argv.iter().any(|arg| arg == "ls-files")
+                && argv
+                    .iter()
+                    .any(|arg| arg == "--stage" || arg == "--ignored")
+        })
+        .count()
+}
+
+fn flood_commands(change_config: bool) -> String {
+    let mut commands = String::new();
+    if change_config {
+        commands.push_str("git config fixture.observation other\n");
+    }
+    commands.push_str(
+        "mkdir .git/info/flood\ni=0\nwhile [ \"$i\" -lt 520 ]; do n=$(printf '%03d' \"$i\"); printf x > \".git/info/flood/entry-$n\"; i=$((i+1)); done\n",
+    );
+    commands
+}
+
+#[test]
+fn cc9_post_arm_floods_refuse_before_close_data_questions_and_config_change_wins() {
+    use brokkr_hands::hands::corpus::Launcher;
+    for (change_config, expected) in [(false, "budget"), (true, "config")] {
+        // Clean control: arm over the same 510 entries, no body writes.
+        let mut clean = Layout::Ordinary(Ordinary::Plain).build();
+        clean.prepare_flood();
+        let clean_launcher = Launcher::install(&mut clean);
+        let clean_probe = tempfile::tempdir().unwrap();
+        let clean_marker = clean_probe.path().join("ran");
+        let (clean_dir, mut clean_engine) = engine_for_fixture(
+            &clean,
+            Boundary::Namespace,
+            GateAssessment::ContainsWork(WorkSite::seat()),
+            body_with(&clean_marker, ":"),
+        );
+        let clean_end = clean_engine.drive().unwrap();
+        assert_eq!(clean_end.state.run.park_reason(), None);
+        let clean_starts = clean_launcher.decode().unwrap();
+
+        let mut fixture = Layout::Ordinary(Ordinary::Plain).build();
+        fixture.prepare_flood();
+        let launcher = Launcher::install(&mut fixture);
+        let probe = tempfile::tempdir().unwrap();
+        let marker = probe.path().join("ran");
+        let (dir, mut engine) = engine_for_fixture(
+            &fixture,
+            Boundary::Namespace,
+            GateAssessment::ContainsWork(WorkSite::seat()),
+            body_with(&marker, &flood_commands(change_config)),
+        );
+        let (events, parked) = drive_parked(&mut engine);
+        assert_settled_refusal(&events, &parked);
+        let expected_evidence = if expected == "config" {
+            json!({"direction_changed": canonical(&fixture.repo.join(".git/config"))})
+        } else {
+            json!({"direction_manifest_too_large": canonical(&fixture.repo.join(".git/info/flood/entry-001"))})
+        };
+        assert_eq!(
+            parked["evidence"], expected_evidence,
+            "change_config={change_config}"
+        );
+        assert!(marker.exists());
+        let starts = launcher.decode().unwrap();
+        assert_eq!(
+            data_question_starts(&starts),
+            2,
+            "change_config={change_config}: only the arm's IndexStage and Ignored questions"
+        );
+        assert_eq!(
+            data_question_starts(&clean_starts),
+            6,
+            "the matched clean control exercises the close data questions"
+        );
+        let before_replay = starts.len();
+        replay_same_park(&mut engine, &events);
+        assert_eq!(launcher.decode().unwrap().len(), before_replay);
+        drop(dir);
+        drop(clean_dir);
+    }
+}
+
+#[test]
+fn combined_shared_and_held_hook_edits_name_the_first_path_for_each_state() {
+    use brokkr_hands::hands::corpus::{Held, Launcher};
+    for (existing_hook, first) in [(false, "shared"), (true, "hook")] {
+        let mut fixture = Layout::Route(Route::Held {
+            module: Held::Lib,
+            hook: existing_hook,
+        })
+        .build();
+        let shared = fixture.root.join("home/.gitconfig");
+        std::fs::write(&shared, "[fixture]\n\tobservation = shared\n").unwrap();
+        let launcher = Launcher::install(&mut fixture);
+        let hook = fixture.repo.join("H/post-checkout");
+        let probe = tempfile::tempdir().unwrap();
+        let marker = probe.path().join("ran");
+        let commands = format!(
+            "printf '#!/bin/sh\\n' > '{}'\nchmod 644 '{}'\nprintf '[fixture]\\n\\tobservation = edited-shared\\n' > '{}'\n",
+            hook.display(),
+            hook.display(),
+            shared.display()
+        );
+        let (dir, mut engine) = engine_for_fixture(
+            &fixture,
+            Boundary::Namespace,
+            GateAssessment::ContainsWork(WorkSite::seat()),
+            body_with(&marker, &commands),
+        );
+        let (events, parked) = drive_parked(&mut engine);
+        assert_settled_refusal(&events, &parked);
+        let expected = if first == "shared" {
+            canonical(&shared)
+        } else {
+            canonical(&hook)
+        };
+        assert_eq!(
+            parked["evidence"],
+            json!({"direction_changed": expected}),
+            "existing_hook={existing_hook}"
+        );
+        assert_eq!(std::fs::read(&hook).unwrap(), b"#!/bin/sh\n");
+        assert_eq!(
+            std::fs::read(&shared).unwrap(),
+            b"[fixture]\n\tobservation = edited-shared\n"
+        );
+        let starts = launcher.decode().unwrap();
+        let replay_calls = starts.len();
+        replay_same_park(&mut engine, &events);
+        assert_eq!(launcher.decode().unwrap().len(), replay_calls);
+        drop(dir);
+    }
+}

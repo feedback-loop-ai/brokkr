@@ -1733,9 +1733,25 @@ Compiling mutations, observed failing, restored (backups under `.forge/mut`):
 | `direction_tests::container_external_commondir_symlink_repoint_refuses_with_early_stop` | `record_nested_route` recorded the `commondir` path instead of the resolved target spelling | panicked: run Completed, no park (expected `direction_changed` at the external link) |
 | `direction_tests::ignored_nested_git_and_common_changes_refuse_with_early_stop_and_replay` | `check_close_before_host` returned `true` after appending the close defect instead of stopping | panicked: fold `OutOfPlace` (double settlement / later reads) |
 
+Additional focused tests in this run:
+
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::arm_refusal_tests::over_budget_converging --test-threads=1`
+  gave 1 passed: both converging overflow fixtures refuse at arm with
+  refusal 11 at canonical `z/b.cfg`.
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::heads::direction_tests::lfs_extra --test-threads=1`
+  gave 1 passed for both LFS starting states.
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::heads::direction_tests::initialized_module_invalid --test-threads=1`
+  gave 1 passed, naming the canonical module top and its own diagnostic.
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::heads::direction_tests::cc9_post_arm_floods --test-threads=1`
+  gave 1 passed, with the refused trace holding two data-question starts
+  (the arm's pair) and the matched clean control six.
+- `cargo test --locked --offline -p brokkr-runtime --lib -- engine::heads::direction_tests::combined_shared --test-threads=1`
+  gave 1 passed, naming the shared config first for a new hook and the
+  existing hook first for an edited hook.
+
 Not yet bound by a compiling mutation observed locally: the CL3 `setsid`
-settlement control (`direction_tests::container_boundary_settles_a_setsid_child_before_drive_returns`)
-ran green but no production mutation was applied. The private-tree recorder
-path was exercised at unit level only; a through-`Engine::drive` namespace
-test remains pending Linux CI. LFS/flood/CC9 and moved close tests remain
-for a later delivery run.
+settlement control, and the additional tests listed immediately above.
+The private-tree recorder path was exercised at unit level only; a
+through-`Engine::drive` namespace test remains pending Linux CI. The
+moved `gate_head_tests` nested gitfile/new gitlink cases and panel/carry
+assertions remain for a later delivery run.
