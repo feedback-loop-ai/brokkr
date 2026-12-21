@@ -17,8 +17,8 @@ use super::judgement::extension_enabled;
 use super::locations::{expand_value, global_locations, system_location};
 use super::pending::PendingBudget;
 use super::{
-    bytes_os, canonical_or, is_hooks_key, is_include_key, is_template_key, is_worktree_key,
-    ConfigPlan, ConfigReader, ConfigRoute, ExternalDir, ExternalKind, RegionSeed,
+    canonical_or, is_hooks_key, is_include_key, is_template_key, is_worktree_key, ConfigPlan,
+    ConfigReader, ConfigRoute, ExternalDir, ExternalKind, RegionSeed,
 };
 
 struct Node {
@@ -573,54 +573,6 @@ impl<'a> Discovery<'a> {
         }
     }
 
-    fn hooks_route_owner(&self, readers: &BTreeSet<ConfigReader>) -> BudgetOwner {
-        if readers
-            .iter()
-            .any(|reader| matches!(reader, ConfigReader::Shared | ConfigReader::Template(_)))
-        {
-            return BudgetOwner::SharedConfig;
-        }
-        let mut held: Vec<&PathBuf> = readers
-            .iter()
-            .filter_map(|reader| match reader {
-                ConfigReader::Held(module) => Some(module),
-                _ => None,
-            })
-            .collect();
-        held.sort();
-        if let Some(module) = held.first() {
-            return BudgetOwner::Repository((*module).clone());
-        }
-        let mut regions: Vec<&PathBuf> = readers
-            .iter()
-            .filter_map(|reader| match reader {
-                ConfigReader::Region(top) => Some(top),
-                _ => None,
-            })
-            .collect();
-        regions.sort();
-        if let Some(top) = regions.first() {
-            return BudgetOwner::Repository((*top).clone());
-        }
-        BudgetOwner::SharedConfig
-    }
-
-    fn hooks_content_owner(&self, canonical: &Path) -> BudgetOwner {
-        for region in &self.regions {
-            if canonical.starts_with(&region.git_dir) || canonical.starts_with(&region.common_dir) {
-                return BudgetOwner::GitDir(region.git_dir.clone());
-            }
-        }
-        if let Some(module) = self
-            .held
-            .iter()
-            .find(|module| canonical.starts_with(module))
-        {
-            return BudgetOwner::GitDir(module.clone());
-        }
-        BudgetOwner::HooksOrTemplate(canonical.to_path_buf())
-    }
-
     pub(super) fn finish_nodes(&mut self) -> Result<(), GitPinError> {
         let keys: Vec<_> = self.nodes.keys().cloned().collect();
         for key in keys {
@@ -665,7 +617,7 @@ impl<'a> Discovery<'a> {
             }
             for (k, value, _) in &entries {
                 if is_hooks_key(k) {
-                    self.process_hooks(&spelling, &readers, value, &owner, phase, repository)?;
+                    self.process_hooks(&spelling, &readers, value)?;
                 } else if is_worktree_key(k) {
                     self.process_worktree(&canonical, &readers, value)?;
                 }
@@ -679,72 +631,13 @@ impl<'a> Discovery<'a> {
         spelling: &Path,
         readers: &BTreeSet<ConfigReader>,
         value: &ConfigValue,
-        owner: &BudgetOwner,
-        phase: u8,
-        repository: usize,
     ) -> Result<(), GitPinError> {
-        let bytes = match value {
-            ConfigValue::Bare => {
-                self.unsupported(spelling, RouteCause::EmptyHooksPath)?;
-                return Ok(());
-            }
-            ConfigValue::Explicit(bytes) if bytes.is_empty() => {
-                self.unsupported(spelling, RouteCause::EmptyHooksPath)?;
-                return Ok(());
-            }
-            ConfigValue::Explicit(bytes) => bytes,
-        };
-        if bytes.starts_with(b":(optional)")
-            || (bytes.starts_with(b"~") && !bytes.starts_with(b"~/"))
-            || bytes.starts_with(b"%(prefix)")
-        {
-            self.unsupported(spelling, RouteCause::OptionalPath)?;
-            return Ok(());
-        }
-        let later = readers
-            .iter()
-            .any(|reader| !matches!(reader, ConfigReader::Region(_)));
-        if bytes.starts_with(b"~") || bytes.starts_with(b"/") {
-            let Some(hooks) = expand_value(self.observed, bytes) else {
-                self.unsupported(spelling, RouteCause::UnsupportedForm)?;
-                return Ok(());
-            };
-            let canonical = canonical_or(&hooks);
-            let route_owner = self.hooks_route_owner(readers);
-            let (route_phase, route_repository) = self.owner_place(&route_owner);
-            let content_owner = self.hooks_content_owner(&canonical);
-            let _ = (owner, phase, repository, later);
-            self.plan.external_dirs.push(ExternalDir {
-                spelling: hooks,
-                route_owner,
-                content_owner,
-                phase: route_phase,
-                repository: route_repository,
-                kind: ExternalKind::Hooks,
-            });
-            return Ok(());
-        }
-        if later {
-            self.unsupported(spelling, RouteCause::RelativeHooksPath)?;
-            return Ok(());
-        }
-        for reader in readers {
-            if let ConfigReader::Region(top) = reader {
-                let hooks = top.join(bytes_os(bytes));
-                let canonical = canonical_or(&hooks);
-                self.plan.external_dirs.push(ExternalDir {
-                    spelling: hooks,
-                    route_owner: BudgetOwner::Repository(top.clone()),
-                    content_owner: self.hooks_content_owner(&canonical),
-                    phase,
-                    repository: self
-                        .regions
-                        .iter()
-                        .find(|region| &region.top == top)
-                        .map(|region| region.order)
-                        .unwrap_or(0),
-                    kind: ExternalKind::Hooks,
-                });
+        let outcomes =
+            super::hooks::decide_hooks(readers, value, self.observed, &self.regions, &self.held);
+        for outcome in outcomes {
+            match outcome {
+                super::hooks::HookOutcome::Refuse(cause) => self.unsupported(spelling, cause)?,
+                super::hooks::HookOutcome::Target(dir) => self.plan.external_dirs.push(dir),
             }
         }
         Ok(())

@@ -10,6 +10,7 @@ use super::direction::budget::BudgetOwner;
 
 mod command;
 mod discovery;
+mod hooks;
 mod judgement;
 mod locations;
 mod pending;
