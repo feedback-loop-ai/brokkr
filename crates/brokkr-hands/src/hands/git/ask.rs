@@ -431,7 +431,17 @@ impl<T: Send + 'static> Drain<T> {
     }
 }
 
+#[cfg(test)]
+static QUESTION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(super) fn launch_question(invocation: &Invocation<'_>, limits: Limits) -> Ran {
+    // The process tracker reads one table for the whole test process; a
+    // suite whose tests all arm concurrently lets one test's question edge
+    // another attempt's end. Questions stay one at a time in tests.
+    #[cfg(test)]
+    let _serial = QUESTION_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     #[cfg(test)]
     test_probe::record(invocation.question());
     launch_with(invocation.argv(), limits, Launched::spawn)

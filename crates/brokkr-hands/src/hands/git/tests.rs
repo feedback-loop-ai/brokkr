@@ -11,11 +11,20 @@ use super::*;
 #[path = "../../../../../tests/support/separate_git_dir.rs"]
 mod separate_git_dir;
 
+/// Serialises the direction measurement tests that arm pins and run plain
+/// Git setup: the attempt tracker's process table is process-wide.
+#[cfg(test)]
+pub(super) static DIRECTION_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 mod arm_report;
+#[cfg(target_os = "linux")]
+mod census;
 mod git_behaviour;
 mod ordinary;
+mod outside;
 mod refusals;
 mod routes;
+mod sweep;
 
 fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
     Output {

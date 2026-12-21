@@ -683,7 +683,19 @@ fn later_calls_over_seat_made_shapes_build_and_refuse_at_close() {
     let again = run_box(&fixture, "true\n");
     assert_eq!(again.exit_code, 0, "{}", again.render());
     assert!(fifo.exists());
-    assert_refused_at(&pins, &fifo);
+    // The box builds over the FIFO ignore file at once; the host close
+    // reaches the operated Ignored question's deadline (CC5, CC10).
+    assert_eq!(
+        crate::hands::with_question_deadline(Duration::from_millis(300), || {
+            pins.verify_entry()
+        }),
+        Err(GitPinError::CloseQuestion {
+            repository: crate::hands::CanonicalPath::of(&fixture.repo).unwrap(),
+            question: crate::hands::DataQuestion::Ignored,
+            cause: crate::hands::Unanswered::Deadline,
+            diagnostic: None,
+        })
+    );
 
     let fixture = Layout::Ordinary(Ordinary::Plain).build();
     let pins = arm(&fixture);
@@ -886,4 +898,109 @@ fn build_preflight_refuses_0164_shapes_and_symlinked_leaves_before_bwrap() {
             "{layout:?}: {error}"
         );
     }
+}
+
+fn git_lfs_present() -> bool {
+    std::process::Command::new("git")
+        .args(["lfs", "version"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn boxed_operation_script(
+    fixture: &Fixture,
+    layout: Layout,
+    operation: crate::hands::git::corpus::Operation,
+) -> String {
+    let mut script = operation.script(layout, fixture).join("\n");
+    if matches!(layout, Layout::Ordinary(Ordinary::Lfs { .. })) {
+        let home = fixture.root.join("home");
+        let global = std::fs::read_to_string(home.join(".gitconfig")).unwrap();
+        let quoted = format!("HOME='{}'", home.display());
+        script = script.replace(&quoted, "HOME='/runtime/home'");
+        script = format!(
+            "mkdir -p /runtime/home && cat > /runtime/home/.gitconfig <<'CFG'\n{global}CFG\n{script}"
+        );
+    }
+    script
+}
+
+#[test]
+fn boxed_ordinary_operation_table_runs_every_buildable_pair() {
+    use crate::hands::git::corpus::{expect, operations, Expect, Layout};
+    use crate::hands::HandsBoundary;
+    use std::collections::BTreeSet;
+
+    if !box_available() {
+        return;
+    }
+    let lfs = git_lfs_present();
+    if !lfs {
+        crate::hands::skip_boundary_proof(
+            crate::hands::boundary_evidence_required(),
+            "git-lfs is not installed",
+        );
+    }
+    let mut expected = BTreeSet::new();
+    let mut skipped = Vec::new();
+    let mut executed = BTreeSet::new();
+    for &layout in Layout::ALL {
+        let ops = operations(layout, HandsBoundary::Namespace);
+        if !matches!(expect(layout, HandsBoundary::Namespace), Expect::Arms) {
+            assert!(
+                ops.is_empty(),
+                "{layout:?}: a layout the box refuses carries no operation"
+            );
+            continue;
+        }
+        for &operation in ops {
+            let key = (format!("{layout:?}"), operation.name());
+            expected.insert(key.clone());
+            if operation.requires_git_lfs() && !lfs {
+                skipped.push(key);
+                println!(
+                    "skipping {layout:?} {}: git-lfs is not installed",
+                    operation.name()
+                );
+                continue;
+            }
+            let fixture = layout.build();
+            private_root(&fixture);
+            let pins = arm(&fixture);
+            let script = boxed_operation_script(&fixture, layout, operation);
+            let ran = run_box(&fixture, &script);
+            assert_eq!(
+                ran.exit_code,
+                0,
+                "{layout:?} {}: boxed command failed\n{}",
+                operation.name(),
+                ran.render()
+            );
+            operation.verify(layout, &fixture, HandsBoundary::Namespace);
+            pins.verify_entry()
+                .unwrap_or_else(|error| panic!("{layout:?} {} close: {error}", operation.name()));
+            executed.insert(key);
+        }
+    }
+    let applicable: BTreeSet<_> = expected
+        .iter()
+        .filter(|pair| !skipped.contains(pair))
+        .cloned()
+        .collect();
+    assert_eq!(
+        executed, applicable,
+        "executed boxed pairs differ from the buildable table"
+    );
+    assert_eq!(
+        skipped.len(),
+        expected.len() - applicable.len(),
+        "only the missing git-lfs operations may be skipped"
+    );
+    println!(
+        "boxed ordinary: {} executed pairs, {} skipped",
+        executed.len(),
+        skipped.len()
+    );
 }

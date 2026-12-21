@@ -1267,7 +1267,7 @@ const CONDITIONS: [(&str, InTheQueue, Fires); 20] = [
 
 /// Every job of the workflows the required checks live in, in file order,
 /// and what it does in a merge group.
-const JOBS_IN_THE_QUEUE: [(&str, &str, InTheQueue); 29] = [
+const JOBS_IN_THE_QUEUE: [(&str, &str, InTheQueue); 30] = [
     // It judges the run that the pull request's own description names for
     // its own head (decisions 0033, 0038), and a merge group carries no
     // description, labels or head repository. The queue lands that head's
@@ -1291,6 +1291,9 @@ const JOBS_IN_THE_QUEUE: [(&str, &str, InTheQueue); 29] = [
     // read the machines there.
     ("ci.yml", "docs-lane", InTheQueue::PullRequestOnly),
     ("ci.yml", "engine-machines", InTheQueue::Runs),
+    // Git's direction routes: the Linux census and the paired round-19
+    // boundary baseline (tasks 7.4 and 7.7).
+    ("ci.yml", "direction-boundaries", InTheQueue::Runs),
     // The suite's verdicts run whatever the machines ended with.
     ("ci.yml", "engine", InTheQueue::Runs),
     // The macOS workspace-and-tests compile check (#1383).
