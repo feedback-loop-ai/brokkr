@@ -1504,6 +1504,73 @@ with reaped children and ordered calls. All CI-only checks, including
 boxed namespace cases, macOS canonical paths, census, sweep and exact
 coverage, remain pending under 11.8.
 
+### Group 4: refusals and the arm's check against Git
+
+Linux x86_64, Git 2.53.0, umask 022. `ArmRefusal` already carried
+variants 1 to 10 and `GitPinError` the three budget variants; Group 4
+added their pinned operator text, the shared checkout discovery
+`hands/git/checkout.rs`, `hands/git/direction/report.rs` with the typed
+`GitReport`, `Destinations`, `DestinationKind`, pure `decide_reported`
+and refusal 5 decisions, report collection from the answers already
+asked during discovery and step 2, and refused-symlink reads through
+`destination` before the no-follow small-file reader. The close walk no
+longer asks `Toplevel` or adds regions at close: only the two data
+questions per armed region run there. `resolve()` keeps the legacy
+non-refusing ancestor walk for ordinary reads while `arm_in()` uses the
+shared discovery that refuses a nearer bare shape; runtime's planted
+bare-repository read test passed unchanged at
+`engine::gate_head_tests::container_read_only_span_refuses_planted_bare_repository_without_running_filter`.
+
+New tests: `hands::git::tests::refusals` covers refusals 1 to 8, 10 and
+11, decision 0164, the index precondition, Q54 positives, Q108's two
+bare shapes and step-4 ordering; `hands::git::tests::arm_report` covers
+DD27 scenario 3, the older-Git `VarGlobal` fallback with a closure seam,
+the four global-location environment cases, `WorktreeList` once and no
+close route questions, CC1 symlinked gitfile/common/alternates arms,
+refusal 9 over a full include arm, and the `/dev/null` global arm.
+`hands::git::refusal` pins each refusal module's Display text once.
+
+`python3 -u .forge/mutate.py` was not used for this group; each mutation
+below was applied by a compiling edit, the named test run with
+`cargo test --locked --offline -p brokkr-hands --lib -- <filter> --test-threads=1`,
+observed failing, and restored:
+
+| Test under `hands::git::` | Compiling mutation | Observed failure |
+| --- | --- | --- |
+| `tests::arm_report::reported_destinations_subtract_by_path_and_kind_then_choose_the_least` and `full_arm_refusal_nine_removes_only_the_reported_include_destination` | `decide_reported` returned `Ok(())` | both failed: `Ok(())` vs `Err(MissingDestination { path: ".../a.cfg" })` / `".../R/tools/git.config"` |
+| `tests::refusals::refusal_five_names_worktrees_and_main_worktrees_and_supports_q54` | skip `report::decide_worktrees` in `decide_arm` | failed: arm returned the worktree refusal expected; no refusal |
+| `tests::arm_report::unasked_var_global_records_the_documented_fallback_and_version` | ask `VarGlobal` unconditionally | failed: 2.41.0 asked `Route(VarGlobal)` once, expected 0 |
+| `tests::arm_report::full_arm_destinations_match_symlinked_gitfile_common_and_alternates` (Gitfile) | record nested `GitDir` destination one child lower (`region.git_dir/wrong`) | failed: `Gitfile: MissingDestination { path: ".../R/real" }` |
+| same test (Common) | record linked operated `CommonDir` destination one child lower | failed: `Common: MissingDestination { path: ".../R/.git" }` |
+| same test (Alternates) | record each `Alternate` destination one child lower | failed: `Alternates: MissingDestination { path: ".../mirror/objects" }` |
+| `tests::arm_report::global_null_arms_and_records_the_character_device_destination` | omit `add_global_destinations` | failed: `MissingDestination { path: "/dev/null" }` |
+
+The `NextStepFile` wrong-base mutation that reads a gitfile's relative
+target from its symlink target's directory was also run on the full
+Gitfile arm: it stopped at `InvalidNestedEntry { path: ".../R/lib/.git" }`
+rather than reaching the report comparison because the misplaced target
+resolved to no directory.
+The destination-record mutations above keep resolution intact and show
+the report comparison naming the independently reported canonical git,
+common and alternate destinations.
+
+Focused results: `cargo test --locked --offline -p brokkr-hands --lib -- hands::git::tests::routes --test-threads=1` gave 56 passed;
+`hands::git::tests::refusals hands::git::tests::arm_report hands::git::refusal`
+gave 24 passed after the split and formatting; `hands::git::tests::routes`
+and `hands::git::tests` with `--test-threads=1` showed the known parallel
+`Unsettled(Strays)` flakes only under parallel execution, and each failed
+case passed alone. `cargo fmt --all -- --check` was clean after
+`cargo fmt --all`; `cargo clippy --locked --offline -p brokkr-hands --all-targets --all-features -- -D warnings`
+finished with no findings; `bash quality/ratchet.sh files` held.
+`cargo test --locked --offline -p brokkr-runtime --lib -- engine::worktree::tests`
+gave 27 passed; `engine::gate_head_tests` after the ordinary-read
+correction gave 39 passed with its single planted-bare case passing
+alone. A full `cargo test -p brokkr-hands --lib` invocation exceeded the
+seat's command window and remains covered by the workspace gate in 11.2;
+no failure was observed in the focused runs. macOS canonical paths, the
+runtime `SpanPin` integration tests of Group 5 and the CI-only checks
+remain pending under 11.8.
+
 ## CI
 
 Task 11.8 owns acceptance. Record revision, job or command, host, Git

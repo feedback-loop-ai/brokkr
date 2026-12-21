@@ -445,9 +445,11 @@ impl<'a> Discovery<'a> {
     }
 
     fn template_value(&mut self, spelling: &Path, bytes: &[u8]) -> Result<(), GitPinError> {
-        if (bytes.starts_with(b"~") && !bytes.starts_with(b"~/"))
-            || bytes.starts_with(b"%(prefix)")
-            || bytes.starts_with(b":(optional)")
+        if bytes.starts_with(b":(optional)") {
+            self.unsupported(spelling, RouteCause::OptionalPath)?;
+            return Ok(());
+        }
+        if (bytes.starts_with(b"~") && !bytes.starts_with(b"~/")) || bytes.starts_with(b"%(prefix)")
         {
             self.unsupported(spelling, RouteCause::UnsupportedForm)?;
             return Ok(());
@@ -737,6 +739,7 @@ pub(in crate::hands::git) fn discover(
             external_dirs: Vec::new(),
             unsupported: Vec::new(),
             worktree_enabled: Vec::new(),
+            region_listings: Vec::new(),
         },
         pending: PendingBudget::new(definite.clone(), budgets.clone()),
         cached_own: step2.own.as_ref().map(|(path, listing)| {

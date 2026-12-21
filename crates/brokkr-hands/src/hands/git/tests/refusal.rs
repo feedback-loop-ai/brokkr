@@ -85,3 +85,111 @@ fn nested_loop_and_missing_head_refuse_at_the_entry() {
     fs::create_dir(&entry).unwrap();
     assert_eq!(pins.arm_direction(), Err(expected));
 }
+
+#[test]
+fn arm_refusal_variants_keep_their_path_operator_text() {
+    use crate::hands::git::env::{DirectionVar, RefusedVariable};
+    let dir = tempfile::tempdir().unwrap();
+    let location = CanonicalPath::of(dir.path()).unwrap();
+    let display = location.as_path().display().to_string();
+    let cases = [
+        (
+            ArmRefusal::InvalidNestedEntry {
+                path: location.clone(),
+            },
+            format!("nested .git entry names no git directory with HEAD at '{display}'"),
+        ),
+        (
+            ArmRefusal::DotGitAlias {
+                path: location.clone(),
+            },
+            format!("entry at '{display}' may be opened as .git under another name"),
+        ),
+        (
+            ArmRefusal::BareRepository {
+                path: location.clone(),
+            },
+            format!("bare repository shape at '{display}'"),
+        ),
+        (
+            ArmRefusal::NestedWorktree {
+                path: location.clone(),
+            },
+            format!("nested repository at '{display}' names another worktree"),
+        ),
+        (
+            ArmRefusal::WorktreeInCheckout {
+                path: location.clone(),
+            },
+            format!("worktree '{display}' lies inside the checkout"),
+        ),
+        (
+            ArmRefusal::MainWorktreeUnnamed {
+                path: location.clone(),
+            },
+            format!("operated linked worktree's main worktree is not named at '{display}'"),
+        ),
+        (
+            ArmRefusal::MainWorktreeConfig {
+                path: location.clone(),
+            },
+            format!("main worktree is placed by core.worktree in '{display}'"),
+        ),
+        (
+            ArmRefusal::EscapingLink {
+                path: location.clone(),
+            },
+            format!("symlink at '{display}' names a directory outside the walk's scope"),
+        ),
+        (
+            ArmRefusal::MissingDestination {
+                path: location.clone(),
+            },
+            format!("Git reported destination '{display}' that the manifest does not record"),
+        ),
+        (
+            ArmRefusal::Environment {
+                variable: RefusedVariable::Direction(DirectionVar::Dir),
+                value: "value".into(),
+            },
+            "git direction cannot be pinned with GIT_DIR=value".to_string(),
+        ),
+    ];
+    for (refusal, text) in cases {
+        assert_eq!(refusal.to_string(), text);
+    }
+}
+
+#[test]
+fn arm_refusal_variants_keep_their_question_and_route_text() {
+    use crate::hands::git::refusal::{RouteCause, RouteOrigin, TemplateEntry};
+    let dir = tempfile::tempdir().unwrap();
+    let location = CanonicalPath::of(dir.path()).unwrap();
+    let display = location.as_path().display().to_string();
+    assert_eq!(
+        ArmRefusal::Question {
+            repository: location.clone(),
+            question: Question::Route(super::super::ask::RouteQuestion::GitDir),
+            cause: Unanswered::Deadline,
+            diagnostic: None,
+        }
+        .to_string(),
+        format!("git question git-dir at '{display}': git question reached its deadline")
+    );
+    assert_eq!(
+        ArmRefusal::UnsupportedRoute {
+            origin: RouteOrigin::File(location.clone()),
+            cause: RouteCause::BareInclude,
+        }
+        .to_string(),
+        format!("route value bare include path is not supported at '{display}'")
+    );
+    assert_eq!(
+        ArmRefusal::UnsupportedRoute {
+            origin: RouteOrigin::Command("GIT_CONFIG_KEY_0".into()),
+            cause: RouteCause::TemplateEntry(TemplateEntry::Symlink),
+        }
+        .to_string(),
+        "route value template entry symlink names the next step in a new repository is not supported at variable GIT_CONFIG_KEY_0"
+    );
+}

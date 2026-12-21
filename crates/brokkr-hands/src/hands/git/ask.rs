@@ -21,6 +21,15 @@ const GIT_ANSWER_BOUND: usize = 64 * 1024 * 1024;
 const DRAIN: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(2);
 
+/// Route-question answers already collected while resolving a checkout,
+/// reused by the arm's typed report (design DD7).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct DiscoveryAnswers {
+    pub(super) git_dir: PathBuf,
+    pub(super) common_dir: PathBuf,
+    pub(super) toplevel: Option<PathBuf>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     deadline: Duration,
@@ -255,7 +264,7 @@ pub(super) enum EngineInvocation<'a> {
 }
 
 impl Invocation<'_> {
-    fn question(&self) -> Question {
+    pub(super) fn question(&self) -> Question {
         match self {
             Self::Route { question, .. } => Question::Route(question.clone()),
             Self::Engine(engine) => Question::Engine(engine.question()),
@@ -379,7 +388,7 @@ impl<T: Send + 'static> Drain<T> {
     }
 }
 
-fn launch_question(invocation: &Invocation<'_>, limits: Limits) -> Ran {
+pub(super) fn launch_question(invocation: &Invocation<'_>, limits: Limits) -> Ran {
     #[cfg(test)]
     test_probe::record(invocation.question());
     launch_with(invocation.argv(), limits, Launched::spawn)
@@ -562,22 +571,6 @@ impl Routes<'_> {
         self.read(RouteQuestion::ConfigList, ConfigListing::report)
     }
 
-    pub(super) fn count_objects(&self) -> Result<CountObjects, GitPinError> {
-        self.read(RouteQuestion::CountObjects, CountObjects::parse)
-    }
-
-    pub(super) fn worktree_list(&self) -> Result<WorktreeList, GitPinError> {
-        self.read(RouteQuestion::WorktreeList, WorktreeList::parse)
-    }
-
-    pub(super) fn version(&self) -> Result<GitVersion, GitPinError> {
-        self.read(RouteQuestion::Version, GitVersion::parse)
-    }
-
-    pub(super) fn var_global(&self) -> Result<Vec<PathBuf>, GitPinError> {
-        self.read(RouteQuestion::VarGlobal, answers::global_paths)
-    }
-
     pub(super) fn check_operated(&self, common: &Path) -> Result<Step2Answers, GitPinError> {
         self.check_operated_with(common, launch_question)
     }
@@ -639,14 +632,80 @@ impl Routes<'_> {
         })
     }
 
-    pub(super) fn check_report(&self) -> Result<(), GitPinError> {
-        self.directory(RouteQuestion::HooksPath)?;
-        self.count_objects()?;
-        self.worktree_list()?;
-        if self.version()?.reports_global() {
-            self.var_global()?;
-        }
-        Ok(())
+    pub(super) fn directory_with(
+        &self,
+        question: RouteQuestion,
+        launch: &impl Fn(&Invocation<'_>, Limits) -> Ran,
+    ) -> Result<PathBuf, GitPinError> {
+        self.read_with(
+            Invocation::Route {
+                routes: self,
+                question,
+            },
+            |bytes| {
+                let path = answers::directory(bytes)?;
+                path.is_absolute()
+                    .then_some(path)
+                    .ok_or(AnswerShape::UnknownLine)
+            },
+            launch,
+        )
+    }
+
+    pub(super) fn count_objects_with(
+        &self,
+        launch: &impl Fn(&Invocation<'_>, Limits) -> Ran,
+    ) -> Result<CountObjects, GitPinError> {
+        self.read_with(
+            Invocation::Route {
+                routes: self,
+                question: RouteQuestion::CountObjects,
+            },
+            CountObjects::parse,
+            launch,
+        )
+    }
+
+    pub(super) fn worktree_list_with(
+        &self,
+        launch: &impl Fn(&Invocation<'_>, Limits) -> Ran,
+    ) -> Result<WorktreeList, GitPinError> {
+        self.read_with(
+            Invocation::Route {
+                routes: self,
+                question: RouteQuestion::WorktreeList,
+            },
+            WorktreeList::parse,
+            launch,
+        )
+    }
+
+    pub(super) fn version_with(
+        &self,
+        launch: &impl Fn(&Invocation<'_>, Limits) -> Ran,
+    ) -> Result<GitVersion, GitPinError> {
+        self.read_with(
+            Invocation::Route {
+                routes: self,
+                question: RouteQuestion::Version,
+            },
+            GitVersion::parse,
+            launch,
+        )
+    }
+
+    pub(super) fn var_global_with(
+        &self,
+        launch: &impl Fn(&Invocation<'_>, Limits) -> Ran,
+    ) -> Result<Vec<PathBuf>, GitPinError> {
+        self.read_with(
+            Invocation::Route {
+                routes: self,
+                question: RouteQuestion::VarGlobal,
+            },
+            answers::global_paths,
+            launch,
+        )
     }
 }
 

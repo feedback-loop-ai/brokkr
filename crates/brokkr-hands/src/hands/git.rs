@@ -15,6 +15,7 @@ use crate::process::spawned::output;
 
 mod answers;
 mod ask;
+mod checkout;
 mod config_record;
 #[cfg(any(test, feature = "test-support"))]
 pub mod corpus;
