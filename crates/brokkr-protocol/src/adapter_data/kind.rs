@@ -63,7 +63,23 @@ impl AdapterKind {
     pub const fn kept_rejoin_standing(
         self,
     ) -> Option<((&'static str, &'static str), &'static str)> {
-        crate::native_controls::descriptor::of(self).kept_rejoin_standing
+        match crate::native_controls::descriptor::of(self)
+            .kept_rejoin_standings
+            .first()
+        {
+            Some(&standing) => Some(standing),
+            None => None,
+        }
+    }
+
+    /// Every measured boundary-and-hands standing paired with the shape for
+    /// rejoining a kept root. A harness that keeps sessions at more than one
+    /// standing (Qoder, unboxed and boxed) lists each here; the first is
+    /// [`Self::kept_rejoin_standing`].
+    pub const fn kept_rejoin_standings(
+        self,
+    ) -> &'static [((&'static str, &'static str), &'static str)] {
+        crate::native_controls::descriptor::of(self).kept_rejoin_standings
     }
 
     /// Whether this harness serves only offices admitted to the provisional tier.

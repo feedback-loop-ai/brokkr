@@ -145,24 +145,29 @@ pub(crate) fn discover(reference: &ValidReference) -> Discovery {
         Err(error) => return root_error(&error),
     };
     let mut lookup = Lookup::default();
+    dispatch_kind(&root, home, reference, &mut lookup);
+    lookup.resolve(reference.kind)
+}
+
+fn dispatch_kind(root: &safe_fs::Dir, home: &str, reference: &ValidReference, lookup: &mut Lookup) {
     match reference.kind {
-        TranscriptKind::ClaudeSession => discover_claude(&root, home, reference, &mut lookup),
-        TranscriptKind::CodexThread => discover_codex(&root, home, reference, &mut lookup),
-        TranscriptKind::DshSession => discover_dsh(&root, home, reference, &mut lookup),
-        TranscriptKind::AgyConversation => discover_agy(&root, home, reference, &mut lookup),
+        TranscriptKind::ClaudeSession => discover_claude(root, home, reference, lookup),
+        TranscriptKind::CodexThread => discover_codex(root, home, reference, lookup),
+        TranscriptKind::DshSession => discover_dsh(root, home, reference, lookup),
+        TranscriptKind::AgyConversation => discover_agy(root, home, reference, lookup),
         TranscriptKind::PiSession => {
             lookup.note_entry();
-            admit_plain_child(&root, home, &reference.locator, &mut lookup);
+            admit_plain_child(root, home, &reference.locator, lookup);
         }
         TranscriptKind::OpencodeSession => admit_plain_child(
-            &root,
+            root,
             home,
             brokkr_core::seat::OPENCODE_TRANSCRIPT_FILE,
-            &mut lookup,
+            lookup,
         ),
+        TranscriptKind::QoderSession => discover_qoder(root, home, reference, lookup),
         TranscriptKind::None => {}
     }
-    lookup.resolve(reference.kind)
 }
 
 /// D3: an acquisition is current only when a fresh handle-relative walk
@@ -190,13 +195,7 @@ fn join_path(base: &str, name: &str) -> String {
     format!("{base}/{name}")
 }
 
-fn discover_claude(
-    root: &safe_fs::Dir,
-    home: &str,
-    reference: &ValidReference,
-    lookup: &mut Lookup,
-) {
-    let file_name = format!("{}.jsonl", reference.locator);
+fn admit_in_subdirs(root: &safe_fs::Dir, root_path: &str, file_name: &str, lookup: &mut Lookup) {
     let Some(entries) = bounded_entries(root, lookup) else {
         return;
     };
@@ -209,8 +208,18 @@ fn discover_claude(
         let Some(project) = child_dir(root, name, lookup) else {
             continue;
         };
-        admit_plain_child(&project, &join_path(home, name), &file_name, lookup);
+        admit_plain_child(&project, &join_path(root_path, name), file_name, lookup);
     }
+}
+
+fn discover_claude(
+    root: &safe_fs::Dir,
+    home: &str,
+    reference: &ValidReference,
+    lookup: &mut Lookup,
+) {
+    let file_name = format!("{}.jsonl", reference.locator);
+    admit_in_subdirs(root, home, &file_name, lookup);
 }
 
 /// The whole-filename token predicate for a Codex rollout.
@@ -550,6 +559,56 @@ pub(crate) fn source_size(reference: &ValidReference) -> Option<u64> {
     match discover(reference) {
         Discovery::Admitted(source) => Some(source.file.len()),
         Discovery::Refused(..) => None,
+    }
+}
+
+/// Locate a kept Qoder transcript at `<home>/<locator>`, or under
+/// `<home>/projects/*/<uuid>.jsonl` when a long cwd slug was shortened to its
+/// basename to fit `seat-record.v9`'s 80-char locator cap. Every component is
+/// opened from the held root without following a symbolic link.
+fn discover_qoder(
+    root: &safe_fs::Dir,
+    home: &str,
+    reference: &ValidReference,
+    lookup: &mut Lookup,
+) {
+    let components: Vec<&str> = reference.locator.split('/').collect();
+    if let [file] = components.as_slice() {
+        lookup.note_entry();
+        let Some(projects) = child_dir(root, "projects", lookup) else {
+            return;
+        };
+        admit_in_subdirs(&projects, &join_path(home, "projects"), file, lookup);
+        return;
+    }
+    let split = components.len() - 1;
+    descend_qoder(
+        root,
+        &components[..split],
+        components[split],
+        home.to_string(),
+        lookup,
+    );
+}
+
+fn descend_qoder(
+    parent: &safe_fs::Dir,
+    dirs: &[&str],
+    file: &str,
+    path: String,
+    lookup: &mut Lookup,
+) {
+    match dirs {
+        [] => {
+            lookup.note_entry();
+            admit_plain_child(parent, &path, file, lookup);
+        }
+        [name, rest @ ..] => {
+            let Some(dir) = child_dir(parent, name, lookup) else {
+                return;
+            };
+            descend_qoder(&dir, rest, file, join_path(&path, name), lookup);
+        }
     }
 }
 

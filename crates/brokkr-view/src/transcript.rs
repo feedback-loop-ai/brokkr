@@ -379,7 +379,8 @@ pub fn full_session(reference: &ValidReference, path: Option<&str>) -> Option<St
         TranscriptKind::DshSession
         | TranscriptKind::AgyConversation
         | TranscriptKind::PiSession
-        | TranscriptKind::OpencodeSession => {
+        | TranscriptKind::OpencodeSession
+        | TranscriptKind::QoderSession => {
             path.map(|path| format!("full session: path {}", portable_display_literal(path)))
         }
         TranscriptKind::None => None,
@@ -917,6 +918,7 @@ fn project_snapshot(
         TranscriptKind::AgyConversation => agy::project(&admitted, &mut projection),
         TranscriptKind::PiSession => pi::project(&admitted, &mut projection),
         TranscriptKind::OpencodeSession => opencode::project(&admitted, locator, &mut projection),
+        TranscriptKind::QoderSession => qoder::project(&admitted, locator, &mut projection),
         TranscriptKind::None => {}
     }
     projection
@@ -1642,6 +1644,7 @@ mod dsh_versions;
 mod kind;
 mod opencode;
 mod pi;
+mod qoder;
 mod recorded;
 use dsh_versions::DshVersion;
 

@@ -7,6 +7,8 @@ use std::io;
 use serde_json::json;
 
 use super::*;
+
+mod kept;
 use crate::adapter_data::{AdapterKind, TranscriptKind};
 use crate::adapters::qoder::{tests::tool_less_rows, Hands, ModelPin, QoderFold};
 use crate::adapters::spawn::{capture_reader_ready, spawn_fed_custom, StderrEnd, WaitReady};
@@ -102,7 +104,7 @@ fn qoder_driver_refuses_resume_masks_errors_and_classifies_provider_refusals() {
     };
     let err = QoderDriver.plan_launch(&resumed_ctx, false).err().unwrap();
     assert!(
-        matches!(err, DriverError::MaskedQoder(ref msg) if msg.contains("declares no resume")),
+        matches!(err, DriverError::MaskedQoder(ref msg) if msg.contains("engine-owned kept config root")),
         "{err:?}"
     );
 
@@ -130,9 +132,10 @@ fn qoder_driver_refuses_resume_masks_errors_and_classifies_provider_refusals() {
     assert!(!classified.words().contains("raw secret"));
 
     let fold = QoderFold::new(&ModelPin::parse("Fast").unwrap(), &Hands::Native);
-    let unread = fold
+    let (kind, unread) = fold
         .ended_reading(None, true, &Observed::of(b""), &StderrEnd::Eof, 0)
         .expect("unread stdout must refuse as stream_unmeasured");
+    assert_eq!(kind, crate::adapters::qoder::LateKind::Other);
     assert!(
         unread.words().starts_with("stream_unmeasured:"),
         "{unread:?}"

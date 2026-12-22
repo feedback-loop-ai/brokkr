@@ -494,6 +494,14 @@ impl Isolated {
             .as_ref()
             .is_some_and(|isolation| admit(isolation, provider, Invocation::Resume(shape)).is_ok())
     }
+
+    /// Whether admitted sealed isolation declares resume shapes and every one
+    /// satisfies `predicate`.
+    pub(crate) fn resumes_only_matching(&self, predicate: impl Fn(&str) -> bool) -> bool {
+        self.isolation.as_ref().is_some_and(|isolation| {
+            !isolation.resume.is_empty() && isolation.resume.keys().all(|shape| predicate(shape))
+        })
+    }
 }
 
 /// The serving inputs sealed beside `edge`'s launch and the engine's intent

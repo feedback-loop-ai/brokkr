@@ -121,6 +121,7 @@ const EXPECTED: [Expected; 12] = [
     Expected {
         kind: AdapterKind::Qoder,
         name: "qoder",
+        declared_root: DeclaredRootRejoin::KeptStandingOnly,
         shape: Some(ServingShape::Qoder),
         boxed_launch: BoxedLaunch::DriverComposed,
         ..OPAQUE_EXPECTED

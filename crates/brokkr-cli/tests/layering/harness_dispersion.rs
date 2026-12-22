@@ -130,6 +130,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
             "literal \"agy-conversation\"",
             "literal \"opencode-session\"",
             "literal \"pi-session\"",
+            "literal \"qoder-session\"",
             "literal \"vibe-session\"",
         ],
     ),

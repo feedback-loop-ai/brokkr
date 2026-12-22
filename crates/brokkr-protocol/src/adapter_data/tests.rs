@@ -269,3 +269,51 @@ fn dsh_session_ids_limit_the_full_identifier_to_eighty_bytes() {
     assert!(plain_dsh_session_id(&longest));
     assert!(!plain_dsh_session_id(&format!("{longest}1")));
 }
+
+#[test]
+fn qoder_transcript_kind_is_declared_and_parsed() {
+    use crate::adapter_data::TranscriptKind;
+    use crate::{
+        DeclaredTranscriptKind, InvalidDeclaredRootSessionKind, InvalidDeclaredTranscriptKind,
+    };
+
+    assert_eq!(TranscriptKind::QoderSession.label(), "qoder-session");
+    let kind = DeclaredTranscriptKind::parse("qoder-session").unwrap();
+    assert_eq!(kind, DeclaredTranscriptKind::QoderSession);
+    assert_eq!(
+        DeclaredTranscriptKind::parse(""),
+        Err(InvalidDeclaredTranscriptKind)
+    );
+    let mut map = serde_json::Map::new();
+    kind.write_into(&mut map);
+    assert_eq!(map["declared_transcript_kind"], "qoder-session");
+    assert_eq!(
+        DeclaredTranscriptKind::read_from(&serde_json::json!({
+            "resume_context": map
+        }))
+        .unwrap(),
+        Some(DeclaredTranscriptKind::QoderSession)
+    );
+    let mut root_map = serde_json::Map::new();
+    kind.write_root_session_into(&mut root_map);
+    assert_eq!(root_map["declared_root_session_kind"], "qoder-session");
+    assert_eq!(
+        DeclaredTranscriptKind::read_root_session_from(&serde_json::json!({
+            "resume_context": root_map
+        }))
+        .unwrap(),
+        Some(DeclaredTranscriptKind::QoderSession)
+    );
+    assert_eq!(
+        DeclaredTranscriptKind::read_root_session_from(&serde_json::json!({
+            "resume_context": {"declared_root_session_kind": 7}
+        })),
+        Err(InvalidDeclaredRootSessionKind)
+    );
+    assert!(!kind.is_agy_conversation());
+    use crate::adapter_data::AdapterKind;
+    assert!(AdapterKind::Qoder.kept_rejoin_standing().is_some());
+    assert_eq!(AdapterKind::Qoder.kept_rejoin_standings().len(), 2);
+    assert!(AdapterKind::Exec.kept_rejoin_standing().is_none());
+    assert!(AdapterKind::Exec.kept_rejoin_standings().is_empty());
+}

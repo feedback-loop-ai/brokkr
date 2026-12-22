@@ -1307,6 +1307,7 @@ fn session_id(transcript: Option<&Transcript>, told: Option<&String>) -> Option<
             | Kind::AgyConversation
             | Kind::PiSession
             | Kind::OpencodeSession
+            | Kind::QoderSession
             | Kind::None,
         ) => told.cloned(),
     }

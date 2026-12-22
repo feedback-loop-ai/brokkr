@@ -499,14 +499,17 @@ check.
 Qoder CLI is the first provisional harness (#1178), onboarded under
 decision [0075](../decisions/0075-harness-onboarding-in-a-day.md) at
 level 1, the controller's ruling of 2026-11-20. Level 1 is an adapter
-and a driver, `brokkr driver qoder`, and nothing else. Level 3 (#1235)
+and a driver, `brokkr driver qoder`, and nothing else. Level 2 (#1234)
+keeps the session under an engine-owned `--config-dir`, confirms the
+provider's `session_id` and model, rejoins a provider-confirmed offered
+root and reads the kept `qoder-session` transcript. Level 3 (#1235)
 adds boxed hands: the seat is unboxed where its site does not box hands,
 and boxed where it does ([boxed hands](#qoder-boxed-hands) below). It is
-never a judge or a gate, and it is never
-resumed, because it runs `--no-session-persistence`. Every model it
-serves is provisional, so it holds only the offices `realms.json` lists
-under `provisional_offices`. Every figure behind it was measured by hand
-on Qoder CLI 1.1.92 and 1.1.95 ([the record](../evidence/adapters/qoder-cli-1-1.md)),
+never a judge or a gate. Every model it serves is provisional, so it
+holds only the offices `realms.json` lists under `provisional_offices`.
+Every figure behind it was measured by hand on Qoder CLI 1.1.92 and
+1.1.95 ([the first record](../evidence/adapters/qoder-cli-1-1.md)) and on
+1.2.1 ([the level-2 record](../evidence/adapters/qoder-cli-1-2.md)),
 because `brokkr system probe harness` does not know Qoder.
 
 The adapter ships as an example, `docs/examples/adapters/qoder.json`.
@@ -529,15 +532,19 @@ because the CLI does not say which model stands behind them. The model
 flag is `-m`. The efforts are `low`, `medium`, `high`, `xhigh` and `max`,
 on `--reasoning-effort`.
 
-**The launch.** Unboxed, the driver runs `qodercli -p --output-format stream-json
---no-session-persistence --permission-mode accept_edits`, then the
-seat's pin, effort and tool grants, then `--strict-mcp-config
---mcp-config <file> --setting-sources ""`, then `--tools Read Edit Write
-Glob Grep Bash --disallowed-tools mcp_call,mcp_get,mcp_list`. The prompt
-goes on stdin. The file is the engine's MCP document, written for the
-turn alone and removed after it; unboxed it names no server, so the MCP
-meta-tools are denied. A boxed launch differs in exactly its permission
-mode, its grant and its tool list ([below](#qoder-boxed-hands)).
+**The launch.** Without a kept root (level 1), unboxed, the driver runs
+`qodercli -p --output-format stream-json --no-session-persistence
+--permission-mode accept_edits`, then the seat's pin, effort and tool
+grants, then `--strict-mcp-config --mcp-config <file>
+--setting-sources ""`, then `--tools Read Edit Write Glob Grep Bash
+--disallowed-tools mcp_call,mcp_get,mcp_list`. The prompt goes on stdin.
+The file is the engine's MCP document, written for the turn alone and
+removed after it; unboxed it names no server, so the MCP meta-tools are
+denied. A boxed launch differs in exactly its permission mode, its grant
+and its tool list ([below](#qoder-boxed-hands)).
+With a kept root, the same launch carries `--config-dir <kept root>
+--session-id <UUID>` on a cold turn or `--config-dir <kept root>
+--resume <UUID>` on a warm turn in place of `--no-session-persistence`.
 Without `--tools`, Qoder keeps its 34-tool default, which
 includes `Agent`, `Workflow`, the cron tools and the web tools. Web
 tools are never offered at level 1. Tool grants are one `--allowed-tools`
@@ -547,6 +554,32 @@ the CLI starts. So is a pin that is not a plain model id: 1 to 80
 characters, the first an ASCII letter or a digit and each other an
 ASCII letter, a digit, `.`, `_` or `-`. All five models the example
 adapter maps are plain ids.
+
+**Kept sessions (level 2).** A qoder seat whose adapter declares
+`record_kinds` (`qoder-session`) keeps its session under the engine's
+keyed run-local scratch home. The driver stages only the operator's
+minimal `~/.qoder` auth files (`~/.qoder/auth.json`, `~/.qoder/credentials.json`, `~/.qoder/token.json`, `~/.qoder/login.json`, `~/.qoder/oauth.json`, `~/.qoder/account.json`) into that
+`--config-dir`, owner-only at `0700`/`0600`, never mutating `~/.qoder`,
+and adds their credential strings to the attempt's mask. A cold kept
+turn passes `--session-id <UUID>`; `system/init` must name that exact
+`session_id` and the pinned model; the driver emits `SeatTurn` live on
+real observed work (not buffered behind the marker write), syncs its
+durable identity/turn marker on clean exit 0 before publishing the kept
+session, and records the `qoder-session` transcript under the config
+root (`home <config-dir>`, locator `projects/<cwd-slug>/<UUID>.jsonl`
+when `<= 80` chars or `<UUID>.jsonl` when longer to satisfy
+`seat-record.v9`'s 80-character locator bound). A warm turn passes `--resume <UUID>` and requires
+provider `system/init` confirmation of the offered `session_id` and pin,
+fresh work in the turn, and never confirms on exit 0 or argv echo alone.
+Exit 42 (missing session or duplicate session-id), a mismatched
+`session_id` and a substituted model fail closed. Boxed seats keep the
+same L3 flags and fail-closed checks beside the kept root. The kept
+`<UUID>.jsonl` transcript is read as `qoder-session` in
+`brokkr runs transcript`: turns, assistant text, reasoning, tool calls and tool
+results, failing closed on malformed or missing files and on a mismatched
+session id. The example's `print-work-site` and `print-work-site-boxed`
+resume shapes are measured on Linux qodercli 1.2.1 ([the level-2
+record](../evidence/adapters/qoder-cli-1-2.md)).
 
 **The served model is the pinned one, or the seat is refused.** Qoder
 serves `Auto` in place of a model it cannot serve, and still exits 0.
@@ -2747,7 +2780,7 @@ binding.
 
 ### What the adapters declare
 
-Only `qoder` and `exec` and `grok` and `muse` declare no `resume` receipt.
+Only `exec` and `grok` and `muse` declare no `resume` receipt.
 
 | Adapter | Shape | Status | Why |
 |---|---|---|---|
@@ -2758,7 +2791,8 @@ Only `qoder` and `exec` and `grok` and `muse` declare no `resume` receipt.
 | `dsh` | `headless-boxed` | `supported` (Linux, **0.2.2-rc.5**) | Native `dsh 0.2.2-rc.5` `--json --session-id <id> --approval-policy never` over a fresh empty engine-only `DSH_HOME` per visit, with 102-row `--dump-config` composition (`tool-agent-team`, `tool-executor-ptc`, and 10 native tool rows disabled; `mcp__brokkr__workspace` active inside `bwrap 0.11.1`) and post-run `startup_gate` on cold and warm launches (`docs/evidence/adapters/dsh-resume-0-2-2.md`). Requires the explicit `deepseek-official/deepseek-flash` pin on the built-in route and a sealed namespace. |
 | `dsh` | `headless-work` | `supported` (Linux, **0.2.2-rc.5**) | Native `dsh 0.2.2-rc.5` `--json --session-id <id> --approval-policy never` over a fresh empty engine-only `DSH_HOME` per visit without overriding inherited `DSH_PERMISSION_MODE` (decision 0054 ruling 2), folding `session.v4.jsonl` strictly past `first_seq` (`docs/evidence/adapters/dsh-resume-0-2-2.md`). Also admits `dashscope/qwen4-max` with the byte-identical measured overlay. `store_read` remains `unsupported` (`work_store: read`). The obsolete `0.1.5-rc.1` `extensions/dsh/plugin-cli-session/` route is preserved only when `identity.wrapper_digest` is declared. |
 | `lanetally` | `wrapper-work-site` | `unmeasured` | Main does not perform this rejoin. Identity explicitly **unknown**: a wrapper is qualified on its own wrapper, never on what it wraps. Claude's captured interface says nothing about what this wrapper forwards, and support by analogy is what the field refuses. |
-| `qoder` (example) | `print-work-site` | `unsupported` | The seat runs `--no-session-persistence`, which keeps no session on disk in print mode, so there is nothing to rejoin. The driver declares no `resume` receipt and is never offered a handle. |
+| `qoder` (example) | `print-work-site` | `supported` (unboxed, **1.2.1**) | Linux unboxed work seat under the engine-owned `--config-dir`; cold `--session-id <UUID>` confirmed by `system/init` id and pin, warm `--resume <UUID>` confirmed by the offered id, pin and fresh work, failing closed on exit 42, mismatched id or substituted model ([the 1.2.1 record](../evidence/adapters/qoder-cli-1-2.md)). |
+| `qoder` (example) | `print-work-site-boxed` | `supported` (boxed, **1.2.1**) | Linux boxed work seat under the same kept root beside the L3 `dont_ask`/`--tools ""`/engine-grant launch; only the engine's server is connected and no tool of Qoder's own exists. |
 | `exec` | — | No receipt | The driver declares no `resume` receipt. |
 | `opencode` (example) | `work-site` | `supported` | Linux, OpenCode 2.5.1, unboxed work with hands `none`. Cold turns pass an engine-chosen `-s` id; every resumed row must name the offered id, and export must prove the recorded pre-turn history and current turn appended at the kept directory with the pinned model and effort. |
 | `grok` (example) | `print-work-site` | `unsupported` | Level 1 checks its temporary session history and keeps no root. The driver declares no `resume` receipt. |

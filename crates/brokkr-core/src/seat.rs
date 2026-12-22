@@ -286,6 +286,15 @@ pub fn pi_session_file_id(name: &str) -> Option<&str> {
 /// Adapter-declared kind of a kept OpenCode export and its session root.
 pub const OPENCODE_TRANSCRIPT_KIND: &str = "opencode-session";
 
+/// Adapter-declared kind of a kept Qoder session transcript and its root.
+pub const QODER_TRANSCRIPT_KIND: &str = "qoder-session";
+
+/// Whether `id` is an exact lowercase Qoder session UUID (the id of a kept
+/// `--session-id` / `--resume` session and its transcript file).
+pub fn is_qoder_session_id(id: &str) -> bool {
+    is_agy_uuid(id)
+}
+
 /// The export file beside the engine-owned OpenCode session database.
 pub const OPENCODE_TRANSCRIPT_FILE: &str = "session-export.json";
 

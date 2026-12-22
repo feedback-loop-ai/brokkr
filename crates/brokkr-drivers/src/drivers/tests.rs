@@ -1807,7 +1807,7 @@ const DISPATCH_CASES: &[DispatchCase] = &[
         Override::QoderBin,
         "qoder-cli",
         "qoder",
-        false,
+        true,
         false,
         (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
     ),

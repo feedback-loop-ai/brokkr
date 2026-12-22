@@ -5,7 +5,7 @@
 use super::*;
 
 #[test]
-fn only_pi_opencode_and_vibe_declare_engine_kept_sessions() {
+fn only_pi_opencode_qoder_and_vibe_declare_engine_kept_sessions() {
     use crate::adapter_data::AdapterKind;
 
     for &kind in AdapterKind::ALL {
@@ -13,7 +13,7 @@ fn only_pi_opencode_and_vibe_declare_engine_kept_sessions() {
             kind.keeps_sessions_in_engine_tree(),
             matches!(
                 kind,
-                AdapterKind::Pi | AdapterKind::Opencode | AdapterKind::Vibe
+                AdapterKind::Pi | AdapterKind::Opencode | AdapterKind::Qoder | AdapterKind::Vibe
             ),
             "{}",
             kind.command_name(),

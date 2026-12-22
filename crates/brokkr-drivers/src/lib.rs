@@ -6,6 +6,7 @@
 
 pub mod adapters;
 pub(crate) mod drivers;
+pub use adapters::qoder::auth_bindings as qoder_auth_bindings;
 pub use drivers::grok::serve_grok_gate;
 pub mod dsh_sandbox;
 pub mod fake;

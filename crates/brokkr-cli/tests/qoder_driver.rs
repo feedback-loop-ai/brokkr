@@ -47,6 +47,7 @@ fn fake_qoder(root: &Path, stdout: &str, delivers: bool) -> PathBuf {
     let undelivered = if delivers { "" } else { "target=\n" };
     let body = format!(
         "#!/bin/sh\n\
+         if [ \"$1\" = --version ]; then printf '1.2.1\\n'; exit 0; fi\n\
          printf '%s\\n' \"$@\" > '{root}/argv.log'\n\
          prev=; for a in \"$@\"; do [ \"$prev\" = --mcp-config ] && cat \"$a\" > '{root}/mcp.log'; \
          prev=$a; done\n\
@@ -54,7 +55,11 @@ fn fake_qoder(root: &Path, stdout: &str, delivers: bool) -> PathBuf {
          target=$(printf '%s\\n' \"$prompt\" | sed -n 's/^    \\(.*\\.json\\)$/\\1/p' | head -1)\n\
          {undelivered}\
          [ -n \"$target\" ] && printf '{{\"result\":\"complete\"}}' > \"$target\"\n\
-         cat '{root}/recorded.ndjson'\n",
+         session=; prev=; for a in \"$@\"; do \
+         if [ \"$prev\" = --session-id ] || [ \"$prev\" = --resume ]; then session=\"$a\"; fi; \
+         prev=$a; done\n\
+         sed \"s/[0-9a-f]\\{{8\\}}-[0-9a-f]\\{{4\\}}-[0-9a-f]\\{{4\\}}-[0-9a-f]\\{{4\\}}-[0-9a-f]\\{{12\\}}/$session/g\" \\
+         '{root}/recorded.ndjson'\n",
         root = root.display()
     );
     // Written before the engine starts, in a process that runs this test
@@ -218,12 +223,20 @@ fn an_engine_run_of_a_qoder_seat_launches_its_pin_and_journals_the_served_model(
     let events = run(&root, TOOL_LESS, true);
     let checkpoints = checkpoints(&events);
     let argv = std::fs::read_to_string(root.join("argv.log")).unwrap();
-    let mut argv: Vec<&str> = argv.lines().collect();
-    // The engine wrote its file for this turn alone, and it is gone.
-    let file = argv[14].to_string();
+    let mut argv: Vec<String> = argv.lines().map(str::to_string).collect();
+    assert_eq!(argv[3], "--config-dir");
+    let config_dir = argv[4].clone();
+    assert!(Path::new(&config_dir).starts_with(&root), "{config_dir}");
+    assert_eq!(argv[5], "--session-id");
+    let session_id = argv[6].clone();
+    assert!(brokkr_core::seat::is_qoder_session_id(&session_id));
+    let at = argv.iter().position(|part| part == "--mcp-config").unwrap() + 1;
+    let file = argv[at].clone();
     assert!(file.ends_with("/mcp.json"), "{file}");
     assert!(!Path::new(&file).exists(), "{file}");
-    argv[14] = "<file>";
+    argv[at] = "<file>".into();
+    argv[4] = "<config>".into();
+    argv[6] = "<uuid>".into();
     assert_eq!(
         std::fs::read_to_string(root.join("mcp.log")).unwrap(),
         r#"{"mcpServers":{}}"#
@@ -234,7 +247,10 @@ fn an_engine_run_of_a_qoder_seat_launches_its_pin_and_journals_the_served_model(
             "-p",
             "--output-format",
             "stream-json",
-            "--no-session-persistence",
+            "--config-dir",
+            "<config>",
+            "--session-id",
+            "<uuid>",
             "--permission-mode",
             "accept_edits",
             "-m",
@@ -259,15 +275,30 @@ fn an_engine_run_of_a_qoder_seat_launches_its_pin_and_journals_the_served_model(
             "mcp_call,mcp_get,mcp_list",
         ]
     );
+    let started = checkpoints
+        .iter()
+        .find(|row| row["step"] == "harness-started")
+        .expect("the kept launch was journaled");
+    assert_eq!(started["launch"], "cold");
+    assert_eq!(started["root_session"]["kind"], "qoder-session");
+    assert_eq!(started["root_session"]["id"], session_id);
+    assert_eq!(started["root_session"]["harness_version"], "1.2.1");
     let finished = checkpoints
         .iter()
         .find(|row| row["step"] == "qoder-cli-session-finished")
         .expect("the seat finished");
     assert_eq!(finished["model"], "Fast");
     assert_eq!(finished["effort"], "not reported");
-    assert_eq!(
-        finished["transcript"],
-        json!({"kind": "none", "locator": "", "home": ""})
+    let transcript = &finished["transcript"];
+    assert_eq!(transcript["kind"], "qoder-session");
+    assert_eq!(transcript["home"], config_dir);
+    let locator = transcript["locator"].as_str().unwrap();
+    assert!(locator.len() <= 80, "{locator}");
+    assert!(
+        locator == format!("{session_id}.jsonl")
+            || (locator.starts_with("projects/")
+                && locator.ends_with(&format!("/{session_id}.jsonl"))),
+        "{locator}"
     );
     for absent in [
         "total_cost_usd",
@@ -305,5 +336,96 @@ fn an_engine_run_of_a_qoder_seat_served_another_model_journals_no_turn() {
             ),
             &json!(true)
         )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn qoder_driver_transcript_discovery_reads_the_kept_uuid_jsonl() {
+    use brokkr_view::transcript::Unavailable;
+    use brokkr_view::transcript::{LegacyProvenance, TranscriptKind};
+    use brokkr_view::{Subject, Transcript};
+
+    let (_temp, root) = root();
+    let home = root.join("kept");
+    let projects = home.join("projects/-tmp-work");
+    std::fs::create_dir_all(&projects).unwrap();
+    let id = "32786eb8-d649-4c35-9110-c8c87a1cdb7d";
+    let locator = format!("projects/-tmp-work/{id}.jsonl");
+    let body = format!(
+        "{{\"type\":\"assistant\",\"session_id\":\"{id}\",\"timestamp\":\"2026-12-20T00:00:01Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"answer\"}},{{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{{\"file_path\":\"src/lib.rs\"}}}},{{\"type\":\"tool_result\",\"is_error\":false,\"content\":\"ok\"}}]}}}}\n"
+    );
+    let subject = |reference: Transcript| {
+        let held = Some(reference);
+        Subject {
+            key: "work".into(),
+            run: "recorded-qoder".into(),
+            reference: held,
+            provenance: LegacyProvenance::Other,
+            legacy_id: None,
+            tab: 0,
+            realm: None,
+            working: false,
+        }
+    };
+    let reference = Transcript {
+        kind: "qoder-session".into(),
+        locator: locator.clone(),
+        home: home.to_str().unwrap().into(),
+    };
+    assert_eq!(
+        brokkr_cli::read_local(&subject(reference.clone()), None).unavailable,
+        Some(Unavailable::NotFound)
+    );
+    std::fs::write(projects.join(format!("{id}.jsonl")), &body).unwrap();
+    let missing_dir = Transcript {
+        kind: "qoder-session".into(),
+        locator: format!("no-such-dir/{id}.jsonl"),
+        home: home.to_str().unwrap().into(),
+    };
+    assert_eq!(
+        brokkr_cli::read_local(&subject(missing_dir), None).unavailable,
+        Some(Unavailable::NotFound)
+    );
+    let read = brokkr_cli::read_local(&subject(reference.clone()), None);
+    assert_eq!(read.kind, Some(TranscriptKind::QoderSession));
+    assert_eq!(read.unavailable, None);
+    assert_eq!(read.turns.len(), 1);
+    assert_eq!(read.turns[0].blocks[0].text, "answer");
+    assert_eq!(read.turns[0].blocks[1].text, "Read · src/lib.rs");
+    assert_eq!(read.turns[0].blocks[2].text, "tool result (ok): ok");
+
+    // Malformed bytes fail closed.
+    std::fs::write(projects.join(format!("{id}.jsonl")), "junk\n").unwrap();
+    let malformed = brokkr_cli::read_local(&subject(reference.clone()), None);
+    assert_eq!(malformed.unavailable, Some(Unavailable::UnsupportedFormat));
+    assert_eq!(malformed.turns.len(), 0);
+
+    // A symlinked locator subtree is refused as unsafe.
+    let real = projects.join(format!("{id}.jsonl"));
+    std::fs::write(&real, &body).unwrap();
+    let linked = root.join("linked");
+    std::fs::create_dir(&linked).unwrap();
+    std::fs::write(linked.join(format!("{id}.jsonl")), &body).unwrap();
+    let linked_reference = Transcript {
+        kind: "qoder-session".into(),
+        locator: "linked/linked.jsonl".into(),
+        home: home.to_str().unwrap().into(),
+    };
+    // A wrong locator filename is invalid before discovery.
+    assert_eq!(
+        brokkr_cli::read_local(&subject(linked_reference), None).unavailable,
+        Some(Unavailable::InvalidReference)
+    );
+    std::fs::remove_dir_all(home.join("projects")).unwrap();
+    std::os::unix::fs::symlink(&linked, home.join("projects")).unwrap();
+    let unsafe_ref = Transcript {
+        kind: "qoder-session".into(),
+        locator: format!("projects/{id}.jsonl"),
+        home: home.to_str().unwrap().into(),
+    };
+    assert_eq!(
+        brokkr_cli::read_local(&subject(unsafe_ref), None).unavailable,
+        Some(Unavailable::UnsafePath)
     );
 }

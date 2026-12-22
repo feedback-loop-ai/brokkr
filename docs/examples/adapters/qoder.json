@@ -162,6 +162,54 @@
         "process_read": {
           "measured": "a replacement is the boxed cold argv again; box-reach: the hands tool's command saw 4 entries in /proc with bubblewrap as process 1; box-other-natives: Qoder has no shell of its own in the launch (docs/evidence/adapters/qoder-cli-1-1.md, Second measurement)"
         }
+      },
+      {
+        "invocation": {
+          "resume": "print-work-site"
+        },
+        "hands": "none",
+        "measured_on": {
+          "harness": "qoder",
+          "binary": "qodercli",
+          "version": "1.2.1",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: a kept warm turn carried --strict-mcp-config --mcp-config <engine file> --setting-sources \"\" on Linux qodercli 1.2.1; no ambient server was listed in init"
+        },
+        "native_write": {
+          "unmeasured": "native writes outside the workdir are not measured as an isolation property: Qoder's permission check is not an isolation mechanism (docs/evidence/adapters/qoder-cli-1-1.md, Not measured)"
+        },
+        "store_read": {
+          "unmeasured": "store reads outside the workdir are not measured as an isolation property: Qoder's permission check is not an isolation mechanism (docs/evidence/adapters/qoder-cli-1-1.md, Not measured)"
+        },
+        "process_read": {
+          "unmeasured": "process reads outside the workdir are not measured as an isolation property: Qoder's permission check is not an isolation mechanism (docs/evidence/adapters/qoder-cli-1-1.md, Not measured)"
+        }
+      },
+      {
+        "invocation": {
+          "resume": "print-work-site-boxed"
+        },
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "qoder",
+          "binary": "qodercli",
+          "version": "1.2.1",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: a boxed kept warm turn carried the strict MCP configuration and setting sources on Linux qodercli 1.2.1; only the engine's server was listed connected"
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: under --tools \"\" no tool of Qoder's own exists in a boxed kept turn; the hands tool writes inside the worktree"
+        },
+        "store_read": {
+          "measured": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: the boxed kept turn's hands tool runs in the box whose seal denies the store; Qoder's launch holds no native tool of its own"
+        },
+        "process_read": {
+          "measured": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: the boxed kept turn's hands tool sees only the box's /proc entries with bubblewrap as process 1; Qoder has no shell of its own in the launch"
+        }
       }
     ]
   },
@@ -220,9 +268,10 @@
   },
   "resume": {
     "print-work-site": {
-      "status": "unsupported",
+      "status": "supported",
       "identity": {
-        "unknown": "no rejoin of Qoder CLI was measured; the record's turns were taken on 1.1.92 and none was resumed"
+        "version": "1.2.1",
+        "applies_to": "1.2.1"
       },
       "classes": [
         "work"
@@ -231,7 +280,48 @@
         "not applicable"
       ],
       "hands": "none",
-      "reason": "the seat runs --no-session-persistence, which keeps no session on disk in print mode (docs/evidence/adapters/qoder-cli-1-1.md, Persistence), so there is no session to rejoin"
+      "evidence": {
+        "interface": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: cold kept turns pass --config-dir <root> --session-id <UUID>; warm turns pass --resume <UUID> in print stream mode; init and result echo the same session_id and model on qodercli 1.2.1, Linux",
+        "restrictions": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: --strict-mcp-config --mcp-config <engine file> --setting-sources \"\" rides every kept launch; the engine's set is empty unboxed and the box's hands server boxed",
+        "root": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: init confirms the exact --session-id and pinned model, SeatTurn is emitted live on real observed work while the kept marker is synced on clean exit 0 before publishing the kept session, and warm --resume confirms the offered UUID, pin and fresh work",
+        "accounting": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: a resumed turn reports its own assistant and result rows with the offered session_id; no earlier turn is replayed"
+      },
+      "limitations": [
+        "Measured on Linux with qodercli 1.2.1; macOS and token-authenticated turns are unmeasured",
+        "Exit 42 for a missing session or duplicate session-id is refused; a duplicate cold --session-id is never retried on the same kept root"
+      ]
+    },
+    "print-work-site-boxed": {
+      "status": "supported",
+      "identity": {
+        "version": "1.2.1",
+        "applies_to": "1.2.1"
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "namespace"
+      ],
+      "hands": "boxed",
+      "evidence": {
+        "interface": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: boxed kept turns pass --config-dir <root> --session-id <UUID> or --resume <UUID> beside --permission-mode dont_ask --tools \"\" and the engine's one --allowed-tools grant on qodercli 1.2.1, Linux",
+        "restrictions": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: the boxed kept launch carries the same strict MCP configuration and setting sources; the engine's server alone is connected and no native tool of Qoder's own exists",
+        "root": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: init confirms the exact session id and pinned model, and a boxed warm turn confirms fresh work, an empty permission_denials list and the engine's server connected",
+        "accounting": "docs/evidence/adapters/qoder-cli-1-2.md, Level 2: a resumed boxed turn reports only its own rows; the hands tool's calls and results carry the offered session_id"
+      },
+      "limitations": [
+        "Measured on Linux with qodercli 1.2.1 under the namespace box; macOS is unmeasured",
+        "Boxed resume shares the measured box's hands set and native-tool absence; no operating-system boundary around Qoder's own process is claimed"
+      ]
     }
+  },
+  "record_kinds": {
+    "transcript": "qoder-session",
+    "root_session": "qoder-session",
+    "resume_shape": [
+      "print-work-site",
+      "print-work-site-boxed"
+    ]
   }
 }

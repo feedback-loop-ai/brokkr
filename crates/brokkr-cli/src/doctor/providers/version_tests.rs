@@ -1025,9 +1025,10 @@ fn silent_and_blank_tokenless_answers_are_classified_consistently() {
 
 /// Under the operator's drift ruling a same-major patch upgrade warns in
 /// `brokkr doctor` and leaves the row healthy, never `MISSING` or refusing
-/// the launch (#1235): Qoder's example stays measured on 1.1.95, and an
-/// installed 1.1.101 is the drift `warn` row. The driver's major-version
-/// guard agrees: the same-major observed token is returned, not refused.
+/// the launch (#1235, #1234): Qoder's example carries its 1.1.95 MCP shapes
+/// and 1.2.1 resume shapes, and an installed 1.1.101 is the drift `warn`
+/// row. The driver's major-version guard agrees: the same-major observed
+/// token is returned, not refused.
 #[test]
 fn qoder_1_1_101_is_a_drift_warning_not_a_refusal() {
     let qoder = example_adapter("qoder");
@@ -1043,7 +1044,7 @@ fn qoder_1_1_101_is_a_drift_warning_not_a_refusal() {
         row,
         format!(
             "warn     qoder: 1.1.101 · {qoder_serves} · observed 1.1.101 differs from measured \
-             1.1.95 (same major, compatible)"
+             1.1.95, 1.2.1 (same major, compatible)"
         )
     );
     let (major, healthy, _) = run_provider(

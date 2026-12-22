@@ -210,8 +210,8 @@ What a driver has to do to participate:
 - **Advertising `resume` is receipt, not capability.** It says you know
   what a handle is, will correlate it, and will decide it — including
   deciding to decline it and say why. Claude, Lanetally, Codex, Dsh, OpenCode,
-  Agy, pi and Vibe advertise receipt. Actual rejoin requires a supported shape.
-  Exec, Qoder, Grok Build and Muse Code have no resume receipt and refuse an
+  Agy, pi, Qoder and Vibe advertise receipt. Actual rejoin requires a supported
+  shape. Exec, Grok Build and Muse Code have no resume receipt and refuse an
   offer before start.
 - **Rejoin that session itself.** What you resume is your provider's own
   session, by the id you captured — never a fork, a copy, or a new

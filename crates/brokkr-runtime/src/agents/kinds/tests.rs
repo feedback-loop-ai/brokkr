@@ -381,21 +381,39 @@ fn an_adapter_that_declares_no_kinds_grants_none() {
     assert!(!plain.declares_its_kinds());
 }
 
-/// A Qoder seat writes no kind (the controller's ruling Y1 of 2026-11-22):
-/// its level 1 runs `--no-session-persistence` and its shipped adapter
-/// declares no `record_kinds`, so a seat answering to it records `none`
-/// and is refused each of the three built-in kinds and a fourth, as a
-/// transcript kind and as a root session kind.
+/// A Qoder seat writes its declared `qoder-session` kind when its shipped
+/// adapter declares `record_kinds` (decision 0075 level 2): it admits that
+/// kind as transcript and root, records `none`, and is refused each of the
+/// three built-in kinds and a fourth, as a transcript kind and root kind.
 #[test]
-fn a_qoder_seat_records_none_and_no_kind_of_its_own() {
+fn a_qoder_seat_records_its_declared_session_kind() {
+    use brokkr_core::seat::QODER_TRANSCRIPT_KIND;
     let workspace = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let shipped = workspace.join("docs/examples/adapters/qoder.json");
     let shipped = serde_json::from_str(&std::fs::read_to_string(shipped).unwrap()).unwrap();
     let driver = argv(&["{brokkr}", "driver", "qoder", "--"]);
     let qoder = loaded_from(&[shipped]).seat(Some("qoder"), &driver);
+    assert_eq!(
+        qoder.declared_transcript_kind(),
+        Some(brokkr_protocol::DeclaredTranscriptKind::QoderSession)
+    );
     let none = json!({"step": "s", "transcript": {"kind": "none"}});
     assert_eq!(qoder.admit(&none, "work"), Ok(()));
-    for kind in BUILT_IN.into_iter().chain(["qoder-session"]) {
+    assert_eq!(
+        qoder.admit(
+            &json!({"step": "s", "transcript": {"kind": QODER_TRANSCRIPT_KIND}}),
+            "work"
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        qoder.admit(
+            &json!({"step": "s", "root_session": {"kind": QODER_TRANSCRIPT_KIND}}),
+            "work"
+        ),
+        Ok(())
+    );
+    for kind in BUILT_IN.into_iter().chain(["other-kind"]) {
         let transcript = json!({"step": "s", "transcript": {"kind": kind}});
         let judged = qoder.admit(&transcript, "work");
         assert_eq!(judged, refused(Member::Transcript, kind));
@@ -623,7 +641,8 @@ pub(crate) fn shipped_agy_example() -> Value {
 /// 2026-11-29): never on an `unsupported` or `unmeasured` shape, never outside
 /// the shape's hands/boundary/class, never without `record_kinds`, never by
 /// decision 0030's flat session id, and never on a built-in driver's root kind.
-/// Qoder stays closed on every road, even with a `supported` covering shape.
+/// Qoder reaches only its descriptor's paired shapes; the controls name their
+/// shape `work`, so it is refused at both standings.
 #[test]
 fn an_agy_seat_rejoins_only_its_declared_root_under_a_supported_covering_shape() {
     let shipped = shipped_agy_example();
@@ -718,7 +737,8 @@ fn an_agy_seat_rejoins_only_its_declared_root_under_a_supported_covering_shape()
 /// `supported` status, site coverage) is required; a single-shape adapter
 /// narrows to that standing, a differently named shape buys nothing, and a
 /// third standing is never offered. Non-agy drivers accept any named
-/// `supported` covering shape in a list, while Qoder stays closed.
+/// `supported` covering shape in a list, while Qoder is refused a shape name
+/// its descriptor does not pair.
 #[test]
 fn agy_standing_ceiling_cannot_be_widened_by_adapter_declaration() {
     let agy = ["{brokkr}", "driver", "agy", "--"];
@@ -1431,6 +1451,10 @@ fn keyed_root_offers_use_the_driver_descriptor_standing() {
             AdapterKind::Opencode,
             "../../docs/examples/adapters/opencode.json",
         ),
+        (
+            AdapterKind::Qoder,
+            "../../docs/examples/adapters/qoder.json",
+        ),
     ] {
         let ((boundary, hands), paired) = driver.kept_rejoin_standing().unwrap();
         let name = driver.command_name();
@@ -1443,7 +1467,7 @@ fn keyed_root_offers_use_the_driver_descriptor_standing() {
         let measured = ResumeAssessment::new(BTreeMap::from([(paired.into(), shape)]));
         let standing = Standing { boundary, hands };
 
-        let lookup = AdapterKind::kept_rejoin_standing;
+        let lookup = AdapterKind::kept_rejoin_standings;
         assert!(rejoins_declared_root(
             Some(driver),
             standing,
@@ -1451,6 +1475,12 @@ fn keyed_root_offers_use_the_driver_descriptor_standing() {
             lookup
         ));
         assert!(!rejoins_declared_root(
+            Some(AdapterKind::Grok),
+            standing,
+            &measured,
+            lookup
+        ));
+        assert!(!rejoins_declared_root(
             Some(driver),
             standing,
             &renamed,
@@ -1460,14 +1490,61 @@ fn keyed_root_offers_use_the_driver_descriptor_standing() {
             Some(driver),
             standing,
             &measured,
-            |_| None
+            |_| &[]
         ));
         assert!(!rejoins_declared_root(
             Some(AdapterKind::Exec),
             standing,
             &renamed,
-            |_| Some(((boundary, hands), paired))
+            |_| AdapterKind::Pi.kept_rejoin_standings()
         ));
+        assert!(!rejoins_declared_root(
+            Some(AdapterKind::Exec),
+            Standing {
+                boundary: "namespace",
+                hands: "boxed",
+            },
+            &measured,
+            |_| AdapterKind::Pi.kept_rejoin_standings()
+        ));
+    }
+}
+
+#[test]
+fn qoder_root_is_offerable_at_its_two_kept_standings_only() {
+    use brokkr_core::seat::QODER_TRANSCRIPT_KIND;
+    let argv = argv(&["{brokkr}", "driver", "qoder", "--"]);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/adapters/qoder.json");
+    let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let loaded = loaded_from(std::slice::from_ref(&example)).seat(Some("qoder"), &argv);
+    let unboxed = Some(Standing {
+        boundary: "not applicable",
+        hands: "none",
+    });
+    let boxed = Some(Standing {
+        boundary: "namespace",
+        hands: "boxed",
+    });
+    assert!(loaded.declares(Member::Transcript, QODER_TRANSCRIPT_KIND));
+    assert!(loaded.declares(Member::RootSession, QODER_TRANSCRIPT_KIND));
+    for standing in [unboxed, boxed] {
+        assert!(loaded.rejoins(QODER_TRANSCRIPT_KIND, standing));
+        assert!(loaded.keeps_sessions_in_engine_tree(standing));
+    }
+    for wrong in [
+        None,
+        Some(Standing {
+            boundary: "not applicable",
+            hands: "boxed",
+        }),
+        Some(Standing {
+            boundary: "namespace",
+            hands: "none",
+        }),
+    ] {
+        assert!(!loaded.rejoins(QODER_TRANSCRIPT_KIND, wrong));
+        assert!(!loaded.keeps_sessions_in_engine_tree(wrong));
     }
 }
 

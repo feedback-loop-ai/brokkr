@@ -54,6 +54,7 @@ impl Decline {
 pub(crate) struct Rule {
     pub(crate) kind: DeclaredTranscriptKind,
     pub(crate) standing: ((&'static str, &'static str), &'static str),
+    pub(crate) standings: &'static [((&'static str, &'static str), &'static str)],
     pub(crate) version: &'static str,
 }
 
@@ -69,8 +70,19 @@ impl Rule {
         Self {
             kind,
             standing,
+            standings: driver.kept_rejoin_standings(),
             version,
         }
+    }
+
+    /// The resume shape paired with this invocation's `(boundary, hands)`
+    /// standing, or `None` when the standing is not one this driver keeps.
+    pub(crate) fn shape_for(&self, input: &Value) -> Option<&'static str> {
+        let (boundary, hands) = standing_markers(input)?;
+        self.standings
+            .iter()
+            .find(|&&((b, h), _)| (b, h) == (boundary, hands))
+            .map(|&(_, shape)| shape)
     }
 
     pub(crate) fn assess<H>(
@@ -80,15 +92,15 @@ impl Rule {
         isolated: bool,
         home: Option<H>,
     ) -> Result<Result<H, Decline>, InvalidDeclaredRootSessionKind> {
-        let (standing, shape) = self.standing;
         let root =
             DeclaredTranscriptKind::read_root_session_from(input)?.as_ref() == Some(&self.kind);
+        let shape = self.shape_for(input);
         let assessment = if !transcript || !root {
             Err(Decline::Unsupported)
-        } else if !isolated || standing_markers(input) != Some(standing) {
+        } else if !isolated || shape.is_none() {
             Err(Decline::Restrictions)
         } else if let Some(home) = home {
-            match resume_gate(input, shape) {
+            match resume_gate(input, shape.expect("checked above")) {
                 ResumeGate::Enabled { applies_to } => {
                     self.exact_version(Some(&applies_to)).map(|()| home)
                 }
