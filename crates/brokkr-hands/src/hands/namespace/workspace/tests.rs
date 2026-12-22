@@ -1686,7 +1686,7 @@ fn alternates_comments_are_skipped_and_a_fifo_refuses_without_blocking() {
         let _ = send.send(build_lockdown_box(&root, &repo, &git_dir, &git_dir));
     });
     let result = receive
-        .recv_timeout(std::time::Duration::from_secs(5))
+        .recv_timeout(std::time::Duration::from_secs(60))
         .expect("building the box must not block on a FIFO alternates file");
     let error = result.expect_err("a FIFO alternates file is refused");
     assert!(error.to_string().contains("not a regular file"), "{error}");

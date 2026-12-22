@@ -1542,7 +1542,8 @@ fn direction_manifest_allows_ordinary_fetch_worktree_and_in_progress_writes() {
     pins.verify_entry().unwrap();
 
     // A new worktree admin dir with a commondir that does not point back is
-    // a direction change naming the path.
+    // a direction change. The arm met no `worktrees/`, so that new parent is
+    // the first addition (clarify Q147).
     let second = dir.path().join("second");
     let added = Command::new("git")
         .current_dir(&repo)
@@ -1556,7 +1557,7 @@ fn direction_manifest_allows_ordinary_fetch_worktree_and_in_progress_writes() {
     assert_eq!(
         pins.verify_entry(),
         Err(GitPinError::DirectionChanged {
-            path: admin.join("commondir")
+            path: git.join("worktrees")
         })
     );
 }

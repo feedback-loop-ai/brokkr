@@ -48,18 +48,52 @@ fn arm(repo: &Path) -> GitPins {
     pins
 }
 
-fn traced(repo: &Path, args: &[&str]) -> String {
+/// One completed trace: the traced Git's standard output and the calls its
+/// own process made, without their process prefix.
+struct Trace {
+    stdout: String,
+    calls: Vec<String>,
+}
+
+impl Trace {
+    /// Read `text`, whose first record must be Git's own `execve`. Only the
+    /// exit record of that process, as its last one, completes the trace: a
+    /// child's exit says nothing about the process that asked.
+    fn read(text: &str, stdout: String) -> Self {
+        let records = text.lines().filter_map(|line| line.split_once(' '));
+        let records: Vec<_> = records
+            .map(|(pid, call)| (pid, call.trim_start()))
+            .collect();
+        let (main, first) = records.first().expect("a traced process");
+        assert!(
+            first.starts_with("execve(") && first.ends_with("= 0"),
+            "{first}"
+        );
+        let own = records.iter().filter(|(pid, _)| pid == main);
+        let mut calls: Vec<String> = own.map(|(_, call)| (*call).to_string()).collect();
+        let last = calls.pop().unwrap();
+        assert_eq!(last, "+++ exited with 0 +++", "Git's own terminal record");
+        Self { stdout, calls }
+    }
+
+    /// The paths Git's process opened for reading, successfully.
+    fn opened(&self) -> Vec<&str> {
+        let opens = self.calls.iter().filter_map(|call| {
+            let (path, rest) = call
+                .strip_prefix("openat(AT_FDCWD, \"")?
+                .split_once("\", ")?;
+            let (flags, fd) = rest.rsplit_once(") = ")?;
+            (flags.starts_with("O_RDONLY") && fd.parse::<u32>().is_ok()).then_some(path)
+        });
+        opens.collect()
+    }
+}
+
+fn traced(repo: &Path, args: &[&str]) -> Trace {
     let log = repo.parent().unwrap().join("trace.log");
-    let status = Command::new("strace")
-        .args([
-            "-f",
-            "-q",
-            "-s",
-            "4096",
-            "-e",
-            "trace=%file,%process",
-            "-o",
-        ])
+    let out = Command::new("strace")
+        .args(["-f", "-q", "-s", "4096", "-e", "trace=%file,%process"])
+        .arg("-o")
         .arg(&log)
         .arg("--")
         .arg("git")
@@ -67,17 +101,12 @@ fn traced(repo: &Path, args: &[&str]) -> String {
         .current_dir(repo)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("HOME", repo.parent().unwrap().join("home"))
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "git {args:?} exited {status:?}");
+    assert!(out.status.success(), "git {args:?} exited {:?}", out.status);
     let text = fs::read_to_string(&log).unwrap();
-    assert!(
-        text.lines().any(|line| line.contains("+++ exited with 0 +++")),
-        "complete trace terminal record"
-    );
-    text
+    Trace::read(&text, String::from_utf8(out.stdout).unwrap())
 }
 
 fn canonical(path: &Path) -> String {
@@ -115,11 +144,16 @@ fn r19_census_conf_include() {
     );
     let conf = repo.join("conf");
     let included = repo.join("shared/conf/x.cfg");
-    assert!(trace.contains("conf/x.cfg"), "trace spells conf route");
+    // Git selects the value from the file it opened through the link.
+    let route = ".git/../conf/x.cfg";
+    let selected = format!("local\tfile:{route}\tfixture.observation=linked");
     assert!(
-        trace.contains(".git/../conf/x.cfg"),
-        "trace reads the included file through the symlinked route"
+        trace.stdout.lines().any(|line| line == selected),
+        "Git's selected origin: {}",
+        trace.stdout
     );
+    assert!(trace.opened().contains(&route), "{:?}", trace.calls);
+    assert_eq!(repo.join(route).canonicalize().unwrap(), included);
     // Old arm records neither the symlinked route component nor the
     // included file: a change at each closes clean (both class-1 misses).
     let original = fs::read_link(&conf).unwrap();
@@ -131,7 +165,10 @@ fn r19_census_conf_include() {
     std::os::unix::fs::symlink(&original, &conf).unwrap();
     let bytes = fs::read(&included).unwrap();
     fs::write(&included, b"[fixture]\n\tobservation = edited\n").unwrap();
-    assert!(pins.verify_entry().is_ok(), "old close misses included file");
+    assert!(
+        pins.verify_entry().is_ok(),
+        "old close misses included file"
+    );
     fs::write(&included, bytes).unwrap();
     println!("R19-CLASS1-MISS {}", link_location(&conf));
     println!("R19-CLASS1-MISS {}", canonical(&included));
@@ -143,11 +180,7 @@ fn r19_census_conf_include() {
 fn r19_census_active_hooks() {
     let (dir, repo) = repo();
     fs::create_dir_all(repo.join("tools")).unwrap();
-    fs::write(
-        repo.join("tools/main.cfg"),
-        "[core]\n hooksPath = future\n",
-    )
-    .unwrap();
+    fs::write(repo.join("tools/main.cfg"), "[core]\n hooksPath = future\n").unwrap();
     git(&repo, &["add", "tools/main.cfg"]);
     git(&repo, &["commit", "-qm", "conditional"]);
     git(
@@ -168,12 +201,40 @@ fn r19_census_active_hooks() {
     );
     let hooks = repo.join("future");
     let expected = canonical(&hooks);
-    assert!(trace.contains(&expected), "final trace spells hooks destination");
+    assert_eq!(trace.stdout.trim_end(), expected, "the final answer");
+    let condition = ".git/../tools/main.cfg";
+    assert!(trace.opened().contains(&condition), "{:?}", trace.calls);
     // Old close misses the directory the final question names.
     fs::create_dir(&hooks).unwrap();
-    assert!(pins.verify_entry().is_ok(), "old close misses active hooks directory");
+    assert!(
+        pins.verify_entry().is_ok(),
+        "old close misses active hooks directory"
+    );
     fs::remove_dir(&hooks).unwrap();
     println!("R19-CLASS1-MISS {expected}");
     println!("R19-CENSUS-CASE active_hooks branch=refs/heads/census misses=1");
     drop(dir);
+}
+
+/// Git's process dies by a signal after its child exited cleanly: the
+/// child's exit record must not complete the trace.
+#[test]
+#[should_panic(expected = "Git's own terminal record")]
+fn trace_needs_the_exit_of_the_process_that_asked() {
+    let text = "10 execve(\"/usr/bin/git\", [\"git\"], 0x7f /* 3 vars */) = 0\n\
+                10 clone(child_stack=NULL, flags=SIGCHLD) = 11\n\
+                11 +++ exited with 0 +++\n\
+                10 +++ killed by SIGKILL +++\n";
+    Trace::read(text, String::new());
+}
+
+/// Only a successful read-only open by Git's own process counts.
+#[test]
+fn trace_lists_successful_opens_of_the_process_that_asked() {
+    let text = "10 execve(\"/usr/bin/git\", [\"git\"], 0x7f /* 3 vars */) = 0\n\
+                10 openat(AT_FDCWD, \"absent\", O_RDONLY) = -1 ENOENT (No such file)\n\
+                11 openat(AT_FDCWD, \"child\", O_RDONLY) = 3\n\
+                10 openat(AT_FDCWD, \"read\", O_RDONLY|O_CLOEXEC) = 3\n\
+                10 +++ exited with 0 +++\n";
+    assert_eq!(Trace::read(text, String::new()).opened(), ["read"]);
 }

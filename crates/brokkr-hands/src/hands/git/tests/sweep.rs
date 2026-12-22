@@ -107,9 +107,9 @@ pub(super) fn plan_records(root: &Path, records: &BTreeMap<PathBuf, Record>) -> 
             Record::Symlink { .. } => "symlink",
             Record::Special { .. } => "special",
             Record::Absent => "absent",
-            Record::Unreadable => "unreadable",
+            Record::Unreadable(_) => "unreadable",
         };
-        let special = matches!(record, Record::Special { .. } | Record::Unreadable);
+        let special = matches!(record, Record::Special { .. } | Record::Unreadable(_));
         if let Some(reason) = excluded_reason(root, path) {
             let withheld = if special { 0 } else { 2 };
             plan.withheld_replacements += withheld;
@@ -153,7 +153,7 @@ pub(super) fn plan_records(root: &Path, records: &BTreeMap<PathBuf, Record>) -> 
             } else {
                 OperationKind::CreateDir
             }),
-            Record::Special { .. } | Record::Unreadable => unreachable!("excluded above"),
+            Record::Special { .. } | Record::Unreadable(_) => unreachable!("excluded above"),
         }
     }
     plan

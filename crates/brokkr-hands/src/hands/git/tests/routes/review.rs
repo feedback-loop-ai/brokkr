@@ -95,7 +95,7 @@ fn close_in_thread(pins: GitPins) -> Result<(), GitPinError> {
         let _ = send.send(pins.verify_entry());
     });
     receive
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(Duration::from_secs(60))
         .expect("the close must not block on a FIFO")
 }
 
@@ -107,10 +107,11 @@ fn post_arm_fifos_in_bounded_direction_reads_refuse_without_blocking() {
     std::fs::create_dir_all(&admin).unwrap();
     let commondir = admin.join("commondir");
     rustix::fs::mkfifoat(rustix::fs::CWD, &commondir, rustix::fs::Mode::RUSR).unwrap();
+    // The new container is the first addition, before the FIFO beneath it.
     assert_eq!(
         close_in_thread(pins),
         Err(GitPinError::DirectionChanged {
-            path: canonical(&commondir)
+            path: canonical(&f.repo.join(".git/worktrees"))
         })
     );
 

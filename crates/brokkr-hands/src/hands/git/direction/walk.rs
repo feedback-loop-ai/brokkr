@@ -4,14 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::super::ask::{self, DataAnswers, Stage};
 use super::super::checkout::is_bare_shape;
 use super::super::index;
 use super::super::index::resolve_nested_git;
-use super::super::route::{
-    destination, read_small_line, resolve, CanonicalPath, NextStepFile, SpelledPath,
-};
+use super::super::route::{destination, resolve, CanonicalPath, SpelledPath};
 use super::super::{GitEnvironment, GitPinError, GitPinTrust};
 use super::budget::BudgetOwner;
 use super::observe::{Observer, Place, RegionArm};
@@ -40,6 +39,12 @@ struct RegionCtx {
     top: PathBuf,
     dirs: [PathBuf; 2],
     order: usize,
+}
+
+/// An entry the walk has still to visit, in the region that holds it.
+struct Visit {
+    path: PathBuf,
+    region: Rc<RegionCtx>,
 }
 
 fn canonical_or(path: &Path) -> PathBuf {
@@ -160,20 +165,8 @@ impl Walker<'_, '_> {
             )?;
         }
         if let Some(dirs) = resolve_nested_git(entry)? {
-            let commondir = dirs.git_dir.join("commondir");
-            let line = destination(&commondir)
-                .ok()
-                .flatten()
-                .filter(|(_, kind)| kind.is_file())
-                .and_then(|(path, _)| read_small_line(&path).ok().flatten());
-            if let Some(line) = line {
-                let target = NextStepFile::Commondir.target(&commondir, &line);
-                observer.record_spelling_route(
-                    &target,
-                    BudgetOwner::Repository(top.to_path_buf()),
-                    Place::new(0, order, RecordClass::Component),
-                )?;
-            }
+            let owner = BudgetOwner::Repository(top.to_path_buf());
+            observer.record_commondir(&dirs.git_dir, owner, order)?;
         }
         Ok(())
     }
@@ -198,7 +191,12 @@ impl Walker<'_, '_> {
         Ok(ok)
     }
 
-    fn add_nested_region(&mut self, entry: &Path, dir: &Path) -> Result<(), GitPinError> {
+    fn add_nested_region(
+        &mut self,
+        entry: &Path,
+        dir: &Path,
+        pending: &mut Vec<Visit>,
+    ) -> Result<(), GitPinError> {
         let Some(nested) = resolve_nested_git(entry)? else {
             return Ok(());
         };
@@ -211,18 +209,22 @@ impl Walker<'_, '_> {
         }
         self.next_order += 1;
         let nested_order = self.next_order;
-        self.regions.push(RegionArm {
+        let region = RegionArm {
             top: nested_top,
             git_dir: nested.git_dir.clone(),
             common_dir: nested.common_dir.clone(),
             order: nested_order,
             worktree: toplevel,
-        });
+        };
         if let Some(observer) = self.observer.as_deref_mut() {
             observer
                 .extra_nested_dirs
                 .push((nested.git_dir, nested.common_dir, nested_order));
         }
+        let answers = arm_answers(&region, self.ctx)?;
+        self.answers.insert(region.top.clone(), answers);
+        self.open_region(&region, pending);
+        self.regions.push(region);
         Ok(())
     }
 
@@ -231,55 +233,62 @@ impl Walker<'_, '_> {
         path: &Path,
         dir: &Path,
         ctx: &RegionCtx,
+        pending: &mut Vec<Visit>,
     ) -> Result<(), GitPinError> {
         if dir == ctx.top {
             return Ok(());
         }
         if self.record_nested_entry(path, &ctx.top, ctx.order)? && self.observer.is_some() {
-            self.add_nested_region(path, dir)?;
+            self.add_nested_region(path, dir, pending)?;
         }
         Ok(())
     }
 
     fn handle_symlink(&mut self, path: &Path) {
         let canonical = canonical_or(path);
-        if let Ok(target) = std::fs::canonicalize(path) {
-            if std::fs::metadata(&target).is_ok_and(|m| m.file_type().is_dir()) {
+        if let Ok(Some((target, kind))) = destination(path) {
+            if kind.is_dir() {
                 self.symlinks.push((canonical, target));
             }
         }
     }
 
-    fn enter_directory(&mut self, path: &Path, ctx: &RegionCtx, stack: &mut Vec<PathBuf>) {
+    fn enter_directory(&mut self, path: &Path, region: &Rc<RegionCtx>, pending: &mut Vec<Visit>) {
         let canonical = canonical_or(path);
-        if ctx.dirs.iter().any(|skip| skip == &canonical) {
+        if region.dirs.iter().any(|skip| skip == &canonical) {
             return;
         }
-        let rel = path
-            .strip_prefix(&ctx.top)
-            .map(|rel| rel.as_os_str().as_encoded_bytes().to_vec())
-            .unwrap_or_default();
-        if let Some(answers) = self.answers.get(&ctx.top) {
-            if !directory_entered(answers, &rel) {
-                return;
-            }
-        }
         if self.scope.insert(canonical) {
-            stack.push(path.to_path_buf());
+            self.list_directory(path, region, pending);
         }
     }
 
-    fn visit_entry(
-        &mut self,
-        path: &Path,
-        dir: &Path,
-        ctx: &RegionCtx,
-        stack: &mut Vec<PathBuf>,
-    ) -> Result<(), GitPinError> {
-        let Some(name) = path.file_name().map(|name| name.to_os_string()) else {
+    /// Leave a directory's entries pending in canonical path order, so the
+    /// walk goes through each whole subtree before the next sibling.
+    fn list_directory(&mut self, dir: &Path, region: &Rc<RegionCtx>, pending: &mut Vec<Visit>) {
+        if is_bare_shape(dir) {
+            self.bares.push(canonical_or(dir));
+            if let Some(observer) = self.observer.as_deref_mut() {
+                observer.bare_candidates.push(canonical_or(dir));
+            }
+        }
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut children: Vec<PathBuf> = read.flatten().map(|child| child.path()).collect();
+        children.sort();
+        pending.extend(children.into_iter().rev().map(|path| Visit {
+            path,
+            region: Rc::clone(region),
+        }));
+    }
+
+    fn visit_entry(&mut self, visit: &Visit, pending: &mut Vec<Visit>) -> Result<(), GitPinError> {
+        let (path, ctx) = (visit.path.as_path(), &visit.region);
+        let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
             return Ok(());
         };
-        if is_dot_git_alias(&name) {
+        if is_dot_git_alias(name) {
             let canonical = canonical_or(path);
             self.aliases.push(canonical.clone());
             if let Some(observer) = self.observer.as_deref_mut() {
@@ -288,7 +297,7 @@ impl Walker<'_, '_> {
             return Ok(());
         }
         if name.as_bytes() == b".git" {
-            return self.handle_nested(path, dir, ctx);
+            return self.handle_nested(path, dir, ctx, pending);
         }
         let Ok(meta) = std::fs::symlink_metadata(path) else {
             return Ok(());
@@ -311,27 +320,36 @@ impl Walker<'_, '_> {
             }
             let marker = path.join(".git");
             if std::fs::symlink_metadata(&marker).is_ok() {
-                self.handle_nested(&marker, path, ctx)?;
+                self.handle_nested(&marker, path, ctx, pending)?;
                 return Ok(());
             }
-            self.enter_directory(path, ctx, stack);
+            self.enter_directory(path, ctx, pending);
         }
         Ok(())
     }
 
-    fn walk_region(
-        &mut self,
-        top: &Path,
-        region_git: &Path,
-        region_common: &Path,
-        order: usize,
-    ) -> Result<(), GitPinError> {
-        let ctx = RegionCtx {
-            top: canonical_or(top),
-            dirs: [canonical_or(region_git), canonical_or(region_common)],
-            order,
-        };
-        if let Some(answers) = self.answers.get(&ctx.top).cloned() {
+    /// Walk a region and, at arm, every nested region where its entry
+    /// stands, so the regions take their order from the canonical path of
+    /// their entries (CC4 step 1).
+    fn walk_region(&mut self, region: &RegionArm) -> Result<(), GitPinError> {
+        let mut pending = Vec::new();
+        self.open_region(region, &mut pending);
+        while let Some(visit) = pending.pop() {
+            self.visit_entry(&visit, &mut pending)?;
+        }
+        Ok(())
+    }
+
+    fn open_region(&mut self, region: &RegionArm, pending: &mut Vec<Visit>) {
+        let ctx = Rc::new(RegionCtx {
+            top: canonical_or(&region.top),
+            dirs: [
+                canonical_or(&region.git_dir),
+                canonical_or(&region.common_dir),
+            ],
+            order: region.order,
+        });
+        if let Some(answers) = self.answers.get(&ctx.top) {
             self.gitlinks.extend(
                 answers
                     .stage
@@ -341,25 +359,19 @@ impl Walker<'_, '_> {
             );
         }
         self.scope.insert(ctx.top.clone());
-        let mut stack = vec![ctx.top.clone()];
-        while let Some(dir) = stack.pop() {
-            if is_bare_shape(&dir) {
-                self.bares.push(canonical_or(&dir));
-                if let Some(observer) = self.observer.as_deref_mut() {
-                    observer.bare_candidates.push(canonical_or(&dir));
-                }
-            }
-            let Ok(read) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut children: Vec<PathBuf> = read.flatten().map(|child| child.path()).collect();
-            children.sort();
-            for path in children {
-                self.visit_entry(&path, &dir, &ctx, &mut stack)?;
-            }
-        }
-        Ok(())
+        self.list_directory(&ctx.top, &ctx, pending);
     }
+}
+
+fn arm_answers(region: &RegionArm, ctx: &WalkContext) -> Result<DataAnswers, GitPinError> {
+    index::query(
+        &region.top,
+        &region.git_dir,
+        &region.common_dir,
+        ctx.trust,
+        &ctx.git,
+        Stage::Arm,
+    )
 }
 
 fn directory_entered(answers: &DataAnswers, rel: &[u8]) -> bool {
@@ -413,14 +425,7 @@ pub(super) fn walk_arm(
         common_dir: canonical_or(&ctx.operated_common),
         order: 0,
     };
-    let answers = index::query(
-        &first.top,
-        &first.git_dir,
-        &first.common_dir,
-        ctx.trust,
-        &ctx.git,
-        Stage::Arm,
-    )?;
+    let answers = arm_answers(&first, ctx)?;
     let mut map = BTreeMap::new();
     map.insert(top, answers);
     let mut walker = Walker {
@@ -428,7 +433,7 @@ pub(super) fn walk_arm(
         ctx,
         record: true,
         answers: map,
-        regions: vec![first],
+        regions: vec![first.clone()],
         scope: BTreeSet::new(),
         gitlinks: BTreeSet::new(),
         nested_entries: BTreeSet::new(),
@@ -437,35 +442,7 @@ pub(super) fn walk_arm(
         bares: Vec::new(),
         next_order: 0,
     };
-    let first_region = walker.regions[0].clone();
-    walker.walk_region(
-        &first_region.top,
-        &first_region.git_dir,
-        &first_region.common_dir,
-        first_region.order,
-    )?;
-    let mut index = 1;
-    while index < walker.regions.len() {
-        let region = walker.regions[index].clone();
-        if !walker.answers.contains_key(&region.top) {
-            let answers = index::query(
-                &region.top,
-                &region.git_dir,
-                &region.common_dir,
-                ctx.trust,
-                &ctx.git,
-                Stage::Arm,
-            )?;
-            walker.answers.insert(region.top.clone(), answers);
-        }
-        walker.walk_region(
-            &region.top,
-            &region.git_dir,
-            &region.common_dir,
-            region.order,
-        )?;
-        index += 1;
-    }
+    walker.walk_region(&first)?;
     Ok(finish_scope(walker))
 }
 
@@ -497,13 +474,6 @@ pub(super) fn walk_close(
     for (region, answer) in answers {
         map.insert(region.top.clone(), answer.clone());
     }
-    let first = regions.first().cloned().unwrap_or_else(|| RegionArm {
-        top: canonical_or(&ctx.operated_top),
-        worktree: canonical_or(&ctx.operated_top),
-        git_dir: canonical_or(&ctx.operated_git),
-        common_dir: canonical_or(&ctx.operated_common),
-        order: 0,
-    });
     let mut walker = Walker {
         observer: None,
         ctx,
@@ -518,19 +488,8 @@ pub(super) fn walk_close(
         bares: Vec::new(),
         next_order: regions.iter().map(|region| region.order).max().unwrap_or(0),
     };
-    let _ = walker.walk_region(&first.top, &first.git_dir, &first.common_dir, first.order);
-    let mut index = 1;
-    while index < walker.regions.len() {
-        let region = walker.regions[index].clone();
-        if walker.answers.contains_key(&region.top) {
-            let _ = walker.walk_region(
-                &region.top,
-                &region.git_dir,
-                &region.common_dir,
-                region.order,
-            );
-        }
-        index += 1;
+    for (region, _) in answers {
+        let _ = walker.walk_region(region);
     }
     finish_scope(walker)
 }

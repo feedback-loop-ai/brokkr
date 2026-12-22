@@ -3,14 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::super::route::{CanonicalPath, NextStepFile};
 use super::super::{GitPinError, GitPinTrust, GitPins};
-use super::budget::{BudgetOwner, DIRECTION_FILE_BYTE_LIMIT};
+use super::budget::Budgets;
 use super::observe::Observer;
-use super::record::Record;
+use super::record::{Barred, Record};
 use super::walk::{self, WalkContext};
 use super::DirectionManifest;
 
@@ -20,81 +19,53 @@ fn canonical_or(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn fresh_unreadable(path: &Path) -> Record {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Record::Absent,
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            return Record::Unreadable
-        }
-        Err(_) => return Record::Unreadable,
-    };
-    if meta.file_type().is_file() {
-        return match std::fs::File::open(path) {
-            Ok(_) => Record::Regular {
-                digest: [0; 32],
-                executable: false,
-            },
-            Err(_) => Record::Unreadable,
-        };
-    }
-    if meta.file_type().is_dir() {
-        return match std::fs::read_dir(path) {
-            Ok(_) => Record::Identified {
-                device: meta.dev(),
-                inode: meta.ino(),
-            },
-            Err(_) => Record::Unreadable,
-        };
-    }
-    Record::Unreadable
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
-fn fresh_record(path: &Path, expected: &Record) -> Result<Record, GitPinError> {
-    if matches!(expected, Record::Unreadable) {
-        return Ok(fresh_unreadable(path));
+fn is_regular(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+/// Whether a location the arm could not read stands as the arm met it: the
+/// same kind of entry, still closed to this process by the same test. A
+/// symlink or another kind there, or a directory Git may search though it
+/// cannot be listed, is a change (clarify Q69, Q107).
+fn still_barred(path: &Path, barred: Barred) -> bool {
+    match barred {
+        Barred::Directory => {
+            is_real_dir(path)
+                && std::fs::symlink_metadata(path.join("."))
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+        }
+        Barred::File => {
+            is_regular(path)
+                && matches!(
+                    super::record::hash_regular(path),
+                    Err(GitPinError::Io {
+                        kind: std::io::ErrorKind::PermissionDenied,
+                        ..
+                    })
+                )
+        }
     }
+}
+
+/// The entry as it stands, or `None` where a directory above it no longer
+/// lets it be looked up.
+fn fresh_record(path: &Path, expected: &Record) -> Result<Option<Record>, GitPinError> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Record::Absent),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            return Ok(Record::Unreadable)
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some(Record::Absent))
         }
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Ok(None),
         Err(error) => return Err(super::super::route::entry_io(path, error)),
     };
-    if meta.file_type().is_symlink() {
-        let target =
-            std::fs::read_link(path).map_err(|error| super::super::route::entry_io(path, error))?;
-        return Ok(Record::Symlink {
-            link: target.as_os_str().as_encoded_bytes().to_vec(),
-        });
+    if meta.is_dir() && *expected == Record::Present {
+        return Ok(Some(Record::Present));
     }
-    fresh_meta_record(path, &meta, expected)
-}
-
-fn fresh_meta_record(
-    path: &Path,
-    meta: &std::fs::Metadata,
-    expected: &Record,
-) -> Result<Record, GitPinError> {
-    if meta.file_type().is_dir() {
-        return Ok(if matches!(expected, Record::Present) {
-            Record::Present
-        } else {
-            Record::Identified {
-                device: meta.dev(),
-                inode: meta.ino(),
-            }
-        });
-    }
-    if meta.file_type().is_file() {
-        let (digest, executable, _bytes) = super::record::hash_regular(path)?;
-        return Ok(Record::Regular { digest, executable });
-    }
-    Ok(Record::Special {
-        format: meta.mode() & libc::S_IFMT,
-        rdev: meta.rdev(),
-    })
+    Record::observed(path, &meta, false).map(|(record, _)| Some(record))
 }
 
 fn missing(path: &Path) -> bool {
@@ -133,20 +104,71 @@ fn prune_allows_removal(manifest: &DirectionManifest, path: &Path) -> bool {
     false
 }
 
+/// One close's comparison of the armed records. Each entry is read once, at
+/// its own turn or as a step of a route another record hangs on.
+struct Comparison<'a> {
+    manifest: &'a DirectionManifest,
+    compared: BTreeMap<&'a Path, Result<bool, GitPinError>>,
+}
+
+impl<'a> Comparison<'a> {
+    fn unchanged(&mut self, path: &'a Path) -> Result<bool, GitPinError> {
+        let manifest = self.manifest;
+        self.compared
+            .entry(path)
+            .or_insert_with(|| {
+                let armed = &manifest.entries[path].record;
+                let same = match armed {
+                    Record::Unreadable(barred) => still_barred(path, *barred),
+                    armed => fresh_record(path, armed)?.as_ref() == Some(armed),
+                };
+                Ok(same || prune_allows_removal(manifest, path))
+            })
+            .clone()
+    }
+
+    /// Whether some route or walk still leads to `path`: one with every
+    /// step before it unchanged. A tail its route left behind supplies no
+    /// change of its own, since that route's first changed step does
+    /// (clarify Q150).
+    fn reached(&mut self, path: &'a Path) -> bool {
+        let manifest = self.manifest;
+        let prefixes = manifest.reaches.prefixes(path);
+        let roots = manifest.reaches.roots(path);
+        let stands_alone = prefixes.is_empty() && roots.is_empty();
+        stands_alone
+            || prefixes
+                .into_iter()
+                .any(|steps| steps.iter().all(|step| self.unchanged(step) == Ok(true)))
+            || roots
+                .into_iter()
+                .any(|root| self.unchanged(root) == Ok(true) && self.reached(root))
+    }
+}
+
 fn compare_existing(manifest: &DirectionManifest) -> Result<(), GitPinError> {
     let mut ordered: Vec<(&PathBuf, &super::record::ArmedEntry)> =
         manifest.entries.iter().collect();
     ordered.sort_by(|left, right| left.1.order.cmp(&right.1.order));
-    for (path, entry) in ordered {
-        let fresh = fresh_record(path, &entry.record)?;
-        if fresh != entry.record {
-            if fresh == Record::Absent && prune_allows_removal(manifest, path) {
-                continue;
-            }
-            return Err(GitPinError::DirectionChanged { path: path.clone() });
+    let mut comparison = Comparison {
+        manifest,
+        compared: BTreeMap::new(),
+    };
+    let mut left_behind = None;
+    for (path, _) in ordered {
+        let refusal = match comparison.unchanged(path) {
+            Ok(true) => continue,
+            Ok(false) => GitPinError::DirectionChanged { path: path.clone() },
+            Err(error) => error,
+        };
+        if comparison.reached(path) {
+            return Err(refusal);
         }
+        left_behind.get_or_insert(refusal);
     }
-    Ok(())
+    // The step that left a tail behind is a record of its own, so the loop
+    // names it. A tail alone still refuses.
+    left_behind.map_or(Ok(()), Err)
 }
 
 fn is_git_root(manifest: &DirectionManifest, parent: &Path) -> bool {
@@ -170,20 +192,11 @@ fn lfs_first_add_allowed(manifest: &DirectionManifest, path: &Path) -> bool {
     if manifest.entries.contains_key(path) {
         return false;
     }
-    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir()) {
-        return false;
-    }
-    let real_dir = |name: &str| {
-        std::fs::symlink_metadata(path.join(name)).is_ok_and(|meta| meta.file_type().is_dir())
-    };
-    real_dir("objects") || real_dir("tmp")
+    is_real_dir(path) && (is_real_dir(&path.join("objects")) || is_real_dir(&path.join("tmp")))
 }
 
 fn gitfile_points_to(target: &Path, admin: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(target) else {
-        return false;
-    };
-    if !meta.file_type().is_file() {
+    if !is_regular(target) {
         return false;
     }
     let Ok(Some(bytes)) = super::super::route::read_regular_bounded(target) else {
@@ -195,36 +208,27 @@ fn gitfile_points_to(target: &Path, admin: &Path) -> bool {
     canonical_or(&spelled) == canonical_or(admin)
 }
 
-fn valid_external_worktree(manifest: &DirectionManifest, admin: &Path) -> bool {
-    let commondir = admin.join("commondir");
-    let Ok(Some(bytes)) = super::super::route::read_regular_bounded(&commondir) else {
+/// The path an administration directory's back-pointer names, where the
+/// pointer is a regular file as Git writes it.
+fn back_pointer(file: &Path, rule: NextStepFile) -> Option<PathBuf> {
+    if !is_regular(file) {
+        return None;
+    }
+    let bytes = super::super::route::read_regular_bounded(file).ok()??;
+    let value = bytes.trim_ascii();
+    (!value.is_empty()).then(|| rule.target(file, value))
+}
+
+/// Whether `admin` administers a linked worktree of the common directory
+/// `common` that lies outside the checkout and points back to it.
+fn valid_external_worktree(manifest: &DirectionManifest, common: &Path, admin: &Path) -> bool {
+    let named = back_pointer(&admin.join("commondir"), NextStepFile::Commondir);
+    if !is_real_dir(admin) || named.map(|named| canonical_or(&named)).as_deref() != Some(common) {
+        return false;
+    }
+    let Some(target) = back_pointer(&admin.join("gitdir"), NextStepFile::AdminGitdir) else {
         return false;
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let value = text.trim();
-    if value.is_empty() {
-        return false;
-    }
-    let common = NextStepFile::Commondir.target(&commondir, value.as_bytes());
-    let common = canonical_or(&common);
-    let common_ok = manifest
-        .content_roots
-        .iter()
-        .any(|root| root.is_root_git && root.root == common)
-        || manifest.git_roots.iter().any(|root| root == &common);
-    if !common_ok {
-        return false;
-    }
-    let gitdir = admin.join("gitdir");
-    let Ok(Some(bytes)) = super::super::route::read_regular_bounded(&gitdir) else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let value = text.trim();
-    if value.is_empty() {
-        return false;
-    }
-    let target = NextStepFile::AdminGitdir.target(&gitdir, value.as_bytes());
     let target_canonical = canonical_or(&target);
     if let Some(watch) = &manifest.worktree {
         if target_canonical.starts_with(&watch.worktree)
@@ -237,127 +241,54 @@ fn valid_external_worktree(manifest: &DirectionManifest, admin: &Path) -> bool {
     gitfile_points_to(&target, admin)
 }
 
+/// The operated common directory with every entry of its `worktrees/`, where
+/// that is a real directory that can be listed.
+fn worktree_admins(manifest: &DirectionManifest) -> Option<(&Path, Vec<PathBuf>)> {
+    let common = manifest.git_roots.last()?;
+    let worktrees = common.join("worktrees");
+    if !is_real_dir(&worktrees) {
+        return None;
+    }
+    let admins = std::fs::read_dir(&worktrees)
+        .ok()?
+        .map(|child| child.ok().map(|child| child.path()))
+        .collect::<Option<Vec<_>>>()?;
+    Some((common, admins))
+}
+
+/// CC7's worktree allowance: a new administration directory under the
+/// operated repository's `worktrees/` that holds only data and its two
+/// back-pointers, and a new `worktrees/` that holds one and nothing else.
 fn worktree_additions_allowed(
     manifest: &DirectionManifest,
     additions: &BTreeMap<PathBuf, super::record::ArmedEntry>,
 ) -> BTreeSet<PathBuf> {
     let mut allowed = BTreeSet::new();
-    let roots: BTreeSet<PathBuf> = manifest
-        .git_roots
-        .iter()
-        .cloned()
-        .chain(
-            manifest
-                .content_roots
-                .iter()
-                .filter(|root| root.is_root_git)
-                .map(|root| root.root.clone()),
-        )
-        .collect();
-    for root in roots {
-        let worktrees = root.join("worktrees");
-        let under: Vec<&PathBuf> = additions
+    let Some((common, admins)) = worktree_admins(manifest) else {
+        return allowed;
+    };
+    for admin in &admins {
+        let own = [admin.clone(), admin.join("commondir"), admin.join("gitdir")];
+        let only_pointers = additions
             .keys()
-            .filter(|path| path.starts_with(&worktrees))
-            .collect();
-        if under.is_empty() {
-            continue;
+            .filter(|path| path.starts_with(admin))
+            .all(|path| own.contains(path));
+        if additions.contains_key(admin)
+            && only_pointers
+            && valid_external_worktree(manifest, common, admin)
+        {
+            allowed.extend(own);
         }
-        let mut admins: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-        for path in under {
-            let Ok(rel) = path.strip_prefix(&worktrees) else {
-                continue;
-            };
-            let mut parts = rel.components();
-            let Some(std::path::Component::Normal(name)) = parts.next() else {
-                continue;
-            };
-            let admin = worktrees.join(name);
-            admins.entry(admin).or_default().push(path.clone());
-        }
-        let mut all_valid = true;
-        let mut local_allowed = BTreeSet::new();
-        for (admin, paths) in &admins {
-            if !valid_external_worktree(manifest, admin) {
-                all_valid = false;
-                continue;
-            }
-            let only_backpointers = paths.iter().all(|path| {
-                path == admin
-                    || path.file_name() == Some(OsStr::new("commondir"))
-                    || path.file_name() == Some(OsStr::new("gitdir"))
-            });
-            if !only_backpointers {
-                all_valid = false;
-                continue;
-            }
-            local_allowed.extend(paths.iter().cloned());
-            if additions.contains_key(admin) {
-                local_allowed.insert(admin.clone());
-            }
-        }
-        if all_valid && additions.contains_key(&worktrees) {
-            local_allowed.insert(worktrees.clone());
-        }
-        allowed.extend(local_allowed);
+    }
+    if !admins.is_empty() && admins.iter().all(|admin| allowed.contains(admin)) {
+        allowed.insert(common.join("worktrees"));
     }
     allowed
 }
 
-fn invalid_worktree_backpointer(
-    manifest: &DirectionManifest,
-    additions: &BTreeMap<PathBuf, super::record::ArmedEntry>,
-) -> Option<PathBuf> {
-    let roots: BTreeSet<PathBuf> = manifest
-        .git_roots
-        .iter()
-        .cloned()
-        .chain(
-            manifest
-                .content_roots
-                .iter()
-                .filter(|root| root.is_root_git)
-                .map(|root| root.root.clone()),
-        )
-        .collect();
-    for path in additions.keys() {
-        if path.file_name() != Some(OsStr::new("commondir")) {
-            continue;
-        }
-        let Some(admin) = path.parent() else {
-            continue;
-        };
-        let Some(worktrees) = admin.parent() else {
-            continue;
-        };
-        if worktrees.file_name() != Some(OsStr::new("worktrees")) {
-            continue;
-        }
-        let Some(root) = worktrees.parent() else {
-            continue;
-        };
-        if !roots.contains(root) {
-            continue;
-        }
-        let Ok(Some(bytes)) = super::super::route::read_regular_bounded(path) else {
-            return Some(path.clone());
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        let value = text.trim();
-        if value.is_empty() {
-            return Some(path.clone());
-        }
-        let target = NextStepFile::Commondir.target(path, value.as_bytes());
-        if !roots.contains(&canonical_or(&target)) {
-            return Some(path.clone());
-        }
-    }
-    None
-}
-
-fn fresh_content(
-    manifest: &DirectionManifest,
-) -> Result<BTreeMap<PathBuf, super::record::ArmedEntry>, GitPinError> {
+/// Scan the armed content roots again, opening no file and following no
+/// symlink. The observer keeps the entries and what it could not scan.
+fn fresh_content(manifest: &DirectionManifest) -> Result<Observer<'static>, GitPinError> {
     let mut observer = Observer::dry();
     for root in &manifest.content_roots {
         if matches!(
@@ -383,12 +314,14 @@ fn fresh_content(
             root.is_root_git,
         )?;
     }
-    Ok(observer.entries)
+    Ok(observer)
 }
 
 fn compare_additions(manifest: &DirectionManifest) -> Result<(), GitPinError> {
-    let fresh = fresh_content(manifest)?;
-    let mut additions: BTreeMap<PathBuf, super::record::ArmedEntry> = fresh
+    let Observer {
+        entries, unscanned, ..
+    } = fresh_content(manifest)?;
+    let mut additions: BTreeMap<PathBuf, super::record::ArmedEntry> = entries
         .into_iter()
         .filter(|(path, _)| !manifest.entries.contains_key(path))
         .collect();
@@ -399,33 +332,19 @@ fn compare_additions(manifest: &DirectionManifest) -> Result<(), GitPinError> {
         .cloned()
         .collect();
     additions.retain(|path, _| !allowed_worktrees.contains(path) && !lfs_allowed.contains(path));
-    let invalid_backpointer = invalid_worktree_backpointer(manifest, &additions);
     let mut budgets = manifest.budgets_snapshot();
-    let sorted: Vec<(PathBuf, super::record::ArmedEntry)> = additions
-        .iter()
-        .map(|(p, e)| (p.clone(), e.clone()))
-        .collect();
-    for (path, entry) in &sorted {
-        if entry.bytes as u64 > DIRECTION_FILE_BYTE_LIMIT {
-            return Err(GitPinError::DirectionEntryTooLarge {
-                path: path.clone(),
-                limit: DIRECTION_FILE_BYTE_LIMIT as usize,
-            });
-        }
-        let owner = entry
-            .owners
-            .first()
-            .cloned()
-            .unwrap_or_else(|| BudgetOwner::Repository(path.clone()));
-        budgets.charge(owner, path, Some(entry.bytes as u64))?;
+    for (path, entry) in &additions {
+        Budgets::check_file_size(path, entry.bytes as u64)?;
+        budgets.charge(entry.owners[0].clone(), path, Some(entry.bytes as u64))?;
     }
-    if let Some(path) = invalid_backpointer {
-        return Err(GitPinError::DirectionChanged { path });
+    // Only a scan that read everything can name the least addition (Q148).
+    if let Some(error) = unscanned.into_values().next() {
+        return Err(error);
     }
-    if let Some(path) = additions.keys().min() {
-        return Err(GitPinError::DirectionChanged { path: path.clone() });
+    match additions.into_keys().next() {
+        Some(path) => Err(GitPinError::DirectionChanged { path }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn check_scope_links(manifest: &DirectionManifest) -> Result<(), GitPinError> {
@@ -512,19 +431,18 @@ fn first_walk_addition(manifest: &DirectionManifest, walked: &walk::ScopeWalk) -
         .iter()
         .filter(|path| !manifest.nested_entries.contains(*path))
         .cloned();
-    let new_links = walked
+    // A gitlink change counts only at a nested entry the arm recorded; a new
+    // entry is named itself, and a gitlink with no entry is data.
+    let changed_links = walked
         .gitlinks
-        .iter()
-        .filter(|link| !manifest.gitlinks.contains(*link))
-        .map(|link| {
-            let nested_entry = canonical_or(&link.join(".git"));
-            if manifest.nested_entries.contains(&nested_entry) {
-                link.clone()
-            } else {
-                nested_entry
-            }
-        });
-    new_nested.chain(new_links).min()
+        .symmetric_difference(&manifest.gitlinks)
+        .filter(|link| {
+            manifest
+                .nested_entries
+                .contains(&canonical_or(&link.join(".git")))
+        })
+        .cloned();
+    new_nested.chain(changed_links).min()
 }
 
 pub(super) fn verify(manifest: &DirectionManifest) -> Result<(), GitPinError> {
@@ -544,7 +462,7 @@ pub(super) fn verify(manifest: &DirectionManifest) -> Result<(), GitPinError> {
     if let Some(path) = first_refused_shape(manifest, &ctx, &walked) {
         return Err(GitPinError::DirectionChanged { path });
     }
-    // Step 7: repositories that came into scope and new gitlinks.
+    // Step 7: repositories that came into scope and changed gitlinks.
     if let Some(path) = first_walk_addition(manifest, &walked) {
         return Err(GitPinError::DirectionChanged { path });
     }

@@ -88,11 +88,7 @@ impl CanonicalPath {
     /// suffix has only one observable location, the first absent name.
     pub fn of(path: &Path) -> Result<Self, GitPinError> {
         let route = Walker::walk(&SpelledPath::observed(path), Leaf::Entry)?;
-        Ok(match route.resolution {
-            Resolution::Reached { path, .. }
-            | Resolution::Missing(path)
-            | Resolution::Unreadable(path) => path,
-        })
+        Ok(route.resolution.path().clone())
     }
 }
 
@@ -109,12 +105,29 @@ pub(in crate::hands) enum Step {
     },
 }
 
+impl Step {
+    pub(in crate::hands) fn path(&self) -> &CanonicalPath {
+        match self {
+            Self::Dir { path, .. } | Self::Link { path, .. } => path,
+        }
+    }
+}
+
 /// A missing or unreadable step is always terminal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::hands) enum Resolution {
     Reached { path: CanonicalPath, kind: FileType },
     Missing(CanonicalPath),
     Unreadable(CanonicalPath),
+}
+
+impl Resolution {
+    /// Where the route ends, reached or not.
+    pub(in crate::hands) fn path(&self) -> &CanonicalPath {
+        match self {
+            Self::Reached { path, .. } | Self::Missing(path) | Self::Unreadable(path) => path,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

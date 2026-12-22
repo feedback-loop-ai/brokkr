@@ -391,19 +391,13 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-hands/src/hands/git/direction/close.rs",
-        "fresh_unreadable",
-        "File::open(",
-        "a direction record's unreadable path probed at close, never a run state's folder",
-    ),
-    (
-        "brokkr-hands/src/hands/git/direction/close.rs",
-        "fresh_unreadable",
+        "worktree_admins",
         "read_dir(",
-        "a direction record's unreadable path probed at close, never a run state's folder",
+        "the common directory's worktree administration listed at close, never a run state's folder",
     ),
     (
         "brokkr-hands/src/hands/git/direction/observe.rs",
-        "walk_children",
+        "sorted_children",
         "read_dir(",
         "a pinned Git or common direction directory listed, never a run state's folder",
     ),
@@ -415,7 +409,7 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-hands/src/hands/git/direction/walk.rs",
-        "walk_region",
+        "list_directory",
         "read_dir(",
         "a walked region directory listed, never a run state's folder",
     ),

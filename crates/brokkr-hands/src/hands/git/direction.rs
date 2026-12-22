@@ -6,16 +6,16 @@ pub(super) mod budget;
 mod close;
 mod data;
 pub(super) mod observe;
+mod reach;
 pub(super) mod record;
 pub(in crate::hands::git) mod report;
-mod symlink;
 mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::config_record;
-use super::route::{destination, read_small_file, read_small_line, CanonicalPath, NextStepFile};
+use super::route::{destination, read_small_file, CanonicalPath, NextStepFile};
 
 use super::{ArmRefusal, GitEnvironment, GitPinError, GitPinTrust};
 use budget::BudgetOwner;
@@ -50,6 +50,7 @@ pub(super) struct DirectionManifest {
     gitlinks: BTreeSet<PathBuf>,
     prune: Vec<PruneCandidate>,
     git_roots: Vec<PathBuf>,
+    reaches: reach::Reaches,
     #[cfg(test)]
     git_report: report::GitReport,
     #[cfg(test)]
@@ -69,6 +70,7 @@ impl Clone for DirectionManifest {
             gitlinks: self.gitlinks.clone(),
             prune: self.prune.clone(),
             git_roots: self.git_roots.clone(),
+            reaches: self.reaches.clone(),
             #[cfg(test)]
             git_report: self.git_report.clone(),
             #[cfg(test)]
@@ -154,20 +156,7 @@ fn record_operated_routes(
             }
         }
     }
-    let commondir = paths.git.join("commondir");
-    let line = destination(&commondir)
-        .ok()
-        .flatten()
-        .filter(|(_, kind)| kind.is_file())
-        .and_then(|(path, _)| read_small_line(&path).ok().flatten());
-    if let Some(line) = line {
-        let target = NextStepFile::Commondir.target(&commondir, &line);
-        observer.record_spelling_route(
-            &target,
-            paths.repo_owner.clone(),
-            Place::new(0, 0, RecordClass::Component),
-        )?;
-    }
+    observer.record_commondir(&paths.git, paths.repo_owner.clone(), 0)?;
     for root in [&paths.git, &paths.common] {
         observer.record_spelling_route(
             root,
@@ -235,19 +224,12 @@ fn observe_test_roots(
         gitlinks: BTreeSet::new(),
         prune: Vec::new(),
         git_roots: kept,
+        reaches: observer.reaches,
         #[cfg(test)]
         git_report: report::GitReport::reported_only(BTreeSet::new()),
         #[cfg(test)]
         destinations: report::Destinations::default(),
     })
-}
-
-fn resolution_path(resolution: &super::route::Resolution) -> CanonicalPath {
-    match resolution {
-        super::route::Resolution::Reached { path, .. }
-        | super::route::Resolution::Missing(path)
-        | super::route::Resolution::Unreadable(path) => path.clone(),
-    }
 }
 
 fn apply_config_plan(
@@ -276,7 +258,7 @@ fn apply_config_plan(
             place,
         )?;
         if matches!(external.kind, config_record::ExternalKind::Hooks) {
-            destinations.insert(resolution_path(&resolution), DestinationKind::Hooks);
+            destinations.insert(resolution.path().clone(), DestinationKind::Hooks);
         }
         resolved.push((external, resolution));
     }
@@ -343,7 +325,7 @@ fn record_default_hooks(
             owner,
             Place::new(0, order, RecordClass::Content),
         )?;
-        destinations.insert(resolution_path(&resolution), DestinationKind::Hooks);
+        destinations.insert(resolution.path().clone(), DestinationKind::Hooks);
         let super::route::Resolution::Reached { path, kind } = resolution else {
             continue;
         };
@@ -557,6 +539,7 @@ impl DirectionManifest {
             gitlinks,
             prune,
             git_roots: vec![paths.git, paths.common],
+            reaches: observer.reaches,
             #[cfg(test)]
             git_report,
             #[cfg(test)]
