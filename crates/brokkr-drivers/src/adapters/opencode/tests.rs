@@ -1,6 +1,8 @@
 use super::*;
 
-use crate::drivers::opencode::launch::{tests::boxed_input, tests::plan_in, Pin};
+use crate::drivers::opencode::launch::{
+    tests::boxed_input, tests::own_tempdir, tests::plan_in, Pin,
+};
 
 macro_rules! record {
     ($name:literal, $ext:literal) => {
@@ -43,7 +45,11 @@ fn opencode_launch_scopes_git_for_boxed_kept_and_rejoined_seats() {
     use crate::hands::{ContainerProfile, CONTAINER_SERVE};
     use crate::native_controls::{SealedBoundary, SealedServing, SERVING_INPUTS};
 
-    let dir = tempfile::tempdir().unwrap();
+    let Some(dir) = own_tempdir(
+        "adapters::opencode::tests::opencode_launch_scopes_git_for_boxed_kept_and_rejoined_seats",
+    ) else {
+        return;
+    };
     let root = dir.path().canonicalize().unwrap();
     let workdir = root.to_str().unwrap();
     let args = ["-m", QWEN, "--variant", "high"];

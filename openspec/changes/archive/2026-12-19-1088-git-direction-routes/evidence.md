@@ -3118,3 +3118,65 @@ Run against an export of `d089a694b3` holding the committed drivers:
 - `bash quality/ratchet.sh baselines d089a694b3` refuses the larger
   `brokkr-hands` (1156 items, was 979) and `brokkr-runtime` (3709, was 3708)
   snapshots until the pull request carries a `Ruling:` line.
+
+## Returned verify repair (round 9)
+
+The verify run at `6ed9cc30b2` failed eight tests: five
+`engine::resume_tests` in `brokkr-runtime`, two
+`doctor::providers::version_tests::real_fake_*` in `brokkr-cli`, and
+`opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree` in
+`brokkr-drivers`. All eight share a process with tests that launch other
+children, and each group fails through that sharing:
+
+- **Resume tests.** Every launch, close and settlement read takes the one
+  attempt registry's lock in `process/attempts.rs` and reads the process table
+  under it. Beside the suite's other engines an admission waited past its
+  30-second startup deadline. A debugger's stacks of the 30 tests at 64 threads
+  showed six threads waiting for that lock. Slow `fsync` was measured and
+  ruled out: with the scratch directories on tmpfs the same runs took as long.
+- **Doctor probes.** A probed child leads a group of its own, so a sibling
+  attempt's tracker reads it as an adopted orphan and may reap or kill it
+  before doctor's own wait. This is read from `Registry::reap` and
+  `Registry::observe`; no trace caught one such reap.
+- **OpenCode store.** The failure is `KeptStore(WouldBlock)` straight after the
+  store that held the lease was dropped. `drivers/pi/session.rs` names the
+  cause: a concurrent fork keeps the lock's file description until its exec.
+
+The export of `d089a694b3` takes as long as this branch on the resume tests
+(42 s against 37 to 69 s at 64 threads, 64 s against 36 to 59 s at one), so the
+wait is older than this change. Every one of these tests now plays through the
+existing `in_its_own_engine`, alone in its process. No production code,
+assertion, deadline or API changed.
+
+| Runs | Before | After |
+|---|---|---|
+| `brokkr-cli` `doctor::` at 128 threads | 4 of 12 failed | 0 of 20 failed |
+| `brokkr-drivers` `opencode oneshot probe:: spawn` at 128 threads | 3 of 12 failed | 0 of 20 failed |
+| `engine::resume_tests` at 64 threads | 37 to 69 s | 9.9 s |
+
+The first two rows' failures before the change also included two sibling
+OpenCode tests and two sibling `real_fake_*` tests, which are isolated too.
+
+Compiling mutations, each restored, showing the isolated tests still bind:
+
+| Mutation | Failing test |
+|---|---|
+| accept an owned target naming another provider session | `opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree` |
+| refuse every rejoin as a foreign target | the same test, `opencode_launch_scopes_git_for_boxed_kept_and_rejoined_seats`, `opencode_refuses_to_retract_a_masked_unknown_session` |
+| read a tool's version only when it printed nothing | the three `real_fake_binary_*` tests |
+| the same, for a dsh invocation | `real_fake_dsh_binary_reads_raw_bytes_through_invocation_version`, `real_fake_binary_answers_longer_than_read_cap_match_drivers` |
+| never let a legacy instance hold | `a_retry_and_a_re_entry_both_resume_the_thread_the_seat_last_held`, `a_journal_that_moved_is_offered_nothing_and_one_that_stayed_still_is`, and two resume tests that launch nothing |
+
+Gates observed on the repaired tree:
+
+- `cargo test --all-features --locked --offline`, focused: `brokkr-hands`
+  `hands::git hands::namespace` 342 passed; `brokkr-runtime` `direction_tests
+  arm_refusal_tests resume_tests` 94 passed; `brokkr-cli --test it`
+  `run_state_opener suppressions ratchets private_hosts` 25 passed, 1 ignored;
+  `brokkr-drivers` `opencode` 64 passed; `brokkr-cli` `doctor::` 270 passed. No
+  failures.
+- `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets
+  --all-features --locked --offline -- -D warnings`: exit 0. `bash
+  quality/ratchet.sh files`: `ratchet: file size holds`.
+
+Pending: the full workspace suite, which the verify seat runs next.
