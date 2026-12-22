@@ -408,12 +408,6 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
         "a direction regular file opened to digest it, never a run state's folder",
     ),
     (
-        "brokkr-hands/src/hands/git/direction/walk.rs",
-        "list_directory",
-        "read_dir(",
-        "a walked region directory listed, never a run state's folder",
-    ),
-    (
         "brokkr-hands/src/hands/git/route.rs",
         "read_regular_bounded",
         "OpenOptions",

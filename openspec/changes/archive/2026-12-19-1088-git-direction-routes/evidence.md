@@ -3180,3 +3180,94 @@ Gates observed on the repaired tree:
   quality/ratchet.sh files`: `ratchet: file size holds`.
 
 Pending: the full workspace suite, which the verify seat runs next.
+
+## Round 10: the 8 findings of the review at `042f2770`
+
+### What each finding changed
+
+- **`walk-searchable-unreadable-dir-fail-open` (high).** The walk returned
+  quietly from any directory it could not list, and dropped the error of a
+  single listed entry. Git enters a directory by search permission alone, so a
+  repository behind a 0111 directory was reachable and unrecorded. Such a
+  directory now refuses the arm with the typed `GitPinError::Io` at its path,
+  and answers the close as `DirectionChanged` at its canonical path, among the
+  refused shapes of step 6. A directory closed to search too (mode 000) is
+  still skipped, since git cannot enter it either. Entry errors now reach the
+  same rule through `observe::sorted_children`.
+- **`walk-nested-region-canonical-order`.** Nested regions are sorted by their
+  `.git` entry before their routes are recorded. At arm a holder is still asked
+  before a repository inside it, because finding the inner one needs the
+  holder's answers.
+- **`heads-pin-error-wildcard-recursion`.** `pin_error_evidence_value` is one
+  exhaustive match with no wildcard and no recursion. `GitPinError::refusal_kind`
+  and `RefusalKind::Unnumbered` lost their only caller and are gone.
+- **`heads-dead-span-pin-refused-arms`.** `SpanPin` is `Pinned` or `Unchecked`,
+  and a refusal is returned as `Err(RefusedArm)`. This simplifies the states
+  DD11 named: no reader used the `NoRepository` payload or met a stored
+  refusal. The check for a checkout that resolves to no repository moved from
+  the runtime into `arm_in`, which refuses at the absent `.git` entry.
+- **`dead-let-underscore-statements`.** The dead statements, their imports, the
+  `NoRepository` enum and the unread `extra_nested_dirs` field are gone.
+- **`direction-partial-eq-length-only`.** `DirectionManifest` derives
+  `PartialEq` and `Eq`, so entries compare by value and not by count.
+- **`duplicate-canonical-or-helper`.** The seven copies are two helpers in
+  `route.rs`: `canonical_entry` leaves a final symlink unfollowed, and
+  `canonical_target` follows it. The copies in `tests/sweep.rs` and
+  `tests/census.rs` stay, since those tests check the walk independently.
+- **`namespace-workspace-doc-comment-misplaced`.** The comment is back on
+  `git_checked`.
+
+### Compiling mutations
+
+Each was applied alone, compiled, and was restored. The tests are in
+`hands::git::tests::routes::comparison` unless the row says otherwise.
+
+| Mutation | Failing test |
+|---|---|
+| drop a directory that cannot be listed (the old behaviour) | `a_repository_added_behind_a_searchable_unlisted_directory_refuses_at_close`, `a_searchable_unlisted_directory_refuses_the_arm_there`, `an_armed_directory_that_can_no_longer_be_listed_is_named_before_its_children` |
+| skip it at arm only | `a_searchable_unlisted_directory_refuses_the_arm_there` |
+| skip it at close only | `a_repository_added_behind_a_searchable_unlisted_directory_refuses_at_close`, `an_armed_directory_that_can_no_longer_be_listed_is_named_before_its_children` |
+| keep it in the close scope | `an_armed_directory_that_can_no_longer_be_listed_is_named_before_its_children` |
+| leave it out of the refused shapes | `a_repository_added_behind_a_searchable_unlisted_directory_refuses_at_close` |
+| refuse a directory closed to search too | the same test, `an_untracked_directory_that_cannot_be_listed_holds_nothing` |
+| leave regions in the order met | `a_repository_whose_entry_sorts_before_its_holders_answers_first` |
+| sort regions by their tops | the same test |
+| sort regions, keep the numbers met | the same test |
+| compare entries by length (the old `PartialEq`) | `pins_compare_equal_only_over_equal_observations` |
+| arm pins that resolved to no checkout | `an_arm_that_finds_no_checkout_refuses_at_the_absent_entry` |
+| accept any barred directory in `still_barred` | `a_closed_location_refuses_any_other_kind_and_a_searchable_directory` (an older test) |
+
+The close test for a repository behind a 0111 directory also runs the host's
+`git status` as a control, and the planted program runs. Exhaustiveness is held
+by the compiler: a scratch variant `GitPinError::Probe` failed the build with
+`error[E0004]: non-exhaustive patterns` in `heads.rs`.
+
+### Gates observed
+
+- `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets
+  --all-features --locked --offline -- -D warnings`: exit 0. `bash
+  quality/ratchet.sh files`: `ratchet: file size holds`.
+- `brokkr-hands`, `hands::git hands::namespace`: 348 passed, 0 failed.
+- `brokkr-runtime`, `engine::carry engine::decide engine::private_git
+  engine::heads engine::arm_refusal_tests direction_tests
+  engine::gate_head_tests engine::worktree engine::gate_read engine::fence
+  engine::tests::entry` with `--test-threads=12`: 314 passed, 0 failed.
+- `brokkr-cli --test it`, `run_state_opener suppressions ratchets private_hosts
+  guide decision`: 68 passed, 1 ignored, 0 failed. The opener inventory lost
+  its `list_directory` row, because the listing now goes through
+  `sorted_children`, which it already names.
+
+At the default 128 threads, on a machine at a load near 100, 7 to 18 of the
+runtime tests failed. An export of the base commit failed 7 to 9 in the same
+groups and the same setup, with `admission did not complete before its startup
+deadline`. This was not repaired here.
+
+### Pending
+
+- The full workspace suite, exact coverage, `jscpd` and macOS. A branch
+  coverage run over the focused tests covers the new refusal and ordering code.
+  It leaves some moved lines and some older branches of `walk.rs` uncovered, so
+  the exact gate has to be read on the full suite.
+- Tests that need a real namespace return early in the seat box.
+- `bash quality/ratchet.sh api`: `cargo public-api` is not installed here. The
+  `brokkr-hands` snapshot was edited by hand to drop the removed items.

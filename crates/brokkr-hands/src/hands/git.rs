@@ -39,7 +39,7 @@ pub use ask::{
     guard_listing, DataQuestion, EngineQuestion, ExitStatusKind, Question, RouteQuestion,
     Unanswered,
 };
-pub use checkout::{expected_checkout, CheckoutDiscovery, NoRepository};
+pub use checkout::{expected_checkout, CheckoutDiscovery};
 pub use env::GitEnvironment;
 pub use filter::{classify_content_filters, ContentFilterCheck};
 pub use pins::{expected_git_dirs, refuse_primary_commondir, GitPinTrust, GitPins};

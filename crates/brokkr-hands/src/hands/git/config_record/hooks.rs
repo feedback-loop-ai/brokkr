@@ -7,7 +7,8 @@ use super::super::answers::ConfigValue;
 use super::super::direction::budget::BudgetOwner;
 use super::super::env::ObservedEnv;
 use super::super::refusal::RouteCause;
-use super::{canonical_or, expand_value, ConfigReader, ExternalDir, ExternalKind, RegionSeed};
+use super::super::route::canonical_entry;
+use super::{expand_value, ConfigReader, ExternalDir, ExternalKind, RegionSeed};
 
 pub(super) enum HookOutcome {
     Refuse(RouteCause),
@@ -64,7 +65,7 @@ fn target(
     regions: &[RegionSeed],
     held: &[PathBuf],
 ) -> HookOutcome {
-    let canonical = canonical_or(&spelling);
+    let canonical = canonical_entry(&spelling);
     let route = route_owner(readers);
     let order = match &route {
         BudgetOwner::Repository(top) => regions

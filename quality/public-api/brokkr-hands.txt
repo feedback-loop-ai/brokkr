@@ -413,7 +413,7 @@ pub brokkr_hands::hands::BranchPolicy::RequireBranch
 pub enum brokkr_hands::hands::CheckoutDiscovery
 pub brokkr_hands::hands::CheckoutDiscovery::Found
 pub brokkr_hands::hands::CheckoutDiscovery::Found::toplevel: std::path::PathBuf
-pub brokkr_hands::hands::CheckoutDiscovery::NoRepository(brokkr_hands::hands::NoRepository)
+pub brokkr_hands::hands::CheckoutDiscovery::NoRepository
 pub enum brokkr_hands::hands::CleanupReason
 pub brokkr_hands::hands::CleanupReason::IdentityChanged
 pub brokkr_hands::hands::CleanupReason::IdentityChanged::expected: (u64, u64)
@@ -501,8 +501,6 @@ pub brokkr_hands::hands::GitPinError::UnresolvableEntry::cause: brokkr_hands::ha
 pub brokkr_hands::hands::GitPinError::UnresolvableEntry::path: brokkr_hands::hands::CanonicalPath
 pub brokkr_hands::hands::GitPinError::WorktreeConfigEnabled
 pub brokkr_hands::hands::GitPinError::WorktreeConfigEnabled::path: brokkr_hands::hands::CanonicalPath
-impl brokkr_hands::hands::GitPinError
-pub fn brokkr_hands::hands::GitPinError::refusal_kind(&self) -> brokkr_hands::hands::RefusalKind
 impl core::convert::From<brokkr_hands::hands::SnapshotError> for brokkr_hands::hands::GitPinError
 pub fn brokkr_hands::hands::GitPinError::from(brokkr_hands::hands::SnapshotError) -> Self
 pub enum brokkr_hands::hands::GitPinTrust
@@ -566,9 +564,6 @@ pub brokkr_hands::hands::Misplaced::Unprotected(brokkr_hands::protected::Unprote
 pub brokkr_hands::hands::Misplaced::Unresolved
 pub brokkr_hands::hands::Misplaced::Unresolved::cause: alloc::string::String
 pub brokkr_hands::hands::Misplaced::Unresolved::path: std::path::PathBuf
-pub enum brokkr_hands::hands::NoRepository
-pub brokkr_hands::hands::NoRepository::DirectoryAbsent
-pub brokkr_hands::hands::NoRepository::NoRepositoryInAncestors
 pub enum brokkr_hands::hands::OverlayWrites<'a>
 pub brokkr_hands::hands::OverlayWrites::Ram
 pub brokkr_hands::hands::OverlayWrites::Session(&'a brokkr_hands::hands::Anchor)
@@ -578,7 +573,6 @@ pub brokkr_hands::hands::Question::Route(brokkr_hands::hands::RouteQuestion)
 pub enum brokkr_hands::hands::RefusalKind
 pub brokkr_hands::hands::RefusalKind::Decision0164(brokkr_hands::hands::Decision0164Kind)
 pub brokkr_hands::hands::RefusalKind::Numbered(brokkr_hands::hands::ArmRefusalKind)
-pub brokkr_hands::hands::RefusalKind::Unnumbered
 pub enum brokkr_hands::hands::Rootless
 pub brokkr_hands::hands::Rootless::Homeless
 pub brokkr_hands::hands::Rootless::Keyless

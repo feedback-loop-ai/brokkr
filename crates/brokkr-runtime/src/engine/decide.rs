@@ -19,7 +19,6 @@ use serde_json::{json, Map, Value};
 
 use brokkr_hands::hands::HandsBoundary;
 
-use super::heads::SpanPinRef;
 use super::worktree::{
     git_candidate_pinned, git_candidate_scoped, read_tree_with_excludes_under_pinned, GitCandidate,
     GitTrust, PinnedCheckout, TreeReading, Untracked,
@@ -419,7 +418,7 @@ impl Engine {
     }
 
     /// Whether the operated worktree is dirty, read through the active
-    /// span's arm-time pin; a refused pin or unreadable tree counts as dirty
+    /// span's arm-time pin; a changed pin or unreadable tree counts as dirty
     /// rather than clean, so a nearer planted `.git` cannot hide an edit.
     fn ship_dirty(&self, excludes: &[String]) -> bool {
         let untracked = if excludes.is_empty() {
@@ -427,23 +426,13 @@ impl Engine {
         } else {
             Untracked::All
         };
-        let reading = match self.span_pin() {
-            SpanPinRef::Refused => TreeReading::Refused,
-            SpanPinRef::Pinned(pinned) => read_tree_with_excludes_under_pinned(
-                &self.repo,
-                untracked,
-                excludes,
-                self.hands_boundary(),
-                Some(pinned),
-            ),
-            SpanPinRef::Unchecked(_) => read_tree_with_excludes_under_pinned(
-                &self.repo,
-                untracked,
-                excludes,
-                self.hands_boundary(),
-                None,
-            ),
-        };
+        let reading = read_tree_with_excludes_under_pinned(
+            &self.repo,
+            untracked,
+            excludes,
+            self.hands_boundary(),
+            self.span_pin(),
+        );
         dirty_reading(reading)
     }
 
@@ -683,21 +672,12 @@ pub(super) fn candidate_reading(
 
 impl Engine {
     /// The live candidate read through the active span's arm-time checkout
-    /// pin: a refused arm or a replaced entry fails closed instead of reading
-    /// a fresh `.git`.
+    /// pin: a replaced entry fails closed instead of reading a fresh `.git`.
     pub(in crate::engine) fn live_candidate_reading(
         &self,
         excludes: &[String],
     ) -> CandidateReading {
-        match self.span_pin() {
-            SpanPinRef::Refused => CandidateReading::Unreadable,
-            SpanPinRef::Pinned(pinned) => {
-                candidate_reading(&self.repo, excludes, self.hands_boundary(), Some(pinned))
-            }
-            SpanPinRef::Unchecked(_) => {
-                candidate_reading(&self.repo, excludes, self.hands_boundary(), None)
-            }
-        }
+        candidate_reading(&self.repo, excludes, self.hands_boundary(), self.span_pin())
     }
 }
 

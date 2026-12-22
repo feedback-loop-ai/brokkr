@@ -61,10 +61,15 @@ required `<box worktree>/.git`, and ordinary layouts — large LFS objects and
    diagnostic names a path Git could not expand; 9 a Git-reported
    destination the manifest does not record; 10 an unanswered question or an
    unreadable, non-regular or bounded input, including an invalid index and
-   an over-budget convergence; and 11 a budget overflow. Decision 0164's
-   build and arm refusals stay distinct: a primary `commondir`, a symlinked
-   pinned leaf, an operated `objects`/`refs` link no mount shows, an
-   alternate directory no mount shows, and `extensions.worktreeConfig`
+   an over-budget convergence; and 11 a budget overflow. Beside them, a
+   walked directory Git may search but Brokkr cannot list (mode 0111) refuses
+   the arm with its typed I/O cause, since Git reaches a repository inside it
+   by an index path alone. The close names such a directory as one that no
+   longer qualifies or, where it is new, as a refused shape. A directory
+   closed to search (mode 0000) is skipped, as Git cannot enter it. Decision
+   0164's build and arm refusals stay distinct: a primary `commondir`, a
+   symlinked pinned leaf, an operated `objects`/`refs` link no mount shows,
+   an alternate directory no mount shows, and `extensions.worktreeConfig`
    judged on every repository the arm records and on the operated host
    common `config` at every build.
 5. **What lies outside the class.** (1) What a configured command line or a

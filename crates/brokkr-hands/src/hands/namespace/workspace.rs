@@ -305,39 +305,6 @@ impl Workspace<'_> {
     }
 }
 
-/// Ruling 6: the git directory. A `git worktree`'s lives outside the
-/// worktree and is bound so git works at all; either way its `.git` entry is
-/// a mountpoint, its `hooks` are an empty tmpfs, its `config` is read-only,
-/// and its direction paths (`info`, `commondir`, `config.worktree`,
-/// `worktrees/**`, `modules/**/config`) are read-only self binds with their
-/// parent chains self-bound, so a boxed command cannot rename, replace or
-/// rewrite `.git` or a direction entry. That is what the box prevents. Git
-/// still needs the rest of `.git` writable for its lock/rename protocol, so
-/// the box does not claim nothing a boxed command writes there can matter:
-/// a new or changed direction file under `.git` (for example a created
-/// `commondir`, `config.worktree`, `hooks/*`, `info/*` or a nested worktree
-/// administration file) is caught at close by the arm-time direction
-/// manifest, which parks naming the path for the operator to delete before
-/// running Git (`GitPinError::DirectionChanged`, `GitPinError::NearerGit`).
-/// The per-worktree directory lies under the shared one for a linked
-/// worktree, so binding the common directory covers both.
-///
-/// For linked Git worktrees, decision 0138 ruling 7 (closing #851) closes
-/// the shared-common-directory write set via [`git_private`]: the seat gets
-/// a private common directory and isolated `worktrees/<name>/` copy while
-/// the shared repository's `objects/` is mounted read-only and sibling
-/// worktrees, shared refs, and shared config remain unreachable. The
-/// fallback path below serves primary checkouts (whose `.git` sits inside
-/// the worktree) and non-linked layouts (primary subdirectories, submodules,
-/// and `--separate-git-dir` checkouts).
-///
-/// U8a2c: both directories are the sealed reach's, never Git's answer now;
-/// one inside the worktree is where the box sees the worktree. U8k: the
-/// `config` is mounted from a handle opened beneath the common directory's
-/// own, and one inside the worktree is held to the very directory sealed
-/// ([`Sealed::retained`]), so the protection lands on the directory the
-/// box retains, or the box refuses; the `hooks` tmpfs is made inside the
-/// box, on that directory as the box mounts it.
 fn real_directory_without_symlinks(path: &Path) -> bool {
     let mut at = PathBuf::new();
     for component in path.components() {
@@ -382,6 +349,39 @@ fn git(
     git_checked(namespace, protected, sealed, workdir)
 }
 
+/// Ruling 6: the git directory. A `git worktree`'s lives outside the
+/// worktree and is bound so git works at all; either way its `.git` entry is
+/// a mountpoint, its `hooks` are an empty tmpfs, its `config` is read-only,
+/// and its direction paths (`info`, `commondir`, `config.worktree`,
+/// `worktrees/**`, `modules/**/config`) are read-only self binds with their
+/// parent chains self-bound, so a boxed command cannot rename, replace or
+/// rewrite `.git` or a direction entry. That is what the box prevents. Git
+/// still needs the rest of `.git` writable for its lock/rename protocol, so
+/// the box does not claim nothing a boxed command writes there can matter:
+/// a new or changed direction file under `.git` (for example a created
+/// `commondir`, `config.worktree`, `hooks/*`, `info/*` or a nested worktree
+/// administration file) is caught at close by the arm-time direction
+/// manifest, which parks naming the path for the operator to delete before
+/// running Git (`GitPinError::DirectionChanged`, `GitPinError::NearerGit`).
+/// The per-worktree directory lies under the shared one for a linked
+/// worktree, so binding the common directory covers both.
+///
+/// For linked Git worktrees, decision 0138 ruling 7 (closing #851) closes
+/// the shared-common-directory write set via [`git_private`]: the seat gets
+/// a private common directory and isolated `worktrees/<name>/` copy while
+/// the shared repository's `objects/` is mounted read-only and sibling
+/// worktrees, shared refs, and shared config remain unreachable. The
+/// fallback path below serves primary checkouts (whose `.git` sits inside
+/// the worktree) and non-linked layouts (primary subdirectories, submodules,
+/// and `--separate-git-dir` checkouts).
+///
+/// U8a2c: both directories are the sealed reach's, never Git's answer now;
+/// one inside the worktree is where the box sees the worktree. U8k: the
+/// `config` is mounted from a handle opened beneath the common directory's
+/// own, and one inside the worktree is held to the very directory sealed
+/// ([`Sealed::retained`]), so the protection lands on the directory the
+/// box retains, or the box refuses; the `hooks` tmpfs is made inside the
+/// box, on that directory as the box mounts it.
 fn git_checked(
     namespace: &mut Namespace,
     protected: &mut evidence::Protected,

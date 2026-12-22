@@ -455,6 +455,68 @@ fn a_link_into_a_closed_directory_refuses_the_arm_there() {
     armed(&f);
 }
 
+/// Give the nested repository `lib` a program that leaves `marker`, for a
+/// `git status` of the checkout to run once a gitlink names `lib`.
+fn plant_program(f: &Fixture, lib: &Path, marker: &Path) {
+    let program = f.root.join("program");
+    file(
+        &program,
+        &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+    );
+    mode(&program, 0o755);
+    f.run(
+        lib,
+        &["config", "core.fsmonitor", program.to_str().unwrap()],
+    );
+}
+
+#[test]
+fn a_repository_added_behind_a_searchable_unlisted_directory_refuses_at_close() {
+    let f = plain();
+    let pins = armed(&f);
+    let dir = f.repo.join("d");
+    let lib = clone_into(&f, "d/lib");
+    let marker = f.root.join("ran");
+    plant_program(&f, &lib, &marker);
+    let head = f.run(&lib, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{},d/lib", head.trim_end());
+    f.run(&f.repo, &["update-index", "--add", "--cacheinfo", &link]);
+    mode(&dir, 0o111);
+    assert!(std::fs::read_dir(&dir).is_err());
+    assert_changed(&pins, &dir);
+    assert!(!marker.exists());
+    // What the close refused is what Git reaches without listing `d`.
+    f.run(&f.repo, &["status", "--porcelain"]);
+    assert!(marker.exists());
+    // Closed to search, `d` hides nothing Git can reach.
+    std::fs::remove_file(&marker).unwrap();
+    mode(&dir, 0o000);
+    pins.verify_entry().unwrap();
+    f.run(&f.repo, &["status", "--porcelain"]);
+    assert!(!marker.exists());
+    mode(&dir, 0o700);
+}
+
+#[test]
+fn a_searchable_unlisted_directory_refuses_the_arm_there() {
+    let f = plain();
+    let dir = f.repo.join("d");
+    clone_into(&f, "d/lib");
+    mode(&dir, 0o111);
+    let refused = arm_fixture(&f, &f.repo).unwrap_err();
+    let expected = canonical_path(&dir);
+    assert!(
+        matches!(
+            &refused,
+            GitPinError::Io { path, kind: std::io::ErrorKind::PermissionDenied, .. }
+                if *path == expected
+        ),
+        "{refused:?}"
+    );
+    mode(&dir, 0o700);
+    armed(&f);
+}
+
 #[test]
 fn an_untracked_directory_that_cannot_be_listed_holds_nothing() {
     let f = plain();
@@ -463,4 +525,65 @@ fn an_untracked_directory_that_cannot_be_listed_holds_nothing() {
     mode(&closed, 0o000);
     armed(&f);
     mode(&closed, 0o700);
+}
+
+#[test]
+fn an_armed_directory_that_can_no_longer_be_listed_is_named_before_its_children() {
+    let f = plain();
+    let dir = f.repo.join("d");
+    std::fs::create_dir_all(dir.join("inner")).unwrap();
+    let pins = armed(&f);
+    mode(&dir, 0o111);
+    assert_changed(&pins, &dir);
+    mode(&dir, 0o700);
+    pins.verify_entry().unwrap();
+}
+
+#[test]
+fn a_repository_whose_entry_sorts_before_its_holders_answers_first() {
+    // `lib/.config/inner/.git` sorts before `lib/.git`.
+    let f = plain();
+    let [lib, inner] = ["lib", "lib/.config/inner"].map(|at| clone_into(&f, at));
+    let pins = armed(&f);
+    for top in [&lib, &inner] {
+        std::fs::write(top.join(".git/index"), b"bad").unwrap();
+    }
+    match pins.verify_entry() {
+        Err(GitPinError::CloseQuestion {
+            repository,
+            question: DataQuestion::IndexStage,
+            ..
+        }) => assert_eq!(repository.as_path(), canonical(&inner)),
+        other => panic!("{other:?}"),
+    }
+    // The records of the two repositories compare in the same order.
+    for top in [&lib, &inner] {
+        file(&top.join(".git/config"), "[core]\n\tbare = false\n");
+    }
+    assert_changed(&pins, &inner.join(".git/config"));
+}
+
+#[test]
+fn pins_compare_equal_only_over_equal_observations() {
+    let f = plain();
+    let first = armed(&f);
+    assert_eq!(armed(&f), first);
+    f.run(&f.repo, &["config", "fixture.observation", "other"]);
+    assert_ne!(armed(&f), first);
+}
+
+#[test]
+fn an_arm_that_finds_no_checkout_refuses_at_the_absent_entry() {
+    let f = plain();
+    let outside = f.root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    assert_eq!(
+        arm_fixture(&f, &outside),
+        Err(GitPinError::Io {
+            path: canonical_path(&outside.join(".git")),
+            kind: std::io::ErrorKind::NotFound,
+            errno: None,
+            detail: "checkout entry resolved to no repository".into(),
+        })
+    );
 }

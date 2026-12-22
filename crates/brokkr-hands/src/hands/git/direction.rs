@@ -15,8 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::config_record;
-use super::route::{destination, read_small_file, CanonicalPath, NextStepFile};
-
+use super::route::{canonical_entry, destination, read_small_file, CanonicalPath, NextStepFile};
 use super::{ArmRefusal, GitEnvironment, GitPinError, GitPinTrust};
 use budget::BudgetOwner;
 use observe::{ContentRoot, Observer, Place, PruneCandidate, RegionArm};
@@ -39,6 +38,7 @@ struct WorktreeWatch {
     git: GitEnvironment,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct DirectionManifest {
     entries: BTreeMap<PathBuf, ArmedEntry>,
     budgets: budget::Budgets,
@@ -57,40 +57,6 @@ pub(super) struct DirectionManifest {
     destinations: report::Destinations,
 }
 
-impl Clone for DirectionManifest {
-    fn clone(&self) -> Self {
-        Self {
-            entries: self.entries.clone(),
-            budgets: self.budgets.clone(),
-            content_roots: self.content_roots.clone(),
-            worktree: self.worktree.clone(),
-            regions: self.regions.clone(),
-            scope: self.scope.clone(),
-            nested_entries: self.nested_entries.clone(),
-            gitlinks: self.gitlinks.clone(),
-            prune: self.prune.clone(),
-            git_roots: self.git_roots.clone(),
-            reaches: self.reaches.clone(),
-            #[cfg(test)]
-            git_report: self.git_report.clone(),
-            #[cfg(test)]
-            destinations: self.destinations.clone(),
-        }
-    }
-}
-
-impl PartialEq for DirectionManifest {
-    fn eq(&self, other: &Self) -> bool {
-        self.entries.len() == other.entries.len()
-            && self.worktree == other.worktree
-            && self.regions == other.regions
-            && self.scope == other.scope
-            && self.gitlinks == other.gitlinks
-    }
-}
-
-impl Eq for DirectionManifest {}
-
 impl std::fmt::Debug for DirectionManifest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DirectionManifest")
@@ -98,12 +64,6 @@ impl std::fmt::Debug for DirectionManifest {
             .field("roots", &self.content_roots.len())
             .finish()
     }
-}
-
-fn canonical_or(path: &Path) -> PathBuf {
-    CanonicalPath::of(path)
-        .map(CanonicalPath::into_path)
-        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn refusal_path(path: &Path) -> Result<CanonicalPath, GitPinError> {
@@ -119,8 +79,8 @@ struct PinPaths {
 
 impl PinPaths {
     fn new(git_dir: &Path, common_dir: &Path, top: Option<PathBuf>) -> Self {
-        let git = canonical_or(git_dir);
-        let common = canonical_or(common_dir);
+        let git = canonical_entry(git_dir);
+        let common = canonical_entry(common_dir);
         let repo_owner = BudgetOwner::Repository(top.clone().unwrap_or_else(|| git.clone()));
         Self {
             git,
@@ -182,11 +142,13 @@ fn start_git_root(
     )
 }
 
-fn start_nested_roots(observer: &mut Observer<'_>) -> Result<(), GitPinError> {
-    let extra = observer.extra_nested_dirs.clone();
-    for (git_dir, common_dir, order) in extra {
-        start_git_root(observer, &git_dir, order)?;
-        start_git_root(observer, &common_dir, order)?;
+fn start_nested_roots(
+    observer: &mut Observer<'_>,
+    regions: &[RegionArm],
+) -> Result<(), GitPinError> {
+    for region in regions.iter().skip(1) {
+        start_git_root(observer, &region.git_dir, region.order)?;
+        start_git_root(observer, &region.common_dir, region.order)?;
     }
     Ok(())
 }
@@ -199,7 +161,7 @@ fn observe_test_roots(
     let mut observer = Observer::new(Some(read_meta));
     let mut kept = Vec::new();
     for (index, root) in roots.iter().enumerate() {
-        let canonical = canonical_or(root);
+        let canonical = canonical_entry(root);
         if kept.contains(&canonical) {
             continue;
         }
@@ -358,7 +320,7 @@ fn prune_candidates(roots: &[&Path]) -> Vec<PruneCandidate> {
         };
         let mut children = Vec::new();
         for child in read.flatten() {
-            let admin = canonical_or(&child.path());
+            let admin = canonical_entry(&child.path());
             let locked = std::fs::symlink_metadata(admin.join("locked")).is_ok();
             let gitdir = admin.join("gitdir");
             let target_missing = prune_target_missing(&gitdir);
@@ -467,7 +429,7 @@ impl DirectionManifest {
         observed: &super::env::ObservedEnv<'_>,
         discovery: &super::ask::DiscoveryAnswers,
     ) -> Result<Self, GitPinError> {
-        let top = worktree.map(canonical_or);
+        let top = worktree.map(canonical_entry);
         let step2 = check_operated_step2(
             git,
             trust,
@@ -482,7 +444,7 @@ impl DirectionManifest {
         start_git_root(&mut observer, &paths.common, 0)?;
         let (regions, scope, nested_entries, gitlinks) =
             walk_worktree(&mut observer, &paths, git, trust)?;
-        start_nested_roots(&mut observer)?;
+        start_nested_roots(&mut observer, &regions)?;
         let modules = held_modules(&observer, &regions);
         let entry = paths.top.clone().unwrap_or_else(|| paths.git.clone());
         let seeds = region_seeds(&regions);

@@ -5,19 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use super::super::route::{CanonicalPath, NextStepFile};
-use super::super::{GitPinError, GitPinTrust, GitPins};
+use super::super::route::{canonical_entry, NextStepFile};
+use super::super::GitPinError;
 use super::budget::Budgets;
-use super::observe::Observer;
+use super::observe::{search_failure, Observer};
 use super::record::{Barred, Record};
 use super::walk::{self, WalkContext};
 use super::DirectionManifest;
-
-fn canonical_or(path: &Path) -> PathBuf {
-    CanonicalPath::of(path)
-        .map(CanonicalPath::into_path)
-        .unwrap_or_else(|_| path.to_path_buf())
-}
 
 fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
@@ -34,9 +28,7 @@ fn is_regular(path: &Path) -> bool {
 fn still_barred(path: &Path, barred: Barred) -> bool {
     match barred {
         Barred::Directory => {
-            is_real_dir(path)
-                && std::fs::symlink_metadata(path.join("."))
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+            is_real_dir(path) && search_failure(path) == Some(std::io::ErrorKind::PermissionDenied)
         }
         Barred::File => {
             is_regular(path)
@@ -205,7 +197,7 @@ fn gitfile_points_to(target: &Path, admin: &Path) -> bool {
     let Some(spelled) = super::super::route::gitfile_target(target, &bytes) else {
         return false;
     };
-    canonical_or(&spelled) == canonical_or(admin)
+    canonical_entry(&spelled) == canonical_entry(admin)
 }
 
 /// The path an administration directory's back-pointer names, where the
@@ -223,13 +215,14 @@ fn back_pointer(file: &Path, rule: NextStepFile) -> Option<PathBuf> {
 /// `common` that lies outside the checkout and points back to it.
 fn valid_external_worktree(manifest: &DirectionManifest, common: &Path, admin: &Path) -> bool {
     let named = back_pointer(&admin.join("commondir"), NextStepFile::Commondir);
-    if !is_real_dir(admin) || named.map(|named| canonical_or(&named)).as_deref() != Some(common) {
+    if !is_real_dir(admin) || named.map(|named| canonical_entry(&named)).as_deref() != Some(common)
+    {
         return false;
     }
     let Some(target) = back_pointer(&admin.join("gitdir"), NextStepFile::AdminGitdir) else {
         return false;
     };
-    let target_canonical = canonical_or(&target);
+    let target_canonical = canonical_entry(&target);
     if let Some(watch) = &manifest.worktree {
         if target_canonical.starts_with(&watch.worktree)
             || target_canonical.starts_with(&watch.git_dir)
@@ -420,6 +413,7 @@ fn first_refused_shape(
         .aliases
         .iter()
         .chain(walked.bares.iter())
+        .chain(walked.unlisted.iter())
         .cloned()
         .chain(escaping)
         .min()
@@ -439,7 +433,7 @@ fn first_walk_addition(manifest: &DirectionManifest, walked: &walk::ScopeWalk) -
         .filter(|link| {
             manifest
                 .nested_entries
-                .contains(&canonical_or(&link.join(".git")))
+                .contains(&canonical_entry(&link.join(".git")))
         })
         .cloned();
     new_nested.chain(changed_links).min()
@@ -453,7 +447,7 @@ pub(super) fn verify(manifest: &DirectionManifest) -> Result<(), GitPinError> {
         return Ok(());
     };
     let answers = walk::close_region_answers(&ctx, &manifest.regions)?;
-    let walked = walk::walk_close(&ctx, &manifest.regions, &answers);
+    let walked = walk::walk_close(&ctx, &manifest.regions, &answers)?;
     // Step 5: lost scope eligibility; scope-only removals are allowed.
     if let Some(path) = first_lost_scope(manifest, &walked) {
         return Err(GitPinError::DirectionChanged { path });
@@ -466,7 +460,5 @@ pub(super) fn verify(manifest: &DirectionManifest) -> Result<(), GitPinError> {
     if let Some(path) = first_walk_addition(manifest, &walked) {
         return Err(GitPinError::DirectionChanged { path });
     }
-    let _ = GitPins::from_dirs;
-    let _ = GitPinTrust::Namespace;
     Ok(())
 }

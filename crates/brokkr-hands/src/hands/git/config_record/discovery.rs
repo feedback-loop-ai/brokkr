@@ -10,15 +10,17 @@ use super::super::ask::{Routes, Step2Answers};
 use super::super::direction::budget::{BudgetOwner, Budgets};
 use super::super::env::ObservedEnv;
 use super::super::refusal::{RouteCause, RouteOrigin, RouteRefusal};
-use super::super::route::{resolve, CanonicalPath, NextStepFile, Resolution, SpelledPath, Step};
+use super::super::route::{
+    canonical_entry, resolve, CanonicalPath, NextStepFile, Resolution, SpelledPath, Step,
+};
 use super::super::{GitEnvironment, GitPinError, GitPinTrust};
 use super::command::command_scope_keys;
 use super::judgement::extension_enabled;
 use super::locations::{expand_value, global_locations, system_location};
 use super::pending::PendingBudget;
 use super::{
-    canonical_or, is_hooks_key, is_include_key, is_template_key, is_worktree_key, ConfigPlan,
-    ConfigReader, ConfigRoute, ExternalDir, ExternalKind, RegionSeed,
+    is_hooks_key, is_include_key, is_template_key, is_worktree_key, ConfigPlan, ConfigReader,
+    ConfigRoute, ExternalDir, ExternalKind, RegionSeed,
 };
 
 struct Node {
@@ -504,7 +506,7 @@ impl<'a> Discovery<'a> {
             self.unsupported(spelling, RouteCause::RelativeTemplate)?;
             return Ok(());
         }
-        let canonical = canonical_or(&template);
+        let canonical = canonical_entry(&template);
         self.plan.external_dirs.push(ExternalDir {
             spelling: template.clone(),
             route_owner: BudgetOwner::SharedConfig,
@@ -575,11 +577,11 @@ impl<'a> Discovery<'a> {
             }
             let (phase, repository) = self.owner_place(&owner);
             let is_other_own_config = self.regions.iter().any(|region| {
-                region.order != 0 && canonical == canonical_or(&region.common_dir.join("config"))
+                region.order != 0 && canonical == canonical_entry(&region.common_dir.join("config"))
             }) || self
                 .held
                 .iter()
-                .any(|module| canonical == canonical_or(&module.join("config")));
+                .any(|module| canonical == canonical_entry(&module.join("config")));
             if is_other_own_config && extension_enabled(&entries) {
                 self.plan.worktree_enabled.push(canonical.clone());
             }
@@ -648,8 +650,8 @@ impl<'a> Discovery<'a> {
         let Some(region) = self.regions.iter().find(|region| &region.top == top) else {
             return Ok(());
         };
-        let own_config = canonical_or(&region.common_dir.join("config"));
-        let own_git_config = canonical_or(
+        let own_config = canonical_entry(&region.common_dir.join("config"));
+        let own_git_config = canonical_entry(
             &CanonicalPath::of(&region.git_dir)
                 .map(CanonicalPath::into_path)
                 .unwrap_or_else(|_| region.git_dir.clone())
@@ -748,7 +750,7 @@ pub(in crate::hands::git) fn discover(
         }
     }
     for module in held {
-        let canonical = canonical_or(module);
+        let canonical = canonical_entry(module);
         discovery.enqueue(module.join("config"), ConfigReader::Held(canonical.clone()))?;
         let worktree = module.join("config.worktree");
         if worktree.try_exists().unwrap_or(false) {

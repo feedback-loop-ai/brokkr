@@ -21,8 +21,7 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
 use brokkr_core::EventEnvelope;
 use brokkr_hands::hands::{
-    expected_checkout, CheckoutDiscovery, GitEnvironment, GitPinError, GitScope, NoRepository,
-    SeatGitStore, SnapshotError,
+    CanonicalPath, GitEnvironment, GitPinError, GitScope, SeatGitStore, SnapshotError,
 };
 
 use crate::container::ReadOnlyStart;
@@ -30,8 +29,7 @@ use crate::container::ReadOnlyStart;
 use super::dispatch::Dispatch;
 use super::sequence::StepAt;
 use super::worktree::{
-    arm_checkout_pin_in, git_head_pinned_trust, git_head_scoped, missing_checkout, GitTrust,
-    PinnedCheckout,
+    arm_checkout_pin_in, git_head_pinned_trust, git_head_scoped, GitTrust, PinnedCheckout,
 };
 use super::{Engine, EngineError};
 use crate::bundle::{ExecutableBody, SeatClass};
@@ -182,13 +180,13 @@ pub(super) struct Spans {
     step_pin: Option<SpanPin>,
 }
 
-/// The arm-time checkout pin of a span: pinned, explicitly unchecked where no
-/// repository exists, or refused with its typed cause.
+/// The arm-time checkout pin of a span: pinned, or explicitly unchecked where
+/// no repository exists. A refused arm leaves no pin; [`RefusedArm`] carries
+/// its cause to the one failing exit.
 #[derive(Debug)]
 enum SpanPin {
     Pinned(Box<PinnedCheckout>),
-    Unchecked(NoRepository),
-    Refused(RefusedArm),
+    Unchecked,
 }
 
 /// One typed arm refusal kept for the one failing exit (design DD11).
@@ -198,14 +196,6 @@ pub(super) struct RefusedArm {
 }
 
 impl RefusedArm {
-    fn new(error: GitPinError) -> Self {
-        Self { error }
-    }
-
-    pub(super) fn error(&self) -> &GitPinError {
-        &self.error
-    }
-
     pub(super) fn into_error(self) -> GitPinError {
         self.error
     }
@@ -228,14 +218,6 @@ impl<T> ArmedSpan<T> {
 
     /// Consume the one-time permit at its body launch.
     pub(super) fn consume(self) {}
-}
-
-/// A borrowed view of the active span's arm-time checkout pin.
-#[derive(Debug, Clone, Copy)]
-pub(in crate::engine) enum SpanPinRef<'a> {
-    Unchecked(NoRepository),
-    Pinned(&'a PinnedCheckout),
-    Refused,
 }
 
 /// Which span a head check closes.
@@ -353,61 +335,63 @@ pub(super) enum ObservationStage {
     Close,
 }
 
+impl ObservationStage {
+    fn budget(self, path: &Path) -> serde_json::Value {
+        match self {
+            Self::Arm => tree::encode_arm_budget(path),
+            Self::Close => tree::encode_direction_manifest_too_large(path),
+        }
+    }
+
+    fn index_precondition(self, path: &CanonicalPath) -> serde_json::Value {
+        match self {
+            Self::Arm => tree::encode_arm_precondition(path),
+            Self::Close => tree::encode_non_regular_index(path),
+        }
+    }
+
+    fn io(self, path: &CanonicalPath, errno: Option<i32>) -> serde_json::Value {
+        match self {
+            Self::Arm => tree::encode_arm_resolution(path, errno),
+            Self::Close => tree::tree_unreadable_value(tree::Unreadable::End),
+        }
+    }
+}
+
+/// The one projection of a pin error to its typed evidence. Only a budget, the
+/// index precondition and an I/O failure read differently at each stage.
 fn pin_error_evidence_value(error: GitPinError, stage: ObservationStage) -> serde_json::Value {
-    use brokkr_hands::hands::{Decision0164Kind, RefusalKind};
-    match stage {
-        ObservationStage::Arm => match error {
-            GitPinError::Arm(refusal) => tree::encode_arm_refused(&refusal),
-            GitPinError::PrimaryCommonDir { path } => {
-                tree::encode_arm_decision(&path, Decision0164Kind::PrimaryCommonDir.name())
-            }
-            GitPinError::WorktreeConfigEnabled { path } => {
-                tree::encode_arm_decision(&path, Decision0164Kind::WorktreeConfigEnabled.name())
-            }
-            GitPinError::UnresolvableEntry { path, .. } => {
-                tree::encode_arm_decision(&path, Decision0164Kind::UnresolvableEntry.name())
-            }
-            GitPinError::NonRegularIndex { path } => tree::encode_arm_precondition(&path),
-            GitPinError::DirectionManifestTooLarge { path, .. }
-            | GitPinError::DirectionEntryTooLarge { path, .. }
-            | GitPinError::DirectionManifestBytesTooLarge { path, .. } => {
-                tree::encode_arm_budget(&path)
-            }
-            GitPinError::Io { path, errno, .. } => tree::encode_arm_resolution(&path, errno),
-            other => {
-                debug_assert!(matches!(other.refusal_kind(), RefusalKind::Unnumbered));
-                pin_error_evidence_value(other, ObservationStage::Close)
-            }
-        },
-        ObservationStage::Close => match error {
-            GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
-            GitPinError::DirectionChanged { path } => tree::encode_direction_changed(&path),
-            GitPinError::NearerGit { path } => tree::encode_nearer_git(&path),
-            GitPinError::DirectionManifestTooLarge { path, .. }
-            | GitPinError::DirectionEntryTooLarge { path, .. }
-            | GitPinError::DirectionManifestBytesTooLarge { path, .. } => {
-                tree::encode_direction_manifest_too_large(&path)
-            }
-            GitPinError::CloseQuestion {
-                repository,
-                question,
-                cause,
-                diagnostic,
-            } => tree::encode_close_question(
-                repository.as_path(),
-                question,
-                &cause,
-                diagnostic.as_deref(),
-            ),
-            GitPinError::NonRegularIndex { path } => tree::encode_non_regular_index(&path),
-            GitPinError::Io { .. } => tree::tree_unreadable_value(tree::Unreadable::End),
-            other => match other.refusal_kind() {
-                RefusalKind::Decision0164(_) | RefusalKind::Numbered(_) => {
-                    pin_error_evidence_value(other, ObservationStage::Arm)
-                }
-                RefusalKind::Unnumbered => tree::tree_unreadable_value(tree::Unreadable::End),
-            },
-        },
+    use brokkr_hands::hands::Decision0164Kind;
+    match error {
+        GitPinError::Arm(refusal) => tree::encode_arm_refused(&refusal),
+        GitPinError::PrimaryCommonDir { path } => {
+            tree::encode_arm_decision(&path, Decision0164Kind::PrimaryCommonDir.name())
+        }
+        GitPinError::WorktreeConfigEnabled { path } => {
+            tree::encode_arm_decision(&path, Decision0164Kind::WorktreeConfigEnabled.name())
+        }
+        GitPinError::UnresolvableEntry { path, .. } => {
+            tree::encode_arm_decision(&path, Decision0164Kind::UnresolvableEntry.name())
+        }
+        GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
+        GitPinError::DirectionChanged { path } => tree::encode_direction_changed(&path),
+        GitPinError::NearerGit { path } => tree::encode_nearer_git(&path),
+        GitPinError::CloseQuestion {
+            repository,
+            question,
+            cause,
+            diagnostic,
+        } => tree::encode_close_question(
+            repository.as_path(),
+            question,
+            &cause,
+            diagnostic.as_deref(),
+        ),
+        GitPinError::DirectionManifestTooLarge { path, .. }
+        | GitPinError::DirectionEntryTooLarge { path, .. }
+        | GitPinError::DirectionManifestBytesTooLarge { path, .. } => stage.budget(&path),
+        GitPinError::NonRegularIndex { path } => stage.index_precondition(&path),
+        GitPinError::Io { path, errno, .. } => stage.io(&path, errno),
     }
 }
 
@@ -452,22 +436,18 @@ impl Engine {
     }
 
     /// Read the host repository's HEAD through the active span's arm-time
-    /// checkout pin, refusing when the span's arm was refused.
+    /// checkout pin, or unpinned where the span met no repository.
     pub(in crate::engine) fn host_head(&self) -> Option<String> {
         match &self.heads {
             HeadReads::Git { .. } => match self.span_pin() {
-                SpanPinRef::Refused => None,
-                SpanPinRef::Pinned(pinned) => match &self.trees {
+                Some(pinned) => match &self.trees {
                     TreeReads::Git { trust, .. } => {
                         git_head_pinned_trust(&self.repo, *trust, pinned)
                     }
                     #[cfg(test)]
                     TreeReads::Scripted(_) => None,
                 },
-                SpanPinRef::Unchecked(reason) => {
-                    let _: NoRepository = reason;
-                    self.heads.read(&self.repo)
-                }
+                None => self.heads.read(&self.repo),
             },
             #[cfg(test)]
             HeadReads::Scripted(_) => self.heads.read(&self.repo),
@@ -489,9 +469,8 @@ impl Engine {
     pub(in crate::engine) fn host_tree(&self) -> Option<tree::Snapshot> {
         match &self.trees {
             TreeReads::Git { trust, .. } => match self.span_pin() {
-                SpanPinRef::Pinned(pinned) => tree::read_pinned(&self.repo, *trust, pinned),
-                SpanPinRef::Refused => None,
-                SpanPinRef::Unchecked(_) => tree::read(&self.repo, *trust),
+                Some(pinned) => tree::read_pinned(&self.repo, *trust, pinned),
+                None => tree::read(&self.repo, *trust),
             },
             #[cfg(test)]
             TreeReads::Scripted(read) => read(&self.repo),
@@ -535,42 +514,32 @@ impl Engine {
 
     /// The arm-time checkout pin for the span about to start, armed for
     /// every span so a close-time reader can refuse a replaced `.git`; a
-    /// repository entry that exists but cannot be pinned arms as refused so
-    /// a later swap cannot close unchecked.
-    fn arm_span_checkout(&self) -> SpanPin {
+    /// repository entry that exists but cannot be pinned refuses, so a later
+    /// swap cannot close unchecked.
+    fn arm_span_checkout(&self) -> Result<SpanPin, RefusedArm> {
         match &self.trees {
-            TreeReads::Git { trust, git } => match expected_checkout(&self.repo) {
-                Err(error) => SpanPin::Refused(RefusedArm::new(error)),
-                Ok(CheckoutDiscovery::NoRepository(reason)) => SpanPin::Unchecked(reason),
-                Ok(CheckoutDiscovery::Found { .. }) => {
-                    match arm_checkout_pin_in(&self.repo, *trust, git) {
-                        Ok(Some(pinned)) => SpanPin::Pinned(Box::new(pinned)),
-                        Ok(None) => SpanPin::Refused(RefusedArm::new(missing_checkout(&self.repo))),
-                        Err(error) => SpanPin::Refused(RefusedArm::new(error)),
-                    }
-                }
+            TreeReads::Git { trust, git } => match arm_checkout_pin_in(&self.repo, *trust, git) {
+                Ok(Some(pinned)) => Ok(SpanPin::Pinned(Box::new(pinned))),
+                Ok(None) => Ok(SpanPin::Unchecked),
+                Err(error) => Err(RefusedArm { error }),
             },
             #[cfg(test)]
-            TreeReads::Scripted(_) => SpanPin::Unchecked(NoRepository::NoRepositoryInAncestors),
+            TreeReads::Scripted(_) => Ok(SpanPin::Unchecked),
         }
     }
 
     /// The active span's arm-time checkout pin, for every close-time reader
-    /// to route through.
-    pub(in crate::engine) fn span_pin(&self) -> SpanPinRef<'_> {
-        match self.spans.active_pin() {
-            None => SpanPinRef::Unchecked(NoRepository::NoRepositoryInAncestors),
-            Some(SpanPin::Pinned(pinned)) => SpanPinRef::Pinned(pinned.as_ref()),
-            Some(SpanPin::Refused(_)) => SpanPinRef::Refused,
-            Some(SpanPin::Unchecked(reason)) => {
-                let _ = reason;
-                SpanPinRef::Unchecked(*reason)
-            }
+    /// to route through; none where no span is armed or the span met no
+    /// repository.
+    pub(in crate::engine) fn span_pin(&self) -> Option<&PinnedCheckout> {
+        match self.spans.active_pin()? {
+            SpanPin::Pinned(pinned) => Some(pinned),
+            SpanPin::Unchecked => None,
         }
     }
 
     /// Run the DD6 close check at the first return from settled work to a
-    /// host read: a refused pin settles one indeterminate event with its
+    /// host read: a changed pin settles one indeterminate event with its
     /// typed close evidence and returns false so no host read follows
     /// (design DD11).
     pub(super) fn check_close_before_host(
@@ -578,12 +547,7 @@ impl Engine {
         effect_id: &str,
         attempt_id: &str,
     ) -> Result<bool, EngineError> {
-        let error = match self.spans.active_pin() {
-            Some(SpanPin::Pinned(pinned)) => pinned.verify_entry().err(),
-            Some(SpanPin::Refused(arm)) => Some(arm.error().clone()),
-            Some(SpanPin::Unchecked(_)) | None => None,
-        };
-        let Some(error) = error else {
+        let Some(error) = self.span_pin().and_then(|pin| pin.verify_entry().err()) else {
             return Ok(true);
         };
         let reason = pin_error_evidence(error, ObservationStage::Close);
@@ -593,12 +557,9 @@ impl Engine {
 
     /// The active span's arm-time checkout pin cloned for a panel span's
     /// open or close read (design DD11, DD6); none where no repository is
-    /// pinned or the pin is not pinned.
+    /// pinned.
     pub(super) fn active_checkout_pin(&self) -> Option<PinnedCheckout> {
-        match self.spans.active_pin() {
-            Some(SpanPin::Pinned(pinned)) => Some(pinned.as_ref().clone()),
-            Some(SpanPin::Unchecked(_)) | Some(SpanPin::Refused(_)) | None => None,
-        }
+        self.span_pin().cloned()
     }
 
     fn read_gate_start(&self) -> GateStart {
@@ -669,17 +630,6 @@ impl Engine {
         self.spans.effect.container_ro = Some(self.read_container_ro_start());
     }
 
-    /// Take a refused slot out for the one failing exit (design DD11).
-    fn take_slot_refusal(slot: &mut Option<SpanPin>) -> Option<RefusedArm> {
-        if matches!(slot, Some(SpanPin::Refused(_))) {
-            return match slot.take() {
-                Some(SpanPin::Refused(arm)) => Some(arm),
-                _ => None,
-            };
-        }
-        None
-    }
-
     /// Begin an effect: every earlier observation is spent, the effect's
     /// slot is installed before any gate or container read, and a private
     /// permit is issued only for a successful arm.
@@ -690,13 +640,10 @@ impl Engine {
         container_ro: bool,
     ) -> Result<ArmedSpan<Dispatch<'a>>, RefusedArm> {
         self.spans = Spans {
-            effect_pin: Some(self.arm_span_checkout()),
             protected,
             ..Spans::default()
         };
-        if let Some(refused) = Self::take_slot_refusal(&mut self.spans.effect_pin) {
-            return Err(refused);
-        }
+        self.spans.effect_pin = Some(self.arm_span_checkout()?);
         let gate = armed.then(|| self.read_gate_start());
         let container_ro = container_ro.then(|| self.read_container_ro_start());
         self.spans.effect = SpanStart { gate, container_ro };
@@ -713,11 +660,8 @@ impl Engine {
         container_ro: bool,
     ) -> Result<ArmedSpan<StepAt<'a>>, RefusedArm> {
         self.spans.observed = None;
-        self.spans.step = SpanStart::default();
-        self.spans.step_pin = Some(self.arm_span_checkout());
-        if let Some(refused) = Self::take_slot_refusal(&mut self.spans.step_pin) {
-            return Err(refused);
-        }
+        self.spans.abandon_step();
+        self.spans.step_pin = Some(self.arm_span_checkout()?);
         let gate = gate.then(|| self.read_gate_start());
         let container_ro = container_ro.then(|| self.read_container_ro_start());
         self.spans.step = SpanStart { gate, container_ro };
@@ -785,15 +729,11 @@ impl Engine {
                 Span::Step => self.spans.step_pin.as_ref(),
             };
             match pin {
-                Some(SpanPin::Refused(arm)) => Some(pin_error_evidence(
-                    arm.error().clone(),
-                    ObservationStage::Arm,
-                )),
                 Some(SpanPin::Pinned(pinned)) => match pinned.verify_entry() {
                     Ok(()) => None,
                     Err(error) => Some(pin_error_evidence(error, ObservationStage::Close)),
                 },
-                Some(SpanPin::Unchecked(_)) | None => None,
+                Some(SpanPin::Unchecked) | None => None,
             }
         };
         let mut defect = pin_error;

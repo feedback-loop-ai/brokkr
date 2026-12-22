@@ -81,8 +81,8 @@ pub use git::{
     refuse_primary_commondir, safe_directory_value, AnswerShape, ArmRefusal, ArmRefusalKind,
     CanonicalPath, CheckoutDiscovery, ConfigListing, ContentFilterCheck, DataQuestion,
     Decision0164Kind, EngineQuestion, EntryCause, ExitStatusKind, GitEnvironment, GitFacts,
-    GitPinError, GitPinTrust, GitPins, IndexStage, NoRepository, Question, RefusalKind,
-    RouteOrigin, RouteQuestion, Unanswered,
+    GitPinError, GitPinTrust, GitPins, IndexStage, Question, RefusalKind, RouteOrigin,
+    RouteQuestion, Unanswered,
 };
 pub use snapshot::{
     parse_gitfile_target, snapshot_workspace, snapshot_workspace_excluding,
