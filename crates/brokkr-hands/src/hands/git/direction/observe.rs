@@ -9,12 +9,14 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::super::route::{
-    self, resolve, CanonicalPath, NextStepFile, Resolution, SpelledPath, Step,
+    self, destination, read_small_line, resolve, CanonicalPath, NextStepFile, Resolution,
+    SpelledPath, Step,
 };
 use super::super::GitPinError;
 use super::budget::{BudgetOwner, Budgets};
 use super::data::{self, Classified, FileKind, Scope};
-use super::record::{file_kind, ArmedEntry, Record, RecordClass};
+use super::reach::Reaches;
+use super::record::{file_kind, ArmedEntry, Barred, Record, RecordClass};
 
 pub(in crate::hands) type MetadataReader<'a> = &'a dyn Fn(&Path) -> std::io::Result<Metadata>;
 
@@ -23,6 +25,36 @@ pub(in crate::hands) const DIRECTION_FILE_BYTE_LIMIT: u64 =
 #[cfg(test)]
 pub(in crate::hands) const DIRECTION_TOTAL_BYTE_LIMIT: u64 =
     super::budget::DIRECTION_TOTAL_BYTE_LIMIT;
+
+/// What a recorded route is for. Each records every symlink on the way by
+/// its link bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RouteUse {
+    /// A route Git takes to its direction: each directory by its identity.
+    Direction,
+    /// A direction route to a configuration location, the one kind that may
+    /// be unreadable.
+    Config,
+    /// What a symlink in walked content names: each directory on the way by
+    /// its presence, since only a symlink in its place moves the target.
+    Link,
+}
+
+impl RouteUse {
+    fn step_class(self) -> RecordClass {
+        match self {
+            Self::Direction | Self::Config => RecordClass::Component,
+            Self::Link => RecordClass::Content,
+        }
+    }
+
+    fn step_record(self, step: &Step) -> Record {
+        match (self, step) {
+            (Self::Link, Step::Dir { .. }) => Record::Present,
+            (Self::Direction | Self::Config | Self::Link, step) => Record::of_step(step),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Place {
@@ -86,12 +118,26 @@ pub(super) struct Observer<'a> {
     pub(super) symlink_refusals: Vec<PathBuf>,
     pub(super) dry_run: bool,
     pub(super) template_root: Option<PathBuf>,
+    pub(super) reaches: Reaches,
+    /// What the close's scan could not read, by the path it stopped at.
+    pub(super) unscanned: BTreeMap<PathBuf, GitPinError>,
 }
 
 fn canonical_or(path: &Path) -> PathBuf {
     CanonicalPath::of(path)
         .map(CanonicalPath::into_path)
         .unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn sorted_children(dir: &Path) -> Result<Vec<PathBuf>, GitPinError> {
+    let mut children = std::fs::read_dir(dir)
+        .and_then(|read| {
+            read.map(|child| child.map(|entry| entry.path()))
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .map_err(|error| route::entry_io(dir, error))?;
+    children.sort();
+    Ok(children)
 }
 
 impl<'a> Observer<'a> {
@@ -114,6 +160,8 @@ impl<'a> Observer<'a> {
             symlink_refusals: Vec::new(),
             dry_run: false,
             template_root: None,
+            reaches: Reaches::default(),
+            unscanned: BTreeMap::new(),
         }
     }
 
@@ -141,6 +189,7 @@ impl<'a> Observer<'a> {
         if !self.dry_run {
             self.budgets.charge(owner.clone(), &path, bytes)?;
         }
+        self.reaches.met(&path);
         let order = super::record::OrderKey {
             phase: place.phase,
             repository: place.repository,
@@ -179,12 +228,7 @@ impl<'a> Observer<'a> {
         owner: BudgetOwner,
         place: Place,
     ) -> Result<Resolution, GitPinError> {
-        let route = resolve(&SpelledPath::observed(spelling))?;
-        for step in &route.steps {
-            self.record_step(step, &owner, place)?;
-        }
-        self.record_resolution(&route.resolution, &owner, place, false)?;
-        Ok(route.resolution)
+        self.record_route(spelling, &owner, place, RouteUse::Direction)
     }
 
     pub(super) fn record_config_route(
@@ -193,45 +237,71 @@ impl<'a> Observer<'a> {
         owner: BudgetOwner,
         place: Place,
     ) -> Result<Resolution, GitPinError> {
+        self.record_route(spelling, &owner, place, RouteUse::Config)
+    }
+
+    /// Record every step of the route Git takes to `spelling`, each symlink
+    /// among them by its link bytes, then what the route reaches.
+    fn record_route(
+        &mut self,
+        spelling: &Path,
+        owner: &BudgetOwner,
+        place: Place,
+        route_use: RouteUse,
+    ) -> Result<Resolution, GitPinError> {
         let route = resolve(&SpelledPath::observed(spelling))?;
-        for step in &route.steps {
-            self.record_step(step, &owner, place)?;
-        }
-        self.record_resolution(&route.resolution, &owner, place, true)?;
+        let interrupted = self.reaches.walk(None);
+        let recorded = self.record_resolved(&route, owner, place, route_use);
+        self.reaches.walk(interrupted);
+        recorded?;
         Ok(route.resolution)
     }
 
-    fn record_step(
+    fn record_resolved(
         &mut self,
-        step: &Step,
+        route: &route::Route,
         owner: &BudgetOwner,
         place: Place,
+        route_use: RouteUse,
     ) -> Result<(), GitPinError> {
-        match step {
-            Step::Dir {
-                path,
-                device,
-                inode,
-            } => self.record(
-                path.as_path().to_path_buf(),
-                Record::Identified {
-                    device: *device,
-                    inode: *inode,
-                },
-                None,
-                owner.clone(),
-                Place::new(place.phase, place.repository, RecordClass::Component),
-            ),
-            Step::Link { path, target } => self.record(
-                path.as_path().to_path_buf(),
-                Record::Symlink {
-                    link: target.as_os_str().as_encoded_bytes().to_vec(),
-                },
-                None,
-                owner.clone(),
-                Place::new(place.phase, place.repository, RecordClass::Component),
-            ),
+        let mut keys = Vec::with_capacity(route.steps.len() + 1);
+        let step_place = Place::new(place.phase, place.repository, route_use.step_class());
+        for step in &route.steps {
+            let path = step.path().as_path().to_path_buf();
+            keys.push(path.clone());
+            let record = route_use.step_record(step);
+            self.record(path, record, None, owner.clone(), step_place)?;
         }
+        self.record_resolution(&route.resolution, owner, place, route_use)?;
+        keys.push(route.resolution.path().as_path().to_path_buf());
+        self.reaches.route(keys);
+        Ok(())
+    }
+
+    /// Record the route Git opens to a git directory's `commondir`, a
+    /// symlinked one's every component included, and the route its line
+    /// names. A git directory without one is its own common directory.
+    pub(super) fn record_commondir(
+        &mut self,
+        git_dir: &Path,
+        owner: BudgetOwner,
+        order: usize,
+    ) -> Result<(), GitPinError> {
+        let commondir = git_dir.join("commondir");
+        let line = destination(&commondir)
+            .ok()
+            .flatten()
+            .filter(|(_, kind)| kind.is_file())
+            .and_then(|(path, _)| read_small_line(&path).ok().flatten());
+        let Some(line) = line else {
+            return Ok(());
+        };
+        let place = Place::new(0, order, RecordClass::Component);
+        let own = BudgetOwner::GitDir(git_dir.to_path_buf());
+        self.record_spelling_route(&commondir, own, place)?;
+        let target = NextStepFile::Commondir.target(&commondir, &line);
+        self.record_spelling_route(&target, owner, place)?;
+        Ok(())
     }
 
     fn record_resolution(
@@ -239,11 +309,11 @@ impl<'a> Observer<'a> {
         resolution: &Resolution,
         owner: &BudgetOwner,
         place: Place,
-        config_location: bool,
+        route_use: RouteUse,
     ) -> Result<(), GitPinError> {
         match resolution {
-            Resolution::Reached { path, kind } => {
-                self.record_reached(path.as_path(), *kind, owner, place, config_location)
+            Resolution::Reached { path, .. } => {
+                self.record_reached(path.as_path(), owner, place, route_use)
             }
             Resolution::Missing(path) => self.record(
                 path.as_path().to_path_buf(),
@@ -254,7 +324,7 @@ impl<'a> Observer<'a> {
             ),
             Resolution::Unreadable(path) => self.record(
                 path.as_path().to_path_buf(),
-                Record::Unreadable,
+                Record::Unreadable(Barred::Directory),
                 None,
                 owner.clone(),
                 place,
@@ -265,118 +335,39 @@ impl<'a> Observer<'a> {
     fn record_reached(
         &mut self,
         canonical: &Path,
-        kind: std::fs::FileType,
         owner: &BudgetOwner,
         place: Place,
-        config_location: bool,
+        route_use: RouteUse,
     ) -> Result<(), GitPinError> {
-        if kind.is_dir() {
-            let meta = std::fs::symlink_metadata(canonical)
-                .map_err(|error| route::entry_io(canonical, error))?;
-            self.record(
-                canonical.to_path_buf(),
-                Record::Identified {
-                    device: meta.dev(),
-                    inode: meta.ino(),
-                },
-                None,
-                owner.clone(),
-                place,
-            )
-        } else if kind.is_file() {
-            if self.dry_run {
-                let meta = std::fs::symlink_metadata(canonical)
-                    .map_err(|error| route::entry_io(canonical, error))?;
-                return self.record(
-                    canonical.to_path_buf(),
-                    Record::Regular {
-                        digest: [0; 32],
-                        executable: meta.mode() & 0o111 != 0,
-                    },
-                    Some(meta.len()),
-                    owner.clone(),
-                    place,
-                );
-            }
-            match super::record::hash_regular(canonical) {
-                Ok((digest, executable, bytes)) => self.record(
-                    canonical.to_path_buf(),
-                    Record::Regular { digest, executable },
-                    Some(bytes),
-                    owner.clone(),
-                    place,
-                ),
-                Err(GitPinError::Io {
-                    kind: std::io::ErrorKind::PermissionDenied,
-                    ..
-                }) if config_location => self.record(
-                    canonical.to_path_buf(),
-                    Record::Unreadable,
-                    None,
-                    owner.clone(),
-                    place,
-                ),
-                Err(error) => Err(error),
-            }
-        } else {
-            let meta = std::fs::symlink_metadata(canonical)
-                .map_err(|error| route::entry_io(canonical, error))?;
-            self.record(
-                canonical.to_path_buf(),
-                Record::Special {
-                    format: meta.mode() & libc::S_IFMT,
-                    rdev: meta.rdev(),
-                },
-                None,
-                owner.clone(),
-                place,
-            )
-        }
+        let meta = std::fs::symlink_metadata(canonical)
+            .map_err(|error| route::entry_io(canonical, error))?;
+        let (record, bytes) = match Record::observed(canonical, &meta, self.dry_run) {
+            Err(GitPinError::Io {
+                kind: std::io::ErrorKind::PermissionDenied,
+                ..
+            }) if route_use == RouteUse::Config => (Record::Unreadable(Barred::File), None),
+            observed => observed?,
+        };
+        self.record(canonical.to_path_buf(), record, bytes, owner.clone(), place)
     }
 
-    fn record_from_meta(
+    /// Record an entry the content walk met: a directory by its presence,
+    /// anything else as it stands.
+    fn record_content(
         &mut self,
         path: &Path,
         meta: &Metadata,
-        identity: bool,
         owner: &BudgetOwner,
         place: Place,
     ) -> Result<(), GitPinError> {
         let canonical = canonical_or(path);
-        let record = match file_kind(meta) {
-            FileKind::Symlink => {
-                let link =
-                    std::fs::read_link(path).map_err(|error| route::entry_io(path, error))?;
-                Record::Symlink {
-                    link: link.as_os_str().as_encoded_bytes().to_vec(),
-                }
-            }
-            FileKind::Dir if identity => Record::Identified {
-                device: meta.dev(),
-                inode: meta.ino(),
-            },
-            FileKind::Dir => Record::Present,
-            FileKind::File => {
-                let (record, bytes) = if self.dry_run {
-                    (
-                        Record::Regular {
-                            digest: [0; 32],
-                            executable: meta.mode() & 0o111 != 0,
-                        },
-                        meta.len(),
-                    )
-                } else {
-                    let (digest, executable, bytes) = super::record::hash_regular(&canonical)?;
-                    (Record::Regular { digest, executable }, bytes)
-                };
-                return self.record(canonical, record, Some(bytes), owner.clone(), place);
-            }
-            FileKind::Special(_) => Record::Special {
-                format: meta.mode() & libc::S_IFMT,
-                rdev: meta.rdev(),
-            },
+        let (record, bytes) = if meta.is_dir() {
+            (Record::Present, None)
+        } else {
+            Record::observed(&canonical, meta, self.dry_run)?
         };
-        self.record(canonical, record, None, owner.clone(), place)
+        let content = Place::new(place.phase, place.repository, RecordClass::Content);
+        self.record(canonical, record, bytes, owner.clone(), content)
     }
 
     pub(super) fn start_content_root(
@@ -389,6 +380,7 @@ impl<'a> Observer<'a> {
         is_root_git: bool,
     ) -> Result<(), GitPinError> {
         let canonical = canonical_or(root);
+        self.reaches.met(&canonical);
         if !self.seen.insert((canonical.clone(), scope)) {
             return Ok(());
         }
@@ -418,7 +410,9 @@ impl<'a> Observer<'a> {
             self.template_root = Some(canonical.clone());
             self.template_roots.push(canonical.clone());
         }
+        let interrupted = self.reaches.walk(Some(canonical.clone()));
         let result = self.walk_children(&canonical, spelled, scope, &owner, place);
+        self.reaches.walk(interrupted);
         if scope == Scope::Template {
             self.template_root = None;
         }
@@ -433,16 +427,26 @@ impl<'a> Observer<'a> {
         owner: &BudgetOwner,
         place: Place,
     ) -> Result<(), GitPinError> {
-        let read = std::fs::read_dir(dir).map_err(|error| route::entry_io(dir, error))?;
-        let mut children: Vec<PathBuf> = Vec::new();
-        for child in read {
-            let entry = child.map_err(|error| route::entry_io(dir, error))?;
-            children.push(entry.path());
-        }
-        children.sort();
+        let children = match sorted_children(dir) {
+            Ok(children) => children,
+            Err(error) => return self.unscanned(dir, error),
+        };
         for path in children {
-            self.visit_child(&path, spelled, scope, owner, place)?;
+            if let Err(error) = self.visit_child(&path, spelled, scope, owner, place) {
+                self.unscanned(&path, error)?;
+            }
         }
+        Ok(())
+    }
+
+    /// An arm refuses at the first entry it cannot read. The close's scan
+    /// keeps the failure and goes on, so that every addition it can see is
+    /// charged in canonical order first (clarify Q148).
+    fn unscanned(&mut self, path: &Path, error: GitPinError) -> Result<(), GitPinError> {
+        if !self.dry_run {
+            return Err(error);
+        }
+        self.unscanned.insert(path.to_path_buf(), error);
         Ok(())
     }
 
@@ -465,11 +469,17 @@ impl<'a> Observer<'a> {
         let kind = file_kind(&meta);
         let spelled_child = spelled.join(name);
         if scope == Scope::Template {
-            return self.record_template_entry(path, name, &meta, owner, place);
+            return self.record_template_entry(path, &meta, owner, place);
         }
         match data::classify(scope, name, kind) {
             Classified::Data(_) => Ok(()),
-            Classified::DataLink(_) => self.visit_data_link(path, &spelled_child, owner, place),
+            // A new link is itself the addition; the close follows none.
+            Classified::DataLink(_) | Classified::Record if self.dry_run && meta.is_symlink() => {
+                self.record_content(path, &meta, owner, place)
+            }
+            Classified::DataLink(_) => {
+                self.visit_data_link(path, &meta, &spelled_child, owner, place)
+            }
             Classified::Descend(Scope::Store) => {
                 self.record(
                     canonical_or(path),
@@ -497,6 +507,7 @@ impl<'a> Observer<'a> {
     fn visit_data_link(
         &mut self,
         path: &Path,
+        meta: &Metadata,
         spelled_child: &Path,
         owner: &BudgetOwner,
         place: Place,
@@ -504,33 +515,10 @@ impl<'a> Observer<'a> {
         let Some(name) = path.file_name() else {
             return Ok(());
         };
-        let link_canonical = canonical_or(path);
-        let link = std::fs::read_link(path)
-            .map_err(|error| route::entry_io(path, error))?
-            .as_os_str()
-            .as_encoded_bytes()
-            .to_vec();
-        self.record(
-            link_canonical,
-            Record::Symlink { link },
-            None,
-            owner.clone(),
-            Place::new(place.phase, place.repository, RecordClass::Content),
-        )?;
-        if let Ok(target_meta) = std::fs::metadata(path) {
-            if target_meta.file_type().is_dir() {
-                let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-                self.record(
-                    target,
-                    Record::Identified {
-                        device: target_meta.dev(),
-                        inode: target_meta.ino(),
-                    },
-                    None,
-                    owner.clone(),
-                    Place::new(place.phase, place.repository, RecordClass::Content),
-                )?;
-            }
+        let content = Place::new(place.phase, place.repository, RecordClass::Content);
+        self.record_content(path, meta, owner, place)?;
+        if std::fs::metadata(path).is_ok_and(|target| target.is_dir()) {
+            self.record_route(path, owner, content, RouteUse::Link)?;
         }
         if matches!(
             data::classify(Scope::Admin, name, FileKind::Symlink),
@@ -617,70 +605,37 @@ impl<'a> Observer<'a> {
         owner: &BudgetOwner,
         place: Place,
     ) -> Result<(), GitPinError> {
-        let kind = file_kind(meta);
-        let name = path.file_name().unwrap_or(OsStr::new(""));
-        match kind {
-            FileKind::Symlink => {
-                self.visit_record_symlink(path, spelled_child, scope, owner, place)
-            }
-            FileKind::Dir => {
-                self.record_from_meta(
-                    path,
-                    meta,
-                    false,
-                    owner,
-                    Place::new(place.phase, place.repository, RecordClass::Content),
-                )?;
-                let next_scope = match (scope, name.as_bytes()) {
-                    (Scope::Admin, b"info") => Scope::Info,
-                    (Scope::Admin, b"lfs") => Scope::Lfs,
-                    _ => Scope::Whole,
-                };
-                self.walk_children(path, spelled_child, next_scope, owner, place)
-            }
-            FileKind::File | FileKind::Special(_) => self.record_from_meta(
-                path,
-                meta,
-                false,
-                owner,
-                Place::new(place.phase, place.repository, RecordClass::Content),
-            ),
+        if meta.is_symlink() {
+            return self.visit_record_symlink(path, meta, scope, owner, place);
         }
+        self.record_content(path, meta, owner, place)?;
+        if !meta.is_dir() {
+            return Ok(());
+        }
+        // The one directory recorded whole is one Git LFS does not use.
+        self.walk_children(path, spelled_child, Scope::Whole, owner, place)
     }
 
     fn visit_record_symlink(
         &mut self,
         path: &Path,
-        spelled_child: &Path,
+        meta: &Metadata,
         scope: Scope,
         owner: &BudgetOwner,
         place: Place,
     ) -> Result<(), GitPinError> {
-        let canonical = canonical_or(path);
-        let link = std::fs::read_link(path)
-            .map_err(|error| route::entry_io(path, error))?
-            .as_os_str()
-            .as_encoded_bytes()
-            .to_vec();
-        let target_place = Place::new(place.phase, place.repository, RecordClass::Content);
-        self.record(
-            canonical,
-            Record::Symlink { link: link.clone() },
-            None,
-            owner.clone(),
-            target_place,
-        )?;
-        let target = super::symlink::observe_target(path, &link, self.dry_run)?;
-        self.record(
-            target.path.clone(),
-            target.record,
-            target.bytes,
-            owner.clone(),
-            target_place,
-        )?;
-        if !target.is_directory {
-            return Ok(());
-        }
+        let content = Place::new(place.phase, place.repository, RecordClass::Content);
+        self.record_content(path, meta, owner, place)?;
+        let target = match self.record_route(path, owner, content, RouteUse::Link)? {
+            Resolution::Reached { path, kind } if kind.is_dir() => path.into_path(),
+            Resolution::Reached { .. } | Resolution::Missing(_) => return Ok(()),
+            Resolution::Unreadable(at) => {
+                return Err(route::entry_io(
+                    at.as_path(),
+                    std::io::Error::from_raw_os_error(libc::EACCES),
+                ))
+            }
+        };
         let name = path.file_name().unwrap_or(OsStr::new(""));
         // A git directory's `hooks` link is the first component of the
         // default hooks directory's route; that route walks its target
@@ -696,60 +651,26 @@ impl<'a> Observer<'a> {
             (Scope::Admin, _) => Scope::Whole,
             (other, _) => other,
         };
-        let _ = spelled_child;
-        self.start_content_root(
-            &target.path,
-            &target.path,
-            link_scope,
-            owner.clone(),
-            target_place,
-            false,
-        )
+        let interrupted = self.reaches.walk(None);
+        let walked =
+            self.start_content_root(&target, &target, link_scope, owner.clone(), content, false);
+        self.reaches.walk(interrupted);
+        walked
     }
 
+    /// A template entry: its tree walked whole, a symlink by its link alone.
     fn record_template_entry(
         &mut self,
         path: &Path,
-        _name: &OsStr,
         meta: &Metadata,
         owner: &BudgetOwner,
         place: Place,
     ) -> Result<(), GitPinError> {
-        let canonical = canonical_or(path);
-        let kind = file_kind(meta);
-        match kind {
-            FileKind::Symlink => {
-                let link = std::fs::read_link(path)
-                    .map_err(|error| route::entry_io(path, error))?
-                    .as_os_str()
-                    .as_encoded_bytes()
-                    .to_vec();
-                self.record(
-                    canonical,
-                    Record::Symlink { link },
-                    None,
-                    owner.clone(),
-                    Place::new(place.phase, place.repository, RecordClass::Content),
-                )
-            }
-            FileKind::Dir => {
-                self.record_from_meta(
-                    path,
-                    meta,
-                    false,
-                    owner,
-                    Place::new(place.phase, place.repository, RecordClass::Content),
-                )?;
-                self.walk_children(path, path, Scope::Template, owner, place)
-            }
-            _ => self.record_from_meta(
-                path,
-                meta,
-                false,
-                owner,
-                Place::new(place.phase, place.repository, RecordClass::Content),
-            ),
+        self.record_content(path, meta, owner, place)?;
+        if !meta.is_dir() {
+            return Ok(());
         }
+        self.walk_children(path, path, Scope::Template, owner, place)
     }
 
     fn is_module_root(&self, path: &Path) -> Result<bool, GitPinError> {
@@ -786,7 +707,7 @@ impl<'a> Observer<'a> {
         let Resolution::Reached { path, kind } = resolution else {
             return Ok(());
         };
-        if !kind.is_file() {
+        if self.dry_run || !kind.is_file() {
             return Ok(());
         }
         let Some(bytes) = route::read_regular_bounded(path.as_path())? else {
@@ -812,12 +733,7 @@ impl<'a> Observer<'a> {
                 destination_owner.clone(),
                 Place::new(place.phase, place.repository, RecordClass::Resolution),
             )?;
-            let destination = match resolution {
-                Resolution::Reached { path, .. }
-                | Resolution::Missing(path)
-                | Resolution::Unreadable(path) => path,
-            };
-            self.alternate_destinations.push(destination);
+            self.alternate_destinations.push(resolution.path().clone());
             if let Ok(meta) = std::fs::metadata(&spelling) {
                 if meta.file_type().is_dir() {
                     let canonical =

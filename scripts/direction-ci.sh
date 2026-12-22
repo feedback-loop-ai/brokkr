@@ -81,13 +81,21 @@ for id in \
     exit 1
   }
 done
+grep -qE '^R19-CASE id=private_common_module module=updated store=advanced host_store=unchanged ' \
+  "$scratch/r19-namespace-hand.log"
+grep -qxF 'R19-CASE id=namespace_settlement started=true sentinel=false' \
+  "$scratch/r19-namespace-hand.log"
+# The container control drives a real hands seat, which the engine runs
+# through the round-19 `brokkr` beside its test executable.
 (
   cd "$namespace_dir"
+  CARGO_TARGET_DIR="$scratch/target-r19-namespace" cargo build --locked -p brokkr-cli
   CARGO_TARGET_DIR="$scratch/target-r19-namespace" cargo test --locked \
     -p brokkr-runtime --lib -- r19_container_baseline_settlement --nocapture
 ) | tee "$scratch/r19-namespace-runtime.log"
 ! grep -q 'test result: FAILED' "$scratch/r19-namespace-runtime.log"
-grep -q '^R19-CASE id=container_baseline_settlement ' "$scratch/r19-namespace-runtime.log"
+grep -qxF 'R19-CASE id=container_baseline_settlement started=true child_alive=false sentinel=false outcome=completed' \
+  "$scratch/r19-namespace-runtime.log"
 
 echo "==> shard plan runs the hands and runtime libraries"
 bash scripts/test-shards.sh plan test > "$scratch/shards-plan.txt"

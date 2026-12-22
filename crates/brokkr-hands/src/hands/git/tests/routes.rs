@@ -6,6 +6,7 @@ use crate::hands::git::direction::budget::BudgetOwner;
 use crate::hands::git::refusal::TemplateEntry;
 
 mod close;
+mod comparison;
 mod review;
 
 fn arm_fixture(f: &Fixture, at: &Path) -> Result<GitPins, GitPinError> {
@@ -54,7 +55,7 @@ fn many_modules_arm() {
     let _pins = arm_fixture(&f, &f.repo).unwrap();
 }
 
-use crate::hands::git::direction::record::Record;
+use crate::hands::git::direction::record::{Barred, Record};
 
 #[test]
 fn unreadable_configuration_locations_are_recorded_and_close_refuses_changes() {
@@ -70,14 +71,14 @@ fn unreadable_configuration_locations_are_recorded_and_close_refuses_changes() {
             .entries()
             .get(&gitconfig)
             .map(|entry| entry.observed()),
-        Some(&Record::Unreadable)
+        Some(&Record::Unreadable(Barred::File))
     );
     assert_eq!(
         manifest
             .entries()
             .get(&config_dir)
             .map(|entry| entry.observed()),
-        Some(&Record::Unreadable)
+        Some(&Record::Unreadable(Barred::Directory))
     );
     pins.verify_entry().unwrap();
     let saved = std::fs::read(&gitconfig).unwrap_or_default();

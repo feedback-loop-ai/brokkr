@@ -7,10 +7,20 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::super::route;
+use super::super::route::{self, Step};
 use super::super::GitPinError;
 use super::budget::{BudgetOwner, Budgets, DIRECTION_FILE_BYTE_LIMIT};
 use super::data::FileKind;
+
+/// What stopped the arm at a configuration location it could not read
+/// (clarify Q69, Q107). The close holds the entry to the same kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::hands) enum Barred {
+    /// A directory without search permission.
+    Directory,
+    /// A regular file that may not be opened.
+    File,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::hands) enum Record {
@@ -20,17 +30,74 @@ pub(in crate::hands) enum Record {
     Symlink { link: Vec<u8> },
     Special { format: u32, rdev: u64 },
     Absent,
-    Unreadable,
+    Unreadable(Barred),
 }
 
 impl Record {
+    /// A route step by its identity: a directory's device and inode, a
+    /// symlink's link bytes.
+    pub(super) fn of_step(step: &Step) -> Self {
+        match step {
+            Step::Dir { device, inode, .. } => Self::Identified {
+                device: *device,
+                inode: *inode,
+            },
+            Step::Link { target, .. } => Self::Symlink {
+                link: target.as_encoded_bytes().to_vec(),
+            },
+        }
+    }
+
+    /// Observe the entry `meta` describes by the identity of its kind, with
+    /// the bytes a regular file is charged for. The close's scan takes a
+    /// file's length from `meta` and opens nothing.
+    pub(super) fn observed(
+        path: &Path,
+        meta: &Metadata,
+        scan: bool,
+    ) -> Result<(Self, Option<u64>), GitPinError> {
+        Ok(match file_kind(meta) {
+            FileKind::Dir => (
+                Self::Identified {
+                    device: meta.dev(),
+                    inode: meta.ino(),
+                },
+                None,
+            ),
+            FileKind::Symlink => {
+                let link =
+                    std::fs::read_link(path).map_err(|error| route::entry_io(path, error))?;
+                let link = link.into_os_string().into_encoded_bytes();
+                (Self::Symlink { link }, None)
+            }
+            FileKind::File if scan => (
+                Self::Regular {
+                    digest: [0; 32],
+                    executable: meta.mode() & 0o111 != 0,
+                },
+                Some(meta.len()),
+            ),
+            FileKind::File => {
+                let (digest, executable, bytes) = hash_regular(path)?;
+                (Self::Regular { digest, executable }, Some(bytes))
+            }
+            FileKind::Special(format) => (
+                Self::Special {
+                    format,
+                    rdev: meta.rdev(),
+                },
+                None,
+            ),
+        })
+    }
+
     /// Keep the stronger observation when two uses name one canonical entry.
     pub(super) fn merge(self, other: Self) -> Self {
         if self == other {
             return self;
         }
         let rank = |record: &Self| match record {
-            Self::Unreadable => 7,
+            Self::Unreadable(_) => 7,
             Self::Regular { .. } => 6,
             Self::Symlink { .. } => 5,
             Self::Identified { .. } => 4,

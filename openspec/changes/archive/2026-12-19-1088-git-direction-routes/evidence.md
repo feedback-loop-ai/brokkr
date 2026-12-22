@@ -3002,3 +3002,119 @@ owner: 1000, mode: 509 }` and `the coordination root is not protected:
 '/tmp/.tmp6MmPV2' is not this user's alone`, from the seat's default umask
 rather than this change. No green full-suite result was obtained in this
 session; the focused suite and CI verify remain the evidence.
+
+## Round 9: the 17 findings of the review at `059ba8eb`
+
+The fixes were written in one session, which timed out, and finished in a
+second. Every command below ran in one of those two sessions inside the seat
+box. The second session found the first one's mutation run interrupted:
+the mutation that stops walking an unlisted LFS directory was still applied
+in `direction/observe.rs`. `cargo clippy` refused it (`unused variable:
+spelled_child`). It was restored, and a check that each mutation's original
+text stands exactly once found no other left behind.
+
+### What each finding changed
+
+| Finding | Change |
+|---|---|
+| `direction-symlink-intermediate-unrecorded` | `Observer::record_route` records every step on the way to a link's target, each symlink by its link bytes, and `record_commondir` does so for a symlinked `commondir` |
+| `close-fresh-unreadable-fail-open` | `Record::Unreadable` carries the kind that was barred; `still_barred` holds the entry to that kind and to the same denied operation |
+| `close-worktree-additions-allow-bare-container` | only the operated common directory's real `worktrees/`, holding at least one administration directory and only valid external ones |
+| `close-removed-gitlinks-unchecked`, `close-gitlink-names-absent-nested-entry` | step 7 compares gitlinks both ways, at recorded nested entries alone |
+| `walk-nested-region-lifo-order` | the walk keeps its pending entries in canonical order and enters a nested region where its entry stands |
+| `close-changed-route-tail-order` | `reach.rs` keeps each route in traversal order; a tail its route left is named only when nothing else changed |
+| `close-dry-scan-io-before-charge` | the close's scan keeps what it could not read, charges every addition first, then reports |
+| `close-backpointer-before-canonical-addition` | an invalid back-pointer is an ordinary addition, so the least canonical one is named |
+| `r19-*` (seven) | the round-19 drivers and `direction_box_tests.rs`, as recorded below |
+| `launched-end-api-ratchet-mismatch` | the three public-API snapshots |
+
+### Compiling mutations
+
+Each was applied to a compiling tree, run with `cargo test --locked --offline
+-p brokkr-hands --lib -- hands::git::tests::routes::comparison
+hands::git::tests::routes::review direction_manifest`, and restored. Tests
+named without a path are in `hands::git::tests::routes::comparison`.
+
+| Mutation | Failing test |
+|---|---|
+| resolve a link's target without recording its route | `a_repointed_link_on_the_way_to_a_symlinked_leaf_refuses_at_that_link`, `a_directory_on_the_way_to_a_hook_target_may_not_become_a_symlink` |
+| leave a link route's directories unrecorded | `a_directory_on_the_way_to_a_hook_target_may_not_become_a_symlink` |
+| leave the `commondir` file's own route unrecorded | `a_repointed_link_under_a_symlinked_commondir_refuses_at_that_link` |
+| accept any directory that cannot be listed as still barred | `a_closed_location_refuses_any_other_kind_and_a_searchable_directory` |
+| ignore the kind of a barred file | the same test, at `.gitconfig` |
+| allow a new `worktrees/` whatever it holds | `a_new_worktrees_container_needs_only_valid_external_administration` |
+| drop the common directory comparison | `direction_manifest_allows_ordinary_fetch_worktree_and_in_progress_writes` |
+| allow every addition under a `worktrees` | `a_new_worktrees_container_needs_only_valid_external_administration`, `an_invalid_back_pointer_waits_for_the_least_addition` |
+| accept a symlinked back-pointer | `a_new_worktrees_container_needs_only_valid_external_administration` |
+| take any recorded repository's `worktrees/` | `an_external_worktree_of_another_repository_is_no_ordinary_work` |
+| compare gitlinks for additions only | `gitlinks_count_when_added_or_removed_at_a_nested_entry_alone` |
+| name a gitlink with no nested entry | the same test |
+| visit siblings in reverse | `regions_answer_in_the_canonical_order_of_their_entries` |
+| ignore whether a route still reaches the record | `a_moved_route_is_named_at_its_first_change_before_the_tail_it_left` |
+| stop the close's scan at its first failure | `additions_are_charged_before_a_directory_that_cannot_be_scanned` |
+| follow new links in the close's scan | `a_new_link_is_the_addition_and_the_scan_follows_none` |
+| name a new `commondir` before other additions | `an_invalid_back_pointer_waits_for_the_least_addition` |
+| treat a denied lookup as unchanged | `an_entry_that_can_no_longer_be_looked_up_is_a_change` |
+| leave an unlisted LFS directory unwalked | `an_unlisted_lfs_directory_is_recorded_whole` |
+| accept a link into a closed directory | `a_link_into_a_closed_directory_refuses_the_arm_there` |
+| panic on a directory that cannot be listed | `an_untracked_directory_that_cannot_be_listed_holds_nothing` |
+
+### A deadline that failed under load
+
+The first focused run, `cargo test -p brokkr-hands --lib --all-features
+--locked --offline -- hands::git hands::namespace`, gave 341 passed and 1
+failed: `alternates_comments_are_skipped_and_a_fifo_refuses_without_blocking`
+missed its 5 s deadline. Alone it passed three times in 0.06 s. A FIFO that
+blocks never returns, so that deadline and the one in
+`routes/review.rs` are now 60 s. With `O_NONBLOCK` dropped from the readers in
+`route.rs`, the test still fails with `building the box must not block on a
+FIFO alternates file: Timeout`; the `routes/review.rs` test passed under that
+mutation, because the close now refuses a FIFO by its kind before opening it.
+
+### Round-19 drivers
+
+Run against an export of `d089a694b3` holding the committed drivers:
+
+- `r19_census`: 4 passed. It printed the misses at `R/conf`,
+  `R/shared/conf/x.cfg` and `R/future`. The two `trace_` tests bind the main
+  process's own exit record and its successful opens.
+- `r19_container_baseline_settlement`: 1 passed, printing `started=true
+  child_alive=false sentinel=false outcome=completed`, after
+  `cargo build -p brokkr-cli` in the same target directory. With `setsid`
+  replaced by a command that does not exist it failed at `the setsid child
+  started`.
+- `r19_namespace_baseline`: **pending**. The seat box refuses a nested
+  namespace, so every case stopped at `needs a real namespace`. A scratch
+  variant that runs each script on the host after the driver's own staging
+  passed 16 of 17 cases, which shows the fixtures and the host assertions
+  hold where the write lands. The seventeenth, `namespace_settlement`, failed
+  there as it must without a box to settle the child. Its body exits 1 when
+  `setsid` cannot launch.
+
+### Gates observed
+
+- `cargo fmt --all -- --check`: exit 0. `bash quality/ratchet.sh files`:
+  `ratchet: file size holds`.
+- `cargo clippy --workspace --all-targets --all-features --locked --offline
+  -- -D warnings`: exit 0.
+- `brokkr-hands`, `hands::namespace` with the `routes`, `sweep`,
+  `direction_manifest` and `ordinary` tests of `hands::git`: 172 passed, 0
+  failed, after the deadline change.
+- `brokkr-runtime`: `engine::arm_refusal_tests` 19 passed, 0 failed;
+  `direction_tests` 42 passed, 0 failed.
+- `brokkr-cli --test it`, `run_state_opener`, `suppressions` and `ratchets`:
+  23 passed, 1 ignored, 0 failed.
+
+### Pending
+
+- The full workspace suite, exact coverage, `jscpd` and macOS.
+- Tests that need a real namespace, among them
+  `a_seat_repointing_a_link_beneath_a_masked_hook_refuses_at_that_link` and
+  the changed `setsid` case. In the seat box they return early and prove
+  nothing.
+- `bash quality/ratchet.sh api`: `cargo public-api` is not installed here. The
+  snapshots were derived from the pinned nightly's rustdoc JSON, not by that
+  tool. Every item they add is named in JSON generated from this tree.
+- `bash quality/ratchet.sh baselines d089a694b3` refuses the larger
+  `brokkr-hands` (1156 items, was 979) and `brokkr-runtime` (3709, was 3708)
+  snapshots until the pull request carries a `Ruling:` line.

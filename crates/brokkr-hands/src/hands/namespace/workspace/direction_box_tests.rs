@@ -716,6 +716,34 @@ fn later_calls_over_seat_made_shapes_build_and_refuse_at_close() {
 }
 
 #[test]
+fn a_seat_repointing_a_link_beneath_a_masked_hook_refuses_at_that_link() {
+    if !box_available() {
+        return;
+    }
+    let fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let tools = fixture.repo.join("tools");
+    let hooks = fixture.repo.join(".git/hooks");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(tools.join("one"), "one\n").unwrap();
+    symlink("one", tools.join("mid")).unwrap();
+    symlink("../../tools/mid", hooks.join("post-checkout")).unwrap();
+    let pins = arm(&fixture);
+    let ran = run_box(
+        &fixture,
+        "set -e\nprintf 'two\\n' > tools/two\nrm tools/mid\nln -s two tools/mid\n",
+    );
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert_eq!(
+        std::fs::read_to_string(hooks.join("post-checkout")).unwrap(),
+        "two\n"
+    );
+    assert_refused_at(&pins, &tools.join("mid"));
+}
+
+/// The detached child itself writes `started`, and the parent fails when it
+/// never does, so a `setsid` that cannot launch fails the test.
+#[test]
 fn setsid_child_does_not_write_host_after_the_box_returns() {
     if !box_available() {
         return;
@@ -725,7 +753,7 @@ fn setsid_child_does_not_write_host_after_the_box_returns() {
     let started = fixture.repo.join(".githooks/started");
     let ran = run_box(
         &fixture,
-        "set -e\nsetsid sh -c 'sleep 1; printf evil > .githooks/sentinel' >/dev/null 2>&1 &\nsleep 0.1\nprintf started > .githooks/started\n",
+        "set -e\nsetsid sh -c 'printf started > .githooks/started; sleep 1; printf evil > .githooks/sentinel' >/dev/null 2>&1 &\ni=0\nwhile [ ! -f .githooks/started ]; do i=$((i+1)); [ \"$i\" -lt 500 ] || exit 1; sleep 0.01; done\n",
     );
     assert_eq!(ran.exit_code, 0, "{}", ran.render());
     assert!(started.exists(), "setsid child did not start");

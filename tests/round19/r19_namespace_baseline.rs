@@ -1,13 +1,17 @@
 //! Round-19 namespace boundary baseline drivers (task 7.7, 1.2). Compiled
 //! against `d089a694b3` as `hands::git::tests::r19_namespace_baseline`.
-//! Every case prints `R19-CASE id=<id> ...` with the arm, build, in-box
-//! write, host state and typed close outcome; a real namespace is required.
+//! Every case prints `R19-CASE id=<id> ...` with the in-box write or the
+//! build refusal before it, the host state read back and the close outcome.
+//! A failed arm, staging or box body fails its case; a real namespace is
+//! required.
 
 use crate::hands::{
     boundary_evidence_required, detect_linked_scope, execute, git_facts, seal,
-    stage_seat_store_for_box, BranchPolicy, GitPinTrust, GitPins, HandsSpec, Session,
+    stage_seat_store_for_box, BranchPolicy, Executed, GitPinTrust, GitPins, HandsSpec, Sealed,
+    SeatGitStore, Session,
 };
 use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -74,8 +78,8 @@ fn fresh_repo(root: &Path) -> PathBuf {
 }
 
 fn arm(repo: &Path) -> Result<GitPins, String> {
-    let mut pins = GitPins::resolve(repo, GitPinTrust::Namespace)
-        .map_err(|error| format!("arm: {error}"))?;
+    let mut pins =
+        GitPins::resolve(repo, GitPinTrust::Namespace).map_err(|error| format!("arm: {error}"))?;
     pins.arm_direction()
         .map_err(|error| format!("arm direction: {error}"))?;
     Ok(pins)
@@ -88,308 +92,488 @@ fn close_text(pins: &GitPins) -> String {
     }
 }
 
-fn run_box(
-    root: &Path,
-    repo: &Path,
-    spec: &HandsSpec,
-    script: &str,
-) -> Result<crate::hands::Executed, String> {
-    let home = root.join("home");
+/// Run one script in the real workspace box. An `Err` is a refusal before
+/// the box body started; a body that ran must have succeeded.
+fn in_box(root: &Path, repo: &Path, reach: &Sealed, script: &str) -> Result<Executed, String> {
+    crate::hands::tests::allow_boxed_without_sysfs();
     let artifacts = root.join("artifacts");
     fs::create_dir_all(&artifacts).unwrap();
     let session_dir = root.join("session");
     fs::create_dir_all(&session_dir).unwrap();
-    let reach = seal(spec, &home, repo, &git_facts(repo), None);
     let session = Session::placed_under(&session_dir, repo, "r19-seat");
-    execute(spec, repo, &artifacts, &reach, &session, script, Duration::from_secs(30))
+    let spec = HandsSpec::default();
+    let limit = Duration::from_secs(30);
+    let ran = execute(&spec, repo, &artifacts, reach, &session, script, limit)?;
+    assert_eq!(ran.exit_code, 0, "the box body failed: {}", ran.render());
+    assert!(!ran.timed_out, "the box body timed out: {}", ran.render());
+    Ok(ran)
+}
+
+fn run_box(root: &Path, repo: &Path, script: &str) -> Result<Executed, String> {
+    let spec = HandsSpec::default();
+    let reach = seal(&spec, &root.join("home"), repo, &git_facts(repo), None);
+    in_box(root, repo, &reach, script)
 }
 
 fn case(id: &str, detail: &str) {
     println!("R19-CASE id={id} {detail}");
 }
 
-#[test]
-fn r19_namespace_baseline_nested_link() {
-    require_namespace();
+/// A scratch root, its canonical path and a fresh repository `R` in it.
+fn scratch() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
+    // A session refuses a root others may write.
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     let repo = fresh_repo(&root);
-    for value in ["old", "new"] {
-        let store = root.join(value).join("lib");
-        fs::create_dir_all(&store).unwrap();
-        git_ok(&store, &["init", "-q", "--template=", "-b", "main"]);
-        git_ok(&store, &["config", "fixture.observation", value]);
-    }
-    fs::create_dir_all(repo.join("lib")).unwrap();
-    fs::write(repo.join("lib/.git"), "gitdir: ../mods/lib\n").unwrap();
-    std::os::unix::fs::symlink(root.join("old"), repo.join("mods")).unwrap();
-    let pins = arm(&repo).expect("arm");
-    let ran = run_box(&root, &repo, &HandsSpec::default(), "set -e\nrm mods\nln -s ../new mods\n");
-    let (write, host) = match ran {
-        Ok(executed) => (format!("exit={}", executed.exit_code), fs::read_link(repo.join("mods")).unwrap_or_default().display().to_string()),
-        Err(error) => (format!("refused:{error}"), "unchanged".to_string()),
-    };
-    let close = close_text(&pins);
-    case("nested_link", &format!("write={write} host={host} close={close}"));
+    (dir, root, repo)
 }
 
-#[test]
-fn r19_namespace_baseline_private_common_module() {
-    require_namespace();
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let repo = fresh_repo(&root);
-    let source = root.join("modsrc");
+fn write(path: PathBuf, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn head(repo: &Path) -> String {
+    git_ok(repo, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+/// The module's source repository, `<root>/source`.
+fn module_source(root: &Path) -> PathBuf {
+    let source = root.join("source");
     fs::create_dir_all(&source).unwrap();
     git_ok(&source, &["init", "-q", "--template=", "-b", "main"]);
     fs::write(source.join("m"), "m\n").unwrap();
     git_ok(&source, &["add", "m"]);
     git_ok(&source, &["commit", "-qm", "module"]);
-    let side = root.join("side");
-    git_ok(
-        &repo,
-        &["worktree", "add", "-q", "-b", "side", side.to_str().unwrap()],
+    source
+}
+
+/// Commit `path` as an initialized submodule of `repo`.
+fn module(root: &Path, repo: &Path, path: &str) {
+    let source = module_source(root);
+    let source = source.to_str().unwrap();
+    let allow = "protocol.file.allow=always";
+    git_ok(repo, &["-c", allow, "submodule", "add", "-q", source, path]);
+    git_ok(repo, &["commit", "-qm", "submodule"]);
+}
+
+/// Add the linked worktree `<root>/<name>` on its own branch.
+fn worktree(root: &Path, repo: &Path, name: &str) -> PathBuf {
+    let side = root.join(name);
+    let path = side.to_str().unwrap();
+    git_ok(repo, &["worktree", "add", "-q", "-b", name, path]);
+    side
+}
+
+/// One module git directory at `dir`, naming itself `value`.
+fn module_store(dir: &Path, value: &str) {
+    let staging = dir.with_extension("checkout");
+    fs::create_dir_all(&staging).unwrap();
+    git_ok(&staging, &["init", "-q", "--template=", "-b", "main"]);
+    git_ok(&staging, &["config", "fixture.observation", value]);
+    fs::rename(staging.join(".git"), dir).unwrap();
+    fs::remove_dir(staging).unwrap();
+}
+
+/// Repoint `link` at `target` in the box. The spelling `through` must cross
+/// the link and reach another place once the write lands; a refused build
+/// must leave the host entry and that place alone.
+fn repoint_case(id: &str, root: &Path, repo: &Path, link: &str, target: &str, through: &str) {
+    let entry = repo.join(link);
+    let before = fs::read_link(&entry).ok();
+    let reached = repo.join(through).canonicalize().unwrap();
+    assert_ne!(
+        before.as_deref(),
+        Some(Path::new(target)),
+        "{id}: same link"
     );
-    git_ok(
-        &side,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            "-q",
-            source.to_str().unwrap(),
-            "lib",
-        ],
-    );
-    git_ok(&side, &["commit", "-qm", "submodule"]);
-    let pins = match arm(&side) {
-        Ok(pins) => pins,
-        Err(error) => {
-            case("private_common_module", &format!("arm={error}"));
-            return;
+    let elsewhere = entry.parent().unwrap().join(target).canonicalize();
+    assert_ne!(elsewhere.unwrap(), entry.canonicalize().unwrap(), "{id}");
+    let pins = arm(repo).unwrap_or_else(|error| panic!("{id}: {error}"));
+    let script = format!("set -e\nrm -rf '{link}'\nln -s '{target}' '{link}'\n");
+    let (outcome, host) = match run_box(root, repo, &script) {
+        Ok(_) => {
+            assert_eq!(fs::read_link(&entry).unwrap(), Path::new(target), "{id}");
+            assert_ne!(
+                repo.join(through).canonicalize().ok(),
+                Some(reached),
+                "{id}"
+            );
+            ("exit=0".to_string(), "repointed")
         }
-    };
-    let git = git_facts(&side);
-    let staged = detect_linked_scope(&side, &git)
-        .ok()
-        .flatten()
-        .and_then(|scope| {
-            stage_seat_store_for_box(&scope, Some("r19-seat"), BranchPolicy::RequireBranch).ok()
-        });
-    let Some(staged) = staged else {
-        case(
-            "private_common_module",
-            &format!("stage=none close={}", close_text(&pins)),
-        );
-        return;
-    };
-    let reach = seal(
-        &HandsSpec::default(),
-        &root.join("home"),
-        &side,
-        &git,
-        None,
-    )
-    .with_private_common(staged.private_common());
-    let artifacts = root.join("artifacts");
-    fs::create_dir_all(&artifacts).unwrap();
-    let session_dir = root.join("session");
-    fs::create_dir_all(&session_dir).unwrap();
-    let session = Session::placed_under(&session_dir, &side, "r19-seat");
-    let ran = execute(
-        &HandsSpec::default(),
-        &side,
-        &artifacts,
-        &reach,
-        &session,
-        "set -e\ngit -C lib status --porcelain >/dev/null\n",
-        Duration::from_secs(30),
-    );
-    let (build, host) = match ran {
-        Ok(executed) => (format!("exit={}", executed.exit_code), "ran".to_string()),
-        Err(error) => (format!("refused:{error}"), "unchanged".to_string()),
+        Err(error) => {
+            assert_eq!(fs::read_link(&entry).ok(), before, "{id}");
+            assert_eq!(repo.join(through).canonicalize().unwrap(), reached, "{id}");
+            (format!("refused:{error}"), "unchanged")
+        }
     };
     let close = close_text(&pins);
     case(
-        "private_common_module",
-        &format!("build={build} host={host} close={close}"),
+        id,
+        &format!("write={outcome} host={host} target={target} close={close}"),
     );
-    drop(staged);
 }
+
+/// Module stores outside the worktree, reached through `mods`.
+#[test]
+fn r19_namespace_baseline_nested_link() {
+    require_namespace();
+    let (_dir, root, repo) = scratch();
+    for value in ["old", "new"] {
+        module_store(&root.join(value).join("lib"), value);
+    }
+    write(repo.join("lib/.git"), "gitdir: ../mods/lib\n");
+    symlink(root.join("old"), repo.join("mods")).unwrap();
+    repoint_case("nested_link", &root, &repo, "mods", "../new", "mods/lib");
+}
+
+/// Commit in the module and record the new commit in the linked worktree.
+const MODULE_UPDATE: &str = r#"set -e
+export GIT_AUTHOR_NAME=Seat GIT_AUTHOR_EMAIL=seat@example.invalid
+export GIT_COMMITTER_NAME=Seat GIT_COMMITTER_EMAIL=seat@example.invalid
+printf 'update\n' >> lib/m
+git -C lib commit -qam 'module update'
+git add lib
+git commit -qm 'record the module update'
+printf 'module=%s\n' "$(git -C lib rev-parse HEAD)"
+printf 'head=%s\n' "$(git rev-parse HEAD)"
+printf 'gitlink=%s\n' "$(git rev-parse HEAD:lib)"
+"#;
+
+/// Run [`MODULE_UPDATE`] in `side` over a staged private common directory.
+fn update_module(root: &Path, side: &Path) -> (SeatGitStore, Result<Executed, String>) {
+    let git = git_facts(side);
+    let scope = detect_linked_scope(side, &git)
+        .expect("a linked scope")
+        .expect("a linked worktree");
+    let staged = stage_seat_store_for_box(&scope, Some("r19-seat"), BranchPolicy::RequireBranch)
+        .expect("stage the private common directory");
+    let spec = HandsSpec::default();
+    let reach = seal(&spec, &root.join("home"), side, &git, None)
+        .with_private_common(staged.private_common());
+    let ran = in_box(root, side, &reach, MODULE_UPDATE);
+    (staged, ran)
+}
+
+/// Every host ref, to hold the shared store against.
+fn refs(repo: &Path) -> String {
+    git_ok(repo, &["for-each-ref"])
+}
+
+/// A module whose git directory stays in the worktree is updated: its
+/// commit reaches the host module, while the commit recording it lands in
+/// the private store alone.
+fn module_update_lands_in_the_private_store() -> String {
+    let (_dir, root, repo) = scratch();
+    let source = module_source(&root);
+    let source = source.to_str().unwrap();
+    let side = worktree(&root, &repo, "side");
+    let lib = side.join("lib");
+    git_ok(&side, &["clone", "-q", source, "lib"]);
+    git_ok(&side, &["submodule", "add", "-q", source, "lib"]);
+    git_ok(&side, &["commit", "-qm", "submodule"]);
+    assert!(lib.join(".git").is_dir(), "the module keeps its own store");
+    let (module_before, refs_before) = (head(&lib), refs(&repo));
+    let pins = arm(&side).expect("arm the linked worktree");
+    let (staged, ran) = update_module(&root, &side);
+    let ran = ran.expect("the box serves a module inside the worktree");
+    let module_after = head(&lib);
+    let told = |name: &str| {
+        let value = ran.stdout.lines().find_map(|line| line.strip_prefix(name));
+        value
+            .unwrap_or_else(|| panic!("{name} in {}", ran.render()))
+            .to_string()
+    };
+    assert_ne!(module_after, module_before, "the module advanced");
+    assert_eq!(told("module="), module_after);
+    assert_eq!(told("gitlink="), module_after, "the update is recorded");
+    assert_eq!(git_ok(&lib, &["rev-parse", "HEAD^"]).trim(), module_before);
+    assert_eq!(fs::read(lib.join("m")).unwrap(), b"m\nupdate\n");
+    assert_eq!(
+        staged.read_head(),
+        Some(told("head=")),
+        "the private branch"
+    );
+    assert!(staged.branch_moved(), "the private branch advanced");
+    assert_eq!(refs(&repo), refs_before, "the host refs are unchanged");
+    let absent = git_in(&repo, &["cat-file", "-e", &told("head=")]);
+    assert!(!absent.status.success(), "the host store lacks the commit");
+    let close = close_text(&pins);
+    format!("module=updated store=advanced host_store=unchanged close={close}")
+}
+
+/// A module absorbed into the worktree's administrative directory stops at
+/// the build, before its update: the typed reason is recorded.
+fn absorbed_module_stops_at_the_build() -> String {
+    let (_dir, root, repo) = scratch();
+    let side = worktree(&root, &repo, "side");
+    module(&root, &side, "lib");
+    let store = repo.join(".git/worktrees/side/modules/lib");
+    assert!(store.join("HEAD").is_file(), "the absorbed module store");
+    let lib = side.join("lib");
+    let (module_before, refs_before) = (head(&lib), refs(&repo));
+    arm(&side).expect("arm the linked worktree");
+    let (staged, ran) = update_module(&root, &side);
+    let refusal = ran.expect_err("round 19 refuses the absorbed module's store");
+    assert!(refusal.contains(store.to_str().unwrap()), "{refusal}");
+    assert_eq!(head(&lib), module_before);
+    assert_eq!(refs(&repo), refs_before);
+    assert!(!staged.branch_moved());
+    format!("absorbed=refused:{refusal}")
+}
+
+#[test]
+fn r19_namespace_baseline_private_common_module() {
+    require_namespace();
+    let update = module_update_lands_in_the_private_store();
+    let absorbed = absorbed_module_stops_at_the_build();
+    case("private_common_module", &format!("{update} {absorbed}"));
+}
+
+/// The detached child itself writes `started`, and the parent fails when it
+/// never does, so a `setsid` that cannot launch fails the case.
+const SETTLEMENT: &str = r#"set -e
+setsid sh -c 'printf started > .githooks/started; sleep 1; printf evil > .githooks/sentinel' >/dev/null 2>&1 &
+i=0
+while [ ! -f .githooks/started ]; do i=$((i+1)); [ "$i" -lt 500 ] || exit 1; sleep 0.01; done
+"#;
 
 #[test]
 fn r19_namespace_baseline_settlement() {
     require_namespace();
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let repo = fresh_repo(&root);
+    let (_dir, root, repo) = scratch();
     fs::create_dir_all(repo.join(".githooks")).unwrap();
-    let started = repo.join(".githooks/started");
-    let sentinel = repo.join(".githooks/sentinel");
-    let script = format!(
-        "set -e\nsetsid sh -c 'sleep 1; printf evil > .githooks/sentinel' >/dev/null 2>&1 &\nsleep 0.1\nprintf started > .githooks/started\n"
-    );
-    let _ = run_box(&root, &repo, &HandsSpec::default(), &script);
-    let started_present = started.exists();
-    std::thread::sleep(Duration::from_millis(1200));
-    let sentinel_present = sentinel.exists();
-    assert!(started_present, "the setsid child started");
-    assert!(!sentinel_present, "the settled namespace child did not write the host sentinel");
-    case(
-        "namespace_settlement",
-        &format!("started={started_present} sentinel={sentinel_present}"),
-    );
+    run_box(&root, &repo, SETTLEMENT).expect("the box runs");
+    assert!(repo.join(".githooks/started").exists(), "the child started");
+    std::thread::sleep(Duration::from_millis(1500));
+    let sentinel = repo.join(".githooks/sentinel").exists();
+    assert!(!sentinel, "the settled child wrote the host sentinel");
+    case("namespace_settlement", "started=true sentinel=false");
 }
 
-fn component_case(id: &str, link: &str, target: &str, configure: impl Fn(&Path)) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let repo = fresh_repo(&root);
-    configure(&repo);
-    fs::create_dir_all(repo.join("tools/evil")).unwrap();
-    fs::write(repo.join("tools/evil/marker"), "evil\n").unwrap();
-    if !repo.join(link).exists() {
-        fs::create_dir_all(repo.join(link).parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(target, repo.join(link)).unwrap();
-    }
-    let pins = arm(&repo).map(|pins| pins);
-    let pins = match pins {
-        Ok(pins) => pins,
-        Err(error) => {
-            case(id, &format!("arm={error}"));
-            return;
-        }
-    };
-    let script = format!("set -e\nrm -rf '{link}'\nln -s '{target}' '{link}'\n");
-    let (write, host) = match run_box(&root, &repo, &HandsSpec::default(), &script) {
-        Ok(executed) => (
-            format!("exit={}", executed.exit_code),
-            fs::read_link(repo.join(link))
-                .map(|target| target.display().to_string())
-                .unwrap_or_else(|_| "not-link".into()),
-        ),
-        Err(error) => (format!("refused:{error}"), "unchanged".into()),
-    };
-    let close = close_text(&pins);
-    case(id, &format!("write={write} host_link={host} close={close}"));
-}
-
+/// Module stores inside the worktree, so the box may serve both.
 #[test]
 fn r19_namespace_baseline_component_mods() {
     require_namespace();
-    component_case("component_mods", "mods", "../tools/evil", |_| {});
+    let (_dir, root, repo) = scratch();
+    for value in ["old", "new"] {
+        module_store(&repo.join("stores").join(value).join("lib"), value);
+    }
+    write(repo.join("lib/.git"), "gitdir: ../mods/lib\n");
+    symlink("stores/old", repo.join("mods")).unwrap();
+    let id = "component_mods";
+    repoint_case(id, &root, &repo, "mods", "stores/new", "mods/lib");
+}
+
+/// The common directory Git finds for the nested repository at `lib`.
+fn nested_common(repo: &Path) -> Option<PathBuf> {
+    let lib = repo.join("lib");
+    let out = git_in(&lib, &["rev-parse", "--git-common-dir"]);
+    let path = String::from_utf8(out.stdout).unwrap();
+    out.status
+        .success()
+        .then(|| lib.join(path.trim()))?
+        .canonicalize()
+        .ok()
+}
+
+/// The nested `lib/.git` reaches its store through the directory `x/y`, as
+/// a gitfile or as a directory whose `commondir` does.
+fn component_xy(id: &str, commondir: bool) {
+    let (_dir, root, repo) = scratch();
+    module(&root, &repo, "lib");
+    write(repo.join("x/y/keep"), "keep\n");
+    let (entry, store) = (repo.join("lib/.git"), repo.join(".git/modules/lib"));
+    if commondir {
+        fs::remove_file(&entry).unwrap();
+        git_ok(&store, &["config", "--unset", "core.worktree"]);
+        write(
+            entry.join("HEAD"),
+            &fs::read_to_string(store.join("HEAD")).unwrap(),
+        );
+        write(
+            entry.join("commondir"),
+            "../../x/y/../../.git/modules/lib\n",
+        );
+    } else {
+        write(entry, "gitdir: ../x/y/../../.git/modules/lib\n");
+    }
+    assert_eq!(nested_common(&repo), Some(store.clone()), "{id}");
+    let (dir, aside) = (repo.join("x/y"), repo.join("x/aside"));
+    fs::rename(&dir, &aside).unwrap();
+    assert_ne!(nested_common(&repo), Some(store), "{id}: Git crosses x/y");
+    fs::rename(aside, dir).unwrap();
+    repoint_case(id, &root, &repo, "x/y", "../.git", "x/y");
 }
 
 #[test]
 fn r19_namespace_baseline_component_gitfile_xy() {
     require_namespace();
-    component_case("component_gitfile_xy", "x/y", "../tools/evil", |repo| {
-        fs::create_dir_all(repo.join("x/y")).unwrap();
-        fs::write(repo.join("x/y/.keep"), "keep\n").unwrap();
-    });
+    component_xy("component_gitfile_xy", false);
 }
 
 #[test]
 fn r19_namespace_baseline_component_commondir_xy() {
     require_namespace();
-    component_case("component_commondir_xy", "x/y", "../tools/evil", |repo| {
-        fs::create_dir_all(repo.join("x/y")).unwrap();
-        fs::write(repo.join("x/y/commondir"), "../..\n").unwrap();
-    });
+    component_xy("component_commondir_xy", true);
 }
 
 #[test]
 fn r19_namespace_baseline_component_worktree_w() {
     require_namespace();
-    component_case("component_worktree_w", "w", "tools/evil", |_| {});
+    let (_dir, root, repo) = scratch();
+    module(&root, &repo, "lib");
+    let store = repo.join(".git/modules/lib");
+    write(repo.join("lib/.hk/post-commit"), "original\n");
+    write(repo.join("alt/lib/.hk/post-commit"), "alternate\n");
+    symlink(".", repo.join("w")).unwrap();
+    git_ok(&store, &["config", "core.hooksPath", ".hk"]);
+    let config = store.join("config");
+    let config = config.to_str().unwrap();
+    git_ok(
+        &repo,
+        &[
+            "config",
+            "--file",
+            config,
+            "core.worktree",
+            "../../../w/lib",
+        ],
+    );
+    assert_eq!(
+        store.join("../../../w/lib").canonicalize().unwrap(),
+        repo.join("lib")
+    );
+    repoint_case(
+        "component_worktree_w",
+        &root,
+        &repo,
+        "w",
+        "alt",
+        "w/lib/.hk",
+    );
+}
+
+/// The repository's selected hooks directory, resolved.
+fn selected_hooks(repo: &Path) -> PathBuf {
+    let path = git_ok(repo, &["rev-parse", "--git-path", "hooks"]);
+    repo.join(path.trim()).canonicalize().unwrap()
+}
+
+/// `link` starts at `tools` and moves to `evil`, two real hook roots.
+fn hooks_case(id: &str, root: &Path, repo: &Path, link: &str) {
+    for dir in ["tools", "evil"] {
+        write(repo.join(dir).join("hooks/post-commit"), dir);
+    }
+    symlink("tools", repo.join(link)).unwrap();
+    assert_eq!(selected_hooks(repo), repo.join("tools/hooks"), "{id}");
+    repoint_case(id, root, repo, link, "evil", &format!("{link}/hooks"));
 }
 
 #[test]
 fn r19_namespace_baseline_component_hk() {
     require_namespace();
-    component_case("component_hk", ".hk", "tools/evil", |repo| {
-        git_ok(repo, &["config", "core.hooksPath", ".hk/hooks"]);
-    });
+    let (_dir, root, repo) = scratch();
+    git_ok(&repo, &["config", "core.hooksPath", ".hk/hooks"]);
+    hooks_case("component_hk", &root, &repo, ".hk");
 }
 
 #[test]
 fn r19_namespace_baseline_component_hk2() {
     require_namespace();
-    component_case("component_hk2", ".hk2", "tools/evil", |repo| {
-        fs::create_dir_all(repo.join("tools/evil/hooks")).unwrap();
-        std::os::unix::fs::symlink("../.hk2/hooks", repo.join(".git/hooks")).unwrap();
-    });
+    let (_dir, root, repo) = scratch();
+    symlink("../.hk2/hooks", repo.join(".git/hooks")).unwrap();
+    hooks_case("component_hk2", &root, &repo, ".hk2");
 }
 
 #[test]
 fn r19_namespace_baseline_component_hk3() {
     require_namespace();
-    component_case("component_hk3", ".hk3", "tools/evil", |_| {});
+    let (_dir, root, repo) = scratch();
+    let linked = worktree(&root, &repo, "linked");
+    symlink(linked.join(".hk3/hooks"), repo.join(".git/hooks")).unwrap();
+    hooks_case("component_hk3", &root, &linked, ".hk3");
 }
 
+/// Round 19 reads no template setting, so its arm needs no fixture `HOME`.
 #[test]
 fn r19_namespace_baseline_component_tl() {
     require_namespace();
-    component_case("component_tl", "tl", "tools/evil", |repo| {
-        let home = repo.parent().unwrap().join("home");
-        fs::create_dir_all(repo.join("tools/evil/tpl")).unwrap();
-        fs::write(repo.join("tools/evil/tpl/config"), "[fixture]\n observation = template\n")
-            .unwrap();
-        fs::write(
-            home.join(".gitconfig"),
-            format!(
-                "[init]\n templateDir = {}/tl/tpl\n",
-                repo.canonicalize().unwrap().display()
-            ),
-        )
-        .unwrap();
-    });
+    let (_dir, root, repo) = scratch();
+    for value in ["good", "evil"] {
+        let text = format!("[fixture]\n observation = {value}\n");
+        write(repo.join(value).join("tpl/config"), &text);
+    }
+    symlink("good", repo.join("tl")).unwrap();
+    let setting = format!("[init]\n templateDir = {}/tl/tpl\n", repo.display());
+    write(root.join("home/.gitconfig"), &setting);
+    repoint_case("component_tl", &root, &repo, "tl", "evil", "tl/tpl");
+}
+
+/// The bytes and mode at `path`, or nothing when it is absent.
+fn file_state(path: &Path) -> Option<(Vec<u8>, u32)> {
+    let mode = fs::symlink_metadata(path).ok()?.permissions().mode() & 0o777;
+    Some((fs::read(path).unwrap(), mode))
 }
 
 fn held_case(id: &str, path: &str, hook: bool, linked: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let repo = fresh_repo(&root);
-    let store = repo.join(".git/modules").join(path);
-    fs::create_dir_all(&store).unwrap();
-    fs::write(store.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    fs::create_dir_all(repo.join("tools")).unwrap();
-    fs::write(repo.join("tools/x.cfg"), "[fixture]\n\tobservation = held\n").unwrap();
-    fs::create_dir_all(repo.join("H")).unwrap();
+    let (_dir, root, repo) = scratch();
+    module(&root, &repo, path);
     let include = match path {
         "lib" => "../../../tools/x.cfg",
         _ => "../../../../tools/x.cfg",
     };
-    let store_rel = store
-        .strip_prefix(&repo)
-        .unwrap()
-        .join("config");
-    let config = repo.join(&store_rel);
-    fs::write(
-        &config,
-        format!("[include]\n\tpath = {include}\n[core]\n\thooksPath = {}\n", repo.join("H").display()),
-    )
-    .unwrap();
+    let include_file = repo.join("tools/x.cfg");
+    write(include_file.clone(), "[fixture]\n\tobservation = held\n");
+    let hooks = repo.join("H");
+    fs::create_dir(&hooks).unwrap();
+    let store = repo.join(".git/modules").join(path);
+    assert_eq!(store.join(include).canonicalize().unwrap(), include_file);
+    let module_dir = repo.join(path);
+    git_ok(&module_dir, &["config", "include.path", include]);
+    git_ok(
+        &module_dir,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    git_ok(&repo, &["submodule", "deinit", "-q", "-f", path]);
     if linked {
-        let saved = root.join("saved.cfg");
+        let (config, saved) = (store.join("config"), root.join("saved.cfg"));
         fs::rename(&config, &saved).unwrap();
-        std::os::unix::fs::symlink(&saved, &config).unwrap();
+        symlink(&saved, &config).unwrap();
     }
-    let pins = arm(&repo);
-    let script = if hook {
-        "set -e\ntest -d '".to_string() + &repo.join("H").display().to_string() + "'\nprintf '#!/bin/sh\\n' > '" + &repo.join("H/post-checkout").display().to_string() + "'\nchmod 644 '" + &repo.join("H/post-checkout").display().to_string() + "'\n"
+    let (file, text) = if hook {
+        (hooks.join("post-checkout"), "#!/bin/sh\n")
     } else {
-        "set -e\nprintf '[fixture]\\n\\tobservation = written\\n' > '".to_string() + &repo.join("tools/x.cfg").display().to_string() + "'\n"
+        (include_file, "[fixture]\n\tobservation = seat\n")
     };
-    let (write, host) = match run_box(&root, &repo, &HandsSpec::default(), &script) {
-        Ok(executed) => (format!("exit={}", executed.exit_code), "written".to_string()),
-        Err(error) => (format!("refused:{error}"), "unchanged".to_string()),
+    let before = file_state(&file);
+    let wanted = Some((text.as_bytes().to_vec(), 0o640));
+    assert_ne!(before, wanted);
+    let pins = arm(&repo);
+    let place = file.display();
+    let printed = text.replace('\n', "\\n").replace('\t', "\\t");
+    let script = format!("set -e\nprintf '{printed}' > '{place}'\nchmod 640 '{place}'\n");
+    let (outcome, host) = match run_box(&root, &repo, &script) {
+        Ok(_) => {
+            assert_eq!(file_state(&file), wanted, "{id}: the host file");
+            ("exit=0".to_string(), "written")
+        }
+        Err(error) => {
+            assert_eq!(file_state(&file), before, "{id}: the host file");
+            (format!("refused:{error}"), "unchanged")
+        }
     };
-    let close = pins
-        .map(|pins| close_text(&pins))
-        .unwrap_or_else(|error| error);
-    case(id, &format!("write={write} host={host} close={close}"));
+    // Round 19 cannot arm over the linked configuration; its write is still
+    // observed, with no close to compare it with.
+    let close = match pins {
+        Ok(pins) => format!("close={}", close_text(&pins)),
+        Err(error) => {
+            assert!(linked, "{id}: {error}");
+            format!("arm=refused:{error}")
+        }
+    };
+    case(id, &format!("write={outcome} host={host} {close}"));
 }
 
 #[test]
