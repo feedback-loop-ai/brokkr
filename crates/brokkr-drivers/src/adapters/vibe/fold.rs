@@ -140,12 +140,9 @@ fn row_answer(
             ContentField::Missing | ContentField::Other => Err(TurnError::Content),
         },
         RowKind::Reasoning => match content {
-            ContentField::Text(_) => Ok(None),
-            ContentField::Missing | ContentField::Other => Err(TurnError::Content),
+            ContentField::Missing | ContentField::Text(_) => Ok(None),
+            ContentField::Other => Err(TurnError::Content),
         },
-        RowKind::Effect => match content {
-            ContentField::Missing => Err(TurnError::Content),
-            ContentField::Text(_) | ContentField::Other => Ok(None),
-        },
+        RowKind::Effect => Ok(None),
     }
 }
