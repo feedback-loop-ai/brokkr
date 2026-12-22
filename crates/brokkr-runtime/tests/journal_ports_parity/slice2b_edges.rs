@@ -32,6 +32,8 @@ use brokkr_store::{
 };
 use serde_json::{json, Value};
 
+use crate::in_own_home::own_home;
+
 use super::{launch_req, new_run, open_fs_journal, write_parity_bundle};
 
 #[derive(Clone, Copy)]
@@ -1356,6 +1358,7 @@ impl ProjectionStore for LaggingProjection {
 
 #[test]
 fn port_projection_lag_disarms_fence_without_duplicating_committed_event() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     fs::create_dir_all(&ws).unwrap();

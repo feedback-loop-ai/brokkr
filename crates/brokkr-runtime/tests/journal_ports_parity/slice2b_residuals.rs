@@ -24,6 +24,8 @@ use brokkr_store::ports::{
 use brokkr_store::{EntryState, NewEntry, QueueRefusal, Store, StoreError};
 use serde_json::{json, Value};
 
+use crate::in_own_home::own_home;
+
 use super::slice2b_edges::{
     append_ev, free_ok_bytes, mk_adm_payload, open_host_dir, run_pass_with_ok_host, setup_adm_ws,
     start_ev, write_ok_host_file, LaggingProjection, LockBehavior, RemoteLockCoord,
@@ -473,6 +475,7 @@ fn item3_realm_drift_latches_durably_in_port_pass() {
 
 #[test]
 fn item7_stop_and_conclude_reject_whitespace_reason_in_ports() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     fs::create_dir_all(&ws).unwrap();
@@ -1024,6 +1027,7 @@ fn item13_symlinked_db_conclude_refuses_driven() {
 
 #[test]
 fn item14_delta_only_cooldown_sync_skips_non_wait_suffix() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     fs::create_dir_all(&ws).unwrap();

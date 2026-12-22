@@ -27,6 +27,7 @@ fn assert_handoff_drift(
 
 #[test]
 fn engine_enforces_pinned_manifest_approval_gates_after_bundle_mutation() {
+    own_home!();
     let (dir, repo, marker) = ship_fixture();
 
     let mut plain = compile_bundle(&dir.path().join("plain"), &marker, None, false).unwrap();
@@ -74,6 +75,7 @@ fn engine_enforces_pinned_manifest_approval_gates_after_bundle_mutation() {
 
 #[test]
 fn handoff_reverification_refuses_dirty_worktree_and_no_commit_and_recovers() {
+    own_home!();
     let (dir, repo, (head_a, tree_a)) = candidate_fixture();
     let default_branch = String::from_utf8(git::run(&repo, &["symbolic-ref", "HEAD"]).stdout)
         .unwrap()
@@ -222,6 +224,7 @@ read -r done
 
 #[test]
 fn gating_verify_phase_succeeds_across_verify_review_implement_verify_loop() {
+    own_home!();
     let (dir, repo, (head_a, tree_a)) = candidate_fixture();
     let verify_log = dir.path().join("verify.log");
     let bundle = compile_verify_loop_bundle(dir.path(), &repo, &verify_log);
@@ -443,6 +446,7 @@ fn assert_revoke_stale_mismatch(
 
 #[test]
 fn reject_by_approval_id_with_commit_or_tree_refuses_when_current_candidate_moved() {
+    own_home!();
     let (dir, repo, (head_a, tree_a)) = candidate_fixture();
     let marker = dir.path().join("ship.ran");
     let bundle = ship_bundle(dir.path(), &marker, 2, false);
@@ -547,6 +551,7 @@ fn assert_grants_unconsumed(db: &Path, run_id: &str, ids: [&str; 2]) {
 
 #[test]
 fn quorum_consumption_second_row_fault_rolls_back_first_row_atomically() {
+    own_home!();
     let fx = setup_two_grant_retry("second row fault rollback", ["q1", "q2"]);
     let conn = rusqlite::Connection::open(&fx.db).unwrap();
     conn.execute_batch(
@@ -591,6 +596,7 @@ fn quorum_consumption_second_row_fault_rolls_back_first_row_atomically() {
 
 #[test]
 fn quorum_consumption_contention_consumes_neither_grant_and_returns_contended() {
+    own_home!();
     let fx = setup_two_grant_retry("quorum contention", ["c1", "c2"]);
     let holder: std::sync::Arc<std::sync::Mutex<Option<rusqlite::Connection>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));

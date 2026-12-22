@@ -16,6 +16,8 @@ mod committed;
 mod git;
 #[path = "../../../tests/support/hired_office.rs"]
 mod hired_office;
+#[path = "support/in_own_home.rs"]
+mod in_own_home;
 #[path = "support/office.rs"]
 mod office;
 #[path = "support/own_home.rs"]

@@ -25,6 +25,7 @@ use brokkr_store::Store;
 use serde_json::{json, Value};
 
 use crate::git;
+use crate::in_own_home::own_home;
 
 fn commit_file(repo: &Path, name: &str, body: &str, msg: &str) -> (String, String) {
     fs::write(repo.join(name), body).unwrap();
@@ -145,6 +146,7 @@ fn start_parked_run(db: &Path, bundle: Bundle, feature: &str, repo: &Path) -> St
 }
 
 fn start_run(db: &Path, bundle: Bundle, feature: &str, repo: &Path) -> Engine {
+    crate::own_home::required();
     Engine::start(
         Store::open(db).unwrap(),
         bundle,
@@ -155,6 +157,7 @@ fn start_run(db: &Path, bundle: Bundle, feature: &str, repo: &Path) -> Engine {
 }
 
 fn resume_run(db: &Path, bundle: Bundle, run_id: &str, repo: &Path) -> Engine {
+    crate::own_home::required();
     Engine::resume(
         Store::open(db).unwrap(),
         bundle,
@@ -374,6 +377,7 @@ fn park_reason(state: &brokkr_core::RunState) -> &str {
 
 #[test]
 fn ship_approval_gate_enforces_quorum_commit_mutation_and_single_use() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     git::test_repository(&repo);
@@ -604,6 +608,7 @@ fn assert_terminal_and_single_use_refusal(
 
 #[test]
 fn gate_refuses_unborn_repo_and_scope_rejection_dirty_tree_and_verified_drift() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("marker");
 
@@ -691,6 +696,7 @@ fn gate_refuses_unborn_repo_and_scope_rejection_dirty_tree_and_verified_drift() 
 
 #[test]
 fn approval_gate_parks_on_corrupted_ledger_and_missing_verify_witness() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     git::test_repository(&repo);
@@ -1016,6 +1022,7 @@ fn build_chain_fixtures(dir: &Path, build_marker: &Path, ship_marker: &Path) -> 
 
 #[test]
 fn multi_stage_chain_preserves_stage_approvals_and_parks_before_gated_stage() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let (build_marker, ship_marker) = (dir.path().join("build.ran"), dir.path().join("ship.ran"));
     let (plain_chain, gated_chain) = build_chain_fixtures(dir.path(), &build_marker, &ship_marker);
@@ -1144,6 +1151,7 @@ fn assert_revoke_mismatches(store: &mut Store, run_id: &str, commit_a: &str) {
 
 #[test]
 fn reject_by_approval_id_enforces_every_supplied_scope_and_digest_assertion() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("marker");
     let bundle = ship_bundle(dir.path(), &marker, 1, false);
@@ -1302,6 +1310,7 @@ fn compile_cooldown_ship_bundle(
 
 #[test]
 fn post_cooldown_retry_still_enforces_approval_gate_and_requires_fresh_approval() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let count_file = dir.path().join("attempts.count");
     let probe_file = dir.path().join("probe.ran");
@@ -1366,6 +1375,7 @@ fn post_cooldown_retry_still_enforces_approval_gate_and_requires_fresh_approval(
 
 #[test]
 fn docs_only_commit_after_verify_is_admitted_by_gated_ship_per_decision_0122() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("ship.ran");
     let bundle = ship_bundle(dir.path(), &marker, 1, true);
@@ -1501,6 +1511,7 @@ fn pre_park_approve_defaults_from_single_manifest_gate_and_refuses_ambiguous_mul
 
 #[test]
 fn gate_problem_parks_emit_typed_approval_gate_problem_evidence() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("marker");
     let bundle = ship_bundle(dir.path(), &marker, 1, false);
@@ -1531,6 +1542,7 @@ fn park_ship_case(
 
 #[test]
 fn handoff_reverification_refuses_launch_when_head_moves_after_consumption() {
+    own_home!();
     let (dir, repo, (head_a, tree_a)) = candidate_fixture();
     let (marker, bundle, db, run_id) = park_ship_case(dir.path(), &repo, "handoff drift");
 
@@ -1664,6 +1676,7 @@ fn setup_two_grant_retry(label: &str, ids: [&str; 2]) -> QuorumFixture {
 
 #[test]
 fn quorum_consumption_commits_atomically_and_head_conflict_consumes_neither_grant() {
+    own_home!();
     let QuorumFixture {
         _dir,
         repo,
