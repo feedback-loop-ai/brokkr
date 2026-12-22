@@ -17,14 +17,19 @@ pub(super) enum Role {
     Assistant,
 }
 
-/// A row's `content`, distinguishing an omitted field from an explicit JSON
-/// value (including `null`) so `effect` rows still reject missing `content`.
+/// A row's `content`, accepting both a plain string and Mistral Vibe 3.2.7's
+/// array of text blocks (`[{"type": "text", "text": "..."}]`).
 #[derive(Default)]
 pub(super) enum ContentField {
     #[default]
     Missing,
     Text(String),
     Other,
+}
+
+#[derive(Deserialize)]
+struct TextPart {
+    text: String,
 }
 
 impl<'de> Deserialize<'de> for ContentField {
@@ -36,17 +41,26 @@ impl<'de> Deserialize<'de> for ContentField {
         #[serde(untagged)]
         enum Present {
             Text(String),
+            Parts(Vec<TextPart>),
             Other(IgnoredAny),
         }
         Present::deserialize(deserializer).map(|present| match present {
             Present::Text(text) => Self::Text(text),
+            Present::Parts(parts) => {
+                let mut joined = String::new();
+                for part in parts {
+                    joined.push_str(&part.text);
+                }
+                Self::Text(joined)
+            }
             Present::Other(_) => Self::Other,
         })
     }
 }
 
-/// A row's `role`, requiring the measured field to be present while admitting
-/// the measured explicit `null`; a missing field is not read as `None`.
+/// A row's `role`: absent or `null` on `reasoning`/`effect` rows, or
+/// `"user"`/`"assistant"` on `message` rows.
+#[derive(Default)]
 pub(super) struct RowRole(pub(super) Option<Role>);
 
 impl<'de> Deserialize<'de> for RowRole {
@@ -79,10 +93,10 @@ impl<'de> Deserialize<'de> for RowRole {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct StreamRow {
     #[serde(rename = "type")]
     pub(super) kind: RowKind,
+    #[serde(default)]
     pub(super) role: RowRole,
     #[serde(rename = "sessionId")]
     pub(super) session_id: String,
@@ -153,7 +167,6 @@ pub(super) struct ErrorDetail {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Config {
     pub(super) active_model: String,
 }
@@ -168,7 +181,6 @@ pub(super) struct Usage {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Export {
     pub(super) schema_version: u32,
     pub(super) vibe_version: String,
@@ -177,6 +189,7 @@ pub(super) struct Export {
     pub(super) steps: u64,
     pub(super) stop_reason: Option<String>,
     pub(super) error: Option<ErrorDetail>,
+    #[serde(default)]
     pub(super) warnings: Vec<String>,
     pub(super) config: Config,
     pub(super) usage: Usage,

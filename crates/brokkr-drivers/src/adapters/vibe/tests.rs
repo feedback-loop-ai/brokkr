@@ -72,7 +72,7 @@ fn fold_reads_measured_rows_and_refuses_unmeasured_shapes() {
     assert!(fold.started());
     assert!(fold.confirmed());
 
-    let cases: [(&str, TurnError); 11] = [
+    let cases: [(&str, TurnError); 8] = [
         (
             &json!({"type":"message","role":"assistant","sessionId":SESSION,"turnId":"t","content":{"x":1}}).to_string(),
             TurnError::Content,
@@ -80,11 +80,8 @@ fn fold_reads_measured_rows_and_refuses_unmeasured_shapes() {
         (&json!({"type":"message","role":"assistant","sessionId":"not-a-uuid","turnId":"t","content":"x"}).to_string(), TurnError::Session),
         (&json!({"type":"message","role":"assistant","sessionId":"32786eb8-d649-4c35-9110-c8c87a1cdb7e","turnId":"t","content":"x"}).to_string(), TurnError::Session),
         (&json!({"type":"message","role":"assistant","sessionId":SESSION,"turnId":"","content":"x"}).to_string(), TurnError::Row),
-        (&json!({"type":"message","role":"assistant","sessionId":SESSION,"turnId":"t","content":"x","extra":true}).to_string(), TurnError::Row),
-        (&json!({"type":"message","sessionId":SESSION,"turnId":"t","content":"x"}).to_string(), TurnError::Row),
         (&json!({"type":"message","role":"system","sessionId":SESSION,"turnId":"t","content":"x"}).to_string(), TurnError::Row),
         (&json!({"type":"message","role":7,"sessionId":SESSION,"turnId":"t","content":"x"}).to_string(), TurnError::Row),
-        (&json!({"type":"message","role":"assistant","sessionId":SESSION,"turnId":"t","content":{"a":1},"extra":true}).to_string(), TurnError::Row),
         (&json!({"type":"reasoning","role":null,"sessionId":SESSION,"turnId":"t","content":{"a":1}}).to_string(), TurnError::Content),
         (&json!({"type":"message","role":"user","sessionId":SESSION,"turnId":"t","content":{"a":1}}).to_string(), TurnError::Content),
     ];
@@ -183,26 +180,6 @@ fn fold_settles_a_new_turn_before_refusing_invalid_or_missing_content() {
                 "role": "user",
                 "sessionId": SESSION,
                 "turnId": "turn-4"
-            })
-            .to_string(),
-        ),
-        (
-            "turn-5",
-            json!({
-                "type": "reasoning",
-                "role": null,
-                "sessionId": SESSION,
-                "turnId": "turn-5"
-            })
-            .to_string(),
-        ),
-        (
-            "turn-6",
-            json!({
-                "type": "effect",
-                "role": null,
-                "sessionId": SESSION,
-                "turnId": "turn-6"
             })
             .to_string(),
         ),
@@ -2002,4 +1979,70 @@ fn a_probe_start_to_vibe_is_refused_before_it_launches() {
         other => panic!("a probe start is refused determinately: {other:?}"),
     }
     assert!(!case.root.join("seen-model").exists());
+}
+
+#[test]
+fn fold_and_export_accept_live_vibe_327_wire_shape() {
+    let stream = [
+        json!({
+            "id": "message-1", "sessionId": SESSION, "turnId": "turn-1",
+            "createdAt": 1, "updatedAt": 1, "generationStatus": "completed",
+            "type": "message", "role": "user", "source": "turn_start",
+            "content": [{"type": "text", "text": "Reply OK"}]
+        })
+        .to_string(),
+        json!({
+            "id": "reasoning-1", "sessionId": SESSION, "turnId": "turn-1",
+            "type": "reasoning", "text": "thinking", "summary": [],
+            "outcome": {"type": "committed"}
+        })
+        .to_string(),
+        json!({
+            "id": "effect-1", "sessionId": SESSION, "turnId": "turn-1",
+            "type": "effect", "toolCallId": "call-1", "title": "read",
+            "state": "completed", "detail": {}
+        })
+        .to_string(),
+        json!({
+            "id": "assistant-1", "sessionId": SESSION, "turnId": "turn-1",
+            "type": "message", "role": "assistant", "source": "harness",
+            "content": [{"type": "text", "text": "OK"}, {"type": "text", "text": "!"}]
+        })
+        .to_string(),
+    ];
+    let refs: Vec<&str> = stream.iter().map(String::as_str).collect();
+    let (result, steps) = fold_rows(&refs);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(steps, [Step::TurnStarted, Step::SeatTurn]);
+    let mut fold = Fold::new(SESSION, None, &[]);
+    for line in &refs {
+        fold.read(line.as_bytes(), &mut |_| {}).unwrap();
+    }
+    assert_eq!(fold.answer(), "OK!");
+
+    let live_export = json!({
+        "schema_version": 1,
+        "vibe_version": crate::drivers::vibe::VERSION,
+        "session_id": SESSION,
+        "outcome": "finished",
+        "steps": 2,
+        "stop_reason": null,
+        "error": null,
+        "exit_code": 0,
+        "journal_dir": "session",
+        "started_at": "2026-12-22T17:14:42Z",
+        "ended_at": "2026-12-22T17:14:48Z",
+        "limits": {"max_turns": null},
+        "config": {"active_model": "mistral-5-0-flash", "theme": "flexoki"},
+        "usage": {
+            "input_tokens": 17570,
+            "output_tokens": 82,
+            "cached_input_tokens": 10752,
+            "total_tokens": 17652
+        },
+        "cost_usd": 0.0
+    });
+    let parsed = export_from(&live_export).unwrap();
+    assert!(parsed.warnings.is_empty());
+    assert_eq!(parsed.config.active_model, "mistral-5-0-flash");
 }
