@@ -73,7 +73,7 @@ pub(super) fn held_to(legs: &Legs, end: OffsetDateTime) -> bool {
 /// by `drive`, whose probes do what `probed` says; the clock set to the
 /// stored end of that held row, so no row holds the route any more. The
 /// refusal attempt `drive` runs keeps the shared fixture's process
-/// deadline (`work`): the two-second seat limit is the probe's, which a
+/// deadline (`work`): [`HELD_TIMEOUT_SECONDS`] is the probe's, which a
 /// caller dispatching one sets after this returns ([`probing`]).
 pub(super) fn held_at_its_end(
     probed: Probed,
@@ -128,11 +128,14 @@ pub(super) fn legs(gates: &Shared, at: OffsetDateTime) -> Legs {
 }
 
 /// The seat timeout a held probe is dispatched under ([`probing`]), which
-/// [`deadline_of`] reads: two seconds, as these tests were written against.
-/// The refusal attempt before it runs under support's `work` process
-/// deadline (60), as the seats of the tests that do not judge a deadline do
-/// (#1110).
-pub(super) const HELD_TIMEOUT_SECONDS: u64 = 2;
+/// [`deadline_of`] reads, and that of support's `late` seats: a deadline a
+/// hanging probe's `sleep 30` outlives, but long enough that admission and
+/// the probe's spawn do not spend it under load before the probe acts. At
+/// two seconds a full suite killed probes before they answered or started
+/// (#1110, #1088). The refusal attempt before a held probe runs under
+/// support's `work` process deadline (60), as the seats of the tests that
+/// do not judge a deadline do.
+pub(super) const HELD_TIMEOUT_SECONDS: u64 = 10;
 
 /// The probe's deadline, the instant its driver is killed by: the seat's
 /// [`HELD_TIMEOUT_SECONDS`] past the instant it was dispatched.

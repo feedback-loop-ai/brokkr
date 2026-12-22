@@ -3271,3 +3271,53 @@ deadline`. This was not repaired here.
 - Tests that need a real namespace return early in the seat box.
 - `bash quality/ratchet.sh api`: `cargo public-api` is not installed here. The
   `brokkr-hands` snapshot was edited by hand to drop the removed items.
+
+## Returned verify repair (round 10)
+
+The verify run at `3c6c95c82e` failed four tests, each on a deadline. The host
+was slower: `brokkr-store`, which that commit did not touch, took 692 s against
+379 s in the passing run at `82432a3a79`, while `brokkr-hands`, where the walk
+changed, took 1027 s against 1172 s. Two causes, both met before in this
+repository:
+
+- **A two-second attempt deadline.** An attempt's bound is also its
+  admission's, so a loaded host spent it before the driver acted.
+  `a_deduplicating_executor_sees_one_identity_and_acts_once` failed with
+  `admission did not complete before its startup deadline`, as it had in the
+  passing run, where its reruns alone passed. Two held-probe tests lost their
+  probe before it answered or wrote its pid.
+- **A shared attempt registry.** The snapshot test spent the whole 30-second
+  startup bound beside the suite's other engines, as the resume tests did in
+  round 9.
+
+Only tests changed. The `effect_replay` fixtures take `HANG_DEADLINE_SECONDS`,
+the bound #794 set for this, in place of 2, 5 and 10. Held probes run under 10
+seconds, the value #1110 set for the other hanging probes, now one constant.
+The tests that judge that deadline derive their pauses and words from it. The
+12 snapshot tests that drive an engine play through `own_engine!`.
+
+| Check | Before | After |
+|---|---|---|
+| admission stalled 3 s: the two held-probe tests | both failed | passed |
+| admission stalled 3 s within its budget: the `effect_replay` tests | the same test failed | 9 passed |
+| six copies at once of the held-probe, `probe_rows` and snapshot tests, two rounds each | 6 of 12 runs failed, 5 to 8 tests each | 0 of 12 failed |
+| `decide::snapshot_tests` at 128 threads | 14.3 to 15.7 s | 5.4 to 5.5 s |
+
+The snapshot failure itself was not reproduced outside the full suite. Its
+cause is read from its error and from the round 9 diagnosis.
+
+Compiling mutations, each restored, showing the changed tests still bind:
+
+| Mutation | Failing test |
+|---|---|
+| never end a settled probe's hold | `an_answered_probe_opens_its_route_at_once`, `a_forward_wall_clock_step_while_the_probe_runs_finds_the_route_still_held`, `a_probe_paused_after_its_sample_is_killed_at_its_deadline` and 36 others |
+| spawn a probe past its deadline on the engine's clock | both `a_probe_whose_deadline_passes_*` tests, `a_parked_probe_writes_no_answer` |
+| set the monotonic kill target a minute late | `a_probe_whose_kill_target_passed_before_the_fork_is_never_spawned` |
+| end a deduplicated failure indeterminate | `a_deduplicating_executor_sees_one_identity_and_acts_once`, `an_operator_retry_keeps_the_effect_identity` |
+| invert the armed cleanliness check | `gate_read_container_guard_observes_the_tree_after_patch_publication` and three other snapshot tests |
+
+In the seat box `opencode_cooldown_probe_receives_no_durable_home` fails with
+and without this repair; it passed in the verify run. The rest of
+`engine::cooldown` passes: 324 tests, three runs at 128 threads.
+
+Pending: the full workspace suite, which the verify seat runs next.
