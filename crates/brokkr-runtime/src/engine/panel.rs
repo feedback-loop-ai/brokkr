@@ -289,7 +289,7 @@ impl Engine {
                 copy_secret_binding_facts(&mut input, seat_input);
                 self.marks()
                     .site(&label, gate, selection.get(&site), &mut input);
-                let hands = self.hands_for(&label);
+                let hands = self.runtime_hands(&label);
                 let mut spawn = self.compose_at(
                     Some(&label),
                     ids,

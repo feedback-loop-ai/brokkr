@@ -241,16 +241,8 @@ impl Engine {
     }
 
     fn attach_ship_journal(&self, phase: &str, input: &mut Value) {
-        if self
-            .bundle
-            .chain_state
-            .index
-            .is_office(phase, crate::phase_name::SHIP)
-        {
-            if let Some(path) = self.store.local_path() {
-                let journal = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-                input["context"]["journal"] = Value::String(journal.to_string_lossy().into_owned());
-            }
+        if let Some(journal) = self.ship_journal_path(phase) {
+            input["context"]["journal"] = Value::String(journal.to_string_lossy().into_owned());
         }
     }
 
