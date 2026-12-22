@@ -124,7 +124,7 @@ fn pi_driver_masks_tool_checkpoints_and_bounds_the_masked_target() {
         ]
     );
     for checkpoint in &checkpoints {
-        crate::driver_dispatch::assert_v9_checkpoint(checkpoint);
+        crate::driver_dispatch::assert_v10_checkpoint(checkpoint);
     }
 
     start["input"]["secrets"]
@@ -259,10 +259,10 @@ fn assert_ultra_v9_turn(messages: &[Value], path: &str, expected_target: Option<
         // checkpoint whose key carries a marker as Unattributable before
         // journaling (decision 0114 D3 invariant 3).
         if checkpoint.get("[secret:FIELD]").is_none() {
-            crate::driver_dispatch::assert_v9_checkpoint(checkpoint);
+            crate::driver_dispatch::assert_v10_checkpoint(checkpoint);
         }
     }
-    crate::driver_dispatch::assert_v9_result(record);
+    crate::driver_dispatch::assert_v10_result(record);
 }
 
 #[test]

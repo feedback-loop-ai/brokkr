@@ -1,5 +1,5 @@
 //! Validation of the frozen seat-record contract — v1 (decision 0034)
-//! and v2 (decision 0035) through v8 (decision 0075 ruling 2), never one
+//! and v2 (decision 0035) through v10 (decision 0179), never one
 //! pretending to be another.
 //!
 //! Every schema is embedded, so a packaged `brokkr` remains an offline
@@ -43,6 +43,7 @@ const SCHEMA_V6: &str = include_str!("seat-record.v6.schema.json");
 const SCHEMA_V7: &str = include_str!("seat-record.v7.schema.json");
 const SCHEMA_V8: &str = include_str!("seat-record.v8.schema.json");
 const SCHEMA_V9: &str = include_str!("seat-record.v9.schema.json");
+const SCHEMA_V10: &str = include_str!("seat-record.v10.schema.json");
 
 const CONTRACT_V1: &str = "contracts/seat-record.v1.schema.json";
 const CONTRACT_V2: &str = "contracts/seat-record.v2.schema.json";
@@ -53,6 +54,7 @@ const CONTRACT_V6: &str = "contracts/seat-record.v6.schema.json";
 const CONTRACT_V7: &str = "contracts/seat-record.v7.schema.json";
 const CONTRACT_V8: &str = "contracts/seat-record.v8.schema.json";
 const CONTRACT_V9: &str = "contracts/seat-record.v9.schema.json";
+const CONTRACT_V10: &str = "contracts/seat-record.v10.schema.json";
 
 /// The engine line in which seat-record v2 landed. A run whose
 /// `run/started` manifest names an older engine is read under v1.
@@ -155,6 +157,16 @@ const V8_ENGINE: (u64, u64, u64) = V7_ENGINE;
 /// v9-only fields.
 const V9_ENGINE: (u64, u64, u64) = (0, 17, 0);
 
+/// The engine line in which seat-record v10 landed (decision 0179):
+/// credits, billed requests and the context usage ratio. Drawn at the 0.20
+/// line, the development line on main after the 0.20.0 tag, on the same
+/// argument as `V2_ENGINE`: `engine` carries no position within a line, and
+/// v10 adds only optional properties and keeps v9's strict count decoding,
+/// so every record the tagged 0.20.0 engine wrote validates under v10
+/// exactly as it did under v9. The 0.17 through 0.19 lines are dispatched
+/// to v9, where any of the new properties is refused.
+const V10_ENGINE: (u64, u64, u64) = (0, 20, 0);
+
 macro_rules! seat_record_versions {
     ($($version:ident => $contract:ident),+ $(,)?) => {
         /// Which seat-record contract a record is judged against.
@@ -193,6 +205,7 @@ seat_record_versions! {
     V7 => CONTRACT_V7,
     V8 => CONTRACT_V8,
     V9 => CONTRACT_V9,
+    V10 => CONTRACT_V10,
 }
 
 impl SeatRecordVersion {
@@ -212,7 +225,10 @@ impl SeatRecordVersion {
         // (decision 0065 ruling 8), and `V8_ENGINE`, which is `V7_ENGINE`,
         // draws v6's (decision 0109 ruling 1). v7 is v2's case again: v8
         // shares its line (see `V8_ENGINE`), so dispatch never chooses v7.
+        // `V9_ENGINE` draws v8's boundary and `V10_ENGINE` draws v9's
+        // (decision 0179).
         match semver_triple(engine) {
+            Some(version) if version >= V10_ENGINE => SeatRecordVersion::V10,
             Some(version) if version >= V9_ENGINE => SeatRecordVersion::V9,
             Some(version) if version >= V8_ENGINE => SeatRecordVersion::V8,
             Some(version) if version >= V6_ENGINE => SeatRecordVersion::V6,
@@ -227,7 +243,7 @@ impl SeatRecordVersion {
     /// names. The append fence and the export and verify sweeps all ask
     /// this, so they cannot read one run two ways. A manifest that names
     /// no engine is read under v1: the older contract refuses fields newer
-    /// contracts added (while `v9` additionally tightens count decoding on
+    /// contracts added (while `v9` and later additionally tightens count decoding on
     /// `0.17`+ records by refusing JSON float-encoded integers like `5.0`).
     pub(crate) fn of_manifest(engine: Option<&str>) -> SeatRecordVersion {
         engine.map_or(SeatRecordVersion::V1, SeatRecordVersion::of_engine)
@@ -266,12 +282,13 @@ impl SeatRecordVersion {
             SeatRecordVersion::V7 => SCHEMA_V7,
             SeatRecordVersion::V8 => SCHEMA_V8,
             SeatRecordVersion::V9 => SCHEMA_V9,
+            SeatRecordVersion::V10 => SCHEMA_V10,
         }
     }
 
     /// Whether this version carries decision 0109 ruling 1's gate report
-    /// and the engine's `authored` checkpoint: v7, and v8, which keeps
-    /// every v7 member but the two kinds it opens.
+    /// and the engine's `authored` checkpoint: v7, and every later version,
+    /// each of which keeps it.
     pub(crate) fn carries_gate_report(self) -> bool {
         match self {
             SeatRecordVersion::V1
@@ -280,11 +297,15 @@ impl SeatRecordVersion {
             | SeatRecordVersion::V4
             | SeatRecordVersion::V5
             | SeatRecordVersion::V6 => false,
-            SeatRecordVersion::V7 | SeatRecordVersion::V8 | SeatRecordVersion::V9 => true,
+            SeatRecordVersion::V7
+            | SeatRecordVersion::V8
+            | SeatRecordVersion::V9
+            | SeatRecordVersion::V10 => true,
         }
     }
 
-    /// Whether this version enforces v9 accounting invariants (cache-write
+    /// Whether this version enforces v9 accounting invariants, as v9 and
+    /// every later version do (cache-write
     /// tiers, per-model `model_usage`, and strict `u64` integer decoding on
     /// accounting count fields).
     pub(crate) fn carries_v9_accounting(self) -> bool {
@@ -297,7 +318,7 @@ impl SeatRecordVersion {
             | SeatRecordVersion::V6
             | SeatRecordVersion::V7
             | SeatRecordVersion::V8 => false,
-            SeatRecordVersion::V9 => true,
+            SeatRecordVersion::V9 | SeatRecordVersion::V10 => true,
         }
     }
 
@@ -315,6 +336,7 @@ impl SeatRecordVersion {
             SeatRecordVersion::V7 => &VALIDATOR_V7,
             SeatRecordVersion::V8 => &VALIDATOR_V8,
             SeatRecordVersion::V9 => &VALIDATOR_V9,
+            SeatRecordVersion::V10 => &VALIDATOR_V10,
         }
     }
 }
@@ -359,9 +381,12 @@ static VALIDATOR_V6: OnceLock<jsonschema::Validator> = OnceLock::new();
 static VALIDATOR_V7: OnceLock<jsonschema::Validator> = OnceLock::new();
 static VALIDATOR_V8: OnceLock<jsonschema::Validator> = OnceLock::new();
 static VALIDATOR_V9: OnceLock<jsonschema::Validator> = OnceLock::new();
+static VALIDATOR_V10: OnceLock<jsonschema::Validator> = OnceLock::new();
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod v10_tests;
 #[cfg(test)]
 mod v7_tests;
 #[cfg(test)]

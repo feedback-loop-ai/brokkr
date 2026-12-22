@@ -590,15 +590,55 @@ fn any_kept_cost_detail_requires_accounting_totals() {
     let mut usages = no_usage();
     usages[0].input = Some(1);
 
-    for (sets, usages, models) in [
-        ([Some("opus".into()), None, None], no_usage(), None),
-        ([None, None, None], usages, None),
+    let credits = [Some(1), None, None, None];
+    for (sets, usages, models, billed) in [
+        (
+            [Some("opus".into()), None, None],
+            no_usage(),
+            None,
+            [None; 4],
+        ),
+        ([None, None, None], usages, None, [None; 4]),
         (
             [None, None, None],
             no_usage(),
             Some(r#"{"opus":{"input_tokens":1}}"#.into()),
+            [None; 4],
         ),
+        ([None, None, None], no_usage(), None, credits),
     ] {
-        assert_eq!(costs::accounting(None, sets, usages, models), None);
+        assert_eq!(costs::accounting(None, sets, usages, models, billed), None);
     }
+}
+
+/// The billing columns read back only as a writer writes them: an amount
+/// above zero, whatever its sum overflows to, and a context ratio beside the
+/// seq that stated it, each alike inside a model's entry.
+#[test]
+fn kept_billing_reads_back_only_what_a_writer_writes() {
+    let bits = |figure: f64| Datum::Integer(figure.to_bits() as i64);
+    let read = |columns: &[(&str, Datum)]| SeatRow::of_data(with(&own(columns))).is_some();
+    let model = |figure: f64| {
+        let entry = format!(r#"{{"m":{{"credits_bits":{}}}}}"#, figure.to_bits());
+        read(&[("costs_model_usage", text(&entry))])
+    };
+    for kept in [0.5, f64::INFINITY] {
+        assert!(read(&[("costs_credits", bits(kept))]), "{kept}");
+        assert!(read(&[("costs_context_usage_ratio", bits(kept))]), "{kept}");
+        assert!(model(kept), "{kept}");
+    }
+    for refused in [0.0, -0.5, f64::NAN] {
+        assert!(!read(&[("costs_credits", bits(refused))]), "{refused}");
+        assert!(!read(&[("costs_context_usage_ratio", bits(refused))]));
+        assert!(!model(refused), "{refused}");
+    }
+    let none = || Datum::Null;
+    assert!(read(&[("costs_credits", none())]));
+    assert!(read(&[("costs_billed_requests", none())]));
+    assert!(!read(&[("costs_context_seq", none())]));
+    assert!(!read(&[("costs_context_usage_ratio", none())]));
+    assert!(read(&[
+        ("costs_context_seq", none()),
+        ("costs_context_usage_ratio", none()),
+    ]));
 }

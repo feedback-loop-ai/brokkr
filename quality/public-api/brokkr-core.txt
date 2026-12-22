@@ -2117,7 +2117,7 @@ pub brokkr_core::seat::row::SeatFacts::usage: core::option::Option<brokkr_core::
 pub brokkr_core::seat::row::SeatFacts::usage_aggregated: bool
 pub struct brokkr_core::seat::row::SeatRow
 impl brokkr_core::seat::row::SeatRow
-pub const brokkr_core::seat::row::SeatRow::COLUMNS: [(&'static str, &'static str); 101]
+pub const brokkr_core::seat::row::SeatRow::COLUMNS: [(&'static str, &'static str); 105]
 pub fn brokkr_core::seat::row::SeatRow::data(&self) -> alloc::vec::Vec<brokkr_core::seat::row::Datum>
 pub fn brokkr_core::seat::row::SeatRow::of_data(alloc::vec::Vec<brokkr_core::seat::row::Datum>) -> core::option::Option<brokkr_core::seat::row::SeatRow>
 pub fn brokkr_core::seat::row::costs(&[brokkr_core::seat::row::SeatRow]) -> (alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::seat::SeatCost>, f64)
@@ -2130,6 +2130,9 @@ pub struct brokkr_core::seat::BoundaryEntry
 pub brokkr_core::seat::BoundaryEntry::gate: bool
 pub brokkr_core::seat::BoundaryEntry::member: core::option::Option<alloc::string::String>
 pub brokkr_core::seat::BoundaryEntry::word: alloc::string::String
+pub struct brokkr_core::seat::RunCredits
+pub brokkr_core::seat::RunCredits::by_model: alloc::collections::btree::map::BTreeMap<alloc::string::String, f64>
+pub brokkr_core::seat::RunCredits::total: core::option::Option<f64>
 pub struct brokkr_core::seat::SeatCost
 pub struct brokkr_core::seat::TokenUsage
 pub brokkr_core::seat::TokenUsage::cache_read_tokens: core::option::Option<u64>
@@ -2166,7 +2169,10 @@ pub fn brokkr_core::seat::is_qoder_session_id(&str) -> bool
 pub fn brokkr_core::seat::is_record_kind_word(&str) -> bool
 pub fn brokkr_core::seat::is_valid_transcript_home(&str) -> bool
 pub fn brokkr_core::seat::pi_session_file_id(&str) -> core::option::Option<&str>
+pub fn brokkr_core::seat::priced(f64) -> core::option::Option<f64>
+pub fn brokkr_core::seat::reported<T: serde_core::ser::Serialize, S: serde_core::ser::Serializer>(&core::option::Option<T>, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 pub fn brokkr_core::seat::reported_cost(&serde_json::value::Value) -> core::option::Option<f64>
+pub fn brokkr_core::seat::run_credits(&alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::seat::SeatCost>) -> brokkr_core::seat::RunCredits
 pub fn brokkr_core::seat::seat_costs(&[brokkr_core::envelope::EventEnvelope]) -> (alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_core::seat::SeatCost>, f64)
 pub fn brokkr_core::seat::stamp_of(&serde_json::value::Value) -> core::option::Option<alloc::string::String>
 pub fn brokkr_core::seat::token_usage<'a>(impl core::iter::traits::iterator::Iterator<Item = &'a serde_json::value::Value>) -> core::option::Option<brokkr_core::seat::TokenUsage>

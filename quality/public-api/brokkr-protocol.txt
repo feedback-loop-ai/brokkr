@@ -276,6 +276,7 @@ pub brokkr_protocol::checkpoint::Sandbox::ReadOnly
 pub brokkr_protocol::checkpoint::Sandbox::WorkspaceWrite
 pub struct brokkr_protocol::checkpoint::Checkpoint
 pub brokkr_protocol::checkpoint::Checkpoint::authored: core::option::Option<brokkr_protocol::checkpoint::Authored>
+pub brokkr_protocol::checkpoint::Checkpoint::billed_requests: core::option::Option<u64>
 pub brokkr_protocol::checkpoint::Checkpoint::boundary: core::option::Option<brokkr_protocol::checkpoint::StampedBoundary>
 pub brokkr_protocol::checkpoint::Checkpoint::cache_read_tokens: core::option::Option<u64>
 pub brokkr_protocol::checkpoint::Checkpoint::cache_write_1h_tokens: core::option::Option<u64>
@@ -285,6 +286,8 @@ pub brokkr_protocol::checkpoint::Checkpoint::call_id: core::option::Option<alloc
 pub brokkr_protocol::checkpoint::Checkpoint::call_state: core::option::Option<brokkr_protocol::checkpoint::CallState>
 pub brokkr_protocol::checkpoint::Checkpoint::capability: core::option::Option<alloc::string::String>
 pub brokkr_protocol::checkpoint::Checkpoint::capture: core::option::Option<brokkr_protocol::checkpoint::Capture>
+pub brokkr_protocol::checkpoint::Checkpoint::context_usage_ratio: core::option::Option<f64>
+pub brokkr_protocol::checkpoint::Checkpoint::credits: core::option::Option<f64>
 pub brokkr_protocol::checkpoint::Checkpoint::dialect: core::option::Option<alloc::string::String>
 pub brokkr_protocol::checkpoint::Checkpoint::effort: core::option::Option<alloc::string::String>
 pub brokkr_protocol::checkpoint::Checkpoint::exit_code: core::option::Option<i64>
@@ -297,6 +300,7 @@ pub brokkr_protocol::checkpoint::Checkpoint::member: core::option::Option<alloc:
 pub brokkr_protocol::checkpoint::Checkpoint::model: core::option::Option<alloc::string::String>
 pub brokkr_protocol::checkpoint::Checkpoint::model_usage: core::option::Option<alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_protocol::checkpoint::ModelUsage>>
 pub brokkr_protocol::checkpoint::Checkpoint::num_turns: core::option::Option<u64>
+pub brokkr_protocol::checkpoint::Checkpoint::original_credits: core::option::Option<f64>
 pub brokkr_protocol::checkpoint::Checkpoint::outcome: core::option::Option<brokkr_protocol::checkpoint::Outcome>
 pub brokkr_protocol::checkpoint::Checkpoint::output_tokens: core::option::Option<u64>
 pub brokkr_protocol::checkpoint::Checkpoint::profile: core::option::Option<alloc::string::String>
@@ -315,12 +319,14 @@ pub brokkr_protocol::checkpoint::Checkpoint::step_name: core::option::Option<all
 pub brokkr_protocol::checkpoint::Checkpoint::target: core::option::Option<alloc::string::String>
 pub brokkr_protocol::checkpoint::Checkpoint::tool: core::option::Option<alloc::string::String>
 pub brokkr_protocol::checkpoint::Checkpoint::total_cost_usd: core::option::Option<f64>
+pub brokkr_protocol::checkpoint::Checkpoint::total_credits: core::option::Option<f64>
 pub brokkr_protocol::checkpoint::Checkpoint::transcript: core::option::Option<brokkr_core::seat::Transcript>
 pub brokkr_protocol::checkpoint::Checkpoint::turn: core::option::Option<u64>
 pub struct brokkr_protocol::checkpoint::ModelUsage
 pub brokkr_protocol::checkpoint::ModelUsage::cache_read_tokens: core::option::Option<u64>
 pub brokkr_protocol::checkpoint::ModelUsage::cache_write_tokens: core::option::Option<u64>
 pub brokkr_protocol::checkpoint::ModelUsage::cost_usd: core::option::Option<f64>
+pub brokkr_protocol::checkpoint::ModelUsage::credits: core::option::Option<f64>
 pub brokkr_protocol::checkpoint::ModelUsage::input_tokens: core::option::Option<u64>
 pub brokkr_protocol::checkpoint::ModelUsage::output_tokens: core::option::Option<u64>
 pub brokkr_protocol::checkpoint::ModelUsage::reasoning_output_tokens: core::option::Option<u64>

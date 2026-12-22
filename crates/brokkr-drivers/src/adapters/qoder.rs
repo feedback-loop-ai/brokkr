@@ -28,8 +28,9 @@
 //! reads structure through [`Row`] and masks each text projection.
 //!
 //! The pin is a plain model id ([`ModelPin`]).
-//! Its cost is credits, and every dollar and token figure it reports is 0;
-//! the fold already reads a zero as not reported. Qoder's two system
+//! Its cost is credits, read in [`billing`], and every dollar and token
+//! figure it reports is 0, which the fold already reads as not reported. An
+//! exhausted allowance is named in [`quota`] (decision 0179). Qoder's two system
 //! subtypes Claude Code does not write, `artifacts_update` and
 //! `hook_diagnostics`, are rows the fold passes over as it passes over any
 //! row it does not read.
@@ -57,18 +58,22 @@ use crate::transcript::Kind as TranscriptKind;
 use crate::transcript::Transcript;
 use crate::{DeclaredTranscriptKind, PreSessionRefusal, RefusalClass};
 
+mod billing;
 mod config;
 mod hands;
 mod kept;
 mod launch;
+mod quota;
 mod turn;
 mod wire;
+use billing::Billing;
 pub use config::auth_bindings;
 pub(crate) use config::operator_dir;
 pub(crate) use hands::Hands;
 use hands::{Breach, Shown};
 pub(crate) use kept::{publish_decline, KeptError, KeptTurn, Mode, REJOIN};
 pub(crate) use launch::LaunchError;
+pub(crate) use quota::exhausted;
 pub(crate) use turn::{invoke, invoke_kept};
 #[cfg(test)]
 pub(crate) use turn::{invoke_on, TurnError};
@@ -511,6 +516,9 @@ pub(crate) struct QoderFold {
     hands: Hands,
     shown: Shown,
     claude: ClaudeFold,
+    billing: Billing,
+    /// Whether a row said the account's allowance is exhausted.
+    exhausted: bool,
 }
 
 struct ExpectedSession {
@@ -545,6 +553,8 @@ impl QoderFold {
             hands: hands.clone(),
             shown: Shown::default(),
             claude: ClaudeFold::default(),
+            billing: Billing::default(),
+            exhausted: false,
         }
     }
 
@@ -554,6 +564,7 @@ impl QoderFold {
                 id: id.to_string(),
                 warm,
             }),
+            billing: Billing::of(warm),
             ..QoderFold::new(pin, hands)
         }
     }
@@ -584,13 +595,33 @@ impl QoderFold {
         let event = Value::Object(object);
         let row = Row::new(&event, bindings);
         let raw = event.as_object().expect("an object");
+        let exhausted = quota::exhausted(&row);
+        self.exhausted |= exhausted.is_some();
+        // An account refused before init has no model to confirm, and the
+        // allowance is the reason to give.
+        if self.confirmed.is_none() && exhausted.is_some() {
+            return Ok(exhausted);
+        }
         self.confirm(&row, raw, bindings, session_meta)?;
+        let mut charge = self.billing.read(&row);
         let driver = QoderDriver;
         let classify = |row: &Row<'_>| driver.classify_refusal(row);
         if row.is("/type", "assistant") && !has_assistant_work(raw) {
             let refused = (self.claude.turns == 0).then(|| classify(&row)).flatten();
+            self.billing.write(session_meta);
             return Ok(refused);
         }
+        // Only an assistant row is charged, and it folds to turns alone.
+        let mut charged = |told: &Emitted| {
+            if charge.is_empty() {
+                return emit(told);
+            }
+            let mut turn = told.row.clone();
+            for (key, figure) in std::mem::take(&mut charge) {
+                turn[key.as_str()] = figure;
+            }
+            emit(&Emitted::new(told.step, turn));
+        };
         let model = self.confirmed.as_ref().and_then(|pin| pin.model.as_deref());
         let classified = fold_stream_event_with(
             &row,
@@ -598,9 +629,10 @@ impl QoderFold {
             &mut self.claude,
             session_meta,
             transcript,
-            emit,
+            &mut charged,
             classify,
         );
+        self.billing.write(session_meta);
         Ok(classified)
     }
 
@@ -770,8 +802,14 @@ impl QoderFold {
         }
     }
 
+    /// Whether a CLI that exited non-zero did so on an exhausted allowance,
+    /// by its rows or its stderr.
+    fn quota_ended(&self, observed: &Observed, exit_code: i32) -> bool {
+        exit_code != 0 && (self.exhausted || quota::reported(observed))
+    }
+
     /// The refusal a CLI that exited non-zero states on stderr: signed out,
-    /// or crashed on an option it refuses. `observed` is read as in
+    /// its allowance exhausted, or crashed on an option it refuses. `observed` is read as in
     /// [`QoderFold::ended`], and only matched: the words are fixed.
     fn failed(observed: &Observed, exit_code: i32) -> Option<PreSessionRefusal> {
         let said = |marker: &str| observed.said(marker);
@@ -783,6 +821,7 @@ impl QoderFold {
                  QODER_PERSONAL_ACCESS_TOKEN under a private QODER_CONFIG_DIR"
                     .to_string(),
             )),
+            (_, false, _) if quota::reported(observed) => Some(quota::refusal(None)),
             (code, false, true) => Some(own(
                 "launch_refused",
                 format!("Qoder exited {code} on an option it refuses"),

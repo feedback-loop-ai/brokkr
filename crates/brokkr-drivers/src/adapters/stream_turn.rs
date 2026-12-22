@@ -202,6 +202,11 @@ impl Observed {
     }
 
     pub(crate) fn said(&self, marker: &str) -> bool {
-        self.raw.contains(marker) || self.stripped.contains(marker)
+        self.any(|text| text.contains(marker))
+    }
+
+    /// Whether `test` holds of either text.
+    pub(super) fn any(&self, test: impl Fn(&str) -> bool) -> bool {
+        test(&self.raw) || test(&self.stripped)
     }
 }

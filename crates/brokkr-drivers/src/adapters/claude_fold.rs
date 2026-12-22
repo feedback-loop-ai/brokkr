@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 mod cost_state_scan;
 mod model_usage;
 
+pub(super) use self::model_usage::MAX_MODEL_USAGE_ENTRIES;
 use self::model_usage::{
     diff_against_baseline, is_monotonic_from, read_stream_model_usage, sum_finite_costs,
     RestoredModelBaseline,

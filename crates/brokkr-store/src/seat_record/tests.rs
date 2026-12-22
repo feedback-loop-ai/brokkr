@@ -230,10 +230,12 @@ fn the_version_is_the_one_the_runs_engine_wrote() {
     // v5 at the 0.10 line, decision 0065 ruling 8 to v6 at the 0.12
     // line, decision 0109 ruling 1 to v7 at the 0.14 line, and decision
     // 0075 ruling 2 to v8 at that same line, on the same superset
-    // argument, so a release-candidate of 1.0.0 reads v8.
+    // argument; decision 0035's 2026-12-05 addendum to v9 at the 0.17 line
+    // and decision 0179 to v10 at the 0.20 line, so a release-candidate of
+    // 1.0.0 reads v10.
     assert_eq!(
         SeatRecordVersion::of_engine("1.0.0-rc.1"),
-        SeatRecordVersion::V9
+        SeatRecordVersion::V10
     );
     assert_eq!(
         SeatRecordVersion::of_engine("0.10.0"),

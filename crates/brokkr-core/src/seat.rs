@@ -7,7 +7,7 @@ mod costs;
 pub mod meter;
 pub mod row;
 
-pub use costs::{seat_costs, SeatCost};
+pub use costs::{priced, reported, run_credits, seat_costs, RunCredits, SeatCost};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

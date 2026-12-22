@@ -83,7 +83,7 @@ impl HarnessDriver for QoderDriver {
     }
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {
-        claude_refusal(event).map(qoder::provider_refused)
+        qoder::exhausted(event).or_else(|| claude_refusal(event).map(qoder::provider_refused))
     }
 
     fn execute(

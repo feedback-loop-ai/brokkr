@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use super::billing::BillingSites;
 #[cfg(test)]
 use super::TestCounter;
 use super::{read_model_usage, EffectAccounting, ModelFold, Usage};
@@ -262,6 +263,7 @@ pub(crate) struct AttemptState {
     buckets: Vec<(AttemptKey, AttemptBucket)>,
     index: BTreeMap<AttemptKey, usize>,
     usage_tree: UsageTree,
+    pub(super) billing: BillingSites,
     openings: OpeningTracker,
     finishing_sites: BTreeMap<FinishingOwner, BTreeSet<FinishingSite>>,
     last_started: Option<AttemptKey>,

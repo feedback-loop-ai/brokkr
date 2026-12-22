@@ -35,26 +35,26 @@ fn run_driver(argv: &[&str], stdin_bytes: &[u8]) -> Output {
     child.wait_with_output().expect("wait on brokkr")
 }
 
-fn v9_conformance(record: &Value) -> jsonschema::Validator {
+fn v10_conformance(record: &Value) -> jsonschema::Validator {
     use brokkr_store::{validate_seat_record, SeatRecordVersion};
 
     let contract =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/seat-record.v9.schema.json");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/seat-record.v10.schema.json");
     let schema: Value = serde_json::from_slice(&std::fs::read(&contract).unwrap()).unwrap();
     let validator = jsonschema::draft7::new(&schema).unwrap();
     assert!(
         validator.is_valid(record),
-        "seat-record.v9 rejected {record}"
+        "seat-record.v10 rejected {record}"
     );
     assert_eq!(
-        validate_seat_record(record, 1, SeatRecordVersion::V9),
+        validate_seat_record(record, 1, SeatRecordVersion::V10),
         Ok(()),
-        "v9 fence rejected {record}"
+        "v10 fence rejected {record}"
     );
     validator
 }
 
-fn assert_v9_zero_refused(validator: &jsonschema::Validator, record: &Value, key: &str) {
+fn assert_v10_zero_refused(validator: &jsonschema::Validator, record: &Value, key: &str) {
     use brokkr_store::{validate_seat_record, SeatRecordError, SeatRecordVersion};
 
     let mut with_zero = record.clone();
@@ -64,30 +64,30 @@ fn assert_v9_zero_refused(validator: &jsonschema::Validator, record: &Value, key
         "{key}=0 must violate positive_count: {with_zero}"
     );
     assert_eq!(
-        validate_seat_record(&with_zero, 1, SeatRecordVersion::V9),
+        validate_seat_record(&with_zero, 1, SeatRecordVersion::V10),
         Err(SeatRecordError {
             seq: 1,
             path: "/".into(),
-            contract: "contracts/seat-record.v9.schema.json",
+            contract: "contracts/seat-record.v10.schema.json",
             settled_member: None,
         }),
         "{key}=0"
     );
 }
 
-/// A driver checkpoint validates against the committed seat-record v9 contract
-/// and the strict v9 fence, and writing `turn: 0` is refused by both (the
+/// A driver checkpoint validates against the committed seat-record v10 contract
+/// and the strict v10 fence, and writing `turn: 0` is refused by both (the
 /// removal control for the positive-turn convention).
-pub(super) fn assert_v9_checkpoint(checkpoint: &Value) {
-    let validator = v9_conformance(checkpoint);
-    assert_v9_zero_refused(&validator, checkpoint, "turn");
+pub(super) fn assert_v10_checkpoint(checkpoint: &Value) {
+    let validator = v10_conformance(checkpoint);
+    assert_v10_zero_refused(&validator, checkpoint, "turn");
 }
 
-/// A driver result validates against the committed seat-record v9 contract
-/// and the strict v9 fence, and inserting a zero into any `positive_count`
+/// A driver result validates against the committed seat-record v10 contract
+/// and the strict v10 fence, and inserting a zero into any `positive_count`
 /// key is refused by both (the removal control for zero-counter regressions).
-pub(super) fn assert_v9_result(result: &Value) {
-    let validator = v9_conformance(result);
+pub(super) fn assert_v10_result(result: &Value) {
+    let validator = v10_conformance(result);
     for key in [
         "num_turns",
         "input_tokens",
@@ -97,8 +97,9 @@ pub(super) fn assert_v9_result(result: &Value) {
         "cache_write_5m_tokens",
         "cache_write_1h_tokens",
         "reasoning_output_tokens",
+        "billed_requests",
     ] {
-        assert_v9_zero_refused(&validator, result, key);
+        assert_v10_zero_refused(&validator, result, key);
     }
 }
 

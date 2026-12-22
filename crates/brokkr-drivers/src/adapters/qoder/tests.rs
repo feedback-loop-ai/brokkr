@@ -11,10 +11,12 @@ use crate::adapters::refusal::{advertises_probe, provider_name};
 use crate::adapters::{driver_name, supports, AdapterKind};
 use crate::RefusalClass;
 
+mod billing;
 mod boxed;
 pub(crate) mod kept;
 #[cfg(unix)]
 mod live;
+mod quota;
 
 macro_rules! recorded {
     ($file:literal) => {
@@ -132,18 +134,32 @@ fn turn(turn: u64, model: &str) -> Value {
     json!({"step": "seat-turn", "turn": turn, "model": model, "effort": "not reported"})
 }
 
+/// `turn`, a turn's row, with its one request's charge at full price.
+fn charged(mut turn: Value, credits: f64, ratio: f64) -> Value {
+    turn["credits"] = json!(credits);
+    turn["original_credits"] = json!(credits);
+    turn["billed_requests"] = json!(1);
+    turn["context_usage_ratio"] = json!(ratio);
+    turn
+}
+
 #[test]
 fn the_tool_less_and_stdin_prompt_turns_fold_to_one_answered_turn_on_the_pin() {
-    for stdout in [TOOL_LESS, STDIN_PROMPT] {
+    for (stdout, credits, ratio) in [
+        (TOOL_LESS, 0.018466066114285713, 0.018415),
+        (STDIN_PROMPT, 0.0038729555428571425, 0.01389),
+    ] {
         let folded = fold(stdout, "Fast");
         assert_eq!(folded.outcome, Ok(None));
         assert_eq!(
             shown(&folded.rows),
-            vec![turn(1, "Fast"), none_transcript()]
+            vec![charged(turn(1, "Fast"), credits, ratio), none_transcript()]
         );
         assert_eq!(
             Value::Object(folded.session_meta),
-            json!({"model": "Fast", "num_turns": 1, "transcript": none_transcript()["transcript"]})
+            json!({"model": "Fast", "num_turns": 1, "transcript": none_transcript()["transcript"],
+                   "total_credits": credits, "billed_requests": 1, "context_usage_ratio": ratio,
+                   "model_usage": {"fast": {"credits": credits}}})
         );
         assert!(folded.fold.worked());
         let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
@@ -155,12 +171,13 @@ fn the_tool_less_and_stdin_prompt_turns_fold_to_one_answered_turn_on_the_pin() {
 fn the_named_model_turn_folds_on_its_pin_and_never_on_the_internal_code() {
     let folded = fold(NAMED_MODEL, "Qwen4-Max");
     assert_eq!(folded.outcome, Ok(None));
-    // Its thinking and its text are two rows of one message: one turn.
+    // Its thinking and its text are two rows of one message: one turn, and
+    // the last of them alone says what the message was billed.
     assert_eq!(
         shown(&folded.rows),
         vec![
             turn(1, "Qwen4-Max"),
-            turn(1, "Qwen4-Max"),
+            charged(turn(1, "Qwen4-Max"), 0.028207142857142858, 0.01396),
             none_transcript()
         ]
     );
@@ -242,7 +259,7 @@ fn the_denial_turns_fold_their_refused_call_and_are_not_refused() {
 }
 
 #[test]
-fn credits_dollars_and_tokens_of_zero_are_not_reported() {
+fn dollars_and_tokens_of_zero_are_not_reported_beside_the_credits_that_are() {
     for stdout in [TOOL_LESS, TOOLS_TURN, NAMED_MODEL] {
         let folded = fold(
             stdout,
@@ -258,7 +275,6 @@ fn credits_dollars_and_tokens_of_zero_are_not_reported() {
             "output_tokens",
             "cache_read_tokens",
             "cache_write_tokens",
-            "total_credits",
         ] {
             assert!(!folded.session_meta.contains_key(key), "{key}");
             assert!(
@@ -266,7 +282,25 @@ fn credits_dollars_and_tokens_of_zero_are_not_reported() {
                 "{key}"
             );
         }
+        let result: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            folded.session_meta["total_credits"],
+            result["total_credits"]
+        );
     }
+    let unbilled = TOOL_LESS
+        .replace("0.018466066114285713", "0")
+        .replace("0.018415", "0")
+        .replace("\"billable\":true", "\"billable\":false");
+    let folded = fold(&unbilled, "Fast");
+    assert_eq!(
+        shown(&folded.rows),
+        vec![turn(1, "Fast"), none_transcript()]
+    );
+    assert_eq!(
+        Value::Object(folded.session_meta),
+        json!({"model": "Fast", "num_turns": 1, "transcript": none_transcript()["transcript"]})
+    );
 }
 
 /// Z3 moves this golden: round six passed a row that is no object; it now
@@ -841,6 +875,9 @@ fn a_qoder_seat_runs_the_overridden_binary_and_finishes_on_its_pin() {
         json!({
             "step": "qoder-cli-session-finished", "exit_code": 0, "model": "Fast",
             "effort": "not reported", "num_turns": 1,
+            "total_credits": 0.018466066114285713, "billed_requests": 1,
+            "context_usage_ratio": 0.018415,
+            "model_usage": {"fast": {"credits": 0.018466066114285713}},
             "transcript": {"kind": "none", "locator": "", "home": ""},
         })
     );
@@ -1616,7 +1653,11 @@ fn a_binding_inside_or_equal_to_the_pin_still_confirms_it_and_masks_what_leaves(
         let unreported = super::super::MODEL_NOT_REPORTED;
         assert_eq!(
             shown(&folded.rows),
-            vec![turn(1, unreported), turn(1, unreported), none_transcript()]
+            vec![
+                turn(1, unreported),
+                charged(turn(1, unreported), 0.028207142857142858, 0.01396),
+                none_transcript()
+            ]
         );
         assert_eq!(folded.session_meta.get("model"), None);
     }

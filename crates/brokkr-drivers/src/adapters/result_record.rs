@@ -9,7 +9,7 @@
 use brokkr_protocol::adapter_data::AdapterKind;
 use serde_json::{Map, Value};
 
-const RESULT_RECORD_FIELDS: [&str; 12] = [
+const RESULT_RECORD_FIELDS: [&str; 15] = [
     "num_turns",
     "input_tokens",
     "output_tokens",
@@ -20,13 +20,16 @@ const RESULT_RECORD_FIELDS: [&str; 12] = [
     "reasoning_output_tokens",
     "total_cost_usd",
     "model_usage",
+    "total_credits",
+    "billed_requests",
+    "context_usage_ratio",
     "session_id",
     "transcript",
 ];
 
 /// Insert a seat-record `positive_count` only when it is above zero, so a
 /// counter the harness reports as zero stays absent instead of violating
-/// `contracts/seat-record.v9.schema.json`'s `minimum: 1`. Returns whether the
+/// the current seat-record contract's `minimum: 1`. Returns whether the
 /// counter was inserted.
 pub(crate) fn insert_positive(map: &mut Map<String, Value>, key: &str, count: u64) -> bool {
     if count > 0 {

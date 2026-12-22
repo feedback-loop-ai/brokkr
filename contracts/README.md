@@ -21,7 +21,7 @@ those bytes:
 |---|---|---|
 | Attempt-bound dispatch | `dispatch-envelope.v2.schema.json` | Looper, brokkr-core, Brokkr bridge |
 | Looper-bound run manifest | `run-manifest.v2.schema.json` | brokkr-runtime, brokkr-store export/resume, Brokkr bridge |
-| Seat record | `seat-record.v1.schema.json` | every driver, brokkr-store append/export/verify, every seat readout (superseded for new runs by `seat-record.v9.schema.json`, below) |
+| Seat record | `seat-record.v1.schema.json` | every driver, brokkr-store append/export/verify, every seat readout (superseded for new runs by `seat-record.v10.schema.json`, below) |
 
 The v2 manifest embeds the complete canonical dispatch envelope. The existing
 `runs.manifest` immutability trigger therefore makes Looper correlation,
@@ -1362,8 +1362,34 @@ strict `u64` integer decoding on all count fields for `0.17`+ records —
 deliberately refusing JSON float-encoded integers such as `5.0` (including
 hypothetical tagged `v0.17.0` custom `exec`-script float counts), per Decision
 0035's `2026-12-05` addendum (accepted `2026-12-06`). The store dispatches the
-`0.17` engine line and later to `v9`, and pre-`0.17` lines (`0.14` through
-`0.16` to `v8`, earlier lines to `v1`..`v6`) remain on non-strict `v1`..`v8`.
+`0.17` through `0.19` engine lines to `v9`, and pre-`0.17` lines (`0.14`
+through `0.16` to `v8`, earlier lines to `v1`..`v6`) remain on non-strict
+`v1`..`v8`.
+
+### Seat record v10 (credits, billed requests and the context usage ratio)
+
+| Contract | File | Consumers |
+|---|---|---|
+| Seat record with a harness's own credits, billed requests and context usage ratio | `seat-record.v10.schema.json` | brokkr-store append/export/verify (an embedded symlink held byte-equal by test), every seat readout |
+
+`seat-record.v10` leaves `v1` through `v9` untouched and adds only optional
+members:
+
+- `credits` and `original_credits`, on a checkpoint beside its `turn`: what
+  that turn's billed request cost in the harness's own unit, and what it
+  would have cost before a discount. Numbers above zero.
+- `total_credits`, on a checkpoint or a result: the credits of every request
+  the launch was billed for. A number above zero.
+- `billed_requests`, on a checkpoint or a result: a positive integer.
+- `context_usage_ratio`, on a checkpoint or a result: the share of the model's
+  context window in use, above 0 and at most 1.
+- `credits` in a `model_usage` entry: that model's share. A number above zero.
+
+A credit is the harness's unit and is never converted to dollars. Each member
+is absent where the harness reported zero or nothing. The fence keeps `v9`'s
+strict `u64` decoding and applies it to `billed_requests` too. The store
+dispatches the `0.20` engine line and later to `v10`, under
+[decision 0179](../docs/decisions/0179-qoder-credits-context-ratio-quota-refusal-and-unreported-tokens.md).
 
 ## Work order (decision 0116)
 

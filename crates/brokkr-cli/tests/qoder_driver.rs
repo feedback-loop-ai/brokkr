@@ -212,6 +212,47 @@ pub(super) fn root() -> (tempfile::TempDir, PathBuf) {
     (home, root)
 }
 
+/// What `brokkr stats costs` prints of the tool-less run journaled in
+/// `root`: its credits, and no dollar or token as 0.
+fn assert_costs_print_credits(root: &Path) {
+    let db = root.join("forge.db");
+    let args = [
+        "stats",
+        "costs",
+        "--run",
+        "latest",
+        "--db",
+        db.to_str().unwrap(),
+    ];
+    let (out, err, ok) = crate::boundary_readouts::brokkr(root, &args);
+    assert!(ok, "{err}");
+    let costs: Value = serde_json::from_str(&out).unwrap();
+    let spent = json!({"fast": 0.018466066114285713});
+    assert_eq!(costs["credits_by_model"], spent);
+    assert_eq!(costs["total_credits"], spent["fast"]);
+    assert_eq!(costs["total_cost_usd"], "not reported");
+    let seat = &costs["seats"]["work"];
+    let printed = ["credits", "billed_requests", "context_usage_ratio"].map(|key| &seat[key]);
+    assert_eq!(json!(printed), json!([spent["fast"], 1, 0.018415]));
+    for key in ["cost_usd", "input_tokens", "output_tokens"] {
+        assert_eq!(seat[key], "not reported", "{key}");
+    }
+}
+
+/// That a kept launch's transcript row names its session in `config_dir`.
+fn assert_kept_transcript(transcript: &Value, config_dir: &str, session_id: &str) {
+    assert_eq!(transcript["kind"], "qoder-session");
+    assert_eq!(transcript["home"], config_dir);
+    let locator = transcript["locator"].as_str().unwrap();
+    assert!(locator.len() <= 80, "{locator}");
+    assert!(
+        locator == format!("{session_id}.jsonl")
+            || (locator.starts_with("projects/")
+                && locator.ends_with(&format!("/{session_id}.jsonl"))),
+        "{locator}"
+    );
+}
+
 #[test]
 fn an_engine_run_of_a_qoder_seat_launches_its_pin_and_journals_the_served_model() {
     // In an engine of its own (#403): an engine is its attempts' subreaper.
@@ -289,17 +330,7 @@ fn an_engine_run_of_a_qoder_seat_launches_its_pin_and_journals_the_served_model(
         .expect("the seat finished");
     assert_eq!(finished["model"], "Fast");
     assert_eq!(finished["effort"], "not reported");
-    let transcript = &finished["transcript"];
-    assert_eq!(transcript["kind"], "qoder-session");
-    assert_eq!(transcript["home"], config_dir);
-    let locator = transcript["locator"].as_str().unwrap();
-    assert!(locator.len() <= 80, "{locator}");
-    assert!(
-        locator == format!("{session_id}.jsonl")
-            || (locator.starts_with("projects/")
-                && locator.ends_with(&format!("/{session_id}.jsonl"))),
-        "{locator}"
-    );
+    assert_kept_transcript(&finished["transcript"], &config_dir, &session_id);
     for absent in [
         "total_cost_usd",
         "input_tokens",
@@ -309,6 +340,14 @@ fn an_engine_run_of_a_qoder_seat_launches_its_pin_and_journals_the_served_model(
     ] {
         assert_eq!(finished.get(absent), None, "{absent}");
     }
+    assert_eq!(finished["total_credits"], 0.018466066114285713);
+    let turn = checkpoints
+        .iter()
+        .find(|row| row["step"] == "seat-turn")
+        .expect("the turn was journaled");
+    assert_eq!(turn["credits"], finished["total_credits"]);
+    crate::driver_dispatch::assert_v10_checkpoint(turn);
+    assert_costs_print_credits(&root);
 }
 
 #[test]

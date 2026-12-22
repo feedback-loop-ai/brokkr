@@ -207,9 +207,9 @@ fn grok_turn_omits_zero_counters_and_validates_under_v9() {
         .iter()
         .any(|row| row["step"] == "item-completed" && row["turn"] == 1));
     for checkpoint in &report.checkpoints {
-        crate::driver_dispatch::assert_v9_checkpoint(checkpoint);
+        crate::driver_dispatch::assert_v10_checkpoint(checkpoint);
     }
-    crate::driver_dispatch::assert_v9_result(result);
+    crate::driver_dispatch::assert_v10_result(result);
 }
 
 #[test]

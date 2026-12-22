@@ -65,7 +65,10 @@ pub use brokkr_core::policy::{RuleSeverity, Severity};
 mod vocabulary;
 use brokkr_core::seat::meter;
 use brokkr_core::seat::{boundary_entries, count_item, finish_usage, stamp_of, transcript_of};
-pub use brokkr_core::seat::{reported_cost, seat_costs, SeatCost, TokenUsage, Transcript};
+pub use brokkr_core::seat::{
+    priced, reported, reported_cost, run_credits, seat_costs, RunCredits, SeatCost, TokenUsage,
+    Transcript,
+};
 pub use clarify::Clarify;
 use clarify::{clarify, worktree};
 use commands::{commands, unavailable};
