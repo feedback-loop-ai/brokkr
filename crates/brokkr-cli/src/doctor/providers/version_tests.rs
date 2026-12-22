@@ -128,6 +128,15 @@ fn stage_fake_binary(dir: &Path, name: &str, script_body: &str) -> PathBuf {
     target
 }
 
+/// The scratch directory of `test`, given only once it plays alone. A probed
+/// child leads a group of its own, so beside another test's live attempt the
+/// attempt tracker reads it as an adopted orphan and reaps or kills it before
+/// doctor's own wait, and the probe reports no answer (#1088).
+fn own_tempdir(test: &str) -> Option<tempfile::TempDir> {
+    let test = format!("doctor::providers::version_tests::{test}");
+    brokkr_protocol::process::in_its_own_engine(&test).then(|| tempfile::tempdir().unwrap())
+}
+
 /// Stage a fake binary whose `--version` writes exact `raw_stdout` bytes and
 /// exits 0, then run doctor's real `tool_probed` + `probe_provider` path.
 fn run_real_fake_binary(
@@ -175,7 +184,11 @@ fn raw_bytes_binding_matches_parse_observed_version_directly() {
 
 #[test]
 fn real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows() {
-    let dir = tempfile::tempdir().unwrap();
+    let Some(dir) =
+        own_tempdir("real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows")
+    else {
+        return;
+    };
     let claude_serves = "serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)";
     let codex_serves =
         "serves astra (gpt-6.3-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)";
@@ -244,7 +257,11 @@ fn real_fake_binary_tab_banner_and_blank_first_line_emit_missing_unhealthy_rows(
 
 #[test]
 fn real_fake_binary_non_utf8_and_control_char_in_token_emit_f2_warn_rows() {
-    let dir = tempfile::tempdir().unwrap();
+    let Some(dir) =
+        own_tempdir("real_fake_binary_non_utf8_and_control_char_in_token_emit_f2_warn_rows")
+    else {
+        return;
+    };
 
     // F1 case 3: non-UTF-8 byte beside a version (`2.1.316 \xff\n`) -> F2 warn
     let (row, healthy, presence) =
@@ -302,7 +319,10 @@ fn real_fake_binary_non_utf8_and_control_char_in_token_emit_f2_warn_rows() {
 
 #[test]
 fn real_fake_dsh_binary_reads_raw_bytes_through_invocation_version() {
-    let dir = tempfile::tempdir().unwrap();
+    let Some(dir) = own_tempdir("real_fake_dsh_binary_reads_raw_bytes_through_invocation_version")
+    else {
+        return;
+    };
     let dsh = shipped_adapter("dsh");
     let dsh_serves = serves(&dsh);
 
@@ -831,7 +851,10 @@ fn run_real_fake_dsh(
 
 #[test]
 fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
-    let dir = tempfile::tempdir().unwrap();
+    let Some(dir) = own_tempdir("real_fake_binary_answers_longer_than_read_cap_match_drivers")
+    else {
+        return;
+    };
     let claude_serves = "serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)";
     let codex_serves =
         "serves astra (gpt-6.3-astra), luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)";

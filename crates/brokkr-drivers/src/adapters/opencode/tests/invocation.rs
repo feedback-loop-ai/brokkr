@@ -320,7 +320,9 @@ fn the_opencode_driver_masks_launch_and_turn_errors() {
 
 #[test]
 fn opencode_refuses_to_retract_a_masked_unknown_session() {
-    let dir = tempfile::tempdir().unwrap();
+    let Some(dir) = own_tempdir("adapters::opencode::tests::invocation::opencode_refuses_to_retract_a_masked_unknown_session") else {
+        return;
+    };
     let root = dir.path().canonicalize().unwrap();
     let fake = executable(
         &root,

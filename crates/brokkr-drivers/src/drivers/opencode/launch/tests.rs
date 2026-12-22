@@ -558,9 +558,18 @@ fn opencode_store_without_durable_scratch_drops_with_the_launch() {
     );
 }
 
+/// The scratch directory of `test`, given only once it plays alone. A sibling
+/// test's fork holds a copy of a dropped store's lease until its exec, so a
+/// rejoin beside the suite can find the store still locked (#1088).
+pub(crate) fn own_tempdir(test: &str) -> Option<tempfile::TempDir> {
+    crate::process::in_its_own_engine(test).then(|| tempfile::tempdir().unwrap())
+}
+
 #[test]
 fn opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree() {
-    let dir = tempfile::tempdir().unwrap();
+    let Some(dir) = own_tempdir("drivers::opencode::launch::tests::opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree") else {
+        return;
+    };
     let root = dir.path().canonicalize().unwrap();
     let home = DurableHome::open(&durable_attempt(&root)).unwrap();
     let store = Store::cold(Some(&home), &root).unwrap();
