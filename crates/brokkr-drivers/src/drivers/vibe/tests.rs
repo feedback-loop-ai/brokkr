@@ -431,6 +431,15 @@ fn watch_oidc_file(dir: &tempfile::TempDir, file: &Path, body: &str) -> AttemptS
     secrets
 }
 
+fn assert_oidc_empty(home: &Path, source: &Path, oidc: &Path, body: &str) {
+    fs::write(oidc, body).unwrap();
+    assert_eq!(
+        apply_error(home, source.to_path_buf()),
+        "vibe credential file 'oidc_tokens.json' carries no credential entry",
+        "{body}"
+    );
+}
+
 #[test]
 fn oidc_credential_shapes_require_a_nonempty_token_entry() {
     let dir = tempfile::tempdir().unwrap();
@@ -441,12 +450,7 @@ fn oidc_credential_shapes_require_a_nonempty_token_entry() {
         r#"{"note":"signed out"}"#,
         r#"["A",{"x":"B"}]"#,
     ] {
-        fs::write(&oidc, body).unwrap();
-        assert_eq!(
-            apply_error(&home, source.clone()),
-            "vibe credential file 'oidc_tokens.json' carries no credential entry",
-            "{body}"
-        );
+        assert_oidc_empty(&home, &source, &oidc, body);
         assert!(
             matches!(
                 stage::read_oidc_secrets(body.as_bytes()),
@@ -1784,4 +1788,170 @@ fn mask_only_ignores_empty_and_duplicate_values_and_vibe_transcript_has_no_home(
         crate::transcript::Transcript::resolve(crate::adapter_data::TranscriptKind::VibeSession),
         Err(crate::transcript::TranscriptRefusal::NoHome { .. })
     ));
+}
+
+fn vibe_envelope(inner: &str) -> String {
+    serde_json::json!({
+        "version": 1,
+        "entries": {
+            "cli-oidc:v1:tokens": inner
+        }
+    })
+    .to_string()
+}
+
+fn preview_in(dir: &tempfile::TempDir, name: &str, body: &str) -> stage::OidcPreview {
+    let source = dir.path().join(name);
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("oidc_tokens.json"), body).unwrap();
+    stage::preview_oidc(&source)
+}
+
+#[test]
+fn vibe_envelope_oidc_stages_watches_and_masks_inner_and_outer_leaves() {
+    let inner = r#"{"version":1,"issuer":"https://auth.example","client_id":"cid-tok","audience":"aud-tok","subject":"sub-tok","access_token":"acc-tok","refresh_token":"ref-tok","id_token":"id-tok","expires_at":123.0,"nonce":null,"id_token_expires_at":123.0,"tenant":{"id":"ten-tok","tags":["tag-tok"]},"session_id":"sess-tok"}"#;
+    let body = vibe_envelope(inner);
+    let fixture = env_fixture(None, true);
+    let vibe = fixture.operator.join(".vibe");
+    fs::create_dir_all(&vibe).unwrap();
+    fs::write(vibe.join("oidc_tokens.json"), &body).unwrap();
+    let staged = plan(
+        &fixture.root,
+        &["--model", "mistral-large-4-0", "--thinking", "low"],
+        &fixture.input,
+    )
+    .unwrap();
+    assert!(staged.boxed);
+    assert!(!staged.env.contains_key("MISTRAL_API_KEY"));
+    assert!(staged.vibe_home.join("oidc_tokens.json").is_file());
+
+    let StagedRead::Valid(found) = stage::read_oidc_secrets(body.as_bytes()) else {
+        panic!("real Vibe 3.2.7 envelope must validate");
+    };
+    assert!(found.iter().any(|(_, bytes)| bytes == inner.as_bytes()));
+    let secrets = AttemptSecrets::new(Vec::new());
+    for (name, bytes) in found {
+        secrets.add_mask_only(name, bytes);
+    }
+    let bindings = secrets.current();
+    for secret in [
+        "acc-tok", "ref-tok", "id-tok", "sub-tok", "sess-tok", "ten-tok", "tag-tok", inner,
+    ] {
+        assert_eq!(
+            crate::secret::mask_projected(secret, &bindings),
+            "[secret:VIBE_OIDC_TOKEN]",
+            "{secret}"
+        );
+    }
+    assert_eq!(
+        crate::secret::mask_projected(&body, &bindings),
+        r#"{"entries":{"cli-oidc:v1:tokens":"[secret:VIBE_OIDC_TOKEN]"},"version":1}"#
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let watched = dir.path().join("watched.json");
+    let live = watch_oidc_file(&dir, &watched, &body);
+    let rotated = vibe_envelope(r#"{"refresh_token":"rot-ref","tenant":{"id":"rot-ten"}}"#);
+    fs::write(&watched, &rotated).unwrap();
+    live.refresh();
+    assert!(live.violation().is_none());
+    let live_bindings = live.current();
+    assert_eq!(
+        crate::secret::mask_projected("rot-ref rot-ten", &live_bindings),
+        "[secret:VIBE_OIDC_TOKEN] [secret:VIBE_OIDC_TOKEN]"
+    );
+}
+
+#[test]
+fn vibe_envelope_oidc_rejects_inner_duplicates_and_keeps_masks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, home) = oidc_apply_home(&dir);
+    let oidc = source.join("oidc_tokens.json");
+    let inner_dup =
+        vibe_envelope(r#"{"access_token":"DUP1","access_token":"DUP2","tenant":{"id":"DUPORG"}}"#);
+    let nested_dup = vibe_envelope(r#"{"access_token":"NACC","tenant":{"id":"NT1","id":"NT2"}}"#);
+    let outer_dup_entries = r#"{"entries":{"k":"{\"access_token\":\"EA\"}"},"entries":{"k":"{\"access_token\":\"EB\"}"}}"#;
+    let dup_map_key = r#"{"version":1,"entries":{"cli-oidc:v1:tokens":"{\"access_token\":\"MA\"}","cli-oidc:v1:tokens":"{\"access_token\":\"MB\"}"}}"#;
+    for (idx, (body, expected)) in [
+        (inner_dup.as_str(), vec!["DUP1", "DUP2", "DUPORG"]),
+        (nested_dup.as_str(), vec!["NACC", "NT1", "NT2"]),
+        (outer_dup_entries, vec!["EA", "EB"]),
+        (dup_map_key, vec!["MA", "MB"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(&oidc, body).unwrap();
+        assert_eq!(
+            apply_error(&home, source.clone()),
+            "vibe credential file 'oidc_tokens.json' contains a duplicate JSON member",
+            "{idx}"
+        );
+        let preview = preview_in(&dir, &format!("dup-{idx}"), body);
+        assert_eq!(
+            preview.error.unwrap().to_string(),
+            "vibe credential file 'oidc_tokens.json' contains a duplicate JSON member",
+            "{idx}"
+        );
+        let StagedRead::Invalid { secrets } = stage::read_oidc_secrets(body.as_bytes()) else {
+            panic!("duplicate envelope member must invalidate ({idx})");
+        };
+        let tracker = AttemptSecrets::new(Vec::new());
+        for (name, bytes) in &secrets {
+            tracker.add_mask_only(name, bytes.clone());
+        }
+        let bindings = tracker.current();
+        for needle in expected {
+            assert_eq!(
+                crate::secret::mask_projected(needle, &bindings),
+                "[secret:VIBE_OIDC_TOKEN]",
+                "case {idx} leaked {needle}"
+            );
+        }
+        assert_eq!(preview.secrets.len(), secrets.len());
+    }
+
+    let watched = dir.path().join("watched-dup.json");
+    let valid = vibe_envelope(r#"{"access_token":"OLDTOK"}"#);
+    let live = watch_oidc_file(&dir, &watched, &valid);
+    fs::write(&watched, &inner_dup).unwrap();
+    live.refresh();
+    assert!(matches!(
+        live.violation(),
+        Some(crate::drivers::secret_mask::StagedRefreshError::InvalidContent { .. })
+    ));
+    let bindings = live.current();
+    assert_eq!(
+        crate::secret::mask_projected("DUP1 DUP2 DUPORG", &bindings),
+        "[secret:VIBE_OIDC_TOKEN] [secret:VIBE_OIDC_TOKEN] [secret:VIBE_OIDC_TOKEN]"
+    );
+}
+
+#[test]
+fn vibe_envelope_oidc_fails_closed_on_invalid_or_empty_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, home) = oidc_apply_home(&dir);
+    let oidc = source.join("oidc_tokens.json");
+    let cases = [
+        r#"{"version":1,"entries":{}}"#.to_string(),
+        vibe_envelope("not-json"),
+        vibe_envelope(r#"{"issuer":"https://auth.example"}"#),
+        vibe_envelope(r#"{"access_token":""}"#),
+        vibe_envelope(r#"{"access_token":"   "}"#),
+        vibe_envelope(r#"[{"access_token":"arr"}]"#),
+        r#"{"version":1,"entries":[]}"#.to_string(),
+        r#"{"version":1,"entries":{"cli-oidc:v1:tokens":42}}"#.to_string(),
+        vibe_envelope(&vibe_envelope(r#"{"access_token":"nested"}"#)),
+        r#"{"access_token":"   "}"#.to_string(),
+    ];
+    for body in &cases {
+        assert_oidc_empty(&home, &source, &oidc, body);
+        assert!(
+            matches!(
+                stage::read_oidc_secrets(body.as_bytes()),
+                StagedRead::Invalid { .. }
+            ),
+            "{body}"
+        );
+    }
 }

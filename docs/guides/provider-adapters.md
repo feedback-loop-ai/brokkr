@@ -961,8 +961,11 @@ before staging any credential. The driver passes `--workdir <CWD> --trust --mode
 <MODEL> --thinking <EFFORT>`, the session selector, `--output streaming --output-dir
 <OUT_DIR> --prompt-file <PROMPT_FILE>`, and `--auto-approve` (with `--enabled-tools
 'brokkr*'` when boxed). It validates every model's effort list before launch, refuses
-authored options, and masks the OIDC token strings and `MISTRAL_API_KEY` through the
-seat's bindings. Vibe writes read-only `0555` files under its VIBE_HOME; the driver makes
+authored options, accepts both flat OIDC objects and Vibe 3.2.7's versioned
+`entries["cli-oidc:v1:tokens"]` JSON-encoded string envelope (rejecting duplicate outer or
+inner members while keeping collected masks), and masks the outer and decoded inner OIDC
+token strings plus `MISTRAL_API_KEY` through the seat's bindings. Vibe writes read-only
+`0555` files under its VIBE_HOME; the driver makes
 the staged tree user-writable before removal.
 
 A turn reads the NDJSON stream and `<OUT_DIR>/export.json` written on every exit. The export must

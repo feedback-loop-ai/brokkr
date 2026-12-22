@@ -280,15 +280,23 @@ struct ParsedOidc {
     credential_entry: bool,
 }
 
-/// Decode the OIDC document losslessly: every string leaf is kept, duplicate
-/// object members included, and a duplicate member is flagged rather than
-/// hidden behind the last value a `Value` map would retain.
+/// Decode the OIDC document losslessly: every string leaf is kept (including
+/// decoded leaves inside Vibe 3.2.7's JSON-encoded `entries` map), duplicate
+/// object members at outer or inner level included, and a duplicate member is
+/// flagged rather than hidden behind the last value a `Value` map would retain.
 fn decode_oidc(raw: &[u8]) -> Option<ParsedOidc> {
     let document: RawJson = serde_json::from_slice(raw).ok()?;
     let mut secrets = Vec::new();
     collect_strings(&document, &mut secrets);
-    let duplicate = duplicate_member(&document);
-    let credential_entry = has_credential_entry(&document);
+    let mut duplicate = duplicate_member(&document);
+    let mut credential_entry = has_credential_entry(&document);
+    if let RawJson::Object(members) = &document {
+        for (key, value) in members {
+            if key == "entries" {
+                decode_envelope_entries(value, &mut secrets, &mut duplicate, &mut credential_entry);
+            }
+        }
+    }
     Some(ParsedOidc {
         secrets,
         duplicate,
@@ -296,16 +304,38 @@ fn decode_oidc(raw: &[u8]) -> Option<ParsedOidc> {
     })
 }
 
-/// A usable credential carries a non-empty top-level `access_token` or
-/// `refresh_token`; unrelated string leaves and a `token_type` alone do not
-/// prove the child can sign in.
+fn decode_envelope_entries(
+    value: &RawJson,
+    secrets: &mut Vec<(&'static str, Vec<u8>)>,
+    duplicate: &mut bool,
+    credential_entry: &mut bool,
+) {
+    let RawJson::Object(entries) = value else {
+        return;
+    };
+    for (_, entry) in entries {
+        let RawJson::String(text) = entry else {
+            continue;
+        };
+        let Ok(inner) = serde_json::from_str::<RawJson>(text) else {
+            continue;
+        };
+        collect_strings(&inner, secrets);
+        *duplicate |= duplicate_member(&inner);
+        *credential_entry |= has_credential_entry(&inner);
+    }
+}
+
+/// A usable credential carries a non-empty, non-whitespace `access_token` or
+/// `refresh_token` directly in the object; unrelated string leaves and a
+/// `token_type` alone do not prove the child can sign in.
 fn has_credential_entry(document: &RawJson) -> bool {
     let RawJson::Object(entries) = document else {
         return false;
     };
     entries.iter().any(|(key, value)| {
         matches!(key.as_str(), "access_token" | "refresh_token")
-            && matches!(value, RawJson::String(text) if !text.is_empty())
+            && matches!(value, RawJson::String(text) if !text.trim().is_empty())
     })
 }
 

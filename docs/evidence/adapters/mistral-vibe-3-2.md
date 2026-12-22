@@ -69,6 +69,15 @@ enable_connectors = false
 enable_background_processes = false
 ```
 
+Measured live on Linux on 2026-12-22, `vibe 3.2.7` writes `~/.vibe/oidc_tokens.json` as a
+versioned envelope (`{"version": 1, "entries": {"cli-oidc:v1:tokens": "<json-string>"}}`)
+whose `entries` values are JSON-encoded strings carrying `access_token`, `refresh_token`,
+`id_token`, `subject`, `session_id` and nested `tenant` fields. The driver accepts both this
+envelope and legacy flat objects carrying a non-empty `access_token` or `refresh_token`,
+decodes embedded `entries` strings losslessly to mask both the outer string leaf and every
+inner string leaf (unescaped), and refuses duplicate JSON members at either outer or inner
+level while preserving all collected masks.
+
 `oidc_tokens.json` contents and `MISTRAL_API_KEY` never enter transcripts, errors or
 stdout/stderr: the driver registers them with Brokkr's masking helpers.
 
