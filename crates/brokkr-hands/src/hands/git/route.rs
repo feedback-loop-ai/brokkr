@@ -267,6 +267,20 @@ pub(in crate::hands) fn entry_io(path: &Path, error: io::Error) -> GitPinError {
     }
 }
 
+/// Where the entry at `path` itself lies, a final symlink left unfollowed,
+/// or `path` as spelled where that cannot be told.
+pub(super) fn canonical_entry(path: &Path) -> PathBuf {
+    CanonicalPath::of(path)
+        .map(CanonicalPath::into_path)
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Where `path` leads, a final symlink followed, or `path` as spelled where
+/// it leads nowhere.
+pub(super) fn canonical_target(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// A non-configuration reader cannot accept an unreadable route.
 pub(in crate::hands) fn destination(
     path: &Path,

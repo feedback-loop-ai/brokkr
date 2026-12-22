@@ -5,12 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::super::route::{
-    self, destination, read_small_line, resolve, CanonicalPath, NextStepFile, Resolution,
-    SpelledPath, Step,
+    self, canonical_entry, destination, read_small_line, resolve, CanonicalPath, NextStepFile,
+    Resolution, SpelledPath, Step,
 };
 use super::super::GitPinError;
 use super::budget::{BudgetOwner, Budgets};
@@ -114,7 +113,6 @@ pub(super) struct Observer<'a> {
     pub(super) bare_candidates: Vec<PathBuf>,
     pub(super) alias_candidates: Vec<PathBuf>,
     pub(super) nested_worktree: Vec<PathBuf>,
-    pub(super) extra_nested_dirs: Vec<(PathBuf, PathBuf, usize)>,
     pub(super) symlink_refusals: Vec<PathBuf>,
     pub(super) dry_run: bool,
     pub(super) template_root: Option<PathBuf>,
@@ -123,13 +121,14 @@ pub(super) struct Observer<'a> {
     pub(super) unscanned: BTreeMap<PathBuf, GitPinError>,
 }
 
-fn canonical_or(path: &Path) -> PathBuf {
-    CanonicalPath::of(path)
-        .map(CanonicalPath::into_path)
-        .unwrap_or_else(|_| path.to_path_buf())
+/// Why this process cannot search `dir`, or none where it can. Git runs as
+/// the same user, so it reaches nothing beneath a directory closed to this.
+pub(super) fn search_failure(dir: &Path) -> Option<std::io::ErrorKind> {
+    let looked = std::fs::symlink_metadata(dir.join("."));
+    looked.err().map(|error| error.kind())
 }
 
-fn sorted_children(dir: &Path) -> Result<Vec<PathBuf>, GitPinError> {
+pub(super) fn sorted_children(dir: &Path) -> Result<Vec<PathBuf>, GitPinError> {
     let mut children = std::fs::read_dir(dir)
         .and_then(|read| {
             read.map(|child| child.map(|entry| entry.path()))
@@ -156,7 +155,6 @@ impl<'a> Observer<'a> {
             bare_candidates: Vec::new(),
             alias_candidates: Vec::new(),
             nested_worktree: Vec::new(),
-            extra_nested_dirs: Vec::new(),
             symlink_refusals: Vec::new(),
             dry_run: false,
             template_root: None,
@@ -360,7 +358,7 @@ impl<'a> Observer<'a> {
         owner: &BudgetOwner,
         place: Place,
     ) -> Result<(), GitPinError> {
-        let canonical = canonical_or(path);
+        let canonical = canonical_entry(path);
         let (record, bytes) = if meta.is_dir() {
             (Record::Present, None)
         } else {
@@ -379,7 +377,7 @@ impl<'a> Observer<'a> {
         place: Place,
         is_root_git: bool,
     ) -> Result<(), GitPinError> {
-        let canonical = canonical_or(root);
+        let canonical = canonical_entry(root);
         self.reaches.met(&canonical);
         if !self.seen.insert((canonical.clone(), scope)) {
             return Ok(());
@@ -393,18 +391,14 @@ impl<'a> Observer<'a> {
             repository: place.repository,
             is_root_git,
         });
-        let meta = self
-            .meta(&canonical)
+        self.meta(&canonical)
             .map_err(|error| route::entry_io(&canonical, error))?;
-        let class = place.class;
-        let record = Record::Present;
-        let _ = (meta.dev(), meta.ino(), is_root_git);
         self.record(
             canonical.clone(),
-            record,
+            Record::Present,
             None,
             owner.clone(),
-            Place::new(place.phase, place.repository, class),
+            place,
         )?;
         if scope == Scope::Template {
             self.template_root = Some(canonical.clone());
@@ -482,7 +476,7 @@ impl<'a> Observer<'a> {
             }
             Classified::Descend(Scope::Store) => {
                 self.record(
-                    canonical_or(path),
+                    canonical_entry(path),
                     Record::Present,
                     None,
                     owner.clone(),
@@ -547,7 +541,7 @@ impl<'a> Observer<'a> {
             return self.visit_module(path, spelled_child, owner, place);
         }
         if scope == Scope::Worktrees {
-            let canonical = canonical_or(path);
+            let canonical = canonical_entry(path);
             return self.start_content_root(
                 &canonical,
                 spelled_child,
@@ -558,7 +552,7 @@ impl<'a> Observer<'a> {
             );
         }
         self.record(
-            canonical_or(path),
+            canonical_entry(path),
             Record::Present,
             None,
             owner.clone(),
@@ -575,7 +569,7 @@ impl<'a> Observer<'a> {
         place: Place,
     ) -> Result<(), GitPinError> {
         if self.is_module_root(path)? {
-            let canonical = canonical_or(path);
+            let canonical = canonical_entry(path);
             self.module_roots.push(canonical.clone());
             return self.start_content_root(
                 &canonical,
@@ -587,7 +581,7 @@ impl<'a> Observer<'a> {
             );
         }
         self.record(
-            canonical_or(path),
+            canonical_entry(path),
             Record::Present,
             None,
             owner.clone(),
@@ -736,8 +730,7 @@ impl<'a> Observer<'a> {
             self.alternate_destinations.push(resolution.path().clone());
             if let Ok(meta) = std::fs::metadata(&spelling) {
                 if meta.file_type().is_dir() {
-                    let canonical =
-                        std::fs::canonicalize(&spelling).unwrap_or_else(|_| spelling.clone());
+                    let canonical = route::canonical_target(&spelling);
                     self.observe_alternates(
                         &canonical,
                         file_owner.clone(),

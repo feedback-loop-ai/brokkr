@@ -12,9 +12,7 @@ use brokkr_store::{SeatRecordError, StoreError};
 use super::super::panel::Stamped;
 use brokkr_hands::hands::HandsBoundary;
 
-use super::super::worktree::{
-    git_head_pinned, git_head_under, read_tree_pinned, PinnedCheckout, TreeReading,
-};
+use super::super::worktree::{git_head_pinned, read_tree_pinned, PinnedCheckout, TreeReading};
 use super::super::{is_commit_id, Engine, EngineError};
 use crate::bundle::MemberFindings;
 
@@ -54,11 +52,7 @@ impl TryFrom<String> for Head {
 impl Head {
     #[cfg(test)]
     pub(crate) fn observe(repo: &Path) -> Option<Self> {
-        Self::observe_under(repo, HandsBoundary::Namespace)
-    }
-
-    pub(crate) fn observe_under(repo: &Path, boundary: HandsBoundary) -> Option<Self> {
-        git_head_under(repo, boundary).and_then(|head| head.try_into().ok())
+        Self::observe_pinned(repo, HandsBoundary::Namespace, None)
     }
 
     pub(super) fn observe_pinned(

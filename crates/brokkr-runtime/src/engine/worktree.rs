@@ -8,8 +8,8 @@ use std::process::Command;
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
     expected_checkout, expected_git_dirs, git_command_for, guard_listing, refuse_primary_commondir,
-    CanonicalPath, CheckoutDiscovery, ConfigListing, GitEnvironment, GitPinError, GitPinTrust,
-    GitPins, HandsBoundary, SnapshotError, SnapshotGitScope, Unanswered,
+    CheckoutDiscovery, ConfigListing, GitEnvironment, GitPinError, GitPinTrust, GitPins,
+    HandsBoundary, SnapshotError, SnapshotGitScope, Unanswered,
 };
 use serde::{Deserialize, Serialize};
 
@@ -207,31 +207,17 @@ pub(super) fn resolve_checkout_pin(
     Ok(Some(PinnedCheckout { pins }))
 }
 
-pub(super) fn missing_checkout(repo: &Path) -> GitPinError {
-    match CanonicalPath::of(&repo.join(".git")) {
-        Ok(path) => GitPinError::Io {
-            path,
-            kind: std::io::ErrorKind::NotFound,
-            errno: None,
-            detail: "checkout entry resolved to no repository".into(),
-        },
-        Err(error) => error,
-    }
-}
-
+/// The arm-time pin of the checkout `repo` lies in, or none where it lies in
+/// no repository. An entry that cannot be pinned refuses.
 pub(super) fn arm_checkout_pin_in(
     repo: &Path,
     trust: GitTrust,
     git: &GitEnvironment,
 ) -> Result<Option<PinnedCheckout>, GitPinError> {
     match expected_checkout(repo)? {
-        CheckoutDiscovery::NoRepository(_) => Ok(None),
+        CheckoutDiscovery::NoRepository => Ok(None),
         CheckoutDiscovery::Found { .. } => {
             let pins = GitPins::arm_in(repo, pin_trust(trust), git)?;
-            if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none()
-            {
-                return Err(missing_checkout(repo));
-            }
             Ok(Some(PinnedCheckout { pins }))
         }
     }

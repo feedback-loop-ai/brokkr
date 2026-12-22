@@ -11,7 +11,7 @@ use super::super::ask::{DiscoveryAnswers, Invocation, Limits, Ran, RouteQuestion
 use super::super::config_record;
 use super::super::env::{GitEnvironment, ObservedEnv};
 use super::super::refusal::ArmRefusal;
-use super::super::route::{self, CanonicalPath, NextStepFile};
+use super::super::route::{self, canonical_entry, CanonicalPath, NextStepFile};
 use super::super::{GitPinError, GitPinTrust};
 use super::observe::{Observer, RegionArm};
 
@@ -235,12 +235,6 @@ pub(in crate::hands::git) fn collect_report_with(
     GitReport::new(reports, worktrees, global)
 }
 
-fn canonical_or(path: &Path) -> PathBuf {
-    canonical(path)
-        .map(CanonicalPath::into_path)
-        .unwrap_or_else(|_| path.to_path_buf())
-}
-
 enum WorktreeCandidate {
     InCheckout(CanonicalPath),
     MainUnnamed(CanonicalPath),
@@ -255,13 +249,13 @@ fn admin_gitdirs(observer: &Observer<'_>, exempt: &BTreeSet<PathBuf>) -> Vec<Pat
     let modules: BTreeSet<PathBuf> = observer
         .module_roots
         .iter()
-        .map(|path| canonical_or(path))
+        .map(|path| canonical_entry(path))
         .collect();
     observer
         .content_roots
         .iter()
         .filter(|root| root.is_root_git)
-        .map(|root| canonical_or(&root.root))
+        .map(|root| canonical_entry(&root.root))
         .filter(|root| !modules.contains(root) && !exempt.contains(root))
         .collect()
 }
@@ -271,11 +265,11 @@ fn collect_git_dirs(observer: &Observer<'_>, regions: &[RegionArm]) -> BTreeSet<
         .content_roots
         .iter()
         .filter(|root| root.is_root_git)
-        .map(|root| canonical_or(&root.root))
+        .map(|root| canonical_entry(&root.root))
         .collect();
     for region in regions {
-        git_dirs.insert(canonical_or(&region.git_dir));
-        git_dirs.insert(canonical_or(&region.common_dir));
+        git_dirs.insert(canonical_entry(&region.git_dir));
+        git_dirs.insert(canonical_entry(&region.common_dir));
     }
     git_dirs
 }
@@ -321,8 +315,8 @@ fn admin_worktree_candidates(
         .iter()
         .flat_map(|region| {
             [
-                canonical_or(&region.git_dir),
-                canonical_or(&region.common_dir),
+                canonical_entry(&region.git_dir),
+                canonical_entry(&region.common_dir),
             ]
         })
         .collect();
@@ -359,9 +353,9 @@ fn named_worktrees(
     operated_common: &Path,
 ) -> Result<Vec<WorktreeCandidate>, GitPinError> {
     let git_dirs = collect_git_dirs(observer, regions);
-    let top = canonical_or(operated_top);
-    let common = canonical_or(operated_common);
-    let linked = canonical_or(operated_git) != common;
+    let top = canonical_entry(operated_top);
+    let common = canonical_entry(operated_common);
+    let linked = canonical_entry(operated_git) != common;
     let (mut candidates, main_entry) = report_worktree_candidates(report, &git_dirs, &top)?;
     candidates.extend(admin_worktree_candidates(
         observer, regions, &git_dirs, &top,

@@ -6,12 +6,11 @@ use super::super::direction::budget::BudgetOwner;
 use super::super::env::ObservedEnv;
 use super::super::refusal::ArmRefusal;
 use super::super::refusal::RouteCause;
-use super::super::route::CanonicalPath;
+use super::super::route::{canonical_entry, CanonicalPath};
 use super::super::GitPinError;
-use super::RegionSeed;
 use super::{
-    canonical_or, expand_value, is_hooks_key, is_include_key, is_template_key, normalize_key,
-    ConfigReader, Discovery, ExternalDir, ExternalKind,
+    expand_value, is_hooks_key, is_include_key, is_template_key, normalize_key, ConfigReader,
+    Discovery, ExternalDir, ExternalKind,
 };
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -84,7 +83,7 @@ impl<'a> Discovery<'a> {
         if bytes.starts_with(b"/") || bytes.starts_with(b"~/") {
             match expand_value(self.observed, bytes) {
                 Some(path) => {
-                    let canonical = canonical_or(&path);
+                    let canonical = canonical_entry(&path);
                     self.plan.external_dirs.push(ExternalDir {
                         spelling: path,
                         route_owner: BudgetOwner::SharedConfig,
@@ -114,7 +113,7 @@ impl<'a> Discovery<'a> {
                     self.unsupported_command(variable, RouteCause::UnsupportedForm);
                 } else if let Some(path) = expand_value(self.observed, bytes) {
                     if path.is_absolute() {
-                        let canonical = canonical_or(&path);
+                        let canonical = canonical_entry(&path);
                         self.plan.external_dirs.push(ExternalDir {
                             spelling: path.clone(),
                             route_owner: BudgetOwner::SharedConfig,
@@ -145,22 +144,16 @@ impl<'a> Discovery<'a> {
     }
 
     pub(super) fn seed_listings(&mut self) -> Result<(), GitPinError> {
-        let mut entries: Vec<(PathBuf, RegionSeed)> = self
+        let mut entries: Vec<PathBuf> = self
             .regions
             .iter()
-            .map(|region| (region.top.clone(), region.clone()))
+            .map(|region| region.top.clone())
             .collect();
         if entries.is_empty() {
-            let seed = RegionSeed {
-                top: self.entry.clone(),
-                git_dir: self.entry.clone(),
-                common_dir: self.entry.clone(),
-                order: 0,
-            };
-            entries.push((self.entry.clone(), seed));
+            entries.push(self.entry.clone());
         }
         let mut first = true;
-        for (entry_dir, region) in entries {
+        for entry_dir in entries {
             let profile = Routes {
                 git: self.git,
                 observed: self.observed,
@@ -183,7 +176,7 @@ impl<'a> Discovery<'a> {
                     }
                     ConfigSource::Report(ListedScope::Worktree, ConfigOrigin::File(file)) => {
                         let path = self.origin_path(&entry_dir, file.path());
-                        let canonical = canonical_or(&path);
+                        let canonical = canonical_entry(&path);
                         self.plan.worktree_enabled.push(canonical);
                     }
                     ConfigSource::Report(
@@ -196,7 +189,6 @@ impl<'a> Discovery<'a> {
                 }
             }
             first = false;
-            let _ = region;
         }
         Ok(())
     }

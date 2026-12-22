@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::direction::budget::BudgetOwner;
 
@@ -16,7 +16,6 @@ mod locations;
 mod pending;
 
 use super::refusal::RouteRefusal;
-use super::route::CanonicalPath;
 pub(super) use discovery::{discover, Discovery, DiscoveryInputs};
 pub(super) use judgement::decide_template;
 use locations::expand_value;
@@ -115,10 +114,4 @@ fn is_template_key(key: &[u8]) -> bool {
 
 fn is_worktree_key(key: &[u8]) -> bool {
     key.eq_ignore_ascii_case(b"core.worktree")
-}
-
-fn canonical_or(path: &Path) -> PathBuf {
-    CanonicalPath::of(path)
-        .map(CanonicalPath::into_path)
-        .unwrap_or_else(|_| path.to_path_buf())
 }

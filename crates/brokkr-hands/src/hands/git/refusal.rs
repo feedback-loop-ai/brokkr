@@ -255,7 +255,6 @@ impl Decision0164Kind {
 pub enum RefusalKind {
     Numbered(ArmRefusalKind),
     Decision0164(Decision0164Kind),
-    Unnumbered,
 }
 
 impl ArmRefusal {
@@ -273,36 +272,6 @@ impl ArmRefusal {
             Self::UnsupportedRoute { .. } => ArmRefusalKind::Refusal8,
             Self::MissingDestination { .. } => ArmRefusalKind::Refusal9,
             Self::Question { .. } => ArmRefusalKind::Refusal10,
-        }
-    }
-}
-
-impl GitPinError {
-    /// The closed arm projection (design DD10): close-only changes and I/O
-    /// carry no numbered arm refusal.
-    pub fn refusal_kind(&self) -> RefusalKind {
-        match self {
-            Self::Arm(refusal) => RefusalKind::Numbered(refusal.kind()),
-            Self::PrimaryCommonDir { .. } => {
-                RefusalKind::Decision0164(Decision0164Kind::PrimaryCommonDir)
-            }
-            Self::WorktreeConfigEnabled { .. } => {
-                RefusalKind::Decision0164(Decision0164Kind::WorktreeConfigEnabled)
-            }
-            Self::UnresolvableEntry { .. } => {
-                RefusalKind::Decision0164(Decision0164Kind::UnresolvableEntry)
-            }
-            Self::NonRegularIndex { .. } => RefusalKind::Numbered(ArmRefusalKind::Refusal10),
-            Self::DirectionManifestTooLarge { .. }
-            | Self::DirectionEntryTooLarge { .. }
-            | Self::DirectionManifestBytesTooLarge { .. } => {
-                RefusalKind::Numbered(ArmRefusalKind::Refusal11)
-            }
-            Self::CloseQuestion { .. }
-            | Self::EntryChanged { .. }
-            | Self::DirectionChanged { .. }
-            | Self::NearerGit { .. }
-            | Self::Io { .. } => RefusalKind::Unnumbered,
         }
     }
 }

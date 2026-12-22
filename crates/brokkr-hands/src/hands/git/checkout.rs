@@ -7,18 +7,14 @@ use super::refusal::ArmRefusal;
 use super::route::{entry_io, CanonicalPath};
 use super::GitPinError;
 
-/// Why a directory walk found no repository without meeting a bare shape
-/// or an unusable entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NoRepository {
-    DirectoryAbsent,
-    NoRepositoryInAncestors,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckoutDiscovery {
-    Found { toplevel: PathBuf },
-    NoRepository(NoRepository),
+    Found {
+        toplevel: PathBuf,
+    },
+    /// The directory is absent, or neither it nor any ancestor holds a
+    /// `.git` entry or a bare shape.
+    NoRepository,
 }
 
 /// The bare-repository shape in a directory that holds no `.git` entry:
@@ -38,9 +34,7 @@ pub fn expected_checkout(repo: &Path) -> Result<CheckoutDiscovery, GitPinError> 
     let canonical = match std::fs::canonicalize(repo) {
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CheckoutDiscovery::NoRepository(
-                NoRepository::DirectoryAbsent,
-            ));
+            return Ok(CheckoutDiscovery::NoRepository);
         }
         Err(error) => return Err(entry_io(repo, error)),
     };
@@ -57,7 +51,5 @@ pub fn expected_checkout(repo: &Path) -> Result<CheckoutDiscovery, GitPinError> 
             .into());
         }
     }
-    Ok(CheckoutDiscovery::NoRepository(
-        NoRepository::NoRepositoryInAncestors,
-    ))
+    Ok(CheckoutDiscovery::NoRepository)
 }

@@ -192,7 +192,10 @@ objects under `lfs/objects/` and `lfs/tmp/`, `info/refs`, `gc.pid` and
 `gc.log` are allow-listed, with `lfs/extra` and any other new file under
 `lfs/` still refused; a changed gitlink object id for an unchanged nested
 `.git` entry is allowed, while a new or removed nested gitlink still
-refuses. The entry and total-byte caps apply to each git directory (the
+refuses. A directory in the worktree that can be searched but not listed
+(mode 0111) refuses at arm and at close, because Git can still reach a
+repository inside it: restore its read permission. The entry and total-byte
+caps apply to each git directory (the
 top-level, each module, each linked-worktree administration dir and each
 nested repository's git dir). A changed or created direction entry under a
 nested repository, an ignored or external link, or a held module's include

@@ -17,7 +17,8 @@ use super::direction::DirectionManifest;
 use super::env::{EngineReadEnv, GitEnvironment, ObservedEnv};
 use super::refusal::{EntryCause, GitPinError};
 use super::route::{
-    destination, entry_io, gitfile_target, read_small_line, CanonicalPath, NextStepFile,
+    canonical_target, destination, entry_io, gitfile_target, read_small_line, CanonicalPath,
+    NextStepFile,
 };
 use crate::hands::HandsBoundary;
 
@@ -105,7 +106,9 @@ impl GitPins {
         Self::resolve_with(repo, trust, &git, None)
     }
 
-    /// Judge inherited direction before inspecting any checkout entry.
+    /// Judge inherited direction before inspecting any checkout entry. The
+    /// caller has met a checkout at `repo`, so finding none here is an entry
+    /// that disappeared, and refuses.
     pub fn arm_in(
         repo: &Path,
         trust: GitPinTrust,
@@ -113,6 +116,13 @@ impl GitPins {
     ) -> Result<Self, GitPinError> {
         let observed = ObservedEnv::judge(&git.inherited)?;
         let mut pins = Self::resolve_with(repo, trust, git, Some(&observed))?;
+        if pins.toplevel().is_none() {
+            let gone = std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "checkout entry resolved to no repository",
+            );
+            return Err(entry_io(&repo.join(".git"), gone));
+        }
         pins.arm_direction_observed(git, &observed)?;
         Ok(pins)
     }
@@ -173,7 +183,7 @@ impl GitPins {
             common_dir: common_dir.clone(),
             toplevel: top_answer,
         };
-        let dirs = (canonical_or(git_dir), canonical_or(common_dir));
+        let dirs = (canonical_target(git_dir), canonical_target(common_dir));
         Ok(Self {
             program: git.program.clone(),
             cwd: repo.to_path_buf(),
@@ -336,8 +346,8 @@ impl GitPins {
         let Some(toplevel) = &self.worktree else {
             return Ok(None);
         };
-        let top = std::fs::canonicalize(toplevel).unwrap_or_else(|_| toplevel.clone());
-        let cwd = std::fs::canonicalize(&self.cwd).unwrap_or_else(|_| self.cwd.clone());
+        let top = canonical_target(toplevel);
+        let cwd = canonical_target(&self.cwd);
         let Ok(relative) = cwd.strip_prefix(&top) else {
             return Ok(None);
         };
@@ -450,7 +460,7 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
     let Some(canonical_repo) = std::fs::canonicalize(repo).ok() else {
         return Ok(None);
     };
-    if canonical_or(&reported) != canonical_repo {
+    if canonical_target(&reported) != canonical_repo {
         return Ok(None);
     }
     let mut bare_args = probe.to_vec();
@@ -503,7 +513,7 @@ fn expected_checkout(
     let toplevel = if refuse_bare {
         match discover_checkout(repo)? {
             CheckoutDiscovery::Found { toplevel } => toplevel,
-            CheckoutDiscovery::NoRepository(_) => return Ok(None),
+            CheckoutDiscovery::NoRepository => return Ok(None),
         }
     } else {
         let Ok(canonical) = std::fs::canonicalize(repo) else {
@@ -617,12 +627,8 @@ fn canonical_dir(path: &Path) -> Result<PathBuf, GitPinError> {
     std::fs::canonicalize(path).map_err(|error| entry_io(path, error))
 }
 
-fn canonical_or(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
 fn same_canonical(left: &Path, right: &Path) -> bool {
-    canonical_or(left) == canonical_or(right)
+    canonical_target(left) == canonical_target(right)
 }
 
 fn refuse_commondir_entry(git_dir: &Path) -> Result<(), GitPinError> {
@@ -805,7 +811,7 @@ fn linked_worktree_common(git_dir: &Path, entry: &Path) -> Result<Option<PathBuf
     let Ok(entry_canonical) = std::fs::canonicalize(entry) else {
         return Ok(None);
     };
-    if canonical_or(&target) != entry_canonical {
+    if canonical_target(&target) != entry_canonical {
         return Ok(None);
     }
     Ok(Some(common))
