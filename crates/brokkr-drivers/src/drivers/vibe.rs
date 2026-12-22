@@ -13,6 +13,7 @@ use crate::overrides::Override;
 
 pub(crate) mod launch;
 mod models;
+mod oidc_sync;
 mod session;
 mod stage;
 

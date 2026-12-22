@@ -22,7 +22,7 @@ pub(crate) const CREDENTIAL_FILES: [&str; 3] = [
 ];
 const CONFIG_FILE: &str = "config.toml";
 const CREDENTIAL_LIMIT: u64 = 1024 * 1024;
-const OIDC_FILE: &str = "oidc_tokens.json";
+pub(super) const OIDC_FILE: &str = "oidc_tokens.json";
 const SECRET_NAME: &str = "VIBE_OIDC_TOKEN";
 const CONFIG_DEFAULTS: [&str; 7] = [
     "enable_telemetry = false",
@@ -183,7 +183,7 @@ fn stage_credentials(source: &Path, home: &Path) -> Result<Option<WatchedOidc>, 
     Ok(watched)
 }
 
-fn read_bounded(path: &Path, name: &'static str) -> Result<Vec<u8>, Error> {
+pub(super) fn read_bounded(path: &Path, name: &'static str) -> Result<Vec<u8>, Error> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
