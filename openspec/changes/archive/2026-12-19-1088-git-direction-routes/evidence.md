@@ -2970,3 +2970,35 @@ gave 2 passed; 0 failed (rc 0), and
   exit 0; `cargo test --workspace --all-features --locked --no-run` exit 0;
   the affected focused tests above passed. The full workspace test run was
   not completed inside this seat's command window and remains pending CI.
+
+### Returned verify repair: bounded route reader inventory
+
+Verify at `21f9ee584a` failed
+`machine_proof::run_state_opener::no_production_code_but_the_opener_opens_a_run_states_folder`
+at `crates/brokkr-cli/tests/machine_proof/run_state_opener.rs:844` with
+`unlisted: [("brokkr-hands/src/hands/git/route.rs", "read_regular_bounded", "OpenOptions")]`.
+The non-blocking bounded route reader added for finding 2 opened its file
+without an inventory entry. `ADDED` now lists `read_regular_bounded` with
+the reason "a direction route file opened non-blocking and bounded, never
+a run state's folder".
+
+Before the entry, the focused command
+`cargo test -p brokkr-cli --test it --locked machine_proof::run_state_opener::no_production_code_but_the_opener_opens_a_run_states_folder`
+failed at the same line naming the unlisted call (0 passed; 1 failed,
+rc 101). After the entry, the same command and
+`cargo test -p brokkr-cli --test it --all-features --locked --offline -- machine_proof::run_state_opener`
+gave 1 passed; 0 failed (rc 0). `cargo fmt --all -- --check` printed
+`FMT_OK`; `cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings`
+exited 0; `bash quality/ratchet.sh files` printed `ratchet: file size holds`;
+`bash quality/ratchet.sh baselines d089a694b3` printed
+`ratchet: no baseline raised since d089a694b3`.
+
+A full workspace test run inside the seat box was attempted with
+`cargo test --workspace --all-features --locked --offline`: it ran
+`brokkr-cli` lib (1932 passed; 39 failed; 3 ignored; 2998.65s) and stopped
+there. Every failure was the pre-existing temp-directory permission
+condition already recorded above, e.g. `Exposed { at: "/tmp/.tmpaLwjBO",
+owner: 1000, mode: 509 }` and `the coordination root is not protected:
+'/tmp/.tmp6MmPV2' is not this user's alone`, from the seat's default umask
+rather than this change. No green full-suite result was obtained in this
+session; the focused suite and CI verify remain the evidence.
