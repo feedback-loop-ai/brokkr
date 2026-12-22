@@ -1,4 +1,5 @@
-//! An attempt-local Muse HOME inside scratch, canonical login interlock and sealed launch.
+//! An attempt-local Muse HOME inside the supplied scratch or the host's temporary
+//! root, canonical login interlock and sealed launch.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -103,6 +104,9 @@ pub(super) struct StagedFiles {
 #[derive(Debug)]
 pub(super) struct StagedHome {
     path: PathBuf,
+    /// The canonical directory `rel_stage` is walked from: the workspace root
+    /// for a supplied `scratch_dir`, otherwise the host's temporary root.
+    anchor: PathBuf,
     rel_stage: Vec<OsString>,
     scratch_fd: OwnedFd,
     stage_name: OsString,
@@ -205,13 +209,13 @@ impl Plan {
         lock(&self.lock, self.deadline)
     }
 
-    /// Re-open the stage pathname one component at a time from the workspace
-    /// root with `O_NOFOLLOW | O_DIRECTORY`, check it matches the held stage
+    /// Re-open the stage pathname one component at a time from its anchor
+    /// with `O_NOFOLLOW | O_DIRECTORY`, check it matches the held stage
     /// descriptor's `(st_dev, st_ino)`, and confirm the entire managed stage
     /// tree (including XDG data/state/cache directories, absence of extra
     /// inputs, and staged file identities and bytes) matches staging.
     pub(super) fn verify_stage(&self) -> Result<(), Error> {
-        let stage_fd = reopen_stage_dir(&self.workdir, &self.home.rel_stage)?;
+        let stage_fd = reopen_stage_dir(&self.home.anchor, &self.home.rel_stage)?;
         verify_fd_identity(stage_fd.as_fd(), &self.home.stage_stat)?;
         verify_dir_entries(
             stage_fd.as_fd(),
@@ -429,8 +433,8 @@ fn open_dir_nofollow(parent: BorrowedFd<'_>, path: &Path) -> Result<OwnedFd, Err
     .ok_or(Error::ScratchEscape)
 }
 
-fn reopen_stage_dir(workdir: &Path, rel_stage: &[OsString]) -> Result<OwnedFd, Error> {
-    let mut dir_fd = open_dir_nofollow(CWD, workdir)?;
+fn reopen_stage_dir(anchor: &Path, rel_stage: &[OsString]) -> Result<OwnedFd, Error> {
+    let mut dir_fd = open_dir_nofollow(CWD, anchor)?;
     for part in rel_stage {
         dir_fd = open_dir_nofollow(dir_fd.as_fd(), Path::new(part))?;
     }
@@ -539,11 +543,10 @@ fn operator_home(raw: Option<OsString>) -> Result<PathBuf, Error> {
 fn relative_scratch(
     workdir: &Path,
     canonical_workdir: &Path,
-    input: &serde_json::Value,
+    supplied: &serde_json::Value,
 ) -> Result<Vec<OsString>, Error> {
-    let text = input
-        .get("scratch_dir")
-        .and_then(serde_json::Value::as_str)
+    let text = supplied
+        .as_str()
         .filter(|path| !path.is_empty())
         .ok_or(Error::Scratch)?;
     let path = Path::new(text);
@@ -568,31 +571,76 @@ fn relative_scratch(
     Ok(parts)
 }
 
+/// The held directory a fresh stage is created in, at `rel` below `anchor`.
+struct StageParent {
+    anchor: PathBuf,
+    rel: Vec<OsString>,
+    path: PathBuf,
+    fd: OwnedFd,
+}
+
 fn open_stage_home(
     workdir: &Path,
     input: &serde_json::Value,
 ) -> Result<(PathBuf, StagedHome), Error> {
     let canonical_workdir = workdir.canonicalize()?;
-    let rel = relative_scratch(workdir, &canonical_workdir, input)?;
-    let mut dir_fd = openat(
+    let parent = match input.get("scratch_dir") {
+        Some(supplied) => {
+            let rel = relative_scratch(workdir, &canonical_workdir, supplied)?;
+            workspace_parent(&canonical_workdir, rel)?
+        }
+        None => host_temp_parent(&canonical_workdir, input)?,
+    };
+    Ok((canonical_workdir, create_stage(parent)?))
+}
+
+/// The supplied scratch directory, made where it is missing and reached from
+/// the workspace root without following a symlink.
+fn workspace_parent(canonical_workdir: &Path, rel: Vec<OsString>) -> Result<StageParent, Error> {
+    let mut fd = openat(
         CWD,
-        &canonical_workdir,
+        canonical_workdir,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(std::io::Error::from)?;
     let dir_mode = Mode::RWXU | Mode::RGRP | Mode::XGRP | Mode::ROTH | Mode::XOTH;
-    let mut scratch_path = canonical_workdir.clone();
+    let mut path = canonical_workdir.to_path_buf();
     for part in &rel {
-        let _ = mkdirat(&dir_fd, part, dir_mode);
-        dir_fd = open_dir_nofollow(dir_fd.as_fd(), Path::new(part))?;
-        scratch_path.push(part);
+        let _ = mkdirat(&fd, part, dir_mode);
+        fd = open_dir_nofollow(fd.as_fd(), Path::new(part))?;
+        path.push(part);
     }
+    Ok(StageParent {
+        anchor: canonical_workdir.to_path_buf(),
+        rel,
+        path,
+        fd,
+    })
+}
+
+/// The host's temporary root, for a seat the runtime gives no `scratch_dir`
+/// (every boundary without `workspace_scratch`). A root inside the seat's own
+/// paths refuses, so the stage never lands in the worktree.
+fn host_temp_parent(
+    canonical_workdir: &Path,
+    input: &serde_json::Value,
+) -> Result<StageParent, Error> {
+    let root = mcp::host_config_root(path_text(canonical_workdir)?, input)?;
+    Ok(StageParent {
+        fd: open_dir_nofollow(CWD, &root)?,
+        anchor: root.clone(),
+        rel: Vec::new(),
+        path: root,
+    })
+}
+
+fn create_stage(parent: StageParent) -> Result<StagedHome, Error> {
     let stage_name = format!("brokkr-muse-{}", uuid::Uuid::new_v4().simple());
-    mkdirat(&dir_fd, &stage_name, Mode::RWXU).map_err(std::io::Error::from)?;
-    let stage_path = scratch_path.join(&stage_name);
+    mkdirat(&parent.fd, &stage_name, Mode::RWXU).map_err(std::io::Error::from)?;
+    let stage_path = parent.path.join(&stage_name);
     let stage_fd = openat(
-        &dir_fd,
+        &parent.fd,
         &stage_name,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
@@ -601,22 +649,20 @@ fn open_stage_home(
     fchmod(&stage_fd, Mode::RWXU).map_err(std::io::Error::from)?;
     let stage_stat = fstat(&stage_fd).map_err(std::io::Error::from)?;
     let actual = fd_path(stage_fd.as_fd(), &stage_path)?;
-    verify_stage_path(&stage_path, &dir_fd, &stage_name, &actual)?;
+    verify_stage_path(&stage_path, &parent.fd, &stage_name, &actual)?;
     let stage_name = OsString::from(stage_name);
-    let mut rel_stage = rel;
+    let mut rel_stage = parent.rel;
     rel_stage.push(stage_name.clone());
-    Ok((
-        canonical_workdir,
-        StagedHome {
-            path: stage_path,
-            rel_stage,
-            scratch_fd: dir_fd,
-            stage_name,
-            stage_fd,
-            stage_stat,
-            managed: cleanup::ManagedStage::default(),
-        },
-    ))
+    Ok(StagedHome {
+        path: stage_path,
+        anchor: parent.anchor,
+        rel_stage,
+        scratch_fd: parent.fd,
+        stage_name,
+        stage_fd,
+        stage_stat,
+        managed: cleanup::ManagedStage::default(),
+    })
 }
 
 fn verify_stage_path(

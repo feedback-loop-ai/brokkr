@@ -35,3 +35,26 @@ Built: built
    3. Refusals use the driver's masked error path under ruling 8.
 
 [Controller's Muse Code 1.4.28 record](../evidence/adapters/muse-code-1-4.md)
+
+## Addendum — 2026-12-22, a private HOME outside the worktree when no scratch is supplied
+
+Addendum status: proposed
+
+Ruling 3 stages the HOME inside the seat's `scratch_dir`. The runtime supplies
+one only when the container profile enables `workspace_scratch`, and
+`.brokkr/container.json` is not read under `boundary: namespace`. The driver
+refused an absent `scratch_dir`, so no Muse seat could launch under that
+boundary.
+
+1. A supplied `scratch_dir` keeps ruling 3 and its containment checks. An
+   empty, relative or non-string value still refuses: only an absent key
+   selects ruling 2 below.
+2. With no `scratch_dir`, the driver stages the HOME in a fresh `0700`
+   directory under the host's temporary root, the root other harnesses'
+   private stages use. It refuses when that root lies inside the seat's own
+   paths. The pre-spawn identity check walks from that root, and the
+   identity-checked cleanup is the same one. Nothing is staged in the
+   worktree, so a gate that compares the tree sees no change from it.
+3. The runtime is unchanged. Under `boundary: container`, `scratch_dir` is
+   still supplied only with `workspace_scratch`, and without it
+   `.brokkr/work/scratch` is not touched.

@@ -179,10 +179,10 @@ fn unusable_operator_home_refuses_before_reading_credentials() {
 }
 
 #[test]
-fn absent_empty_or_relative_scratch_dir_refuses() {
+fn supplied_empty_relative_or_non_string_scratch_dir_refuses() {
     let dir = tempfile::tempdir().unwrap();
     for input in [
-        json!({}),
+        json!({"scratch_dir": null}),
         json!({"scratch_dir": ""}),
         json!({"scratch_dir": "relative/scratch"}),
         json!({"scratch_dir": 123}),
@@ -192,6 +192,16 @@ fn absent_empty_or_relative_scratch_dir_refuses() {
             Err(Error::Scratch)
         ));
     }
+}
+
+#[test]
+fn a_worktree_holding_the_temporary_root_refuses_a_private_stage() {
+    let refused = open_stage_home(Path::new("/tmp"), &json!({}));
+    assert!(
+        matches!(&refused, Err(Error::Stage(error))
+            if error.to_string() == "the host temporary directory is inside the seat's paths"),
+        "{refused:?}"
+    );
 }
 
 #[test]

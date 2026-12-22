@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use super::launch::Pin;
 mod corpus;
+mod host_temp;
 mod round10;
 mod round11;
 mod round12;
