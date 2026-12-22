@@ -53,3 +53,26 @@ the turn.
    inputs and results, and serialized function arguments) across its whole
    tree before interpreting fields. Classification from stderr requires valid UTF-8.
    Text carried by a refusal is masked after classification.
+
+## Addendum — 2026-12-22, proposed: what live 1.0.106 turns need
+
+### Context
+
+On real multi-tool turns no Grok Build seat finished. The driver looked
+`grok` up on the child's own PATH, which holds no per-user install, and the
+stream schema of ruling 5 refused three standard shapes as malformed
+([live rows](../evidence/adapters/grok-build-1-0.md#live-tool-rows-2026-12-22)).
+
+### Rulings
+
+6. A bare binary name is resolved against the absolute entries of the host's
+   PATH before the spawn. A relative entry is skipped, because it could name
+   a file in the workdir. A name found nowhere is spawned as given. The
+   child's PATH stays `/usr/bin:/bin`.
+7. `read_file` takes an optional `offset` and `limit`, unsigned integers, in
+   the hook input, the stream and the session history. The history check of
+   ruling 4 compares them like every other argument.
+8. Every admitted tool may complete with `error`, as an object holding only
+   `errorMessage` or as a string. A shell success may omit `stdout` and may
+   carry `stderr` and `exitCode`. Every other key and shape is still refused,
+   and the admitted-tool table is unchanged.

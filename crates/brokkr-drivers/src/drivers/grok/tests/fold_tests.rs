@@ -785,10 +785,6 @@ fn grok_tool_result_schema_refuses_positional_arrays_and_extra_keys() {
     }
 
     assert!(matches!(
-        fold_record("l1-read-outside-deny.ndjson").finish(0, b"", &[]),
-        Err(fold::Error::MalformedRow { kind, .. }) if kind == "tool_call"
-    ));
-    assert!(matches!(
         fold_record("l1-sandbox-enabled.ndjson").finish(0, b"", &[]),
         Err(fold::Error::MalformedRow { kind, .. }) if kind == "tool_call"
     ));

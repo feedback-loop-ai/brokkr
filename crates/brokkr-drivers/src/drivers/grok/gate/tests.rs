@@ -62,13 +62,21 @@ fn gate_admits_literal_programs_prefixes_and_measured_native_tools() {
     }
     let native_samples = [
         (READ_TOOL, json!({"target_file": "a.rs"})),
+        (READ_TOOL, json!({"target_file": "a.rs", "offset": 1})),
+        (READ_TOOL, json!({"target_file": "a.rs", "limit": 5})),
+        (
+            READ_TOOL,
+            json!({"target_file": "a.rs", "offset": 1, "limit": 5}),
+        ),
         (
             "search_replace",
             json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"}),
         ),
         ("write", json!({"file_path": "a.rs", "content": "hi"})),
     ];
-    assert_eq!(native_samples.len() + 1, rows::ADMITTED_TOOLS.len());
+    let mut sampled: Vec<&str> = native_samples.iter().map(|(tool, _)| *tool).collect();
+    sampled.dedup();
+    assert_eq!(sampled.len() + 1, rows::ADMITTED_TOOLS.len());
     for (tool, input) in native_samples {
         assert!(rows::admitted_tool(tool).is_some(), "{tool}");
         let output = reply(
@@ -380,8 +388,10 @@ fn assert_bad_native_inputs() {
         (READ_TOOL, json!({"path": "a.rs"})),
         (READ_TOOL, json!({"path": "a.rs", "limit": 5})),
         (READ_TOOL, json!({"target_file": null})),
-        (READ_TOOL, json!({"target_file": "a.rs", "limit": 5})),
-        (READ_TOOL, json!({"target_file": "a.rs", "offset": 1})),
+        (READ_TOOL, json!({"target_file": "a.rs", "limit": "5"})),
+        (READ_TOOL, json!({"target_file": "a.rs", "limit": null})),
+        (READ_TOOL, json!({"target_file": "a.rs", "offset": -1})),
+        (READ_TOOL, json!({"offset": 1, "limit": 5})),
         (READ_TOOL, json!({"target_file": "a.rs", "pages": null})),
         (READ_TOOL, json!({"target_file": "a.rs", "format": null})),
         (READ_TOOL, json!({"target_file": "a.rs", "extra": 1})),

@@ -768,8 +768,10 @@ and start a fresh turn on every attempt.
 
 Sign in to Grok Build on the host. The engine links the operator's
 `~/.grok/auth.json` into a fresh private HOME and supplies its own
-`~/.grok/config.toml`. Set `BROKKR_GROK_BIN` to an absolute executable path
-when Grok Build lives outside the driver's system PATH. The child receives
+`~/.grok/config.toml`. The driver looks a bare `binary` name up in the
+absolute directories of the host's `PATH`, so an install in `~/.local/bin`
+is found; `BROKKR_GROK_BIN` overrides it. The child's own `PATH` stays
+`/usr/bin:/bin`. The child receives
 an engine-built environment and no parent API keys. The driver sets all eighteen
 compatibility switches to zero. The `GROK_CLAUDE_*_ENABLED`,
 `GROK_CURSOR_*_ENABLED` and `GROK_CODEX_*_ENABLED` families each cover skills,
@@ -790,7 +792,8 @@ The fail-closed `PreToolUse` hook invokes the engine's own binary and
 answers `deny` with a reason on every unreadable or malformed event.
 It shares one admitted-tool table with the stream decoder and admits only
 the local workspace tools whose level 1 seat-shape `stream-json` call
-shape is recorded (`read_file`, `search_replace`, `write`, and
+shape is recorded (`read_file` with an optional `offset` and `limit`,
+`search_replace`, `write`, and
 `run_terminal_command` against granted literal prefixes without shell
 operators) after validating each `toolInput` against its recorded schema.
 Tools without a recorded seat-shape call (`grep`, `list_dir`, `todo_write`,

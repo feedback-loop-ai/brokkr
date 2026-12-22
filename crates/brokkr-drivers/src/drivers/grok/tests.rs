@@ -302,16 +302,15 @@ fn grok_tool_and_hook_streams_fold_calls_and_answer_past_denials() {
             json!("read_file")
         ]
     );
-    // F1: l1-read-outside-default is outside the seat corpus and carries unrecorded limit on readToolCall.
-    let (non_seat_read, _) = fold_record_for("l1-read-outside-default.ndjson", default_pin());
-    assert!(matches!(
-        non_seat_read.finish(0, b"", &[]),
-        Err(fold::Error::MalformedRow {
-            kind,
-            detail: fold::MalformedDetail::UnexpectedKey { key },
-            ..
-        }) if kind == "tool_call" && key == "limit"
-    ));
+    // Both recordings page their read with `limit`, and the second one's read
+    // ends in the error of a deny rule (decision 0172 addendum).
+    for name in ["l1-read-outside-default", "l1-read-outside-deny"] {
+        let (fold, emitted) = fold_record_for(&format!("{name}.ndjson"), default_pin());
+        fold.finish(0, b"", &[])
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(emitted.len(), 2, "{name}");
+        assert_eq!(emitted[1].1["tool"], "read_file", "{name}");
+    }
 }
 
 #[test]
@@ -320,23 +319,21 @@ fn grok_incomplete_recorded_turns_are_refused_even_on_exit_zero() {
     assert!(
         matches!(fold.finish(0, b"", &[]), Err(fold::Error::Unfinished(last)) if last == "tool_call/completed")
     );
-    // E1: l1-max-turns-1 carries --max-turns and omits stdout on its empty ls, so line 12 refuses.
-    let fold = fold_record("l1-max-turns-1.ndjson");
-    assert!(fold.worked());
-    assert!(matches!(
-        fold.finish(1, &record("l1-max-turns-1.stderr"), &[]),
-        Err(fold::Error::MalformedRow { line: 12, kind, .. }) if kind == "tool_call"
-    ));
+    let stopped_at_max_turns = |fold: Fold| {
+        assert!(fold.worked());
+        matches!(
+            fold.finish(1, &record("l1-max-turns-1.stderr"), &[]),
+            Err(fold::Error::Exit { code: 1, last, first_line })
+                if last == "tool_call/completed" && first_line == "Error: max turns reached"
+        )
+    };
+    // l1-max-turns-1 omits stdout on its empty ls, which is a completed call.
+    assert!(stopped_at_max_turns(fold_record("l1-max-turns-1.ndjson")));
     // P4: a seat-shaped turn cut right after a completed shell call exits post-session with stderr.
     let seat_cut = String::from_utf8(record("seat-hook-gate.ndjson")).unwrap();
     let seat_prefix: Vec<&[u8]> = seat_cut.lines().take(12).map(str::as_bytes).collect();
     let (cut_fold, _) = fold_lines_for(&seat_prefix, default_pin());
-    assert!(cut_fold.worked());
-    assert!(
-        matches!(cut_fold.finish(1, &record("l1-max-turns-1.stderr"), &[]),
-        Err(fold::Error::Exit { code: 1, last, first_line })
-            if last == "tool_call/completed" && first_line == "Error: max turns reached")
-    );
+    assert!(stopped_at_max_turns(cut_fold));
     let fold = fold_record("l1-perm-default-json.json");
     assert!(
         matches!(fold.finish(0, b"", &[]), Err(fold::Error::MalformedRow { line: 1, kind, .. }) if kind == "result")
@@ -1329,7 +1326,7 @@ fn grok_pre_spawn_refuses_seat_secret_bindings_that_replace_engine_configuration
 #[test]
 fn grok_execute_refuses_worked_turn_post_session_and_unworked_pre_session() {
     let fixture = LaunchFixture::new();
-    // E1: l1-max-turns-1 (empty-dir ls without stdout) still refuses post-session after work.
+    // l1-max-turns-1 (empty-dir ls without stdout) refuses post-session after work.
     let (mt_result, mt_events) = execute_script(
         &fixture,
         "fake-max-turns",
@@ -1337,9 +1334,9 @@ fn grok_execute_refuses_worked_turn_post_session_and_unworked_pre_session() {
     );
     assert!(matches!(
         mt_result.err().unwrap(),
-        DriverError::MaskedGrok(ref msg) if msg.contains("line 12") && msg.contains("tool_call")
+        DriverError::MaskedGrok(ref msg) if msg.contains("Error: max turns reached")
     ));
-    assert_eq!(mt_events, vec![Step::ItemStarted]);
+    assert_eq!(mt_events, vec![Step::ItemStarted, Step::ItemCompleted]);
 
     // P4: a seat-shaped turn cut after a completed shell call refuses post-session with stderr.
     let seat_cut = String::from_utf8(record("seat-hook-gate.ndjson"))
@@ -1873,4 +1870,5 @@ fn grok_bare_nonzero_exit_without_error_parks_as_lost_while_l1_err_stay_pre_sess
 }
 
 mod fold_tests;
+mod live_wire_tests;
 mod schema_tests;

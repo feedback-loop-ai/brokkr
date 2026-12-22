@@ -10,8 +10,9 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
-    assert_malformed_bytes, default_pin, fold_lines_for, fold_record, record, split_record, ID,
-    SERVED,
+    assert_malformed_bytes, default_pin, fold_lines_for, fold_record,
+    live_wire_tests::{ruled_tool_rows, LIVE_TOOL_ROWS},
+    record, split_record, ID, SERVED,
 };
 use crate::{
     adapters::stream_turn::Line,
@@ -96,14 +97,17 @@ impl Obs {
             .feed(&parsed);
     }
 
+    /// One observed type is that type's shape; several are the exact union.
     fn to_shape(&self) -> Shape {
-        assert_eq!(
-            self.types.len(),
-            1,
-            "unexpected multi-type {:?}",
-            self.types
-        );
-        match *self.types.iter().next().unwrap() {
+        let mut shapes: BTreeSet<Shape> = self.types.iter().map(|t| self.type_shape(t)).collect();
+        match shapes.len() {
+            1 => shapes.pop_first().unwrap(),
+            _ => Shape::OneOf(shapes),
+        }
+    }
+
+    fn type_shape(&self, observed: &str) -> Shape {
+        match observed {
             "str" => Shape::Str,
             "bool" => Shape::Bool,
             "uint" => Shape::Uint,
@@ -946,35 +950,46 @@ fn for_each_recorded_row(dir: &Path, files: &[&str], mut visit: impl FnMut(Strin
     }
 }
 
+/// The seat recordings, the live rows, and the ruled results over them.
 fn collect_stream_json(dir: &Path, files: &[&str]) -> StreamObs {
     let mut obs = StreamObs::default();
-    for_each_recorded_row(dir, files, |kind_str, val| {
-        obs.row_types.insert(kind_str.clone());
-        if kind_str == "tool_call" {
-            let mut outer = val.as_object().unwrap().clone();
-            let tc = outer.remove("tool_call").unwrap();
-            obs.tc_outer.feed(&Value::Object(outer));
-            obs.feed_tool_call(val["subtype"].as_str().unwrap(), tc.as_object().unwrap());
-        } else {
-            if matches!(kind_str.as_str(), "user" | "assistant") {
-                for block in val["message"]["content"].as_array().unwrap() {
-                    let tag = block["type"].as_str().unwrap().to_owned();
-                    obs.content_blocks
-                        .entry((kind_str.clone(), tag))
-                        .or_default()
-                        .feed(block);
-                }
+    let files = [files, &[LIVE_TOOL_ROWS]].concat();
+    for_each_recorded_row(dir, &files, |kind_str, val| {
+        if kind_str == "tool_call" && val["subtype"] == "completed" {
+            for ruled in ruled_tool_rows(&val) {
+                feed_stream_row(&mut obs, kind_str.clone(), ruled);
             }
-            let row_key = match kind_str.as_str() {
-                "system" | "thinking" | "result" => {
-                    format!("{kind_str}/{}", val["subtype"].as_str().unwrap())
-                }
-                _ => kind_str,
-            };
-            obs.rows.entry(row_key).or_default().feed(&val);
         }
+        feed_stream_row(&mut obs, kind_str, val);
     });
     obs
+}
+
+fn feed_stream_row(obs: &mut StreamObs, kind_str: String, val: Value) {
+    obs.row_types.insert(kind_str.clone());
+    if kind_str == "tool_call" {
+        let mut outer = val.as_object().unwrap().clone();
+        let tc = outer.remove("tool_call").unwrap();
+        obs.tc_outer.feed(&Value::Object(outer));
+        obs.feed_tool_call(val["subtype"].as_str().unwrap(), tc.as_object().unwrap());
+    } else {
+        if matches!(kind_str.as_str(), "user" | "assistant") {
+            for block in val["message"]["content"].as_array().unwrap() {
+                let tag = block["type"].as_str().unwrap().to_owned();
+                obs.content_blocks
+                    .entry((kind_str.clone(), tag))
+                    .or_default()
+                    .feed(block);
+            }
+        }
+        let row_key = match kind_str.as_str() {
+            "system" | "thinking" | "result" => {
+                format!("{kind_str}/{}", val["subtype"].as_str().unwrap())
+            }
+            _ => kind_str,
+        };
+        obs.rows.entry(row_key).or_default().feed(&val);
+    }
 }
 
 fn check_thinking_schema(obs: &StreamObs, schema: Schema) -> Result<(), String> {
@@ -1210,10 +1225,17 @@ fn check_gate_recordings(dir: &Path, stream_files: &[&str], obs_admitted: &BTree
             let mut outer = val.as_object().unwrap().clone();
             let input = outer.remove("toolInput").unwrap();
             env_obs.feed(&Value::Object(outer));
-            by_tool
-                .entry(val["toolName"].as_str().unwrap().to_owned())
-                .or_default()
-                .feed(&input);
+            let tool = val["toolName"].as_str().unwrap();
+            let seen = by_tool.entry(tool.to_owned()).or_default();
+            seen.feed(&input);
+            // Ruled, not captured: the live rows page a read, and no hook
+            // event of that turn reached the record.
+            if tool == gate::READ_TOOL {
+                let mut paged = input;
+                paged["offset"] = json!(1);
+                paged["limit"] = json!(2);
+                seen.feed(&paged);
+            }
         }
     }
     assert_eq!(
@@ -1783,28 +1805,6 @@ fn decoder_accepts_args(tool: &rows::AdmittedTool, input: Value) -> bool {
 }
 
 #[test]
-fn grok_e1_deleted_shell_stdout_refuses_and_e6_gate_equals_decoder_args() {
-    // E1: deleting stdout from seat-hook-gate.ndjson:12's ls success refuses.
-    let seat_text = String::from_utf8(record("seat-hook-gate.ndjson")).unwrap();
-    let mut lines: Vec<String> = seat_text.lines().map(str::to_owned).collect();
-    let mut ls_done: Value = serde_json::from_str(&lines[11]).unwrap();
-    assert!(ls_done["tool_call"]["shellToolCall"]["result"]["success"]
-        .as_object_mut()
-        .unwrap()
-        .remove("stdout")
-        .is_some());
-    lines[11] = ls_done.to_string();
-    let mut fold = fold::Fold::new(default_pin());
-    for line in &lines {
-        fold.read(line.as_bytes(), &mut |_| {});
-    }
-    assert!(matches!(
-        fold.finish(0, b"", &[]),
-        Err(fold::Error::MalformedRow { line: 12, kind, .. }) if kind == "tool_call"
-    ));
-}
-
-#[test]
 fn grok_f1_argv_equality_and_seat_admitted_tools() {
     // F1: matches_seat_argv enforces argv equality, rejecting t1 and l1-read-outside-default,
     // and ADMITTED_TOOLS equals the four seat tools (excluding list_dir recorded outside the corpus).
@@ -1904,7 +1904,9 @@ fn grok_f2_two_column_hook_and_stream_args() {
                 tool.name
             );
         }
-        for (extra_key, extra_val) in &unrecorded_extras {
+        // A read is paged by `offset` and `limit`; for every other tool they are unrecorded.
+        let pages = |key: &str| tool.name == gate::READ_TOOL && matches!(key, "offset" | "limit");
+        for (extra_key, extra_val) in unrecorded_extras.iter().filter(|(key, _)| !pages(key)) {
             let mut with_extra = hook_base.clone();
             with_extra
                 .as_object_mut()

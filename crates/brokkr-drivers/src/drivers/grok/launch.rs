@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rustix::fs::{access, Access};
+
 use super::{gate, PROVIDER};
 use crate::{
     adapters::{self, mcp},
@@ -128,7 +130,12 @@ impl Plan {
         mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), false)?;
         let operator = std::env::var_os("HOME");
         let executable = std::env::current_exe().unwrap_or_default();
-        Self::stage(ctx, operator.as_deref(), &executable).map_err(|error| masked(error, ctx))
+        let bin = host_binary(ctx.bin, std::env::var_os("PATH").as_deref());
+        let host = LaunchContext {
+            bin: &bin,
+            ..ctx.clone()
+        };
+        Self::stage(&host, operator.as_deref(), &executable).map_err(|error| masked(error, ctx))
     }
 
     pub(super) fn stage(
@@ -197,6 +204,25 @@ pub(super) fn admit(ctx: &LaunchContext<'_>) -> Result<(), Error> {
         return Err(Error::Hands);
     }
     Ok(())
+}
+
+/// Resolve a bare `binary` against the host's `search` path, because the child
+/// is looked up on its own strict PATH, which holds no per-user install. Only
+/// an absolute entry is searched: a relative one would name a file in the
+/// seat's workdir. A name found nowhere is returned as it was given, so the
+/// spawn reports it.
+pub(super) fn host_binary(binary: &str, search: Option<&OsStr>) -> String {
+    if binary.contains('/') {
+        return binary.to_owned();
+    }
+    search
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(binary))
+        .find(|file| file.is_file() && access(file, Access::EXEC_OK).is_ok())
+        .and_then(|file| file.into_os_string().into_string().ok())
+        .unwrap_or_else(|| binary.to_owned())
 }
 
 fn controls(seat: &SeatArgv) -> Result<(Pin, &str, Vec<&str>), Error> {
