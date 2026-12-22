@@ -142,7 +142,7 @@ pub(crate) struct HarnessDescriptor {
     pub(crate) requires_provisional_office: bool,
     pub(crate) serving_shape: Option<ServingShape>,
     pub(crate) cold_command: Option<ColdCommand>,
-    pub(crate) kept_rejoin_standing: Option<((&'static str, &'static str), &'static str)>,
+    pub(crate) kept_rejoin_standings: &'static [((&'static str, &'static str), &'static str)],
     pub(crate) v7_rejoin_policy: V7RejoinPolicy,
     pub(crate) declared_root_rejoin: DeclaredRootRejoin,
     pub(crate) carries_mcp_brokers: bool,
@@ -170,7 +170,7 @@ const CLAUDE_BASE: HarnessDescriptor = HarnessDescriptor {
     requires_provisional_office: false,
     serving_shape: Some(ServingShape::Claude),
     cold_command: Some(ColdCommand::Claude),
-    kept_rejoin_standing: None,
+    kept_rejoin_standings: &[],
     v7_rejoin_policy: V7RejoinPolicy::Open,
     declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
     carries_mcp_brokers: true,
@@ -212,7 +212,7 @@ static CODEX: HarnessDescriptor = HarnessDescriptor {
     requires_provisional_office: false,
     serving_shape: Some(ServingShape::Codex),
     cold_command: Some(ColdCommand::Codex),
-    kept_rejoin_standing: None,
+    kept_rejoin_standings: &[],
     v7_rejoin_policy: V7RejoinPolicy::StandingBound,
     declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
     carries_mcp_brokers: false,
@@ -240,7 +240,7 @@ static DSH: HarnessDescriptor = HarnessDescriptor {
     requires_provisional_office: false,
     serving_shape: Some(ServingShape::Dsh),
     cold_command: Some(ColdCommand::Dsh),
-    kept_rejoin_standing: None,
+    kept_rejoin_standings: &[],
     v7_rejoin_policy: V7RejoinPolicy::Open,
     declared_root_rejoin: DeclaredRootRejoin::AnyCoveringShape,
     carries_mcp_brokers: false,
@@ -269,7 +269,7 @@ const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     requires_provisional_office: false,
     serving_shape: None,
     cold_command: None,
-    kept_rejoin_standing: None,
+    kept_rejoin_standings: &[],
     v7_rejoin_policy: V7RejoinPolicy::Closed,
     declared_root_rejoin: DeclaredRootRejoin::Closed,
     carries_mcp_brokers: false,
@@ -294,6 +294,17 @@ static QODER: HarnessDescriptor = HarnessDescriptor {
     command_name: "qoder",
     driver_names: driver_names!("qoder-cli"),
     serving_shape: Some(ServingShape::Qoder),
+    kept_rejoin_standings: &[
+        (
+            (brokkr_core::realms::NOT_APPLICABLE, "none"),
+            "print-work-site",
+        ),
+        (
+            (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
+            "print-work-site-boxed",
+        ),
+    ],
+    declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     boxed_launch: BoxedLaunch::DriverComposed,
     ..OPAQUE_BASE
 };
@@ -303,7 +314,7 @@ static OPENCODE: HarnessDescriptor = HarnessDescriptor {
     command_name: "opencode",
     driver_names: driver_names!("opencode-cli"),
     serving_shape: Some(ServingShape::Opencode),
-    kept_rejoin_standing: Some(((brokkr_core::realms::NOT_APPLICABLE, "none"), "work-site")),
+    kept_rejoin_standings: &[((brokkr_core::realms::NOT_APPLICABLE, "none"), "work-site")],
     declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     known_powers: &["web-fetch", "web-search"],
     ..OPAQUE_BASE
@@ -338,10 +349,10 @@ static PI: HarnessDescriptor = HarnessDescriptor {
     command_name: "pi",
     driver_names: driver_names!("pi"),
     serving_shape: Some(ServingShape::Pi),
-    kept_rejoin_standing: Some((
+    kept_rejoin_standings: &[(
         (brokkr_core::realms::NOT_APPLICABLE, "none"),
         "print-work-site",
-    )),
+    )],
     declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     ..OPAQUE_BASE
 };
@@ -371,10 +382,10 @@ static VIBE: HarnessDescriptor = HarnessDescriptor {
     command_name: "vibe",
     driver_names: driver_names!("vibe-cli"),
     serving_shape: Some(ServingShape::Vibe),
-    kept_rejoin_standing: Some((
+    kept_rejoin_standings: &[(
         (brokkr_core::realms::NOT_APPLICABLE, "none"),
         "vibe-work-site",
-    )),
+    )],
     declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     transcript_kind: Some(TranscriptKind::VibeSession),
     ..OPAQUE_BASE

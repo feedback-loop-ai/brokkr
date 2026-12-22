@@ -1185,12 +1185,12 @@ fn the_qoder_example_declares_five_provisional_models_and_no_judge() {
     assert_eq!(qoder.harness, Default::default());
 }
 
-/// Qoder's example declares exactly its four measured shapes on Linux,
-/// each on Qoder CLI 1.1.95 (#1235, C3): cold and replacement without
-/// hands, ambient alone measured, and cold and replacement boxed, every
-/// axis measured.
+/// Qoder's example declares its four measured MCP shapes on Linux on Qoder
+/// CLI 1.1.95 (#1235, C3) and its two resume shapes measured on Qoder CLI
+/// 1.2.1: unboxed and boxed work seats, each under its own hands and with
+/// its own record_kinds declaration.
 #[test]
-fn the_qoder_example_declares_its_boxed_shapes_as_measured_on_1_1_95() {
+fn the_qoder_example_declares_its_boxed_and_resume_shapes() {
     use crate::agents::{McpAxis, McpHands, McpHost, McpInvocation, McpSupport};
     let workspace = qoder_workspace();
     let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
@@ -1232,8 +1232,76 @@ fn the_qoder_example_declares_its_boxed_shapes_as_measured_on_1_1_95() {
                 "1.1.95",
                 [true, false, false, false]
             ),
+            (
+                (
+                    McpInvocation::Resume("print-work-site".into()),
+                    McpHands::NoHands,
+                    linux
+                ),
+                "1.2.1",
+                [true, false, false, false]
+            ),
+            (
+                (
+                    McpInvocation::Resume("print-work-site-boxed".into()),
+                    McpHands::Boxed,
+                    linux
+                ),
+                "1.2.1",
+                [true; 4]
+            ),
         ]
     );
+}
+
+#[test]
+fn the_qoder_example_declares_record_kinds_and_both_resume_shapes() {
+    let workspace = qoder_workspace();
+    let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
+    let qoder = adapters.adapter("qoder").unwrap();
+    let record_kinds = qoder.record_kinds.as_ref().expect("record_kinds declared");
+    assert_eq!(record_kinds.transcript, "qoder-session");
+    let root = record_kinds.root_session.as_ref().expect("root kind");
+    assert_eq!(root.kind, "qoder-session");
+    assert_eq!(
+        root.resume_shape,
+        ["print-work-site", "print-work-site-boxed"]
+    );
+    for (name, hands, boundary) in [
+        ("print-work-site", "none", "not applicable"),
+        ("print-work-site-boxed", "boxed", "namespace"),
+    ] {
+        let shape = qoder.resume.shape(name).unwrap();
+        assert_eq!(
+            shape.status,
+            crate::agents::ResumeStatus::Supported,
+            "{name}"
+        );
+        assert!(
+            matches!(
+                &shape.identity,
+                crate::agents::ResumeIdentity::Measured {
+                    version,
+                    applies_to,
+                    wrapper_digest: None
+                } if version == "1.2.1" && applies_to == "1.2.1"
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            (shape.boundaries.clone(), shape.hands.clone()),
+            (vec![boundary.to_string()], hands.to_string()),
+            "{name}"
+        );
+        assert_eq!(shape.classes, ["work"], "{name}");
+        assert!(
+            shape.evidence.interface.is_some()
+                && shape.evidence.restrictions.is_some()
+                && shape.evidence.root.is_some()
+                && shape.evidence.accounting.is_some(),
+            "{name}"
+        );
+    }
 }
 
 /// `workspace`'s copy of Qoder's example with its `mcp` shapes kept where
@@ -1244,8 +1312,17 @@ fn qoder_shapes(workspace: &Workspace, keep: impl Fn(&str, &str) -> bool) -> &Wo
     let mut adapter: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let shapes = adapter["mcp"]["shapes"].as_array_mut().unwrap();
     shapes.retain(|shape| {
-        let word = |key: &str| shape[key].as_str().unwrap().to_string();
-        keep(&word("invocation"), &word("hands"))
+        let invocation = match &shape["invocation"] {
+            Value::String(word) => word.clone(),
+            Value::Object(map) => map
+                .get("resume")
+                .and_then(Value::as_str)
+                .map(|name| format!("resume:{name}"))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let hands = shape["hands"].as_str().unwrap().to_string();
+        keep(&invocation, &hands)
     });
     std::fs::write(file, adapter.to_string()).unwrap();
     workspace
@@ -1343,12 +1420,20 @@ fn si2_admits_a_qoder_seat_without_hands_or_boxed_by_its_own_shapes() {
     );
     for office in ["unboxed", "boxed"] {
         let hands = if office == "boxed" { "boxed" } else { "none" };
-        for missing in ["cold", "replacement"] {
+        let resume = if office == "boxed" {
+            "print-work-site-boxed"
+        } else {
+            "print-work-site"
+        };
+        for missing in ["cold", "replacement", resume] {
             let workspace = qoder_workspace();
             if office == "boxed" {
                 boxed_office(&workspace);
             }
-            let kept = |invocation: &str, kind: &str| (invocation, kind) != (missing, hands);
+            let kept = |invocation: &str, kind: &str| {
+                !(kind == hands
+                    && (invocation == missing || invocation == format!("resume:{missing}")))
+            };
             assert_eq!(
                 si2_refusal(qoder_shapes(&workspace, kept)),
                 format!(

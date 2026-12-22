@@ -624,3 +624,357 @@ fn malformed_pin_and_unloadable_run_refuse_transcript_with_nothing_shown() {
     assert!(load_why.contains("no-such-run"), "{load_why}");
     assert!(!load_why.contains(secret), "{load_why}");
 }
+
+fn qoder_fixture_with(
+    name: &str,
+    slug: &str,
+    text: &str,
+    auth_json: &str,
+    short_locator: bool,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    String,
+    brokkr_view::Subject,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join(name);
+    let projects = home.join("projects").join(slug);
+    std::fs::create_dir_all(&projects).unwrap();
+    let id = "32786eb8-d649-4c35-9110-c8c87a1cdb7d";
+    let body = format!(
+        "{}\n{}\n",
+        serde_json::json!({"type":"system","subtype":"init","session_id":id,"model":"Fast"}),
+        serde_json::json!({
+            "type":"assistant",
+            "session_id":id,
+            "message":{"content":[{"type":"text","text":text}]}
+        }),
+    );
+    let transcript = projects.join(format!("{id}.jsonl"));
+    std::fs::write(&transcript, &body).unwrap();
+    std::fs::write(home.join("auth.json"), auth_json).unwrap();
+    let locator = if short_locator {
+        format!("{id}.jsonl")
+    } else {
+        format!("projects/{slug}/{id}.jsonl")
+    };
+    let subject = brokkr_view::Subject {
+        run: format!("run-{name}"),
+        key: "seat-a".into(),
+        reference: Some(brokkr_view::Transcript {
+            kind: "qoder-session".into(),
+            locator,
+            home: home.to_str().unwrap().into(),
+        }),
+        provenance: brokkr_view::transcript::LegacyProvenance::Other,
+        legacy_id: None,
+        working: false,
+        tab: 0,
+        realm: None,
+    };
+    (dir, root, home, transcript, body, subject)
+}
+
+fn assert_qoder_refused(read: TranscriptRead, journal: &Path) {
+    let refused = mask_run_secrets(read, Ok(None), journal);
+    assert_eq!(refused.unavailable, Some(Unavailable::Unreadable));
+    assert!(refused.turns.is_empty());
+}
+
+#[test]
+fn qoder_local_transcript_masks_staged_auth_tokens_and_fails_closed() {
+    let slug = format!("-{}", "a".repeat(105));
+    let (_dir, root, home, _transcript, _body, subject) = qoder_fixture_with(
+        "qoder-home",
+        &slug,
+        "echo synthetic-qoder-tok-99 and abc1234",
+        "{\"access_token\":\"synthetic-qoder-tok-99\",\"pin\":\"abc1234\"}",
+        false,
+    );
+    assert!(subject.reference.as_ref().unwrap().locator.len() > 100);
+    let journal = root.join("journal.db");
+    let read = crate::local_transcript::read_local(&subject, None);
+    assert_eq!(read.unavailable, None);
+    let masked = mask_run_secrets(read, Ok(None), &journal);
+    assert_eq!(masked.unavailable, None);
+    let text = &masked.turns[0].blocks[0].text;
+    assert!(!text.contains("synthetic-qoder-tok-99"), "{text}");
+    assert!(!text.contains("abc1234"), "{text}");
+    assert!(text.contains("[secret:QODER_AUTH_CREDENTIAL]"), "{text}");
+
+    // Path fallback (empty reference.home) derives the config dir beside `projects/`.
+    let mut path_only = crate::local_transcript::read_local(&subject, None);
+    path_only.reference.as_mut().unwrap().home.clear();
+    let masked_via_path = mask_run_secrets(path_only, Ok(None), &journal);
+    assert_eq!(masked_via_path.unavailable, None);
+    assert!(!masked_via_path.turns[0].blocks[0]
+        .text
+        .contains("synthetic-qoder-tok-99"));
+
+    // No auth files leaves the transcript readable without error.
+    std::fs::remove_file(home.join("auth.json")).unwrap();
+    let unmasked = mask_run_secrets(
+        crate::local_transcript::read_local(&subject, None),
+        Ok(None),
+        &journal,
+    );
+    assert_eq!(unmasked.unavailable, None);
+
+    // Unsafe symlink auth file refuses instead of printing unmasked.
+    let target = root.join("outside.json");
+    std::fs::write(&target, "{\"access_token\":\"outside-secret-123\"}").unwrap();
+    std::os::unix::fs::symlink(&target, home.join("auth.json")).unwrap();
+    assert_qoder_refused(
+        crate::local_transcript::read_local(&subject, None),
+        &journal,
+    );
+    let preload_refused =
+        crate::local_transcript::read_local_masked(&subject, None, Ok(None), &journal);
+    assert_eq!(preload_refused.unavailable, Some(Unavailable::Unreadable));
+    assert!(preload_refused.turns.is_empty());
+    let io_err = QoderAuthError::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    assert!(matches!(
+        io_err,
+        QoderAuthError::Io(std::io::ErrorKind::PermissionDenied)
+    ));
+}
+
+#[test]
+fn qoder_short_basename_locator_resolves_long_slug_and_validates_v9() {
+    let slug = format!("-{}", "a".repeat(101));
+    let (_dir, root, home, _transcript, _body, subject) = qoder_fixture_with(
+        "qoder-short",
+        &slug,
+        "tok=synthetic-long-slug-tok",
+        "{\"access_token\":\"synthetic-long-slug-tok\"}",
+        true,
+    );
+    let locator = &subject.reference.as_ref().unwrap().locator;
+    assert!(format!("projects/{slug}/{locator}").len() > 80);
+    assert!(locator.len() <= 80);
+
+    let record = serde_json::json!({
+        "step": "transcript",
+        "model": "not reported",
+        "transcript": {
+            "kind": "qoder-session",
+            "locator": locator,
+            "home": home.to_str().unwrap(),
+        }
+    });
+    brokkr_store::validate_seat_record(&record, 1, brokkr_store::SeatRecordVersion::V9)
+        .expect("short basename qoder locator must satisfy seat-record.v9");
+
+    let read = crate::local_transcript::read_local(&subject, None);
+    assert_eq!(read.unavailable, None);
+    let masked = mask_run_secrets(read, Ok(None), &root.join("journal.db"));
+    assert_eq!(masked.unavailable, None);
+    let text = &masked.turns[0].blocks[0].text;
+    assert!(!text.contains("synthetic-long-slug-tok"), "{text}");
+    assert!(text.contains("[secret:QODER_AUTH_CREDENTIAL]"), "{text}");
+}
+
+#[test]
+fn qoder_auth_loading_fails_closed_on_mismatched_or_swapped_root() {
+    let slug = "-tmp-work";
+    let (_dir, root, home, _transcript, body, subject) = qoder_fixture_with(
+        "qoder-swap",
+        slug,
+        "secret-value-42",
+        "{\"access_token\":\"secret-value-42\"}",
+        false,
+    );
+    let other_home = root.join("other-home");
+    std::fs::create_dir_all(&other_home).unwrap();
+    let id = "32786eb8-d649-4c35-9110-c8c87a1cdb7d";
+    let journal = root.join("journal.db");
+
+    // 1. Tampered reference.home pointing to another directory refuses.
+    let mut mismatched = crate::local_transcript::read_local(&subject, None);
+    mismatched.reference.as_mut().unwrap().home = other_home.to_str().unwrap().into();
+    assert_qoder_refused(mismatched, &journal);
+
+    // 2. Missing projects/ parent refuses instead of skipping auth masking.
+    let mut no_owner = crate::local_transcript::read_local(&subject, None);
+    no_owner.path = Some(root.join("stray.jsonl").to_str().unwrap().into());
+    no_owner.reference.as_mut().unwrap().home.clear();
+    assert_qoder_refused(no_owner, &journal);
+
+    // 3. Config root replaced with a fresh copy (different transcript inode) refuses.
+    let opened = crate::local_transcript::read_local(&subject, None);
+    let moved = root.join("moved-home");
+    std::fs::rename(&home, &moved).unwrap();
+    std::fs::create_dir_all(home.join("projects").join(slug)).unwrap();
+    std::fs::write(
+        home.join("projects").join(slug).join(format!("{id}.jsonl")),
+        &body,
+    )
+    .unwrap();
+    assert_qoder_refused(opened, &journal);
+}
+
+fn qoder_fixture(
+    name: &str,
+    token: &str,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    brokkr_view::Subject,
+) {
+    let (dir, root, home, transcript, _body, subject) = qoder_fixture_with(
+        name,
+        "-tmp-work",
+        &format!("tok={token}"),
+        &format!("{{\"access_token\":\"{token}\"}}"),
+        false,
+    );
+    (dir, root, home, transcript, subject)
+}
+
+fn assert_qoder_masked_race_refused(
+    subject: &brokkr_view::Subject,
+    journal: &Path,
+    between: impl FnOnce(),
+) {
+    let refused =
+        crate::local_transcript::read_local_masked_with(subject, None, Ok(None), journal, between);
+    assert_eq!(refused.unavailable, Some(Unavailable::Unreadable));
+    assert!(refused.turns.is_empty());
+    assert!(
+        refused.notices[0].contains("auth file changed"),
+        "{:?}",
+        refused.notices
+    );
+}
+
+#[test]
+fn qoder_auth_replacement_removal_and_root_swap_fail_closed() {
+    let (_dir, root, home, _transcript, subject) = qoder_fixture("qoder-race", "token-alpha-111");
+    let journal = root.join("journal.db");
+
+    // End-to-end read_local_masked happy path masks the preloaded token.
+    let masked = crate::local_transcript::read_local_masked(&subject, None, Ok(None), &journal);
+    assert_eq!(masked.unavailable, None);
+    let text = &masked.turns[0].blocks[0].text;
+    assert!(!text.contains("token-alpha-111"), "{text}");
+    assert!(text.contains("[secret:QODER_AUTH_CREDENTIAL]"), "{text}");
+
+    // Auth replacement (token A -> token B) between auth load and transcript read refuses.
+    let replaced_path = home.join("auth.json");
+    let temp_auth = root.join("auth-beta.json");
+    std::fs::write(&temp_auth, "{\"access_token\":\"token-beta-222\"}").unwrap();
+    assert_qoder_masked_race_refused(&subject, &journal, || {
+        std::fs::rename(&temp_auth, &replaced_path).unwrap();
+    });
+
+    // Auth removal between auth load and transcript read refuses.
+    assert_qoder_masked_race_refused(&subject, &journal, || {
+        std::fs::remove_file(home.join("auth.json")).unwrap();
+    });
+
+    // Direct load_qoder_auth_bindings_with catches root swap and auth replacement/symlink.
+    std::fs::write(
+        home.join("auth.json"),
+        "{\"access_token\":\"token-gamma-333\"}",
+    )
+    .unwrap();
+    let opened = crate::local_transcript::read_local(&subject, None);
+    let moved = root.join("moved-race-home");
+    let err = load_qoder_auth_bindings_with(&opened, || {
+        std::fs::rename(&home, &moved).unwrap();
+        std::fs::create_dir(&home).unwrap();
+    })
+    .err()
+    .unwrap();
+    assert!(matches!(err, QoderAuthError::RootChanged), "{err:?}");
+    std::fs::remove_dir(&home).unwrap();
+    std::fs::rename(&moved, &home).unwrap();
+
+    // Non-regular auth entry (directory) fails closed in auth_identities.
+    std::fs::remove_file(home.join("auth.json")).unwrap();
+    std::fs::create_dir(home.join("auth.json")).unwrap();
+    let err = load_qoder_auth_bindings_with(&opened, || {}).err().unwrap();
+    assert!(matches!(err, QoderAuthError::AuthChanged), "{err:?}");
+}
+
+#[test]
+fn qoder_verify_transcript_under_root_and_bare_discovery_refuse_invalid_paths() {
+    let (_dir, root, home, transcript, subject) = qoder_fixture("qoder-paths", "secret-paths-1");
+    let opened = crate::local_transcript::read_local(&subject, None);
+    let id = opened.source_identity.unwrap();
+    let expected = crate::local_transcript::safe_fs::Identity {
+        device: id.device,
+        inode: id.inode,
+    };
+    let dir_handle =
+        crate::local_transcript::safe_fs::Dir::open_root(home.to_str().unwrap()).unwrap();
+
+    // Non-normal component (`..`) fails closed.
+    let dotdot = format!(
+        "{}/projects/../projects/-tmp-work/32786eb8-d649-4c35-9110-c8c87a1cdb7d.jsonl",
+        home.display()
+    );
+    assert!(matches!(
+        verify_transcript_under_root(&dir_handle, &home, &dotdot, expected),
+        Err(QoderAuthError::TranscriptChanged)
+    ));
+    // Path equal to config dir (no file name) fails closed.
+    assert!(matches!(
+        verify_transcript_under_root(&dir_handle, &home, home.to_str().unwrap(), expected),
+        Err(QoderAuthError::TranscriptChanged)
+    ));
+    // Missing parent directory fails closed.
+    let missing_dir = format!(
+        "{}/projects/missing/32786eb8-d649-4c35-9110-c8c87a1cdb7d.jsonl",
+        home.display()
+    );
+    assert!(matches!(
+        verify_transcript_under_root(&dir_handle, &home, &missing_dir, expected),
+        Err(QoderAuthError::TranscriptChanged)
+    ));
+    // Missing leaf file fails closed.
+    let missing_file = transcript.with_file_name("00000000-0000-4000-8000-000000000000.jsonl");
+    assert!(matches!(
+        verify_transcript_under_root(&dir_handle, &home, missing_file.to_str().unwrap(), expected),
+        Err(QoderAuthError::TranscriptChanged)
+    ));
+
+    // Bare <uuid>.jsonl locator in a home with no projects/ directory refuses cleanly.
+    let empty_home = root.join("no-projects");
+    std::fs::create_dir(&empty_home).unwrap();
+    let bare = brokkr_view::transcript::ValidReference {
+        kind: TranscriptKind::QoderSession,
+        locator: "32786eb8-d649-4c35-9110-c8c87a1cdb7d.jsonl".into(),
+        home: empty_home.to_str().unwrap().into(),
+    };
+    assert!(matches!(
+        crate::local_transcript::discover(&bare),
+        crate::local_transcript::Discovery::Refused(..)
+    ));
+}
+
+#[test]
+fn qoder_auth_files_match_driver_config() {
+    let config_src = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../brokkr-drivers/src/adapters/qoder/config.rs"),
+    )
+    .unwrap();
+    let start = config_src.find("const AUTH_FILES: [&str; 6] = [").unwrap();
+    let body = &config_src[start..];
+    let end = body.find("];").unwrap();
+    let parsed: Vec<&str> = body[..end]
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim().trim_end_matches(',');
+            trimmed.strip_prefix('"')?.strip_suffix('"')
+        })
+        .collect();
+    assert_eq!(parsed, QODER_AUTH_FILES);
+}

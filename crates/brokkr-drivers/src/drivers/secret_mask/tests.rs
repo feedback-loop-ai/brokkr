@@ -565,3 +565,18 @@ fn database_identity_fails_closed_on_unreadable_files_and_refuses_inode_replacem
         Some(StagedRefreshError::InvalidContent { path: db })
     );
 }
+
+#[test]
+fn add_staged_adds_fixed_credential_masks_and_ignores_empty_input() {
+    let secrets = AttemptSecrets::new(Vec::new());
+    secrets.add_staged(Vec::new());
+    assert!(secrets.current().is_empty());
+    secrets.add_staged(vec![
+        ("QODER_AUTH_CREDENTIAL", b"staged-token-one".to_vec()),
+        ("QODER_AUTH_CREDENTIAL", b"staged-token-one".to_vec()),
+    ]);
+    assert_eq!(
+        crate::secret::mask_projected("seen staged-token-one", &secrets.current()),
+        "seen [secret:QODER_AUTH_CREDENTIAL]"
+    );
+}

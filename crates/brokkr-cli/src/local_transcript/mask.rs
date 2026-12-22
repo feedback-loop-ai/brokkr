@@ -10,7 +10,7 @@ use brokkr_core::EventEnvelope;
 use brokkr_hands::secret::{self, BoundSecret};
 use brokkr_runtime::launch::{started_secrets_store, JsonKind, StartedSecretsStore};
 use brokkr_store::Store;
-use brokkr_view::transcript::{TranscriptRead, Unavailable};
+use brokkr_view::transcript::{TranscriptKind, TranscriptRead, Unavailable};
 use thiserror::Error;
 
 /// Why a run's pinned `secrets_store` could not be read from `run/started`
@@ -81,10 +81,20 @@ pub(crate) fn pinned_store(
 /// beside `journal` (R8), each read on its own ([`stores_to_read`]). A run
 /// with no pin masks against the store beside the journal alone. A pin that
 /// cannot be read refuses the read ([`refused`]).
+#[cfg(test)]
 pub(crate) fn mask_run_secrets(
     read: TranscriptRead,
     pinned: Result<Option<&Path>, &PinnedStoreError>,
     journal: &Path,
+) -> TranscriptRead {
+    mask_run_secrets_with_qoder(read, pinned, journal, None)
+}
+
+pub(super) fn mask_run_secrets_with_qoder(
+    read: TranscriptRead,
+    pinned: Result<Option<&Path>, &PinnedStoreError>,
+    journal: &Path,
+    preloaded: Option<PreloadedQoderAuth>,
 ) -> TranscriptRead {
     let pinned = match pinned {
         Ok(pinned) => pinned,
@@ -92,8 +102,8 @@ pub(crate) fn mask_run_secrets(
     };
     let beside = super::store_beside(journal);
     match pinned {
-        Some(pinned) => mask_against(read, &stores_to_read(pinned, beside)),
-        None => super::mask_secrets(read, &beside),
+        Some(pinned) => mask_against_with(read, &stores_to_read(pinned, beside), preloaded),
+        None => mask_against_with(read, &[beside], preloaded),
     }
 }
 
@@ -114,14 +124,37 @@ fn stores_to_read(pinned: &Path, beside: PathBuf) -> Vec<PathBuf> {
 /// or saying none held a value. A store that stands and cannot be read refuses
 /// the read ([`refused`]). A read with no turns has no prose to mask, and an
 /// already refused one keeps its own refusal.
-pub(super) fn mask_against(mut read: TranscriptRead, stores: &[PathBuf]) -> TranscriptRead {
+#[cfg(test)]
+pub(super) fn mask_against(read: TranscriptRead, stores: &[PathBuf]) -> TranscriptRead {
+    mask_against_with(read, stores, None)
+}
+
+fn mask_against_with(
+    mut read: TranscriptRead,
+    stores: &[PathBuf],
+    preloaded: Option<PreloadedQoderAuth>,
+) -> TranscriptRead {
     if !read.is_readable() {
         return read;
     }
-    let gathered = match gather_bindings(stores) {
+    let mut gathered = match gather_bindings(stores) {
         Ok(gathered) => gathered,
         Err(unreadable) => return refused(read, unreadable.to_string()),
     };
+    if read.kind == Some(TranscriptKind::QoderSession) {
+        let loaded = match preloaded {
+            Some(auth) => Ok((auth.config_dir, auth.bindings)),
+            None => load_qoder_auth_bindings(&read),
+        };
+        match loaded {
+            Ok((config_dir, bindings)) if !bindings.is_empty() => {
+                gathered.masked_stores.push(config_dir);
+                gathered.bindings.extend(bindings);
+            }
+            Ok(_) => {}
+            Err(reason) => return qoder_auth_refusal(read, &reason),
+        }
+    }
     if read.turns.is_empty() {
         return read;
     }
@@ -235,6 +268,234 @@ fn join_paths(paths: &[PathBuf]) -> String {
         .map(|path| path.display().to_string())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Exact minimal Qoder auth filenames matching
+/// `crates/brokkr-drivers/src/adapters/qoder/config.rs::AUTH_FILES`
+/// (verified by `qoder_auth_files_match_driver_config`).
+const QODER_AUTH_FILES: [&str; 6] = [
+    "auth.json",
+    "credentials.json",
+    "token.json",
+    "login.json",
+    "oauth.json",
+    "account.json",
+];
+
+type AuthIdentities = [Option<super::safe_fs::Identity>; QODER_AUTH_FILES.len()];
+
+/// Qoder auth bindings captured together with the root and per-file auth
+/// identities so transcript reads can load auth before reading bytes and
+/// fail closed if any auth file is replaced or removed across the read.
+pub(super) struct PreloadedQoderAuth {
+    config_dir: PathBuf,
+    root_id: super::safe_fs::Identity,
+    auth_ids: AuthIdentities,
+    bindings: Vec<BoundSecret>,
+}
+
+#[derive(Debug, Error)]
+pub(super) enum QoderAuthError {
+    #[error("missing owning config root")]
+    MissingRoot,
+    #[error("config root does not match opened transcript")]
+    RootMismatch,
+    #[error("transcript identity missing or changed")]
+    TranscriptChanged,
+    #[error("config root changed while loading auth files")]
+    RootChanged,
+    #[error("auth file changed while loading auth files")]
+    AuthChanged,
+    #[error("{0}")]
+    Io(std::io::ErrorKind),
+}
+
+impl From<std::io::Error> for QoderAuthError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.kind())
+    }
+}
+
+pub(super) fn qoder_auth_refusal(read: TranscriptRead, reason: &QoderAuthError) -> TranscriptRead {
+    refused(
+        read,
+        format!("transcript not shown, since staged qoder auth files cannot be read: {reason}"),
+    )
+}
+
+/// Load Qoder auth bindings and snapshot root + auth file identities before
+/// reading the transcript handle's bytes.
+pub(super) fn load_qoder_auth_for_source(
+    reference_home: &str,
+    source_path: &str,
+    source_id: super::safe_fs::Identity,
+) -> Result<PreloadedQoderAuth, QoderAuthError> {
+    let config_dir = validated_qoder_config_dir(Some(reference_home), Some(source_path))?;
+    load_qoder_auth_for_path(config_dir, source_path, source_id, || {})
+}
+
+/// Verify that the owning Qoder config root and every staged auth file still
+/// hold the exact device/inode identities captured before the transcript read.
+pub(super) fn verify_qoder_auth_unchanged(
+    preloaded: &PreloadedQoderAuth,
+) -> Result<(), QoderAuthError> {
+    let canonical_str = preloaded
+        .config_dir
+        .to_str()
+        .ok_or(QoderAuthError::MissingRoot)?;
+    verify_root_and_auth(canonical_str, preloaded.root_id, &preloaded.auth_ids)
+}
+
+/// Validate that the staged kept Qoder config root owns `read`'s opened
+/// transcript (agreeing on canonical path, non-symlink handle traversal, and
+/// inode identity) and load its staged auth bindings without following
+/// symlinks. Fails closed if the root or any auth file is missing, mismatched,
+/// replaced, or removed.
+fn load_qoder_auth_bindings(
+    read: &TranscriptRead,
+) -> Result<(PathBuf, Vec<BoundSecret>), QoderAuthError> {
+    load_qoder_auth_bindings_with(read, || {})
+}
+
+fn load_qoder_auth_bindings_with(
+    read: &TranscriptRead,
+    between: impl FnOnce(),
+) -> Result<(PathBuf, Vec<BoundSecret>), QoderAuthError> {
+    let expected = read
+        .source_identity
+        .ok_or(QoderAuthError::TranscriptChanged)?;
+    let source_path = read.path.as_deref().ok_or(QoderAuthError::MissingRoot)?;
+    let ref_home = read.reference.as_ref().map(|r| r.home.as_str());
+    let config_dir = validated_qoder_config_dir(ref_home, Some(source_path))?;
+    let source_id = super::safe_fs::Identity {
+        device: expected.device,
+        inode: expected.inode,
+    };
+    let loaded = load_qoder_auth_for_path(config_dir, source_path, source_id, between)?;
+    Ok((loaded.config_dir, loaded.bindings))
+}
+
+fn load_qoder_auth_for_path(
+    config_dir: PathBuf,
+    transcript_path: &str,
+    transcript_id: super::safe_fs::Identity,
+    between: impl FnOnce(),
+) -> Result<PreloadedQoderAuth, QoderAuthError> {
+    let canonical_str = config_dir.to_str().ok_or(QoderAuthError::MissingRoot)?;
+    let root = super::safe_fs::Dir::open_root(canonical_str)?;
+    let root_id = root.identity()?;
+    verify_transcript_under_root(&root, &config_dir, transcript_path, transcript_id)?;
+    let auth_ids = auth_identities(&root)?;
+    let bindings = brokkr_drivers::qoder_auth_bindings(&config_dir)?;
+    between();
+    verify_root_and_auth(canonical_str, root_id, &auth_ids)?;
+    Ok(PreloadedQoderAuth {
+        config_dir,
+        root_id,
+        auth_ids,
+        bindings,
+    })
+}
+
+fn auth_identities(root: &super::safe_fs::Dir) -> Result<AuthIdentities, QoderAuthError> {
+    let mut ids = [None; QODER_AUTH_FILES.len()];
+    for (slot, name) in ids.iter_mut().zip(QODER_AUTH_FILES) {
+        match root.child(std::ffi::OsStr::new(name))? {
+            super::safe_fs::Child::File(file) => *slot = Some(file.identity()?),
+            super::safe_fs::Child::Absent => {}
+            super::safe_fs::Child::Dir(_) | super::safe_fs::Child::Unsafe => {
+                return Err(QoderAuthError::AuthChanged);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+fn verify_root_and_auth(
+    canonical_str: &str,
+    expected_root: super::safe_fs::Identity,
+    expected_auth: &AuthIdentities,
+) -> Result<(), QoderAuthError> {
+    let after_root = super::safe_fs::Dir::open_root(canonical_str)?;
+    if after_root.identity()? != expected_root {
+        return Err(QoderAuthError::RootChanged);
+    }
+    if &auth_identities(&after_root)? != expected_auth {
+        return Err(QoderAuthError::AuthChanged);
+    }
+    Ok(())
+}
+
+fn validated_qoder_config_dir(
+    reference_home: Option<&str>,
+    source_path: Option<&str>,
+) -> Result<PathBuf, QoderAuthError> {
+    let path_root = source_path.and_then(projects_parent);
+    let ref_root = reference_home
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    match (ref_root, path_root) {
+        (Some(home), Some(owner)) => {
+            let home = std::fs::canonicalize(&home)?;
+            let owner = std::fs::canonicalize(&owner)?;
+            if home != owner {
+                return Err(QoderAuthError::RootMismatch);
+            }
+            Ok(home)
+        }
+        (None, Some(owner)) => Ok(std::fs::canonicalize(&owner)?),
+        (Some(_), None) | (None, None) => Err(QoderAuthError::MissingRoot),
+    }
+}
+
+fn projects_parent(path: &str) -> Option<PathBuf> {
+    let mut current = Path::new(path).parent()?;
+    while let Some(name) = current.file_name() {
+        let parent = current.parent()?;
+        if name == "projects" {
+            return Some(parent.to_path_buf());
+        }
+        current = parent;
+    }
+    None
+}
+
+fn verify_transcript_under_root(
+    root: &super::safe_fs::Dir,
+    config_dir: &Path,
+    source_path: &str,
+    expected: super::safe_fs::Identity,
+) -> Result<(), QoderAuthError> {
+    let relative = Path::new(source_path)
+        .strip_prefix(config_dir)
+        .map_err(|_| QoderAuthError::RootMismatch)?;
+    let components: Vec<&std::ffi::OsStr> = relative
+        .components()
+        .map(|component| match component {
+            std::path::Component::Normal(name) => Ok(name),
+            _ => Err(QoderAuthError::TranscriptChanged),
+        })
+        .collect::<Result<_, _>>()?;
+    let Some((file_name, dirs)) = components.split_last() else {
+        return Err(QoderAuthError::TranscriptChanged);
+    };
+    let mut current: Option<super::safe_fs::Dir> = None;
+    for dir_name in dirs {
+        let parent = current.as_ref().unwrap_or(root);
+        match parent.child(dir_name) {
+            Ok(super::safe_fs::Child::Dir(next)) => current = Some(next),
+            _ => return Err(QoderAuthError::TranscriptChanged),
+        }
+    }
+    let parent = current.as_ref().unwrap_or(root);
+    let actual = match parent.child(file_name) {
+        Ok(super::safe_fs::Child::File(file)) => file.identity()?,
+        _ => return Err(QoderAuthError::TranscriptChanged),
+    };
+    if actual != expected {
+        return Err(QoderAuthError::TranscriptChanged);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

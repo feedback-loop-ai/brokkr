@@ -27,7 +27,7 @@ pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod dsh;
-mod durable_home;
+pub(crate) mod durable_home;
 pub(crate) mod exec;
 pub(crate) mod grok;
 pub(crate) mod kept_rejoin;

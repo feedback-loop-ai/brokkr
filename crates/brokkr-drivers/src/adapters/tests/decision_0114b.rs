@@ -241,7 +241,8 @@ fn assert_qoder_projection() {
     let mut turn = assistant("Read", &zero);
     turn["model"] = json!("top-level-model");
     let init = init(PIN, SESSION);
-    let result = json!({"type":"result","model":"result-model","session_id":SESSION,
+    // result.model must match the pin when present (confirm_result fails closed).
+    let result = json!({"type":"result","model":PIN,"session_id":SESSION,
         "num_turns":1,"usage":zero,"total_cost_usd":0});
     for secrets in [vec![], vec![("S", "assi")]] {
         let stream = Stream::rows(&[init.clone(), turn.clone(), result.clone()], &secrets);

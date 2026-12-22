@@ -65,12 +65,7 @@ fn a_resume_to_a_driver_that_declares_no_receipt_launches_nothing() {
     let silent = declaring(false);
     assert_eq!(
         silent,
-        [
-            AdapterKind::Qoder,
-            AdapterKind::Exec,
-            AdapterKind::Grok,
-            AdapterKind::Muse,
-        ]
+        [AdapterKind::Exec, AdapterKind::Grok, AdapterKind::Muse,]
     );
     let refusal = "resume exchange refused: resume offered to a driver that declares no resume";
     // Each kind's (whether it answered capabilities then one failed result,
@@ -132,6 +127,7 @@ fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
         AdapterKind::Lanetally,
         AdapterKind::Codex,
         AdapterKind::Dsh,
+        AdapterKind::Qoder,
         AdapterKind::Opencode,
         AdapterKind::Agy,
         AdapterKind::Pi,

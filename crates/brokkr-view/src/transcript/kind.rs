@@ -4,6 +4,27 @@ use serde::{Deserialize, Serialize};
 
 use super::{valid_claude_id, valid_codex_id, valid_dsh_locator};
 
+/// A Qoder session locator is either a bare `<lowercase-uuid>.jsonl` (used
+/// when `projects/<cwd-slug>/<UUID>.jsonl` exceeds `seat-record.v9`'s 80-char
+/// cap) or a clean relative path whose final component is
+/// `<lowercase-uuid>.jsonl`, never absolute or traversing.
+fn valid_qoder_locator(locator: &str) -> bool {
+    if locator.starts_with('/') || locator.contains('\\') || locator.contains(':') {
+        return false;
+    }
+    let components: Vec<&str> = locator.split('/').collect();
+    if components
+        .iter()
+        .any(|component| component.is_empty() || *component == "." || *component == "..")
+    {
+        return false;
+    }
+    components
+        .last()
+        .and_then(|name| name.strip_suffix(".jsonl"))
+        .is_some_and(brokkr_core::seat::is_qoder_session_id)
+}
+
 /// The closed transcript-kind vocabulary.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -14,6 +35,7 @@ pub enum TranscriptKind {
     AgyConversation,
     PiSession,
     OpencodeSession,
+    QoderSession,
     None,
 }
 
@@ -27,6 +49,7 @@ impl TranscriptKind {
             brokkr_core::seat::AGY_TRANSCRIPT_KIND => Some(TranscriptKind::AgyConversation),
             brokkr_core::seat::PI_TRANSCRIPT_KIND => Some(TranscriptKind::PiSession),
             brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND => Some(TranscriptKind::OpencodeSession),
+            brokkr_core::seat::QODER_TRANSCRIPT_KIND => Some(TranscriptKind::QoderSession),
             "none" => Some(TranscriptKind::None),
             _ => None,
         }
@@ -40,6 +63,7 @@ impl TranscriptKind {
             TranscriptKind::AgyConversation => brokkr_core::seat::AGY_TRANSCRIPT_KIND,
             TranscriptKind::PiSession => brokkr_core::seat::PI_TRANSCRIPT_KIND,
             TranscriptKind::OpencodeSession => brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND,
+            TranscriptKind::QoderSession => brokkr_core::seat::QODER_TRANSCRIPT_KIND,
             TranscriptKind::None => "none",
         }
     }
@@ -56,6 +80,7 @@ pub(super) fn locator_matches_kind(kind: TranscriptKind, locator: &str) -> bool 
         TranscriptKind::AgyConversation => brokkr_core::seat::is_agy_uuid(locator),
         TranscriptKind::OpencodeSession => brokkr_core::seat::is_opencode_session_id(locator),
         TranscriptKind::PiSession => brokkr_core::seat::pi_session_file_id(locator).is_some(),
+        TranscriptKind::QoderSession => valid_qoder_locator(locator),
         TranscriptKind::None => false,
     }
 }

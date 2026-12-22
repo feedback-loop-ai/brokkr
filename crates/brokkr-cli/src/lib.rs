@@ -831,10 +831,10 @@ fn transcript_command(
     // Only the subject's reference, provenance and legacy id reach the
     // reader; the hearth index keeps it the console's shape.
     let subject = brokkr_view::Subject::of(hearth, None, run.clone(), participant);
-    let read = local_transcript::read_local(&subject, local_projects_home().as_deref());
     let pinned = local_transcript::pinned_store(&store, &run);
-    let read = local_transcript::mask_run_secrets(
-        read,
+    let read = local_transcript::read_local_masked(
+        &subject,
+        local_projects_home().as_deref(),
         pinned.as_ref().map(Option::as_deref),
         &hearths[hearth].journal,
     );

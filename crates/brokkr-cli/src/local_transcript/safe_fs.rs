@@ -63,6 +63,11 @@ impl Dir {
         })
     }
 
+    /// Stable device/inode identity of the held directory handle.
+    pub(super) fn identity(&self) -> io::Result<Identity> {
+        self.inner.identity()
+    }
+
     /// Enumerate at most `max` names through the held handle, dot entries
     /// dropped. Returns `(names, truncated)`: `truncated` is true when the
     /// directory held more entries than `max`, so the caller can charge its
@@ -176,6 +181,10 @@ mod imp {
         pub(super) fn open_root(path: &str) -> io::Result<Dir> {
             let fd = openat(CWD, path, dir_flags(), Mode::empty())?;
             Ok(Dir { fd })
+        }
+
+        pub(super) fn identity(&self) -> io::Result<Identity> {
+            identity_of(&self.fd)
         }
 
         pub(super) fn entries_bounded(&self, max: usize) -> io::Result<(Vec<OsString>, bool)> {

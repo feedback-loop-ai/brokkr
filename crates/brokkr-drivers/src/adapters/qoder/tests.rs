@@ -6,11 +6,13 @@ use serde_json::{json, Map, Value};
 
 use super::*;
 use crate::adapters::escapes::without_ansi;
+use crate::adapters::mcp::McpRefusal;
 use crate::adapters::refusal::{advertises_probe, provider_name};
 use crate::adapters::{driver_name, supports, AdapterKind};
 use crate::RefusalClass;
 
 mod boxed;
+pub(crate) mod kept;
 #[cfg(unix)]
 mod live;
 
@@ -981,13 +983,13 @@ fn a_fallback_line_with_no_init_is_a_refusal_to_start_or_no_result() {
     );
 }
 
-/// What the driver declares of itself: no resume receipt, no probe, its
-/// own name and provider, and no route.
+/// What the driver declares of itself: the resume receipt for its kept
+/// level-2 sessions, no probe, its own name and provider, and no route.
 #[test]
-fn a_qoder_driver_declares_no_resume_and_no_probe() {
+fn a_qoder_driver_declares_resume_and_no_probe() {
     let kind = AdapterKind::parse("qoder").unwrap();
     assert_eq!(kind, AdapterKind::Qoder);
-    assert_eq!(supports(kind), Vec::<String>::new());
+    assert_eq!(supports(kind), vec!["resume"]);
     assert!(!advertises_probe(kind));
     assert_eq!(driver_name(kind), "qoder-cli");
     assert_eq!(provider_name(kind), "qoder");
@@ -1508,13 +1510,13 @@ fn a_start_offered_a_resume_never_starts_its_harness() {
         error_of(&messages),
         Some((
             &crate::ResultStatus::Failed,
-            Some(LaunchError::Resumed.to_string())
+            Some(LaunchError::ResumeRoot.to_string())
         ))
     );
     assert_eq!(
-        LaunchError::Resumed.to_string(),
-        "refusing to invoke the agent CLI: the start offers a resume, and the qoder adapter \
-         declares no resume (#1178)"
+        LaunchError::ResumeRoot.to_string(),
+        "refusing to invoke the agent CLI: a qoder seat is offered a resume only under the \
+         engine-owned kept config root"
     );
     assert!(!dir.path().join("argv").exists(), "{messages:?}");
 }

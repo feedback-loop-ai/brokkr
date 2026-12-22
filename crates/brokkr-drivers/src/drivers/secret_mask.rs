@@ -221,6 +221,18 @@ impl AttemptSecrets {
         }
     }
 
+    /// Add fixed credential entries staged for one launch to the unified
+    /// mask, so every projection, error, evidence line and artifact masks
+    /// them alongside the attempt's bindings.
+    pub(crate) fn add_staged(&self, entries: Vec<(&'static str, Vec<u8>)>) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut state = self.inner.state.borrow_mut();
+        let mut seen = HashSet::new();
+        append_unseen(&mut state.bindings, &mut seen, entries);
+    }
+
     pub(crate) fn watch_staged(
         &self,
         path: PathBuf,

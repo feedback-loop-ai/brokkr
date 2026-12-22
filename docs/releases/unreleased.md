@@ -58,6 +58,27 @@ Changes merged since v0.20.0 that the next release's notes carry.
   level checks, typed stream and `export.json` folding, unboxed kept
   sessions and boxed workspace MCP hands. Set `BROKKR_VIBE_BIN` to pin the
   CLI; decision 0177 records the rulings.
+- **Qoder CLI level 2 keeps and rejoins sessions** (#1234, decision 0178).
+  Under an adapter-declared `qoder-session` kind, `brokkr driver qoder`
+  stages only the operator's minimal Qoder auth files into an engine-owned
+  `--config-dir` under the keyed run-local scratch tree (mode 0700/0600,
+  never mutating `~/.qoder`, masking the staged credentials). A cold kept
+  turn passes `--session-id <UUID>`, verifies `system/init` names that
+  exact session and pinned model, emits `SeatTurn` live on real observed
+  work (not buffered behind the marker write), syncs the identity/turn
+  marker on clean exit 0 before publishing the kept session, and records
+  the transcript under `<config-dir>` with locator
+  `projects/<cwd-slug>/<UUID>.jsonl` when `<= 80` chars or `<UUID>.jsonl`
+  when longer (`seat-record.v9`'s 80-character locator bound). A warm turn passes `--resume
+  <UUID>` and confirms the offered session id, pinned model and fresh work
+  from the provider stream; exit 42 (missing or duplicate session), a
+  mismatched session id and a substituted model fail closed. Boxed seats
+  keep the boxed flags and fail-closed checks. `brokkr inspect` reads the
+  `<UUID>.jsonl` transcript as `qoder-session` (turns, assistant text,
+  reasoning, tool calls and results; malformed or missing files fail
+  closed). The example adapter declares `record_kinds` and Linux qodercli
+  1.2.1 resume shapes for unboxed and boxed work seats ([the 1.2.1
+  record](../evidence/adapters/qoder-cli-1-2.md)).
 
 ## Changed
 

@@ -516,9 +516,9 @@ pub(super) fn eligible_offer(
     // it, and a dsh transcript directory is not a provider handle.
     // A harness that declares its kinds is never offered the flat session
     // id: its road to an offer is its declared root (the controller's R5).
-    // A Qoder seat is offered neither: `SeatKinds::rejoins` closed the
-    // declared root above, and this road stays closed to it whatever its
-    // adapter declares (the controller's Y1).
+    // A Qoder seat reaches its declared kept root through the descriptor's
+    // standings (decision 0075 level 2); this legacy flat road stays closed
+    // to it whatever its adapter declares (the controller's Y1).
     if !key.is_single() || !context.kinds.rejoins_by_legacy(context.standing) {
         return None;
     }

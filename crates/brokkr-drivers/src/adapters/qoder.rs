@@ -1,8 +1,8 @@
 //! `brokkr driver qoder`: Qoder CLI as a provisional harness (#1178;
-//! decision 0075). The seat is never resumed, every model it serves is
-//! provisional, and the facts below come from the controller's hand
-//! measurements of Qoder CLI 1.1.92 and 1.1.95
-//! (`docs/evidence/adapters/qoder-cli-1-1.md`). It is unboxed at level 1,
+//! decision 0075). Every model it serves is provisional, and the facts
+//! below come from the controller's hand measurements of Qoder CLI 1.1.92
+//! and 1.1.95 (`docs/evidence/adapters/qoder-cli-1-1.md`) and of 1.2.1
+//! (`docs/evidence/adapters/qoder-cli-1-2.md`). It is unboxed at level 1,
 //! and boxed where the engine's set serves the box's hands (#1235): the
 //! one value that decides which, and what a boxed turn must show, are in
 //! [`hands`].
@@ -16,8 +16,11 @@
 //!   rows name an internal code (`fast`, `qmodel_latest`), so a stream
 //!   confirms its model by exactly one init row naming the pinned id, and
 //!   a seat whose stream does not is refused before any row of it counts;
-//! - its session is never persisted (`--no-session-persistence`), so its
-//!   session id locates nothing and is dropped: the transcript is `none`.
+//! - its kept session is persisted under the engine-owned `--config-dir`
+//!   (`--session-id` cold, `--resume` warm), confirmed by `system/init`'s
+//!   `session_id` and served model, and recorded as the `qoder-session`
+//!   transcript; a level-1 launch without a kept root keeps
+//!   `--no-session-persistence` and records `none`.
 //!
 //! Decision 0075's 2026-11-21 addendum also rules that an unmeasured
 //! stdout line refuses the seat, a provider refusal is named by its
@@ -31,30 +34,46 @@
 //! `hook_diagnostics`, are rows the fold passes over as it passes over any
 //! row it does not read.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
-use thiserror::Error;
 
 use super::claude_fold::{fold_stream_event_with, ClaudeFold, Source};
-use super::escapes::plain_evidence;
-use super::mcp::{self, McpRefusal};
+use super::mcp;
 use super::row::{Pin, Row};
-use super::spawn::FedChild;
 use super::stderr::StderrEnd;
 #[cfg(test)]
 use super::stream_turn::STOPPED_AT_REFUSAL;
-use super::stream_turn::{plain, turn_read, Line, Observed, Turn};
-use super::{model_token, secret, spawn_fed, Emitted, Invocation, LaunchTerminal};
+use super::stream_turn::{plain, Observed};
+#[cfg(test)]
+use super::LaunchTerminal;
+use super::{model_token, secret, Emitted, Invocation};
+use crate::drivers::durable_home::DurableHome;
 use crate::drivers::qoder::QoderDriver;
 use crate::drivers::{ArgvBuilder, HarnessDriver};
 use crate::native_controls::mcp::qoder::isolation;
-use crate::transcript::{Kind as TranscriptKind, Transcript};
-use crate::{PreSessionRefusal, RefusalClass};
+#[cfg(test)]
+use crate::transcript::Kind as TranscriptKind;
+use crate::transcript::Transcript;
+use crate::{DeclaredTranscriptKind, PreSessionRefusal, RefusalClass};
 
+mod config;
 mod hands;
+mod kept;
+mod launch;
+mod turn;
+mod wire;
+pub use config::auth_bindings;
+pub(crate) use config::operator_dir;
 pub(crate) use hands::Hands;
 use hands::{Breach, Shown};
+pub(crate) use kept::{publish_decline, KeptError, KeptTurn, Mode, REJOIN};
+pub(crate) use launch::LaunchError;
+pub(crate) use turn::{invoke, invoke_kept};
+#[cfg(test)]
+pub(crate) use turn::{invoke_on, TurnError};
+pub(crate) use wire::LateKind;
+use wire::{has_assistant_work, UniqueKeysObject};
 
 /// What every qoder seat runs before its permission mode, its own pin,
 /// effort and grants: a print-mode stream turn that keeps no session.
@@ -64,6 +83,10 @@ const HEAD: [&str; 4] = [
     "stream-json",
     "--no-session-persistence",
 ];
+
+/// The print-mode stream head for a kept session: the session flags follow
+/// it in place of `--no-session-persistence`.
+const STREAM_HEAD: [&str; 3] = ["-p", "--output-format", "stream-json"];
 
 /// What the engine's MCP set gives one launch: the file the engine wrote
 /// its document to, and the hands that set makes the seat's ([`Hands::of`]).
@@ -86,73 +109,6 @@ const FALLBACK: &str = "is not available right now; using";
 /// option it refuses writes (the record's two refusals).
 const SIGNED_OUT: &str = "Not logged in";
 const CRASHED: &str = "unexpected critical error";
-
-/// Why a seat's argv is not launched. Each names what was written, never a
-/// value (AS3).
-#[derive(Debug, Error)]
-pub(crate) enum LaunchError {
-    /// Qoder keeps no session (`--no-session-persistence`), so a start
-    /// offered a rejoin has nothing to rejoin and is refused (U4).
-    #[error(
-        "refusing to invoke the agent CLI: the start offers a resume, and the qoder adapter \
-         declares no resume (#1178)"
-    )]
-    Resumed,
-    #[error(
-        "refusing to invoke the agent CLI: the seat's arguments carry '{0}', which brokkr \
-         driver qoder does not admit; a qoder seat's arguments are -m, --reasoning-effort \
-         and --allowed-tools, each once (#1178)"
-    )]
-    Unadmitted(String),
-    #[error(
-        "refusing to invoke the agent CLI: the seat's arguments carry a value with no option \
-         before it, which brokkr driver qoder does not admit (#1178)"
-    )]
-    Positional,
-    #[error("refusing to invoke the agent CLI: the seat's arguments carry '{0}' more than once")]
-    Doubled(&'static str),
-    #[error("refusing to invoke the agent CLI: the seat's arguments carry '{0}' with no value")]
-    Valueless(&'static str),
-    /// A boxed seat's own tool grant: its launch holds no tool of Qoder's
-    /// own, so the grant names a tool that does not exist, and it is
-    /// refused rather than dropped (C4). The words name the control, never
-    /// its value.
-    #[error(
-        "refusing to invoke the agent CLI: the seat's arguments carry '--allowed-tools', and a \
-         qoder seat whose hands are boxed holds no tool of Qoder's own to grant: its one grant \
-         is the engine's workspace tool (#1235)"
-    )]
-    BoxedGrant,
-    #[error(
-        "refusing to invoke the agent CLI: the seat pins no model with -m, and Qoder serves a \
-         model of its own choosing when none is named; a provisional seat pins its id (#1178)"
-    )]
-    Unpinned,
-    /// The pin is not a [`ModelPin`]. The words name no byte of it (Z1).
-    #[error(
-        "refusing to invoke the agent CLI: the qoder model pin is not a plain model id (an \
-         ASCII letter or digit, then ASCII letters, digits, '.', '_' and '-')"
-    )]
-    Unplain,
-    #[error(
-        "refusing to invoke the agent CLI: the engine's MCP file for the qoder seat has a path \
-         that is not UTF-8, so no argument names it exactly (#1178)"
-    )]
-    Unnamed,
-    /// The engine's MCP file could not be written. Its words are fixed and
-    /// the error's kind: the error's own text names the temporary path,
-    /// which comes from the environment (Y2). The error stays its source.
-    #[error(
-        "refusing to invoke the agent CLI: the engine's MCP file for the qoder seat was not \
-         written: {}",
-        .0.kind()
-    )]
-    Unstaged(#[source] std::io::Error),
-    /// The launch's one MCP admission refused it, in the words every
-    /// driver states it with ([`McpRefusal::at_launch`]).
-    #[error("{}", .0.at_launch())]
-    Mcp(#[from] McpRefusal),
-}
 
 /// A qoder seat's `-m` value, built once at launch and only from a
 /// [`plain`] id (Z1), compared in [`Row::pin`].
@@ -195,7 +151,26 @@ pub(crate) struct Launch {
 /// home, and the tool lists last. Nothing else in `extra` is launched: a
 /// token this driver does not admit, and a boxed seat's own grant, refuse
 /// before any provider work.
+#[derive(Debug, Clone, Copy)]
+enum SessionArgs<'a> {
+    Unretained,
+    Kept {
+        config_dir: &'a str,
+        id: &'a str,
+        resume: bool,
+    },
+}
+
 fn launch(bin: &str, extra: &[String], engine: Engine<'_>) -> Result<Launch, LaunchError> {
+    launch_with(bin, extra, engine, SessionArgs::Unretained)
+}
+
+fn launch_with(
+    bin: &str,
+    extra: &[String],
+    engine: Engine<'_>,
+    session: SessionArgs<'_>,
+) -> Result<Launch, LaunchError> {
     let mut pin = None;
     let mut seen: Vec<&'static str> = Vec::new();
     let mut parts = extra.iter();
@@ -223,8 +198,18 @@ fn launch(bin: &str, extra: &[String], engine: Engine<'_>) -> Result<Launch, Lau
     }
     let pin = pin.ok_or(LaunchError::Unpinned)?;
     let hands = engine.hands;
-    let command = ArgvBuilder::new(bin)
-        .args(HEAD)
+    let head = match session {
+        SessionArgs::Unretained => ArgvBuilder::new(bin).args(HEAD),
+        SessionArgs::Kept {
+            config_dir,
+            id,
+            resume,
+        } => ArgvBuilder::new(bin)
+            .args(STREAM_HEAD)
+            .args(["--config-dir", config_dir])
+            .args([if resume { "--resume" } else { "--session-id" }, id]),
+    };
+    let command = head
         .args(hands.mode())
         .args(extra.iter().cloned())
         .args(hands.granted())
@@ -238,37 +223,48 @@ fn launch(bin: &str, extra: &[String], engine: Engine<'_>) -> Result<Launch, Lau
     })
 }
 
-/// Plan one qoder launch before any provider work: refuse an offered resume,
-/// compose native controls, admit MCP isolation, stage the private MCP file,
-/// and construct the launch argv.
+/// One planned qoder launch: the launch argv, the kept session plan when the
+/// seat has an engine-owned config root, and the cold replacement argv an
+/// unqualified warm offer falls back to.
+pub(crate) struct Planned {
+    pub(crate) launch: Launch,
+    pub(crate) kept: Option<KeptTurn>,
+    pub(crate) fallback: Option<Launch>,
+    pub(crate) auth_secrets: Vec<(&'static str, Vec<u8>)>,
+}
+
+/// Plan one qoder launch before any provider work: compose native controls,
+/// admit MCP isolation, stage the private MCP file and the engine-owned kept
+/// config root, and construct the launch argv.
 pub(crate) fn plan_turn(
     bin: &str,
     extra: &[String],
-    offered: bool,
+    session: Option<&str>,
+    probe: bool,
     input: &Value,
-) -> Result<(tempfile::TempDir, Launch), String> {
-    if offered {
-        return Err(LaunchError::Resumed.to_string());
-    }
+    operator: Option<&Path>,
+) -> Result<(tempfile::TempDir, Planned), String> {
     let composed = super::composed_launch("qoder", extra, input)?;
     let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
-    prepared(bin, &composed.extra, input, workdir).map_err(|error| error.to_string())
+    prepared(
+        bin,
+        &composed.extra,
+        session,
+        probe,
+        input,
+        workdir,
+        operator,
+    )
+    .map_err(|error| error.to_string())
 }
 
-/// One qoder seat, start to end: its composed arguments, the launch
-/// [`prepared`] from them, and its turn. `offered` is whether the start
-/// offered a rejoin: the qoder adapter declares no resume, so an offer is
-/// refused before any provider work, and every launch is admitted cold.
-/// The launch's errors are rendered here, once, and every word the seat
-/// ends with, launch, staging, admission, composition, the resume refusal
-/// and the turn's own error alike, and the refusal its invocation carries,
-/// passes the seat's bindings once, last (V4, Z4), through the mask for
-/// re-escaped text, so a value a rendering escaped is masked too (Y2).
+/// One qoder seat, start to end, for the L1 tests: its composed arguments,
+/// the launch [`prepared`] from them, and its turn.
 #[cfg(test)]
 pub(super) fn drive(
     bin: &str,
     extra: &[String],
-    offered: bool,
+    _offered: bool,
     prompt: &str,
     input: &Value,
     bindings: &[secret::BoundSecret],
@@ -277,8 +273,8 @@ pub(super) fn drive(
     // The seat before its one mask: its errors rendered, not masked.
     let mut driven = || {
         // The file lives until the turn ends.
-        let (_staged, launch) = plan_turn(bin, extra, offered, input)?;
-        invoke(&launch, prompt, input, bindings, emit)
+        let (_staged, planned) = plan_turn(bin, extra, None, false, input, None)?;
+        invoke(&planned.launch, prompt, input, bindings, emit)
     };
     match driven() {
         Ok(invocation) => Ok(words_masked(invocation, bindings)),
@@ -309,22 +305,185 @@ pub(crate) fn words_masked(
 fn prepared(
     bin: &str,
     extra: &[String],
+    session: Option<&str>,
+    probe: bool,
     input: &Value,
     workdir: &str,
-) -> Result<(tempfile::TempDir, Launch), LaunchError> {
+    operator: Option<&Path>,
+) -> Result<(tempfile::TempDir, Planned), LaunchError> {
     let edge = mcp::Edge::new(input);
-    let isolated = mcp::isolated("qoder", &edge, extra, false)?;
+    let isolated = mcp::isolated("qoder", &edge, extra, session.is_some())?;
     let served = mcp::qoder_set(&edge, &isolated, workdir)?;
+    let hands = Hands::of(served.grants);
+    if requests_boxed(input, &isolated) && !matches!(hands, Hands::Boxed(_)) {
+        return Err(LaunchError::Mcp(mcp::McpRefusal::Unboxed {
+            provider: "qoder",
+        }));
+    }
     let root = mcp::host_config_root(workdir, input).map_err(LaunchError::Unstaged)?;
     let staged = staged(&served.document, &root)?;
     let file = staged.path().join(MCP_FILE);
-    let hands = Hands::of(served.grants);
     let engine = Engine {
         file: file.to_str().ok_or(LaunchError::Unnamed)?,
         hands: &hands,
     };
-    let launch = launch(bin, &isolated.argv, engine)?;
-    Ok((staged, launch))
+    let durable = open_durable_home(input, probe)?;
+    let (launch, kept, fallback, auth_secrets) = match durable {
+        Some((home, config_dir, label_text)) => {
+            let shape_ok = REJOIN
+                .shape_for(input)
+                .is_none_or(|shape| isolated.resumes_sealed("qoder", shape));
+            let (launch, kept, fallback, secrets) = plan_kept(KeptPlan {
+                bin,
+                extra: &isolated.argv,
+                engine,
+                session,
+                input,
+                workdir,
+                operator,
+                home,
+                config_dir,
+                label: label_text,
+                shape_ok,
+            })?;
+            (launch, Some(kept), fallback, secrets)
+        }
+        None if session.is_some() => return Err(LaunchError::ResumeRoot),
+        None => (launch(bin, &isolated.argv, engine)?, None, None, Vec::new()),
+    };
+    Ok((
+        staged,
+        Planned {
+            launch,
+            kept,
+            fallback,
+            auth_secrets,
+        },
+    ))
+}
+
+fn open_durable_home(
+    input: &Value,
+    probe: bool,
+) -> Result<Option<(DurableHome, PathBuf, String)>, LaunchError> {
+    let declared = DeclaredTranscriptKind::read_from(input)
+        .map_err(|_| LaunchError::Declaration)?
+        == Some(REJOIN.kind);
+    let Some(value) = input
+        .get(brokkr_protocol::adapter_data::KEPT_SESSION_HOME)
+        .filter(|_| declared && !probe)
+    else {
+        return Ok(None);
+    };
+    let path = Path::new(value.as_str().ok_or(LaunchError::Target)?);
+    let home = DurableHome::open_for_launch(path, LaunchError::Target)?;
+    home.check_site_for_launch(LaunchError::KeptSite)?;
+    Ok(Some((
+        home,
+        PathBuf::from(path),
+        path.to_string_lossy().into_owned(),
+    )))
+}
+
+struct KeptPlan<'a> {
+    bin: &'a str,
+    extra: &'a [String],
+    engine: Engine<'a>,
+    session: Option<&'a str>,
+    input: &'a Value,
+    workdir: &'a str,
+    operator: Option<&'a Path>,
+    home: DurableHome,
+    config_dir: PathBuf,
+    label: String,
+    shape_ok: bool,
+}
+
+type KeptOutcome = (
+    Launch,
+    KeptTurn,
+    Option<Launch>,
+    Vec<(&'static str, Vec<u8>)>,
+);
+
+fn plan_kept(plan: KeptPlan<'_>) -> Result<KeptOutcome, LaunchError> {
+    let KeptPlan {
+        bin,
+        extra,
+        engine,
+        session,
+        input,
+        workdir,
+        operator,
+        home,
+        config_dir,
+        label,
+        shape_ok,
+    } = plan;
+    let label = label.as_str();
+    let assessment = REJOIN
+        .assess(input, true, shape_ok, Some(&home))
+        .map_err(|_| LaunchError::Declaration)?;
+    let qualify = assessment.is_ok();
+    let cold_id = uuid::Uuid::new_v4().to_string();
+    let mut mode = Mode::Cold;
+    let mut decline = None;
+    let mut id = cold_id.clone();
+    if let Some(offered) = session {
+        if brokkr_core::seat::is_qoder_session_id(offered) {
+            match REJOIN.offer(input, assessment) {
+                Ok(_) => {
+                    mode = Mode::Warm;
+                    id = offered.to_string();
+                }
+                Err(reason) => decline = Some(reason.token()),
+            }
+        } else {
+            decline = Some(
+                crate::drivers::kept_rejoin::Decline::instance_changed(std::io::Error::other(
+                    "qoder offered session id is not a UUID",
+                ))
+                .token(),
+            );
+        }
+    }
+    let kept = KeptTurn {
+        config_dir: config_dir.clone(),
+        workdir: workdir.to_string(),
+        id: id.clone(),
+        cold_id: cold_id.clone(),
+        mode,
+        decline,
+        qualify,
+        version: None,
+    };
+    let auth_secrets = config::stage_auth(&kept.config_dir, operator).map_err(LaunchError::Auth)?;
+    let resume = kept.is_warm();
+    let launch = launch_with(
+        bin,
+        extra,
+        engine,
+        SessionArgs::Kept {
+            config_dir: label,
+            id: &kept.id,
+            resume,
+        },
+    )?;
+    let fallback = resume
+        .then(|| {
+            launch_with(
+                bin,
+                extra,
+                engine,
+                SessionArgs::Kept {
+                    config_dir: label,
+                    id: &cold_id,
+                    resume: false,
+                },
+            )
+        })
+        .transpose()?;
+    Ok((launch, kept, fallback, auth_secrets))
 }
 
 /// The name of the engine's MCP document in its private directory.
@@ -344,11 +503,19 @@ pub(crate) struct QoderFold {
     /// Every measured stream carries exactly one init (Y1).
     initialised: bool,
     confirmed: Option<ConfirmedPin>,
+    /// A kept session's expected provider id, and whether this launch
+    /// rejoins an offered one. Init must name exactly this id.
+    expected: Option<ExpectedSession>,
     /// The launch's hands, which decide whether each row is read as a
     /// boxed turn's ([`Hands::check`]), and what a boxed stream has shown.
     hands: Hands,
     shown: Shown,
     claude: ClaudeFold,
+}
+
+struct ExpectedSession {
+    id: String,
+    warm: bool,
 }
 
 struct ConfirmedPin {
@@ -360,7 +527,7 @@ struct ConfirmedPin {
 pub(crate) enum Stop {
     /// The row itself is refused: a line that is no JSON object, a second
     /// init, or an init naming another model than the pin.
-    Refused(PreSessionRefusal),
+    Refused(LateKind, PreSessionRefusal),
     /// A turn arrived that no init confirmed. What it is refused as waits
     /// on the stderr captured by then ([`QoderFold::ended`], Y3).
     Unconfirmed,
@@ -374,9 +541,20 @@ impl QoderFold {
             pin: pin.clone(),
             initialised: false,
             confirmed: None,
+            expected: None,
             hands: hands.clone(),
             shown: Shown::default(),
             claude: ClaudeFold::default(),
+        }
+    }
+
+    pub(crate) fn new_kept(pin: &ModelPin, hands: &Hands, id: &str, warm: bool) -> QoderFold {
+        QoderFold {
+            expected: Some(ExpectedSession {
+                id: id.to_string(),
+                warm,
+            }),
+            ..QoderFold::new(pin, hands)
         }
     }
 
@@ -400,16 +578,20 @@ impl QoderFold {
         transcript: &mut Transcript,
         emit: &mut impl FnMut(&Emitted),
     ) -> Result<Option<PreSessionRefusal>, Stop> {
-        let Ok(object) = serde_json::from_slice::<Map<String, Value>>(line) else {
-            return Err(Stop::Refused(unmeasured_line()));
+        let Ok(UniqueKeysObject(object)) = serde_json::from_slice::<UniqueKeysObject>(line) else {
+            return Err(Stop::Refused(LateKind::Other, unmeasured_line()));
         };
         let event = Value::Object(object);
         let row = Row::new(&event, bindings);
         let raw = event.as_object().expect("an object");
         self.confirm(&row, raw, bindings, session_meta)?;
-        let model = self.confirmed.as_ref().and_then(|pin| pin.model.as_deref());
         let driver = QoderDriver;
         let classify = |row: &Row<'_>| driver.classify_refusal(row);
+        if row.is("/type", "assistant") && !has_assistant_work(raw) {
+            let refused = (self.claude.turns == 0).then(|| classify(&row)).flatten();
+            return Ok(refused);
+        }
+        let model = self.confirmed.as_ref().and_then(|pin| pin.model.as_deref());
         let classified = fold_stream_event_with(
             &row,
             Source::Qoder { model },
@@ -441,10 +623,46 @@ impl QoderFold {
             if self.confirmed.is_none() && row.kind("/type", work).is_some() {
                 return Err(Stop::Unconfirmed);
             }
+            if row.is("/type", "result") {
+                self.confirm_result(row, raw)?;
+            }
         }
         self.hands
             .check(raw, &mut self.shown)
             .map_err(Stop::Breached)
+    }
+
+    fn confirm_result(&self, row: &Row<'_>, raw: &Map<String, Value>) -> Result<(), Stop> {
+        if let Some(expected) = &self.expected {
+            if raw.get("session_id").is_some_and(|value| !value.is_null()) {
+                match row.ident("/session_id") {
+                    Some(id) if id.is_offered(&expected.id) => {}
+                    _ => {
+                        return Err(Stop::Refused(
+                            LateKind::ResultSessionMismatch,
+                            result_session_mismatch(),
+                        ))
+                    }
+                }
+            }
+        }
+        if raw.get("model").is_some_and(|value| !value.is_null()) {
+            match row.pin("/model", &self.pin) {
+                Pin::Pinned => {}
+                Pin::Other { plain } => return Err(self.refuse_pin(row, plain)),
+                Pin::Absent => return Err(self.refuse_pin(row, false)),
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse_pin(&self, row: &Row<'_>, plain: bool) -> Stop {
+        let served = if plain {
+            Substitution::Plain(row.text("/model").unwrap_or_default())
+        } else {
+            Substitution::Unplain
+        };
+        Stop::Refused(LateKind::ModelMismatch, substituted(&self.pin, served))
     }
 
     fn confirm_init(
@@ -454,7 +672,19 @@ impl QoderFold {
         meta: &mut Map<String, Value>,
     ) -> Result<(), Stop> {
         if std::mem::replace(&mut self.initialised, true) {
-            return Err(Stop::Refused(second_init()));
+            return Err(Stop::Refused(LateKind::Other, second_init()));
+        }
+        if let Some(expected) = &self.expected {
+            match row.ident("/session_id") {
+                Some(id) if id.is_offered(&expected.id) => {}
+                Some(_) => {
+                    return Err(Stop::Refused(
+                        LateKind::InitSessionMismatch,
+                        session_mismatch(),
+                    ))
+                }
+                None => return Err(Stop::Refused(LateKind::Other, session_unconfirmed())),
+            }
         }
         match row.pin("/model", &self.pin) {
             Pin::Pinned => {
@@ -465,14 +695,7 @@ impl QoderFold {
                 self.confirmed = Some(ConfirmedPin { model });
                 Ok(())
             }
-            Pin::Other { plain } => {
-                let served = if plain {
-                    Substitution::Plain(row.text("/model").unwrap_or_default())
-                } else {
-                    Substitution::Unplain
-                };
-                Err(Stop::Refused(substituted(&self.pin, served)))
-            }
+            Pin::Other { plain } => Err(self.refuse_pin(row, plain)),
             Pin::Absent => Ok(()),
         }
     }
@@ -495,6 +718,7 @@ impl QoderFold {
         exit_code: i32,
     ) -> Option<PreSessionRefusal> {
         self.ended_reading(stop, false, observed, &StderrEnd::Eof, exit_code)
+            .map(|(_, refusal)| refusal)
     }
 
     pub(crate) fn ended_reading(
@@ -504,25 +728,45 @@ impl QoderFold {
         observed: &Observed,
         stderr_end: &StderrEnd,
         exit_code: i32,
-    ) -> Option<PreSessionRefusal> {
+    ) -> Option<(LateKind, PreSessionRefusal)> {
         if observed.fell_back() {
-            return Some(substituted(&self.pin, Substitution::Stderr));
+            return Some((
+                LateKind::ModelMismatch,
+                substituted(&self.pin, Substitution::Stderr),
+            ));
         }
         match stop {
-            Some(Stop::Refused(refused)) => Some(refused),
-            Some(Stop::Unconfirmed) => Some(unconfirmed(&self.pin)),
-            Some(Stop::Breached(breach)) => Some(breach.refusal()),
-            None if unread => Some(unmeasured_line()),
-            None if exit_code == 0 && self.confirmed.is_none() => Some(unconfirmed(&self.pin)),
-            None if exit_code == 0 => match stderr_end {
-                StderrEnd::Eof => self
-                    .hands
-                    .unfinished(&self.shown)
-                    .map(|breach| breach.refusal()),
-                StderrEnd::Unreadable(_) => Some(stderr_unverified(&self.pin, "failed")),
-                StderrEnd::Incomplete => Some(stderr_unverified(&self.pin, "ended incomplete")),
-            },
+            Some(Stop::Refused(kind, refused)) => Some((kind, refused)),
+            Some(Stop::Unconfirmed) => Some((LateKind::Other, unconfirmed(&self.pin))),
+            Some(Stop::Breached(breach)) => Some((LateKind::Other, breach.refusal())),
+            None if unread => Some((LateKind::Other, unmeasured_line())),
+            None if exit_code == 42 && self.expected.is_some() => {
+                Some((LateKind::Exit42, exit_42()))
+            }
+            None if exit_code == 0 => self.ended_clean(stderr_end),
             None => None,
+        }
+    }
+
+    fn ended_clean(&self, stderr_end: &StderrEnd) -> Option<(LateKind, PreSessionRefusal)> {
+        if self.confirmed.is_none() {
+            return Some((LateKind::Other, unconfirmed(&self.pin)));
+        }
+        if self.expected.as_ref().is_some_and(|session| session.warm) && !self.worked() {
+            return Some((LateKind::Other, work_unconfirmed()));
+        }
+        match stderr_end {
+            StderrEnd::Eof => self
+                .hands
+                .unfinished(&self.shown)
+                .map(|breach| (LateKind::Other, breach.refusal())),
+            StderrEnd::Unreadable(_) => {
+                Some((LateKind::Other, stderr_unverified(&self.pin, "failed")))
+            }
+            StderrEnd::Incomplete => Some((
+                LateKind::Other,
+                stderr_unverified(&self.pin, "ended incomplete"),
+            )),
         }
     }
 
@@ -612,6 +856,43 @@ fn stderr_unverified(pin: &ModelPin, reason: &str) -> PreSessionRefusal {
     )
 }
 
+fn session_mismatch() -> PreSessionRefusal {
+    own(
+        "session_mismatch",
+        "Qoder's init did not name the session this launch was for".to_string(),
+    )
+}
+
+fn result_session_mismatch() -> PreSessionRefusal {
+    own(
+        "session_mismatch",
+        "Qoder's result did not name the session this launch was for".to_string(),
+    )
+}
+
+fn session_unconfirmed() -> PreSessionRefusal {
+    own(
+        "session_unconfirmed",
+        "Qoder's init named no session_id, so the session this launch was for is unconfirmed"
+            .to_string(),
+    )
+}
+
+fn exit_42() -> PreSessionRefusal {
+    own(
+        "resume_refused",
+        "Qoder exited 42: the session was missing or its session id was already persisted"
+            .to_string(),
+    )
+}
+
+fn work_unconfirmed() -> PreSessionRefusal {
+    own(
+        "work_unconfirmed",
+        "Qoder confirmed the offered session but did no fresh work in this turn".to_string(),
+    )
+}
+
 /// One refusal in the driver's own words, `token: words`, built directly:
 /// no clipping step reads them, so a plain id they name is named whole
 /// (H2). Every one is of the class `other`.
@@ -642,110 +923,26 @@ impl Observed {
     }
 }
 
-/// Mutable fold state carried across one Qoder turn's streamed lines.
-struct QoderTurn {
-    fold: QoderFold,
-    transcript: Transcript,
-    session_meta: Map<String, Value>,
-    refusal: Option<PreSessionRefusal>,
-    stopped: Option<Stop>,
-}
-
-/// Run one qoder turn: the prompt on stdin, every row through
-/// [`QoderFold`], the harness stopped at a refusing row, and the turn's
-/// end read for a refusal its stream did not state. `input` names the
-/// workdir and the result path, as it does for every driver.
-pub(crate) fn invoke(
-    launch: &Launch,
-    prompt: &str,
-    input: &Value,
-    bindings: &[secret::BoundSecret],
-    emit: &mut impl FnMut(&Emitted),
-) -> Result<Invocation, String> {
-    let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
-    let mut fed = spawn_fed(&launch.command, prompt, workdir, bindings)?;
-    let stdout = std::io::BufReader::new(fed.take_stdout());
-    invoke_on(launch, fed, stdout, input, bindings, emit)
-}
-
-/// Production body of [`invoke`] over an already-spawned [`FedChild`] and
-/// stdout [`std::io::BufRead`] reader so tests can inject stdout read errors
-/// or simulated stderr poll errors without bypassing any turn logic.
-pub(crate) fn invoke_on(
-    launch: &Launch,
-    fed: FedChild,
-    stdout: impl std::io::BufRead,
-    input: &Value,
-    bindings: &[secret::BoundSecret],
-    emit: &mut impl FnMut(&Emitted),
-) -> Result<Invocation, String> {
-    let result_path = input
-        .get("result_path")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let transcript = Transcript::resolve(TranscriptKind::None)?;
-    let mut state = QoderTurn {
-        fold: QoderFold::new(&launch.pin, &launch.hands),
-        transcript,
-        session_meta: Map::new(),
-        refusal: None,
-        stopped: None,
-    };
-    let Turn {
-        exit_code,
-        clean,
-        unread,
-        captured,
-    } = turn_read(
-        fed,
-        stdout,
-        &mut state,
-        |state, line| match state.fold.read(
-            line,
-            bindings,
-            &mut state.session_meta,
-            &mut state.transcript,
-            emit,
-        ) {
-            Ok(classified) => {
-                state.refusal = state.refusal.take().or(classified);
-                Line::Read
-            }
-            Err(stop) => {
-                state.stopped = Some(stop);
-                Line::Unsettled
-            }
-        },
-        |state| state.refusal.is_some() || state.fold.observed_work_or_result(),
-    )?;
-    state.transcript.finish(&mut state.session_meta, emit);
-    // Read unmasked so no binding erases a marker (U2), and only matched:
-    // no refusal, error or late message below carries a byte of it.
-    let observed = Observed::of(captured.bytes());
-    let ended =
-        state
-            .fold
-            .ended_reading(state.stopped, unread, &observed, captured.end(), exit_code);
-    // A seat refused behind a turn already folded, or a result already
-    // written, is no refusal to start (Z5, H3, H4).
-    let delivered = clean && Path::new(result_path).exists();
-    if let Some(late) = ended.as_ref().filter(|_| state.fold.worked() || delivered) {
-        return Err(late.words().to_string());
-    }
-    let refusal = (ended.or(state.refusal)).or_else(|| QoderFold::failed(&observed, exit_code));
-    Ok(Invocation {
-        exit_code,
-        session_meta: state.session_meta,
-        notes: String::new(),
-        failure_diagnostic: String::new(),
-        stderr: captured.evidence(|raw| plain_evidence(raw, bindings)),
-        state: None,
-        refusal,
-        answer: None,
-        launch: LaunchTerminal::Cold,
-        result_exists: None,
-    })
-}
-
 #[cfg(test)]
 pub(crate) mod tests;
+
+fn is_boxed_shape(shape: &str) -> bool {
+    brokkr_protocol::adapter_data::AdapterKind::Qoder
+        .kept_rejoin_standings()
+        .iter()
+        .any(|&((_, hands), standing_shape)| hands == "boxed" && standing_shape == shape)
+}
+
+fn requests_boxed(input: &Value, isolated: &mcp::Isolated) -> bool {
+    if input.get("hands").and_then(Value::as_str) == Some("boxed") {
+        return true;
+    }
+    let assessment_boxed = input
+        .get("resume_context")
+        .and_then(|ctx| ctx.get("assessment"))
+        .and_then(Value::as_object)
+        .is_some_and(|assessment| {
+            !assessment.is_empty() && assessment.keys().all(|shape| is_boxed_shape(shape))
+        });
+    assessment_boxed || isolated.resumes_only_matching(is_boxed_shape)
+}
