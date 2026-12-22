@@ -2045,4 +2045,21 @@ fn fold_and_export_accept_live_vibe_327_wire_shape() {
     let parsed = export_from(&live_export).unwrap();
     assert!(parsed.warnings.is_empty());
     assert_eq!(parsed.config.active_model, "mistral-5-0-flash");
+
+    let mut with_structured_warnings = live_export.clone();
+    with_structured_warnings["warnings"] = json!([
+        {"message": "skill could not be loaded", "source": "skill.md"},
+        "plain warning"
+    ]);
+    with_structured_warnings["cost_usd"] = json!(null);
+    with_structured_warnings["steps"] = json!(null);
+    with_structured_warnings["usage"] = json!(null);
+    let parsed_warnings = export_from(&with_structured_warnings).unwrap();
+    assert_eq!(
+        parsed_warnings.warnings,
+        ["skill could not be loaded", "plain warning"]
+    );
+    assert_eq!(parsed_warnings.cost_usd, 0.0);
+    assert_eq!(parsed_warnings.steps, 0);
+    assert_eq!(parsed_warnings.usage.total_tokens, 0);
 }

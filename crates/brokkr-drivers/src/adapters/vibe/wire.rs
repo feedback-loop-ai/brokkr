@@ -171,7 +171,7 @@ pub(super) struct Config {
     pub(super) active_model: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Usage {
     pub(super) input_tokens: u64,
@@ -181,18 +181,51 @@ pub(super) struct Usage {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum RawWarning {
+    Text(String),
+    Record { message: String },
+}
+
+fn deserialize_warnings<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items: Option<Vec<RawWarning>> = Option::deserialize(deserializer)?;
+    Ok(items
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| match item {
+            RawWarning::Text(text) => text,
+            RawWarning::Record { message } => message,
+        })
+        .collect())
+}
+
+fn deserialize_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Deserialize)]
 pub(super) struct Export {
     pub(super) schema_version: u32,
     pub(super) vibe_version: String,
     pub(super) session_id: String,
     pub(super) outcome: Outcome,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
     pub(super) steps: u64,
     pub(super) stop_reason: Option<String>,
     pub(super) error: Option<ErrorDetail>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_warnings")]
     pub(super) warnings: Vec<String>,
     pub(super) config: Config,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
     pub(super) usage: Usage,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
     pub(super) cost_usd: f64,
 }
 
