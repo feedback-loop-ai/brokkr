@@ -10,7 +10,7 @@ use std::path::Path;
 use time::Duration;
 
 use super::held_charge::hold_route;
-use super::held_deadline::{pausing_at, SAMPLE};
+use super::held_deadline::{paused_past_the_deadline, SAMPLE};
 use super::held_park::park_unsettled_answered_probe;
 use super::held_route::{acting_on_read, holds_written, legs, probing, unended_holds, Shared};
 use super::held_settlement::{alive, pid_in, written};
@@ -213,10 +213,9 @@ fn a_parked_probe_writes_no_answer() {
 
     // 2. Late probe whose deadline passed before spawn.
     {
-        let (_dir, mut engine, now, _probe_at, _gates) = probing(Probed::Answer);
+        let (_dir, mut engine, now, probe_at, _gates) = probing(Probed::Answer);
         let journal = engine.store.path().to_path_buf();
-        let pause = (SAMPLE, Duration::milliseconds(3_300));
-        engine.cooldown.clock = pausing_at(&now, journal.clone(), pause);
+        engine.cooldown.clock = paused_past_the_deadline(&now, &journal, probe_at, SAMPLE);
         engine.drive().unwrap();
         assert_eq!(standing(&engine), (Status::AwaitingOperator, 1));
         assert!(park_reason(&engine).contains("was not spawned: its deadline"));

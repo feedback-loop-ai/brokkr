@@ -3,6 +3,7 @@
 //! fixture gives, the test of the witness a failed assertion prints, and
 //! access to the shared test-process guard.
 
+use super::held_route::HELD_TIMEOUT_SECONDS;
 use super::*;
 pub(super) use crate::engine::tests::own_engine;
 
@@ -61,15 +62,13 @@ pub(super) fn work(attempts: u64) -> Limits {
     }
 }
 
-/// The seat's limits where a probe's lateness is what the test proves: a
-/// deadline the hanging probe's `sleep 30` outlives, but long enough that
-/// admission and the probe's spawn cannot plausibly spend it under load
-/// before the probe logs (#1110: at 2s the Hang row of
+/// The seat's limits where a probe's lateness is what the test proves: the
+/// held probes' [`HELD_TIMEOUT_SECONDS`] (#1110: at 2s the Hang row of
 /// `the_unchanged_probe_ends_write_no_row` read `["attempt:refuse"]`).
 fn late(attempts: u64) -> Limits {
     Limits {
         max_attempts: attempts,
-        timeout_seconds: 10,
+        timeout_seconds: HELD_TIMEOUT_SECONDS,
     }
 }
 
