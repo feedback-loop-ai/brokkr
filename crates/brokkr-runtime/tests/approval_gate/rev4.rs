@@ -4,6 +4,7 @@ use super::*;
 
 #[test]
 fn malformed_sibling_gate_in_the_opening_refuses_dispatch() {
+    own_home!();
     let (dir, repo, marker) = ship_fixture();
     let mut bundle = ship_bundle(dir.path(), &marker, 2, false);
     bundle.manifest["approvals"]["gates"]["review"] =
@@ -31,6 +32,7 @@ fn malformed_sibling_gate_in_the_opening_refuses_dispatch() {
 
 #[test]
 fn reject_without_id_refuses_mismatched_parked_scope() {
+    own_home!();
     let (dir, repo, marker) = ship_fixture();
     let bundle = ship_bundle(dir.path(), &marker, 1, false);
     let mut engine = Engine::start(
@@ -118,6 +120,7 @@ fn gated_phase_text_is_validated_when_compiled() {
 
 #[test]
 fn bad_manifest_unknown_revoke_id_and_multi_gate_override_disambiguation() {
+    own_home!();
     // 1. Opening manifest with valid approvals but malformed run-manifest/v2 shape refuses.
     let (dir, repo, marker) = ship_fixture();
     let mut bad_bundle = ship_bundle(dir.path(), &marker, 1, false);

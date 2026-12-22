@@ -27,6 +27,8 @@ use brokkr_store::ports::{
 use brokkr_store::{verify_export, EntryState, NewEntry, Store, Wait, WaitOn};
 use serde_json::json;
 
+use crate::in_own_home::own_home;
+
 fn parity_policy() -> String {
     let mut table = serde_json::Map::new();
     table.insert("phases".into(), json!(["intake", "review", "done"]));
@@ -50,6 +52,7 @@ fn drive_completed(
     _: &brokkr_runtime::dispatch::PortStarted,
     mut engine: brokkr_runtime::Engine,
 ) -> Result<(), brokkr_runtime::launch::LaunchError> {
+    crate::own_home::required();
     assert_eq!(engine.drive().unwrap().state.run, Run::Completed);
     Ok(())
 }
@@ -288,6 +291,7 @@ fn park_in_fs(ws: &Path, fs_root: &Path, root: &Path, feature: &str) -> (PathBuf
 
 #[test]
 fn sqlite_and_fs_split_complete_with_identical_chain_fold_and_readonly_access() {
+    own_home!();
     let dir = tempfile::tempdir().unwrap();
     let ws_sql = dir.path().join("ws-sql");
     crate::committed::committed_repository(&ws_sql);
@@ -379,6 +383,7 @@ fn sqlite_and_fs_split_complete_with_identical_chain_fold_and_readonly_access() 
 
 #[test]
 fn sqlite_and_fs_split_park_retry_and_resume_with_identical_chain() {
+    own_home!();
     let (dir, ws) = parity_workspace();
     let mut noop = |_: &str| {};
 
@@ -470,6 +475,7 @@ fn sqlite_and_fs_split_park_retry_and_resume_with_identical_chain() {
 
 #[test]
 fn fs_split_operator_stop_and_conclude_enforce_terminal_invariants() {
+    own_home!();
     let (dir, ws) = parity_workspace();
     let fs_root = dir.path().join("fs-stop");
     let (stop_bundle, stop_run_id) =
@@ -533,6 +539,7 @@ fn fs_split_operator_stop_and_conclude_enforce_terminal_invariants() {
 
 #[test]
 fn port_pass_dispatches_defers_waits_links_and_reclaims_on_fs_split() {
+    own_home!();
     let (dir, ws) = parity_workspace();
     let bundle = write_parity_bundle(&ws, &dir.path().join("disp-b"), "parity-disp", None);
     let fs_root = dir.path().join("fs-dispatch");
@@ -707,6 +714,7 @@ fn port_pass_handles_empty_queue_unstarted_waits_unreadable_runs_and_remote_path
 
 #[test]
 fn port_pass_defers_unstarted_wait_and_runs_remote_without_local_path() {
+    own_home!();
     let (dir, ws) = parity_workspace();
     let (bundle, fs_root, journal, req_remote) = remote_pass_setup(dir.path(), &ws, "parity-rem2");
     let good = QueuedLaunch::of(
@@ -1141,6 +1149,7 @@ mod operator_ports_faults {
 
 #[test]
 fn slice2b_conclude_driven_refusal_atomic_operator_batch_and_preflight_invariants() {
+    own_home!();
     let (dir, ws) = parity_workspace();
     let fs_root = dir.path().join("fs-op");
     let (bundle, run_id) = park_in_fs(&ws, &fs_root, &dir.path().join("b-op"), "op-invariants");
@@ -1306,6 +1315,7 @@ fn assert_conclude_and_annotations(
 
 #[test]
 fn slice2b_port_dispatch_lock_reconciliation_cooling_and_fail_hold() {
+    own_home!();
     use brokkr_runtime::dispatch::port_pass_held;
     use brokkr_store::ports::{ClaimOutcome, ClaimRequest, Judgement};
     use std::num::NonZeroU32;
@@ -1674,6 +1684,7 @@ mod slice2b_residuals;
 
 #[test]
 fn a_port_run_starts_and_drives_in_its_named_realm() {
+    own_home!();
     use brokkr_runtime::realms::World;
 
     let (dir, ws) = parity_workspace();

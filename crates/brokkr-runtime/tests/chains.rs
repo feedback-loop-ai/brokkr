@@ -11,6 +11,7 @@ use brokkr_store::Store;
 use serde_json::{json, Value};
 
 use crate::chain_library::{self, write_json};
+use crate::in_own_home::own_home;
 
 fn init_git_repo(dir: &Path) {
     chain_library::init_repository(dir, "Test", "test@example.com", "chain fixture\n");
@@ -116,6 +117,7 @@ impl ChainFixture {
 
 #[test]
 fn two_stage_chain_compiles_pins_manifest_and_executes_end_to_end() {
+    own_home!();
     let fx = ChainFixture::new();
     fx.add_exec_stage(
         "plan-stage",
@@ -221,6 +223,7 @@ fn two_stage_chain_compiles_pins_manifest_and_executes_end_to_end() {
 
 #[test]
 fn three_stage_chain_executes_and_stage_stop_halts_without_entering_later_stages() {
+    own_home!();
     let fx = ChainFixture::new();
     fx.add_exec_stage(
         "s1",
@@ -968,6 +971,7 @@ fn standalone_double_underscore_phase_cannot_bypass_protected_review_via_enter()
 
 #[test]
 fn standalone_double_underscore_protected_review_still_enforces_candidate_hold() {
+    own_home!();
     let fx = ChainFixture::new();
     let dir = fx.path("recipes/dunder-hold");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1040,6 +1044,7 @@ fn standalone_double_underscore_protected_review_still_enforces_candidate_hold()
 
 #[test]
 fn standalone_custom_double_underscore_offices_are_not_misclassified_as_verify_or_ship() {
+    own_home!();
     let fx = ChainFixture::new();
     let verify_cmd = crate::office::answering(":", "pass");
     hire_scripted(&fx, &[("dh-ver", &verify_cmd, true)]);
@@ -1121,6 +1126,7 @@ fn standalone_custom_double_underscore_offices_are_not_misclassified_as_verify_o
 
 #[test]
 fn chain_stage_local_helper_script_drift_refuses_dispatch() {
+    own_home!();
     use std::os::unix::fs::PermissionsExt;
 
     let fx = ChainFixture::new();
@@ -1396,6 +1402,7 @@ fn write_triage_stage(fx: &ChainFixture, triage_ctx_path: &Path, selected_marker
 
 #[test]
 fn chain_stage_triage_sets_strategy_for_select_and_stays_fresh_and_blind() {
+    own_home!();
     use brokkr_runtime::bundle::entry::{admit, EntryRefusal};
 
     let fx = ChainFixture::new();
@@ -1450,6 +1457,7 @@ fn drive_in_fresh_repo(
     label: &str,
     bundle: Bundle,
 ) -> (brokkr_core::RunState, std::path::PathBuf, String) {
+    crate::own_home::required();
     let repo = fx.path(&format!("repo-{label}"));
     init_git_repo(&repo);
     let db = fx.path(&format!("{label}.db"));
@@ -1478,6 +1486,7 @@ fn phase_entered_case(db: &Path, run_id: &str, phase: &str) -> Option<String> {
 
 #[test]
 fn chain_stage_ship_receives_context_journal() {
+    own_home!();
     // Part A: chain stage with `ship` receives context.journal.
     let fx = ChainFixture::new();
     fx.add_exec_stage("ship-s1", "work", "complete", "clean", None);
@@ -1558,6 +1567,7 @@ fn chain_stage_ship_receives_context_journal() {
 
 #[test]
 fn chain_stage_verify_and_protected_review_enforce_per_stage_candidate_hold() {
+    own_home!();
     let fx = ChainFixture::new();
     fx.add_exec_stage("ship-s1", "work", "complete", "clean", None);
     // Chain stage with `verify` -> protected `review` binds per-stage candidate hold.
@@ -1763,6 +1773,7 @@ fn write_two_triage_stages(fx: &ChainFixture, triage_b_ctx_path: &Path, selected
 
 #[test]
 fn chain_second_stage_triage_keeps_same_stage_intake_without_leaking_prior_stage_strategy() {
+    own_home!();
     let fx = ChainFixture::new();
     let triage_b_ctx_path = fx.path("stage_b_triage_context.json");
     let selected_marker = fx.path("stage_b_selected.txt");
@@ -1891,6 +1902,7 @@ fn setup_select_intake_chain(
 
 #[test]
 fn chain_select_seat_without_default_parks_instead_of_inheriting_prior_stage_strategy() {
+    own_home!();
     let fx = ChainFixture::new();
     let intake_marker = fx.path("b_intake_no_default.txt");
     let impl_marker = fx.path("b_impl_no_default.txt");
@@ -1923,6 +1935,7 @@ fn chain_select_seat_without_default_parks_instead_of_inheriting_prior_stage_str
 
 #[test]
 fn chain_select_seat_with_default_dispatches_default_and_matches_standalone() {
+    own_home!();
     let fx = ChainFixture::new();
     let chained_intake_marker = fx.path("b_intake_default.txt");
     let chained_ctx = fx.path("b_triage_ctx_default.json");

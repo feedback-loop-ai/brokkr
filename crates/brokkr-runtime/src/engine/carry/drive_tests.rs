@@ -1,11 +1,13 @@
 use super::fixture_tests::*;
 use super::*;
+use crate::engine::tests::own_engine;
 use crate::engine::{FencedCommandOutcome, MemberRetryOutcome};
 use brokkr_core::EventType;
 use serde_json::json;
 
 #[test]
 fn recovery_rebuilds_the_request_and_carries_only_journaled_verdicts() {
+    own_engine!();
     let (_dir, mut runtime) = parked(body(), false);
     retry_accepted(&mut runtime, &["b"]);
     runtime.drive_once().unwrap();
@@ -222,6 +224,7 @@ fn a_head_moved_after_acceptance_parks_at_the_drive_and_the_acceptance_stands() 
 
 #[test]
 fn an_old_journal_refuses_at_the_drive_and_empty_args_run_every_member() {
+    own_engine!();
     let (_dir, mut runtime) = parked_record(body(), false, |record| {
         for field in ["tree", "head", "settled_members"] {
             record.as_object_mut().unwrap().remove(field);
@@ -239,6 +242,7 @@ fn an_old_journal_refuses_at_the_drive_and_empty_args_run_every_member() {
 
 #[test]
 fn every_member_named_starts_a_fresh_panel_with_nothing_carried() {
+    own_engine!();
     let (_dir, mut runtime) = parked(body(), false);
     retry_accepted(&mut runtime, &["b", "a"]);
     drives_a_fresh_panel(&mut runtime);
@@ -290,6 +294,7 @@ fn plain_retry(runtime: &mut Engine) {
 
 #[test]
 fn a_plain_retry_starts_as_a_first_attempt_does_and_its_members_commit_as_today() {
+    own_engine!();
     let action = "git commit -q --allow-empty -m fresh-commit";
     let (_dir, mut runtime) = parked(moving_body(action, false), false);
     plain_retry(&mut runtime);
@@ -347,6 +352,7 @@ fn execute_retry(runtime: &mut Engine, name: &str) {
 
 #[test]
 fn sequence_tags_carry_into_the_chief_and_only_the_panel_stamps_its_own_terminal() {
+    own_engine!();
     for end_at_panel in [false, true] {
         let body = sequence(
             if end_at_panel { lost() } else { clean() },
@@ -450,6 +456,7 @@ fn moving_body(action: &str, gate: bool) -> SeatBody {
 
 #[test]
 fn a_fresh_members_commit_or_edit_cannot_publish_a_mixed_subject_aggregate() {
+    own_engine!();
     for (action, gate, moved_head) in [
         ("git commit -q --allow-empty -m fresh-commit", false, true),
         ("printf edited > base.txt", false, false),
@@ -524,6 +531,7 @@ fn a_fresh_members_commit_or_edit_cannot_publish_a_mixed_subject_aggregate() {
 
 #[test]
 fn bounded_chain_fallback_keeps_original_carry_and_reruns_every_named_member() {
+    own_engine!();
     let mut body = body();
     let SeatBody::Invocation(Invocation::Panel { members, .. }) = &mut body else {
         unreachable!()

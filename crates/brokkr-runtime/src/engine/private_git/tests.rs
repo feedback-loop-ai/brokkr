@@ -21,7 +21,7 @@ use crate::bundle::{HandsState, SiteFacts};
 use crate::engine::broker::admission::tests::{Coordinated, Host};
 use crate::engine::broker::observed;
 use crate::engine::sequence::SequenceAt;
-use crate::engine::tests::{bundle, driver_command, run_sequence, single_body};
+use crate::engine::tests::{bundle, driver_command, own_engine, run_sequence, single_body};
 use crate::engine::{DriverRun, Engine, Selection};
 use brokkr_core::realms::Boundary;
 
@@ -427,6 +427,7 @@ fn admit_fixture_work(engine: &mut Engine, ids: [&str; 3]) -> bool {
 
 #[test]
 fn engine_admits_parallel_slice1_sibling_worktrees_with_private_common_and_cleans_up_on_settle() {
+    own_engine!();
     let fx = LinkedFixture::new();
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
@@ -497,6 +498,7 @@ fn malformed_gitfile_engine(fx: &LinkedFixture, label: &str) -> (Engine, PathBuf
 
 #[test]
 fn engine_refuses_malformed_gitfile_before_starting_boxed_driver() {
+    own_engine!();
     let fx = LinkedFixture::new();
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
@@ -1496,6 +1498,7 @@ fn settled_engine_error_with_commits_keeps_the_reclaimed_store() {
 /// refuses `review:chore` (`gate == false`) via `Dispatch.gate` (0071 R3/R5).
 #[test]
 fn cased_select_seat_on_detached_head_admits_gate_case_and_refuses_work_case() {
+    own_engine!();
     let fx = LinkedFixture::new();
     git_ok(&fx.wt_a, &["checkout", "-q", "--detach", &fx.base_oid]);
     let db = fx.root.join("select-detached.db");

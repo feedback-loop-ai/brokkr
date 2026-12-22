@@ -183,6 +183,7 @@ fn an_admission_refusal_the_journal_refuses_ends_the_drive() {
 /// without, is no changed tree at the span's end.
 #[test]
 fn a_host_staged_entry_is_no_changed_tree_for_a_span_armed_before_admission() {
+    own_engine!();
     let fx = LinkedFixture::new();
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
@@ -289,6 +290,7 @@ fn an_unboxed_gate_that_changes_the_host_tree_beside_a_private_store_is_refused(
 /// branch is the span's moved `HEAD` though the private `HEAD` never moved.
 #[test]
 fn a_host_commit_is_a_moved_head_for_a_span_armed_before_admission() {
+    own_engine!();
     let fx = LinkedFixture::new();
     let host = Host::new();
     let _coord = Coordinated::at(host.home());

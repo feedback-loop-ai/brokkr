@@ -14,6 +14,7 @@ use brokkr_store::Store;
 use serde_json::{json, Value};
 
 use crate::chain_library::{self, write_json};
+use crate::in_own_home::own_home;
 
 struct JunctionFixture {
     root: tempfile::TempDir,
@@ -162,6 +163,7 @@ fn run_bundle(
 }
 
 fn drive_and_replay(engine: &mut Engine) -> (Status, Vec<brokkr_core::EventEnvelope>) {
+    crate::own_home::required();
     let state = engine.drive().unwrap().state;
     let events = engine.store.load(&engine.run_id).unwrap();
     let replayed = fold(&events).unwrap();
@@ -246,6 +248,7 @@ fn branch_run_repo() -> (tempfile::TempDir, PathBuf) {
 
 #[test]
 fn branching_junction_executes_stage_branches_and_must_analysis_outline() {
+    own_home!();
     let fx = setup_branch_fixture();
     let outline = router_outline(&["plan", "spec"]);
     let (_tmp, repo_dir) = branch_run_repo();
@@ -282,6 +285,7 @@ fn branching_junction_executes_stage_branches_and_must_analysis_outline() {
 
 #[test]
 fn branching_junction_handles_end_arm_and_hard_stop_without_junction_record() {
+    own_home!();
     let fx = setup_branch_fixture();
     let outline = router_outline(&["plan", "spec"]);
     let (_tmp, repo_dir) = branch_run_repo();
@@ -357,6 +361,7 @@ fn setup_diamond_fixture(router_result: &str) -> JunctionFixture {
 
 #[test]
 fn diamond_arm_crew_specialization_executes_both_crews_and_top_overrides() {
+    own_home!();
     let fx = setup_diamond_fixture("fast");
     let bundle = fx.compile("recipes/diamond", None).unwrap();
     let chain_rec: ChainManifestRecord =
@@ -406,6 +411,7 @@ fn diamond_arm_crew_specialization_executes_both_crews_and_top_overrides() {
 
 #[test]
 fn nested_junction_chain_and_replay_pin_compile_and_execute() {
+    own_home!();
     let fx = setup_diamond_fixture("deep");
     let dedup_dir = fx.path("recipes/dedup-r");
     std::fs::create_dir_all(dedup_dir.join("roles")).unwrap();
@@ -742,6 +748,7 @@ fn shared_arm_crew_dedups_and_mixed_default_linear_step_preserves_extra_endings(
 
 #[test]
 fn engine_owned_junction_input_refused_and_strategy_isolated_across_junction() {
+    own_home!();
     let fx = JunctionFixture::new();
     fx.hire_exec_agent("mid-rev", "clean", true);
     let spoof_dir = fx.path("recipes/spoof-r");
@@ -1067,6 +1074,7 @@ fn diamond_skip_edge_and_stage_crew_default_with_arm_override_compile_cleanly() 
 
 #[test]
 fn nested_junction_in_junction_blocked_path_preserves_both_selections() {
+    own_home!();
     let fx = setup_branch_fixture();
     fx.add_router_stage("router-r", "blocked", router_outline(&["plan", "spec"]));
     fx.add_leaf_stage(
@@ -1125,6 +1133,7 @@ fn nested_junction_in_junction_blocked_path_preserves_both_selections() {
 
 #[test]
 fn linear_outer_chain_preserves_nested_junction_rules_and_label() {
+    own_home!();
     let fx = setup_branch_fixture();
     fx.add_router_stage("router-r", "fast", router_outline(&["plan", "spec"]));
     fx.add_leaf_stage("prep-r", "prepare", leaf_outline(&[], &["brief"]));
@@ -1310,6 +1319,7 @@ fn add_hard_escalation_chain(fx: &JunctionFixture, chain_name: &str, router_reci
 
 #[test]
 fn hard_non_stop_junction_rule_records_selection_while_stop_does_not() {
+    own_home!();
     let fx = JunctionFixture::new();
     let mk_hard_router = |review_result: &str| {
         let dir = fx.path("recipes/hard-router");
@@ -1494,6 +1504,7 @@ fn init_rust_repo(dir: &Path) {
 
 #[test]
 fn hard_non_stop_junction_rule_enforces_verified_candidate_hold() {
+    own_home!();
     let fx = JunctionFixture::new();
     add_hard_escalation_chain(&fx, "verify-hard-junc", "verify-router");
     let tmp = tempfile::tempdir().unwrap();
@@ -1755,6 +1766,7 @@ fn write_cross_stage_consumer(fx: &JunctionFixture, review_result: &str) {
 
 #[test]
 fn working_seat_named_stop_and_cross_stage_verify_junction_enforce_candidate_hold() {
+    own_home!();
     let fx = JunctionFixture::new();
     let tmp = tempfile::tempdir().unwrap();
     let drift_script =

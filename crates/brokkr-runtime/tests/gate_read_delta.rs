@@ -12,6 +12,8 @@ use brokkr_store::Store;
 use brokkr_view::{AnalyticsHearth, AnalyticsRun, Query, Range};
 use serde_json::{json, Value};
 
+use crate::in_own_home::own_home;
+
 #[path = "support/gate_read_repo.rs"]
 mod repo_fixture;
 use repo_fixture::{canonical_tempdir, git, submodule_heads};
@@ -205,6 +207,7 @@ fn compile_bundle(root: &Path, bundle_dir: &Path) -> Result<Bundle, CompileError
 }
 
 fn start_and_drive(root: &Path, repo: &Path, bundle: Bundle, db: &str, feature: &str) -> Engine {
+    crate::own_home::required();
     let store = Store::open(&root.join(db)).unwrap();
     let mut engine = Engine::start(store, bundle, feature, Some(repo.to_path_buf())).unwrap();
     engine.drive().unwrap();
@@ -227,6 +230,7 @@ fn assert_full_read(visit: &Value, trigger: &str) {
 
 #[test]
 fn end_to_end_delta_reads_cover_full_delta_empty_protected_path_rebase_and_analytics() {
+    own_home!();
     let case = GateReadWorkspace::new();
 
     let review_log = case.log_dir.join("review_visits.jsonl");
@@ -412,6 +416,7 @@ fn verify_e2e_analytics(
 
 #[test]
 fn multi_stage_chain_scopes_prior_reviewed_head_per_stage_gate_phase() {
+    own_home!();
     let dir = canonical_tempdir();
     let repo = dir.path().join("repo");
     let root_dir = dir.path().join("recipes");
@@ -692,6 +697,7 @@ struct SeedDeltaFixture {
 
 impl SeedDeltaFixture {
     fn resume(&self, db_name: &str) -> Engine {
+        crate::own_home::required();
         let mut resumed_store = Store::open(&self._dir.path().join(db_name)).unwrap();
         resumed_store
             .import_run(
@@ -828,6 +834,7 @@ if n == 2:
 
 #[test]
 fn dispatch_refuses_stale_delta_when_head_moves_after_effect_requested() {
+    own_home!();
     let fx = seed_run_through_delta_request();
     let _ = std::fs::remove_dir_all(fx.repo.join(".forge/gate-reads"));
     std::fs::remove_file(&fx.review_log).unwrap();
@@ -866,6 +873,7 @@ fn dispatch_refuses_stale_delta_when_head_moves_after_effect_requested() {
 
 #[test]
 fn dispatch_fails_closed_when_gate_reads_path_is_regular_file() {
+    own_home!();
     let fx = seed_run_through_delta_request();
     let gate_reads = fx.repo.join(".forge/gate-reads");
     let _ = std::fs::remove_dir_all(&gate_reads);
@@ -891,6 +899,7 @@ fn dispatch_fails_closed_when_gate_reads_path_is_regular_file() {
 
 #[test]
 fn dirty_worktree_with_unchanged_head_triggers_full_worktree_dirty_end_to_end() {
+    own_home!();
     let case = GateReadWorkspace::new();
     std::fs::create_dir_all(case.repo.join("contracts")).unwrap();
     std::fs::write(case.repo.join("contracts/protected.json"), "{\"v\":1}\n").unwrap();
@@ -1045,6 +1054,7 @@ if n == 2:
 
 #[test]
 fn git_mv_out_of_contracts_triggers_full_delta_touches_end_to_end() {
+    own_home!();
     let visits = run_two_visit_gate_read(
         |repo| {
             std::fs::create_dir_all(repo.join("contracts")).unwrap();
@@ -1067,6 +1077,7 @@ fn git_mv_out_of_contracts_triggers_full_delta_touches_end_to_end() {
 
 #[test]
 fn spoofing_or_fast_forwarding_main_ref_never_hides_delta_end_to_end() {
+    own_home!();
     // (a) Moving refs/heads/main to E (touching contracts/x.json) must STILL trigger delta_touches.
     let visits_spoof = run_two_visit_gate_read(
         |_| {},
@@ -1101,6 +1112,7 @@ fn spoofing_or_fast_forwarding_main_ref_never_hides_delta_end_to_end() {
 
 #[test]
 fn literal_pathspec_names_over_100_files_and_rendered_prompt_end_to_end() {
+    own_home!();
     let visits_tricky = run_two_visit_gate_read(
         |_| {},
         None,
@@ -1200,6 +1212,7 @@ fn resume_seed_expect_indeterminate(fx: &SeedDeltaFixture, db_name: &str) -> Str
 
 #[test]
 fn prior_visit_dirty_worktree_forces_full_worktree_dirty_on_clean_return_visit() {
+    own_home!();
     let case = GateReadWorkspace::new();
 
     let review_log = case.log_dir.join("prior_dirty_visits.jsonl");
@@ -1255,6 +1268,7 @@ elif n == 3:
 
 #[test]
 fn oversized_diff_and_gitattributes_minus_diff_force_full_end_to_end() {
+    own_home!();
     // (a) Diff > 256 KiB triggers full(delta_bytes_gt) instead of truncated delta.
     let visits_big = run_two_visit_gate_read(
         |_| {},
@@ -1285,6 +1299,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_end_to_end() {
 
 #[test]
 fn assume_unchanged_and_submodule_gitlink_enforced_end_to_end() {
+    own_home!();
     // (a) assume-unchanged hides edit from `git status`, but visit 2 forces full(worktree_dirty).
     let visits_assumed = run_two_visit_gate_read(
         |_| {},
@@ -1331,6 +1346,7 @@ fn assume_unchanged_and_submodule_gitlink_enforced_end_to_end() {
 /// glob names still reads whole, because no patch carries a submodule's text.
 #[test]
 fn gitlink_change_outside_delta_touches_forces_full_delta_incomplete_end_to_end() {
+    own_home!();
     let sub_dir = canonical_tempdir();
     let sub = sub_dir.path();
     git(sub, &["init", "-q"]);
@@ -1361,6 +1377,7 @@ fn gitlink_change_outside_delta_touches_forces_full_delta_incomplete_end_to_end(
 
 #[test]
 fn dispatch_refuses_dirty_worktree_and_symlink_patch_path_on_resume() {
+    own_home!();
     // (a) Dirtying the worktree between effect/requested and resume fails closed with WorktreeDirty.
     let fx_dirty = seed_run_through_delta_request();
     let _ = std::fs::remove_dir_all(fx_dirty.repo.join(".forge/gate-reads"));
@@ -1445,6 +1462,7 @@ fn write_seq_snapshot_bundle(
 
 #[test]
 fn all_gate_sequence_and_snapshot_verify_deliver_delta_end_to_end() {
+    own_home!();
     let case = GateReadWorkspace::new();
 
     let seq_log = case.log_dir.join("seq_visits.jsonl");
@@ -1489,6 +1507,7 @@ if n == 2:
 
 #[test]
 fn deduplicated_gate_retry_publishes_fresh_delta_without_overwriting_prior_patch() {
+    own_home!();
     use brokkr_runtime::engine::{
         apply_fenced_operator_command, CommandWord, FencedCommand, FencedCommandOutcome,
     };
@@ -1565,6 +1584,7 @@ fn deduplicated_gate_retry_publishes_fresh_delta_without_overwriting_prior_patch
 
 #[test]
 fn a_clean_prior_with_no_findings_reads_whole_on_return() {
+    own_home!();
     let case = GateReadWorkspace::new();
     let review_log = case.log_dir.join("clean_prior.jsonl");
     let review_driver = case.bundle_dir.join("clean_prior.py");
@@ -1647,6 +1667,7 @@ fn a_typed_security_agent_refuses_delta_and_an_overlay_cannot_clear_it() {
 
 #[test]
 fn hunk_carry_translates_and_survives_until_a_read_covers_it() {
+    own_home!();
     let case = GateReadWorkspace::new();
     let path = "src/app.rs";
     let lines = (1..=50)
@@ -1729,6 +1750,7 @@ fn assert_hunk_carry(engine: &Engine, log: &Path) {
 
 #[test]
 fn non_adopting_gate_keeps_the_legacy_request_and_verdict_bytes() {
+    own_home!();
     let case = GateReadWorkspace::new();
     let review = case.bundle_dir.join("whole.py");
     write_python_driver(&review, "succeeded('clean', 'whole')");
@@ -1780,6 +1802,7 @@ fn non_adopting_gate_keeps_the_legacy_request_and_verdict_bytes() {
 
 #[test]
 fn opted_sequence_refuses_understated_findings_before_the_next_gate() {
+    own_home!();
     let case = GateReadWorkspace::new();
     let log = case.log_dir.join("understated.jsonl");
     let step = case.bundle_dir.join("step.py");

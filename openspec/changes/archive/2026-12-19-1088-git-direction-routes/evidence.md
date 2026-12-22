@@ -3321,3 +3321,58 @@ and without this repair; it passed in the verify run. The rest of
 `engine::cooldown` passes: 324 tests, three runs at 128 threads.
 
 Pending: the full workspace suite, which the verify seat runs next.
+
+## Second returned verify repair (round 10)
+
+The verify run at `f0e068fb4e` failed seven tests of `brokkr-runtime`'s `it`
+binary, six in `gate_read_delta` and one in `chains`. The one with a printed
+reason failed with `admission did not complete before its startup deadline`. The
+cause is the shared attempt registry named above. Earlier repairs moved one
+failing group at a time, and the failure then showed in the next.
+
+This time the affected tests were counted. A temporary panic in
+`Engine::drive`, for any process without a HOME of its own, named every test of
+the engine-driving modules of `it` that drives an engine in the shared process.
+A second one in `Engine::admit` did the same for the focused library groups.
+Both were removed.
+
+- **`it`.** The 70 tests found in `approval_gate`, `chains`, `gate_read_delta`,
+  `journal_ports_parity` and `junctions` now run through the existing
+  `own_home::in_own_home`, by the new `own_home!` in
+  `tests/support/in_own_home.rs`. Their shared drive helpers call
+  `own_home::required`, as that module already asked.
+- **Library.** The 13 tests that admit an attempt in `carry::drive_tests`,
+  `private_git::tests` and `tests::entry` now run through `own_engine!`. These
+  are the groups the first round 10 section left failing at 128 threads.
+
+Only tests changed. No assertion, deadline or production code moved.
+
+| Run at 128 threads | Before | After |
+|---|---|---|
+| the whole `it` binary | 60 failed, stopped at 1700 s before its summary (load about 230) | 369 passed, 1 failed, 1109 s (load 57 rising to 228) |
+| its five changed modules | 59 of those failures, about 200 s each | 142 passed in 56 s (load 381) |
+| the focused library groups, two runs each at a load near 110 | 9 and 8 of 314 failed | 0 and 0 failed |
+
+The one failure after, which is also the 60th before, is
+`sweep_discovers_and_reaps_dead_boxed_sessions_for_dispatched_runs`. The seat
+box's umask of 0002 makes its temporary directory group-writable. It passes
+under `umask 022`, and it was not among the verify run's failures. The whole-binary run was taken before
+`own_home!` moved from `tests/it.rs` to its own file, which a layering test
+requires. The five modules passed again after the move (142 passed), and so did
+the focused `brokkr-cli` gates (113 passed, 1 ignored).
+
+Compiling mutations, each restored:
+
+| Mutation | Failing tests |
+|---|---|
+| `own_home!` runs the body in the shared process | 52 of the 70 failed and the run printed the refusal of `own_home::required`; the other 18 passed, as tests outside those helpers can |
+| a delta over a protected path names another trigger | `git_mv_out_of_contracts_triggers_full_delta_touches_end_to_end` and three other `gate_read_delta` tests |
+| no default case without a strategy | `chain_select_seat_with_default_dispatches_default_and_matches_standalone` |
+| a moved subject still joins | `a_fresh_members_commit_or_edit_cannot_publish_a_mixed_subject_aggregate` |
+| one approval meets any quorum | `ship_approval_gate_enforces_quorum_commit_mutation_and_single_use` and two other `approval_gate` tests |
+| an admitted attempt is not dispatched | 12 of the 13 library tests; 10 `junctions` and 16 `journal_ports_parity` tests |
+
+Pending: the full workspace suite, which the verify seat runs next. More than a
+hundred other library tests still admit an attempt in the shared process, in
+`dispatch::deadline_tests`, `notice_tests`, `kinds_tests`, `effect_replay` and
+`seat_tree` among others. They passed in the verify run and were left alone.

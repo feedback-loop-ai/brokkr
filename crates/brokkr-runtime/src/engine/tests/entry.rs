@@ -886,6 +886,7 @@ fn load_verify_change_openspec_dialect(root: &Path) -> crate::dialect::Dialect {
 
 #[test]
 fn end_to_end_chain_with_dialect_stage_expands_change_sets_has_change_and_passes_verify() {
+    own_engine!();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     for sub in ["agents/charters", "adapters", "recipes"] {
