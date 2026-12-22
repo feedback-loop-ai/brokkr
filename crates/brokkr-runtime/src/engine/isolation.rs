@@ -57,7 +57,7 @@ pub fn serving_inputs(
     class: Option<SeatClass>,
     boundary: Boundary,
 ) -> Result<SealedServing, String> {
-    serving_with(link, facts, class, boundary, &[]).map_err(|unsealed| unsealed.to_string())
+    serving_with(link, facts, class, boundary, &[], None).map_err(|unsealed| unsealed.to_string())
 }
 
 /// The serving inputs `spawn` is sealed with at the site `facts` describe
@@ -70,10 +70,10 @@ pub(super) fn served(
     (link, facts): (Option<&Candidate>, Option<&SiteFacts>),
     boundary: Boundary,
     worktree: (&Executable, &Path, &Path, Option<&Sealed>),
-    provisioned: &[SealedBroker],
+    (provisioned, hands): (&[SealedBroker], Option<&brokkr_hands::hands::HandsSpec>),
     container: &crate::container::ContainerState,
 ) -> Result<SealedServing, Unsealed> {
-    let serving = serving_with(link, facts, spawn.class, boundary, provisioned)?;
+    let serving = serving_with(link, facts, spawn.class, boundary, provisioned, hands)?;
     beside(spawn, &serving, worktree, provisioned, container)?;
     Ok(serving)
 }
@@ -103,13 +103,15 @@ fn fence() -> SealedFence {
 }
 
 /// [`serving_inputs`] with the brokers the attempt's provisioning sealed
-/// for this site, `provisioned` (U7d2).
+/// for this site, `provisioned` (U7d2), and the runtime hands (when widened
+/// with runtime-only binds such as an external `results/` directory).
 fn serving_with(
     link: Option<&Candidate>,
     facts: Option<&SiteFacts>,
     class: Option<SeatClass>,
     boundary: Boundary,
     provisioned: &[SealedBroker],
+    hands: Option<&brokkr_hands::hands::HandsSpec>,
 ) -> Result<SealedServing, Unsealed> {
     let stands = facts
         .filter(|facts| matches!(facts.hands, HandsState::Hands(_)))
@@ -121,6 +123,10 @@ fn serving_with(
         pins,
         spec,
     } = carried.ok_or(Unsealed::Uncarried)?;
+    let spec = match (spec, hands) {
+        (Some(_), Some(runtime)) => Some(runtime.clone()),
+        (other, _) => other,
+    };
     let boundary = match class {
         Some(SeatClass::Gate) => dialect.boundary.gate,
         Some(SeatClass::Work) => dialect.boundary.work,

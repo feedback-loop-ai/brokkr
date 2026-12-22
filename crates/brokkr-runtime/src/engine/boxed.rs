@@ -26,37 +26,85 @@ pub(crate) fn artifact_root(run_local: &Path) -> PathBuf {
     std::path::absolute(&root).unwrap_or(root)
 }
 
+/// Canonicalize `path`, or its deepest existing ancestor plus the remaining
+/// uncreated tail, so symlinked roots (e.g. `/tmp` -> `/private/tmp`) compare
+/// consistently against a canonical workdir even before `results/` is created.
+fn canonicalize_with_tail(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut base = path;
+    let mut tail = Vec::new();
+    while !base.exists() {
+        let Some(name) = base.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = base.parent() else {
+            break;
+        };
+        base = parent;
+    }
+    let mut resolved = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    resolved
+}
+
 impl super::Engine {
     /// The hands a single seat's box is built from, and every seat's reach
-    /// is reserved by: its site's own, and under `ship` the journal's
-    /// directory read-only where the journal lies outside the worktree.
-    /// Moved here from `engine.rs`, frozen at its baseline, by U8a2c.
+    /// is reserved by: its site's own, the external results directory
+    /// read-write when the run's results lie outside the worktree (e.g.
+    /// dispatched runs with external per-run state), and under `ship` the
+    /// journal's directory read-only where the journal lies outside the
+    /// worktree. Moved here from `engine.rs`, frozen at its baseline, by U8a2c.
     pub(super) fn runtime_hands(&self, seat_name: &str) -> Option<HandsSpec> {
         let mut spec = self.hands_for(seat_name)?;
+        let workdir_raw = self.workdir();
+        let workdir = std::fs::canonicalize(&workdir_raw).unwrap_or_else(|_| workdir_raw.clone());
+        let result_paths = self.result_paths(&workdir_raw);
+        let results = result_paths.dir();
+        let results_canon = canonicalize_with_tail(results);
+        if !results_canon.starts_with(&workdir) {
+            let target = results.to_string_lossy().into_owned();
+            if !spec
+                .binds
+                .iter()
+                .any(|bind| bind.path == target && bind.mode == brokkr_hands::hands::BindMode::Rw)
+            {
+                spec.binds.push(brokkr_hands::hands::Bind {
+                    path: target,
+                    mode: brokkr_hands::hands::BindMode::Rw,
+                    mask: Vec::new(),
+                });
+            }
+        }
         let phase = seat_name
             .split_once(':')
             .map_or(seat_name, |(phase, _)| phase);
-        if self
-            .bundle
-            .chain_state
-            .index
-            .is_office(phase, crate::phase_name::SHIP)
-        {
-            if let Some(path) = self.store.local_path() {
-                let workdir =
-                    std::fs::canonicalize(self.workdir()).unwrap_or_else(|_| self.workdir());
-                let journal = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-                if !journal.starts_with(&workdir) {
-                    let parent = journal.parent().unwrap_or(&journal);
-                    spec.binds.push(brokkr_hands::hands::Bind {
-                        path: parent.to_string_lossy().into_owned(),
-                        mode: brokkr_hands::hands::BindMode::Ro,
-                        mask: Vec::new(),
-                    });
-                }
+        if let Some(journal) = self.ship_journal_path(phase) {
+            if !journal.starts_with(&workdir) {
+                let parent = journal.parent().unwrap_or(&journal);
+                spec.binds.push(brokkr_hands::hands::Bind {
+                    path: parent.to_string_lossy().into_owned(),
+                    mode: brokkr_hands::hands::BindMode::Ro,
+                    mask: Vec::new(),
+                });
             }
         }
         Some(spec)
+    }
+
+    /// Canonical local journal path for a `ship` office phase, if any.
+    pub(super) fn ship_journal_path(&self, phase: &str) -> Option<PathBuf> {
+        self.bundle
+            .chain_state
+            .index
+            .is_office(phase, crate::phase_name::SHIP)
+            .then(|| self.store.local_path())
+            .flatten()
+            .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
     }
 
     /// The secrets store as the operator configured it, the CLI override or
