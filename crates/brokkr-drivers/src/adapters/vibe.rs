@@ -110,6 +110,7 @@ pub(crate) fn invoke(
         )?;
     }
     ctx.secrets.verify_staged().map_err(TurnError::Staged)?;
+    plan.sync_refreshed_oidc();
     outcome
 }
 

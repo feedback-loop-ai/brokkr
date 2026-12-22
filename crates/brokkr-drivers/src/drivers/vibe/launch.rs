@@ -124,6 +124,7 @@ pub(crate) struct Plan {
     kept: Option<KeptStore>,
     poisoned_marker: MarkerState,
     credential: Credential,
+    oidc_initial_digest: Option<[u8; 32]>,
     boxed_hands: Option<BoxedHands>,
     turn: StageDir,
     pub(crate) seen_turns: Vec<String>,
@@ -216,6 +217,7 @@ impl Plan {
         let qualify = standing.is_ok();
         let choice = choose_session(ctx, durable.as_ref(), &workdir, turn.path(), standing)?;
         let watched = stage::apply(&choice.vibe_home, &credential, boxed_hands.as_ref())?;
+        let oidc_initial_digest = watched.as_ref().map(|item| item.digest);
         watch_oidc(ctx, watched);
         let env = stage::environment(turn.path(), &choice.vibe_home, &credential);
         let argv = build_argv(&ArgvSpec {
@@ -247,6 +249,7 @@ impl Plan {
             kept: choice.kept,
             poisoned_marker: MarkerState::Clean,
             credential,
+            oidc_initial_digest,
             boxed_hands,
             turn,
             seen_turns: choice.turn_ids,
@@ -257,6 +260,18 @@ impl Plan {
             }
         }
         Ok(plan)
+    }
+
+    /// Write a validated, rotated OIDC credential back to the operator's
+    /// `~/.vibe/oidc_tokens.json` via compare-and-swap under Vibe's refresh
+    /// lock so single-use OAuth 2.1 refresh-token rotation does not log out
+    /// subsequent seats.
+    pub(crate) fn sync_refreshed_oidc(&self) {
+        if let (Credential::Oidc { source }, Some(initial_digest)) =
+            (&self.credential, self.oidc_initial_digest)
+        {
+            super::oidc_sync::sync_refreshed_oidc(source, &self.vibe_home, initial_digest);
+        }
     }
 
     fn persist_identity(&self) -> Result<(), Error> {
@@ -321,6 +336,7 @@ impl Plan {
         self.env
             .insert("VIBE_HOME".into(), self.vibe_home.as_os_str().to_owned());
         let watched = stage::apply(&self.vibe_home, &self.credential, self.boxed_hands.as_ref())?;
+        self.oidc_initial_digest = watched.as_ref().map(|item| item.digest);
         watch_oidc(ctx, watched);
         self.persist_identity()?;
         let prompt = self.turn.path().join("prompt");
