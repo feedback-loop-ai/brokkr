@@ -234,7 +234,7 @@ pub(super) fn mcp_separator(rest: &str) -> Option<Range<usize>> {
 }
 
 /// A raw session id is only compared. Its spelling never reaches the wire.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Ident(String);
 
 impl Ident {

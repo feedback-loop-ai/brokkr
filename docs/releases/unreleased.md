@@ -80,7 +80,24 @@ Changes merged since v0.20.0 that the next release's notes carry.
   1.2.1 resume shapes for unboxed and boxed work seats ([the 1.2.1
   record](../evidence/adapters/qoder-cli-1-2.md)).
 
+- **Qoder CLI credits, context use and quota** (#1266, #1267). A Qoder seat
+  now journals the credits each turn was billed, the session's total and
+  each model's share, its billed requests, and the share of the context
+  window in use, under the new `seat-record/v10` contract. `brokkr stats
+  costs` and `brokkr runs compare` print them per seat, per model and for
+  the run. An account whose allowance is exhausted is refused as
+  `quota_exhausted` in the rate-limit class, where it used to end as an
+  unexplained exit 1. Qoder CLI 1.2.1 reports every token count and dollar
+  figure as 0, so both stay `not reported` ([the
+  record](../evidence/adapters/qoder-cli-1-2.md)).
+
 ## Changed
+
+- **`brokkr stats costs` and `brokkr runs compare` print `not reported` for
+  a figure nobody reported.** A seat's `cost_usd`, `input_tokens` and
+  `output_tokens`, a run's `total_cost_usd` and the comparison's
+  `cost_delta_usd` used to print `0.0` or be left out. A script that reads
+  one of them as a number must now also accept that string.
 
 ## Fixed
 

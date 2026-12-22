@@ -4,11 +4,15 @@ pub use brokkr_view::LateEvent
 pub use brokkr_view::LateRange
 pub use brokkr_view::LateTail
 pub use brokkr_view::RuleSeverity
+pub use brokkr_view::RunCredits
 pub use brokkr_view::SeatCost
 pub use brokkr_view::Severity
 pub use brokkr_view::TokenUsage
 pub use brokkr_view::Transcript
+pub use brokkr_view::priced
+pub use brokkr_view::reported
 pub use brokkr_view::reported_cost
+pub use brokkr_view::run_credits
 pub use brokkr_view::seat_costs
 pub mod brokkr_view::capability_calls
 pub enum brokkr_view::capability_calls::CallState

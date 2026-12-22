@@ -71,7 +71,8 @@ fn an_effect_asked_again_is_counted_whole_under_the_last_seat_named() {
     assert_eq!(
         serde_json::to_value(&seats).unwrap(),
         json!({"last": {"attempts": 2, "turns": 4, "cost_usd": 1.0, "model": "not reported",
-                        "boundary": "not recorded", "effort": "not reported"}})
+                        "boundary": "not recorded", "effort": "not reported",
+                        "input_tokens": "not reported", "output_tokens": "not reported"}})
     );
     assert_eq!(total, 1.0);
     assert_eq!((seats, total), seat_costs(&events));
@@ -101,9 +102,10 @@ fn turns_past_the_largest_count_saturate_where_the_writer_folds_them() {
     let (seats, total) = costs(&[read]);
     assert_eq!(
         serde_json::to_value(&seats).unwrap(),
-        json!({"implement": {"attempts": 1, "turns": u64::MAX, "cost_usd": 0.0,
-                             "model": "not reported", "boundary": "not recorded",
-                             "effort": "not reported"}})
+        json!({"implement": {"attempts": 1, "turns": u64::MAX,
+                             "cost_usd": "not reported", "input_tokens": "not reported",
+                             "output_tokens": "not reported", "model": "not reported",
+                             "boundary": "not recorded", "effort": "not reported"}})
     );
     assert_eq!((seats, total), seat_costs(&events));
 }

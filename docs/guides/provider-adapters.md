@@ -623,18 +623,37 @@ delivered nothing. Decision 0075's
 [2026-11-21 addendum](../decisions/0075-harness-onboarding-in-a-day.md#addendum--2026-11-21-operator-ruled-a-provisional-harnesss-stream-confirms-its-served-model)
 rules these semantics.
 
-**Cost.** Qoder bills in credits. It reports `total_cost_usd` as 0 and
-every token count as 0, so the seat's cost and tokens read "not
-reported", never 0. The credits are not journaled: the session-finished
-step is a seat-record checkpoint, and that contract has no field for
-them. Pricing credits is LaneTally's job.
+**Cost.** Qoder bills in credits, and the seat's record keeps them as
+credits: Brokkr never converts one to dollars. Each turn's checkpoint
+carries its own request's `credits`, `original_credits` before any
+discount, `billed_requests` and `context_usage_ratio`, the share of the
+context window in use. The session's record carries `total_credits`, the
+number of `billed_requests`, the last `context_usage_ratio`, and each
+model's credits under Qoder's internal code, such as `fast` or
+`qmodel_latest`. A rejoined session's total is the sum of its own turns.
+What Qoder's `total_credits` covers after `--resume` is not measured, so
+the driver does not read it there. `brokkr stats costs` and `brokkr runs
+compare` print credits per seat, per model and for the run. Pricing
+credits is LaneTally's job.
+
+**Tokens are unreported.** Qoder CLI 1.2.1 writes every token count, the
+context window's size and `total_cost_usd` as 0 on all four of its
+surfaces: the JSON stream, the session file, the run logs and the session
+telemetry ([the
+record](../evidence/adapters/qoder-cli-1-2.md#tokens-and-dollars-are-unreported)).
+So a seat's tokens and dollars read "not reported", never 0.
 
 **Refusals.** A signed-out CLI exits 1 with "Not logged in". The seat is
 refused, and the refusal says to run `qodercli login`, or to set
 `QODER_PERSONAL_ACCESS_TOKEN` under a private `QODER_CONFIG_DIR`. An
 option the CLI rejects, such as a bad effort, crashes it with "unexpected
 critical error", and the seat is refused in fixed words: "Qoder exited
-<code> on an option it refuses". No refusal or error of the driver's
+<code> on an option it refuses". An
+account with no credits left is refused as `quota_exhausted`, in the
+rate-limit class, so the provider is held as at any limit. The driver
+knows it by `error_code` 112, or by HTTP 403 with a `pricingUrl`. If the
+credits run out after the seat's first turn, the failed attempt's error
+says so. No refusal or error of the driver's
 quotes Qoder's stderr. The driver matches each line in the raw stderr
 and with its escape sequences stripped, neither one masked. Qoder's stderr
 is still recorded as evidence, stripped and then masked.

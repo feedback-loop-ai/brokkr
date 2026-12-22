@@ -8,15 +8,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
 mod attempts;
+mod billing;
 mod model_fold;
 
 pub(crate) use attempts::AttemptState;
+pub(crate) use billing::{Billing, Context};
 pub(crate) use model_fold::ModelFold;
 #[cfg(test)]
 use tests::TestCounter;
@@ -35,13 +37,14 @@ const USAGE_KEYS: [&str; 7] = [
     "reasoning_output_tokens",
 ];
 
-/// Each counter prints under its [`USAGE_KEYS`] name, and only when a
-/// record reported it.
+/// Each counter prints under its [`USAGE_KEYS`] name. The input and output
+/// totals print [`NOT_REPORTED`] where no record reported one, and each other
+/// counter prints only when a record reported it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Usage {
-    #[serde(rename = "input_tokens", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "input_tokens", serialize_with = "reported")]
     pub(crate) input: Option<u64>,
-    #[serde(rename = "output_tokens", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "output_tokens", serialize_with = "reported")]
     pub(crate) output: Option<u64>,
     #[serde(rename = "cache_read_tokens", skip_serializing_if = "Option::is_none")]
     pub(crate) cache_read: Option<u64>,
@@ -144,6 +147,28 @@ impl Usage {
     }
 }
 
+/// Decision 0031's sentinel: what a readout prints of a figure no record
+/// reported. An unknown is never a zero.
+const NOT_REPORTED: &str = "not reported";
+
+/// `figure` as a readout prints it: its value, or [`NOT_REPORTED`].
+pub fn reported<T: Serialize, S: Serializer>(
+    figure: &Option<T>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match figure {
+        Some(figure) => figure.serialize(serializer),
+        None => serializer.serialize_str(NOT_REPORTED),
+    }
+}
+
+/// The dollars `sum` holds, or `None` where no record priced anything: every
+/// seat-record contract refuses a `total_cost_usd` of zero, so a sum of zero
+/// is the sum of no report.
+pub fn priced(sum: f64) -> Option<f64> {
+    (sum != 0.0).then_some(sum)
+}
+
 /// A cost, the same by its bits alone: a result reporting -0.0 where an
 /// effect's records priced nothing replaces the 0.0 it equals as a float,
 /// so the row that keeps it is not the row it was.
@@ -157,7 +182,7 @@ impl PartialEq for Cost {
     }
 }
 
-/// Per-model token and cost breakdown reported on a finishing checkpoint or result.
+/// Per-model token, cost and credit breakdown reported on a finishing checkpoint or result.
 #[derive(Debug, Default, PartialEq, Serialize)]
 #[cfg_attr(not(test), derive(Clone))]
 pub(crate) struct ModelUsage {
@@ -173,6 +198,8 @@ pub(crate) struct ModelUsage {
     pub(crate) reasoning_output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cost_usd: Option<Cost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) credits: Option<Cost>,
     #[cfg(test)]
     #[serde(skip)]
     pub(super) clones: TestCounter,
@@ -189,6 +216,7 @@ impl Clone for ModelUsage {
             cache_write_tokens: self.cache_write_tokens,
             reasoning_output_tokens: self.reasoning_output_tokens,
             cost_usd: self.cost_usd,
+            credits: self.credits,
             clones: self.clones.clone(),
         }
     }
@@ -220,6 +248,16 @@ impl ModelUsage {
                 None => cost,
             });
         }
+        billing::add_credits(&mut self.credits, other.credits);
+    }
+
+    /// Drop a sum past the largest finite figure, which no readout can
+    /// print, and say whether anything is left.
+    fn keep_finite(&mut self) -> bool {
+        for figure in [&mut self.cost_usd, &mut self.credits] {
+            *figure = figure.filter(|figure| figure.0.is_finite());
+        }
+        !self.is_empty()
     }
 }
 
@@ -246,6 +284,7 @@ fn read_model_usage(record: &Value) -> BTreeMap<String, ModelUsage> {
                 .and_then(Value::as_f64)
                 .filter(|c| *c >= 0.0)
                 .map(Cost),
+            credits: billing::positive(entry, "credits"),
             #[cfg(test)]
             clones: TestCounter::default(),
         };
@@ -288,6 +327,8 @@ pub(crate) struct EffectAccounting {
     pub(crate) turns_usage: Usage,
     pub(crate) finishing_usage: Usage,
     pub(crate) model_usage: ModelFold,
+    pub(crate) billing: Billing,
+    pub(crate) context: Context,
 }
 
 /// The word a record carries beside its model, if it names one: a
@@ -310,9 +351,11 @@ impl EffectAccounting {
                 attempt.start_attempt(attempt_id, event);
             }
             EventType::EffectCheckpointed => {
+                self.add_context(event.seq, &payload["checkpoint"]);
                 self.add_checkpoint(attempt_id, &payload["checkpoint"], attempt);
             }
             EventType::EffectSucceeded => {
+                self.add_context(event.seq, &payload["result"]);
                 self.add_result(
                     attempt_id,
                     field(payload, "step"),
@@ -347,6 +390,12 @@ impl EffectAccounting {
         if let Some(effort) = record.get("effort").and_then(Value::as_str) {
             self.efforts.insert(effort.to_string());
         }
+    }
+
+    /// The latest context usage ratio a record reported stands.
+    fn add_context(&mut self, seq: u64, record: &Value) {
+        let ratio = billing::positive(record, "context_usage_ratio");
+        self.context = billing::later(self.context, ratio.map(|ratio| (seq, ratio)));
     }
 
     fn add_checkpoint(
@@ -387,6 +436,7 @@ impl EffectAccounting {
             }
         }
         self.add_claims(checkpoint);
+        attempt.bill_checkpoint((idx, &member), checkpoint, self);
         let step = checkpoint.get("step").and_then(Value::as_str);
         let mut changed = if is_finishing_step(step) {
             attempt.clear_earlier_finishing(&member, idx, sited, &mut self.model_usage)
@@ -410,6 +460,7 @@ impl EffectAccounting {
     ) {
         self.add_claims(result);
         let (idx, sited) = attempt.opening_for(attempt_id, step);
+        attempt.bill_result((idx, step), result, self);
         let member_name = step.map(str::to_string);
         let bucket = attempt.bucket_at_mut(idx);
         let member_key = (member_name.clone(), sited);
@@ -498,6 +549,8 @@ struct SeatAccounting {
     boundaries: BTreeSet<String>,
     usage: Usage,
     model_usage: BTreeMap<String, ModelUsage>,
+    billing: Billing,
+    context: Context,
 }
 
 impl SeatAccounting {
@@ -514,6 +567,8 @@ impl SeatAccounting {
             &effect.finishing_usage
         });
         merge_model_usage(&mut self.model_usage, effect.model_usage.total().as_ref());
+        self.billing.merge(effect.billing);
+        self.context = billing::later(self.context, effect.context);
     }
 }
 
@@ -548,7 +603,19 @@ fn reduce(mut values: BTreeSet<String>, none: &str) -> String {
 pub struct SeatCost {
     attempts: u64,
     turns: u64,
-    cost_usd: Cost,
+    // Dollars, where a record priced any: a harness that reports none
+    // spent an unknown amount, never 0.
+    #[serde(serialize_with = "reported")]
+    cost_usd: Option<Cost>,
+    // The harness's own billing unit beside its dollars, never converted
+    // (decision 0179), and only where a record reported it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credits: Option<Cost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    billed_requests: Option<u64>,
+    /// The last share of the context window a record reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_usage_ratio: Option<Cost>,
     // `model` is the provider's claim, not proof (decision
     // 0035 ruling 2); `boundary` beside it is the plain word
     // its hands stood behind (decision 0046 ruling 3);
@@ -571,16 +638,17 @@ impl SeatCost {
             &mut accounting.usage.cache_write_5m,
             &mut accounting.usage.cache_write_1h,
         );
-        accounting.model_usage.retain(|_, usage| {
-            if usage.cost_usd.is_some_and(|c| !c.0.is_finite()) {
-                usage.cost_usd = None;
-            }
-            !usage.is_empty()
-        });
+        accounting
+            .model_usage
+            .retain(|_, usage| usage.keep_finite());
+        let billing = accounting.billing;
         SeatCost {
             attempts: accounting.attempts,
             turns: accounting.turns,
-            cost_usd: Cost(accounting.cost),
+            cost_usd: priced(accounting.cost).map(Cost),
+            credits: billing.credits.filter(|credits| credits.0.is_finite()),
+            billed_requests: billing.billed_requests,
+            context_usage_ratio: accounting.context.map(|(_, ratio)| ratio),
             model: reduce(accounting.models, "not reported"),
             boundary: reduce(accounting.boundaries, "not recorded"),
             effort: reduce(accounting.efforts, "not reported"),
@@ -620,6 +688,31 @@ pub fn seat_costs(events: &[EventEnvelope]) -> (BTreeMap<String, SeatCost>, f64)
             .values()
             .map(|(seat, accounting, _)| (seat.as_str(), accounting)),
     )
+}
+
+/// The credits a run spent: over its seats, and by the model the harness
+/// billed them to, under the harness's own name for it. Empty where no
+/// record reported any.
+#[derive(Debug, Default, PartialEq)]
+pub struct RunCredits {
+    pub total: Option<f64>,
+    pub by_model: BTreeMap<String, f64>,
+}
+
+/// The [`RunCredits`] of a run's `seats`, summed in seat order.
+pub fn run_credits(seats: &BTreeMap<String, SeatCost>) -> RunCredits {
+    let mut run = RunCredits::default();
+    for seat in seats.values() {
+        if let Some(Cost(credits)) = seat.credits {
+            *run.total.get_or_insert(0.0) += credits;
+        }
+        for (model, usage) in &seat.model_usage {
+            if let Some(Cost(credits)) = usage.credits {
+                *run.by_model.entry(model.clone()).or_default() += credits;
+            }
+        }
+    }
+    run
 }
 
 #[cfg(test)]

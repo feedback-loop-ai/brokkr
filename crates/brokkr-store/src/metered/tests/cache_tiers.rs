@@ -424,8 +424,8 @@ fn legacy_float_usage_checkpoint_falls_back_to_result_through_sqlite_reload() {
         let (from_rows, _) = row_costs(&rows);
         assert_eq!(from_journal, from_rows, "{run_id} ({label})");
         let seat_json = serde_json::to_value(&from_rows["implement"]).unwrap();
-        assert!(
-            seat_json.get("input_tokens").is_none(),
+        assert_eq!(
+            seat_json["input_tokens"], "not reported",
             "{run_id} ({label})"
         );
         assert_eq!(seat_json["output_tokens"], 7, "{run_id} ({label})");

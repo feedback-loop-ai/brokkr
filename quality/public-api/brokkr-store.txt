@@ -1369,6 +1369,7 @@ pub brokkr_store::SeatRead::Current(alloc::vec::Vec<T>, core::option::Option<u64
 pub brokkr_store::SeatRead::Kept
 pub enum brokkr_store::SeatRecordVersion
 pub brokkr_store::SeatRecordVersion::V1
+pub brokkr_store::SeatRecordVersion::V10
 pub brokkr_store::SeatRecordVersion::V2
 pub brokkr_store::SeatRecordVersion::V3
 pub brokkr_store::SeatRecordVersion::V4

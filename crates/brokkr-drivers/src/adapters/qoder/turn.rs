@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use super::{kept::KeptRun, KeptError, KeptTurn, LateKind, Launch, QoderFold, Stop};
+use super::{kept::KeptRun, quota, KeptError, KeptTurn, LateKind, Launch, QoderFold, Stop};
 use crate::adapters::escapes::plain_evidence;
 use crate::adapters::spawn::FedChild;
 use crate::adapters::stream_turn::{turn_read, Line, Observed, Turn};
@@ -33,6 +33,8 @@ pub(crate) enum TurnError {
     ModelMismatch(String),
     #[error("{0}")]
     Exit42(String),
+    #[error("{}", quota::EXHAUSTED)]
+    QuotaExhausted,
     #[error("{0}")]
     LateOther(String),
 }
@@ -104,6 +106,28 @@ pub(crate) fn invoke_on(
         .map_err(|err| err.to_string())
 }
 
+fn open_qoder_turn(launch: &Launch, kept: Option<KeptTurn>, transcript: Transcript) -> QoderTurn {
+    let fold = match &kept {
+        Some(turn) => QoderFold::new_kept(&launch.pin, &launch.hands, &turn.id, turn.is_warm()),
+        None => QoderFold::new(&launch.pin, &launch.hands),
+    };
+    QoderTurn {
+        fold,
+        transcript,
+        session_meta: Map::new(),
+        refusal: None,
+        stopped: None,
+        kept: kept.map(KeptRun::new),
+    }
+}
+
+fn result_path_of(input: &Value) -> &str {
+    input
+        .get("result_path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
 fn invoke_on_inner(
     (launch, input, bindings): (&Launch, &Value, &[secret::BoundSecret]),
     kept: Option<KeptTurn>,
@@ -111,24 +135,10 @@ fn invoke_on_inner(
     stdout: impl std::io::BufRead,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, TurnError> {
-    let result_path = input
-        .get("result_path")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let result_path = result_path_of(input);
     let transcript = Transcript::resolve(TranscriptKind::None)?;
     let warm = kept.as_ref().is_some_and(KeptTurn::is_warm);
-    let fold = match &kept {
-        Some(turn) => QoderFold::new_kept(&launch.pin, &launch.hands, &turn.id, turn.is_warm()),
-        None => QoderFold::new(&launch.pin, &launch.hands),
-    };
-    let mut state = QoderTurn {
-        fold,
-        transcript,
-        session_meta: Map::new(),
-        refusal: None,
-        stopped: None,
-        kept: kept.map(KeptRun::new),
-    };
+    let mut state = open_qoder_turn(launch, kept, transcript);
     let Turn {
         exit_code,
         clean,
@@ -161,6 +171,12 @@ fn invoke_on_inner(
     if let Some((kind, late)) = ended.as_ref().filter(|_| state.fold.worked() || delivered) {
         return Err(late_turn_error(*kind, late.words().to_string()));
     }
+    let exhausted = state.fold.quota_ended(&observed, exit_code);
+    // A rejoin that failed is never a refusal to start, and leaves no
+    // result of its own, so the allowance is the turn's error.
+    if warm && ended.is_none() && exhausted {
+        return Err(TurnError::QuotaExhausted);
+    }
     let refusal = ended
         .map(|(_, refusal)| refusal)
         .or_else(|| state.refusal.take())
@@ -173,7 +189,9 @@ fn invoke_on_inner(
         exit_code,
         session_meta: state.session_meta,
         notes: String::new(),
-        failure_diagnostic: String::new(),
+        // Behind work already folded it is no refusal to start: it names
+        // the exit instead.
+        failure_diagnostic: if exhausted { quota::EXHAUSTED } else { "" }.to_string(),
         stderr: captured.evidence(|raw| plain_evidence(raw, bindings)),
         state: None,
         refusal,

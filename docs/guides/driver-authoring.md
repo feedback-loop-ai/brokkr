@@ -566,6 +566,17 @@ optional positive token counts and non-negative finite `cost_usd`) when
 the harness reports secondary or subagent model spend beside the primary
 model.
 
+**A harness that bills in its own unit journals that unit.** Write a
+turn's charge in `credits`, and in `original_credits` where the harness
+states the price before a discount. Write the whole session's in
+`total_credits`, and a model's share in its `model_usage` entry's
+`credits`. `billed_requests` counts the requests charged, and
+`context_usage_ratio` is the share of the context window in use, above 0
+and at most 1. Leave out any of them the harness reports as zero. Put one
+request's charge on exactly one checkpoint: `brokkr stats costs` adds
+turn credits up wherever no session total was written, and reads the
+total alone where one was. Never convert credits to `total_cost_usd`.
+
 So `total_tokens` is exactly `input_tokens + output_tokens`, and the
 subset/adjacent fields are displayed and never re-added. A surface
 that summed a subset a second time would inflate the figure the wager

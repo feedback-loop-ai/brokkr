@@ -11,7 +11,7 @@ use super::{contracts_tree, digest, workspace};
 /// Recorded from this tree before the agent library existed, plus the
 /// realms map v1 — pinned when decision 0026 landed `forge.realms/v2`
 /// beside it, so "beside, never inside" is machine-checked.
-const FROZEN: [(&str, &str); 68] = [
+const FROZEN: [(&str, &str); 69] = [
     // Decision 0109 ruling 8 (#1088 Slice 1; decision 0154) adds
     // `gate-read.v1` as an optional additive payload extension at event_schema 1.
     (
@@ -346,6 +346,10 @@ const FROZEN: [(&str, &str); 68] = [
     (
         "contracts/seat-record.v9.schema.json",
         "2138b4e14cc183917a28204fbe8a4fc1b3b4fb33355279b3baae4a0f221fd5ba",
+    ),
+    (
+        "contracts/seat-record.v10.schema.json",
+        "e46b221601fbf0eacb317efcff133dd1bb31ba55a62a505c6bb86b448f7f74d6",
     ),
     (
         "contracts/tool-dialect.v1.schema.json",

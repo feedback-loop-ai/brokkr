@@ -191,7 +191,7 @@ fn a_seat_record_refusal_resolves_each_published_contract_path() {
         }}})
         .to_string()
     };
-    for revision in 1..=9 {
+    for revision in 1..=10 {
         let path = format!("contracts/seat-record.v{revision}.schema.json");
         let refusal: WireError = serde_json::from_str(&wire(&path)).unwrap();
         assert!(matches!(

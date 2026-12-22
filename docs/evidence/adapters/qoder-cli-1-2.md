@@ -54,6 +54,41 @@ remain a separate compatibility table and are not widened by this record.
   --setting-sources ""`); the engine's server alone is connected and no
   tool of Qoder's own runs.
 
+## Credits, context ratio and quota (measured 2026-12-20)
+
+Measured on 1.2.1 with `DeepSeek-Flash`, `MiniMax-M4` and `Qwen4-Max`.
+
+- **A billed `assistant` row** carries `credits`, `original_credits`,
+  `billable`, `request_id` and `context_usage_ratio` in its
+  `message.usage`. One measured ratio was `0.103575`.
+- **The `result` row** carries `total_credits`, `num_turns`, `duration_ms`
+  and `modelUsage.<key>.credits`. The key is Qoder's internal code, such as
+  `qmodel_latest`, `mmodel_latest`, `dfmodel` or `fast`, and not the
+  pinned model id.
+- **The charge rides one row of a message.** The recorded 1.1 turns
+  ([`qoder-cli-1-1/`](qoder-cli-1-1.md)) show a message written as one row
+  per content block, with these five fields on the last row alone. In each
+  of them the rows' credits sum to the result's `total_credits`, up to
+  rounding.
+- **An exhausted allowance** is `error_code: "112"`, or HTTP 403 with a
+  `pricingUrl`, and the CLI exits 1. The row or stream that carries it was
+  not recorded.
+
+### Tokens and dollars are unreported
+
+Token counts, `contextWindow` and `total_cost_usd` are `0` on all four
+surfaces qodercli 1.2.1 writes, for each of the three models:
+
+| Surface | Tokens | `contextWindow` | `total_cost_usd` |
+| --- | --- | --- | --- |
+| `--output-format stream-json` | 0 | 0 | 0 |
+| The session file, `<UUID>.jsonl` | 0 | 0 | 0 |
+| Run logs | 0 | 0 | 0 |
+| Session telemetry | 0 | 0 | 0 |
+
+The adapter therefore declares Qoder's tokens and dollars `unreported`. The
+driver journals neither, and every readout prints `not reported`.
+
 ## Auth staging
 
 Only the operator's exact minimal Qoder auth files are staged from
@@ -86,6 +121,9 @@ axes on 1.2.1.
 ## Not measured
 
 - macOS.
+- What `total_credits` covers on a `--resume` turn: the whole session or the
+  resumed launch alone.
+- The exact row, stream or stderr line an exhausted allowance arrives in.
 - A token-authenticated turn (`QODER_PERSONAL_ACCESS_TOKEN` under a private
   config root).
 - Qoder's own writes outside the workdir, store reads and process reads as

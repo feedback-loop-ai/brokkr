@@ -385,7 +385,7 @@ fn ports_engine_store_append_chain_mode_handles_success_refusal_and_error() {
         Some(SeatRecordError {
             seq: 3,
             path: "/".into(),
-            contract: "contracts/seat-record.v9.schema.json",
+            contract: "contracts/seat-record.v10.schema.json",
             settled_member: None,
         })
     );

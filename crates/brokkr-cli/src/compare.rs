@@ -25,8 +25,8 @@ use brokkr_core::seat::{row, SeatCost};
 use brokkr_core::EventType;
 use brokkr_store::{Opened, RunRead, SeatRows, Store};
 use brokkr_view::{
-    applied_events, composed_view, first_divergence, resolution_divergence, resolutions_at,
-    resolved, seat_costs, Ledger, Parts, Resolution,
+    applied_events, composed_view, first_divergence, priced, reported, resolution_divergence,
+    resolutions_at, resolved, run_credits, seat_costs, Ledger, Parts, Resolution,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -57,10 +57,13 @@ pub(crate) fn costs_at(store: &Store, run: String, opened: &Opened) -> Result<Co
             seat_costs(&applied_events(events, state.as_ref()))
         }
     };
+    let credits = run_credits(&report);
     Ok(Costs {
+        credits_by_model: credits.by_model,
         run_id: run,
         seats: json!(report),
-        total_cost_usd: total,
+        total_cost_usd: priced(total),
+        total_credits: credits.total,
     })
 }
 
@@ -73,15 +76,25 @@ pub(crate) fn costs_at(store: &Store, run: String, opened: &Opened) -> Result<Co
 /// `brokkr stats costs`'s document.
 #[derive(Serialize)]
 pub(crate) struct Costs {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    credits_by_model: BTreeMap<String, f64>,
     run_id: String,
     seats: Value,
-    total_cost_usd: f64,
+    /// Dollars, or decision 0031's sentinel where no record priced any.
+    #[serde(serialize_with = "reported")]
+    total_cost_usd: Option<f64>,
+    /// The harnesses' own credits, where a record reported any (decision
+    /// 0179).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_credits: Option<f64>,
 }
 
 /// One run's section of `brokkr runs compare`'s document.
 #[derive(Serialize)]
 struct Summary {
     bundle_name: Value,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    credits_by_model: BTreeMap<String, f64>,
     decision_trail: Vec<String>,
     /// How the run ended, beside the fold's `status`; `null` while it is
     /// live (decision 0064 ruling 6).
@@ -97,7 +110,10 @@ struct Summary {
     resolution: Value,
     seats: Value,
     status: &'static str,
-    total_cost_usd: f64,
+    #[serde(serialize_with = "reported")]
+    total_cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_credits: Option<f64>,
 }
 
 /// The pinned bundle identity a [`Summary`] names.
@@ -117,7 +133,9 @@ struct Compared {
 #[derive(Serialize)]
 struct Comparison {
     attempts_delta: i64,
-    cost_delta_usd: f64,
+    /// The dollars between them, unknown where either run was not priced.
+    #[serde(serialize_with = "reported")]
+    cost_delta_usd: Option<f64>,
     ending_pair: [Option<Ending>; 2],
     first_divergence: Value,
     /// The two runs read as every comparison reads its runs (decision
@@ -255,10 +273,12 @@ fn run_facts_at(store: &Store, run_id: &str, opened: &Opened) -> Result<RunFacts
 
     let (trail, phases, attempts) = walked(&read.trail);
     let (seats, total_cost) = read.seats;
+    let credits = run_credits(&seats);
     let resolution = read.resolution;
     let state = read.state;
     let summary = Summary {
         bundle_name: manifest.get("bundle_name").cloned().unwrap_or(Value::Null),
+        credits_by_model: credits.by_model,
         decision_trail: trail,
         ending: ended(&read.trail, &state).map(|ended| ended.ending),
         events: read.events,
@@ -276,7 +296,8 @@ fn run_facts_at(store: &Store, run_id: &str, opened: &Opened) -> Result<RunFacts
         resolution: json!(resolution),
         seats: json!(seats),
         status: state.run.status().as_str(),
-        total_cost_usd: total_cost,
+        total_cost_usd: priced(total_cost),
+        total_credits: credits.total,
     };
     Ok(RunFacts {
         summary,
@@ -358,7 +379,10 @@ fn document(run_a: &str, a: RunFacts, run_b: &str, b: RunFacts) -> Compared {
     let (one, two) = (&a.summary, &b.summary);
     let comparison = Comparison {
         attempts_delta: b.attempts as i64 - a.attempts as i64,
-        cost_delta_usd: two.total_cost_usd - one.total_cost_usd,
+        cost_delta_usd: one
+            .total_cost_usd
+            .zip(two.total_cost_usd)
+            .map(|(one, two)| two - one),
         ending_pair: [one.ending, two.ending],
         first_divergence: json!(first_divergence(&one.decision_trail, &two.decision_trail)),
         ledger: json!(Ledger::of([one.ending, two.ending].into_iter().flatten())),

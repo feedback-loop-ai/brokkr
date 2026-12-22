@@ -20,8 +20,8 @@ use crate::adapters::plain_claude_session;
 use crate::adapters::row::Row;
 use crate::adapters::{insert_positive, insert_subset_positive};
 
-/// Maximum entries allowed by `seat-record.v9` (`$defs/model_usage`).
-pub(super) const MAX_MODEL_USAGE_ENTRIES: usize = 16;
+/// Maximum entries allowed by `seat-record.v9` and later (`$defs/model_usage`).
+pub(in crate::adapters) const MAX_MODEL_USAGE_ENTRIES: usize = 16;
 
 /// Cumulative counters for one model as reported by a Claude Code stream
 /// `result.modelUsage` row.

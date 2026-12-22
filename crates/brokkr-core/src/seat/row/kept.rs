@@ -26,7 +26,7 @@ mod costs;
 
 use std::collections::BTreeSet;
 
-use self::costs::{accounting, kept_model_usage};
+use self::costs::{accounting, kept_billing, kept_model_usage};
 use super::listed::{entries, kept, Listed};
 use super::{
     CarriedFrom, Carry, Finish, Last, Member, Outcome, Pin, Provider, SeatRow, Session, Stamp,
@@ -127,8 +127,8 @@ impl Put {
         self.usage(meter.and_then(|meter| meter.usage.as_ref()));
     }
 
-    /// An effect's accounting: its counts and cost, its sets, and its
-    /// turns' and its finishing record's counters.
+    /// An effect's accounting: its counts and cost, its sets, its turns'
+    /// and its finishing record's counters, its models and its billing.
     fn costs(&mut self, costs: Option<&EffectAccounting>) {
         self.int(costs.map(|costs| costs.attempts));
         self.int(costs.map(|costs| costs.turns));
@@ -152,6 +152,9 @@ impl Put {
         }
         let models = costs.and_then(|costs| kept_model_usage(costs.model_usage.total().as_ref()));
         self.text(models.as_deref());
+        for figure in costs.map(kept_billing).unwrap_or_default() {
+            self.int(figure);
+        }
     }
 }
 
@@ -428,15 +431,20 @@ impl<I: Iterator<Item = Datum>> Take<I> {
         })
     }
 
+    fn billed(&mut self) -> Option<[Option<u64>; 4]> {
+        Some([self.int()?, self.int()?, self.int()?, self.int()?])
+    }
+
     /// An effect's accounting as [`Put::costs`] keeps it: its start count,
     /// turns and cost, a cost summed as `spent` is, all or none; its sets,
-    /// its counters, and its per-model breakdown.
+    /// its counters, its per-model breakdown and its billing.
     fn costs(&mut self) -> Option<Option<EffectAccounting>> {
         let counted = both(both(self.int()?, self.int()?)?, self.spent()?)?;
         let sets = [self.text()?, self.text()?, self.text()?];
         let usages = [self.counters()?, self.counters()?];
         let model_usage = self.text()?;
-        accounting(counted, sets, usages, model_usage)
+        let billed = self.billed()?;
+        accounting(counted, sets, usages, model_usage, billed)
     }
 }
 
@@ -489,7 +497,7 @@ impl SeatRow {
 
     /// The columns a row is kept in, by name and SQL type, in the order
     /// [`SeatRow::data`] gives their values.
-    pub const COLUMNS: [(&'static str, &'static str); 101] = [
+    pub const COLUMNS: [(&'static str, &'static str); 105] = [
         ("request_seq", INTEGER),
         ("effect_id", TEXT),
         ("attempt_id", TEXT),
@@ -584,6 +592,10 @@ impl SeatRow {
         ("costs_finishing_cache_write_1h_tokens", INTEGER),
         ("costs_finishing_reasoning_output_tokens", INTEGER),
         ("costs_model_usage", TEXT),
+        ("costs_credits", INTEGER),
+        ("costs_billed_requests", INTEGER),
+        ("costs_context_seq", INTEGER),
+        ("costs_context_usage_ratio", INTEGER),
         ("started_ms", INTEGER),
         ("phase_key", TEXT),
         ("provider_key", TEXT),

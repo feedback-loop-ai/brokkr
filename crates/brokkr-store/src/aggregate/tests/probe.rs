@@ -146,7 +146,7 @@ fn the_hard_stop_statement_is_byte_identical() {
     let sql = super::super::runs_statement("", true);
     assert_eq!(
         sha256_bytes(sql.as_bytes()),
-        "a41e078697939a2799171702b634d6c9c7b57f095b7fff596966a3b6f4aaf1db",
+        "4bab4c19d1e6928dca06c99e9243d87b6ea618eeeda3943286204c2b13fd6023",
         "the statement is this unit's, byte for byte"
     );
 }

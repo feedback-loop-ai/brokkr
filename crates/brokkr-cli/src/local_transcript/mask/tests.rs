@@ -766,8 +766,8 @@ fn qoder_short_basename_locator_resolves_long_slug_and_validates_v9() {
             "home": home.to_str().unwrap(),
         }
     });
-    brokkr_store::validate_seat_record(&record, 1, brokkr_store::SeatRecordVersion::V9)
-        .expect("short basename qoder locator must satisfy seat-record.v9");
+    brokkr_store::validate_seat_record(&record, 1, brokkr_store::SeatRecordVersion::V10)
+        .expect("short basename qoder locator must satisfy seat-record.v10");
 
     let read = crate::local_transcript::read_local(&subject, None);
     assert_eq!(read.unavailable, None);

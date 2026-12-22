@@ -1597,3 +1597,30 @@ fn config_auth_reads_refuse_symlink_config_dir_and_accept_symlink_operator_dir()
     fs::set_permissions(&locked_auth, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(file_err.kind(), std::io::ErrorKind::PermissionDenied);
 }
+
+/// A rejoin whose allowance is spent is no refusal to start, and publishes
+/// no session: its error names the allowance, worked or not.
+#[test]
+fn a_rejoin_out_of_allowance_ends_naming_it() {
+    let offered = uuid::Uuid::from_u128(7).to_string();
+    let fixture = fixture("quota", Some("1.2.1"));
+    let rows = tool_rows(&offered);
+    let init = rows.lines().next().unwrap().to_owned();
+    for stdout in [init, rows] {
+        let planned = plan(&fixture.bin, Some(&offered), &fixture.input, None);
+        assert!(planned.kept.as_ref().unwrap().is_warm());
+        let mut launch = planned.launch;
+        let bin = fake_stream(&fixture.root, &stdout);
+        let failing = fs::read_to_string(&bin).unwrap() + "echo 'error_code: 112' >&2\nexit 1\n";
+        fs::write(&bin, failing).unwrap();
+        launch.command[0] = bin;
+        let (ended, rows) = invoke(&launch, planned.kept, Some("1.2.1"), &[]);
+        let error = ended.map(|_| ()).unwrap_err();
+        assert!(matches!(error, TurnError::QuotaExhausted), "{error}");
+        assert_eq!(error.to_string(), crate::adapters::qoder::quota::EXHAUSTED);
+        assert!(
+            rows.iter().all(|row| row["step"] == "seat-turn"),
+            "{rows:?}"
+        );
+    }
+}

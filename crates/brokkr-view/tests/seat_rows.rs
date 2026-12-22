@@ -124,6 +124,7 @@ fn every_journal_s_seat_rows_keep_its_seat_costs() {
     let (seats, total) = brokkr_view::seat_costs(&reordered());
     let attempted = |attempts: u64, turns: u64, cost: f64, model: &str| {
         serde_json::json!({"attempts": attempts, "turns": turns, "cost_usd": cost,
+            "input_tokens": "not reported", "output_tokens": "not reported",
             "model": model, "boundary": "not recorded", "effort": "not reported"})
     };
     assert_eq!(

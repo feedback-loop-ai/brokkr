@@ -904,7 +904,8 @@ fn a_seat_table_without_the_accounting_s_columns_gains_them_at_a_writable_open()
     let (seats, total) = brokkr_core::seat::row::costs(&rows);
     assert_eq!(
         serde_json::to_value(&seats).unwrap(),
-        json!({"worker": {"attempts": 1, "turns": 0, "cost_usd": 0.0, "model": "opus",
+        json!({"worker": {"attempts": 1, "turns": 0,
+                          "cost_usd": "not reported", "model": "opus",
                           "boundary": "not recorded", "effort": "not reported",
                           "input_tokens": 10, "output_tokens": 1}})
     );
