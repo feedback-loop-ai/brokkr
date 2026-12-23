@@ -449,7 +449,7 @@ fn init_skips_dot_names_and_special_files_but_keeps_head_and_root_gitdir() {
         write(dir.join(".dir/entry"), "hidden\n");
         symlink("ignored", dir.join(".link")).unwrap();
     }
-    rustix::fs::mkfifoat(rustix::fs::CWD, tpl.join("fifo"), rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::corpus::fifo(&tpl.join("fifo"), 0o400);
     let dest = f.root.join("dest");
     assert!(!dest.try_exists().unwrap());
     let out = f.output(&f.root, &["init", "dest"]);

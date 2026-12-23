@@ -312,7 +312,7 @@ fn global_null_arms_and_records_the_character_device_destination() {
             .get(Path::new("/dev/null"))
             .map(|entry| entry.observed()),
         Some(&Record::Special {
-            format: device.mode() & libc::S_IFMT,
+            format: device.mode() as libc::mode_t & libc::S_IFMT,
             rdev: device.rdev(),
         })
     );

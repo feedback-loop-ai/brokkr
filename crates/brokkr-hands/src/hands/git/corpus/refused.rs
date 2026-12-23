@@ -415,9 +415,7 @@ pub(super) fn special(path: &Path, kind: Special) {
     match kind {
         Special::Directory => fs::create_dir(path).unwrap(),
         Special::Socket => drop(std::os::unix::net::UnixListener::bind(path).unwrap()),
-        Special::Fifo => {
-            rustix::fs::mkfifoat(rustix::fs::CWD, path, rustix::fs::Mode::RUSR).unwrap()
-        }
+        Special::Fifo => super::fifo(path, 0o400),
     }
 }
 

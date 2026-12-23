@@ -34,6 +34,17 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// A FIFO at `path` with `mode`, made by `mkfifo(1)`, because rustix offers
+/// `mkfifoat` on Linux alone.
+pub fn fifo(path: &Path, mode: u32) {
+    let made = Command::new("mkfifo")
+        .args(["-m", &format!("{mode:o}")])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo {}", path.display());
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Layout {
     Ordinary(Ordinary),

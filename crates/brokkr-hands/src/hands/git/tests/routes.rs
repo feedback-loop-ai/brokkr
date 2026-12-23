@@ -146,7 +146,7 @@ fn device_configuration_locations_are_character_devices_with_no_listing() {
                 .get(Path::new("/dev/null"))
                 .map(|entry| entry.observed()),
             Some(&Record::Special {
-                format: device.mode() & libc::S_IFMT,
+                format: device.mode() as libc::mode_t & libc::S_IFMT,
                 rdev: device.rdev(),
             })
         );
@@ -858,7 +858,7 @@ fn fifo_index_refuses_before_data_questions_at_arm_and_close() {
     let pins = arm_fixture(&f, &f.repo).unwrap();
     let index_path = f.repo.join(".git/index");
     std::fs::remove_file(&index_path).unwrap();
-    rustix::fs::mkfifoat(rustix::fs::CWD, &index_path, rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::corpus::fifo(&index_path, 0o400);
     assert_eq!(
         pins.verify_entry(),
         Err(GitPinError::NonRegularIndex {
@@ -1157,7 +1157,7 @@ fn admin_ipc_socket_is_data_while_other_kinds_are_records() {
     let f = Layout::Ordinary(Ordinary::Plain).build();
     let pins = arm_fixture(&f, &f.repo).unwrap();
     let ipc = f.repo.join(".git/fsmonitor--daemon.ipc");
-    rustix::fs::mkfifoat(rustix::fs::CWD, &ipc, rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::corpus::fifo(&ipc, 0o400);
     assert_eq!(
         pins.verify_entry(),
         Err(GitPinError::DirectionChanged {
@@ -1181,7 +1181,7 @@ fn scope_symlink_beside_a_fifo_ignore_file_refuses_without_asking_git() {
     std::os::unix::fs::symlink("src-real", &tracked).unwrap();
     let ignore = f.repo.join(".gitignore");
     let _ = std::fs::remove_file(&ignore);
-    rustix::fs::mkfifoat(rustix::fs::CWD, &ignore, rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::corpus::fifo(&ignore, 0o400);
     crate::hands::git::ask::test_probe::start();
     assert_eq!(
         pins.verify_entry(),

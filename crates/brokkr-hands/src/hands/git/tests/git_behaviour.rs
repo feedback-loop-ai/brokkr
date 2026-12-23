@@ -1779,8 +1779,7 @@ fn file_queries_and_data_queries_wait_for_each_fifo() {
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{args:?} {status}");
     };
-    let make_fifo =
-        |path: &Path| rustix::fs::mkfifoat(rustix::fs::CWD, path, rustix::fs::Mode::RUSR).unwrap();
+    let make_fifo = |path: &Path| crate::hands::git::corpus::fifo(path, 0o400);
     make_fifo(&fifo);
     wait(&f, &file);
     wait(&f, STAGE);

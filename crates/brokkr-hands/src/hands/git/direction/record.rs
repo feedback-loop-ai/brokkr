@@ -28,7 +28,7 @@ pub(in crate::hands) enum Record {
     Identified { device: u64, inode: u64 },
     Regular { digest: [u8; 32], executable: bool },
     Symlink { link: Vec<u8> },
-    Special { format: u32, rdev: u64 },
+    Special { format: libc::mode_t, rdev: u64 },
     Absent,
     Unreadable(Barred),
 }
@@ -195,7 +195,7 @@ pub(super) fn file_kind(meta: &Metadata) -> FileKind {
     } else if ty.is_symlink() {
         FileKind::Symlink
     } else {
-        FileKind::Special(meta.mode() & libc::S_IFMT)
+        FileKind::Special(meta.mode() as libc::mode_t & libc::S_IFMT)
     }
 }
 
