@@ -78,6 +78,18 @@ if [ -f child-exit ]; then exit "$(cat child-exit)"; fi
 }
 
 fn driver(root: &Path, pin: &str, effort: &str, deadline: u64) -> DriverProcess {
+    let fake = root.join("fake-grok").to_string_lossy().into_owned();
+    driver_finding(root, pin, effort, deadline, ("BROKKR_GROK_BIN", fake))
+}
+
+/// The driver, told where Grok Build is by one variable of its environment.
+fn driver_finding(
+    root: &Path,
+    pin: &str,
+    effort: &str,
+    deadline: u64,
+    (lookup, place): (&str, String),
+) -> DriverProcess {
     let argv = crate::built_argv!([
         "driver",
         "grok",
@@ -94,10 +106,7 @@ fn driver(root: &Path, pin: &str, effort: &str, deadline: u64) -> DriverProcess 
         root,
         Some(Duration::from_secs(deadline)),
         &SpawnEnv::InheritWith(BTreeMap::from([
-            (
-                "BROKKR_GROK_BIN".into(),
-                root.join("fake-grok").to_string_lossy().into_owned(),
-            ),
+            (lookup.into(), place),
             ("GROK_CONFIG".into(), "fixture-config".into()),
             ("GROK_CODE_XAI_API_KEY".into(), "fixture-key".into()),
             ("XAI_API_KEY".into(), "fixture-key".into()),
@@ -171,6 +180,39 @@ fn grok_driver_accepts_the_recorded_turn_after_its_own_hook_runs() {
         5
     );
     assert!(result.get("session_id").is_none());
+}
+
+#[test]
+fn grok_driver_finds_a_per_user_install_and_keeps_the_child_path_strict() {
+    if !in_its_own_engine(
+        "grok_driver::grok_driver_finds_a_per_user_install_and_keeps_the_child_path_strict",
+    ) {
+        return;
+    }
+    let (_temp, root) = root();
+    fake(&root);
+    let bin = root.join("local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    write_mode(
+        &bin.join("grok"),
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$PATH\" > child-path\nexec '{}' \"$@\"\n",
+            root.join("fake-grok").display()
+        )
+        .as_bytes(),
+        0o755,
+    );
+    let search = format!("{}:/usr/bin:/bin", bin.display());
+    let driver = driver_finding(&root, PIN, "high", 8, ("PATH", search));
+    let report = run(driver, &root, None);
+    assert!(
+        matches!(&report.outcome, AttemptOutcome::Succeeded { .. }),
+        "{report:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("child-path")).unwrap(),
+        "/usr/bin:/bin"
+    );
 }
 
 #[test]

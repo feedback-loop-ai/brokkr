@@ -8,12 +8,21 @@ use super::{
 
 /// Recorded argument tables per admitted tool (F1, F2): hook input keys from
 /// the seat recordings' `.gate.txt` and stream argument keys from their `.ndjson`.
+/// `offset` and `limit` page a read on both sides (decision 0172 addendum).
 pub(super) const SHELL_ARGS: &[FieldSchema] = &[
     req!("command", &Schema::Str),
     req!("description", &Schema::Str),
 ];
-pub(super) const READ_HOOK_ARGS: &[FieldSchema] = &[req!("target_file", &Schema::Str)];
-pub(super) const READ_STREAM_ARGS: &[FieldSchema] = &[req!("path", &Schema::Str)];
+pub(super) const READ_HOOK_ARGS: &[FieldSchema] = &[
+    req!("target_file", &Schema::Str),
+    opt!("offset", &Schema::Uint),
+    opt!("limit", &Schema::Uint),
+];
+pub(super) const READ_STREAM_ARGS: &[FieldSchema] = &[
+    req!("path", &Schema::Str),
+    opt!("offset", &Schema::Uint),
+    opt!("limit", &Schema::Uint),
+];
 pub(super) const WRITE_ARGS: &[FieldSchema] = &[
     req!("file_path", &Schema::Str),
     req!("content", &Schema::Str),
@@ -121,9 +130,21 @@ const ERROR_SCHEMA: Schema = Schema::Object(&[
 
 const SPAWN_ERROR_SCHEMA: Schema =
     Schema::Object(&[req!("command", &Schema::Str), req!("error", &Schema::Str)]);
+
+/// The outcome of a tool that ran and failed, or that the provider refused:
+/// the turn goes on past it, so it is one result shape of every admitted tool.
+const TOOL_ERROR_DETAIL: Schema = Schema::Object(&[req!("errorMessage", &Schema::Str)]);
+const TOOL_ERROR_OUTCOME: Schema = Schema::Object(&[req!(
+    "error",
+    &Schema::OneOf(&[&TOOL_ERROR_DETAIL, &Schema::Str])
+)]);
+
+/// `stdout` is absent when the command printed nothing (live 1.0.106).
 const SHELL_SUCCESS_SCHEMA: Schema = Schema::Object(&[
     req!("command", &Schema::Str),
-    req!("stdout", &Schema::Str),
+    opt!("stdout", &Schema::Str),
+    opt!("stderr", &Schema::Str),
+    opt!("exitCode", &Schema::Uint),
     req!("outputTruncated", &Schema::Bool),
     req!("outputTotalBytes", &Schema::Str),
 ]);
@@ -133,8 +154,11 @@ const SHELL_SUCCESS_OUTCOME: Schema = Schema::Object(&[
 ]);
 const SHELL_SPAWN_ERROR_OUTCOME: Schema =
     Schema::Object(&[req!("spawnError", &SPAWN_ERROR_SCHEMA)]);
-const SHELL_RESULT_SCHEMA: Schema =
-    Schema::OneOf(&[&SHELL_SUCCESS_OUTCOME, &SHELL_SPAWN_ERROR_OUTCOME]);
+const SHELL_RESULT_SCHEMA: Schema = Schema::OneOf(&[
+    &SHELL_SUCCESS_OUTCOME,
+    &SHELL_SPAWN_ERROR_OUTCOME,
+    &TOOL_ERROR_OUTCOME,
+]);
 
 const READ_SUCCESS_SCHEMA: Schema = Schema::Object(&[
     req!("content", &Schema::Str),
@@ -142,6 +166,7 @@ const READ_SUCCESS_SCHEMA: Schema = Schema::Object(&[
     req!("totalLines", &Schema::Uint),
 ]);
 const READ_SUCCESS_OUTCOME: Schema = Schema::Object(&[req!("success", &READ_SUCCESS_SCHEMA)]);
+const READ_RESULT_SCHEMA: Schema = Schema::OneOf(&[&READ_SUCCESS_OUTCOME, &TOOL_ERROR_OUTCOME]);
 
 const EDIT_DETAIL_SCHEMA: Schema = Schema::Object(&[
     req!("old_string", &Schema::Str),
@@ -167,7 +192,8 @@ const EDITS_APPLIED_SUCCESS: Schema = Schema::Object(&[
     req!("EditsApplied", &EDITS_APPLIED_SCHEMA),
 ]);
 
-const EDITS_RESULT_SCHEMA: Schema = Schema::Object(&[req!("success", &EDITS_APPLIED_SUCCESS)]);
+const EDITS_SUCCESS_OUTCOME: Schema = Schema::Object(&[req!("success", &EDITS_APPLIED_SUCCESS)]);
+const EDITS_RESULT_SCHEMA: Schema = Schema::OneOf(&[&EDITS_SUCCESS_OUTCOME, &TOOL_ERROR_OUTCOME]);
 
 const UNADMITTED_STARTED_FIELDS: &[FieldSchema] =
     &[req!("name", &Schema::Str), req!("arguments", &Schema::Str)];
@@ -202,7 +228,8 @@ pub(super) struct AdmittedTool {
 /// `tool_definitions.json` and `.gate.txt`) and by the stream decoder
 /// (`stream_args`, matching `.ndjson`): only tools recorded in the exact
 /// level 1 seat-shape corpus (`seat-hook-gate`, `seat-hook-missing`,
-/// `seat-read-edit`).
+/// `seat-read-edit`), with the live 1.0.106 additions of decision 0172's
+/// addendum.
 pub(super) const ADMITTED_TOOLS: &[AdmittedTool] = &[
     AdmittedTool {
         name: SHELL_TOOL,
@@ -218,7 +245,7 @@ pub(super) const ADMITTED_TOOLS: &[AdmittedTool] = &[
         hook_args: READ_HOOK_ARGS,
         stream_args: READ_STREAM_ARGS,
         wire: WireForm::Dedicated("readToolCall"),
-        result: READ_SUCCESS_OUTCOME,
+        result: READ_RESULT_SCHEMA,
     },
     AdmittedTool {
         name: "write",
@@ -246,6 +273,8 @@ pub(super) enum ToolArgs {
     },
     Read {
         path: String,
+        offset: Option<u64>,
+        limit: Option<u64>,
     },
     Write {
         file_path: String,
@@ -293,6 +322,8 @@ impl ToolArgs {
             },
             ToolKind::Read => Self::Read {
                 path: object.read_opt(read_key).unwrap_or_default(),
+                offset: object.read_opt("offset"),
+                limit: object.read_opt("limit"),
             },
             ToolKind::Write => Self::Write {
                 file_path: object.read_opt("file_path").unwrap_or_default(),

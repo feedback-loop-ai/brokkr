@@ -101,6 +101,13 @@ Changes merged since v0.20.0 that the next release's notes carry.
 
 ## Fixed
 
+- **Grok Build 1.0.106 seats finish live turns.** The driver finds a bare
+  `grok` on the host's `PATH` (an install in `~/.local/bin` needs no
+  `BROKKR_GROK_BIN`) and keeps the child's own `PATH` at `/usr/bin:/bin`.
+  The hook and the stream accept `read_file` with `offset` and `limit`, a
+  tool call that ends in an `error`, and a shell success without `stdout` or
+  with `stderr` and `exitCode`; each used to end the turn as indeterminate
+  ([the live rows](../evidence/adapters/grok-build-1-0.md#live-tool-rows-2026-12-22)).
 - **Driver seat records omit zero counters and zero cost.** pi, grok,
   opencode and codex write token counts, `num_turns` and checkpoint `turn`
   only when positive, and opencode omits a zero `total_cost_usd`. Tool

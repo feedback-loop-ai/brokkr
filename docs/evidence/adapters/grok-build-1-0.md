@@ -478,3 +478,13 @@ The turns `seat-*` ran the shape a level 1 seat will use, with `ctl/seat.sh` in 
 | `seat-read-edit` (+ `.config.toml.txt`, `.gate.txt`) | the same as `seat-hook-gate` (the seat's argv exactly: `--output-format stream-json`, `-m grok-4.7`, `--reasoning-effort high`, `--no-memory`, `--no-subagents`, `--disable-web-search`, `--rules`, `--always-approve`), gate granting `ls`; recorded by the controller 2026-12-15 | 0 | **the seat's file tools, in the seat's shape**: `read_file` streams as `readToolCall` with `args.path` (its result `success.content`), while the gate's hook input names the same argument `target_file`; `search_replace` streams as a `function` call whose `arguments` string decodes to `file_path`, `old_string`, `new_string`, and its hook input carries the same three keys. The gate allowed all three calls (it grants native tools); the turn answered `result/success` |
 
 The `--rules` text in these turns asked for a marker word; it is visible in each `.ndjson` answer. The gate in `tools/gate.py` admits a call only when its whole command is one granted program with plain arguments (no `;&|$<>()` backquote, newline or backslash, and an untruncated input); a product gate is the engine's own, not this script.
+
+## Live tool rows (2026-12-22)
+
+`live-tool-rows.ndjson` holds four `tool_call` rows the controller captured from live `grok 1.0.106` multi-tool turns, with the workdir written as `/work`. They came as rows alone: no `.cmd`, no `.gate.txt` and no `result` row, so they are not a seat recording. They show:
+
+- `readToolCall` carries `args.offset` and `args.limit` beside `args.path` when the model pages a read.
+- A read that fails completes with `result.error.errorMessage`, and the turn goes on.
+- A shell command that prints nothing completes with a `result.success` that has no `stdout` key.
+
+Decision 0172's addendum also admits shapes these rows do not show: the same `error` object on `shellToolCall`, `write` and `search_replace`, a plain string `error`, `stderr` and `exitCode` in a shell `success`, and `offset` and `limit` in the hook's `toolInput`. The commission reports them from live turns; no capture of them is in this record.
