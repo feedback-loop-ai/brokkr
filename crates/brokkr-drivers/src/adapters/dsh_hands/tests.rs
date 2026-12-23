@@ -301,8 +301,8 @@ fn only_a_measured_release_is_served_the_hands_rows() {
         assert!(Release::named(version).is_some(), "{version}");
     }
     let tail = " is not a dsh release its hands rows were measured on (0.2.1-rc.2, \
-         0.2.1-rc.3, 0.2.2-rc.1, 0.2.2-rc.5), and a tool row nobody measured could stay enabled beside the \
-         box, so the seat is not served its native tools (#896)";
+         0.2.1-rc.3, 0.2.2-rc.1, 0.2.2-rc.5, 0.3.0-rc.4), and a tool row nobody measured could stay \
+         enabled beside the box, so the seat is not served its native tools (#896)";
     let other = measured(Some("0.2.1-rc.4".into())).unwrap_err();
     assert_eq!(
         other.to_string(),

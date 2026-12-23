@@ -16,9 +16,13 @@
 //! (docs/evidence/adapters/dsh-hands-0-2-2.md). Measured on 2026-11-19 on
 //! dsh 0.2.2-rc.5 (npm `latest` and `next`): eight bookkeeping tools again,
 //! `wait_agent` in place of `interrupt_agent`, and that release adds an
-//! agent-team tool row the overlay also pins. Each measured release has
-//! its own row set and composed tree, so a seat on any other release is
-//! refused before it starts rather than served a tool row nobody measured.
+//! agent-team tool row the overlay also pins. Composed on 2026-12-23 on dsh
+//! 0.3.0-rc.4 (npm `latest` and `next`), without a tool list: the
+//! programmatic executor is renamed and an upstream skills row is new, and
+//! the overlay pins both (docs/evidence/adapters/dsh-hands-0-3-0.md).
+//! Each measured release has its own row set and composed tree, so a seat on
+//! any other release is refused before it starts rather than served a tool
+//! row nobody measured.
 //!
 //! Beside them the overlay sets dsh's own sandbox, defence in depth under
 //! the box: `read-only` for an office that reviews and writes no worktree
@@ -66,11 +70,19 @@ const V0_2_1_RC_2: &str = "0.2.1-rc.2";
 const V0_2_1_RC_3: &str = "0.2.1-rc.3";
 const V0_2_2_RC_1: &str = "0.2.2-rc.1";
 const V0_2_2_RC_5: &str = "0.2.2-rc.5";
+const V0_3_0_RC_4: &str = "0.3.0-rc.4";
 
 /// The dsh releases the hands rows were measured on: 0.2.1-rc.2 and
-/// 0.2.1-rc.3 on 2026-10-26, 0.2.2-rc.1 on 2026-11-11 and 0.2.2-rc.5 on
-/// 2026-11-19 (docs/evidence/adapters/dsh-hands-0-2-2.md).
-const MEASURED_VERSIONS: [&str; 4] = [V0_2_1_RC_2, V0_2_1_RC_3, V0_2_2_RC_1, V0_2_2_RC_5];
+/// 0.2.1-rc.3 on 2026-10-26, 0.2.2-rc.1 on 2026-11-11, 0.2.2-rc.5 on
+/// 2026-11-19 (docs/evidence/adapters/dsh-hands-0-2-2.md) and 0.3.0-rc.4 on
+/// 2026-12-23 (docs/evidence/adapters/dsh-hands-0-3-0.md).
+const MEASURED_VERSIONS: [&str; 5] = [
+    V0_2_1_RC_2,
+    V0_2_1_RC_3,
+    V0_2_2_RC_1,
+    V0_2_2_RC_5,
+    V0_3_0_RC_4,
+];
 
 /// One measured dsh release family. The set is closed: a version the
 /// controller did not measure is refused by name, never matched by prefix
@@ -83,11 +95,18 @@ pub(super) enum Release {
     V0_2_2,
     /// 0.2.2-rc.5, measured on 2026-11-19 (npm `latest` and `next`).
     V0_2_2Rc5,
+    /// 0.3.0-rc.4, measured on 2026-12-23 (npm `latest` and `next`).
+    V0_3_0Rc4,
 }
 
 impl Release {
     /// Every measured release, in the order the refusal names them.
-    const ALL: [Release; 3] = [Release::V0_2_1, Release::V0_2_2, Release::V0_2_2Rc5];
+    const ALL: [Release; 4] = [
+        Release::V0_2_1,
+        Release::V0_2_2,
+        Release::V0_2_2Rc5,
+        Release::V0_3_0Rc4,
+    ];
 
     /// The exact versions this release family covers, each matched whole.
     /// Each variant names its own versions, so a version appended to
@@ -99,6 +118,7 @@ impl Release {
             Release::V0_2_1 => &[V0_2_1_RC_2, V0_2_1_RC_3],
             Release::V0_2_2 => &[V0_2_2_RC_1],
             Release::V0_2_2Rc5 => &[V0_2_2_RC_5],
+            Release::V0_3_0Rc4 => &[V0_3_0_RC_4],
         }
     }
 
@@ -116,6 +136,7 @@ impl Release {
             Release::V0_2_1 => V0_2_1_RC_2,
             Release::V0_2_2 => V0_2_2_RC_1,
             Release::V0_2_2Rc5 => V0_2_2_RC_5,
+            Release::V0_3_0Rc4 => V0_3_0_RC_4,
         }
     }
 
@@ -129,6 +150,7 @@ impl Release {
             Release::V0_2_1 => V0_2_1_PINNED,
             Release::V0_2_2 => V0_2_2_PINNED,
             Release::V0_2_2Rc5 => V0_2_2_RC5_PINNED,
+            Release::V0_3_0Rc4 => V0_3_0_RC4_PINNED,
         }
     }
 }
@@ -163,6 +185,16 @@ pub(super) const PTC_ROW: &str = "tool-executor-ptc";
 /// the judge refuses a tree that enables it (fail closed). Its host row,
 /// `agent-team`, adds no tool to either list and stays as composed.
 pub(super) const TEAM_TOOL_ROW: &str = "tool-agent-team";
+
+/// The programmatic tool-calling row of 0.3.0-rc.4, which carries it in
+/// place of [`PTC_ROW`]: disabled by default there, and pinned for the same
+/// reason.
+pub(super) const REGISTRY_PTC_ROW: &str = "tool-registry-ptc";
+
+/// The upstream skills row 0.3.0-rc.4 adds. Nobody measured which skills it
+/// brings or whether it serves the model a tool, so the hands overlay pins
+/// it disabled and the judge refuses a tree that enables it (fail closed).
+pub(super) const UPSTREAM_SKILLS_ROW: &str = "upstream-skills";
 
 /// The rows one release's hands overlay pins disabled, split where dsh's
 /// sandbox row sits: `before` it and `after` it. The bounded reader and
@@ -208,12 +240,20 @@ const V0_2_2_RC5_PINNED: PinnedRows = PinnedRows {
     after: &[PTC_ROW, TEAM_TOOL_ROW],
 };
 
+/// 0.3.0-rc.4's overlay pins what 0.2.2-rc.5's does, with the programmatic
+/// executor under its new id, then the upstream skills row that release
+/// adds.
+const V0_3_0_RC4_PINNED: PinnedRows = PinnedRows {
+    before: &DISABLED_ROWS,
+    after: &[REGISTRY_PTC_ROW, TEAM_TOOL_ROW, UPSTREAM_SKILLS_ROW],
+};
+
 /// Whether `id` is one of the effectful rows `release`'s hands overlay
 /// disables, read from that release's one pinned table. 0.2.1 is the ten
-/// common rows; 0.2.2-rc.1 adds the programmatic executor, and 0.2.2-rc.5
-/// the agent-team tool row as well. The native
-/// executor is the tool calling the model is still offered, so it stays
-/// enabled.
+/// common rows; 0.2.2-rc.1 adds the programmatic executor, 0.2.2-rc.5 the
+/// agent-team tool row as well, and 0.3.0-rc.4 the upstream skills row. The
+/// native executor (`tool-registry-native` on 0.3.0-rc.4) is the tool
+/// calling the model is still offered, so it stays enabled.
 pub(super) fn disabled(release: Release, id: &str) -> bool {
     release.pinned_rows().contains(id)
 }

@@ -90,6 +90,13 @@ Changes merged since v0.20.0 that the next release's notes carry.
   unexplained exit 1. Qoder CLI 1.2.1 reports every token count and dollar
   figure as 0, so both stay `not reported` ([the
   record](../evidence/adapters/qoder-cli-1-2.md)).
+- **A dsh seat with boxed hands runs on dsh 0.3.0-rc.4**, npm's current
+  `latest`, which used to be refused as an unmeasured release. The seat's
+  overlay also disables that release's `tool-registry-ptc`,
+  `tool-agent-team` and `upstream-skills` rows. Other 0.3.0 versions are
+  still refused. Session resume is qualified on 0.2.2-rc.5 only, so a seat
+  on 0.3.0-rc.4 starts a fresh session instead of rejoining one ([the
+  record](../evidence/adapters/dsh-hands-0-3-0.md)).
 
 ## Changed
 
