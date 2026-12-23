@@ -73,6 +73,15 @@ fn gate_admits_literal_programs_prefixes_and_measured_native_tools() {
             json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"}),
         ),
         ("write", json!({"file_path": "a.rs", "content": "hi"})),
+        ("grep", json!({"pattern": "ok"})),
+        (
+            "grep",
+            json!({
+                "pattern": "ok", "path": ".", "glob": null, "type": "rust", "-A": 1, "-B": 1,
+                "-C": 1, "-i": true, "head_limit": 5, "multiline": false
+            }),
+        ),
+        ("list_dir", json!({"target_directory": "."})),
     ];
     let mut sampled: Vec<&str> = native_samples.iter().map(|(tool, _)| *tool).collect();
     sampled.dedup();
@@ -97,8 +106,8 @@ fn gate_admits_literal_programs_prefixes_and_measured_native_tools() {
 #[test]
 fn gate_denies_unadmitted_tools_by_name_and_judges_any_command_field_as_shell() {
     for tool in [
-        "grep",
-        "list_dir",
+        "glob",
+        "write_file",
         "todo_write",
         "get_command_or_subagent_output",
         "kill_command_or_subagent",
@@ -414,6 +423,18 @@ fn assert_bad_native_inputs() {
             json!({"file_path": "a.rs", "content": "hi", "extra": 1}),
         ),
         ("write", json!({"file_path": null, "content": "hi"})),
+        ("grep", json!({"path": "."})),
+        ("grep", json!({"pattern": null})),
+        ("grep", json!({"pattern": "ok", "path": 1})),
+        ("grep", json!({"pattern": "ok", "-A": -1})),
+        ("grep", json!({"pattern": "ok", "-i": "true"})),
+        ("grep", json!({"pattern": "ok", "command": "date"})),
+        ("list_dir", json!({"path": "."})),
+        ("list_dir", json!({"target_directory": null})),
+        (
+            "list_dir",
+            json!({"target_directory": ".", "command": "date"}),
+        ),
     ];
     for (tool, input) in bad_native_cases {
         let output = reply(

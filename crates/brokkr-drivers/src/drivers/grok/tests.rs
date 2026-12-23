@@ -956,7 +956,7 @@ fn grok_fold_refuses_completed_unadmitted_tool_using_gate_table() {
 
     assert!(matches!(
         fold_record("l1-perm-plan.ndjson").finish(0, b"", &[]),
-        Err(fold::Error::UnadmittedTool(tool)) if tool == "list_dir"
+        Err(fold::Error::UnadmittedTool(tool)) if tool == "exit_plan_mode"
     ));
     let plan = String::from_utf8(record("l1-perm-plan.ndjson")).unwrap();
     let plan_start = plan
@@ -1872,3 +1872,4 @@ fn grok_bare_nonzero_exit_without_error_parks_as_lost_while_l1_err_stay_pre_sess
 mod fold_tests;
 mod live_wire_tests;
 mod schema_tests;
+mod shape;

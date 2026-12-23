@@ -42,6 +42,11 @@ pub(super) struct Object<'a>(Fields<'a>);
 
 #[derive(Clone, Copy)]
 pub(super) enum Schema {
+    /// A value no capture shows. It is admitted unread, so nothing may act on
+    /// it; the first capture that holds one must replace it with its shape
+    /// (`grok_schema_equals_the_record`).
+    Uncaptured,
+    Null,
     Str,
     Bool,
     Uint,
@@ -69,6 +74,8 @@ pub(super) enum Error {
 impl Schema {
     pub(super) fn check(self, raw: &str) -> Result<(), Error> {
         match self {
+            Self::Uncaptured => Ok(()),
+            Self::Null => check_scalar::<()>(raw),
             Self::Str => check_scalar::<String>(raw),
             Self::Bool => check_scalar::<bool>(raw),
             Self::Uint => check_scalar::<u64>(raw),

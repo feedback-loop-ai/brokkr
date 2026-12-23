@@ -357,8 +357,8 @@ fn grok_driver_gate_answers_deny_for_unreadable_and_unknown_inputs() {
             "brokkr gate: tool 'web_search' is not admitted",
         ),
         (
-            r#"{"toolName":"grep","toolInput":{"pattern":"fn"},"toolInputTruncated":false,"permissionMode":"bypassPermissions"}"#,
-            "brokkr gate: tool 'grep' is not admitted",
+            r#"{"toolName":"glob","toolInput":{"pattern":"fn"},"toolInputTruncated":false,"permissionMode":"bypassPermissions"}"#,
+            "brokkr gate: tool 'glob' is not admitted",
         ),
     ] {
         let mut proc = cmd.spawn().unwrap();

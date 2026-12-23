@@ -34,6 +34,18 @@ Built: built
    and 10. Stream, export and hook input are typed at their edges under ruling
    3. Refusals use the driver's masked error path under ruling 8.
 
+## Addendum — 2026-12-23, proposed: reminder children stay refused
+
+Live 1.4.28 turns were reported with `skipped_untrusted` branch rows, a
+`run.usage` allowance whose `tier` is null, and `reminder.agent.goal-reminder`
+task rows. The schema already holds all of them.
+
+6. A turn that reports a reminder child is still refused as a hidden model
+   call. `run.usage` leaves the child's tokens out, and the recorded child
+   ran on another model than the turn's. The launch of ruling 3 passes
+   `--disable-reminders`, so a seat that sees such a row did not get the launch
+   it asked for.
+
 [Controller's Muse Code 1.4.28 record](../evidence/adapters/muse-code-1-4.md)
 
 ## Addendum — 2026-12-22, a private HOME outside the worktree when no scratch is supplied
