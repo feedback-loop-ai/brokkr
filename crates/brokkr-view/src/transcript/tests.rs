@@ -350,7 +350,7 @@ fn claude_projection_matches_the_shipped_fixture() {
     assert_eq!(projection.unrecognized_records, 0);
     assert!(!projection.truncated);
     assert_eq!(projection.turns.len(), 2);
-    assert_eq!(projection.turns[0].role, "assistant");
+    assert_eq!(projection.turns[0].role, Role::Assistant);
     assert_eq!(projection.turns[0].ts, "2026-01-01T00:00:00Z");
     assert_eq!(
         projection.turns[0].blocks,
@@ -409,7 +409,7 @@ fn codex_projects_ordered_content() {
     );
     assert!(projection.unavailable.is_none());
     assert_eq!(projection.turns.len(), 4);
-    assert_eq!(projection.turns[0].role, "user");
+    assert_eq!(projection.turns[0].role, Role::User);
     assert_codex_reasoning_and_tool_exchange(&projection);
 }
 
@@ -727,7 +727,7 @@ fn codex_five_record_ruling_reads_in_order() {
     let roles: Vec<&str> = projection
         .turns
         .iter()
-        .map(|turn| turn.role.as_str())
+        .map(|turn| turn.role.into_wire())
         .collect();
     assert_eq!(
         roles,
@@ -783,10 +783,10 @@ fn codex_event_only_snapshot_reads_all_five_kinds() {
     let projection = codex(&text);
     assert!(projection.unavailable.is_none());
     assert_eq!(projection.turns.len(), 5);
-    assert_eq!(projection.turns[0].role, "user");
+    assert_eq!(projection.turns[0].role, Role::User);
     assert_eq!(projection.turns[0].blocks, vec![Block::text("q")]);
     assert_eq!(projection.turns[1].blocks, vec![Block::reasoning("think")]);
-    assert_eq!(projection.turns[2].role, "tool");
+    assert_eq!(projection.turns[2].role, Role::Tool);
     assert_eq!(
         projection.turns[2].blocks,
         vec![Block::tool_result("ok [c1]")]
@@ -1010,7 +1010,7 @@ fn codex_composite_event_keeps_its_uncovered_output() {
         json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c2","command":"ls","stdout":"files"}}}),
     ];
     let projection = codex_turns_with_first_block(rows, 2, Block::tool("ls {} [c2]"));
-    assert_eq!(projection.turns[1].role, "assistant");
+    assert_eq!(projection.turns[1].role, Role::Assistant);
     assert_eq!(
         projection.turns[1].blocks,
         vec![Block::tool_result("files [c2]")]
@@ -2121,9 +2121,9 @@ fn codex_unassociated_user_mirrors_are_both_preserved() {
         2,
         "id-less user mirrors are deliberately unassociated and both stay visible"
     );
-    assert_eq!(projection.turns[0].role, "user");
+    assert_eq!(projection.turns[0].role, Role::User);
     assert_eq!(projection.turns[0].blocks, vec![Block::text("question")]);
-    assert_eq!(projection.turns[1].role, "user");
+    assert_eq!(projection.turns[1].role, Role::User);
     assert_eq!(projection.turns[1].blocks, vec![Block::text("question")]);
 }
 
@@ -2706,7 +2706,7 @@ fn claude_row_classifies_malformed_and_wrong_typed_shapes() {
         assert_eq!(outcome.blocks, Vec::<Block>::new());
         assert_eq!(
             (outcome.role.into_wire(), outcome.ts, outcome.unrecognized),
-            (String::new(), String::new(), true)
+            ("", String::new(), true)
         );
     }
 
@@ -2941,7 +2941,7 @@ fn codex_blockless_rows_are_counted_without_being_retained() {
         2,
         "only block-bearing rows are retained"
     );
-    assert_eq!(full.turns[0].role, "assistant");
+    assert_eq!(full.turns[0].role, Role::Assistant);
     assert_eq!(full.turns.len(), 2);
     assert_eq!(full.unrecognized_records, 3000);
     assert_eq!(full.skipped_lines, 1);
@@ -3876,20 +3876,20 @@ fn dsh_v3_content_projects_on_the_writers_definitions() {
         assert_eq!(projection.unrecognized_records, 1, "{header}");
         assert_eq!(projection.skipped_lines, 0);
         assert_eq!(projection.turns.len(), 4);
-        assert_eq!(projection.turns[0].role, "user");
+        assert_eq!(projection.turns[0].role, Role::User);
         assert_eq!(projection.turns[0].ts, "1000");
         assert_eq!(projection.turns[0].blocks, vec![Block::text("q")]);
-        assert_eq!(projection.turns[1].role, "assistant");
+        assert_eq!(projection.turns[1].role, Role::Assistant);
         assert_eq!(
             projection.turns[1].blocks,
             vec![Block::tool("Read {\"path\":\"a\"} [c1]")]
         );
-        assert_eq!(projection.turns[2].role, "tool");
+        assert_eq!(projection.turns[2].role, Role::Tool);
         assert_eq!(
             projection.turns[2].blocks,
             vec![Block::tool_result("out [c1]")]
         );
-        assert_eq!(projection.turns[3].role, "assistant");
+        assert_eq!(projection.turns[3].role, Role::Assistant);
         assert_eq!(
             projection.turns[3].blocks,
             vec![
@@ -4016,13 +4016,13 @@ fn dsh_v3_user_message_positions_do_not_own_an_embedded_result() {
         assert!(projection.unavailable.is_none(), "{seed:?}");
         assert_eq!(projection.unrecognized_records, 0, "{seed:?}");
         assert_eq!(projection.turns.len(), 2, "{seed:?}");
-        assert_eq!(projection.turns[0].role, "user", "{seed:?}");
+        assert_eq!(projection.turns[0].role, Role::User, "{seed:?}");
         assert_eq!(
             projection.turns[0].blocks,
             vec![Block::text("see"), Block::tool_result("out [c1]")],
             "{seed:?}"
         );
-        assert_eq!(projection.turns[1].role, "tool", "{seed:?}");
+        assert_eq!(projection.turns[1].role, Role::Tool, "{seed:?}");
         assert_eq!(
             projection.turns[1].blocks,
             vec![Block::tool_result("out [c1]")],
@@ -4546,7 +4546,7 @@ fn display_cap_charges_the_constant_and_drops_empty_turns() {
     collector.finish(&mut kept);
     assert!(kept.truncated);
     assert_eq!(kept.turns.len(), 1);
-    assert_eq!(kept.turns[0].role, "user");
+    assert_eq!(kept.turns[0].role, Role::User);
     assert_eq!(display_cost(&[]), None);
     assert_eq!(
         display_cost(&[Block::text("x")]),

@@ -1,0 +1,51 @@
+timestamp=2026-12-12T17:08:14.202Z level=INFO run=6e9ce890 message="cli starting" version=2.5.1 channel=latest local=false args="[\"serve\",\"--stdio\",\"--port\",\"0\"]" role=cli
+timestamp=2026-12-12T17:08:15.153Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode type=directory ignores=6 http.span=152 role=server
+timestamp=2026-12-12T17:08:15.156Z level=INFO run=6e9ce890 message="watcher subscribe" path=/etc type=entries ignores=0 http.span=155 role=server
+timestamp=2026-12-12T17:08:15.156Z level=INFO run=6e9ce890 message="watcher started" path=/etc type=entries backend=node ignores=0 http.span=155 role=server
+timestamp=2026-12-12T17:08:15.157Z level=INFO run=6e9ce890 message="watcher subscribe" path=/ type=entries ignores=0 http.span=156 role=server
+timestamp=2026-12-12T17:08:15.157Z level=INFO run=6e9ce890 message="watcher started" path=/ type=entries backend=node ignores=0 http.span=156 role=server
+timestamp=2026-12-12T17:08:15.157Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var type=entries ignores=0 http.span=156 role=server
+timestamp=2026-12-12T17:08:15.157Z level=INFO run=6e9ce890 message="watcher started" path=/var type=entries backend=node ignores=0 http.span=156 role=server
+timestamp=2026-12-12T17:08:15.158Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp type=entries ignores=0 http.span=157 role=server
+timestamp=2026-12-12T17:08:15.191Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp type=entries backend=node ignores=0 http.span=190 role=server
+timestamp=2026-12-12T17:08:15.191Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2 type=entries ignores=0 http.span=190 role=server
+timestamp=2026-12-12T17:08:15.191Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2 type=entries backend=node ignores=0 http.span=190 role=server
+timestamp=2026-12-12T17:08:15.192Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/work type=entries ignores=0 http.span=191 role=server
+timestamp=2026-12-12T17:08:15.192Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2/work type=entries backend=node ignores=0 http.span=191 role=server
+timestamp=2026-12-12T17:08:15.192Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/work/cap-shell type=entries ignores=0 http.span=191 role=server
+timestamp=2026-12-12T17:08:15.192Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2/work/cap-shell type=entries backend=node ignores=0 http.span=191 role=server
+timestamp=2026-12-12T17:08:15.192Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cap type=entries ignores=0 http.span=191 role=server
+timestamp=2026-12-12T17:08:15.192Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2/homes/cap type=entries backend=node ignores=0 http.span=191 role=server
+timestamp=2026-12-12T17:08:15.207Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode type=directory backend=inotify ignores=6 http.span=206 role=server
+timestamp=2026-12-12T17:08:15.213Z level=INFO run=6e9ce890 message="location services booted" directory=/var/tmp/probe-opencode2/work/cap-shell workspaceID=undefined durationMs=106 http.span=212 role=server
+timestamp=2026-12-12T17:08:15.584Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode/AGENTS.md type=file ignores=0
+timestamp=2026-12-12T17:08:15.585Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-12T17:08:15.585Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cap/.claude/CLAUDE.md type=file ignores=0
+timestamp=2026-12-12T17:08:15.585Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/work/cap-shell/AGENTS.md type=file ignores=0
+timestamp=2026-12-12T17:08:15.586Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2/work/cap-shell/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-12T17:08:15.586Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/work/cap-shell/CLAUDE.md type=file ignores=0
+timestamp=2026-12-12T17:08:15.586Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2/work/cap-shell/CLAUDE.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-12T17:08:15.596Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode/skill type=file ignores=0
+timestamp=2026-12-12T17:08:15.597Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode/skill type=file backend=node ignores=0 role=server
+timestamp=2026-12-12T17:08:15.597Z level=INFO run=6e9ce890 message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode/skills type=file ignores=0
+timestamp=2026-12-12T17:08:15.598Z level=INFO run=6e9ce890 message="watcher started" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode/skills type=file backend=node ignores=0 role=server
+timestamp=2026-12-12T17:08:15.616Z level=INFO run=6e9ce890 message=event event.id=evt_26b3a0a80001Ab4neEBYGG2c7m event.created=1797095295616 event.type=provider.updated event.location.directory=/var/tmp/probe-opencode2/work/cap-shell event.location.workspaceID=undefined event.data={} http.span=615 role=server
+timestamp=2026-12-12T17:08:15.625Z level=INFO run=6e9ce890 message=event event.id=evt_26b3a0a89001aDLJD2KLSG2t7l event.created=1797095295625 event.type=model.updated event.location.directory=/var/tmp/probe-opencode2/work/cap-shell event.location.workspaceID=undefined event.data={} http.span=624 role=server
+timestamp=2026-12-12T17:08:15.631Z level=INFO run=6e9ce890 message=event event.id=evt_26b3a0a8f001GudI7aDHgPEmAu event.created=1797095295631 event.type=agent.updated event.location.directory=/var/tmp/probe-opencode2/work/cap-shell event.location.workspaceID=undefined event.data={} http.span=630 role=server
+timestamp=2026-12-12T17:08:15.631Z level=INFO run=6e9ce890 message=event event.id=evt_26b3a0a8f0020z34w1e3VEVoMK event.created=1797095295631 event.type=command.updated event.location.directory=/var/tmp/probe-opencode2/work/cap-shell event.location.workspaceID=undefined event.data={} http.span=630 role=server
+timestamp=2026-12-12T17:08:25.926Z level=INFO run=6e9ce890 message="Sent HTTP response" http.span=10688 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-12T17:08:25.942Z level=INFO run=6e9ce890 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-12T17:08:25.942Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode/skill type=file role=server
+timestamp=2026-12-12T17:08:25.942Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode/skills type=file role=server
+timestamp=2026-12-12T17:08:25.946Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2/work/cap-shell/CLAUDE.md type=file role=server
+timestamp=2026-12-12T17:08:25.946Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2/work/cap-shell/AGENTS.md type=file role=server
+timestamp=2026-12-12T17:08:25.946Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-12T17:08:25.960Z level=INFO run=6e9ce890 message="watcher stopped" path=/etc type=entries http.span=10959 role=server
+timestamp=2026-12-12T17:08:25.960Z level=INFO run=6e9ce890 message="watcher stopped" path=/ type=entries http.span=10959 role=server
+timestamp=2026-12-12T17:08:25.960Z level=INFO run=6e9ce890 message="watcher stopped" path=/var type=entries http.span=10959 role=server
+timestamp=2026-12-12T17:08:25.960Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp type=entries http.span=10959 role=server
+timestamp=2026-12-12T17:08:25.961Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2 type=entries http.span=10960 role=server
+timestamp=2026-12-12T17:08:25.961Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2/work type=entries http.span=10960 role=server
+timestamp=2026-12-12T17:08:25.961Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2/work/cap-shell type=entries http.span=10960 role=server
+timestamp=2026-12-12T17:08:25.961Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cap type=entries http.span=10960 role=server
+timestamp=2026-12-12T17:08:25.961Z level=INFO run=6e9ce890 message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cap/.config/opencode type=directory http.span=10960 role=server

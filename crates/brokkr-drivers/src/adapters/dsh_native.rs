@@ -105,15 +105,23 @@ pub(super) fn pre_version_gate(
         .sealed()
         .and_then(|res| res.as_ref().ok())
         .and_then(|sealed| sealed.dialect.stands);
-    if !standing_matches(standing, has_boxed_hands, sealed_stands)
-        || (host_os != "linux" && legacy_wrapper_digest(input, standing).is_none())
-    {
+    if !standing_matches(standing, has_boxed_hands, sealed_stands) {
         return (
             Some(standing),
             ResumeGate::Disabled("restrictions-unavailable"),
         );
     }
     let gate = isolation.gate(standing, resume_gate(input, standing.shape()));
+    let gate = match gate {
+        ResumeGate::Enabled { .. }
+            if host_os != "linux"
+                && legacy_wrapper_digest(input, standing).is_none()
+                && matches!(isolation, mcp::DshIsolation::Engine { .. }) =>
+        {
+            ResumeGate::Disabled("restrictions-unavailable")
+        }
+        other => other,
+    };
     (Some(standing), gate)
 }
 
@@ -761,5 +769,7 @@ pub(super) fn owned_dsh_root(
     Ok((resolved.root, boundary))
 }
 
+#[cfg(test)]
+mod host_os_tests;
 #[cfg(test)]
 mod tests;

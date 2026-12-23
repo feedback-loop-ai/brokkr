@@ -61,7 +61,7 @@ fn shown(read: &TranscriptRead) -> Vec<(String, String, Vec<String>)> {
         .iter()
         .map(|turn| {
             let texts = turn.blocks.iter().map(|block| block.text.clone()).collect();
-            (turn.role.clone(), turn.ts.clone(), texts)
+            (turn.role.into_wire().to_owned(), turn.ts.clone(), texts)
         })
         .collect()
 }

@@ -887,3 +887,460 @@ fn severity_reads_classifier_binds_every_boundary_arm_and_error() {
         )
     );
 }
+
+fn is_ident_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
+}
+
+fn has_ident_boundaries(haystack: &str, start: usize, end: usize) -> bool {
+    let left_ok = haystack[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !is_ident_char(c));
+    let right_ok = haystack[end..]
+        .chars()
+        .next()
+        .is_none_or(|c| !is_ident_char(c));
+    left_ok && right_ok
+}
+
+fn contains_whole_ident(haystack: &str, ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    let mut offset = 0;
+    while let Some(rel) = haystack[offset..].find(ident) {
+        let start = offset + rel;
+        let end = start + ident.len();
+        if has_ident_boundaries(haystack, start, end) {
+            return true;
+        }
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        offset = start + step;
+    }
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamKind {
+    Stderr,
+    Stdout,
+}
+
+fn find_whole_tokens<T: Copy>(text: &str, patterns: &[(&str, T)]) -> Vec<(usize, usize, T)> {
+    let mut found = Vec::new();
+    let mut pos = 0;
+    while pos < text.len() {
+        let matched = patterns.iter().find_map(|&(pat, tag)| {
+            let end = pos + pat.len();
+            (text[pos..].starts_with(pat) && has_ident_boundaries(text, pos, end))
+                .then_some((end, tag))
+        });
+        if let Some((end, tag)) = matched {
+            found.push((pos, end, tag));
+            pos = end;
+        } else {
+            pos += text[pos..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    found
+}
+
+fn find_stream_mentions(norm: &str) -> Vec<(usize, usize, StreamKind)> {
+    const STREAM_TOKENS: &[(&str, StreamKind)] = &[
+        ("standard output", StreamKind::Stdout),
+        ("standard out", StreamKind::Stdout),
+        ("stdout", StreamKind::Stdout),
+        ("fd 1", StreamKind::Stdout),
+        ("fd1", StreamKind::Stdout),
+        ("standard error", StreamKind::Stderr),
+        ("standard err", StreamKind::Stderr),
+        ("stderr", StreamKind::Stderr),
+        ("fd 2", StreamKind::Stderr),
+        ("fd2", StreamKind::Stderr),
+    ];
+    find_whole_tokens(norm, STREAM_TOKENS)
+}
+
+fn is_empty_stdout_phrase(norm: &str, start: usize, end: usize) -> bool {
+    const EMPTY_AFTER: &[&str] = &[
+        "empty",
+        "stays empty",
+        "remains empty",
+        "is empty",
+        "left empty",
+        "unused",
+    ];
+    const EMPTY_BEFORE: &[&str] = &[
+        "nothing on",
+        "nothing to",
+        "nothing is written to",
+        "nothing is printed to",
+        "nothing is printed on",
+        "does not write to",
+        "does not print to",
+        "without writing to",
+        "without printing to",
+        "not on",
+        "not to",
+    ];
+    let after = norm[end..].trim_start();
+    if let Some(rest) = EMPTY_AFTER.iter().find_map(|phrase| {
+        let tail = after.strip_prefix(phrase)?;
+        tail.chars()
+            .next()
+            .is_none_or(|c| !is_ident_char(c))
+            .then_some(tail.trim_start())
+    }) {
+        return !rest.starts_with("except");
+    }
+    let before = norm[..start].trim_end();
+    let negated_before = EMPTY_BEFORE.iter().any(|phrase| {
+        before
+            .strip_suffix(phrase)
+            .is_some_and(|head| head.chars().next_back().is_none_or(|c| !is_ident_char(c)))
+    });
+    negated_before && !after.starts_with("except")
+}
+
+fn attributing_streams(norm: &str) -> Vec<(usize, usize, StreamKind)> {
+    find_stream_mentions(norm)
+        .into_iter()
+        .filter(|&(start, end, kind)| {
+            kind == StreamKind::Stderr || !is_empty_stdout_phrase(norm, start, end)
+        })
+        .collect()
+}
+
+fn split_contrasting_subclauses(clause: &str) -> Vec<&str> {
+    const BREAKS: &[(&str, ())] = &[("while", ()), ("whereas", ()), ("but", ())];
+    let mut parts = Vec::new();
+    let mut seg_start = 0;
+    for (start, end, ()) in find_whole_tokens(clause, BREAKS) {
+        parts.push(&clause[seg_start..start]);
+        seg_start = end;
+    }
+    parts.push(&clause[seg_start..]);
+    parts
+}
+
+fn id_line_attributed_to_stderr(clauses: &[String]) -> bool {
+    let id_clauses: Vec<&str> = clauses
+        .iter()
+        .map(String::as_str)
+        .filter(|clause| clause.contains("queued entry <id>"))
+        .collect();
+    !id_clauses.is_empty()
+        && id_clauses.into_iter().all(|clause| {
+            split_contrasting_subclauses(clause)
+                .into_iter()
+                .filter(|sub| sub.contains("queued entry <id>"))
+                .all(|sub| {
+                    let streams = attributing_streams(sub);
+                    streams.iter().any(|&(_, _, k)| k == StreamKind::Stderr)
+                        && streams.iter().all(|&(_, _, k)| k != StreamKind::Stdout)
+                })
+        })
+}
+
+fn queue_add_stderr_doc_findings(guide: &str) -> Vec<String> {
+    let mut lines = guide.lines().peekable();
+    let mut bullet = Vec::new();
+    while let Some(line) = lines.next() {
+        if line
+            .trim_start()
+            .starts_with("- `queue add --store fs:<dir>`")
+        {
+            bullet.push(line.trim());
+            while let Some(&next) = lines.peek() {
+                let trimmed = next.trim();
+                if trimmed.is_empty() || trimmed.starts_with("- ") {
+                    break;
+                }
+                bullet.push(trimmed);
+                lines.next();
+            }
+            break;
+        }
+    }
+    if bullet.is_empty() {
+        return vec![
+            "docs/guides/journal-and-verification.md: missing `queue add --store fs:<dir>` bullet"
+                .into(),
+        ];
+    }
+    let text = bullet.join(" ");
+    let clauses: Vec<String> = text
+        .split(['.', ';'])
+        .map(|clause| clause.replace('`', "").to_ascii_lowercase())
+        .collect();
+    let mut findings = Vec::new();
+    if text.contains("printing on `stderr` only") {
+        findings.push(
+            "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet still claims stderr prints only the unjournaled-reason notice"
+                .into(),
+        );
+    }
+    let attributes_output_to_stdout = clauses.iter().any(|clause| {
+        let mentions_output = clause.contains("queued entry <id>")
+            || clause.contains("notice")
+            || clause.contains("not journaled");
+        mentions_output
+            && attributing_streams(clause)
+                .into_iter()
+                .any(|(_, _, kind)| kind == StreamKind::Stdout)
+    });
+    if attributes_output_to_stdout {
+        findings.push(
+            "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet attributes output to stdout instead of stderr"
+                .into(),
+        );
+    }
+    for required in ["not journaled on that store backend", "`queued entry <id>`"] {
+        if !text.contains(required) {
+            findings.push(format!(
+                "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet omits `{required}`"
+            ));
+        }
+    }
+    if text.contains("`queued entry <id>`") && !id_line_attributed_to_stderr(&clauses) {
+        findings.push(
+            "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet does not attribute `queued entry <id>` to `stderr`"
+                .into(),
+        );
+    }
+    findings
+}
+
+fn expect_message_names_var(window: &str, env_var: &str) -> bool {
+    let Some((_, after_expect)) = window.split_once("live_pg_config().expect(") else {
+        return false;
+    };
+    let Some(lit) = after_expect.trim_start().strip_prefix('"') else {
+        return false;
+    };
+    let mut escaped = false;
+    for (idx, ch) in lit.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' => return contains_whole_ident(&lit[..idx], env_var),
+            _ => {}
+        }
+    }
+    false
+}
+
+fn pg_live_ignored_test_guards(src: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let lines: Vec<&str> = src.lines().collect();
+    let (mut early_return, mut fail_without_url, mut unknown) =
+        (Vec::new(), Vec::new(), Vec::new());
+    let (mut saw_test, mut saw_ignore) = (false, false);
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed == "#[test]" {
+            saw_test = true;
+            continue;
+        }
+        if trimmed.starts_with("#[ignore") {
+            saw_ignore = true;
+            continue;
+        }
+        if trimmed.starts_with("#[") || trimmed.starts_with("///") || trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("fn ") {
+            if saw_test && saw_ignore {
+                let name = rest.split('(').next().unwrap_or("").trim().to_string();
+                let window = lines[idx..lines.len().min(idx + 8)]
+                    .iter()
+                    .map(|l| l.trim())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if window.contains("= live_pg_config() else { return; }") {
+                    early_return.push(name);
+                } else if expect_message_names_var(&window, "BROKKR_TEST_PG_URL") {
+                    fail_without_url.push(name);
+                } else {
+                    unknown.push(name);
+                }
+            }
+        }
+        saw_test = false;
+        saw_ignore = false;
+    }
+    (early_return, fail_without_url, unknown)
+}
+
+fn pg_live_module_doc_findings(src: &str) -> Vec<String> {
+    let doc = src
+        .lines()
+        .take_while(|line| line.starts_with("//!"))
+        .map(|line| line.trim_start_matches("//!").trim())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut findings = Vec::new();
+    let clauses: Vec<&str> = doc.split(';').collect();
+    let Some(&clean_clause) = clauses.iter().find(|c| c.contains("return cleanly")) else {
+        return vec![
+            "crates/brokkr-store-pg/tests/pg_live.rs: module doc missing `return cleanly` clause"
+                .into(),
+        ];
+    };
+    let Some(&fail_clause) = clauses
+        .iter()
+        .find(|c| c.contains("fails naming `BROKKR_TEST_PG_URL`"))
+    else {
+        return vec![
+            "crates/brokkr-store-pg/tests/pg_live.rs: module doc missing `fails naming BROKKR_TEST_PG_URL` clause"
+                .into(),
+        ];
+    };
+    let (early_return, fail_without_url, unknown) = pg_live_ignored_test_guards(src);
+    if early_return.is_empty() && fail_without_url.is_empty() && unknown.is_empty() {
+        return vec![
+            "crates/brokkr-store-pg/tests/pg_live.rs: found no #[ignore] tests to match against module doc"
+                .into(),
+        ];
+    }
+    for name in unknown {
+        findings.push(format!(
+            "crates/brokkr-store-pg/tests/pg_live.rs: unrecognized live_pg_config guard in ignored test `{name}`"
+        ));
+    }
+    for name in early_return {
+        let token = format!("`{name}`");
+        if !clean_clause.contains(&token) {
+            findings.push(format!(
+                "crates/brokkr-store-pg/tests/pg_live.rs: module doc omits early-returning ignored test {token} from its clean-return clause"
+            ));
+        }
+    }
+    for name in fail_without_url {
+        let token = format!("`{name}`");
+        if !fail_clause.contains(&token) {
+            findings.push(format!(
+                "crates/brokkr-store-pg/tests/pg_live.rs: module doc omits failing ignored test {token} from its failure clause"
+            ));
+        }
+    }
+    findings
+}
+
+#[test]
+fn journal_guide_queue_add_stderr_matches_cli() {
+    let findings = queue_add_stderr_doc_findings(&read("docs/guides/journal-and-verification.md"));
+    assert_eq!(findings, Vec::<String>::new());
+}
+
+#[test]
+fn pg_live_module_doc_matches_ignored_test_guards() {
+    let findings = pg_live_module_doc_findings(&read("crates/brokkr-store-pg/tests/pg_live.rs"));
+    assert_eq!(findings, Vec::<String>::new());
+}
+
+#[test]
+fn journal_guide_queue_add_stderr_rejects_stdout_and_unattributed_id() {
+    let guide = read("docs/guides/journal-and-verification.md");
+    let stdout_finding = "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet attributes output to stdout instead of stderr";
+    let id_finding = "docs/guides/journal-and-verification.md: `queue add --store fs:<dir>` bullet does not attribute `queued entry <id>` to `stderr`";
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "and `queued entry <id>` on `stdout`.",
+            &[stdout_finding, id_finding],
+        ),
+        (
+            "and `queued entry <id>` on standard out.",
+            &[stdout_finding, id_finding],
+        ),
+        (
+            "and `queued entry <id>` on standard output.",
+            &[stdout_finding, id_finding],
+        ),
+        (
+            "and `queued entry <id>` on fd 1.",
+            &[stdout_finding, id_finding],
+        ),
+        (
+            ", while `queued entry <id>` is printed to `fd 1`.",
+            &[stdout_finding, id_finding],
+        ),
+        (". It also prints `queued entry <id>`.", &[id_finding]),
+        (
+            ", while `queued entry <id>` is printed separately.",
+            &[id_finding],
+        ),
+        (
+            "alongside\n  `queued entry <id>`. The notice is written to `stdout`.",
+            &[stdout_finding],
+        ),
+        (
+            "alongside\n  `queued entry <id>`. Leave `stdout` empty except for `queued entry <id>`.",
+            &[stdout_finding, id_finding],
+        ),
+    ];
+    for (replacement, expected) in cases {
+        let mutated = guide.replacen("alongside\n  `queued entry <id>`.", replacement, 1);
+        assert_ne!(mutated, guide, "control must mutate queue add bullet");
+        let expected_vec: Vec<String> = expected.iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(
+            queue_add_stderr_doc_findings(&mutated),
+            expected_vec,
+            "unexpected findings for replacement: {replacement}"
+        );
+    }
+    let notice_on_stdout = guide.replacen(
+        "printing a `stderr` notice",
+        "printing a `stdout` notice",
+        1,
+    );
+    assert_ne!(notice_on_stdout, guide);
+    assert_eq!(
+        queue_add_stderr_doc_findings(&notice_on_stdout),
+        vec![stdout_finding.to_string(), id_finding.to_string()]
+    );
+}
+
+#[test]
+fn journal_guide_queue_add_stderr_allows_truthful_empty_stdout_note() {
+    let guide = read("docs/guides/journal-and-verification.md");
+    for replacement in [
+        "alongside\n  `queued entry <id>`. Leave `stdout` empty.",
+        "alongside\n  `queued entry <id>`. This leaves standard output empty.",
+        "alongside\n  `queued entry <id>`, leaving `stdout` empty.",
+    ] {
+        let mutated = guide.replacen("alongside\n  `queued entry <id>`.", replacement, 1);
+        assert_ne!(mutated, guide, "control must mutate queue add bullet");
+        assert_eq!(
+            queue_add_stderr_doc_findings(&mutated),
+            Vec::<String>::new(),
+            "truthful empty-stdout note must pass: {replacement}"
+        );
+    }
+}
+
+#[test]
+fn pg_live_module_doc_rejects_expect_naming_another_variable() {
+    let src = read("crates/brokkr-store-pg/tests/pg_live.rs");
+    let original = "live_pg_config().expect(\"set BROKKR_TEST_PG_URL to run this ignored live PostgreSQL test\")";
+    let expected = "crates/brokkr-store-pg/tests/pg_live.rs: unrecognized live_pg_config guard in ignored test `live_pg_queue_merge_releases_merged_wait_and_survives_reread`";
+    for replacement in [
+        "live_pg_config().expect(\"set TEST_DATABASE_URL to run this ignored live PostgreSQL test\")",
+        "live_pg_config().expect(\"set TEST_DATABASE_URL\") /* BROKKR_TEST_PG_URL */",
+        "live_pg_config().expect(\"set BROKKR_TEST_PG_URL_FILE to run this ignored live PostgreSQL test\")",
+        "live_pg_config().expect(\"set BROKKR_TEST_PG_URL_LEGACY to run this ignored live PostgreSQL test\")",
+        "live_pg_config().expect(\"set ALT_BROKKR_TEST_PG_URL to run this ignored live PostgreSQL test\")",
+    ] {
+        let mutated = src.replacen(original, replacement, 1);
+        assert_ne!(mutated, src, "control must mutate expect panic message");
+        assert_eq!(
+            pg_live_module_doc_findings(&mutated),
+            vec![expected],
+            "unexpected findings for replacement: {replacement}"
+        );
+    }
+}

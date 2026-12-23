@@ -175,7 +175,7 @@ fn an_entry_queued_under_another_environment_is_held_by_its_unplaced_shelf() {
         other.join("brokkr/recipes").display()
     );
     let listed = super::under(
-        &mut repo.command("", &["queue", "list", "--json"]),
+        &mut repo.command("", &["queue", "list", "--all-realms", "--json"]),
         &[("XDG_CONFIG_HOME", Some(&other))],
     );
     assert_eq!((listed.code, &*listed.stderr), (Some(0), ""));

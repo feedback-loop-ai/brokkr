@@ -1,0 +1,48 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as question-tool-headless.requests/req-1.json $.messages[0].content",
+    "chars": 6773,
+    "sha256": "d5bca8fee11049d19f8fede9c35d959ccbafeb2fcdf59082e3abcd3451c5b322"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "question",
+      "arguments": "{\"questions\":[{\"question\":\"Which?\",\"header\":\"Pick\",\"options\":[{\"label\":\"a\",\"description\":\"a\"},{\"label\":\"b\",\"description\":\"b\"}]}]}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "{\"error\":{\"type\":\"tool.execution\",\"message\":\"This non-interactive run cannot ask the user questions, so the question was cancelled. Continue without an answer; make reasonable assumptions and state them.\"},\"content\":[]}"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

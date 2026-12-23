@@ -1,0 +1,104 @@
+{
+  "info": {
+    "id": "ses_d94c42deaffeu3Y6U4bf3y5sBP",
+    "projectID": "fcf59fda041d911fc134885d3db0a42d15b92add",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "default"
+    },
+    "cost": 7.5e-7,
+    "tokens": {
+      "input": 1,
+      "output": 1,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "time": {
+      "created": 1797095412261,
+      "updated": 1797095416234,
+      "busy": 1797095413047
+    },
+    "title": "killed-turn-group-kill",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/killed-turn-group-kill"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b3bd22f001DJFt4J3DoaH0U2",
+      "time": {
+        "created": 1797095413195
+      },
+      "text": "run it",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b3bd5d4001eqSsUT7VVXGxlB",
+      "time": {
+        "created": 1797095413210,
+        "firstToken": 1797095413268,
+        "streamed": 1797095413275,
+        "completed": 1797095416234
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_1_0",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "error",
+            "input": {
+              "command": "sleep 45 && echo slept > slept.txt"
+            },
+            "error": {
+              "type": "aborted",
+              "message": "Tool execution interrupted"
+            },
+            "metadata": {
+              "shellID": "sh_26b3bd620001DKnnFFX7clGhG3"
+            }
+          },
+          "time": {
+            "created": 1797095413270,
+            "ran": 1797095413274,
+            "completed": 1797095416223
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "end": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "files": []
+      },
+      "finish": "error",
+      "rawFinish": "tool_calls",
+      "cost": 7.5e-7,
+      "tokens": {
+        "input": 1,
+        "output": 1,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      },
+      "error": {
+        "type": "aborted",
+        "message": "Step interrupted"
+      }
+    }
+  ]
+}

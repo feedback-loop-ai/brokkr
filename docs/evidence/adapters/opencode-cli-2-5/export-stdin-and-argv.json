@@ -1,0 +1,84 @@
+{
+  "info": {
+    "id": "ses_d94c76ffdffehVxy8DXnEm8JyA",
+    "projectID": "80ac31ee7cb10b592d7a8021d53cba6d1fe153ad",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "default"
+    },
+    "cost": 0.000043457999999999996,
+    "tokens": {
+      "input": 175,
+      "output": 5,
+      "reasoning": 0,
+      "cache": {
+        "read": 4736,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797095198739,
+      "updated": 1797095200353,
+      "busy": 1797095199284,
+      "idle": 1797095200365
+    },
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/stdin"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b38901c0015oik0C85Pog555",
+      "time": {
+        "created": 1797095199332
+      },
+      "text": "Reply with exactly READY\nand then append the word STDIN to your reply.\n",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b389281001pLBLPqnoDtenZd",
+      "time": {
+        "created": 1797095199370,
+        "firstToken": 1797095200332,
+        "streamed": 1797095200351,
+        "completed": 1797095200353
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "READY STDIN"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000043457999999999996,
+      "tokens": {
+        "input": 175,
+        "output": 5,
+        "reasoning": 0,
+        "cache": {
+          "read": 4736,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26b38966d0017qkFhZY3KArbG1",
+      "time": {
+        "created": 1797095200365
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

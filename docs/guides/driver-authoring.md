@@ -209,10 +209,10 @@ What a driver has to do to participate:
   an ordinary driver defect.
 - **Advertising `resume` is receipt, not capability.** It says you know
   what a handle is, will correlate it, and will decide it — including
-  deciding to decline it and say why. Five built-in adapters advertise
-  it — Claude, Lanetally, Codex, Dsh and Agy — and only the ones whose
-  shape has been measured actually rejoin anything. Exec, Qoder and pi
-  declare no `resume`, so an offer to any of them is refused before any start.
+  deciding to decline it and say why. Claude, Lanetally, Codex, Dsh, OpenCode,
+  Agy, pi, Qoder and Vibe advertise receipt. Actual rejoin requires a supported
+  shape. Exec, Grok Build and Muse Code have no resume receipt and refuse an
+  offer before start.
 - **Rejoin that session itself.** What you resume is your provider's own
   session, by the id you captured — never a fork, a copy, or a new
   session seeded with the old transcript. A session belongs to the
@@ -565,6 +565,17 @@ per-model `model_usage` (at most 16 `$defs/model` keys, each with
 optional positive token counts and non-negative finite `cost_usd`) when
 the harness reports secondary or subagent model spend beside the primary
 model.
+
+**A harness that bills in its own unit journals that unit.** Write a
+turn's charge in `credits`, and in `original_credits` where the harness
+states the price before a discount. Write the whole session's in
+`total_credits`, and a model's share in its `model_usage` entry's
+`credits`. `billed_requests` counts the requests charged, and
+`context_usage_ratio` is the share of the context window in use, above 0
+and at most 1. Leave out any of them the harness reports as zero. Put one
+request's charge on exactly one checkpoint: `brokkr stats costs` adds
+turn credits up wherever no session total was written, and reads the
+total alone where one was. Never convert credits to `total_cost_usd`.
 
 So `total_tokens` is exactly `input_tokens + output_tokens`, and the
 subset/adjacent fields are displayed and never re-added. A surface

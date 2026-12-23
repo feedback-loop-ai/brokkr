@@ -1,0 +1,3 @@
+SessionStart-musesettings
+UserPromptSubmit-musesettings
+Stop-musesettings

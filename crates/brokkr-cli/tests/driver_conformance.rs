@@ -21,6 +21,8 @@ use brokkr_runtime::{
 use brokkr_store::{validate_seat_record, SeatRecordVersion, Store};
 use serde_json::{json, Value};
 
+#[path = "driver_conformance/adapter_names.rs"]
+mod adapter_names;
 #[path = "support/built.rs"]
 mod built;
 

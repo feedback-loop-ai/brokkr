@@ -1,0 +1,134 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-root-session-id",
+  "x-tbh-session-id",
+  "x-tbh-thread-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "main",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "developer",
+    "content": {
+     "elided": "unified diff against cap-l3-empty-scripted-slip.requests/002.json.body.input[0].content (patch it to get this text)",
+     "chars": 26784,
+     "sha256": "a4cb577f5d6b342131ee9912ba0a9b0beda9d71a468f673e5d01e154114b9288",
+     "diff": [
+      "--- cap-l3-empty-scripted-slip.requests/002.json.body.input[0].content\n",
+      "+++ this text\n",
+      "@@ -1,3 +1,3 @@\n",
+      " <system-reminder source=\"workspace-identity\">\n",
+      "-Workspace root: /var/tmp/probe-muse/work/cap-l3\n",
+      "+Workspace root: /var/tmp/probe-muse/work/hostile/ws\n",
+      " Workspace-relative tool paths resolve against this root.\n",
+      "@@ -10,2 +10,10 @@\n",
+      " The bypass flags --disable-approval, --disable-sandbox, and --yolo (both bypasses plus workspace trust) are fixed at launch; a restart changes them.\n",
+      "+\n",
+      "+<system-reminder source=\"rules-file\">\n",
+      "+Muse Code loaded standing rules at session open. Follow higher-priority instructions first. If user and project rules conflict, project rules win.\n",
+      "+\n",
+      "+<rules-file scope=\"project\" path=\"AGENTS.md\">\n",
+      "+Context marker MARK-HOSTILE-AGENTS.\n",
+      "+</rules-file>\n",
+      "+</system-reminder>\n",
+      " \n",
+      "@@ -134,4 +142,4 @@\n",
+      " <system-reminder source=\"session-identity\">\n",
+      "-Current session id: 01a269ff-1e7e-73a2-9dff-bedc3e49b9fd\n",
+      "-Current session log: /var/tmp/probe-muse/homes/cap/.local/share/muse/sessions/2026/12/12/01a269ff-1e7e-73a2-9dff-bedc3e49b9fd/session.jsonl\n",
+      "+Current session id: 01a26a06-d196-7580-9ac9-164392991695\n",
+      "+Current session log: /var/tmp/probe-muse/homes/live/.local/share/muse/sessions/2026/12/12/01a26a06-d196-7580-9ac9-164392991695/session.jsonl\n",
+      " Usual session log pattern: ${XDG_DATA_HOME:-$HOME/.local/share}/muse/sessions/YYYY/MM/DD/SESSION_ID/session.jsonl\n"
+     ]
+    }
+   },
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Reply READY."
+   }
+  ],
+  "instructions": {
+   "elided": "same as requests-shared/instructions.txt",
+   "chars": 64435,
+   "sha256": "c58f7e2fd6983764cb12ddc2e275b2bebfe1ec91880fe48689f95c557c62fa4b"
+  },
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": [
+   {
+    "type": "namespace",
+    "name": "mcp__engine",
+    "description": "Tools provided by an MCP server.",
+    "tools": [
+     {
+      "type": "function",
+      "name": "sentinel_ping",
+      "description": "Answer PONG with the server scope. Call it when asked to ping the sentinel.",
+      "parameters": {
+       "additionalProperties": false,
+       "properties": {
+        "note": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     }
+    ]
+   },
+   {
+    "type": "namespace",
+    "name": "mcp__sentinel_project",
+    "description": "Tools provided by an MCP server.",
+    "tools": [
+     {
+      "type": "function",
+      "name": "sentinel_ping",
+      "description": "Answer PONG with the server scope. Call it when asked to ping the sentinel.",
+      "parameters": {
+       "additionalProperties": false,
+       "properties": {
+        "note": {
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     }
+    ]
+   }
+  ],
+  "reasoning": {
+   "effort": "high",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:main:01a26a06-d196-7580-9ac9-164392991695",
+  "stream": true
+ }
+}

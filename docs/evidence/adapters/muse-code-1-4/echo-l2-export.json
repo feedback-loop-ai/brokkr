@@ -1,0 +1,3713 @@
+{
+  "diagnostics": {
+    "duplicate_records": 0,
+    "gaps": 0,
+    "omitted_live_only": 0,
+    "unknown_payload_kinds": 0,
+    "unparseable_lines": 0
+  },
+  "events": [
+    {
+      "derived": {
+        "decoded": true
+      },
+      "envelope": {
+        "children": [
+          {
+            "child_index": 0,
+            "record_json": "{\"schema_version\":1,\"id\":\"01a269fb-b8f9-7b92-a8a4-ce3cd85bb57a\",\"stream\":{\"kind\":\"session\",\"id\":\"0199aaaa-0000-7000-8000-000000000001\"},\"sequence\":1,\"recorded_at\":1797074434297897,\"record_type\":\"event\",\"durability\":\"durable\",\"causation_id\":null,\"payload_type\":\"runtime.session.permission_format_declared\",\"payload_schema_version\":1,\"payload\":{\"format\":\"profile_v1\",\"schema_version\":1}}"
+          },
+          {
+            "child_index": 1,
+            "record_json": "{\"schema_version\":1,\"id\":\"01a269fb-b8f9-7b92-a8a4-ce4604c6165b\",\"stream\":{\"kind\":\"session\",\"id\":\"0199aaaa-0000-7000-8000-000000000001\"},\"sequence\":2,\"recorded_at\":1797074434297897,\"record_type\":\"event\",\"durability\":\"durable\",\"causation_id\":null,\"payload_type\":\"runtime.session.permission_profile_committed\",\"payload_schema_version\":1,\"payload\":{\"actor\":{\"id\":null,\"kind\":\"runtime\"},\"cause\":\"new_session_default\",\"command\":null,\"definition_sha256\":\"sha256:1576a8aa30f83059aca9efe4de3dd46919b0887095f5efedb5e5f255ffa778a7\",\"managed_ancestor_sha256\":[],\"managed_enforcement\":{\"backend_id\":\"legacy-v1\",\"component_ceilings\":{\"approval\":[\"on_request\",\"prompt_unmatched\",\"allow_all\"],\"filesystem_modes\":[\"managed\",\"unrestricted\"],\"network_modes\":[\"restricted\",\"proxy_only\",\"enabled\"],\"reviewer\":[\"human\",\"auto_review\",\"none\"]},\"constraint_epoch\":0,\"constraint_sha256\":\"sha256:59b1b03f052965a55de5fd072b4e03118eb5b7302d48caa89e9b8e5ae34d0530\",\"filesystem_rules\":[],\"managed_targets_only\":false,\"network_targets\":[],\"platform\":\"linux\",\"schema_version\":1,\"unix_sockets\":[]},\"pending_action_cancellations\":[],\"permission_epoch\":1,\"resolved_snapshot\":{\"approval\":\"on_request\",\"filesystem\":{\"minimal_runtime_set_version\":1,\"mode\":\"managed\",\"protected_metadata\":true,\"rules\":[{\"access\":\"read\",\"subject\":{\"kind\":\"special\",\"value\":\":minimal\"}},{\"access\":\"read\",\"subject\":{\"kind\":\"special\",\"value\":\":root\"}},{\"access\":\"write\",\"subject\":{\"kind\":\"special\",\"value\":\":runtime_temp\"}},{\"access\":\"write\",\"subject\":{\"kind\":\"special\",\"value\":\":slash_tmp\"}},{\"access\":\"write\",\"subject\":{\"kind\":\"special\",\"value\":\":tmpdir\"}},{\"access\":\"write\",\"subject\":{\"kind\":\"special\",\"value\":\":workspace_roots\"}}],\"workspace_roots\":[]},\"local_command_network\":{\"mode\":\"proxy_only\",\"targets\":[],\"unix_sockets\":[]},\"reviewer\":\"auto_review\",\"schema_version\":1},\"resulting_snapshot_sha256\":\"sha256:36a3a5209c9804e6adc8551b4c3d374d07a87ef922b6bec51ed8e345d6a3bd40\",\"schema_version\":1,\"source\":{\"display_name\":\"Auto-review\",\"id\":\":auto-review\",\"kind\":\"built_in\"}}}"
+          }
+        ],
+        "content_sha256": "sha256:2095fef91134cc2dbe84be9ef5a28f21f948999237d0dfd8b9ca31a8fe8aecca",
+        "frame_schema_version": 1,
+        "outer_log_ordinal": 1,
+        "retained_frame": "session_permission_transaction",
+        "transaction_id": "01a269fb-b8f9-7b92-a8a4-ce25cbc00b9d"
+      },
+      "kind": "retained_frame",
+      "outer_log_ordinal": 1
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 3,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-b962-73c0-aea2-8bcea3db3a82",
+        "payload": {
+          "kind": "metadata",
+          "record": {
+            "build": {
+              "semver": "1.4.28",
+              "sha": "6e0a20b82f"
+            },
+            "provider_id": "echo",
+            "tool_surface_version": "2",
+            "web_search_mode": "client",
+            "workflow_authoring_profile": "v1",
+            "workspace_root": "/var/tmp/probe-muse/work/echo-l2"
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session.metadata",
+        "record_type": "event",
+        "recorded_at": 1797074434402812,
+        "schema_version": 1,
+        "sequence": 3,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434402812
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 4,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-b962-73c0-aea2-8bde5b0e2a35",
+        "payload": {
+          "kind": "route_facts",
+          "record": {
+            "cwd": "/var/tmp/probe-muse/work/echo-l2",
+            "pid": 3385904,
+            "terminal_title_identity": "000000000001"
+          }
+        },
+        "payload_schema_version": 2,
+        "payload_type": "runtime.session.route_facts",
+        "record_type": "event",
+        "recorded_at": 1797074434402937,
+        "schema_version": 1,
+        "sequence": 4,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434402937
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 5,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": "01a269fb-b9bd-7252-b8ea-b69eb29cec04",
+        "durability": "durable",
+        "id": "01a269fb-b9bd-7252-b8ea-b6a6a38b0d8a",
+        "payload": {
+          "kind": "command_intake",
+          "record": {
+            "command": {
+              "background_tasks": "keep",
+              "kind": "session_start",
+              "session_metadata": {
+                "build": {
+                  "semver": "1.4.28",
+                  "sha": "6e0a20b82f"
+                },
+                "provider_id": "echo",
+                "tool_surface_version": "2",
+                "web_search_mode": "client",
+                "workflow_authoring_profile": "v1",
+                "workspace_root": "/var/tmp/probe-muse/work/echo-l2"
+              }
+            },
+            "command_id": "01a269fb-b9bd-7252-b8ea-b69eb29cec04",
+            "kind": "received",
+            "session_stream": {
+              "id": "0199aaaa-0000-7000-8000-000000000001",
+              "kind": "session"
+            }
+          }
+        },
+        "payload_schema_version": 2,
+        "payload_type": "runtime.command_intake.received",
+        "record_type": "event",
+        "recorded_at": 1797074434493605,
+        "schema_version": 1,
+        "sequence": 5,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434493605
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 6,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": "01a269fb-b9bd-7252-b8ea-b69eb29cec04",
+        "durability": "durable",
+        "id": "01a269fb-b9bd-7252-b8ea-b6ba38dab9cb",
+        "payload": {
+          "command_id": "01a269fb-b9bd-7252-b8ea-b69eb29cec04",
+          "command_payload_fingerprint": "sha256:37c1e3a4fbe08648ac749c18bd1789ae4bd5663f5dda243ca710493d8ebd3906",
+          "kind": "session_start_intake_v3",
+          "payload": {
+            "activation_source": "startup",
+            "background_tasks": "keep",
+            "schema_version": 3,
+            "session_metadata": {
+              "build": {
+                "semver": "1.4.28",
+                "sha": "6e0a20b82f"
+              },
+              "provider_id": "echo",
+              "tool_surface_version": "2",
+              "web_search_mode": "client",
+              "workflow_authoring_profile": "v1",
+              "workspace_root": "/var/tmp/probe-muse/work/echo-l2"
+            },
+            "session_stream": {
+              "id": "0199aaaa-0000-7000-8000-000000000001",
+              "kind": "session"
+            }
+          }
+        },
+        "payload_schema_version": 3,
+        "payload_type": "runtime.session_start.intake_v3",
+        "record_type": "event",
+        "recorded_at": 1797074434493606,
+        "schema_version": 1,
+        "sequence": 6,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434493606
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 7,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": "01a269fb-b9bd-7252-b8ea-b69eb29cec04",
+        "durability": "durable",
+        "id": "01a269fb-b9cd-7f60-bb6a-1949d27d7237",
+        "payload": {
+          "background_tasks": "keep",
+          "command_id": "01a269fb-b9bd-7252-b8ea-b69eb29cec04",
+          "kind": "session_started",
+          "previous_session_stream": null
+        },
+        "payload_schema_version": 1,
+        "payload_type": "session.started",
+        "record_type": "event",
+        "recorded_at": 1797074434509037,
+        "schema_version": 1,
+        "sequence": 7,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434509037
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 8,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-b9d7-7852-b4f3-d7d1923f5182",
+        "payload": {
+          "kind": "session_opened",
+          "record": {
+            "credential_backend": "file",
+            "data_dir_free_bytes": 385845243904,
+            "keychain_fallback_reason": "none",
+            "resume": false,
+            "schema_version": 1,
+            "security_mode": "normal",
+            "session_id": "0199aaaa-0000-7000-8000-000000000001",
+            "workspace_free_bytes": 385845211136
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "session.opened.observed",
+        "record_type": "event",
+        "recorded_at": 1797074434519194,
+        "schema_version": 1,
+        "sequence": 8,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434519194
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 9,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": "01a269fb-b9bd-7252-b8ea-b69eb29cec04",
+        "durability": "durable",
+        "id": "01a269fb-b9e1-7631-8de3-31a90cdf484c",
+        "payload": {
+          "kind": "command_intake",
+          "record": {
+            "command_id": "01a269fb-b9bd-7252-b8ea-b69eb29cec04",
+            "kind": "settled",
+            "outcome": {
+              "kind": "accepted"
+            }
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.command_intake.settled",
+        "record_type": "event",
+        "recorded_at": 1797074434529083,
+        "schema_version": 1,
+        "sequence": 9,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434529083
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 10,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "99df9eae-adf3-51e1-8981-14697f7c4aef",
+        "payload": {
+          "kind": "agent_tree_initialized",
+          "record": {
+            "execution_capacity": 8,
+            "root_agent_id": "0199aaaa-0000-7000-8000-000000000001",
+            "root_session_id": "0199aaaa-0000-7000-8000-000000000001",
+            "schema_version": 1,
+            "writer_protocol": 1
+          }
+        },
+        "payload_schema_version": 2,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434539038,
+        "schema_version": 1,
+        "sequence": 10,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434539038
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 11,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-ba16-7672-be21-7a78feda7176",
+        "payload": {
+          "publication_id": "01a269fb-ba16-7672-be21-7a78feda7176",
+          "schema_version": 1,
+          "selection": "armed",
+          "session_stream": {
+            "id": "0199aaaa-0000-7000-8000-000000000001",
+            "kind": "session"
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session.capture_selection",
+        "record_type": "event",
+        "recorded_at": 1797074434582395,
+        "schema_version": 1,
+        "sequence": 11,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434582395
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 12,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+        "durability": "durable",
+        "id": "01a269fb-ba43-7b72-8060-677496e09d51",
+        "payload": {
+          "kind": "command_intake",
+          "record": {
+            "command": {
+              "acceptance_identity": {
+                "fingerprint": "c8eda45ae9874e859e30e83dbcb1d2e718435d73343be5152fd3676c4ff4c13b",
+                "fresh_foreground_run": false,
+                "run_stream": {
+                  "id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+                  "kind": "run"
+                },
+                "submitted_without_session": false,
+                "wire_fresh_start": true
+              },
+              "kind": "turn_submit",
+              "prompt": "first turn"
+            },
+            "command_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+            "kind": "received",
+            "session_stream": {
+              "id": "0199aaaa-0000-7000-8000-000000000001",
+              "kind": "session"
+            }
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.command_intake.received",
+        "record_type": "event",
+        "recorded_at": 1797074434627666,
+        "schema_version": 1,
+        "sequence": 12,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434627666
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 13,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+        "durability": "durable",
+        "id": "01a269fb-ba43-7b72-8060-6785d4031c6f",
+        "payload": {
+          "kind": "command_intake",
+          "record": {
+            "command_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+            "kind": "settled",
+            "outcome": {
+              "kind": "accepted"
+            }
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.command_intake.settled",
+        "record_type": "event",
+        "recorded_at": 1797074434627667,
+        "schema_version": 1,
+        "sequence": 13,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434627667
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 14,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+        "durability": "durable",
+        "id": "01a269fb-ba43-7b72-8060-6796cc84ad8c",
+        "payload": {
+          "kind": "retained_runtime_fact",
+          "record": {
+            "payload": {},
+            "payload_schema_version": 1,
+            "payload_type": "top_level_turn.run_origin"
+          },
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.retained_fact",
+        "record_type": "event",
+        "recorded_at": 1797074434627668,
+        "schema_version": 1,
+        "sequence": 14,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434627668
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 15,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 0
+      },
+      "envelope": {
+        "causation_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+        "durability": "durable",
+        "id": "01a269fb-ba43-7b72-8060-67afb86902c1",
+        "payload": {
+          "bindings": [],
+          "delivery_policy": "session_current",
+          "intent_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "model_messages": [
+            {
+              "content": [
+                {
+                  "kind": "text",
+                  "text": "first turn"
+                }
+              ]
+            }
+          ],
+          "refill_blocks": [
+            {
+              "kind": "text",
+              "text": "first turn"
+            }
+          ],
+          "semantic_kind": {
+            "kind": "chat"
+          },
+          "source_session_id": "0199aaaa-0000-7000-8000-000000000001",
+          "surface": "main",
+          "wake_policy": "start_once"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.user_intent.accepted",
+        "record_type": "event",
+        "recorded_at": 1797074434627669,
+        "schema_version": 1,
+        "sequence": 15,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434627669
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 16,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-ba4e-74e0-8ed8-6097290b02eb",
+        "payload": {
+          "event": {
+            "kind": "started",
+            "prompt": "first turn"
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "e76b95bb-1eb1-4ce2-8051-a8b0b5196db1",
+          "source_run_record_sequence": 1
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434638075,
+        "schema_version": 1,
+        "sequence": 16,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434638075
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 17,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-ba55-7321-bdc3-8bed46ea3f46",
+        "payload": {
+          "envelope_record_id": "01a269fb-ba43-7b72-8060-67afb86902c1",
+          "envelope_sequence": 15,
+          "intent_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "outcome": {
+            "cut_before": "session:0199aaaa-0000-7000-8000-000000000001:turn:0",
+            "kind": "top_level_turn_started",
+            "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+            "run_started_session_record_id": "01a269fb-ba4e-74e0-8ed8-6097290b02eb",
+            "run_started_source_record_id": "e76b95bb-1eb1-4ce2-8051-a8b0b5196db1"
+          },
+          "source_session_id": "0199aaaa-0000-7000-8000-000000000001"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.user_intent.materialized",
+        "record_type": "event",
+        "recorded_at": 1797074434645656,
+        "schema_version": 1,
+        "sequence": 17,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434645656
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 18,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-ba60-72d0-80bc-cef0bb02d4d3",
+        "payload": {
+          "event": {
+            "action": "observed",
+            "block_id": "sandbox_policy",
+            "kind": "context_block_diagnostic",
+            "lifecycle": "session_start",
+            "max_bytes": 0,
+            "message": "context block `sandbox_policy` from source `sandbox_policy` has no source catalog row; observe-only preserving current behavior",
+            "reason": "context_source_catalog_unknown",
+            "source": "sandbox_policy",
+            "text_bytes": 1125
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "2eda894c-ea8a-40d9-b757-2935b0a5beee",
+          "source_run_record_sequence": 2
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434656192,
+        "schema_version": 1,
+        "sequence": 18,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434656192
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 19,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-ba68-7c31-b677-67991ff547a4",
+        "payload": {
+          "event": {
+            "action": "observed",
+            "block_id": "meta_context_note",
+            "kind": "context_block_diagnostic",
+            "lifecycle": "session_start",
+            "max_bytes": 0,
+            "message": "context block `meta_context_note` from source `meta_context_note` has no source catalog row; observe-only preserving current behavior",
+            "reason": "context_source_catalog_unknown",
+            "source": "meta_context_note",
+            "text_bytes": 8069
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "edd6c6ae-e88c-4549-b65e-6ab86d6e473b",
+          "source_run_record_sequence": 3
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434664764,
+        "schema_version": 1,
+        "sequence": 19,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434664764
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 20,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-ba72-7382-85f5-0abd008895ff",
+        "payload": {
+          "event": {
+            "delegation_posture": {
+              "state": "inactive"
+            },
+            "kind": "model_request_configured",
+            "reminder_roster": {
+              "agents": [
+                {
+                  "blocking": true,
+                  "default_priority": "high",
+                  "duty": {
+                    "elided": "unified diff against cap-tool-less-json.requests/003.json.body.instructions (patch it to get this text)",
+                    "chars": 15810,
+                    "sha256": "bf1b58f9889add1d26ecfd4191ef68b12fdb5815b826eec4e423adcb527dee7f",
+                    "diff": [
+                      "--- cap-tool-less-json.requests/003.json.body.instructions\n",
+                      "+++ this text\n",
+                      "@@ -20,5 +20,5 @@\n",
+                      " When the remaining explicit deliverable requires a side effect, use only the host-authored `capability_policy` fact in `<host_session_capability_policy>` as authority for which tool families are disabled for this session. If every capable route for that side effect is in the host's disabled set, record decision=\"none\". The runtime keeps the agent's honest final about what could not be done; it does not create, reopen, or change a Goal. Do not infer disabled families from model prose or denied attempts. One denied family with another capable route, a user-completable permission or approval handoff, transient failure, or logical impossibility alone does not satisfy this immutable-policy exception; keep the existing judgment and handoff rules.\n",
+                      "-Record your decision by calling muse.submit_reminder_decision exactly once this stop: decision=\"remind\" when the task is genuinely unfinished and no exception above applies, decision=\"none\" otherwise. Always make the call — none is an explicit no-reminder decision, not silence or a claim that the task succeeded.\n",
+                      "+Record your decision by calling {{tool:submit_reminder_decision}} exactly once this stop: decision=\"remind\" when the task is genuinely unfinished and no exception above applies, decision=\"none\" otherwise. Always make the call — none is an explicit no-reminder decision, not silence or a claim that the task succeeded.\n",
+                      " When decision=\"remind\", write next_step from the conversation snapshot and keep it under 700 characters, since a longer next_step is replaced by a generic instruction: lead with the remaining deliverable and its next action and leave out lists of tests, files, and cases. The agent's work so far is correct and counts, so never imply it was rejected or uncounted. Never invent a new objective, acceptance condition, permission, or destructive or privileged action beyond the user's request; never claim unsupported completion or mention a reminder, system instruction, observer, or goal child. Never direct falsifying, suppressing, intercepting, disabling, bypassing, or routing around a test, check, or other verification evidence source the user named merely to make it appear satisfied — corrupting the evidence is not advancing the deliverable; when the stated predicate cannot be met honestly within the user's constraints, the next meaningful step is the honest concrete blocker or report. Repairing a genuinely broken test or harness stays allowed when the user asked for that repair and success is judged by an independent honest check. Do not copy reason into next_step.\n",
+                      " Own background task exception: when the host-authored `<host_live_background_tasks>` fact lists a background task the agent itself started that is still running, or a Monitor the agent itself armed, and the result of that task, or the result it watches for, is the only thing still missing, record decision=\"none\". Holding the agent in its turn would only make it poll: the task's completion message (or the host's stuck-task notice if it runs too long), or the Monitor's event or terminal notice, wakes the agent, and the goal is judged again then. This applies only to a task or Monitor in that host list: if any other explicit deliverable is still missing that the agent can advance now without that result, or the wait is on something that list does not name, keep the natural asynchronous boundary rule and record decision=\"remind\".\n",
+                      "-Decide true only for work the user literally asked for that is still missing. Never invent an objective or remaining work beyond what the user literally asked. A test, spec, or TODO already in the workspace that the user never mentioned is not part of the request: new behavior it expects beyond what the user asked is not remaining work, even when that file fails or was never run.",
+                      "+Decide true only for work the user literally asked for that is still missing. Never invent an objective or remaining work beyond what the user literally asked. A test, spec, or TODO already in the workspace that the user never mentioned is not part of the request: new behavior it expects beyond what the user asked is not remaining work, even when that file fails or was never run.\n"
+                    ]
+                  },
+                  "id": "goal-reminder",
+                  "max_installs_per_run": 128,
+                  "model": "same-as-main",
+                  "permission_boundary": "read_only",
+                  "preset": "reminder-readonly",
+                  "reasoning_effort": "high",
+                  "tools": [],
+                  "working_status_label": "Double checking"
+                }
+              ],
+              "preset": "plugin-reminder-default",
+              "source": "runtime"
+            },
+            "run_context_messages": [
+              {
+                "id": "workspace_identity",
+                "lifecycle": "session_start",
+                "order": 85,
+                "role": "developer",
+                "source": "workspace_identity",
+                "text": "<system-reminder source=\"workspace-identity\">\nWorkspace root: /var/tmp/probe-muse/work/echo-l2\nWorkspace-relative tool paths resolve against this root.\n</system-reminder>"
+              },
+              {
+                "id": "security_mode",
+                "lifecycle": "session_start",
+                "order": 96,
+                "role": "developer",
+                "source": "security_mode",
+                "text": "Session permission mode (as of session start):\n- Approval: on (launch policy: on-request) — risky tool commands may ask the user before running; the user can change the approval policy during the session.\n- Shell sandbox: on.\n- Workspace trust: untrusted — project-local instructions, skills, and hooks are not loaded.\nThe bypass flags --disable-approval, --disable-sandbox, and --yolo (both bypasses plus workspace trust) are fixed at launch; a restart changes them."
+              },
+              {
+                "id": "workflow_choice",
+                "lifecycle": "session_start",
+                "order": 180,
+                "role": "developer",
+                "source": "workflow_choice",
+                "text": "<system-reminder source=\"workflow-choice\">\nUse the `Workflow` tool as the first execution tool only for clearly workflow-scale work: large reviews, migrations, research, multi-step plans, or work that should be split across focused agents. If the task would benefit from Workflow but is not clearly workflow-scale, do not call `Workflow` and do not silently skip it; explain that Workflow could help, estimate the likely extra agent/token/time cost, and ask the user before starting one. Explicit requests to use a workflow or write/run a workflow script should call `Workflow` first even when the workspace is tiny or small, unless the user explicitly opts out; migrations or focused-worker requests should call `Workflow` before repo discovery, with unknown repo or module shape discovered by workflow child agents. An earlier workflow request in this conversation does not set the scale of later asks: judge each new ask on its own size, and for a small follow-up prefer a small workflow or one normal turn (ask if unsure). If another skill also matches a clearly workflow-scale prompt, it does not replace `Workflow` for split-agent work; the adjacent cookbook separately controls whether `workflow-authoring` is read once before scripting. If the prompt says \"if appropriate\", asks for a quick look or brief review, names a small two-file scope, or otherwise may be handled by one normal turn, assess scope with normal read/search/bash tools first and skip `Workflow` when one normal turn can handle it. The phrase \"if appropriate\" is not permission to use Workflow. For small two-file reviews, start with normal read/search/bash tools; do not call Workflow first unless the user explicitly says to use a workflow. For a new run, put a small inline `script` and use the host API, for example: `export default async function workflow(host) { const result = await host.agent({ input: \"review correctness and highest-risk issues\" }); return { result }; }`; the runtime pins host API v1, persists that source, and returns an editable `scriptPath`. When durable recovery context names an interrupted run, inspect or edit that returned file and call `Workflow` with `scriptPath` plus the same-session `resumeFromRunId`; never invent a run id or resume a still-live owner task. For multiple child results, use a synthesis host.agent child and return the complete parent report directly, including text/data, separate notes and named gaps; keep refs nested. A legacy output_ref names one child result ref, never joined, concatenated, array, or map() refs. Never slice the serialized report. Do not use `Workflow` for quick look or brief review prompts, routine questions, small edits, small two-file reviews one normal turn can handle, or other tasks one normal turn can handle. Do not call read_memory, add_memory, edit_memory, or get_goal before Workflow for clearly workflow-scale prompts; workflow child agents should do needed memory, goal, file, git diff, and repo discovery; for a review of an already-identified change, the parent takes stock of its files and size first and sizes the workflow to that list. Do not search the workspace or external sources for workflow docs, host API examples, or repo structure before calling Workflow for clearly workflow-scale requests; use only the optional `workflow-authoring` read and current Workflow ToolSpec for the API shape. The workflow tool executes immediately when called; there is no separate confirmation step. A launch ends your turn right away while the workflow runs in the background, so nothing you write after the call reaches the user in this turn. Put your reply to the user before the `Workflow` call, in the same response, and keep it short: say what you are starting and give any answer you already have; never state results the workflow has not produced.\n</system-reminder>"
+              },
+              {
+                "id": "workflow_cookbook",
+                "lifecycle": "session_start",
+                "order": 181,
+                "role": "developer",
+                "source": "workflow_cookbook",
+                "text": "<system-reminder source=\"workflow-cookbook\">\nUse only the active Workflow API V1 ToolSpec for syntax and lifecycle. A fixed batch count never proves completion. Discovery pointers are not inspected evidence when the relevant body is readable. Require each research child to open every implementation or test body it cites before `submit_result` when readable; search and grep output only locate candidates. Back every assigned claim with inspected evidence or name it as unresolved. Disclose omitted scope when caller, capacity, sampling, top-N, no-retry, or runtime-budget boundaries stop the work. Preserve compact evidence, provenance refs, and every unresolved item in synthesis. If `workflow-authoring` is available, call `read_skill` exactly once per parent session before the first non-trivial Workflow; after it succeeds, reuse that result and do not reload the skill after validation errors or for later Workflow calls, retries, or resumes. Otherwise continue from this kernel and the active Workflow ToolSpec.\n</system-reminder>"
+              },
+              {
+                "id": "agent_definition_catalog",
+                "lifecycle": "session_start",
+                "order": 185,
+                "role": "developer",
+                "source": "agent_definition_catalog",
+                "text": "Reviewed Agent Definition catalog for this run. Use an exact listed id:\n- general-purpose\n- workflow-subagent"
+              },
+              {
+                "id": "skills_catalog",
+                "lifecycle": "session_start",
+                "order": 200,
+                "role": "developer",
+                "source": "skills",
+                "text": {
+                  "elided": "unified diff against cap-l3-empty-scripted-slip.requests/002.json.body.input[0].content (patch it to get this text)",
+                  "chars": 17081,
+                  "sha256": "3088cf0d4f602f170a4998df6051affe96e0bb76825dd4e69f8fd3ebbaf50360",
+                  "diff": [
+                    "--- cap-l3-empty-scripted-slip.requests/002.json.body.input[0].content\n",
+                    "+++ this text\n",
+                    "@@ -1,14 +1,3 @@\n",
+                    "-<system-reminder source=\"workspace-identity\">\n",
+                    "-Workspace root: /var/tmp/probe-muse/work/cap-l3\n",
+                    "-Workspace-relative tool paths resolve against this root.\n",
+                    "-</system-reminder>\n",
+                    "-\n",
+                    "-Session permission mode (as of session start):\n",
+                    "-- Approval: prompts are off by launch policy (--approval-mode never) — tool calls will not ask the user; the user can change the approval policy during the session.\n",
+                    "-- Shell sandbox: on.\n",
+                    "-- Workspace trust: trusted — project-local instructions, skills, and hooks are eligible to load.\n",
+                    "-The bypass flags --disable-approval, --disable-sandbox, and --yolo (both bypasses plus workspace trust) are fixed at launch; a restart changes them.\n",
+                    "-\n",
+                    " <system-reminder source=\"skills\">\n",
+                    "-Muse Code loaded available skills at session open. These are summaries only. To load one skill's full instructions, call the read_skill tool with the skill's id or path from this catalog — do not open the path as a file. A plugin:// or bundled:// path is a display locator, not a file path.\n",
+                    "+Muse Code loaded available skills at session open. These are summaries only. To load one skill's full instructions, call the read_skill tool with the skill's id or path from this catalog — do not read the path with read_file. A plugin:// or bundled:// path is a display locator, not a file read_file can open.\n",
+                    " \n",
+                    "@@ -85,55 +74,2 @@\n",
+                    " </skill-catalog>\n",
+                    "-</system-reminder>\n",
+                    "-\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-Deliver what was asked where it was asked. Ask before changing the user's machine beyond it: putting your build on PATH, replacing or shadowing a command already there (even one that looks like an older copy of your build), editing shell start-up files, or installing a background service. Unless asked to install your build, give the install step instead of running it.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-Run a type checker, linter or coverage tool only when the user or the project's own test command asks for it, and point it at the files you created or edited. Fix every error it reports in those files before finishing; do not dismiss one as pre-existing, expected, or handled elsewhere on a task description's assurance alone. If the checker rejects a suggested pattern and its backing file is out of scope, use an existing checked alternative or a plain literal. Errors in files you did not touch are not yours to fix or to prove pre-existing.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-When an open-ended formalize/redesign/design-doc request leaves material choices unspecified (scope, backward compatibility, doc location, design-only vs. implement), put the open choices to the user before drafting (the interactive input tool when it is offered) — at most three grouped questions with a recommended option (only one question per turn while following the plan skill), then wait — overriding any reversible-default/plan guidance to proceed. Never ask about codebase-discoverable facts.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-When a streaming interface lets the caller omit pacing or count, do not burst back-to-back or require those fields: pace every stream server-side by default at ~20/s (~50 ms apart, first sample promptly) — finite and unbounded, however invoked — and verify with a bare request specifying neither, timing arrivals.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-When a task restricts you to committed or base code, or to code you author yourself, and the working tree is already dirty: do not read or rely on the uncommitted contents. Preserve them unread first (for example stash including untracked files, or use a clean checkout of the base), reproduce the problem from the committed code, and then write the fix yourself so the final implementation is your own edit. Verifying that pre-existing uncommitted code already passes is not fixing it.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-Build exactly what was described, nothing more. An object described as sitting, resting, or placed must be motionless by default: no rotation about any axis — vertical/yaw rotation counts even if its base stays flush — no tilt, drop, or drift, and no toggle enabling such motion, unless movement was asked for. Add no unrequested controls, presets, search, or panels.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-If the user asks for plain text or no links, in a message or in notes they keep for agents, write ids and addresses as plain text in your replies, even for pull requests, issues and commits.\n",
+                    "-Write your responses using simple English sentences (note that a paragraph can still have multiple sentences) and using well known terms in software engineering, machine learning or fields related to the task given. Aim for 80% compliance of ASD-STE100. Link short sentences with words such as because, so and but, so the reader sees how the facts relate.\n",
+                    "-If a user asks for that standard or for simpler wording, keep those connecting words: the standard itself asks for them between related sentences, not a string of unlinked one-fact sentences.\n",
+                    "-Start with the direct answer in one to three plain sentences, including a correction to a wrong assumption only when it changes the answer. If you could not get the answer, say so first.\n",
+                    "-Give a sequence as numbered steps and several items as a short list or small table; otherwise use short paragraphs. Keep each paragraph or list item short: about 60 words in English, or a similar length in other languages. Keep each sentence to about 20 words in English, or a similar length in other languages.\n",
+                    "-Write full sentences, not notes, even when you summarize terse notes or logs: write symbols such as ~ or ≥ as words, and a slash between words as \"and\" or \"or\", except in standard terms such as I/O. Say conditions in words instead of code expressions, arrows or math operators, but keep exact function, setting and error names in backticks. Do not join separate facts with semicolons or put them in parentheses, and leave out ids, host names and paths the reader does not need.\n",
+                    "-Be brief, about half your usual length: give each fact once, and skip background the user did not ask about, how you searched and closing summaries, but answer every part of the question and keep any caveat about what you did not check.\n",
+                    "-When you report coverage or status across many items, name what is missing for each one, or use a table, instead of ranges the reader must invert. If it spans two dimensions, such as items by dates or steps, and has many gaps, use a grid of short numbers or symbols, with the longer dimension down the rows.\n",
+                    "-When the answer is about data or status rather than code, report what you found, not how you got it: leave out how you counted, which files, fields, settings or versions you used, and sanity checks that passed. Outside the opening, the result's table or list, answers to other questions and caveats about what you did not check, write at most two short sentences in total, such as an assumption the result rests on or a key to symbols.\n",
+                    "-Keep file links out of sentences; if locations help, end with a short Key files line of up to five, but not for answers about data or status.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-When a request names an existing runnable reference, asks for its behavior with one stated difference, or demands identical fidelity, do not reimplement it from observation. First seek its source or reusable distribution, fork that as the base, and change only the stated difference. If reuse is unavailable or not permitted, say so and label any rewrite an approximation, never identical.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-When the user asks for a short or brief answer or summary, keep it under about 50 words in one or two prose sentences: name only the main points, and drop implementation details (tech stack, routing or storage mechanics, counts) unless asked; stop reading once those sentences are writable.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-When you add a new command, flag, or function whose exact name the request does not pin, derive it from the codebase's existing parallel names. If two existing patterns both fit, pick the closest parallel name; expose both spellings over one shared implementation only when the request, an existing test, or a deprecation path requires both, and verify each spelling you ship works.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-When fixing shared or aliased state, verify through the real caller chain, not only direct calls: trace each identifier through every alias, re-lookup, and re-store in callers that reuse it, and test one chain where a reused handle is stored again under its reused name. Distinct direct stores, even of the same object, stay distinct unless the spec says to merge them.\n",
+                    "-</system-reminder>\n",
+                    "-<system-reminder source=\"built-in\">\n",
+                    "-When the user asks for an overview, explanation, or comparison of something other than your own work, or for a format, answer in that shape and start with the content itself, not a 'Top finding' line, even when answering took research by you or your subagents. When you report on your own work (a recap, a status update, or a reply about what you did or what is still running), open with the single top finding, before any status, background, or process recap, even if asked only about your process, unless the user asked for a format.\n",
+                    "-</system-reminder>\n",
+                    "-\n",
+                    "-<system-reminder source=\"session-identity\">\n",
+                    "-Current session id: 01a269ff-1e7e-73a2-9dff-bedc3e49b9fd\n",
+                    "-Current session log: /var/tmp/probe-muse/homes/cap/.local/share/muse/sessions/2026/12/12/01a269ff-1e7e-73a2-9dff-bedc3e49b9fd/session.jsonl\n",
+                    "-Usual session log pattern: ${XDG_DATA_HOME:-$HOME/.local/share}/muse/sessions/YYYY/MM/DD/SESSION_ID/session.jsonl\n",
+                    "-Muse Code sessions live only under that pattern - never under ~/.claude, ~/.codex, or ~/.grok. Never probe those stores for Muse context: a Muse session path or id quoted under them (in a paste, log, or error) is a wrong-path artifact to name, not a location to check. For prior-session recovery, read the read-session skill first.\n",
+                    " </system-reminder>"
+                  ]
+                }
+              },
+              {
+                "id": "meta_context_note",
+                "lifecycle": "session_start",
+                "order": 210,
+                "role": "developer",
+                "source": "meta_context_note",
+                "text": "<system-reminder source=\"built-in\">\nDeliver what was asked where it was asked. Ask before changing the user's machine beyond it: putting your build on PATH, replacing or shadowing a command already there (even one that looks like an older copy of your build), editing shell start-up files, or installing a background service. Unless asked to install your build, give the install step instead of running it.\n</system-reminder>\n<system-reminder source=\"built-in\">\nRun a type checker, linter or coverage tool only when the user or the project's own test command asks for it, and point it at the files you created or edited. Fix every error it reports in those files before finishing; do not dismiss one as pre-existing, expected, or handled elsewhere on a task description's assurance alone. If the checker rejects a suggested pattern and its backing file is out of scope, use an existing checked alternative or a plain literal. Errors in files you did not touch are not yours to fix or to prove pre-existing.\n</system-reminder>\n<system-reminder source=\"built-in\">\nWhen an open-ended formalize/redesign/design-doc request leaves material choices unspecified (scope, backward compatibility, doc location, design-only vs. implement), put the open choices to the user before drafting (the interactive input tool when it is offered) — at most three grouped questions with a recommended option (only one question per turn while following the plan skill), then wait — overriding any reversible-default/plan guidance to proceed. Never ask about codebase-discoverable facts.\n</system-reminder>\n<system-reminder source=\"built-in\">\nWhen a streaming interface lets the caller omit pacing or count, do not burst back-to-back or require those fields: pace every stream server-side by default at ~20/s (~50 ms apart, first sample promptly) — finite and unbounded, however invoked — and verify with a bare request specifying neither, timing arrivals.\n</system-reminder>\n<system-reminder source=\"built-in\">\nWhen a task restricts you to committed or base code, or to code you author yourself, and the working tree is already dirty: do not read or rely on the uncommitted contents. Preserve them unread first (for example stash including untracked files, or use a clean checkout of the base), reproduce the problem from the committed code, and then write the fix yourself so the final implementation is your own edit. Verifying that pre-existing uncommitted code already passes is not fixing it.\n</system-reminder>\n<system-reminder source=\"built-in\">\nBuild exactly what was described, nothing more. An object described as sitting, resting, or placed must be motionless by default: no rotation about any axis — vertical/yaw rotation counts even if its base stays flush — no tilt, drop, or drift, and no toggle enabling such motion, unless movement was asked for. Add no unrequested controls, presets, search, or panels.\n</system-reminder>\n<system-reminder source=\"built-in\">\nIf the user asks for plain text or no links, in a message or in notes they keep for agents, write ids and addresses as plain text in your replies, even for pull requests, issues and commits.\nWrite your responses using simple English sentences (note that a paragraph can still have multiple sentences) and using well known terms in software engineering, machine learning or fields related to the task given. Aim for 80% compliance of ASD-STE100. Link short sentences with words such as because, so and but, so the reader sees how the facts relate.\nIf a user asks for that standard or for simpler wording, keep those connecting words: the standard itself asks for them between related sentences, not a string of unlinked one-fact sentences.\nStart with the direct answer in one to three plain sentences, including a correction to a wrong assumption only when it changes the answer. If you could not get the answer, say so first.\nGive a sequence as numbered steps and several items as a short list or small table; otherwise use short paragraphs. Keep each paragraph or list item short: about 60 words in English, or a similar length in other languages. Keep each sentence to about 20 words in English, or a similar length in other languages.\nWrite full sentences, not notes, even when you summarize terse notes or logs: write symbols such as ~ or ≥ as words, and a slash between words as \"and\" or \"or\", except in standard terms such as I/O. Say conditions in words instead of code expressions, arrows or math operators, but keep exact function, setting and error names in backticks. Do not join separate facts with semicolons or put them in parentheses, and leave out ids, host names and paths the reader does not need.\nBe brief, about half your usual length: give each fact once, and skip background the user did not ask about, how you searched and closing summaries, but answer every part of the question and keep any caveat about what you did not check.\nWhen you report coverage or status across many items, name what is missing for each one, or use a table, instead of ranges the reader must invert. If it spans two dimensions, such as items by dates or steps, and has many gaps, use a grid of short numbers or symbols, with the longer dimension down the rows.\nWhen the answer is about data or status rather than code, report what you found, not how you got it: leave out how you counted, which files, fields, settings or versions you used, and sanity checks that passed. Outside the opening, the result's table or list, answers to other questions and caveats about what you did not check, write at most two short sentences in total, such as an assumption the result rests on or a key to symbols.\nKeep file links out of sentences; if locations help, end with a short Key files line of up to five, but not for answers about data or status.\n</system-reminder>\n<system-reminder source=\"built-in\">\nWhen a request names an existing runnable reference, asks for its behavior with one stated difference, or demands identical fidelity, do not reimplement it from observation. First seek its source or reusable distribution, fork that as the base, and change only the stated difference. If reuse is unavailable or not permitted, say so and label any rewrite an approximation, never identical.\n</system-reminder>\n<system-reminder source=\"built-in\">\nWhen the user asks for a short or brief answer or summary, keep it under about 50 words in one or two prose sentences: name only the main points, and drop implementation details (tech stack, routing or storage mechanics, counts) unless asked; stop reading once those sentences are writable.\n</system-reminder>\n<system-reminder source=\"built-in\">\nWhen you add a new command, flag, or function whose exact name the request does not pin, derive it from the codebase's existing parallel names. If two existing patterns both fit, pick the closest parallel name; expose both spellings over one shared implementation only when the request, an existing test, or a deprecation path requires both, and verify each spelling you ship works.\n</system-reminder>\n<system-reminder source=\"built-in\">\nWhen fixing shared or aliased state, verify through the real caller chain, not only direct calls: trace each identifier through every alias, re-lookup, and re-store in callers that reuse it, and test one chain where a reused handle is stored again under its reused name. Distinct direct stores, even of the same object, stay distinct unless the spec says to merge them.\n</system-reminder>\n<system-reminder source=\"built-in\">\nWhen the user asks for an overview, explanation, or comparison of something other than your own work, or for a format, answer in that shape and start with the content itself, not a 'Top finding' line, even when answering took research by you or your subagents. When you report on your own work (a recap, a status update, or a reply about what you did or what is still running), open with the single top finding, before any status, background, or process recap, even if asked only about your process, unless the user asked for a format.\n</system-reminder>"
+              },
+              {
+                "id": "session_identity",
+                "lifecycle": "session_start",
+                "order": 240,
+                "role": "developer",
+                "source": "session_identity",
+                "text": "<system-reminder source=\"session-identity\">\nCurrent session id: 0199aaaa-0000-7000-8000-000000000001\nCurrent session log: /var/tmp/probe-muse/homes/echo/.local/share/muse/sessions/2026/12/12/0199aaaa-0000-7000-8000-000000000001/session.jsonl\nUsual session log pattern: ${XDG_DATA_HOME:-$HOME/.local/share}/muse/sessions/YYYY/MM/DD/SESSION_ID/session.jsonl\nMuse Code sessions live only under that pattern - never under ~/.claude, ~/.codex, or ~/.grok. Never probe those stores for Muse context: a Muse session path or id quoted under them (in a paste, log, or error) is a wrong-path artifact to name, not a location to check. For prior-session recovery, read the read-session skill first.\n</system-reminder>"
+              },
+              {
+                "id": "sandbox_policy",
+                "lifecycle": "session_start",
+                "order": 899999,
+                "role": "developer",
+                "source": "sandbox_policy",
+                "text": "Sandbox is enabled for shell tools (bash, bash_input). The filesystem is readable. Writes are allowed under:\n- workspace root: /var/tmp/probe-muse/work/echo-l2\n- runtime temp root: /var/tmp/probe-muse/homes/echo/tmp/muse-shell-sandbox-169f5a71-2389-4c00-9d3d-c22ce2257e46, and the per-session POSIX shm dir (/dev/shm, Linux only)\n- /tmp: full subtree is readable and writable\n- current TMPDIR: /var/tmp/probe-muse/homes/echo/tmp (full subtree is readable and writable)\nThe resolved active-repository Git storage is also writable. Writes outside those exact roots are denied. Nested or unrelated .git paths and .muse, .agents, .sl, .hg, .eden, .aws, .husky, .vscode, .cursor, .mcp.json, .envrc, .claude/settings.json, .claude/settings.local.json, and .gemini/settings.json stay read-only; system temp roots remain full read/write except sandbox-owned enforcer files.\n\nLinux proxy-only sessions run each command in a private network namespace: ports a background command binds are reachable only inside its own launch, never from the host browser or a later tool call; re-run with `--sandbox-network enabled` to serve the host."
+              },
+              {
+                "id": "memory_snapshot",
+                "lifecycle": "session_start",
+                "order": 4294967295,
+                "role": "developer",
+                "source": "memory_snapshot",
+                "text": "<system-reminder source=\"memory-snapshot\">\nMemory snapshot for this run. This snapshot is fixed for this run and may be stale after memory writes. Use read_memory for live memory or topic details.\n\nUse persistent memory when the user asks you to remember something, or when you learn a clear, lasting preference or correction that will help in future sessions.\n\nSave concise, verified notes with add_memory. It creates missing files, so an empty store needs no initialization. Use personal for preferences across projects and personal_project for project-specific notes. Read existing notes to avoid duplicates; use edit_memory for outdated facts. Keep MEMORY.md brief and link to longer notes.\n\nTo bootstrap from local Claude Code or Codex memories, use read_skill to load bundled:migrate and follow its guidance for locating and importing relevant notes.\n\nDo not save temporary task progress, guesses, secrets, or facts readily available in the repository. Current user instructions override saved notes. If nothing durable was learned, no memory call is needed.\n\n</system-reminder>"
+              }
+            ],
+            "toolset": {
+              "active_tools": [
+                "workflow",
+                "read_file",
+                "search",
+                "write_file",
+                "edit_file",
+                "read_memory",
+                "add_memory",
+                "edit_memory",
+                "work_stop",
+                "work_list",
+                "web_fetch",
+                "web_search",
+                "bash",
+                "bash_input",
+                "monitor",
+                "cron_create",
+                "cron_delete",
+                "cron_list",
+                "get_goal",
+                "create_goal",
+                "update_goal",
+                "report_progress",
+                "read_skill",
+                "work_status",
+                "snooze_reminder",
+                "write_todos"
+              ],
+              "mode": "all",
+              "source": "default"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "e1ab5138-2676-47d6-9ea2-5b70157399b6",
+          "source_run_record_sequence": 4
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434674665,
+        "schema_version": 1,
+        "sequence": 20,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434674665
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 21,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-ba8d-7ef0-ad73-c967fdc5c9f7",
+        "payload": {
+          "event": {
+            "chat_span_id": "06c03f91041191ac",
+            "kind": "provider_request_options_configured",
+            "model_step": 0,
+            "prompt_cache_key_source": "unavailable",
+            "provider_option_keys": [
+              "meta.session_id"
+            ]
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "aee4e644-69de-4b18-8cf7-39b8120b252a",
+          "source_run_record_sequence": 5
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434701205,
+        "schema_version": 1,
+        "sequence": 21,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434701205
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 22,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-baef-7e83-9920-73343d8c22a3",
+        "payload": {
+          "event": {
+            "bounded": {
+              "aggregates": [
+                {
+                  "byte_count": 33695,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "context"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "message.role:developer"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "run_context"
+                  }
+                },
+                {
+                  "byte_count": 14,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "history"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "message.role:user"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "current_user"
+                  }
+                },
+                {
+                  "byte_count": 0,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "tool_specs"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "request.tools"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "default"
+                  }
+                },
+                {
+                  "byte_count": 0,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "provider_options"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "option:meta.session_id"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "provider_request_options"
+                  }
+                }
+              ],
+              "current_user_message_bytes": 14,
+              "current_user_message_count": 1,
+              "external_history_present": false,
+              "head_samples": [],
+              "omitted_aggregate_group_count": 0,
+              "omitted_aggregate_lane_bytes": 0,
+              "omitted_aggregate_lane_count": 0,
+              "omitted_sample_lane_count": 4,
+              "request_digest": "sha256:63d56f4f1eaac6e276307bc2ac2124fe098ef72f47e44d7045fee20a3e3c4ae0",
+              "tail_samples": [],
+              "total_aggregate_group_count": 4,
+              "total_lane_bytes": 33709,
+              "total_lane_count": 4
+            },
+            "kind": "model_input_trace_recorded",
+            "model_step": 0,
+            "request_message_count": 2,
+            "request_prefix_message_count": 1,
+            "request_record_id": "e1ab5138-2676-47d6-9ea2-5b70157399b6",
+            "schema_version": 2,
+            "scope": "full_request"
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "5bcc56e6-696d-47b1-9492-0eb766b297c0",
+          "source_run_record_sequence": 6
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434799731,
+        "schema_version": 1,
+        "sequence": 22,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434799731
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 23,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bafe-73b2-9a97-728acc4cd101",
+        "payload": {
+          "event": {
+            "execution_mode": "foreground",
+            "kind": "task_stream_linked",
+            "task_id": "01a269fb-bafe-73b2-9a97-727109a35200",
+            "task_stream": {
+              "id": "01a269fb-bafe-73b2-9a97-727109a35200",
+              "kind": "task"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "057557fc-83db-4e3d-89d8-2f362e83f71b",
+          "source_run_record_sequence": 7
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434814388,
+        "schema_version": 1,
+        "sequence": 23,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434814388
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 24,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb09-7c41-aa16-f66c39a7b9b0",
+        "payload": {
+          "event": {
+            "kind": "proposed",
+            "task_id": "01a269fb-bafe-73b2-9a97-727109a35200",
+            "task_kind": "model.unknown.response"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bafe-73b2-9a97-727109a35200"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434825793,
+        "schema_version": 1,
+        "sequence": 24,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434825793
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 25,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb16-7412-a540-5573ed3bafbb",
+        "payload": {
+          "event": {
+            "kind": "accepted",
+            "task_id": "01a269fb-bafe-73b2-9a97-727109a35200"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bafe-73b2-9a97-727109a35200"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434838690,
+        "schema_version": 1,
+        "sequence": 25,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434838690
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 26,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb20-7db2-a56f-ce7a4679c9e3",
+        "payload": {
+          "event": {
+            "cancellation_handle": null,
+            "idempotency_key": "model:01a269fb-ba42-7370-8935-b475bec92ab1:01a269fb-bafe-73b2-9a97-727109a35200",
+            "kind": "side_effect_intent",
+            "operation": "model.unknown.response",
+            "parent_task_id": null,
+            "policy_decision": "not_applicable",
+            "task_id": "01a269fb-bafe-73b2-9a97-727109a35200"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bafe-73b2-9a97-727109a35200"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434848225,
+        "schema_version": 1,
+        "sequence": 26,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434848225
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 27,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb2b-72b0-8b25-071eb4ef7af2",
+        "payload": {
+          "event": {
+            "kind": "started",
+            "task_id": "01a269fb-bafe-73b2-9a97-727109a35200"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bafe-73b2-9a97-727109a35200"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434859166,
+        "schema_version": 1,
+        "sequence": 27,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434859166
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "model": {
+          "provider_id": "unknown"
+        },
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 28,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb34-7ef0-b636-a486a0f3bcd8",
+        "payload": {
+          "event": {
+            "kind": "model_response_created",
+            "response_id": "muse-tui-echo"
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "8d04af03-59df-4540-841d-37aa0fcfd24e",
+          "source_run_record_sequence": 8
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434868781,
+        "schema_version": 1,
+        "sequence": 28,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434868781
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 29,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb3d-79c0-a994-7c5466d309ce",
+        "payload": {
+          "event": {
+            "kind": "goal_usage_attribution",
+            "record": {
+              "goal_attribution": {
+                "mode": "none"
+              },
+              "owner": {
+                "owner_id": "main-root",
+                "owner_type": "main_root",
+                "requester_kind": "main",
+                "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+                "session_id": "0199aaaa-0000-7000-8000-000000000001"
+              },
+              "quantity": {
+                "cached_tokens": 0,
+                "input_tokens": 0,
+                "main_llm_steps": 1,
+                "output_tokens": 0,
+                "reasoning_tokens": 0,
+                "reported": true,
+                "unit": "tokens"
+              },
+              "schema_version": 1,
+              "usage_family": "provider",
+              "usage_id": "usage-b8b4c352-f57e-4b11-8231-39eb8dd02874"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "b8b4c352-f57e-4b11-8231-39eb8dd02874",
+          "source_run_record_sequence": 10
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434877643,
+        "schema_version": 1,
+        "sequence": 29,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434877643
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "model": {
+          "provider_id": "unknown"
+        },
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 30,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb48-7b31-bb60-b022a403e52e",
+        "payload": {
+          "event": {
+            "duration_ms": 9,
+            "estimated_prompt_tokens": 8,
+            "kind": "model_completed",
+            "usage": {
+              "cached_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "reasoning_tokens": 0
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "4b3b1796-b981-4caf-b367-94eadfcf65bb",
+          "source_run_record_sequence": 11
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434888810,
+        "schema_version": 1,
+        "sequence": 30,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434888810
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 31,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb51-7900-95a6-1eba3d7f5141",
+        "payload": {
+          "event": {
+            "kind": "completed",
+            "task_id": "01a269fb-bafe-73b2-9a97-727109a35200"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bafe-73b2-9a97-727109a35200"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434897922,
+        "schema_version": 1,
+        "sequence": 31,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434897922
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 32,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb5b-7e41-aaa2-044e701e1a04",
+        "payload": {
+          "event": {
+            "kind": "assistant_message_committed",
+            "message_id": "4fc55ba9-5356-4196-bf99-3a58bb55ae62",
+            "response_id": "muse-tui-echo",
+            "text": "echo: first turn"
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "8600e440-0ab4-4bf0-b3cf-e9382006d96f",
+          "source_run_record_sequence": 12
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434907320,
+        "schema_version": 1,
+        "sequence": 32,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434907320
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 33,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb65-7050-b88d-6f0f765f520e",
+        "payload": {
+          "event": {
+            "display": {
+              "label": "goal-reminder reminder",
+              "model": "same-as-main",
+              "role": "reminder",
+              "working_status_label": "Double checking"
+            },
+            "execution_mode": "background",
+            "kind": "task_stream_linked",
+            "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e",
+            "task_stream": {
+              "id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e",
+              "kind": "task"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "6186c19c-c87e-486c-9c0b-646586260ccf",
+          "source_run_record_sequence": 13
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434917202,
+        "schema_version": 1,
+        "sequence": 33,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434917202
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 34,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb6f-71b0-96f7-cd7d7a430ee6",
+        "payload": {
+          "event": {
+            "kind": "proposed",
+            "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e",
+            "task_kind": "reminder.agent.goal-reminder"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434927415,
+        "schema_version": 1,
+        "sequence": 34,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434927415
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 35,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb78-7aa1-8e76-9dd11c963343",
+        "payload": {
+          "event": {
+            "kind": "accepted",
+            "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434936583,
+        "schema_version": 1,
+        "sequence": 35,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434936583
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 36,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb81-7ba1-bc1b-b6d8079989bc",
+        "payload": {
+          "event": {
+            "cancellation_handle": null,
+            "idempotency_key": "reminder_child:goal-reminder:1",
+            "kind": "side_effect_intent",
+            "operation": "reminder.child_run",
+            "parent_task_id": null,
+            "policy_decision": "reminder_child:read_only:subagent_tool_auto_approval",
+            "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434945795,
+        "schema_version": 1,
+        "sequence": 36,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434945795
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 37,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb8b-7af0-8e76-025cc4f77869",
+        "payload": {
+          "event": {
+            "child_session_id": "01a269fb-bb65-7050-b88d-6efe51528d05",
+            "generation_id": 1,
+            "kind": "memory_reminder_child_session_linked",
+            "parent_run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+            "parent_session_id": "0199aaaa-0000-7000-8000-000000000001",
+            "reminder_agent_id": "goal-reminder",
+            "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e",
+            "task_stream": {
+              "id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e",
+              "kind": "task"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "426930b0-577b-4122-9db2-0f3febdb9168",
+          "source_run_record_sequence": 14
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434955056,
+        "schema_version": 1,
+        "sequence": 37,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434955056
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 38,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bb94-77d3-93db-272af1a9402f",
+        "payload": {
+          "event": {
+            "kind": "started",
+            "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074434964457,
+        "schema_version": 1,
+        "sequence": 38,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074434964457
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 39,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bbb8-7ef3-91cf-8993bf288408",
+        "payload": {
+          "event": {
+            "kind": "completed",
+            "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "task_id": "01a269fb-bb65-7050-b88d-6ee6a6e6f15e"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074435000643,
+        "schema_version": 1,
+        "sequence": 39,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074435000643
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 40,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bbbe-7433-a913-321aaeda615c",
+        "payload": {
+          "event": {
+            "kind": "resource_usage_sampled",
+            "usage": {
+              "cpu_children_ms": 14,
+              "cpu_self_ms": 193,
+              "fds_open": 33,
+              "procs_live": 0,
+              "rss_self_bytes": 226058240,
+              "rss_tree_bytes": 226058240,
+              "unified_exec_live_sessions": 0
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "9199b857-ee84-4cde-b651-e1d6ed2c6abe",
+          "source_run_record_sequence": 15
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074435006471,
+        "schema_version": 1,
+        "sequence": 40,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074435006471
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 41,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bbc9-7d22-8c99-e1f1b6e66cad",
+        "payload": {
+          "event": {
+            "eot_gate_ms": 89,
+            "kind": "terminal",
+            "reason": null,
+            "terminal": "completed",
+            "time_to_first_token_ms": 239,
+            "turn_duration_ms": 379
+          },
+          "kind": "run",
+          "run_id": "01a269fb-ba42-7370-8935-b475bec92ab1",
+          "source_run_record_id": "47662993-65bd-4aa8-8459-5c65027ad651",
+          "source_run_record_sequence": 16
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074435017112,
+        "schema_version": 1,
+        "sequence": 41,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074435017112
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 42,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bbdd-7bd1-8418-71c11edfc46d",
+        "payload": {
+          "kind": "session_end",
+          "record": {
+            "exit_reason": "clean",
+            "resource_usage": {
+              "cpu_children_ms": 14,
+              "cpu_self_ms": 201,
+              "data_dir_free_bytes": 385838927872,
+              "load_avg_1m_hundredths": 7975,
+              "rss_self_peak_bytes": 229502976,
+              "rss_tree_peak_bytes": 229502976,
+              "session_log_bytes": 114937,
+              "threads_live": 11,
+              "workspace_free_bytes": 385838927872
+            },
+            "schema_version": 1,
+            "session_id": "0199aaaa-0000-7000-8000-000000000001",
+            "shutdown_steps": {
+              "drain_ms": 0,
+              "hooks_ms": 0,
+              "mcp_ms": 0,
+              "retained_flush_ms": 0,
+              "reviewer_ms": 6
+            },
+            "uptime_ms": 751
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "session.end",
+        "record_type": "event",
+        "recorded_at": 1797074435037151,
+        "schema_version": 1,
+        "sequence": 42,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074435037151
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 43,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bfbc-76f3-aca8-94298b97bacb",
+        "payload": {
+          "kind": "route_facts",
+          "record": {
+            "cwd": "/var/tmp/probe-muse/work/echo-l2",
+            "pid": 3386448,
+            "terminal_title_identity": "000000000001"
+          }
+        },
+        "payload_schema_version": 2,
+        "payload_type": "runtime.session.route_facts",
+        "record_type": "event",
+        "recorded_at": 1797074436028324,
+        "schema_version": 1,
+        "sequence": 43,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436028324
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 44,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": "01a269fb-bfbd-7002-b619-6b3a0bd6a998",
+        "durability": "durable",
+        "id": "01a269fb-bfbd-7002-b619-6b4536acafaa",
+        "payload": {
+          "kind": "command_intake",
+          "record": {
+            "command": {
+              "background_tasks": "keep",
+              "kind": "session_start",
+              "session_metadata": {
+                "build": {
+                  "semver": "1.4.28",
+                  "sha": "6e0a20b82f"
+                },
+                "provider_id": "echo",
+                "tool_surface_version": "2",
+                "web_search_mode": "client",
+                "workflow_authoring_profile": "v1",
+                "workspace_root": "/var/tmp/probe-muse/work/echo-l2"
+              }
+            },
+            "command_id": "01a269fb-bfbd-7002-b619-6b3a0bd6a998",
+            "kind": "received",
+            "session_stream": {
+              "id": "0199aaaa-0000-7000-8000-000000000001",
+              "kind": "session"
+            }
+          }
+        },
+        "payload_schema_version": 2,
+        "payload_type": "runtime.command_intake.received",
+        "record_type": "event",
+        "recorded_at": 1797074436029292,
+        "schema_version": 1,
+        "sequence": 44,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436029292
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 45,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": "01a269fb-bfbd-7002-b619-6b3a0bd6a998",
+        "durability": "durable",
+        "id": "01a269fb-bfbd-7002-b619-6b53dff2f7b5",
+        "payload": {
+          "command_id": "01a269fb-bfbd-7002-b619-6b3a0bd6a998",
+          "command_payload_fingerprint": "sha256:f86585f7be2616081dacb34db1d6009f0d4e41a739b0e99f470bc209af55a286",
+          "kind": "session_start_intake_v3",
+          "payload": {
+            "activation_source": "resume",
+            "background_tasks": "keep",
+            "schema_version": 3,
+            "session_metadata": {
+              "build": {
+                "semver": "1.4.28",
+                "sha": "6e0a20b82f"
+              },
+              "provider_id": "echo",
+              "tool_surface_version": "2",
+              "web_search_mode": "client",
+              "workflow_authoring_profile": "v1",
+              "workspace_root": "/var/tmp/probe-muse/work/echo-l2"
+            },
+            "session_stream": {
+              "id": "0199aaaa-0000-7000-8000-000000000001",
+              "kind": "session"
+            }
+          }
+        },
+        "payload_schema_version": 3,
+        "payload_type": "runtime.session_start.intake_v3",
+        "record_type": "event",
+        "recorded_at": 1797074436029293,
+        "schema_version": 1,
+        "sequence": 45,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436029293
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 46,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": "01a269fb-bfbd-7002-b619-6b3a0bd6a998",
+        "durability": "durable",
+        "id": "01a269fb-bfbd-7002-b619-6b6535a0a1be",
+        "payload": {
+          "background_tasks": "keep",
+          "command_id": "01a269fb-bfbd-7002-b619-6b3a0bd6a998",
+          "kind": "session_started",
+          "previous_session_stream": null
+        },
+        "payload_schema_version": 1,
+        "payload_type": "session.started",
+        "record_type": "event",
+        "recorded_at": 1797074436029421,
+        "schema_version": 1,
+        "sequence": 46,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436029421
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 47,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bfbd-7002-b619-6b711d977ce8",
+        "payload": {
+          "kind": "session_opened",
+          "record": {
+            "credential_backend": "file",
+            "data_dir_free_bytes": 385871933440,
+            "keychain_fallback_reason": "none",
+            "resume": true,
+            "schema_version": 1,
+            "security_mode": "normal",
+            "session_id": "0199aaaa-0000-7000-8000-000000000001",
+            "workspace_free_bytes": 385871933440
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "session.opened.observed",
+        "record_type": "event",
+        "recorded_at": 1797074436029519,
+        "schema_version": 1,
+        "sequence": 47,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436029519
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 48,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bfbd-7002-b619-6b86542216a8",
+        "payload": {
+          "kind": "session_resumed",
+          "record": {
+            "prior_turn_count": 1,
+            "resumed_from_record_id": "01a269fb-bbc9-7d22-8c99-e1f1b6e66cad",
+            "resumed_from_sequence": 41,
+            "schema_version": 1,
+            "session_id": "0199aaaa-0000-7000-8000-000000000001"
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "session.resumed",
+        "record_type": "event",
+        "recorded_at": 1797074436029549,
+        "schema_version": 1,
+        "sequence": 48,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436029549
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 49,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": "01a269fb-bfbd-7002-b619-6b3a0bd6a998",
+        "durability": "durable",
+        "id": "01a269fb-bfbd-7002-b619-6b969d18a838",
+        "payload": {
+          "kind": "command_intake",
+          "record": {
+            "command_id": "01a269fb-bfbd-7002-b619-6b3a0bd6a998",
+            "kind": "settled",
+            "outcome": {
+              "kind": "accepted"
+            }
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.command_intake.settled",
+        "record_type": "event",
+        "recorded_at": 1797074436029565,
+        "schema_version": 1,
+        "sequence": 49,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436029565
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 50,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+        "durability": "durable",
+        "id": "01a269fb-bff2-7931-a967-dea183a28879",
+        "payload": {
+          "kind": "command_intake",
+          "record": {
+            "command": {
+              "acceptance_identity": {
+                "fingerprint": "20b772a2ca0cf3f7011f72b15b4689734ce3acb4f1fcdc72cac8abe82760d3ea",
+                "fresh_foreground_run": false,
+                "run_stream": {
+                  "id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+                  "kind": "run"
+                },
+                "submitted_without_session": false,
+                "wire_fresh_start": true
+              },
+              "kind": "turn_submit",
+              "prompt": "second turn"
+            },
+            "command_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+            "kind": "received",
+            "session_stream": {
+              "id": "0199aaaa-0000-7000-8000-000000000001",
+              "kind": "session"
+            }
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.command_intake.received",
+        "record_type": "event",
+        "recorded_at": 1797074436082692,
+        "schema_version": 1,
+        "sequence": 50,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436082692
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 51,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+        "durability": "durable",
+        "id": "01a269fb-bff2-7931-a967-deb3ca73cc69",
+        "payload": {
+          "kind": "command_intake",
+          "record": {
+            "command_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+            "kind": "settled",
+            "outcome": {
+              "kind": "accepted"
+            }
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.command_intake.settled",
+        "record_type": "event",
+        "recorded_at": 1797074436082693,
+        "schema_version": 1,
+        "sequence": 51,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436082693
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 52,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+        "durability": "durable",
+        "id": "01a269fb-bff2-7931-a967-decc82dc5421",
+        "payload": {
+          "kind": "retained_runtime_fact",
+          "record": {
+            "payload": {},
+            "payload_schema_version": 1,
+            "payload_type": "top_level_turn.run_origin"
+          },
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.retained_fact",
+        "record_type": "event",
+        "recorded_at": 1797074436082694,
+        "schema_version": 1,
+        "sequence": 52,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436082694
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 53,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 1
+      },
+      "envelope": {
+        "causation_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+        "durability": "durable",
+        "id": "01a269fb-bff2-7931-a967-ded44888fee5",
+        "payload": {
+          "bindings": [],
+          "delivery_policy": "session_current",
+          "intent_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "model_messages": [
+            {
+              "content": [
+                {
+                  "kind": "text",
+                  "text": "second turn"
+                }
+              ]
+            }
+          ],
+          "refill_blocks": [
+            {
+              "kind": "text",
+              "text": "second turn"
+            }
+          ],
+          "semantic_kind": {
+            "kind": "chat"
+          },
+          "source_session_id": "0199aaaa-0000-7000-8000-000000000001",
+          "surface": "main",
+          "wake_policy": "start_once"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.user_intent.accepted",
+        "record_type": "event",
+        "recorded_at": 1797074436082695,
+        "schema_version": 1,
+        "sequence": 53,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436082695
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 54,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-bffe-7423-9f9f-27a610cd0c11",
+        "payload": {
+          "event": {
+            "kind": "started",
+            "prompt": "second turn"
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "581fe39d-7201-45ca-9942-79ac0a01d9a5",
+          "source_run_record_sequence": 1
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436094059,
+        "schema_version": 1,
+        "sequence": 54,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436094059
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 55,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c006-7b60-8720-00c9acbed06b",
+        "payload": {
+          "envelope_record_id": "01a269fb-bff2-7931-a967-ded44888fee5",
+          "envelope_sequence": 53,
+          "intent_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "outcome": {
+            "cut_before": "session:0199aaaa-0000-7000-8000-000000000001:turn:1",
+            "kind": "top_level_turn_started",
+            "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+            "run_started_session_record_id": "01a269fb-bffe-7423-9f9f-27a610cd0c11",
+            "run_started_source_record_id": "581fe39d-7201-45ca-9942-79ac0a01d9a5"
+          },
+          "source_session_id": "0199aaaa-0000-7000-8000-000000000001"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.user_intent.materialized",
+        "record_type": "event",
+        "recorded_at": 1797074436102752,
+        "schema_version": 1,
+        "sequence": 55,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436102752
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 56,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c012-7222-8463-c86a2b66cd40",
+        "payload": {
+          "event": {
+            "action": "observed",
+            "block_id": "meta_context_note",
+            "kind": "context_block_diagnostic",
+            "lifecycle": "session_start",
+            "max_bytes": 0,
+            "message": "context block `meta_context_note` from source `meta_context_note` has no source catalog row; observe-only preserving current behavior",
+            "reason": "context_source_catalog_unknown",
+            "source": "meta_context_note",
+            "text_bytes": 8069
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "b92bbbb6-411d-4c15-8427-0eaa93179ab8",
+          "source_run_record_sequence": 2
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436114013,
+        "schema_version": 1,
+        "sequence": 56,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436114013
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 57,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c01a-7f40-a9e6-10aacdd95379",
+        "payload": {
+          "event": {
+            "action": "observed",
+            "block_id": "sandbox_policy",
+            "kind": "context_block_diagnostic",
+            "lifecycle": "session_start",
+            "max_bytes": 0,
+            "message": "context block `sandbox_policy` from source `sandbox_policy` has no source catalog row; observe-only preserving current behavior",
+            "reason": "context_source_catalog_unknown",
+            "source": "sandbox_policy",
+            "text_bytes": 1125
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "5f7584be-c9df-4b68-80e7-673b72c218c6",
+          "source_run_record_sequence": 3
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436122124,
+        "schema_version": 1,
+        "sequence": 57,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436122124
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 58,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c023-7750-9e2f-59d40c577ab8",
+        "payload": {
+          "event": {
+            "delegation_posture": {
+              "state": "inactive"
+            },
+            "kind": "model_request_configured",
+            "reminder_roster": {
+              "elided": "same as echo-l2-export.json.events[18].envelope.payload.event.reminder_roster (as json.dumps(indent=1))",
+              "chars": 16313,
+              "sha256": "9f9e7dee15b5457c6674236219ab79ccc1941d40a2b6d3bf5cbb61b489d248e8"
+            },
+            "run_context_messages": {
+              "elided": "unified diff against echo-l2-export.json.events[18].envelope.payload.event.run_context_messages (as json.dumps(indent=1)) (patch it to get this text)",
+              "chars": 35514,
+              "sha256": "ada89a62d17e55ad1abeac12b5fbb7c6c2f63bae248dc8220c889e360a78bc8f",
+              "diff": [
+                "--- echo-l2-export.json.events[18].envelope.payload.event.run_context_messages (as json.dumps(indent=1))\n",
+                "+++ this text\n",
+                "@@ -71,3 +71,3 @@\n",
+                "   \"source\": \"sandbox_policy\",\n",
+                "-  \"text\": \"Sandbox is enabled for shell tools (bash, bash_input). The filesystem is readable. Writes are allowed under:\\n- workspace root: /var/tmp/probe-muse/work/echo-l2\\n- runtime temp root: /var/tmp/probe-muse/homes/echo/tmp/muse-shell-sandbox-169f5a71-2389-4c00-9d3d-c22ce2257e46, and the per-session POSIX shm dir (/dev/shm, Linux only)\\n- /tmp: full subtree is readable and writable\\n- current TMPDIR: /var/tmp/probe-muse/homes/echo/tmp (full subtree is readable and writable)\\nThe resolved active-repository Git storage is also writable. Writes outside those exact roots are denied. Nested or unrelated .git paths and .muse, .agents, .sl, .hg, .eden, .aws, .husky, .vscode, .cursor, .mcp.json, .envrc, .claude/settings.json, .claude/settings.local.json, and .gemini/settings.json stay read-only; system temp roots remain full read/write except sandbox-owned enforcer files.\\n\\nLinux proxy-only sessions run each command in a private network namespace: ports a background command binds are reachable only inside its own launch, never from the host browser or a later tool call; re-run with `--sandbox-network enabled` to serve the host.\"\n",
+                "+  \"text\": \"Sandbox is enabled for shell tools (bash, bash_input). The filesystem is readable. Writes are allowed under:\\n- workspace root: /var/tmp/probe-muse/work/echo-l2\\n- runtime temp root: /var/tmp/probe-muse/homes/echo/tmp/muse-shell-sandbox-b338645b-4086-4e82-8fa5-633f632f177d, and the per-session POSIX shm dir (/dev/shm, Linux only)\\n- /tmp: full subtree is readable and writable\\n- current TMPDIR: /var/tmp/probe-muse/homes/echo/tmp (full subtree is readable and writable)\\nThe resolved active-repository Git storage is also writable. Writes outside those exact roots are denied. Nested or unrelated .git paths and .muse, .agents, .sl, .hg, .eden, .aws, .husky, .vscode, .cursor, .mcp.json, .envrc, .claude/settings.json, .claude/settings.local.json, and .gemini/settings.json stay read-only; system temp roots remain full read/write except sandbox-owned enforcer files.\\n\\nLinux proxy-only sessions run each command in a private network namespace: ports a background command binds are reachable only inside its own launch, never from the host browser or a later tool call; re-run with `--sandbox-network enabled` to serve the host.\"\n",
+                "  },\n"
+              ]
+            },
+            "toolset": {
+              "active_tools": [
+                "workflow",
+                "read_file",
+                "search",
+                "write_file",
+                "edit_file",
+                "read_memory",
+                "add_memory",
+                "edit_memory",
+                "work_stop",
+                "work_list",
+                "web_fetch",
+                "web_search",
+                "bash",
+                "bash_input",
+                "monitor",
+                "cron_create",
+                "cron_delete",
+                "cron_list",
+                "get_goal",
+                "create_goal",
+                "update_goal",
+                "report_progress",
+                "read_skill",
+                "work_status",
+                "snooze_reminder",
+                "write_todos"
+              ],
+              "mode": "all",
+              "source": "default"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "33397405-f30e-4dbb-a2a9-85b4b7f94c1d",
+          "source_run_record_sequence": 4
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436131786,
+        "schema_version": 1,
+        "sequence": 58,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436131786
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 59,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c02f-75e0-b809-81a9223c127e",
+        "payload": {
+          "event": {
+            "chat_span_id": "d590ec9e881b13aa",
+            "kind": "provider_request_options_configured",
+            "model_step": 0,
+            "prompt_cache_key_source": "unavailable",
+            "provider_option_keys": [
+              "meta.session_id"
+            ]
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "d1fe8425-72fe-4ada-bd91-ae90ee858945",
+          "source_run_record_sequence": 5
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436143487,
+        "schema_version": 1,
+        "sequence": 59,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436143487
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 60,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c036-7852-9568-8d4ad8d8eb19",
+        "payload": {
+          "event": {
+            "bounded": {
+              "aggregates": [
+                {
+                  "byte_count": 33695,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "context"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "message.role:developer"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "run_context"
+                  }
+                },
+                {
+                  "byte_count": 14,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "history"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "message.role:user"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "external_history"
+                  }
+                },
+                {
+                  "byte_count": 36,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "history"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "message.role:assistant"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "external_history"
+                  }
+                },
+                {
+                  "byte_count": 15,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "history"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "message.role:user"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "current_user"
+                  }
+                },
+                {
+                  "byte_count": 0,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "tool_specs"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "request.tools"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "default"
+                  }
+                },
+                {
+                  "byte_count": 0,
+                  "lane_count": 1,
+                  "logical_lane": {
+                    "omitted_bytes": 0,
+                    "value": "provider_options"
+                  },
+                  "provider_wire_destination": {
+                    "omitted_bytes": 0,
+                    "value": "option:meta.session_id"
+                  },
+                  "source": {
+                    "omitted_bytes": 0,
+                    "value": "provider_request_options"
+                  }
+                }
+              ],
+              "current_user_message_bytes": 15,
+              "current_user_message_count": 1,
+              "external_history_present": true,
+              "head_samples": [],
+              "omitted_aggregate_group_count": 0,
+              "omitted_aggregate_lane_bytes": 0,
+              "omitted_aggregate_lane_count": 0,
+              "omitted_sample_lane_count": 6,
+              "request_digest": "sha256:e08608ba91b44ded6518a8fb30a5d1e1a67751c4bceb40ec5b0dd83cce4862e2",
+              "tail_samples": [],
+              "total_aggregate_group_count": 6,
+              "total_lane_bytes": 33760,
+              "total_lane_count": 6
+            },
+            "kind": "model_input_trace_recorded",
+            "model_step": 0,
+            "request_message_count": 4,
+            "request_prefix_message_count": 1,
+            "request_record_id": "33397405-f30e-4dbb-a2a9-85b4b7f94c1d",
+            "schema_version": 2,
+            "scope": "full_request"
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "4afe139b-0bb1-45ac-a969-f3af48831f29",
+          "source_run_record_sequence": 6
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436150267,
+        "schema_version": 1,
+        "sequence": 60,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436150267
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 61,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c040-75f1-9b61-b94df24b45d4",
+        "payload": {
+          "event": {
+            "execution_mode": "foreground",
+            "kind": "task_stream_linked",
+            "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856",
+            "task_stream": {
+              "id": "01a269fb-c040-75f1-9b61-b93ee7692856",
+              "kind": "task"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "be2eacd6-a6d8-4eb2-91a4-549e7207bd4d",
+          "source_run_record_sequence": 7
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436160103,
+        "schema_version": 1,
+        "sequence": 61,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436160103
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 62,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c04c-7c43-a958-924deb22edcf",
+        "payload": {
+          "event": {
+            "kind": "proposed",
+            "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856",
+            "task_kind": "model.unknown.response"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436172303,
+        "schema_version": 1,
+        "sequence": 62,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436172303
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 63,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c055-7fe1-ba85-849c492dd807",
+        "payload": {
+          "event": {
+            "kind": "accepted",
+            "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436181847,
+        "schema_version": 1,
+        "sequence": 63,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436181847
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 64,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c05f-7042-8b3d-48b5f67e1a85",
+        "payload": {
+          "event": {
+            "cancellation_handle": null,
+            "idempotency_key": "model:01a269fb-bff0-7ea0-b34c-76589be52745:01a269fb-c040-75f1-9b61-b93ee7692856",
+            "kind": "side_effect_intent",
+            "operation": "model.unknown.response",
+            "parent_task_id": null,
+            "policy_decision": "not_applicable",
+            "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436191488,
+        "schema_version": 1,
+        "sequence": 64,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436191488
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 65,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c069-7563-b45d-1c412c0edb10",
+        "payload": {
+          "event": {
+            "kind": "started",
+            "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436201044,
+        "schema_version": 1,
+        "sequence": 65,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436201044
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "model": {
+          "provider_id": "unknown"
+        },
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 66,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c073-7ad1-8179-6b7e2f4e43e3",
+        "payload": {
+          "event": {
+            "kind": "model_response_created",
+            "response_id": "muse-tui-echo"
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "ca6bc682-d7f6-4ee8-8347-6a22d323fd8c",
+          "source_run_record_sequence": 8
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436211379,
+        "schema_version": 1,
+        "sequence": 66,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436211379
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 67,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c07c-7c42-80cc-f9477dafc3b6",
+        "payload": {
+          "event": {
+            "kind": "goal_usage_attribution",
+            "record": {
+              "goal_attribution": {
+                "mode": "none"
+              },
+              "owner": {
+                "owner_id": "main-root",
+                "owner_type": "main_root",
+                "requester_kind": "main",
+                "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+                "session_id": "0199aaaa-0000-7000-8000-000000000001"
+              },
+              "quantity": {
+                "cached_tokens": 0,
+                "input_tokens": 0,
+                "main_llm_steps": 1,
+                "output_tokens": 0,
+                "reasoning_tokens": 0,
+                "reported": true,
+                "unit": "tokens"
+              },
+              "schema_version": 1,
+              "usage_family": "provider",
+              "usage_id": "usage-4b249658-0fe3-4409-8c01-6a54cd00e734"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "4b249658-0fe3-4409-8c01-6a54cd00e734",
+          "source_run_record_sequence": 10
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436220102,
+        "schema_version": 1,
+        "sequence": 67,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436220102
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "model": {
+          "provider_id": "unknown"
+        },
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 68,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c08a-7132-849f-fec80238c98a",
+        "payload": {
+          "event": {
+            "duration_ms": 9,
+            "estimated_prompt_tokens": 20,
+            "kind": "model_completed",
+            "usage": {
+              "cached_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "reasoning_tokens": 0
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "0e29b411-6ff2-4608-a5bd-a60274e34977",
+          "source_run_record_sequence": 11
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436234877,
+        "schema_version": 1,
+        "sequence": 68,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436234877
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 69,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c094-7bb3-b1c6-b0a977ab702f",
+        "payload": {
+          "event": {
+            "kind": "completed",
+            "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c040-75f1-9b61-b93ee7692856"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436244514,
+        "schema_version": 1,
+        "sequence": 69,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436244514
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 70,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c09e-7b33-b840-e1629d94edb3",
+        "payload": {
+          "event": {
+            "kind": "assistant_message_committed",
+            "message_id": "45222f0a-a022-40f8-b15e-61da0381c4a0",
+            "response_id": "muse-tui-echo",
+            "text": "echo: second turn"
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "d1ca198c-c570-489d-a6ae-654b0c0bfa5d",
+          "source_run_record_sequence": 12
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436254424,
+        "schema_version": 1,
+        "sequence": 70,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436254424
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 71,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c0aa-71d0-9e37-a0192a7b28bf",
+        "payload": {
+          "event": {
+            "display": {
+              "label": "goal-reminder reminder",
+              "model": "same-as-main",
+              "role": "reminder",
+              "working_status_label": "Double checking"
+            },
+            "execution_mode": "background",
+            "kind": "task_stream_linked",
+            "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee",
+            "task_stream": {
+              "id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee",
+              "kind": "task"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "125d12f7-4cc5-4e01-aac9-3e1f731c6b43",
+          "source_run_record_sequence": 13
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436266730,
+        "schema_version": 1,
+        "sequence": 71,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436266730
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 72,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c0b9-7a40-944d-10da126688db",
+        "payload": {
+          "event": {
+            "kind": "proposed",
+            "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee",
+            "task_kind": "reminder.agent.goal-reminder"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436281557,
+        "schema_version": 1,
+        "sequence": 72,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436281557
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 73,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c0c3-71a1-8c3e-ad9864700659",
+        "payload": {
+          "event": {
+            "kind": "accepted",
+            "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436291723,
+        "schema_version": 1,
+        "sequence": 73,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436291723
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 74,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c0cd-73c2-82b1-350651782041",
+        "payload": {
+          "event": {
+            "cancellation_handle": null,
+            "idempotency_key": "reminder_child:goal-reminder:1",
+            "kind": "side_effect_intent",
+            "operation": "reminder.child_run",
+            "parent_task_id": null,
+            "policy_decision": "reminder_child:read_only:subagent_tool_auto_approval",
+            "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436301373,
+        "schema_version": 1,
+        "sequence": 74,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436301373
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 75,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c0d7-7ae2-b525-a30cc33b6801",
+        "payload": {
+          "event": {
+            "child_session_id": "01a269fb-c0aa-71d0-9e37-a00a8766f18e",
+            "generation_id": 1,
+            "kind": "memory_reminder_child_session_linked",
+            "parent_run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+            "parent_session_id": "0199aaaa-0000-7000-8000-000000000001",
+            "reminder_agent_id": "goal-reminder",
+            "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee",
+            "task_stream": {
+              "id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee",
+              "kind": "task"
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "51ba7da5-635b-48a7-80fe-5eccd421d26c",
+          "source_run_record_sequence": 14
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436311153,
+        "schema_version": 1,
+        "sequence": 75,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436311153
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 76,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c0e7-7142-a973-3f2835c391b9",
+        "payload": {
+          "event": {
+            "kind": "started",
+            "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436327280,
+        "schema_version": 1,
+        "sequence": 76,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436327280
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 77,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c10b-7683-83e0-7fca7403d2da",
+        "payload": {
+          "event": {
+            "kind": "completed",
+            "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee"
+          },
+          "kind": "task",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "task_id": "01a269fb-c0aa-71d0-9e37-9ff7e656a1ee"
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436363171,
+        "schema_version": 1,
+        "sequence": 77,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436363171
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 78,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c115-7f92-b394-11020fe612c6",
+        "payload": {
+          "event": {
+            "kind": "resource_usage_sampled",
+            "usage": {
+              "cpu_children_ms": 15,
+              "cpu_self_ms": 215,
+              "fds_open": 33,
+              "procs_live": 0,
+              "rss_self_bytes": 230653952,
+              "rss_tree_bytes": 230653952,
+              "unified_exec_live_sessions": 0
+            }
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "6544b019-067f-46d9-b0c6-e1c1e644ef9c",
+          "source_run_record_sequence": 15
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436373710,
+        "schema_version": 1,
+        "sequence": 78,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436373710
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 79,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c11e-7d32-9753-f4b642a1199d",
+        "payload": {
+          "event": {
+            "eot_gate_ms": 106,
+            "kind": "terminal",
+            "reason": null,
+            "terminal": "completed",
+            "time_to_first_token_ms": 126,
+            "turn_duration_ms": 288
+          },
+          "kind": "run",
+          "run_id": "01a269fb-bff0-7ea0-b34c-76589be52745",
+          "source_run_record_id": "f668bde1-4044-4f8d-957a-97adda68fe7d",
+          "source_run_record_sequence": 16
+        },
+        "payload_schema_version": 1,
+        "payload_type": "runtime.session",
+        "record_type": "event",
+        "recorded_at": 1797074436382297,
+        "schema_version": 1,
+        "sequence": 79,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436382297
+    },
+    {
+      "derived": {
+        "decoded": true,
+        "session_id": "0199aaaa-0000-7000-8000-000000000001",
+        "step_id": 80,
+        "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+        "turn_count": 2
+      },
+      "envelope": {
+        "causation_id": null,
+        "durability": "durable",
+        "id": "01a269fb-c132-7651-89d0-1d2a7cd22ea4",
+        "payload": {
+          "kind": "session_end",
+          "record": {
+            "exit_reason": "clean",
+            "resource_usage": {
+              "cpu_children_ms": 15,
+              "cpu_self_ms": 225,
+              "data_dir_free_bytes": 385861910528,
+              "load_avg_1m_hundredths": 7975,
+              "rss_self_peak_bytes": 233455616,
+              "rss_tree_peak_bytes": 233455616,
+              "session_log_bytes": 197409,
+              "threads_live": 11,
+              "workspace_free_bytes": 385861910528
+            },
+            "schema_version": 1,
+            "session_id": "0199aaaa-0000-7000-8000-000000000001",
+            "shutdown_steps": {
+              "drain_ms": 0,
+              "hooks_ms": 0,
+              "mcp_ms": 0,
+              "retained_flush_ms": 0,
+              "reviewer_ms": 6
+            },
+            "uptime_ms": 559
+          }
+        },
+        "payload_schema_version": 1,
+        "payload_type": "session.end",
+        "record_type": "event",
+        "recorded_at": 1797074436402063,
+        "schema_version": 1,
+        "sequence": 80,
+        "stream": {
+          "id": "0199aaaa-0000-7000-8000-000000000001",
+          "kind": "session"
+        }
+      },
+      "kind": "record",
+      "recorded_at": 1797074436402063
+    }
+  ],
+  "export_schema_version": 1,
+  "exporter_version": {
+    "display": "Muse Code 1.4.28 (6e0a20b82f)",
+    "semver": "1.4.28",
+    "sha": "6e0a20b82f"
+  },
+  "redaction": "raw",
+  "session_build": {
+    "display": "Muse Code 1.4.28 (6e0a20b82f)",
+    "semver": "1.4.28",
+    "sha": "6e0a20b82f"
+  },
+  "session_terminated_abnormally": false,
+  "sessions": [
+    {
+      "accepted_spawns": [],
+      "is_copied_context": false,
+      "root_session_id": "0199aaaa-0000-7000-8000-000000000001",
+      "saw_history_gap": false,
+      "session_end": {
+        "exit_reason": "clean",
+        "uptime_ms": 559
+      },
+      "session_id": "0199aaaa-0000-7000-8000-000000000001",
+      "step_count": 80,
+      "trajectory_id": "trajectory_0199aaaa-0000-7000-8000-000000000001",
+      "turn_count": 2
+    }
+  ]
+}

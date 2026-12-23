@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/var/tmp/probe-grok/work/l2/ws","session_id":"0193f5a0-0000-7000-8000-00000000b002","model":"grok-4.7","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"What is my favourite colour? One word."}]},"session_id":"0193f5a0-0000-7000-8000-00000000b002"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Teal."}]},"session_id":"0193f5a0-0000-7000-8000-00000000b002"}
+{"type":"result","subtype":"success","duration_ms":1509,"duration_api_ms":1509,"is_error":false,"result":"Teal.","session_id":"0193f5a0-0000-7000-8000-00000000b002","request_id":"dacc8d17-1872-44b3-ae85-b4b8379acf5b","usage":{"inputTokens":6551,"outputTokens":28,"cacheReadTokens":10112,"cacheWriteTokens":0,"reasoningTokens":25}}

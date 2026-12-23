@@ -132,6 +132,16 @@ impl Fixture {
         );
     }
 
+    /// Keep a bundle with the fixture's current seats for another entry.
+    pub(crate) fn copy_bundle(&self, name: &str) {
+        let from = self.root.join("bundle");
+        let to = self.root.join(format!("bundle-{name}"));
+        std::fs::create_dir_all(to.join("roles")).unwrap();
+        for file in ["bundle.json", "policy.json", "roles/work.md"] {
+            std::fs::copy(from.join(file), to.join(file)).unwrap();
+        }
+    }
+
     /// The launch `brokkr queue add --bundle <bundle>` makes here.
     pub(crate) fn launch_in(&self, bundle: &str) -> QueuedLaunch {
         let request = LaunchRequest {
@@ -1738,14 +1748,20 @@ fn refused_elsewhere(error: &AdmissionError, path: &Path) {
     assert_eq!(error.to_string(), text);
 }
 
-/// What a claim writes, as the journal at `store`'s path holds it: its
-/// entries, and its count of queue commands and of claim rows.
-fn written(store: &Store) -> (Vec<QueueEntry>, i64, i64) {
-    let read = rusqlite::Connection::open(store.path()).unwrap();
+/// What a claim writes, as read through `read` and `store`: its entries, and
+/// its count of queue commands and of claim rows.
+fn written_on(store: &Store, read: &rusqlite::Connection) -> (Vec<QueueEntry>, i64, i64) {
     let query = "SELECT (SELECT COUNT(*) FROM queue_commands), (SELECT COUNT(*) FROM queue_claims)";
     let counts = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
     let (commands, claims) = read.query_row(query, [], counts).unwrap();
     (store.queue_list().unwrap(), commands, claims)
+}
+
+/// What a claim writes, as the journal at `store`'s path holds it: its
+/// entries, and its count of queue commands and of claim rows.
+fn written(store: &Store) -> (Vec<QueueEntry>, i64, i64) {
+    let read = rusqlite::Connection::open(store.path()).unwrap();
+    written_on(store, &read)
 }
 
 /// A room claims in no journal but the one its pass measured, by the id
@@ -1866,10 +1882,7 @@ fn a_store_whose_path_was_replaced_while_its_open_waited_is_the_journal_it_holds
     let path = other.store.path().to_path_buf();
     let mut peer = rusqlite::Connection::open(&path).unwrap();
     brokkr_store::test_support::unname(&peer).unwrap();
-    let before = [written(&measured.store), written(&other.store)];
-    // B keeps a name while A's file stands in its place.
-    let kept = other.root.join("kept.db");
-    std::fs::hard_link(&path, &kept).unwrap();
+    let before = [written(&measured.store), written_on(&other.store, &peer)];
     let lock = (peer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)).unwrap();
     let opening = std::thread::spawn({
         let path = path.clone();
@@ -1884,8 +1897,10 @@ fn a_store_whose_path_was_replaced_while_its_open_waited_is_the_journal_it_holds
     let error = claim(&room, &mut waited).unwrap_err();
     refused_elsewhere(&error, &path);
     std::fs::rename(&path, measured.store.path()).unwrap();
-    std::fs::rename(&kept, &path).unwrap();
-    assert_eq!([written(&measured.store), written(&other.store)], before);
+    assert_eq!(
+        [written(&measured.store), written_on(&other.store, &peer)],
+        before
+    );
 }
 
 /// A journal with no id, read only by an open that may not write, claims

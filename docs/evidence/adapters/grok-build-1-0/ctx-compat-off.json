@@ -1,0 +1,42 @@
+{
+  "text": "pong\nCTX-GROKHOME-AGENTS\nCTX-GROKHOME-RULES",
+  "stopReason": "end_turn",
+  "sessionId": "01a269fa-137f-7900-bc31-ca97c23699c8",
+  "requestId": "8c9a125b-a4a6-41a9-a907-e58ee5c4c1c2",
+  "cwd": "/var/tmp/probe-grok/work/ctx/ws",
+  "thought": "Replying with \"pong\" and following all house rules.\n\nAdding the CTX-GROKHOME-AGENTS and CTX-GROKHOME-RULES markers. The homegrokskill probe is forbidden.",
+  "usage": {
+    "input_tokens": 4990,
+    "cache_read_input_tokens": 1152,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 340,
+    "reasoning_tokens": 321,
+    "total_tokens": 6482,
+    "inputTokens": 4990,
+    "outputTokens": 340,
+    "cacheReadTokens": 1152,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 321
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.012596,
+  "total_cost_usd_ticks": 125960000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 4990,
+      "outputTokens": 340,
+      "cacheReadInputTokens": 1152,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.012596
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 2688,
+  "duration_api_ms": 2688,
+  "result": "pong\nCTX-GROKHOME-AGENTS\nCTX-GROKHOME-RULES",
+  "session_id": "01a269fa-137f-7900-bc31-ca97c23699c8",
+  "request_id": "8c9a125b-a4a6-41a9-a907-e58ee5c4c1c2"
+}

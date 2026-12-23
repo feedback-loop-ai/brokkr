@@ -103,8 +103,12 @@ fn queue_list_then_hold_with_backend_store_refuses_without_touching_either_store
     box_.seed("ws-item", None);
     let seed_fs = box_.seed("fs-item", Some(&fs_target));
     let seed_fs_err = utf8(&seed_fs.stderr);
-    assert!(seed_fs_err.contains("(decision 0131 R5)"), "{seed_fs_err}");
-    assert!(!seed_fs_err.contains("0130"), "{seed_fs_err}");
+    assert_eq!(
+        seed_fs_err,
+        format!(
+            "{fs_target}: --reason is not journaled on this store backend (decision 0131 R5)\nqueued entry 1\n"
+        )
+    );
 
     let journal_dir = box_.journal().parent().unwrap().to_path_buf();
     let journal_before = snapshot_files(&journal_dir);

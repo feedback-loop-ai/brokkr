@@ -1,0 +1,2 @@
+{"steps":[{"calls":[{"name":"muse.bash","arguments":{"command":"ls -1 && id -u && touch made.txt","description":"probe"}}]},{"text":"DONE-TOOLS"}],"side":"OK",
+ "roles":{"judge":{"calls":[{"name":"muse.submit_approval_assessment","arguments":{"outcome":"approve","rationale":"benign","risk_level":"low","user_authorization":"high"}}]}}}

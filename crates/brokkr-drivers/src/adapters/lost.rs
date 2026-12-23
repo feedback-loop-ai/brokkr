@@ -30,6 +30,13 @@ pub(super) fn spawned() {
     SPAWNED.with(|spawned| spawned.set(true));
 }
 
+/// Did this invocation spawn a harness yet? Result cleanup uses it so a
+/// pre-spawn refusal (such as a stale pre-existing result file) never
+/// deletes or rewrites a file this attempt did not write.
+pub(super) fn was_spawned() -> bool {
+    SPAWNED.with(Cell::get)
+}
+
 /// Run `probe`, which observes the harness and is not the seat's spawn: a
 /// version probe acts on nothing, so a spawn it made leaves the fact as
 /// it found it, and a refusal after it is still one before the session.
@@ -91,7 +98,7 @@ pub(crate) fn exited_non_zero(exit_code: i32) -> bool {
 /// shared by `adapters::delivered_result` and `agy::concluded` so the path
 /// lookup and non-empty delivery rule have one home (decision 0071 ruling 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ResultFile {
+pub(crate) enum ResultFile {
     Absent,
     Empty,
     NonEmpty,
@@ -99,7 +106,7 @@ pub(super) enum ResultFile {
 
 impl ResultFile {
     /// Observe `input["result_path"]` once.
-    pub(super) fn observe(input: &serde_json::Value) -> Self {
+    pub(crate) fn observe(input: &serde_json::Value) -> Self {
         let Some(meta) = input
             .get("result_path")
             .and_then(serde_json::Value::as_str)
@@ -115,7 +122,7 @@ impl ResultFile {
         }
     }
 
-    pub(super) fn exists(self) -> bool {
+    pub(crate) fn exists(self) -> bool {
         !matches!(self, Self::Absent)
     }
 
@@ -128,7 +135,7 @@ impl ResultFile {
 /// `agy::invoke` (#1227 W7, Y5). `result_exists` is queried only when
 /// `exit_code == 0`, preserving the exit-code short circuit so a nonzero exit
 /// never performs a filesystem metadata lookup.
-pub(super) fn refusal_to_start(
+pub(crate) fn refusal_to_start(
     refusal: Option<crate::PreSessionRefusal>,
     began_work: bool,
     result_exists: impl FnOnce() -> bool,
@@ -143,11 +150,16 @@ pub(super) fn refusal_to_start(
 /// Did the command end by a signal? It then returned no exit status, and
 /// so no result of its own.
 pub(super) fn by_signal(exit_code: i32) -> bool {
-    let signalled = exit_code == SIGNALLED;
+    let signalled = ended_by_signal(exit_code);
     if signalled {
         eprintln!("agent CLI ended by a signal, so no result is sent");
     }
     signalled
+}
+
+/// Whether the command ended by a signal, without reporting it.
+pub(super) fn ended_by_signal(exit_code: i32) -> bool {
+    exit_code == SIGNALLED
 }
 
 /// The command exited 0 and wrote no result file.

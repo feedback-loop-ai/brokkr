@@ -1,0 +1,41 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "unified diff against requests-shared/system-prompt.txt (patch it to get this text)",
+    "chars": 6785,
+    "sha256": "9361da89d9ba301ad717961c28f6b8038b08adb4b63cd31d487e688325a8fcf2",
+    "diff": [
+     "--- requests-shared/system-prompt.txt\n",
+     "+++ this text\n",
+     "@@ -109,5 +109,5 @@\n",
+     " <env>\n",
+     "-  Working directory: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Workspace root folder: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Is directory a git repo: no\n",
+     "+  Working directory: /var/tmp/probe-opencode2/work/denied-command-deny-bash-key\n",
+     "+  Workspace root folder: /var/tmp/probe-opencode2/work/denied-command-deny-bash-key\n",
+     "+  Is directory a git repo: yes\n",
+     "   Platform: linux\n"
+    ]
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

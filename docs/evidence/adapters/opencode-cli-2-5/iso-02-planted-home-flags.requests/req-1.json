@@ -1,0 +1,51 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "unified diff against requests-shared/system-prompt.txt (patch it to get this text)",
+    "chars": 6686,
+    "sha256": "3a4740b7a4cc6e02ea1ca0cea7fd343264d1f71cfbaface85fd3d58e27d4e11a",
+    "diff": [
+     "--- requests-shared/system-prompt.txt\n",
+     "+++ this text\n",
+     "@@ -54,5 +54,2 @@\n",
+     " - automation (5 tools, none shown) // Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt or Code Mode action at a time, every interval, on a cron or when a connected MCP server pushes an event. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.\n",
+     "-- classify (1 tool, none shown)\n",
+     "-- generate_image (1 tool, none shown)\n",
+     "-- generate_video (1 tool, none shown)\n",
+     " - opencode (10 tools, 4 shown) // Tools for managing OpenCode itself, such as working with sessions and worktrees, searching the available models, and reading MCP resources.\n",
+     "@@ -88,2 +85,3 @@\n",
+     " }> // Remove a worktree. The repository location selects configuration; directory identifies the worktree to remove.\n",
+     "+- sentinel-global (1 tool, none shown)\n",
+     " \n",
+     "@@ -109,5 +107,5 @@\n",
+     " <env>\n",
+     "-  Working directory: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Workspace root folder: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Is directory a git repo: no\n",
+     "+  Working directory: /var/tmp/probe-opencode2/work/iso/parent/ws\n",
+     "+  Workspace root folder: /var/tmp/probe-opencode2/work/iso/parent/ws\n",
+     "+  Is directory a git repo: yes\n",
+     "   Platform: linux\n"
+    ]
+   }
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

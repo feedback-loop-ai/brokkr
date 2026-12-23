@@ -62,8 +62,11 @@ pub(crate) mod qoder;
 #[cfg(all(test, target_os = "linux"))]
 mod reaper_tests;
 pub(crate) mod refusal;
+pub(crate) mod vibe;
 use refusal::masked_refusal;
+mod result_artifact;
 mod result_record;
+pub(crate) use result_record::{insert_positive, insert_subset_positive, subset_admitted};
 pub(crate) mod resume_gate;
 pub use resume_gate::resume_enabled;
 pub(crate) use resume_gate::{resume_assessment, resume_gate, ResumeGate};
@@ -82,7 +85,9 @@ pub(crate) mod start;
 pub(crate) mod stderr;
 pub(crate) mod step;
 pub(crate) mod stream_turn;
+#[cfg(test)]
 use step::begins_work;
+use step::LiveCheckpoints;
 pub(crate) use step::{Emitted, Step};
 // Design D6 (b) seals the producer: the seams, the structured
 // observation, its error and the one entry point. Every parser, hasher,
@@ -127,6 +132,7 @@ use crate::drivers::dsh::{dsh_argv, dsh_command};
 use crate::drivers::dsh::{dsh_control_conflict, dsh_launch_command};
 #[cfg(test)]
 use crate::drivers::exec::resolve_exec_part;
+use crate::drivers::secret_mask::AttemptSecrets;
 use crate::drivers::{Driver, DriverRun, LaunchContext, PromptStageError, SeatArgv};
 // The served-home decision's public names, which doctor reads beside the
 // driver that serves them.
@@ -154,7 +160,7 @@ use dsh_stderr::redact_dsh_reasoning;
 pub(crate) use mcp::served;
 #[cfg(test)]
 use probe::seat_row;
-use probe::{seat_checkpoint, ProbeAnswer};
+use probe::ProbeAnswer;
 #[cfg(test)]
 use refusal::claude_refusal;
 #[cfg(test)]
@@ -194,7 +200,7 @@ pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 /// knows what a handle is, correlates it, and decides whether to resume or
 /// decline based on its measured execution shape. Resuming model adapters
 /// declare receipt (#226).
-/// Qoder and Exec declare no `resume` receipt.
+/// Exec and Grok and Muse declare no `resume` receipt.
 fn supports(kind: AdapterKind) -> Vec<String> {
     if Driver::of(kind).supports_resume() {
         vec!["resume".into()]
@@ -388,9 +394,14 @@ pub(crate) struct Invocation {
     pub(crate) exit_code: i32,
     pub(crate) session_meta: Map<String, Value>,
     /// A dialect check's notes, which exec builds from its validator's
-    /// masked bytes (`crate::drivers::exec::dialect_notes`); empty for every
+    /// masked bytes (`crate::drivers::exec::dialect_notes`). Empty for every
     /// model harness, which has none.
     pub(crate) notes: String,
+    /// A model provider's bounded, masked diagnostic for a failed turn,
+    /// appended to the failed result's error so distinct provider outcomes
+    /// stay distinguishable. Empty when there is none; dialect notes never
+    /// travel here (#1199 keeps validator bytes out of a failed reason).
+    pub(crate) failure_diagnostic: String,
     pub(crate) stderr: String,
     pub(crate) state: Option<String>,
     /// A provider refusal the harness recorded BEFORE its first turn
@@ -1642,7 +1653,10 @@ fn fold_dsh_event(
             }
             let mut checkpoint = Map::new();
             checkpoint.insert("turn".into(), Value::from(*turns));
-            checkpoint.insert("harness".into(), Value::String("deepseek".into()));
+            checkpoint.insert(
+                "harness".into(),
+                Value::String(AdapterKind::Dsh.checkpoint_harness().into()),
+            );
             checkpoint.insert(
                 "model".into(),
                 Value::String(model.unwrap_or_else(|| MODEL_NOT_REPORTED.to_string())),
@@ -1680,7 +1694,7 @@ fn fold_dsh_event(
                 observation,
                 json!({
                     "turn": *turns,
-                    "harness":"deepseek",
+                    "harness":AdapterKind::Dsh.checkpoint_harness(),
                     "model": model,
                     "effort": effort.shown(session_meta),
                 }),
@@ -2703,9 +2717,10 @@ pub(crate) fn dsh_launch_for_driver(
     ctx: &crate::drivers::LaunchContext<'_>,
     probe: bool,
 ) -> Result<DshLaunch, crate::drivers::DriverError> {
+    let bindings = ctx.secrets.current();
     let input = dsh_launch::DshLaunchInput {
         input: ctx.input,
-        bindings: ctx.bindings,
+        bindings: &bindings,
         probe,
     };
     dsh_launch_resolving(
@@ -2716,7 +2731,7 @@ pub(crate) fn dsh_launch_for_driver(
         input,
         |home| DshSeams::resolve_declared(ctx.bin, home),
     )
-    .map_err(|error| error.driver_error(ctx.bindings))
+    .map_err(|error| error.driver_error(&bindings))
 }
 
 #[cfg(test)]
@@ -3155,7 +3170,10 @@ fn finish_dsh(
     answer: Option<Value>,
     bindings: &[secret::BoundSecret],
 ) -> Result<DshRun, String> {
-    session_meta.insert("harness".into(), Value::String("deepseek".into()));
+    session_meta.insert(
+        "harness".into(),
+        Value::String(AdapterKind::Dsh.checkpoint_harness().into()),
+    );
     session_meta.insert("profile".into(), Value::String("headless".into()));
     // Decision 0053: dsh's headless profile puts no refusal on stdout,
     // but its session record's `turn/end` carries the error's machine
@@ -3177,6 +3195,7 @@ fn finish_dsh(
             exit_code,
             session_meta: session_meta.clone(),
             notes: String::new(),
+            failure_diagnostic: String::new(),
             stderr,
             state: None,
             refusal,
@@ -3209,7 +3228,7 @@ fn invoke_with_stager(
     prompt: &str,
     start: &SeatStart,
     session: Option<&str>,
-    bindings: &[secret::BoundSecret],
+    secrets: AttemptSecrets,
     emit: &mut impl FnMut(&Emitted),
     mut stage: impl FnMut(&str) -> Result<tempfile::NamedTempFile, PromptStageError>,
 ) -> Result<Invocation, String> {
@@ -3230,7 +3249,7 @@ fn invoke_with_stager(
         workdir: start.site.workdir.as_deref().unwrap_or_default(),
         input,
         session,
-        bindings,
+        secrets,
         idempotency_key,
     };
     let mut probe = ProbeAnswer::new(start.probe);
@@ -3628,7 +3647,7 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
 /// before it. Resuming drivers pass it to their launch.
-/// Qoder and Exec declare no `resume` receipt. `start::reoffered` refuses theirs.
+/// Exec and Grok and Muse declare no `resume` receipt. `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(
     kind: AdapterKind,
@@ -3641,7 +3660,7 @@ fn run_seat(
     // was read. A refused read never reaches the closure: `run_seat_with`
     // fails the start before it invokes anything, so the empty default is
     // never launched (`a_current_override_that_is_not_unicode_runs_nothing`).
-    let pin = crate::overrides::read(Override::of_driver(kind));
+    let pin = crate::drivers::binary(kind, extra);
     let gate = pin.clone().map(drop);
     let binary = pin.unwrap_or_default();
     lost::answered(send, |mut send| {
@@ -3664,13 +3683,137 @@ fn run_seat(
                     prompt,
                     start,
                     session,
-                    bound,
+                    bound.clone(),
                     &mut emit,
                     |prompt| stage_prompt_for(prompt, workdir, scratch),
                 )
             },
         );
     })
+}
+
+/// A staged-credential attempt's result file is sanitised on every exit
+/// path, success or error, so no workspace artifact retains a credential the
+/// wire redacts (#1705). Cleanup only touches a result this attempt could
+/// have written: a pre-spawn refusal such as `StaleResult` leaves a
+/// pre-existing file untouched. A cleanup failure is returned rather than
+/// discarded so a caller can refuse success or surface it on the error path.
+fn scrub_staged_result(
+    kind: AdapterKind,
+    secrets: &AttemptSecrets,
+    result_path: Option<&Path>,
+) -> Result<(), String> {
+    if !secrets.ever_staged() || !lost::was_spawned() {
+        return Ok(());
+    }
+    let Some(path) = result_path else {
+        return Ok(());
+    };
+    let bindings = secrets.current();
+    let outcome = if kind == AdapterKind::Opencode && secrets.violation().is_some() {
+        result_artifact::remove_fail_closed(path)
+    } else {
+        result_artifact::scrub(path, &bindings)
+    };
+    outcome
+        .map(|_| ())
+        .map_err(|error| format!("could not clean the staged-credential result file: {error}"))
+}
+
+/// Keep an error path's own failure and append any cleanup failure so it is
+/// surfaced instead of silently discarded.
+fn join_cleanup(error: String, cleanup: Result<(), String>) -> String {
+    match cleanup {
+        Ok(()) => error,
+        Err(cleanup) => format!("{error}; {cleanup}"),
+    }
+}
+
+/// Report a cleanup failure on a path that sends no result of its own.
+fn report_cleanup_failure(cleanup: Result<(), String>) {
+    if let Err(cleanup) = cleanup {
+        eprintln!("{cleanup}");
+    }
+}
+
+/// Refuse an otherwise successful turn whose staged-credential result file
+/// could not be cleaned up.
+fn send_cleanup_failure(
+    send: &mut impl FnMut(Body),
+    effect_id: String,
+    attempt_id: String,
+    cleanup: String,
+) {
+    send(Body::Result {
+        refusal: None,
+        effect_id,
+        attempt_id,
+        status: ResultStatus::Failed,
+        result: None,
+        error: Some(cleanup),
+    });
+}
+
+/// The terminal result emission inputs after parsing and masking the result
+/// file, kept together so the staged-artifact fail-closed branch has one home.
+struct TerminalResult<'a> {
+    kind: AdapterKind,
+    effect_id: String,
+    attempt_id: String,
+    staged_artifact: Option<&'a result_artifact::ResultFile>,
+    served_model: String,
+    applied_effort: String,
+    result_record: Map<String, Value>,
+    seat_result: Value,
+}
+
+fn send_terminal_result(terminal: TerminalResult<'_>, send: &mut impl FnMut(Body)) {
+    let TerminalResult {
+        kind,
+        effect_id,
+        attempt_id,
+        staged_artifact,
+        served_model,
+        applied_effort,
+        result_record,
+        mut seat_result,
+    } = terminal;
+    // A staged credential attempt (opencode's Google AI Ultra) also replaces
+    // the child-written result file with its masked copy, so the workspace
+    // artifact does not retain a credential that the wire result redacted.
+    // The rewrite is identity-checked and fails closed: a file it cannot
+    // mask is removed, and if removal also fails the turn is not succeeded.
+    if let Some(artifact) = staged_artifact {
+        if let Err(error) = artifact.write_masked(seat_result.to_string().as_bytes()) {
+            send(Body::Result {
+                refusal: None,
+                effect_id,
+                attempt_id,
+                status: ResultStatus::Failed,
+                result: None,
+                error: Some(format!(
+                    "could not redact the staged-credential result file: {error}"
+                )),
+            });
+            return;
+        }
+    }
+    // Result contracts are objects. Enrich the driver's copy with the
+    // provider report after masking/parsing so seat-authored content can
+    // neither forge nor suppress the model in the final result.
+    if let Some(result) = seat_result.as_object_mut() {
+        result.insert("model".into(), Value::String(served_model));
+        result.insert("effort".into(), Value::String(applied_effort));
+        result_record::apply(kind, result, &result_record);
+    }
+    send(Body::Result {
+        refusal: None,
+        effect_id,
+        attempt_id,
+        status: ResultStatus::Succeeded,
+        result: Some(seat_result),
+        error: None,
+    });
 }
 
 /// `run_seat` over the ONE thing it delegates: the invocation itself.
@@ -3688,7 +3831,7 @@ fn run_seat_with(
     invoke: impl FnOnce(
         &str,
         &SeatStart,
-        &[secret::BoundSecret],
+        &AttemptSecrets,
         &mut dyn FnMut(&Emitted),
     ) -> Result<Invocation, String>,
 ) {
@@ -3723,13 +3866,10 @@ fn run_seat_with(
     // widens but the refusal decision 0016 already calls a failure to
     // start; a refusal after the first turn is still a mid-session
     // failure under 0016.
-    let mut accepted_sent = false;
-    // A checkpoint is withheld until one proves work began. The rows a
-    // driver writes before the session opens — the transcript locator and
-    // the codex/dsh launch row — are buffered, flushed once the attempt
-    // crosses the boundary, and dropped when it refused to start.
-    let mut began_work = false;
-    let mut buffered: Vec<(Step, Value)> = Vec::new();
+    // A checkpoint is withheld until one proves work began (decision 0053)
+    // and held while a watched staged credential file is half-written
+    // (decision 0166).
+    let mut checkpoints = LiveCheckpoints::new(kind, probe, &effect_id, &attempt_id, echo_key);
     let result_path = start.site.result_path.as_deref().map(Path::new);
     if let Some(parent) = result_path.and_then(Path::parent) {
         let _ = std::fs::create_dir_all(parent);
@@ -3740,8 +3880,8 @@ fn run_seat_with(
     // argv-side spelling. A missing name (or unreadable store) refuses
     // the attempt determinately, naming the secret and the store path,
     // never an empty-string injection.
-    let bindings = match route_credential::resolve_attempt_bindings(kind, input) {
-        Ok(bindings) => bindings,
+    let secrets = match route_credential::resolve_attempt_bindings(kind, input) {
+        Ok(bindings) => AttemptSecrets::new(bindings),
         Err(error) => {
             // A missing secret or unreadable store is a determinate
             // configuration refusal, not a provider's. It keeps the attempt's
@@ -3768,34 +3908,8 @@ fn run_seat_with(
     // Streamed telemetry: each seat-turn the claude arm folds out of
     // stream-json becomes a live protocol checkpoint on this attempt.
     lost::invoking();
-    let invocation = match invoke(&prompt, &start, &bindings, &mut |data: &Emitted| {
-        // A probe's rows are not streamed: its one answer is reported
-        // after the invocation, as the checkpoint that answer emitted
-        // (decision 0103 ruling 4(a)). Streaming a `turn.started` here
-        // would make it look like an answer.
-        if probe {
-            return;
-        }
-        let starts = begins_work(data.step);
-        let row = seat_checkpoint(kind, &bindings, data);
-        if began_work || starts {
-            began_work = true;
-            probe::accept_and_flush(
-                send,
-                &effect_id,
-                &attempt_id,
-                echo_key,
-                &mut accepted_sent,
-                &mut buffered,
-            );
-            send(Body::Checkpoint {
-                effect_id: effect_id.clone(),
-                attempt_id: attempt_id.clone(),
-                data: row,
-            });
-        } else {
-            buffered.push((data.step, row));
-        }
+    let invocation = match invoke(&prompt, &start, &secrets, &mut |data: &Emitted| {
+        checkpoints.live_checkpoint(data, &secrets, send);
     }) {
         Ok(invocation) => invocation,
         Err(error) => {
@@ -3804,17 +3918,12 @@ fn run_seat_with(
             // `accepted` exactly as it always was, so only the refusal
             // moves the fail-to-start boundary. A probe admits no
             // `accepted`, so its failure carries none.
+            let cleanup = scrub_staged_result(kind, &secrets, result_path);
             if !probe {
-                probe::accept_and_flush(
-                    send,
-                    &effect_id,
-                    &attempt_id,
-                    echo_key,
-                    &mut accepted_sent,
-                    &mut buffered,
-                );
+                checkpoints.flush_held(&secrets, send);
+                checkpoints.accept_and_flush(send);
             }
-            lost::invocation_failed(send, effect_id, attempt_id, error);
+            lost::invocation_failed(send, effect_id, attempt_id, join_cleanup(error, cleanup));
             return;
         }
     };
@@ -3822,24 +3931,35 @@ fn run_seat_with(
     // refusal travels exactly as an ordinary attempt's does (decision 0103
     // rulings 1(a) and 4(a)).
     if probe {
-        let Invocation {
-            answer, refusal, ..
-        } = invocation;
-        probe::report_answer(
-            send,
-            kind,
-            &bindings,
+        let cleanup = scrub_staged_result(kind, &secrets, result_path);
+        if probe::unanswered_signal(invocation.answer.is_some(), invocation.exit_code) {
+            report_cleanup_failure(cleanup);
+        } else if let Err(cleanup) = cleanup {
+            send_cleanup_failure(send, effect_id, attempt_id, cleanup);
+            return;
+        }
+        let bindings = secrets.current();
+        let began_work = checkpoints.began_work();
+        let refusal = masked_refusal(invocation.refusal, &bindings);
+        let report = probe::ProbeReport {
             effect_id,
             attempt_id,
-            answer,
-            masked_refusal(refusal, &bindings),
-        );
+            answer: invocation.answer,
+            refusal,
+            began_work,
+            exit_code: invocation.exit_code,
+            launch: invocation.launch,
+        };
+        probe::report_answer(send, kind, &bindings, report);
         return;
     }
+    checkpoints.flush_held(&secrets, send);
+    let bindings = secrets.current();
     let Invocation {
         exit_code,
         mut session_meta,
         notes,
+        failure_diagnostic,
         stderr,
         state,
         refusal,
@@ -3880,11 +4000,12 @@ fn run_seat_with(
     // leaves no result, whatever the stream classified (`lost`).
     if let Some(reason) = lost::refusal_to_start(
         refusal,
-        began_work,
+        checkpoints.began_work(),
         || result_exists.unwrap_or_else(|| result_path.is_some_and(|path| path.exists())),
         exit_code,
         launch,
     ) {
+        let cleanup = scrub_staged_result(kind, &secrets, result_path);
         let stderr_tail_start = stderr_tail_start(&stderr);
         eprint!("{}", &stderr[stderr_tail_start..]);
         let error = match transcript_locator(&session_meta) {
@@ -3897,21 +4018,14 @@ fn run_seat_with(
             attempt_id,
             status: ResultStatus::Failed,
             result: None,
-            error: Some(error),
+            error: Some(join_cleanup(error, cleanup)),
         });
         return;
     }
     // Every non-refusal path reports `accepted` exactly as it always
     // did, flushing the pre-session rows buffered while the session was
     // opening.
-    probe::accept_and_flush(
-        send,
-        &effect_id,
-        &attempt_id,
-        echo_key,
-        &mut accepted_sent,
-        &mut buffered,
-    );
+    checkpoints.accept_and_flush(send);
     // A rejoin that never confirmed the exact offered root — or that
     // named a DIFFERENT one — has an unknown session, whatever the
     // process exited with and whatever it wrote. Design D7: a missing
@@ -3921,6 +4035,7 @@ fn run_seat_with(
     // diagnosis; it is not this attempt's accepted work. The harness ran,
     // so the attempt ends with no result (`lost`).
     if launch.is_unsettled() {
+        report_cleanup_failure(scrub_staged_result(kind, &secrets, result_path));
         lost::unsettled(launch);
         return;
     }
@@ -3949,7 +4064,7 @@ fn run_seat_with(
     let mut checkpoint = Map::new();
     checkpoint.insert(
         "step".into(),
-        Value::String(format!("{}-session-finished", driver_name(kind))),
+        Value::String(Step::SessionFinished(kind).as_str().into()),
     );
     checkpoint.insert("exit_code".into(), Value::from(exit_code));
     let result_record = session_meta.clone();
@@ -3974,6 +4089,7 @@ fn run_seat_with(
 
     // A signal leaves no result, a dialect step's included (`lost`).
     if lost::by_signal(exit_code) {
+        report_cleanup_failure(scrub_staged_result(kind, &secrets, result_path));
         return;
     }
     if let Some(dialect) = input.get("dialect_exec") {
@@ -3995,6 +4111,10 @@ fn run_seat_with(
         if let Some(state) = state {
             result["state"] = Value::String(state);
         }
+        if let Err(cleanup) = scrub_staged_result(kind, &secrets, result_path) {
+            send_cleanup_failure(send, effect_id, attempt_id, cleanup);
+            return;
+        }
         send(Body::Result {
             refusal: None,
             effect_id,
@@ -4007,17 +4127,43 @@ fn run_seat_with(
     }
 
     if exit_code != 0 {
+        let cleanup = scrub_staged_result(kind, &secrets, result_path);
+        let base = if failure_diagnostic.is_empty() {
+            format!("agent CLI exited {exit_code}")
+        } else {
+            format!("agent CLI exited {exit_code}: {failure_diagnostic}")
+        };
         send(Body::Result {
             refusal: None,
             effect_id,
             attempt_id,
             status: ResultStatus::Failed,
             result: None,
-            error: Some(format!("agent CLI exited {exit_code}")),
+            error: Some(join_cleanup(base, cleanup)),
         });
         return;
     }
-    let Some(Ok(raw)) = result_path.map(std::fs::read) else {
+    let mut staged_artifact = None;
+    let raw = result_path.and_then(|path| {
+        if secrets.ever_staged() {
+            match result_artifact::open_result(path).and_then(|mut artifact| {
+                let raw = artifact.read()?;
+                Ok((artifact, raw))
+            }) {
+                Ok((artifact, raw)) => {
+                    staged_artifact = Some(artifact);
+                    Some(raw)
+                }
+                Err(_) => {
+                    report_cleanup_failure(scrub_staged_result(kind, &secrets, result_path));
+                    None
+                }
+            }
+        } else {
+            std::fs::read(path).ok()
+        }
+    });
+    let Some(raw) = raw else {
         lost::no_result_file();
         return;
     };
@@ -4034,7 +4180,7 @@ fn run_seat_with(
     // raw evidence (decision 0001); adapters repair nothing. The parse
     // error is masked too, since it is the one string here that can quote
     // the file.
-    let mut seat_result = match serde_json::from_str::<Value>(&raw) {
+    let seat_result = match serde_json::from_str::<Value>(&raw) {
         Ok(mut result) => {
             secret::mask_json(&mut result, &bindings);
             result
@@ -4043,22 +4189,19 @@ fn run_seat_with(
             json!({"__unparseable_result_file__": secret::mask_text(error.to_string().as_bytes(), &bindings)})
         }
     };
-    // Result contracts are objects. Enrich the driver's copy with the
-    // provider report after masking/parsing so seat-authored content can
-    // neither forge nor suppress the model in the final result.
-    if let Some(result) = seat_result.as_object_mut() {
-        result.insert("model".into(), Value::String(served_model));
-        result.insert("effort".into(), Value::String(applied_effort));
-        result_record::apply(kind, result, &result_record);
-    }
-    send(Body::Result {
-        refusal: None,
-        effect_id,
-        attempt_id,
-        status: ResultStatus::Succeeded,
-        result: Some(seat_result),
-        error: None,
-    });
+    send_terminal_result(
+        TerminalResult {
+            kind,
+            effect_id,
+            attempt_id,
+            staged_artifact: staged_artifact.as_ref(),
+            served_model,
+            applied_effort,
+            result_record,
+            seat_result,
+        },
+        send,
+    );
 }
 
 /// The longest session handle this adapter will hold. Every provider's
@@ -4198,9 +4341,9 @@ fn serve_with(
 /// The adapter main loop over the process's stdio. On Linux the driver is its
 /// harness tree's subreaper, and its reaper starts first (#1133).
 pub fn serve(kind: AdapterKind, extra: Vec<String>, confine: Confine) -> std::io::Result<()> {
-    // The agy driver's gate mode answers one hook call and serves nothing.
-    if let Some(listed) = agy::gate_listed(kind, &extra) {
-        return agy::gate(listed, std::io::stdin().lock(), std::io::stdout());
+    // A hook invocation answers one call and serves no driver protocol.
+    if let Some(result) = start::hook(kind, &extra) {
+        return result;
     }
     #[cfg(target_os = "linux")]
     crate::process::reaper::start();

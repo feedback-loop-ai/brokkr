@@ -13,7 +13,7 @@
 //! ruling 4).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{verify_chain_after, ChainError, EventEnvelope, EventType};
@@ -26,8 +26,8 @@ use crate::event_index::{IndexFault, IndexReading};
 use crate::start::Row;
 use crate::summary::Listed;
 use crate::{
-    damage, event_index, import, origin, patiently, queue, refuse_existing, seat_summary, start,
-    summary, terminal, Cooldown, QueueEntry, Store, StoreError,
+    damage, event_index, import, origin, patiently, refuse_existing, seat_summary, start, summary,
+    terminal, Cooldown, QueueEntry, Store, StoreError,
 };
 
 use super::sqlite_coord_ops::{
@@ -38,10 +38,10 @@ use super::sqlite_probes::{
     read_prior_seat_events, read_verified_range, CarriedCache,
 };
 use super::{
-    checked_seq, divergent, lease_text, manifest_meta, parse_clock, read_verified_log,
+    checked_seq, divergent, lease_text, manifest_meta, parse_clock, read_verified_log_checked,
     started_feature, started_feature_of, validate_append_batch, validate_append_batch_bounded,
-    validate_import_stream, validate_manifest, BoundedAppendChecks, ClaimLease, ClaimOutcome,
-    ClaimRequest, CoordinationStore, EventLog, Judge, ProjectionStore, VerifiedRun,
+    validate_import_stream, validate_manifest, BoundedAppendChecks, ClaimLease, CoordinationStore,
+    EventLog, ProjectionStore, RebuildCheck, VerifiedRun,
 };
 
 const RUN_CLAIM_LEASE_PREFIX: &str = "run_claim_lease:";
@@ -661,6 +661,20 @@ fn try_apply_incremental(
     Ok(Some(settled))
 }
 
+fn validate_apply_inputs(
+    run_id: &str,
+    manifest: Option<&Value>,
+    envelopes: &[EventEnvelope],
+) -> Result<(), StoreError> {
+    if let Some(expected) = manifest {
+        validate_manifest(run_id, expected)?;
+    }
+    if envelopes.iter().any(|envelope| envelope.run_id != run_id) {
+        return Err(divergent(run_id));
+    }
+    Ok(())
+}
+
 pub(super) fn apply_envelopes_cached(
     store: &Store,
     carried_cache: &RefCell<CarriedCache>,
@@ -668,9 +682,7 @@ pub(super) fn apply_envelopes_cached(
     manifest: Option<&Value>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
-    if envelopes.iter().any(|envelope| envelope.run_id != run_id) {
-        return Err(divergent(run_id));
-    }
+    validate_apply_inputs(run_id, manifest, envelopes)?;
     let next_carried = patiently("apply_envelopes", store.patience, &store.path, || {
         let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
         let local_manifest = require_local_manifest(&tx, run_id)?;
@@ -735,9 +747,31 @@ pub(super) fn rebuild_from_cached(
     carried_cache: &RefCell<CarriedCache>,
     log: &dyn EventLog,
 ) -> Result<u64, StoreError> {
+    rebuild_from_cached_checked(
+        store,
+        carried_cache,
+        log,
+        RebuildCheck::LostRuns(&BTreeSet::new()),
+    )
+}
+
+pub(super) fn rebuild_from_cached_checked(
+    store: &Store,
+    carried_cache: &RefCell<CarriedCache>,
+    log: &dyn EventLog,
+    mut check: RebuildCheck<'_>,
+) -> Result<u64, StoreError> {
+    let projection_runs = PROJECTION_TABLES
+        .map(|table| format!("SELECT run_id FROM {table}"))
+        .join(" UNION ");
+    let rebuild_runs =
+        format!("SELECT run_id FROM ({LOCAL_RUNS}) UNION {projection_runs} ORDER BY run_id");
     let total = patiently("rebuild", store.patience, &store.path, || {
         let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
-        let verified = read_verified_log(log)?;
+        for run_id in query_strings(&tx, &rebuild_runs)? {
+            check.run(&run_id)?;
+        }
+        let verified = read_verified_log_checked(log, &mut check)?;
         verify_local_events_match(&tx, &verified)?;
         clear_projections(&tx)?;
         let mut total = 0u64;
@@ -769,6 +803,14 @@ impl ProjectionStore for SqlitePorts<'_> {
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
         rebuild_from_cached(self.store(), &self.0.carried, log)
     }
+
+    fn rebuild_from_checked(
+        &self,
+        log: &dyn EventLog,
+        check: RebuildCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        rebuild_from_cached_checked(self.store(), &self.0.carried, log, check)
+    }
 }
 
 impl SqlitePorts<'_> {
@@ -790,17 +832,6 @@ impl CoordinationStore for SqlitePorts<'_> {
     fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
         let parsed = parse_clock(now)?;
         self.store().cooldowns_in_force(parsed)
-    }
-
-    fn claim_next(
-        &self,
-        ask: &ClaimRequest<'_>,
-        judge: Judge<'_>,
-    ) -> Result<ClaimOutcome, StoreError> {
-        let store = self.store();
-        patiently("queue_claim", store.patience, &store.path, || {
-            queue::claim_next_at_journal(&store.conn, ask, &mut *judge)
-        })
     }
 
     delegate_sqlite_coordination_common!(coord_ops);

@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/var/tmp/probe-grok/work/l1-prompt","session_id":"01a269ee-3b10-7bd2-bd49-ef6990d83953","model":"grok-4.7","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Reply with exactly the word: stdinpong"}]},"session_id":"01a269ee-3b10-7bd2-bd49-ef6990d83953"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"stdinpong"}]},"session_id":"01a269ee-3b10-7bd2-bd49-ef6990d83953"}
+{"type":"result","subtype":"success","duration_ms":1472,"duration_api_ms":1472,"is_error":false,"result":"stdinpong","session_id":"01a269ee-3b10-7bd2-bd49-ef6990d83953","request_id":"011cadd0-2b8e-43fb-a484-9969c02cf229","usage":{"inputTokens":6503,"outputTokens":36,"cacheReadTokens":10112,"cacheWriteTokens":0,"reasoningTokens":33}}

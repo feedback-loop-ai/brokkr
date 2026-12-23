@@ -1,0 +1,74 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as denied-command-ask-auto.requests/req-1.json $.messages[0].content",
+    "chars": 6775,
+    "sha256": "87396944e8e18b42382cad9a795b12c4b916178f67e1fefbaffb614ec1ab584d"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"ls -1\"}"
+     }
+    },
+    {
+     "id": "call_1_1",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"id -u\"}"
+     }
+    },
+    {
+     "id": "call_1_2",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"touch probe2.txt\"}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "app.env\n"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_1",
+   "content": "1000\n"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_2",
+   "content": "(no output, exit code 0)"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

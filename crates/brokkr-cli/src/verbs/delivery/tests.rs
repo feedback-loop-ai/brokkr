@@ -480,6 +480,7 @@ fn ending_args(
     };
     let conclude = ConcludeArgs {
         store: None,
+        secrets_file: None,
         run: run.into(),
         reason: stop.reason.clone(),
         cause: stop.cause.clone(),

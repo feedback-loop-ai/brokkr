@@ -143,55 +143,61 @@ fn js_truthiness_and_the_fixed_tables_are_ported_whole() {
 
     assert_eq!(
         terminal_status(EventType::EffectSucceeded),
-        Some(WORKING).map(|_| ("succeeded", "completed"))
+        Some(SeatStatus::Succeeded)
     );
     assert_eq!(
         terminal_status(EventType::EffectFailed),
-        Some(("failed", "stopped"))
+        Some(SeatStatus::Failed)
     );
     assert_eq!(
         terminal_status(EventType::EffectIndeterminate),
-        Some(("indeterminate", "awaiting_operator"))
+        Some(SeatStatus::Indeterminate)
     );
     assert_eq!(terminal_status(EventType::RunStarted), None);
 
     // `working` really is in the member allowlist: a member can be
     // pinned to working by its own outcome after the effect concluded.
-    assert_eq!(outcome_status("working"), Some(("working", "running")));
-    assert_eq!(
-        outcome_status("succeeded"),
-        Some(("succeeded", "completed"))
-    );
-    assert_eq!(outcome_status("failed"), Some(("failed", "stopped")));
+    assert_eq!(outcome_status("working"), Some(SeatStatus::Working));
+    assert_eq!(outcome_status("succeeded"), Some(SeatStatus::Succeeded));
+    assert_eq!(outcome_status("failed"), Some(SeatStatus::Failed));
     assert_eq!(
         outcome_status("indeterminate"),
-        Some(("indeterminate", "awaiting_operator"))
+        Some(SeatStatus::Indeterminate)
     );
     assert_eq!(outcome_status("elsewhere"), None);
 
     assert_eq!(
-        outcome_state("succeeded"),
-        Some(("finished", "on-phosphor"))
+        outcome_state(SeatStatus::Succeeded),
+        Some(NodeState::Finished)
     );
-    assert_eq!(outcome_state("failed"), Some(("failed", "on-halt")));
+    assert_eq!(outcome_state(SeatStatus::Failed), Some(NodeState::Failed));
     assert_eq!(
-        outcome_state("indeterminate"),
-        Some(("indeterminate", "on-park"))
+        outcome_state(SeatStatus::Indeterminate),
+        Some(NodeState::Indeterminate)
     );
-    assert_eq!(outcome_state("working"), None);
+    assert_eq!(outcome_state(SeatStatus::Working), None);
 
     assert_eq!(
         severity_class(&json!({"severity": "flagged"})),
-        "awaiting_operator"
+        StatusClass::AwaitingOperator
     );
-    assert_eq!(severity_class(&json!({"severity": "hard"})), "stopped");
-    assert_eq!(severity_class(&json!({"severity": "normal"})), "");
+    assert_eq!(
+        severity_class(&json!({"severity": "hard"})),
+        StatusClass::Stopped
+    );
+    assert_eq!(
+        severity_class(&json!({"severity": "normal"})),
+        StatusClass::Neutral
+    );
     assert_eq!(
         severity_class(&json!({})),
-        "",
+        StatusClass::Neutral,
         "an unlisted severity is no class"
     );
-    assert_eq!(severity_class(&json!({"severity": "urgent"})), "");
+    assert_eq!(
+        severity_class(&json!({"severity": "urgent"})),
+        StatusClass::Neutral
+    );
 
     assert_eq!(
         result_token(&json!({"result": {"result": "ok"}})),
@@ -814,8 +820,8 @@ fn a_live_seat_shows_the_tool_and_a_shortened_target() {
     ));
     let view = run_view(&events, None);
     let part = &view.participants[0];
-    assert_eq!(part.status, "working");
-    assert_eq!(part.status_class, "running");
+    assert_eq!(part.status, SeatStatus::Working);
+    assert_eq!(part.status_class, StatusClass::Running);
     assert_eq!(
         part.turns,
         Some(4),
@@ -916,7 +922,7 @@ fn a_terminal_for_a_stale_attempt_is_ignored_entirely() {
         ),
     ];
     let view = run_view(&events, None);
-    assert_eq!(view.participants[0].status, "working");
+    assert_eq!(view.participants[0].status, SeatStatus::Working);
     assert_eq!(view.participants[0].attempts, 2);
     assert_eq!(view.participants[0].activity.text, ABSENT);
     assert_eq!(
@@ -1054,7 +1060,7 @@ fn a_panel_parent_aggregates_its_members_with_a_sigma() {
     assert_eq!(simplicity.key, "eff1:simplicity");
     assert_eq!(simplicity.label, "design:simplicity");
     assert_eq!(simplicity.member.as_deref(), Some("simplicity"));
-    assert_eq!(simplicity.status, "succeeded");
+    assert_eq!(simplicity.status, SeatStatus::Succeeded);
     assert!(!simplicity.cost_aggregated, "a member never aggregates");
     assert_eq!(simplicity.cost_cell.text, "$0.0313");
     assert_eq!(simplicity.turns_cell.text, "2", "no Σ on a member");
@@ -1065,8 +1071,8 @@ fn a_panel_parent_aggregates_its_members_with_a_sigma() {
 
     // A member rules on its own outcome, not the effect's.
     let robustness = &view.participants[2];
-    assert_eq!(robustness.status, "failed");
-    assert_eq!(robustness.status_class, "stopped");
+    assert_eq!(robustness.status, SeatStatus::Failed);
+    assert_eq!(robustness.status_class, StatusClass::Stopped);
     assert_eq!(
         robustness.activity.text, "5s",
         "a member has no result token"
@@ -1266,7 +1272,8 @@ fn a_member_outcome_of_working_pins_the_member_after_the_effect_concluded() {
         .find(|part| part.key == "eff1:robustness")
         .unwrap();
     assert_eq!(
-        robustness.status, "working",
+        robustness.status,
+        SeatStatus::Working,
         "`working` is in the allowlist, so the console shows it here"
     );
     // Working with a last turn: the activity is the live tool again.
@@ -1321,8 +1328,8 @@ fn a_null_member_outcome_falls_through_to_the_effects_own_terminal() {
     ];
     let view = run_view(&events, None);
     let member_a = &view.participants[1];
-    assert_eq!(member_a.status, "indeterminate");
-    assert_eq!(member_a.status_class, "awaiting_operator");
+    assert_eq!(member_a.status, SeatStatus::Indeterminate);
+    assert_eq!(member_a.status_class, StatusClass::AwaitingOperator);
     assert_eq!(
         member_a.terminal_line.text,
         format!("effect/indeterminate · {T1}"),
@@ -1334,7 +1341,7 @@ fn a_null_member_outcome_falls_through_to_the_effects_own_terminal() {
         member_b.terminal_line.text,
         format!("panel-member-finished · undefined · {T0}")
     );
-    assert_eq!(view.participants[0].status, "indeterminate");
+    assert_eq!(view.participants[0].status, SeatStatus::Indeterminate);
 }
 
 // -------------------------------------------------------------- AC-14
@@ -1648,10 +1655,8 @@ fn a_panel_phase_renders_its_members_as_one_parallel_column() {
     assert_eq!(phase.columns[0].nodes.len(), 2);
     assert_eq!(phase.columns[0].nodes[0].label, "simplicity");
     assert_eq!(phase.columns[0].nodes[0].key, "eff1:simplicity");
-    assert_eq!(phase.columns[0].nodes[0].state, "finished");
-    assert_eq!(phase.columns[0].nodes[0].state_class, "on-phosphor");
-    assert_eq!(phase.columns[0].nodes[1].state, "failed");
-    assert_eq!(phase.columns[0].nodes[1].state_class, "on-halt");
+    assert_eq!(phase.columns[0].nodes[0].state, NodeState::Finished);
+    assert_eq!(phase.columns[0].nodes[1].state, NodeState::Failed);
 }
 
 #[test]
@@ -1745,10 +1750,11 @@ fn a_sequence_phase_renders_its_steps_in_finished_order_with_member_forks() {
     // The finished step forks into its two members.
     assert_eq!(phase.columns[0].label.as_deref(), Some("positions"));
     assert_eq!(phase.columns[0].nodes[0].label, "simplicity");
-    assert_eq!(phase.columns[0].nodes[0].state, "finished");
+    assert_eq!(phase.columns[0].nodes[0].state, NodeState::Finished);
     assert_eq!(phase.columns[0].nodes[1].label, "robustness");
     assert_eq!(
-        phase.columns[0].nodes[1].state, "finished",
+        phase.columns[0].nodes[1].state,
+        NodeState::Finished,
         "a finished step is phosphor even without its own outcome"
     );
     // A finished step nobody tagged is one node, phosphor, naming no
@@ -1756,13 +1762,12 @@ fn a_sequence_phase_renders_its_steps_in_finished_order_with_member_forks() {
     assert_eq!(phase.columns[1].label, None);
     assert_eq!(phase.columns[1].nodes[0].label, "review");
     assert_eq!(phase.columns[1].nodes[0].key, "eff1:review");
-    assert_eq!(phase.columns[1].nodes[0].state, "finished");
+    assert_eq!(phase.columns[1].nodes[0].state, NodeState::Finished);
     // The unfinished step is a single node keyed on its tag.
     assert_eq!(phase.columns[2].label, None);
     assert_eq!(phase.columns[2].nodes[0].label, "chief");
     assert_eq!(phase.columns[2].nodes[0].key, "eff1:chief");
-    assert_eq!(phase.columns[2].nodes[0].state, "active");
-    assert_eq!(phase.columns[2].nodes[0].state_class, "in-active");
+    assert_eq!(phase.columns[2].nodes[0].state, NodeState::Active);
 }
 
 #[test]
@@ -1772,7 +1777,7 @@ fn a_structureless_phase_draws_one_node_labelled_by_its_seat() {
     assert!(phase.plain);
     assert_eq!(phase.columns[0].nodes[0].label, "intake");
     assert_eq!(phase.columns[0].nodes[0].key, "eff1");
-    assert_eq!(phase.columns[0].nodes[0].state, "finished");
+    assert_eq!(phase.columns[0].nodes[0].state, NodeState::Finished);
 
     // An effect requested with no seat name draws the same `?` the
     // participant scan gives it.
@@ -1833,7 +1838,7 @@ fn an_effect_failure_colours_its_node_by_the_effects_own_status() {
         ),
     ];
     let view = run_view(&events, None);
-    assert_eq!(view.phases[0].columns[0].nodes[0].state, "failed");
+    assert_eq!(view.phases[0].columns[0].nodes[0].state, NodeState::Failed);
     assert_eq!(view.participants[0].activity.text, "5s");
     let row = view.journal.iter().find(|row| row.seq == 4).unwrap();
     assert_eq!(row.what.text, "implement");
@@ -1897,7 +1902,7 @@ fn a_decision_without_a_rule_id_is_not_a_ruling() {
     assert_eq!(bare.result, None, "an empty result is no result");
     assert_eq!(bare.problem, None);
     assert!(bare.inputs.is_empty());
-    assert_eq!(bare.severity_class, "");
+    assert_eq!(bare.severity_class, StatusClass::Neutral);
 }
 
 #[test]
@@ -2044,7 +2049,7 @@ fn the_trail_classifies_every_event_type_it_knows() {
     assert_eq!(row(3).what.badge.as_deref(), Some("design"));
     assert_eq!(row(4).what.text, "?");
     assert_eq!(row(5).what.text, "DESIGN-OK design → implement · designed");
-    assert_eq!(row(5).what.badge_class.as_deref(), Some("stopped"));
+    assert_eq!(row(5).what.badge_class, Some(StatusClass::Stopped));
     assert_eq!(row(5).what.problem.as_deref(), Some("a problem"));
     assert_eq!(row(5).causation_seq, Some(3));
     assert_eq!(row(6).what.text, "? ? → ?");
@@ -2169,14 +2174,18 @@ fn the_odd_shapes_a_journal_can_carry_are_read_not_repaired() {
     );
     assert_eq!(parent.checkpoints[0].target.text, ABSENT);
     assert_eq!(
-        view.participants[1].status, "succeeded",
+        view.participants[1].status,
+        SeatStatus::Succeeded,
         "an unlisted member outcome does not override the effect"
     );
     let row = view.journal.iter().find(|row| row.seq == 8).unwrap();
     assert_eq!(row.what.problem, None);
     // The live block closed on the matching terminal, not the foreign one.
     assert!(view.live.is_empty());
-    assert_eq!(view.phases[0].columns[0].nodes[0].state, "finished");
+    assert_eq!(
+        view.phases[0].columns[0].nodes[0].state,
+        NodeState::Finished
+    );
 }
 
 #[test]
@@ -2575,11 +2584,11 @@ fn an_unreadable_provenance_record_reads_as_absence() {
 fn run_notices_carry_capability_gaps_and_fallbacks_without_duplicates() {
     let view = run_view(&adopting_journal(), None);
     assert_eq!(view.notices.len(), 2);
-    assert_eq!(view.notices[0].kind, "capability-gap");
+    assert_eq!(view.notices[0].kind, NoticeKind::CapabilityGap);
     assert!(view.notices[0]
         .text
         .starts_with("intake: optional capability gap"));
-    assert_eq!(view.notices[1].kind, "fallback");
+    assert_eq!(view.notices[1].kind, NoticeKind::Fallback);
     assert!(view.notices[1]
         .text
         .starts_with("seat: intake · selected opus"));
@@ -2665,7 +2674,7 @@ fn a_working_seat_carries_its_transcript_from_the_shared_checkpoint() {
     );
     let view = run_view(&events, Some(&state(Some("intake"), Status::Running, None)));
     let part = &view.participants[0];
-    assert_eq!(part.status, "working");
+    assert_eq!(part.status, SeatStatus::Working);
     assert_eq!(
         part.session_id.as_deref(),
         Some("sess-live"),
@@ -3189,7 +3198,7 @@ fn a_hands_less_seat_still_running_renders_absence() {
     events.truncate(5);
     let view = run_view(&events, None);
     let seat = &view.participants[0];
-    assert_eq!(seat.status, "working");
+    assert_eq!(seat.status, SeatStatus::Working);
     assert!(absent_with_note(&seat.served.boundary, NO_BOUNDARY));
     assert!(absent_with_note(
         &seat.checkpoints[0].served.boundary,

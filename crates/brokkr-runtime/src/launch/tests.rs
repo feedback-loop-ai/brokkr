@@ -474,11 +474,9 @@ fn a_rerun_of_a_run_the_journal_does_not_hold_names_it() {
 
 /// #1461r4 C2: a `rerun` whose `Engine::start_claimed` refuses returns that
 /// typed engine refusal and leaves the journal untouched.
-#[test]
-fn a_rerun_whose_engine_start_refuses_returns_that_refusal() {
-    let dir = tempfile::tempdir().unwrap();
-    let bundle = bundle_at(dir.path(), false);
-    let asked = request(dir.path(), &bundle, dir.path(), dir.path());
+fn assert_rerun_surfaces_run_lock_refusal(root: &Path) {
+    let bundle = bundle_at(root, false);
+    let asked = request(root, &bundle, root, root);
     let engine = start(asked.clone(), new_run(None), &mut silent).unwrap();
     let run = engine.run_id.clone();
     drop(engine);
@@ -487,20 +485,18 @@ fn a_rerun_whose_engine_start_refuses_returns_that_refusal() {
     // Replace the run-lock directory with a regular file so `open_launch`,
     // `source_feature`, `admit_new` and store resolution all succeed, and
     // `Engine::start_claimed` refuses when taking the new run's lock.
-    let mut lock_dir = asked.journal.as_os_str().to_os_string();
+    let mut lock_dir = std::fs::canonicalize(root)
+        .unwrap()
+        .join("forge.db")
+        .into_os_string();
     lock_dir.push(".runs");
     let lock_dir = PathBuf::from(lock_dir);
     std::fs::remove_dir_all(&lock_dir).unwrap();
     std::fs::write(&lock_dir, "not a directory").unwrap();
 
-    let refusal = rerun(
-        asked.clone(),
-        &run,
-        None,
-        Ok(dir.path().join("host/secrets.env")),
-    )
-    .err()
-    .expect("rerun must surface Engine::start_claimed refusal");
+    let refusal = rerun(asked.clone(), &run, None, Ok(root.join("host/secrets.env")))
+        .err()
+        .expect("rerun must surface Engine::start_claimed refusal");
     assert!(
         matches!(
             refusal,
@@ -511,6 +507,19 @@ fn a_rerun_whose_engine_start_refuses_returns_that_refusal() {
         "unexpected refusal: {refusal:?}"
     );
     assert_eq!(rows(&asked.journal), before);
+}
+
+#[test]
+fn a_rerun_whose_engine_start_refuses_returns_that_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_rerun_surfaces_run_lock_refusal(dir.path());
+}
+
+#[test]
+fn a_rerun_whose_engine_start_refuses_under_a_symlinked_root() {
+    let (_dir, link) = crate::run_lock::tests::symlinked_tempdir();
+    assert_ne!(link, std::fs::canonicalize(&link).unwrap());
+    assert_rerun_surfaces_run_lock_refusal(&link);
 }
 
 /// Rebuild unit 12-fix-f, the council's A-E1 (design D6): a resume whose

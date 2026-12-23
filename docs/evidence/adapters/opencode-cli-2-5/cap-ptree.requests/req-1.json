@@ -1,0 +1,28 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as requests-shared/system-prompt.txt",
+    "chars": 6734,
+    "sha256": "6afdef537452885257cf6e7d9cce3bace2ae0d4963f2c8fc824df2bed8b0bb06"
+   }
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

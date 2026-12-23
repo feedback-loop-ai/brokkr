@@ -18,7 +18,8 @@
 use std::collections::BTreeMap;
 
 use brokkr_protocol::adapter_data::{
-    AdapterKind, CodexRejoinStanding, TranscriptKind, AGY_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
+    AdapterKind, CodexRejoinStanding, DeclaredRootRejoin, TranscriptKind, V7RejoinPolicy,
+    AGY_REJOIN_STANDINGS, REJOIN_SEAT_CLASS,
 };
 use brokkr_protocol::{driver_kind, driver_kinds, AttemptOutcome, AttemptReport};
 use serde::de::IgnoredAny;
@@ -202,10 +203,15 @@ pub(crate) struct Standing {
 
 impl SeatKinds {
     pub(crate) fn keeps_sessions_in_engine_tree(&self, standing: Option<Standing>) -> bool {
-        self.driver
-            .and_then(AdapterKind::kept_rejoin_standing)
-            .is_some_and(|((boundary, hands), _)| standing == Some(Standing { boundary, hands }))
-            && self.declared_root_session_kind().is_some()
+        self.driver.is_some_and(|driver| {
+            let standing = standing.map(|s| (s.boundary, s.hands));
+            standing.is_some_and(|wanted| {
+                driver
+                    .kept_rejoin_standings()
+                    .iter()
+                    .any(|&((boundary, hands), _)| wanted == (boundary, hands))
+            })
+        }) && self.declared_root_session_kind().is_some()
     }
 
     /// Whether this harness may write `kind` at `member`: the check every
@@ -270,9 +276,9 @@ impl SeatKinds {
             return false;
         }
         match keeps_v7_rejoin(self.driver) {
-            V7Rejoin::Open => true,
-            V7Rejoin::Closed => false,
-            V7Rejoin::StandingBound => standing.is_some_and(|s| {
+            V7RejoinPolicy::Open => true,
+            V7RejoinPolicy::Closed => false,
+            V7RejoinPolicy::StandingBound => standing.is_some_and(|s| {
                 matches!(
                     CodexRejoinStanding::lookup(s.boundary, s.hands),
                     Some(
@@ -292,7 +298,8 @@ impl SeatKinds {
     /// named `supported` covering shapes ([`rejoins_declared_root`]), so the
     /// engine offers no wider than the driver's resume gate would rejoin (the
     /// controller's ruling R14 of 2026-11-22). Unknown standing declines. A
-    /// Qoder seat keeps every road closed (ruling Y1 of 2026-11-22); an agy
+    /// Qoder seat reaches only its declared root at a standing paired in its
+    /// descriptor (decision 0075 level 2); an agy
     /// seat keeps v7's roads closed and reaches only its declared root at a
     /// standing listed in [`AGY_REJOIN_STANDINGS`] when the shape paired with
     /// that standing is named in `resume_shape`, `supported`, and covers the
@@ -302,9 +309,11 @@ impl SeatKinds {
     pub(crate) fn rejoins(&self, kind: &str, standing: Option<Standing>) -> bool {
         if driver_kinds().contains(&kind) {
             return match keeps_v7_rejoin(self.driver) {
-                V7Rejoin::Open => true,
-                V7Rejoin::Closed => false,
-                V7Rejoin::StandingBound => codex_rejoins(kind, standing, self.adapter.as_ref()),
+                V7RejoinPolicy::Open => true,
+                V7RejoinPolicy::Closed => false,
+                V7RejoinPolicy::StandingBound => {
+                    codex_rejoins(kind, standing, self.adapter.as_ref())
+                }
             };
         }
         let (Some(adapter), Some(standing)) = (&self.adapter, standing) else {
@@ -316,7 +325,7 @@ impl SeatKinds {
                     self.driver,
                     standing,
                     shapes,
-                    AdapterKind::kept_rejoin_standing,
+                    AdapterKind::kept_rejoin_standings,
                 )
         })
     }
@@ -385,30 +394,14 @@ impl SeatKinds {
 
 /// Whether a seat whose own command runs `driver` keeps v7's two roads to
 /// a rejoin: a root of a kind a built-in driver writes, and decision
-/// 0030's flat session id. Qoder's level 1 runs `--no-session-persistence`
-/// and its driver refuses a start offered a resume (#1178), so neither is
-/// its road (the controller's ruling Y1 of 2026-11-22). Agy keeps both v7
-/// roads closed too (#1200, #1227 slice 3): an agy seat's only road to an
+/// 0030's flat session id. Qoder's level 1 keeps no session and its level 2
+/// driver reaches only its declared kept root (decision 0075), so neither v7
+/// road is its road (the controller's ruling Y1 of 2026-11-22). Agy keeps
+/// both v7 roads closed too (#1200, #1227 slice 3): an agy seat's only road to an
 /// offer is its adapter's declared root under a `supported` covering shape
 /// ([`rejoins_declared_root`]).
-#[derive(Clone, Copy)]
-enum V7Rejoin {
-    Open,
-    Closed,
-    StandingBound,
-}
-
-fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> V7Rejoin {
-    match driver {
-        Some(AdapterKind::Qoder | AdapterKind::Opencode | AdapterKind::Agy | AdapterKind::Pi) => {
-            V7Rejoin::Closed
-        }
-        Some(AdapterKind::Codex) => V7Rejoin::StandingBound,
-        None
-        | Some(
-            AdapterKind::Claude | AdapterKind::Lanetally | AdapterKind::Dsh | AdapterKind::Exec,
-        ) => V7Rejoin::Open,
-    }
+fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> V7RejoinPolicy {
+    driver.map_or(V7RejoinPolicy::Open, AdapterKind::v7_rejoin_policy)
 }
 
 /// The resume shape name paired in [`AGY_REJOIN_STANDINGS`] with `standing`
@@ -452,8 +445,9 @@ fn codex_rejoins(kind: &str, standing: Option<Standing>, adapter: Option<&Adapte
 
 /// Whether a seat whose own command runs `driver` at `standing` may be offered
 /// its adapter's declared `record_kinds.root_session` given the adapter's
-/// named `supported` `rejoin` shapes. Qoder keeps this road closed (#1178,
-/// ruling Y1); Agy reaches it only at a standing listed in
+/// named `supported` `rejoin` shapes. Qoder reaches it only at the
+/// standings paired in its descriptor (decision 0075 level 2); Agy reaches
+/// it only at a standing listed in
 /// [`AGY_REJOIN_STANDINGS`] when the paired shape name is among `rejoin` and
 /// covers the site — a declaration can narrow this and cannot widen it (#1492,
 /// decision 0075 addendum of 2026-12-01, rule R5). An engine-kept root requires
@@ -463,7 +457,7 @@ fn rejoins_declared_root(
     driver: Option<AdapterKind>,
     standing: Standing,
     rejoin: &ResumeAssessment,
-    kept_standing: impl FnOnce(AdapterKind) -> Option<((&'static str, &'static str), &'static str)>,
+    kept_standings: impl FnOnce(AdapterKind) -> &'static [((&'static str, &'static str), &'static str)],
 ) -> bool {
     let covers = |shape: &ResumeShape| {
         shape.covers(
@@ -472,27 +466,32 @@ fn rejoins_declared_root(
             standing.hands,
         )
     };
-    match (driver, driver.and_then(kept_standing)) {
-        (Some(AdapterKind::Qoder), _) | (Some(AdapterKind::Pi | AdapterKind::Opencode), None) => {
-            false
-        }
-        (_, Some(((boundary, hands), shape))) => {
-            standing == (Standing { boundary, hands }) && rejoin.shape(shape).is_some_and(covers)
-        }
-        (Some(AdapterKind::Agy), None) => agy_rejoin_shape(standing)
+    let policy = driver.map_or(
+        DeclaredRootRejoin::AnyCoveringShape,
+        AdapterKind::declared_root_rejoin,
+    );
+    match policy {
+        DeclaredRootRejoin::Closed => false,
+        DeclaredRootRejoin::KeptStandingOnly => driver.is_some_and(|driver| {
+            kept_standings(driver)
+                .iter()
+                .any(|&((boundary, hands), shape)| {
+                    standing == Standing { boundary, hands }
+                        && rejoin.shape(shape).is_some_and(covers)
+                })
+        }),
+        DeclaredRootRejoin::MeasuredStandings => agy_rejoin_shape(standing)
             .and_then(|paired| rejoin.shape(paired))
             .is_some_and(covers),
-        (
-            None
-            | Some(
-                AdapterKind::Claude
-                | AdapterKind::Lanetally
-                | AdapterKind::Codex
-                | AdapterKind::Dsh
-                | AdapterKind::Exec,
-            ),
-            None,
-        ) => rejoin.0.values().any(covers),
+        DeclaredRootRejoin::AnyCoveringShape => match driver.map(kept_standings) {
+            Some(standings) if !standings.is_empty() => {
+                standings.iter().any(|&((boundary, hands), shape)| {
+                    standing == Standing { boundary, hands }
+                        && rejoin.shape(shape).is_some_and(covers)
+                })
+            }
+            _ => rejoin.0.values().any(covers),
+        },
     }
 }
 

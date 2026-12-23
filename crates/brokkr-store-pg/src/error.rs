@@ -2,11 +2,13 @@
 
 use std::io;
 
-use brokkr_store::StoreError;
+use brokkr_store::{StoreError, TopologyRefusal};
 use thiserror::Error;
 
 /// SQLSTATE for PostgreSQL unique-constraint violations (`unique_violation`).
 pub(crate) const SQLSTATE_UNIQUE_VIOLATION: &str = "23505";
+/// SQLSTATE for PostgreSQL privilege errors (`insufficient_privilege`).
+pub(crate) const SQLSTATE_INSUFFICIENT_PRIVILEGE: &str = "42501";
 
 /// Typed error returned by the synchronous PostgreSQL v3 wire client.
 #[derive(Debug, Error)]
@@ -31,6 +33,12 @@ pub enum PgError {
         message: String,
         constraint: Option<String>,
     },
+    #[error(transparent)]
+    UnsupportedTopology(#[from] TopologyRefusal),
+    #[error("postgres advisory lock session lost")]
+    LockLost,
+    #[error("postgres commit outcome is indeterminate (the transaction may have committed): {0}")]
+    CommitIndeterminate(String),
 }
 
 impl PgError {
@@ -44,14 +52,49 @@ impl PgError {
             | PgError::Protocol(_)
             | PgError::Auth(_)
             | PgError::TransactionAborted
-            | PgError::IncompatibleSchema(_) => None,
+            | PgError::IncompatibleSchema(_)
+            | PgError::UnsupportedTopology(_)
+            | PgError::LockLost
+            | PgError::CommitIndeterminate(_) => None,
+        }
+    }
+
+    /// Whether this error indicates the PostgreSQL backend session holding a
+    /// session advisory lock has disconnected or been terminated.
+    pub(crate) fn is_session_lost(&self) -> bool {
+        match self {
+            PgError::ConnectionClosed | PgError::Io(_) | PgError::LockLost => true,
+            PgError::Server { sqlstate, .. } => {
+                matches!(sqlstate.as_str(), "57P01" | "57P02" | "57P03")
+                    || sqlstate.starts_with("08")
+            }
+            PgError::InvalidUrl(_)
+            | PgError::Protocol(_)
+            | PgError::Auth(_)
+            | PgError::TransactionAborted
+            | PgError::IncompatibleSchema(_)
+            | PgError::UnsupportedTopology(_)
+            | PgError::CommitIndeterminate(_) => false,
+        }
+    }
+
+    /// Construct a typed privilege refusal (`SQLSTATE 42501`) for an existing table
+    /// the current role cannot read.
+    pub(crate) fn insufficient_privilege(table: &str) -> Self {
+        PgError::Server {
+            sqlstate: SQLSTATE_INSUFFICIENT_PRIVILEGE.into(),
+            message: format!("permission denied for table {table}"),
+            constraint: None,
         }
     }
 
     /// Convert a PostgreSQL client error into a [`StoreError`] at the port boundary.
     pub fn into_store_error(self) -> StoreError {
         match self {
+            PgError::LockLost => StoreError::LockLost,
+            PgError::CommitIndeterminate(msg) => StoreError::CommitIndeterminate(msg),
             PgError::Io(err) => StoreError::Io(err),
+            PgError::UnsupportedTopology(refusal) => StoreError::UnsupportedTopology(refusal),
             other => StoreError::Io(io::Error::other(other)),
         }
     }

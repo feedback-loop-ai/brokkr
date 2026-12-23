@@ -1,0 +1,16 @@
+muse mcp — log in to, out of, or inspect an MCP server
+
+Usage: muse mcp login <server> [--oauth-client-id <CLIENT_ID>] [--scope <SCOPE>]...
+                      [--headless] [--callback-port <PORT>]
+       muse mcp logout <server>
+       muse mcp list [--user | --project] [--json]
+       muse mcp get <name> [--json]
+       muse mcp add <name> --url <URL> [--bearer-token-env-var VAR] [-H "K: V"]... [--user|--project]
+       muse mcp add <name> [--env-var NAME]... [-e KEY=VALUE]... [--user|--project] -- <command> [args]...
+       muse mcp add-json <name> '<json>' [--user|--project]
+       muse mcp remove <name> [--user|--project]
+
+<server> is a streamable-HTTP entry under mcpServers in settings.json.
+Run `muse mcp login --help` or `muse mcp logout --help` for details.
+Run `muse mcp list --help` or `muse mcp get --help` for details.
+Run `muse mcp add --help`, `muse mcp add-json --help` or `muse mcp remove --help` for details.

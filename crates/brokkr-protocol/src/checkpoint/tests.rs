@@ -22,7 +22,7 @@ fn declared(version: u8) -> BTreeSet<String> {
     properties.keys().cloned().collect()
 }
 
-/// A checkpoint naming every field `seat-record/v9` declares.
+/// A checkpoint naming every field `seat-record/v10` declares.
 fn every_field() -> Value {
     let sha = "a".repeat(64);
     let mut record = json!({
@@ -31,9 +31,11 @@ fn every_field() -> Value {
         "input_tokens": 40, "output_tokens": 30, "cache_read_tokens": 20,
         "cache_write_tokens": 10, "cache_write_5m_tokens": 4, "cache_write_1h_tokens": 6,
         "reasoning_output_tokens": 12, "total_cost_usd": 0.5,
+        "credits": 1.25, "original_credits": 2.5, "total_credits": 3.75,
+        "billed_requests": 3, "context_usage_ratio": 0.103575,
         "model_usage": {"claude-opus": {"input_tokens": 40, "output_tokens": 30,
             "cache_read_tokens": 20, "cache_write_tokens": 10,
-            "reasoning_output_tokens": 12, "cost_usd": 0.5}},
+            "reasoning_output_tokens": 12, "cost_usd": 0.5, "credits": 3.75}},
         "session_id": "session-1",
         "transcript": {"kind": "claude-code", "locator": "s.jsonl", "home": "/home/h"},
         "root_session": {"kind": "claude-code", "id": "s1", "harness_version": "2.1.0",
@@ -56,8 +58,8 @@ fn every_field() -> Value {
 
 #[test]
 fn every_field_a_published_contract_declares_is_read_and_written_back() {
-    let latest = declared(9);
-    for version in 1..9 {
+    let latest = declared(10);
+    for version in 1..10 {
         let older = declared(version);
         assert!(
             older.is_subset(&latest),

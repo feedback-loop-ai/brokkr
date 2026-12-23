@@ -104,6 +104,10 @@ pub enum ClaimOutcome {
 /// The judge a claim is handed: a closure seam, never a default.
 pub type Judge<'a> = &'a mut dyn FnMut(&ClaimCandidate<'_>) -> Judgement;
 
+/// A claim's final check, after screening and before either a latch or a claim
+/// can be written. The argument counts the candidates offered to the judge.
+pub type ClaimCheck<'a> = &'a mut dyn FnMut(u32) -> Result<(), StoreError>;
+
 /// The place after which a backend reads the next pending entry: the last
 /// offered entry's priority and id, `None` before the first.
 pub type After = Option<(i64, EntryId)>;

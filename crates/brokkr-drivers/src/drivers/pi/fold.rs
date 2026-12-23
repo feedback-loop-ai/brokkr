@@ -6,16 +6,20 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::adapters::escapes::plain_evidence;
+use crate::adapters::probe::admitted_tool_name;
 use crate::adapters::refusal::bounded_wire_line;
 use crate::adapters::stderr::StderrEnd;
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::stream_turn::{Line, Observed, Turn, STOPPED_AT_REFUSAL};
-use crate::adapters::{Invocation, LaunchTerminal};
+use crate::adapters::{insert_positive, insert_subset_positive, Invocation, LaunchTerminal};
+use crate::drivers::secret_mask::AttemptSecrets;
 use crate::drivers::DriverError;
 use crate::secret::{self, BoundSecret};
 use crate::{PreSessionRefusal, RefusalClass, REFUSAL_WORDS_LIMIT};
 
+use super::auth::SIGN_IN;
 use super::session::{Header, IdentityMismatch, Start};
+use super::{split_route, PI_ULTRA_ROUTE};
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -26,21 +30,41 @@ enum Event {
     },
     #[serde(rename_all = "camelCase")]
     ToolExecutionStart {
-        tool_call_id: String,
+        #[serde(rename = "toolCallId")]
+        _tool_call_id: String,
+        #[serde(deserialize_with = "wire_tool_name")]
         tool_name: String,
         args: ToolArgs,
     },
     #[serde(rename_all = "camelCase")]
     ToolExecutionEnd {
-        tool_call_id: String,
+        #[serde(rename = "toolCallId")]
+        _tool_call_id: String,
+        #[serde(deserialize_with = "wire_tool_name")]
         tool_name: String,
-        is_error: bool,
+        #[serde(rename = "isError")]
+        _is_error: bool,
     },
     AgentSettled {
         aborted: bool,
     },
     #[serde(other)]
     Informational,
+}
+
+/// A wire tool name must be one the seat-record checkpoint `tool` field
+/// accepts: a non-empty ASCII identifier at most 80 bytes, beginning with
+/// an alphanumeric. Anything else fails the stream decode.
+fn wire_tool_name<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let name = String::deserialize(deserializer)?;
+    if admitted_tool_name(&name) {
+        Ok(name)
+    } else {
+        Err(serde::de::Error::custom("invalid pi tool name"))
+    }
 }
 
 #[derive(Deserialize)]
@@ -133,9 +157,13 @@ impl Usage {
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-enum Refusal {
+pub(super) enum Refusal {
     #[error("api_error: pi refused the turn: {0}")]
     Provider(String),
+    #[error("rate_limit: {0}")]
+    RateLimit(String),
+    #[error("quota_exhausted: pi's Google AI Ultra plan allowance was reached: {0}")]
+    Quota(String),
     #[error("aborted: pi aborted the turn")]
     Aborted,
     #[error("model_substituted: the seat pinned '{pin}' and pi served '{served}'")]
@@ -146,6 +174,10 @@ enum Refusal {
     InvalidThinking,
     #[error("not_logged_in: pi found no API key; set {0}")]
     SignedOut(&'static str),
+    #[error("not_logged_in: pi found no API key for {0}")]
+    SignedOutProvider(String),
+    #[error("not_logged_in: pi found no {PI_ULTRA_ROUTE} credential; run `{SIGN_IN}`")]
+    UltraSignedOut,
     #[error("launch_refused: pi reported Unknown option")]
     UnknownOption,
     #[error("launch_refused: pi exited {0}")]
@@ -164,8 +196,12 @@ enum Refusal {
     NoAnswer,
     #[error("hands_unconfirmed: pi declared tools [{declared}], expected [{expected}]")]
     HandsUnconfirmed { declared: String, expected: String },
-    #[error("hands_unconfirmed: pi started tool '{tool}', expected [{expected}]")]
-    UnexpectedTool { tool: String, expected: String },
+    #[error("hands_unconfirmed: pi {action} tool '{tool}', expected [{expected}]")]
+    UnexpectedTool {
+        tool: String,
+        expected: String,
+        action: &'static str,
+    },
 }
 
 impl Refusal {
@@ -173,7 +209,104 @@ impl Refusal {
         let words = plain_evidence(self.to_string().as_bytes(), bindings);
         let words = secret::mask_projected(&words, bindings);
         let words = bounded_wire_line(&words, REFUSAL_WORDS_LIMIT);
-        PreSessionRefusal::from_parts(RefusalClass::Other, words, None, None)
+        let (class, status) = if matches!(self, Self::Quota(_) | Self::RateLimit(_)) {
+            (RefusalClass::RateLimit, Some(429))
+        } else {
+            (RefusalClass::Other, None)
+        };
+        PreSessionRefusal::from_parts(class, words, status, None)
+    }
+}
+
+/// Pi 1.9 appends a hint for final Ultra 429s (decision 0166).
+const ULTRA_ALLOWANCE_HINT_END: &str = " Learn more: https://ai.dev/connect";
+const ULTRA_NOT_ON_PLAN_HINT_END: &str =
+    " is not available on the Google AI Ultra plan. Choose another model.";
+
+fn provider_error(pin: &str, words: String) -> Refusal {
+    let (route, model) = split_route(pin);
+    if route != Some(PI_ULTRA_ROUTE)
+        || words
+            .split(|ch: char| ch.is_whitespace() || ch == ':')
+            .next()
+            != Some("429")
+    {
+        return Refusal::Provider(words);
+    }
+    if words.ends_with(&format!(" {model}{ULTRA_NOT_ON_PLAN_HINT_END}")) {
+        return Refusal::Provider(words);
+    }
+    if words.ends_with(ULTRA_ALLOWANCE_HINT_END) {
+        return Refusal::Quota(words);
+    }
+    Refusal::RateLimit(words)
+}
+
+/// Provider API-key environment variables from pi 1.9's `--help` record
+/// (`docs/evidence/adapters/pi-cli-1-9/help.ndjson` lines 138, 140-142,
+/// 147-166, 169-176 and 180).
+const PROVIDER_API_KEY_VARS: &[(&str, &str)] = &[
+    ("ai-gateway", "AI_GATEWAY_API_KEY"),
+    ("amazon-bedrock", "AWS_BEARER_TOKEN_BEDROCK"),
+    ("ant-ling", "ANT_LING_API_KEY"),
+    ("anthropic", "ANTHROPIC_API_KEY"),
+    ("azure-openai", "AZURE_OPENAI_API_KEY"),
+    ("azure-openai-responses", "AZURE_OPENAI_API_KEY"),
+    ("baseten", "BASETEN_API_KEY"),
+    ("cerebras", "CEREBRAS_API_KEY"),
+    ("cloudflare", "CLOUDFLARE_API_KEY"),
+    ("cloudflare-ai-gateway", "CLOUDFLARE_API_KEY"),
+    ("cloudflare-workers-ai", "CLOUDFLARE_API_KEY"),
+    ("deepseek", "DEEPSEEK_API_KEY"),
+    ("fireworks", "FIREWORKS_API_KEY"),
+    ("google", "GEMINI_API_KEY"),
+    ("groq", "GROQ_API_KEY"),
+    ("kimi-coding", "KIMI_API_KEY"),
+    ("kimi-for-coding", "KIMI_API_KEY"),
+    ("meta", "META_API_KEY"),
+    ("minimax", "MINIMAX_API_KEY"),
+    ("mistral", "MISTRAL_API_KEY"),
+    ("moonshot", "MOONSHOT_API_KEY"),
+    ("nvidia", "NVIDIA_API_KEY"),
+    ("openai", "OPENAI_API_KEY"),
+    ("opencode", "OPENCODE_API_KEY"),
+    ("opencode-go", "OPENCODE_API_KEY"),
+    ("openrouter", "OPENROUTER_API_KEY"),
+    ("qwen-token-plan", "QWEN_TOKEN_PLAN_TEAM_API_KEY"),
+    ("qwen-token-plan-cn", "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY"),
+    (
+        "qwen-token-plan-individual",
+        "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+    ),
+    (
+        "qwen-token-plan-individual-cn",
+        "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+    ),
+    ("together", "TOGETHER_API_KEY"),
+    ("vercel-ai-gateway", "AI_GATEWAY_API_KEY"),
+    ("xai", "XAI_API_KEY"),
+    ("xiaomi", "XIAOMI_API_KEY"),
+    ("xiaomi-token-plan-ams", "XIAOMI_TOKEN_PLAN_AMS_API_KEY"),
+    ("xiaomi-token-plan-cn", "XIAOMI_TOKEN_PLAN_CN_API_KEY"),
+    ("xiaomi-token-plan-sgp", "XIAOMI_TOKEN_PLAN_SGP_API_KEY"),
+    ("zai", "ZAI_API_KEY"),
+    ("zai-coding-cn", "ZAI_CODING_CN_API_KEY"),
+];
+
+fn provider_api_key_var(provider: &str) -> Option<&'static str> {
+    PROVIDER_API_KEY_VARS
+        .iter()
+        .find_map(|&(route, var)| (route == provider).then_some(var))
+}
+
+fn signed_out_refusal(pin: &str) -> Refusal {
+    let provider = split_route(pin).0.unwrap_or(pin);
+    if provider == PI_ULTRA_ROUTE {
+        return Refusal::UltraSignedOut;
+    }
+    match provider_api_key_var(provider) {
+        Some(var) => Refusal::SignedOut(var),
+        None => Refusal::SignedOutProvider(provider.to_owned()),
     }
 }
 
@@ -217,14 +350,24 @@ impl BoxedTools<'_> {
             Event::ToolExecutionStart { tool_name, .. }
                 if !self.expected.contains(&tool_name.as_str()) =>
             {
-                return Err(Refusal::UnexpectedTool {
-                    tool: tool_name.clone(),
-                    expected: self.expected.join(", "),
-                });
+                return Err(self.unexpected_tool(tool_name, "started"));
+            }
+            Event::ToolExecutionEnd { tool_name, .. }
+                if !self.expected.contains(&tool_name.as_str()) =>
+            {
+                return Err(self.unexpected_tool(tool_name, "completed"));
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn unexpected_tool(&self, tool: &str, action: &'static str) -> Refusal {
+        Refusal::UnexpectedTool {
+            tool: tool.to_owned(),
+            expected: self.expected.join(", "),
+            action,
+        }
     }
 
     fn refused(&self, declared: &str) -> Refusal {
@@ -254,6 +397,7 @@ pub(super) struct Fold<'a> {
     pin: &'a str,
     effort: &'a str,
     shape: Shape<'a>,
+    secrets: &'a AttemptSecrets,
     pub(super) header: Option<Header>,
     position: Position,
     usage: Usage,
@@ -265,11 +409,17 @@ pub(super) struct Fold<'a> {
 }
 
 impl<'a> Fold<'a> {
-    pub(super) fn new(pin: &'a str, effort: &'a str, shape: Shape<'a>) -> Self {
+    pub(super) fn new(
+        pin: &'a str,
+        effort: &'a str,
+        shape: Shape<'a>,
+        secrets: &'a AttemptSecrets,
+    ) -> Self {
         Self {
             pin,
             effort,
             shape,
+            secrets,
             header: None,
             position: Position::Opening,
             usage: Usage::default(),
@@ -283,6 +433,11 @@ impl<'a> Fold<'a> {
 
     pub(super) fn observed(&self) -> bool {
         self.messages > 0
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_refusal(&self) -> Option<&Refusal> {
+        self.refusal.as_ref()
     }
 
     pub(super) fn read(
@@ -331,28 +486,17 @@ impl<'a> Fold<'a> {
             (
                 _,
                 Event::ToolExecutionStart {
-                    tool_call_id,
-                    tool_name,
-                    args,
+                    tool_name, args, ..
                 },
             ) => {
-                let mut row = json!({"tool_use_id": tool_call_id, "tool": tool_name});
+                let mut row = json!({"tool": tool_name});
                 if let Some(path) = args.path {
                     row["target"] = Value::String(path);
                 }
                 self.tool(Step::ItemStarted, row, emit);
             }
-            (
-                _,
-                Event::ToolExecutionEnd {
-                    tool_call_id,
-                    tool_name,
-                    is_error,
-                },
-            ) => {
-                let row =
-                    json!({"tool_use_id": tool_call_id, "tool": tool_name, "is_error": is_error});
-                self.tool(Step::ItemCompleted, row, emit);
+            (_, Event::ToolExecutionEnd { tool_name, .. }) => {
+                self.tool(Step::ItemCompleted, json!({"tool": tool_name}), emit);
             }
             (_, Event::AgentSettled { aborted: true }) => return Err(Refusal::Aborted),
             (_, Event::AgentSettled { aborted: false }) => self.position = Position::Settled,
@@ -364,9 +508,8 @@ impl<'a> Fold<'a> {
     fn assistant(&mut self, message: Assistant) -> Result<(), Refusal> {
         match message.stop_reason {
             StopReason::Error => {
-                return Err(Refusal::Provider(
-                    message.error_message.unwrap_or("provider error".into()),
-                ));
+                let words = message.error_message.unwrap_or("provider error".into());
+                return Err(provider_error(self.pin, words));
             }
             StopReason::Aborted => {
                 return Err(Refusal::Provider(
@@ -420,6 +563,11 @@ impl<'a> Fold<'a> {
         emit: &mut dyn FnMut(Option<&Header>, &Emitted),
     ) {
         self.worked = true;
+        // Work before any measured assistant message belongs to the first
+        // turn: v9's tool->turn dependency requires a positive turn, and
+        // tool checkpoints carry only seat-record checkpoint fields
+        // (decision 0175).
+        row["turn"] = json!(self.messages.max(1));
         row["model"] = json!(self.pin);
         row["effort"] = json!(self.effort);
         emit(
@@ -434,12 +582,7 @@ impl<'a> Fold<'a> {
             return Some(Refusal::InvalidThinking);
         }
         if observed.said("No API key found for") {
-            let key = if self.pin.starts_with("qwen-token-plan/") {
-                "QWEN_TOKEN_PLAN_TEAM_API_KEY"
-            } else {
-                "DEEPSEEK_API_KEY"
-            };
-            return Some(Refusal::SignedOut(key));
+            return Some(signed_out_refusal(self.pin));
         }
         if self.rejoining() {
             if observed.said("No project session found with id") {
@@ -479,23 +622,34 @@ impl<'a> Fold<'a> {
     }
 
     fn meta(&self) -> Map<String, Value> {
-        Map::from_iter([
+        let mut meta = Map::from_iter([
             (
                 "transcript".into(),
                 crate::transcript::Transcript::none().value(),
             ),
             ("model".into(), json!(self.pin)),
             ("effort".into(), json!(self.effort)),
-            ("num_turns".into(), json!(self.messages)),
-            ("input_tokens".into(), json!(self.usage.input)),
-            ("output_tokens".into(), json!(self.usage.output)),
-            ("cache_read_tokens".into(), json!(self.usage.cache_read)),
-            ("cache_write_tokens".into(), json!(self.usage.cache_write)),
-            (
-                "reasoning_output_tokens".into(),
-                json!(self.usage.reasoning),
-            ),
-        ])
+        ]);
+        // The journal's input_tokens is inclusive of cache_read_tokens,
+        // matching claude, grok and opencode.
+        let input = self.usage.input.saturating_add(self.usage.cache_read);
+        let output = self.usage.output;
+        for (key, count) in [
+            ("num_turns", self.messages),
+            ("input_tokens", input),
+            ("output_tokens", output),
+            ("cache_read_tokens", self.usage.cache_read),
+            ("cache_write_tokens", self.usage.cache_write),
+        ] {
+            insert_positive(&mut meta, key, count);
+        }
+        insert_subset_positive(
+            &mut meta,
+            "reasoning_output_tokens",
+            self.usage.reasoning,
+            output,
+        );
+        meta
     }
 
     fn retracts_root(&self, end: Option<&Refusal>) -> bool {
@@ -508,7 +662,6 @@ impl<'a> Fold<'a> {
     pub(super) fn finish(
         self,
         turn: Turn,
-        bindings: &[BoundSecret],
         retract: impl FnOnce(),
     ) -> Result<Invocation, DriverError> {
         let rejoining = self.rejoining();
@@ -522,7 +675,7 @@ impl<'a> Fold<'a> {
             _ => self.refusal.or(end),
         };
         let definitive = matches!(refusal, Some(Refusal::Identity(_)));
-        let refusal = refusal.map(|refusal| refusal.masked(bindings));
+        let refusal = refusal.map(|refusal| refusal.masked(&self.secrets.current()));
         if let Some(late) = refusal
             .as_ref()
             .filter(|_| definitive || self.worked || rejoining)
@@ -538,7 +691,7 @@ impl<'a> Fold<'a> {
                 turn.exit_code,
                 meta,
                 Some(json!({
-                    "text": secret::mask_projected(&self.answer, bindings)
+                    "text": secret::mask_projected(&self.answer, &self.secrets.current())
                 })),
             )
         };
@@ -546,7 +699,10 @@ impl<'a> Fold<'a> {
             exit_code,
             session_meta,
             notes: String::new(),
-            stderr: turn.captured.evidence(|raw| plain_evidence(raw, bindings)),
+            failure_diagnostic: String::new(),
+            stderr: turn
+                .captured
+                .evidence(|raw| plain_evidence(raw, &self.secrets.current())),
             state: None,
             refusal,
             answer,

@@ -1,0 +1,2 @@
+--prompt-file cannot be used with inline prompt text
+usage: muse exec [OPTIONS] [PROMPT] (run `muse exec --help` for options)

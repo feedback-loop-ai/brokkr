@@ -7,7 +7,7 @@ mod costs;
 pub mod meter;
 pub mod row;
 
-pub use costs::{seat_costs, SeatCost};
+pub use costs::{priced, reported, run_credits, seat_costs, RunCredits, SeatCost};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -257,6 +257,9 @@ pub const AGY_TRANSCRIPT_KIND: &str = "agy-conversation";
 /// Recorded transcript and root kind declared by pi's adapter.
 pub const PI_TRANSCRIPT_KIND: &str = "pi-session";
 
+/// Recorded transcript and root kind declared by Mistral Vibe's adapter.
+pub const VIBE_TRANSCRIPT_KIND: &str = "vibe-session";
+
 /// The measured pi session-id syntax, bounded by the seat record.
 pub fn is_pi_session_id(id: &str) -> bool {
     let bytes = id.as_bytes();
@@ -282,6 +285,15 @@ pub fn pi_session_file_id(name: &str) -> Option<&str> {
 
 /// Adapter-declared kind of a kept OpenCode export and its session root.
 pub const OPENCODE_TRANSCRIPT_KIND: &str = "opencode-session";
+
+/// Adapter-declared kind of a kept Qoder session transcript and its root.
+pub const QODER_TRANSCRIPT_KIND: &str = "qoder-session";
+
+/// Whether `id` is an exact lowercase Qoder session UUID (the id of a kept
+/// `--session-id` / `--resume` session and its transcript file).
+pub fn is_qoder_session_id(id: &str) -> bool {
+    is_agy_uuid(id)
+}
 
 /// The export file beside the engine-owned OpenCode session database.
 pub const OPENCODE_TRANSCRIPT_FILE: &str = "session-export.json";

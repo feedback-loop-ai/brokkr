@@ -1,0 +1,21 @@
+muse attach — attach this terminal to a live session
+
+Usage: muse attach <session-ref> [OPTIONS]
+
+<session-ref> is an exact session UUID or a unique Session Name of a
+session that is running now. The terminal opens attached to that
+session as a second driver; exiting it detaches only. This needs the
+session-protocol terminal, which is off by default: until it is on,
+the command refuses (a known limitation) and you keep using the window
+that runs the session. Programs can connect with the machine form
+below.
+
+A session that is not running refuses — load it with
+`muse resume <session-ref>` instead. Root options
+(`--provider`, `--workspace`, …) go after the reference. Run
+`muse --help` for the full list.
+
+Machine form (MSP over stdio, no terminal):
+Usage: muse attach --stdio <SESSION_ID> [-- <serve flags>]
+bridges stdin/stdout to the session's host; `muse attach
+--stdio --help` prints its own reference.

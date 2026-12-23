@@ -1,0 +1,16 @@
+Server process exited with code 1
+Error: Managed service port 49374 on 127.0.0.1 is already in use by PID 430666 (/var/tmp/probe-opencode2/inst/2.5.1/opencode serve --service). Configure another port with `opencode service set port <port>` and start the service again.
+    at <anonymous> (/$bunfs/root/chunk-myhqv5h9.js:3:8004) {
+  [cause]: ServeError:
+      at V (/$bunfs/root/chunk-82166gqe.js:2:16257)
+      at applyHandlers (node:events:64:20)
+      at emitError (node:events:44:27)
+      at emitListenErrorNextTick (node:_http_server:166:12)
+      at processTicksAndRejections (native:7:39) {
+    [cause]: Error: Failed to start server. Is port 49374 in use?
+        at serve (unknown)
+        at <anonymous> (node:_http_server:438:35)
+        at <anonymous> (node:_http_server:410:33)
+        at <anonymous> (/$bunfs/root/chunk-82166gqe.js:2:16295)
+  }
+}

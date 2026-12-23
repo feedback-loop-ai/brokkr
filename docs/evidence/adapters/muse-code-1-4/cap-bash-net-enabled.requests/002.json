@@ -1,0 +1,96 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-root-session-id",
+  "x-tbh-session-id",
+  "x-tbh-thread-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "main",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "developer",
+    "content": {
+     "elided": "unified diff against requests-shared/developer-message.txt (patch it to get this text)",
+     "chars": 33663,
+     "sha256": "be67bcda9dd1f87db618ea75a0cf6e2e4575d08d13d57e0169d51512970ef0e9",
+     "diff": [
+      "--- requests-shared/developer-message.txt\n",
+      "+++ this text\n",
+      "@@ -1,3 +1,3 @@\n",
+      " <system-reminder source=\"workspace-identity\">\n",
+      "-Workspace root: /var/tmp/probe-muse/work/cap-tl\n",
+      "+Workspace root: /var/tmp/probe-muse/work/cap-bash-net-enabled\n",
+      " Workspace-relative tool paths resolve against this root.\n",
+      "@@ -146,4 +146,4 @@\n",
+      " <system-reminder source=\"session-identity\">\n",
+      "-Current session id: 01a269f1-4a4f-7e42-a80f-c3a4d019a171\n",
+      "-Current session log: /var/tmp/probe-muse/homes/cap/.local/share/muse/sessions/2026/12/12/01a269f1-4a4f-7e42-a80f-c3a4d019a171/session.jsonl\n",
+      "+Current session id: 01a269f2-542f-7041-ab44-c7097d045b25\n",
+      "+Current session log: /var/tmp/probe-muse/homes/cap/.local/share/muse/sessions/2026/12/12/01a269f2-542f-7041-ab44-c7097d045b25/session.jsonl\n",
+      " Usual session log pattern: ${XDG_DATA_HOME:-$HOME/.local/share}/muse/sessions/YYYY/MM/DD/SESSION_ID/session.jsonl\n",
+      "@@ -153,4 +153,4 @@\n",
+      " Sandbox is enabled for shell tools (bash, bash_input). The filesystem is readable. Writes are allowed under:\n",
+      "-- workspace root: /var/tmp/probe-muse/work/cap-tl\n",
+      "-- runtime temp root: /var/tmp/probe-muse/homes/cap/tmp/muse-shell-sandbox-9c7fc1e0-4207-4c06-b872-7de34dc4f440, and the per-session POSIX shm dir (/dev/shm, Linux only)\n",
+      "+- workspace root: /var/tmp/probe-muse/work/cap-bash-net-enabled\n",
+      "+- runtime temp root: /var/tmp/probe-muse/homes/cap/tmp/muse-shell-sandbox-4ca3bc9a-1d84-4527-9d4f-9cde2a44b51e, and the per-session POSIX shm dir (/dev/shm, Linux only)\n",
+      " - /tmp: full subtree is readable and writable\n",
+      "@@ -158,4 +158,2 @@\n",
+      " The resolved active-repository Git storage is also writable. Writes outside those exact roots are denied. Nested or unrelated .git paths and .muse, .agents, .sl, .hg, .eden, .aws, .husky, .vscode, .cursor, .mcp.json, .envrc, .claude/settings.json, .claude/settings.local.json, and .gemini/settings.json stay read-only; system temp roots remain full read/write except sandbox-owned enforcer files.\n",
+      "-\n",
+      "-Linux proxy-only sessions run each command in a private network namespace: ports a background command binds are reachable only inside its own launch, never from the host browser or a later tool call; re-run with `--sandbox-network enabled` to serve the host.\n",
+      " \n"
+     ]
+    }
+   },
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Run ls -1 && id -u && touch made.txt."
+   }
+  ],
+  "instructions": {
+   "elided": "same as requests-shared/instructions.txt",
+   "chars": 64435,
+   "sha256": "c58f7e2fd6983764cb12ddc2e275b2bebfe1ec91880fe48689f95c557c62fa4b"
+  },
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": {
+   "elided": "same as requests-shared/tools.json",
+   "chars": 52417,
+   "sha256": "3a7632134a24af6bcd64279a893b0e1a4adaee4fa853a929a98f9d2f3f6ed29a"
+  },
+  "reasoning": {
+   "effort": "high",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:main:01a269f2-542f-7041-ab44-c7097d045b25",
+  "stream": true
+ }
+}

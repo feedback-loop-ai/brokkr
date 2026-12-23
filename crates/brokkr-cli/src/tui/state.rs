@@ -616,7 +616,11 @@ pub(super) fn switch(tui: &mut Tui, index: usize) {
 /// so it never makes the mark pulse.
 pub(super) fn fleet_live(views: &Views) -> bool {
     views.runs.runs.iter().any(|row| {
-        row.status.as_deref() == Some("running") && brokkr_view::need(row, &views.now).is_none()
+        row.status
+            .as_deref()
+            .and_then(brokkr_core::fold::Status::named)
+            == Some(brokkr_core::fold::Status::Running)
+            && brokkr_view::need(row, &views.now).is_none()
     })
 }
 

@@ -193,7 +193,10 @@ fn differs(
         ),
         ("items", turns_cell(facts) == shown(&participant.turns_cell)),
         ("transcript", facts.transcript == participant.transcript),
-        ("outcome", status(facts.outcome) == participant.status),
+        (
+            "outcome",
+            status(facts.outcome) == participant.status.as_str(),
+        ),
         ("carried_from", carried == shown_carried),
         ("started_at", facts.started_at.as_deref() == start),
         (

@@ -249,16 +249,20 @@ fn pg_worktree_enforces_atomic_transitions() {
 }
 
 fn start_seeded_pg(configure: impl FnOnce(&mut crate::test_support::MockDb)) -> MockPgServer {
-    let srv = MockPgServer::start();
-    {
-        let mut db = srv.db.lock().unwrap();
-        for component in ["event_log", "projection", "coordination"] {
-            db.schema_meta
-                .insert(component.into(), crate::schema::CURRENT_SCHEMA_VERSION);
-        }
-        configure(&mut db);
-    }
-    srv
+    MockPgServer::seeded(crate::schema::CURRENT_SCHEMA_VERSION, configure)
+}
+
+pub(crate) fn assert_read_only_without_table(srv: &MockPgServer, omitted_table: &str) {
+    let queries = srv.db.lock().unwrap().queries.clone();
+    let forbidden_from = format!("FROM {omitted_table}");
+    assert!(
+        queries.iter().all(|q| !q.starts_with("CREATE ")
+            && !q.starts_with("DROP ")
+            && !q.starts_with("INSERT ")
+            && !q.starts_with("ALTER ")
+            && !q.contains(&forbidden_from)),
+        "read-only open executed mutating or missing-table SQL: {queries:?}"
+    );
 }
 
 #[test]
@@ -277,15 +281,7 @@ fn pg_read_only_v017_database_without_worktrees_table_succeeds_without_ddl() {
         .unwrap()
         .is_none());
 
-    let queries = srv.db.lock().unwrap().queries.clone();
-    assert!(
-        queries.iter().all(|q| !q.starts_with("CREATE ")
-            && !q.starts_with("DROP ")
-            && !q.starts_with("INSERT ")
-            && !q.starts_with("ALTER ")
-            && !q.contains("FROM brokkr_worktrees")),
-        "read-only open executed mutating or missing-table SQL: {queries:?}"
-    );
+    assert_read_only_without_table(&srv, "brokkr_worktrees");
 }
 
 #[test]
@@ -541,4 +537,27 @@ fn pg_worktree_by_path_finds_legacy_non_canonical_alias_row_and_preserves_remove
         );
         assert_eq!(store.worktree_by_path(&utf8_tree).unwrap(), Some(rec_utf8));
     }
+}
+
+#[test]
+fn worktree_state_check_matches_the_postgres_catalog_and_refuses_a_changed_value() {
+    // pg_get_constraintdef prints casts on text literals, even when the
+    // table was originally created with untyped string constants.
+    let catalog = "CHECK (((state = 'active'::text) OR (state = 'removed'::text)))";
+    let key = (
+        "brokkr_worktrees".into(),
+        "brokkr_worktrees_state_chk".into(),
+    );
+    let srv = start_seeded_pg(|db| {
+        db.override_check_defs.insert(key.clone(), catalog.into());
+    });
+    PgStore::connect_read_only(&srv.config()).unwrap();
+    srv.db
+        .lock()
+        .unwrap()
+        .override_check_defs
+        .insert(key, catalog.replace("removed", "deleted"));
+    assert!(
+        matches!(PgStore::connect_read_only(&srv.config()), Err(crate::PgError::IncompatibleSchema(message)) if message.contains("brokkr_worktrees_state_chk"))
+    );
 }

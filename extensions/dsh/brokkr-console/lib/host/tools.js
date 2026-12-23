@@ -5,6 +5,7 @@
 // Brokkr's own refusal. The definitions are plain objects, because a package
 // outside DSH's tree cannot import `defineTool`, so each tool checks its own
 // arguments before any process starts.
+import { inspectArgv, transcriptArgv } from './brokkr.js'
 import { run } from './runner.js'
 
 /** The most of a readout the model is given; past it the answer says it was cut. */
@@ -103,8 +104,6 @@ export function toolsOf({ config, brokkr }) {
     return { target: { run_id: runId, journal: hearth.journal }, realm: hearth.realm, row }
   }
 
-  const runFlags = (target) => [`--run=${target.run_id}`, ...(target.journal === null ? [] : [`--db=${target.journal}`])]
-
   return [
     tool(
       'brokkr_runs',
@@ -122,12 +121,12 @@ export function toolsOf({ config, brokkr }) {
     ),
     tool(
       'brokkr_inspect',
-      'Read-only. One run as brokkr inspect --json prints it: its rulings with their sequence numbers, seats, timeline, the commands Brokkr would admit and the actions it lacks. Cite rulings by sequence number.',
+      'Read-only. One run as brokkr runs inspect --json prints it: its rulings with their sequence numbers, seats, timeline, the commands Brokkr would admit and the actions it lacks. Cite rulings by sequence number.',
       { properties: { run: prop('The run id'), realm: prop('The realm, when the id is listed in more than one') }, required: ['run'] },
       async (args) => {
         const { run: runId, realm } = argsOf(args, ['run'], ['realm'])
         const { target } = await locate(runId, realm)
-        return { source: `brokkr inspect --run=${runId} --json`, ...(await raw(['inspect', ...runFlags(target), '--json'], 'brokkr inspect')) }
+        return { source: `brokkr runs inspect --run=${runId} --json`, ...(await raw([...inspectArgv(target), '--json'], 'brokkr runs inspect')) }
       },
     ),
     tool(
@@ -141,12 +140,12 @@ export function toolsOf({ config, brokkr }) {
     ),
     tool(
       'brokkr_transcript',
-      'Read-only. One seat’s retained transcript of a run, through Brokkr’s bounded derivation (brokkr transcript --json). Seats are named in brokkr_inspect’s participants.',
+      'Read-only. One seat’s retained transcript of a run, through Brokkr’s bounded derivation (brokkr runs transcript --json). Seats are named in brokkr_inspect’s participants.',
       { properties: { run: prop('The run id'), seat: prop('A participant key or unique label'), realm: prop('The realm, when needed') }, required: ['run', 'seat'] },
       async (args) => {
         const { run: runId, seat, realm } = argsOf(args, ['run', 'seat'], ['realm'])
         const { target } = await locate(runId, realm)
-        return { source: `brokkr transcript --run=${runId} --seat=${seat} --json`, ...(await raw(['transcript', ...runFlags(target), `--seat=${seat}`, '--json'], 'brokkr transcript')) }
+        return { source: `brokkr runs transcript --run=${runId} --seat=${seat} --json`, ...(await raw([...transcriptArgv(target, seat), '--json'], 'brokkr runs transcript')) }
       },
     ),
     tool(

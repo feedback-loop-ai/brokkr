@@ -305,8 +305,8 @@ fn the_first_typed_result_names_its_status_behind_a_fault() {
 
 /// A status of 40 characters, behind a pin of 200, is named whole by every
 /// refusal that names a status, each builder among them, and the
-/// signed-out refusal names `WAITING_FOR_AUTHENTICATION` whole: the status
-/// stands first (L5, M5).
+/// signed-out refusal stays intact behind both a 40-char status and
+/// `WAITING_FOR_AUTHENTICATION`: the status stands first (L5, M5).
 #[test]
 fn every_refusal_that_names_a_status_names_it_whole_before_its_words() {
     let status = "S".repeat(40);
@@ -342,6 +342,9 @@ fn every_refusal_that_names_a_status_names_it_whole_before_its_words() {
         };
         let lead = format!("{token}: agy's result had status {named}; ");
         assert!(words.starts_with(&lead), "{words}");
+        if token == "not_logged_in" {
+            assert_eq!(words, signed_out_words(named));
+        }
     }
     // Each builder that takes what the result showed, called with the long
     // status and pin, the unconfirmed model's among them, which no stream
@@ -362,6 +365,9 @@ fn every_refusal_that_names_a_status_names_it_whole_before_its_words() {
     for (refused, token) in built.iter().zip(tokens) {
         let lead = format!("{token}: agy's result had status {status}; ");
         assert!(refused.words().starts_with(&lead), "{}", refused.words());
+        if token == "not_logged_in" {
+            assert_eq!(refused.words(), signed_out_words(&status));
+        }
     }
 }
 

@@ -2,6 +2,8 @@
 //! models and the rect, and fits by construction.
 
 use super::*;
+use brokkr_core::fold::Status;
+use brokkr_view::NodeState;
 
 /// A node on the rail or in a lane.
 #[derive(Clone, PartialEq, Debug)]
@@ -223,7 +225,7 @@ pub(super) struct Plan {
 
 /// The facts a column placement needs that are not the column itself.
 struct Ink<'a> {
-    status: &'a str,
+    status: Option<Status>,
     node: Option<&'a str>,
     rail_row: usize,
     lane_span: usize,
@@ -306,8 +308,10 @@ fn place_column(
         marks.push(Mark {
             x,
             row: ink.rail_row,
-            class: chosen.map_or(Class::Unknown, |node| class_for_node(&node.state_class)),
-            live: chosen.is_some_and(|node| node.state == "active" && ink.status == "running"),
+            class: chosen.map_or(Class::Unknown, |node| class_for_node(node.state)),
+            live: chosen.is_some_and(|node| {
+                node.state == NodeState::Active && ink.status == Some(Status::Running)
+            }),
             selected: chosen.is_some_and(|node| ink.node == Some(node.key.as_str())),
             label: label.clone(),
         });
@@ -331,8 +335,8 @@ fn place_column(
         lanes.push(Mark {
             x: x + 2,
             row,
-            class: class_for_node(&member.state_class),
-            live: member.state == "active" && ink.status == "running",
+            class: class_for_node(member.state),
+            live: member.state == NodeState::Active && ink.status == Some(Status::Running),
             label: clamp(&member.label, LABEL_MAX),
             selected: ink.node == Some(member.key.as_str()),
         });
@@ -380,7 +384,7 @@ fn build(phase: &Phase, lens: Option<&brokkr_view::Lens>, ink: &Ink) -> Built {
                 x: 0,
                 row: ink.rail_row,
                 class: class_for_phase(phase.current, ink.status),
-                live: phase.current && ink.status == "running",
+                live: phase.current && ink.status == Some(Status::Running),
                 label: String::new(),
                 selected: false,
             });
@@ -460,7 +464,7 @@ fn compressed(phase: &Phase, lens: Option<&brokkr_view::Lens>, ink: &Ink) -> Bui
             x: 0,
             row: ink.rail_row,
             class: class_for_phase(phase.current, ink.status),
-            live: phase.current && ink.status == "running",
+            live: phase.current && ink.status == Some(Status::Running),
             label,
             selected: false,
         }],
@@ -628,7 +632,7 @@ pub(super) fn plan(
         _ => 0,
     };
     let ink = Ink {
-        status: crate::render::running_ink(status),
+        status: Status::named(crate::render::running_ink(status)),
         node,
         rail_row: match mode {
             Mode::Compressed => 0,
@@ -712,7 +716,7 @@ fn lay(
     built: &[Built],
     phases: &[Phase],
     connector: usize,
-    status: &str,
+    status: Option<Status>,
     cursor: Option<&str>,
 ) -> Laid {
     let mut segments: Vec<Seg> = Vec::new();

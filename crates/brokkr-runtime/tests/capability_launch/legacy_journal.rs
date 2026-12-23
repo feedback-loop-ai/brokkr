@@ -57,10 +57,9 @@ const UNRECORDED: [&str; 6] = [
     OBSERVATION_KEY,
 ];
 
-/// The contract this engine's line writes: v8 since decision 0075 ruling
-/// 2 drew it at v7's line, and both keep v6's checkpoint unchanged but
-/// for v8's two open kinds.
-const V8: &str = "contracts/seat-record.v9.schema.json";
+/// The contract this engine's line writes: v10 since decision 0179, which
+/// keeps v6's checkpoint fields and v8's two open kinds.
+const CURRENT: &str = "contracts/seat-record.v10.schema.json";
 
 /// The version the fake harness reports, and the fixture assessment
 /// qualifies against.
@@ -703,7 +702,7 @@ fn fences_the_attribution_group(store: &mut Store, run_id: &str) {
         let want = SeatRecordError {
             seq,
             path: "/".into(),
-            contract: V8,
+            contract: CURRENT,
             settled_member: None,
         };
         assert_eq!(refusal, want, "{checkpoint}");

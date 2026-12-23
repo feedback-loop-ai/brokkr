@@ -251,6 +251,11 @@ impl Judge {
         Ok(Judge::Measured(Box::new(sizing)))
     }
 
+    /// An unmeasured judge that reserves no demand.
+    pub(crate) fn unmeasured() -> Self {
+        Judge::Unmeasured
+    }
+
     /// Whether the pass is measured, so a host file need declare no run
     /// ceiling (ruling 7).
     pub(crate) fn measured(&self) -> bool {
@@ -271,17 +276,47 @@ impl Judge {
         }
     }
 
+    /// Check whether `entry`, of `recipe`, fits the remaining headroom
+    /// without reserving it yet; [`Judge::commit`] applies the returned
+    /// reservation once a start succeeds.
+    pub(crate) fn check(&self, entry: EntryId, recipe: &str) -> Result<Option<Reservation>, Unfit> {
+        match self {
+            Judge::Unmeasured => Ok(None),
+            Judge::Measured(sizing) => sizing.check(entry, recipe).1.map(Some).map_err(Unfit),
+        }
+    }
+
+    /// Reserve a previously checked [`Reservation`] once its start commits.
+    pub(crate) fn commit(&mut self, reservation: Option<Reservation>) {
+        if let (Judge::Measured(sizing), Some(reservation)) = (self, reservation) {
+            sizing.commit(reservation);
+        }
+    }
+
     /// Each journal of the realms map the pass could not read, named once.
-    pub(crate) fn unreadable(self) -> Vec<Unfit> {
+    pub(crate) fn unreadable(&self) -> Vec<Unfit> {
         match self {
             Judge::Unmeasured => Vec::new(),
-            Judge::Measured(sizing) => sizing.unreadable.into_iter().map(Unfit).collect(),
+            Judge::Measured(sizing) => sizing.unreadable.iter().cloned().map(Unfit).collect(),
         }
     }
 }
 
+/// A tentative demand reservation returned by [`Judge::check`] and applied by
+/// [`Judge::commit`] only after a claim succeeds.
+pub(crate) enum Reservation {
+    Known { memory: u64, load: u64 },
+    Unknown { entry: EntryId, recipe: String },
+}
+
 impl Sizing {
     fn judge(&mut self, entry: EntryId, recipe: &str) -> (Option<Sized>, Result<(), Unfit>) {
+        let (sized, checked) = self.check(entry, recipe);
+        let fits = checked.map(|reservation| self.commit(reservation));
+        (Some(sized), fits.map_err(Unfit))
+    }
+
+    fn check(&self, entry: EntryId, recipe: &str) -> (Sized, Result<Reservation, Short>) {
         let sized = self.sized(recipe);
         let fits = match self.pressure {
             MemoryPressure::Normal => self.fits(entry, &sized),
@@ -289,7 +324,21 @@ impl Sizing {
                 Err(Short::Observation(Observation::Pressure(level)))
             }
         };
-        (Some(sized), fits.map_err(Unfit))
+        (sized, fits)
+    }
+
+    fn commit(&mut self, reservation: Reservation) {
+        match reservation {
+            Reservation::Known { memory, load } => {
+                self.reserved.memory_bytes = self.reserved.memory_bytes.saturating_add(memory);
+                self.reserved.load_millicores = self.reserved.load_millicores.saturating_add(load);
+                self.reserved.admitted += 1;
+            }
+            Reservation::Unknown { entry, recipe } => {
+                self.holders.push(Holder::Entry { entry, recipe });
+                self.reserved.admitted += 1;
+            }
+        }
     }
 
     /// A recipe's expected peaks over `phase` and the phases after it, and
@@ -360,8 +409,9 @@ impl Sizing {
         self.running == 0 && self.reserved.admitted == 0 && self.unreadable.is_empty()
     }
 
-    /// Ruling 6, in its order, for `entry` as `sized`; a fit is reserved.
-    fn fits(&mut self, entry: EntryId, sized: &Sized) -> Result<(), Short> {
+    /// Ruling 6, in its order, for `entry` as `sized`; returns the
+    /// reservation to commit when it fits.
+    fn fits(&self, entry: EntryId, sized: &Sized) -> Result<Reservation, Short> {
         if sized.source == Source::Unknown {
             return self.alone(entry, sized);
         }
@@ -399,15 +449,12 @@ impl Sizing {
         {
             return Err(short(false, false));
         }
-        self.reserved.memory_bytes = self.reserved.memory_bytes.saturating_add(memory);
-        self.reserved.load_millicores = self.reserved.load_millicores.saturating_add(load);
-        self.reserved.admitted += 1;
-        Ok(())
+        Ok(Reservation::Known { memory, load })
     }
 
     /// Ruling C: an entry of unknown demand starts only on an idle machine,
     /// and then holds it.
-    fn alone(&mut self, entry: EntryId, sized: &Sized) -> Result<(), Short> {
+    fn alone(&self, entry: EntryId, sized: &Sized) -> Result<Reservation, Short> {
         if !self.idle() {
             return Err(Short::Unknown {
                 recipe: sized.recipe.clone(),
@@ -418,12 +465,10 @@ impl Sizing {
                 },
             });
         }
-        self.holders.push(Holder::Entry {
+        Ok(Reservation::Unknown {
             entry,
             recipe: sized.recipe.clone(),
-        });
-        self.reserved.admitted += 1;
-        Ok(())
+        })
     }
 }
 

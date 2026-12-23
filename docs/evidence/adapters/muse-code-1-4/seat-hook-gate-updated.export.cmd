@@ -1,0 +1,1 @@
+env -i HOME=/var/tmp/probe-muse/homes/seat-hook-gate-updated PATH=/usr/bin:/bin TMPDIR=/var/tmp/probe-muse/homes/seat-hook-gate-updated/tmp LANG=C.UTF-8 muse-bin-1.4.28-R10562.1 export --session 01a26cb1-1a67-74b2-a511-eeb987b4fb15 --out seat-hook-gate-updated.export.json   (cwd /var/tmp/probe-muse/work/seat-hook-gate-updated)

@@ -1,0 +1,1 @@
+{"schema_version": 1, "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "/var/tmp/probe-muse/tools/gate.py /var/tmp/probe-muse/rec/seat-hook-gate.gate.txt ls"}]}]}}

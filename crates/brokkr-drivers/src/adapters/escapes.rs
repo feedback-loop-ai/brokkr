@@ -12,6 +12,12 @@ pub(crate) fn plain_evidence(raw: &[u8], bindings: &[secret::BoundSecret]) -> St
     secret::BoundSecret::mask_ansi_evidence(raw, bindings)
 }
 
+/// `word` as one shell word: single-quoted, each `'` closed, escaped and
+/// reopened.
+pub(crate) fn shell_word(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
 #[cfg(test)]
 const EVIDENCE_CASES: [(&str, &str); 4] = [
     ("bloom\u{1b}[31mpond", "bloom\u{1b}[31mpond"),

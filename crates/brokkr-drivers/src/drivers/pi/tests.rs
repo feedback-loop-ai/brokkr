@@ -34,7 +34,7 @@ impl Replay<'_> {
     fn drive(
         &self,
         (pin, effort): (&str, &str),
-        bindings: &[secret::BoundSecret],
+        bindings: Vec<secret::BoundSecret>,
     ) -> (Result<Invocation, DriverError>, Vec<Value>) {
         self.drive_with_tools((pin, effort), bindings, None)
     }
@@ -42,9 +42,10 @@ impl Replay<'_> {
     fn drive_with_tools(
         &self,
         (pin, effort): (&str, &str),
-        bindings: &[secret::BoundSecret],
+        bindings: Vec<secret::BoundSecret>,
         expected_tools: Option<&[&str]>,
     ) -> (Result<Invocation, DriverError>, Vec<Value>) {
+        let secrets = crate::drivers::secret_mask::AttemptSecrets::new(bindings);
         let dir = tempfile::tempdir().unwrap();
         let launch = executable(
             dir.path(),
@@ -58,12 +59,12 @@ impl Replay<'_> {
             &command,
             "prompt",
             (dir.path().to_str().unwrap(), &[]),
-            bindings,
+            &secrets.current(),
         )
         .unwrap();
         let mut rows = Vec::new();
         let shape = expected_tools.map_or(fold::Shape::Unchecked, fold::Shape::boxed);
-        let mut fold = fold::Fold::new(pin, effort, shape);
+        let mut fold = fold::Fold::new(pin, effort, shape, &secrets);
         let turn = streamed_lines(
             child,
             &mut fold,
@@ -71,7 +72,7 @@ impl Replay<'_> {
             fold::Fold::observed,
         )
         .unwrap();
-        (fold.finish(turn, bindings, || {}), rows)
+        (fold.finish(turn, || {}), rows)
     }
 }
 
@@ -85,6 +86,8 @@ macro_rules! replay {
     };
 }
 
+mod ultra;
+
 fn answer(invocation: &Invocation) -> &str {
     assert_eq!(invocation.exit_code, 0);
     assert_eq!(invocation.refusal, None);
@@ -97,6 +100,22 @@ fn words(invocation: &Invocation) -> &str {
     assert_ne!(invocation.exit_code, 0);
     assert_eq!(invocation.answer, None);
     invocation.refusal.as_ref().unwrap().words()
+}
+
+/// A pi tool pair carries a positive shared turn and only admitted
+/// checkpoint fields: `toolCallId` and `isError` stay on the wire.
+fn assert_tool_pairs(rows: &[Value], tools: &[&str]) {
+    assert_eq!(rows.len(), 2 * tools.len());
+    for (pair, tool) in rows.as_chunks::<2>().0.iter().zip(tools) {
+        assert_eq!(pair[0]["step"], "item-started");
+        assert_eq!(pair[1]["step"], "item-completed");
+        assert_eq!(pair[0]["tool"], *tool);
+        assert_eq!(pair[1]["tool"], *tool);
+        assert_eq!(pair[0]["turn"], pair[1]["turn"]);
+        assert!(pair[0]["turn"].as_u64().is_some_and(|turn| turn >= 1));
+        assert_eq!(pair[0].get("tool_use_id"), None);
+        assert_eq!(pair[1].get("is_error"), None);
+    }
 }
 
 #[test]
@@ -120,7 +139,7 @@ fn recorded_ready_turns_confirm_model_and_effort() {
             "high",
         ),
     ] {
-        let (invocation, rows) = recording.drive((pin, effort), &[]);
+        let (invocation, rows) = recording.drive((pin, effort), Vec::new());
         let invocation = invocation.unwrap();
         assert_eq!(answer(&invocation), "READY");
         assert_eq!(invocation.session_meta["model"], pin);
@@ -130,57 +149,142 @@ fn recorded_ready_turns_confirm_model_and_effort() {
 }
 
 #[test]
-fn tool_turns_preserve_calls_failures_and_the_last_answer() {
-    for (recording, tools, errors, ending) in [
-        (
-            replay!("tools-turn"),
-            &["write", "bash"][..],
-            &[false, false][..],
-            "DONE",
-        ),
+fn tool_turns_preserve_calls_turns_and_the_last_answer() {
+    for (recording, tools, ending) in [
+        (replay!("tools-turn"), &["write", "bash"][..], "DONE"),
         (
             replay!("denied-command-ext-gate"),
-            &["bash", "bash", "bash"],
-            &[false, true, true],
+            &["bash", "bash", "bash"][..],
             "DONE",
+        ),
+        (replay!("comma-allow-list"), &["bash", "bash"][..], "DONE"),
+    ] {
+        let (invocation, rows) = recording.drive((FLASH, "high"), Vec::new());
+        assert!(answer(&invocation.unwrap()).ends_with(ending));
+        assert_tool_pairs(&rows, tools);
+    }
+}
+
+#[test]
+fn tool_events_require_wire_fields_and_valid_tool_names_or_refuse_the_stream() {
+    let session = ready().lines().next().unwrap();
+    let rest = ready().lines().skip(1).collect::<Vec<_>>().join("\n");
+    let start = json!({
+        "type": "tool_execution_start", "toolCallId": "call-1",
+        "toolName": "bash", "args": {}
+    });
+    let end = json!({
+        "type": "tool_execution_end", "toolCallId": "call-1",
+        "toolName": "bash", "isError": false
+    });
+    let without = |mut row: Value, key: &str| {
+        row.as_object_mut().unwrap().remove(key);
+        row
+    };
+    let with_null = |mut row: Value, key: &str| {
+        row[key] = Value::Null;
+        row
+    };
+    let replacing = |mut row: Value, key: &str, value: Value| {
+        row[key] = value;
+        row
+    };
+    let stream_refusal = "stream_unmeasured: pi's stdout did not carry a complete JSONL turn";
+    let complete = format!("{session}\n{start}\n{end}\n{rest}\n");
+    let (invocation, rows) = synthetic(&complete).drive((FLASH, "high"), Vec::new());
+    assert_eq!(answer(&invocation.unwrap()), "READY");
+    assert_eq!(rows.len(), 2);
+    let cases = [
+        (without(start.clone(), "toolCallId"), false),
+        (with_null(start.clone(), "toolCallId"), false),
+        (without(start.clone(), "toolName"), false),
+        (replacing(start.clone(), "toolName", json!("")), false),
+        (replacing(start.clone(), "toolName", json!("-bad")), false),
+        (
+            replacing(start.clone(), "toolName", json!("bad name")),
+            false,
         ),
         (
-            replay!("comma-allow-list"),
-            &["bash", "bash"],
-            &[false, true],
-            "DONE",
+            replacing(start.clone(), "toolName", json!("a".repeat(81))),
+            false,
         ),
-    ] {
-        let (invocation, rows) = recording.drive((FLASH, "high"), &[]);
-        assert!(answer(&invocation.unwrap()).ends_with(ending));
-        assert_eq!(rows.len(), 2 * tools.len());
-        for ((pair, tool), error) in rows.as_chunks::<2>().0.iter().zip(tools).zip(errors) {
-            assert_eq!(pair[0]["step"], "item-started");
-            assert_eq!(pair[1]["step"], "item-completed");
-            assert_eq!(pair[0]["tool"], *tool);
-            assert_eq!(pair[1]["tool"], *tool);
-            assert_eq!(pair[0]["tool_use_id"], pair[1]["tool_use_id"]);
-            assert_eq!(pair[1]["is_error"], *error);
+        (without(end.clone(), "toolCallId"), true),
+        (with_null(end.clone(), "toolCallId"), true),
+        (without(end.clone(), "isError"), true),
+        (with_null(end.clone(), "isError"), true),
+        (without(end.clone(), "toolName"), true),
+        (replacing(end.clone(), "toolName", json!("")), true),
+        (replacing(end.clone(), "toolName", json!("bad name")), true),
+        (
+            replacing(end.clone(), "toolName", json!("a".repeat(81))),
+            true,
+        ),
+    ];
+    for (row, has_start) in cases {
+        let stdout = if has_start {
+            format!("{session}\n{start}\n{row}\n{rest}\n")
+        } else {
+            format!("{session}\n{row}\n{rest}\n")
+        };
+        let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
+        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::Unchecked, &secrets);
+        let mut unsettled = false;
+        for line in stdout.lines() {
+            if matches!(
+                fold.read(line.as_bytes(), &mut |_, _| {}),
+                crate::adapters::stream_turn::Line::Unsettled
+            ) {
+                unsettled = true;
+                break;
+            }
         }
+        assert!(unsettled, "malformed row must unsettle the fold: {row}");
+        assert_eq!(fold.pending_refusal(), Some(&fold::Refusal::Stream));
+        let (invocation, rows) = synthetic(&stdout).drive((FLASH, "high"), Vec::new());
+        match (has_start, invocation) {
+            (false, Ok(invocation)) => assert_eq!(words(&invocation), stream_refusal),
+            (true, Err(DriverError::PiTurn(refusal))) => {
+                assert_eq!(refusal.words(), stream_refusal)
+            }
+            (_, Ok(invocation)) => panic!(
+                "expected late pi refusal, got early refusal {:?}",
+                invocation.refusal
+            ),
+            (_, Err(error)) => panic!("expected early invocation refusal, got {error:?}"),
+        }
+        assert_eq!(rows.len(), usize::from(has_start));
     }
 }
 
 #[test]
 fn summed_tokens_exclude_pi_catalog_costs() {
-    let (invocation, _) = replay!("tools-turn").drive((FLASH, "high"), &[]);
+    let (invocation, _) = replay!("tools-turn").drive((FLASH, "high"), Vec::new());
     let meta = invocation.unwrap().session_meta;
     assert_eq!(meta["num_turns"], 3);
-    assert_eq!(meta["input_tokens"], 2040);
+    // Inclusive input: pi's 2040 uncached input plus 2944 cache-read tokens.
+    assert_eq!(meta["input_tokens"], 2040 + 2944);
     assert_eq!(meta["output_tokens"], 128);
     assert_eq!(meta["cache_read_tokens"], 2944);
-    assert_eq!(meta["cache_write_tokens"], 0);
-    assert_eq!(meta["reasoning_output_tokens"], 0);
+    assert_eq!(meta.get("cache_write_tokens"), None);
+    assert_eq!(meta.get("reasoning_output_tokens"), None);
     assert_eq!(meta.get("total_cost_usd"), None);
     let (invocation, _) = replay!("named-model-token-plan-default-host-team")
-        .drive(("qwen-token-plan/qwen4-max", "low"), &[]);
+        .drive(("qwen-token-plan/qwen4-max", "low"), Vec::new());
     let meta = invocation.unwrap().session_meta;
     assert_eq!(meta["reasoning_output_tokens"], 9);
     assert_eq!(meta.get("total_cost_usd"), None);
+}
+
+#[test]
+fn reasoning_above_output_is_omitted_from_pi_usage() {
+    let stdout = ready()
+        .replace("\"output\":3", "\"output\":19")
+        .replace("\"reasoning\":0", "\"reasoning\":20");
+    let (invocation, _) = synthetic(&stdout).drive((FLASH, "high"), Vec::new());
+    let invocation = invocation.unwrap();
+    assert_eq!(answer(&invocation), "READY");
+    assert_eq!(invocation.session_meta["output_tokens"], 19);
+    assert_eq!(invocation.session_meta.get("reasoning_output_tokens"), None);
 }
 
 #[test]
@@ -199,7 +303,7 @@ fn exit_zero_provider_errors_are_refused_with_the_provider_message() {
         ),
     ] {
         assert_eq!(recording.exit.trim(), "0");
-        let (invocation, _) = recording.drive((pin, "high"), &[]);
+        let (invocation, _) = recording.drive((pin, "high"), Vec::new());
         let invocation = invocation.unwrap();
         assert!(words(&invocation).starts_with("api_error: pi refused the turn: "));
         assert!(
@@ -213,7 +317,7 @@ fn exit_zero_provider_errors_are_refused_with_the_provider_message() {
 #[test]
 fn model_and_effort_substitution_are_refused() {
     let (invocation, _) =
-        replay!("tool-less-turn").drive(("deepseek/deepseek-v4-pro", "high"), &[]);
+        replay!("tool-less-turn").drive(("deepseek/deepseek-v4-pro", "high"), Vec::new());
     assert_eq!(words(&invocation.unwrap()), "model_substituted: the seat pinned 'deepseek/deepseek-v4-pro' and pi served 'deepseek/deepseek-flash'");
     for (recording, pin, asked, served) in [
         (
@@ -224,7 +328,7 @@ fn model_and_effort_substitution_are_refused() {
         ),
         (replay!("thinking-xhigh-flash"), FLASH, "xhigh", "max"),
     ] {
-        let (invocation, _) = recording.drive((pin, asked), &[]);
+        let (invocation, _) = recording.drive((pin, asked), Vec::new());
         assert_eq!(
             words(&invocation.unwrap()),
             format!("effort_substituted: the seat requested '{asked}' and pi served '{served}'")
@@ -262,7 +366,7 @@ fn stderr_refusals_use_fixed_masked_words() {
             stderr: &stderr,
             ..recording
         };
-        let (invocation, _) = input.drive((pin, "high"), &[binding]);
+        let (invocation, _) = input.drive((pin, "high"), vec![binding]);
         let invocation = invocation.unwrap();
         assert_eq!(words(&invocation), expected);
         assert!(invocation.stderr.contains("[secret:PI_TEST]"));
@@ -289,11 +393,11 @@ fn aborted_malformed_or_unconfirmed_streams_never_answer() {
         (ready().lines().next().unwrap().to_owned(), "stream_unmeasured: pi's stdout did not carry a complete JSONL turn"),
     ] {
         let binding = crate::adapters::tests::binding("PI_TEST", "private-abort-reason");
-        let (invocation, _) = synthetic(&stdout).drive((FLASH, "high"), &[binding]);
+        let (invocation, _) = synthetic(&stdout).drive((FLASH, "high"), vec![binding]);
         assert_eq!(words(&invocation.unwrap()), expected);
     }
     let duplicate = format!("{}\n{}", ready().lines().next().unwrap(), ready());
-    let (invocation, _) = synthetic(&duplicate).drive((FLASH, "high"), &[]);
+    let (invocation, _) = synthetic(&duplicate).drive((FLASH, "high"), Vec::new());
     assert_eq!(
         words(&invocation.unwrap()),
         "stream_unmeasured: pi's stdout did not carry a complete JSONL turn"
@@ -302,11 +406,11 @@ fn aborted_malformed_or_unconfirmed_streams_never_answer() {
         exit: "3",
         ..synthetic(ready())
     };
-    let (invocation, _) = non_zero.drive((FLASH, "high"), &[]);
+    let (invocation, _) = non_zero.drive((FLASH, "high"), Vec::new());
     assert_eq!(words(&invocation.unwrap()), "launch_refused: pi exited 3");
 
     let ready_without_answer = ready().replace("\"READY\"", "\"\"");
-    let (invocation, _) = synthetic(&ready_without_answer).drive((FLASH, "high"), &[]);
+    let (invocation, _) = synthetic(&ready_without_answer).drive((FLASH, "high"), Vec::new());
     assert_eq!(
         words(&invocation.unwrap()),
         "answer_missing: pi completed no assistant answer"
@@ -316,7 +420,7 @@ fn aborted_malformed_or_unconfirmed_streams_never_answer() {
         "{\"type\":\"agent_start\"}",
         "{\"type\":\"future-informational-event\"}",
     );
-    let (invocation, _) = synthetic(&unknown).drive((FLASH, "high"), &[]);
+    let (invocation, _) = synthetic(&unknown).drive((FLASH, "high"), Vec::new());
     assert_eq!(answer(&invocation.unwrap()), "READY");
 }
 
@@ -332,10 +436,10 @@ fn only_boxed_turns_require_system_tool_declarations_to_decode() {
             "{header}\n{{\"type\":\"message_end\",\"message\":{{\"role\":\"system\",{declaration}}}}}\n{turn}"
         );
         let replay = synthetic(&stdout);
-        let (unboxed, _) = replay.drive((FLASH, "high"), &[]);
+        let (unboxed, _) = replay.drive((FLASH, "high"), Vec::new());
         assert_eq!(answer(&unboxed.unwrap()), "READY");
         let (boxed, rows) =
-            replay.drive_with_tools((FLASH, "high"), &[], Some(&[SENTINEL_WORKSPACE]));
+            replay.drive_with_tools((FLASH, "high"), Vec::new(), Some(&[SENTINEL_WORKSPACE]));
         assert_eq!(
             words(&boxed.unwrap()),
             "stream_unmeasured: pi's stdout did not carry a complete JSONL turn"
@@ -355,7 +459,7 @@ fn a_refusal_after_tool_work_supersedes_delivered_work() {
         "{head}{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\"{}",
         end.replace("\"stopReason\":\"stop\"", "\"stopReason\":\"error\"")
     );
-    let (result, rows) = synthetic(&stdout).drive((FLASH, "high"), &[]);
+    let (result, rows) = synthetic(&stdout).drive((FLASH, "high"), Vec::new());
     assert_eq!(rows.len(), 4);
     assert!(
         matches!(result, Err(DriverError::PiTurn(refusal)) if refusal.words() == "api_error: pi refused the turn: provider error")
@@ -576,11 +680,12 @@ fn incomplete_pipes_or_a_failed_prompt_cannot_answer() {
             unread,
             captured: CapturedStderr::for_test(end),
         };
-        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::Unchecked);
+        let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
+        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::Unchecked, &secrets);
         for line in ready().lines() {
             fold.read(line.as_bytes(), &mut |_, _| {});
         }
-        let invocation = fold.finish(turn, &[], || {}).unwrap();
+        let invocation = fold.finish(turn, || {}).unwrap();
         assert_eq!(words(&invocation), reason);
     }
 
@@ -1039,8 +1144,8 @@ fn assert_rejoin_inputs(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
     let bound = [crate::adapters::tests::binding("PI_TEST", RESUME_ID)];
     let (masked, _) = fake.drive(
         &LaunchContext {
-            bindings: &bound,
-            ..*ctx
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(bound.into()),
+            ..ctx.clone()
         },
         "",
     );
@@ -1053,7 +1158,7 @@ fn assert_rejoin_inputs(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
     assert_plan_decline(
         &LaunchContext {
             input: &bad,
-            ..*ctx
+            ..ctx.clone()
         },
         "unverified-harness",
     );
@@ -1080,7 +1185,7 @@ fn assert_rejoin_inputs(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
             &LaunchContext {
                 session,
                 input: &bad,
-                ..*ctx
+                ..ctx.clone()
             },
             "instance-changed",
         );
@@ -1089,7 +1194,7 @@ fn assert_rejoin_inputs(fake: &SessionReplay, ctx: &LaunchContext<'_>) {
     assert_plan_decline(
         &LaunchContext {
             input: &bad,
-            ..*ctx
+            ..ctx.clone()
         },
         "instance-changed",
     );
@@ -1158,7 +1263,7 @@ fn pi_declines_unavailable_restrictions_and_unmeasured_gate_inputs() {
         let (result, rows) = fake.drive(
             &LaunchContext {
                 input: &input,
-                ..ctx
+                ..ctx.clone()
             },
             RESUME_ID,
         );
@@ -1197,8 +1302,8 @@ fn pi_declines_even_when_the_cold_stream_fails_or_refuses_before_publication() {
     )];
     let (masked, rows) = fake.drive(
         &LaunchContext {
-            bindings: &bindings,
-            ..ctx
+            secrets: crate::drivers::secret_mask::AttemptSecrets::new(bindings.into()),
+            ..ctx.clone()
         },
         RESUME_ID,
     );
@@ -1378,15 +1483,7 @@ fn assert_pi_locator_grammar() {
 }
 
 pub(super) fn keyed_pi_home(temp: &Path) -> std::path::PathBuf {
-    use brokkr_hands::hands::{Keyed, SEAT_SCRATCH};
-
-    let root = temp.canonicalize().unwrap();
-    let keyed = Keyed::of(&root, &root.join("workspace/.forge"));
-    keyed
-        .path()
-        .join(SEAT_SCRATCH)
-        .join(uuid::Uuid::from_u128(1).to_string())
-        .join("kept-pi-test")
+    crate::drivers::tests::helpers::keyed_seat_home(temp, "kept-pi-test")
 }
 
 #[test]
@@ -1519,11 +1616,14 @@ fn an_unqualified_cold_visit_keeps_only_the_declared_unmasked_transcript() {
     let mut fake = SessionReplay::recorded_cold();
     let argv = SeatArgv::parse_for(AdapterKind::Pi, &fake.argv);
     assert_unqualified_inputs(&fake, &argv);
-    let masked = crate::adapters::tests::binding("PI_TEST", "recorded_");
-    let with_bindings = [masked];
+    let with_bindings =
+        crate::drivers::secret_mask::AttemptSecrets::new(vec![crate::adapters::tests::binding(
+            "PI_TEST",
+            "recorded_",
+        )]);
     let (qualified, _) = fake.drive(
         &LaunchContext {
-            bindings: &with_bindings,
+            secrets: with_bindings.clone(),
             ..fake.context(&argv, None)
         },
         RESUME_ID,
@@ -1561,7 +1661,7 @@ fn an_unqualified_cold_visit_keeps_only_the_declared_unmasked_transcript() {
     );
     let (only_transcript, _) = fake.drive(
         &LaunchContext {
-            bindings: &with_bindings,
+            secrets: with_bindings,
             ..ctx
         },
         RESUME_ID,
@@ -1598,7 +1698,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
         let unqualified = plan_with(
             &LaunchContext {
                 input: &input,
-                ..ctx
+                ..ctx.clone()
             },
             false,
             || RESUME_ID.into(),
@@ -1613,7 +1713,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
     let wrong_version = plan_with(
         &LaunchContext {
             input: &input,
-            ..ctx
+            ..ctx.clone()
         },
         false,
         || RESUME_ID.into(),
@@ -1626,7 +1726,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
         PiDriver.plan_launch(
             &LaunchContext {
                 input: &input,
-                ..ctx
+                ..ctx.clone()
             },
             false
         ),
@@ -1637,7 +1737,7 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
         PiDriver.plan_launch(
             &LaunchContext {
                 input: &input,
-                ..ctx
+                ..ctx.clone()
             },
             false
         ),
@@ -1769,16 +1869,9 @@ fn boxed_pi_refuses_a_confirmed_unboxed_root_before_staging() {
 const SENTINEL_WORKSPACE: &str = "mcp__engine_hands__workspace_exec";
 const SENTINEL_PING: &str = "mcp__engine_hands__engine_ping";
 
-fn assert_boxed_calls(rows: &[Value], errors: &[bool]) {
-    assert_eq!(rows.len(), 2 * errors.len());
-    for (pair, error) in rows.as_chunks::<2>().0.iter().zip(errors) {
-        assert_eq!(pair[0]["step"], "item-started");
-        assert_eq!(pair[1]["step"], "item-completed");
-        assert_eq!(pair[0]["tool"], SENTINEL_WORKSPACE);
-        assert_eq!(pair[1]["tool"], SENTINEL_WORKSPACE);
-        assert_eq!(pair[0]["tool_use_id"], pair[1]["tool_use_id"]);
-        assert_eq!(pair[1]["is_error"], *error);
-    }
+fn assert_boxed_calls(rows: &[Value], calls: usize) {
+    let tools = vec![SENTINEL_WORKSPACE; calls];
+    assert_tool_pairs(rows, &tools);
 }
 
 #[test]
@@ -1809,9 +1902,9 @@ fn recorded_boxed_turns_fold_the_declared_mcp_calls() {
             1,
         ),
     ] {
-        let (invocation, rows) = replay.drive_with_tools((model, effort), &[], Some(tools));
+        let (invocation, rows) = replay.drive_with_tools((model, effort), Vec::new(), Some(tools));
         assert_eq!(answer(&invocation.unwrap()), text);
-        assert_boxed_calls(&rows, &vec![false; count]);
+        assert_boxed_calls(&rows, count);
     }
 }
 
@@ -1836,7 +1929,7 @@ fn boxed_turns_refuse_missing_or_extra_declared_tools_before_work() {
     ] {
         let (invocation, rows) = Replay { stdout, ..replay }.drive_with_tools(
             (FLASH, "off"),
-            &[],
+            Vec::new(),
             Some(&["mcp__brokkr__workspace"]),
         );
         assert_eq!(
@@ -1851,11 +1944,11 @@ fn boxed_turns_refuse_missing_or_extra_declared_tools_before_work() {
 fn a_boxed_server_that_dies_mid_call_reports_the_error_and_keeps_the_answer() {
     let (invocation, rows) = replay!("l3-server-dies-mid-call").drive_with_tools(
         (FLASH, "off"),
-        &[],
+        Vec::new(),
         Some(&["mcp__engine_hands__enginedie_ping", SENTINEL_WORKSPACE]),
     );
     assert_eq!(answer(&invocation.unwrap()), "MCP connection closed");
-    assert_boxed_calls(&rows, &[true]);
+    assert_boxed_calls(&rows, 1);
 }
 
 #[test]
@@ -1916,41 +2009,59 @@ fn pi_declines_a_measured_offer_without_a_kept_home() {
 }
 
 #[test]
-fn boxed_pi_refuses_an_undeclared_tool_start_after_confirmation() {
+fn boxed_pi_refuses_undeclared_tool_events_after_confirmation() {
     let replay = replay!("iso-20-l3-engine-mcp-proxy");
-    let start = replay
-        .stdout
-        .lines()
-        .find(|line| line.contains(r#""type":"tool_execution_start""#))
-        .unwrap();
-    let forged = start.replace(
-        &format!(r#""toolName":"{SENTINEL_WORKSPACE}""#),
-        r#""toolName":"bash""#,
-    );
-    let stdout = replay.stdout.replacen(start, &forged, 1);
-    assert_ne!(stdout, replay.stdout);
-    let (invocation, rows) = Replay {
-        stdout: &stdout,
-        ..replay
+    let (stderr, exit) = (replay.stderr, replay.exit);
+    for (event, action, expected_rows) in [
+        ("tool_execution_start", "started", 0),
+        ("tool_execution_end", "completed", 1),
+    ] {
+        let line = replay
+            .stdout
+            .lines()
+            .find(|line| line.contains(&format!(r#""type":"{event}""#)))
+            .unwrap();
+        let forged = line.replace(
+            &format!(r#""toolName":"{SENTINEL_WORKSPACE}""#),
+            r#""toolName":"bash""#,
+        );
+        assert_ne!(forged, line);
+        let stdout = replay.stdout.replacen(line, &forged, 1);
+        let (invocation, rows) = Replay {
+            stdout: &stdout,
+            stderr,
+            exit,
+        }
+        .drive_with_tools(
+            (FLASH, "off"),
+            Vec::new(),
+            Some(&[SENTINEL_PING, SENTINEL_WORKSPACE]),
+        );
+        let expected = format!(
+            "hands_unconfirmed: pi {action} tool 'bash', expected [{SENTINEL_PING}, {SENTINEL_WORKSPACE}]"
+        );
+        match (expected_rows, invocation) {
+            (0, Ok(invocation)) => assert_eq!(words(&invocation), expected),
+            (1, Err(DriverError::PiTurn(refusal))) => assert_eq!(refusal.words(), expected),
+            (_, Ok(invocation)) => panic!(
+                "expected late pi refusal, got early refusal {:?}",
+                invocation.refusal
+            ),
+            (_, Err(error)) => panic!("expected early invocation refusal, got {error:?}"),
+        }
+        assert_eq!(rows.len(), expected_rows);
     }
-    .drive_with_tools(
-        (FLASH, "off"),
-        &[],
-        Some(&[SENTINEL_PING, SENTINEL_WORKSPACE]),
-    );
-    assert_eq!(
-        words(&invocation.unwrap()),
-        format!("hands_unconfirmed: pi started tool 'bash', expected [{SENTINEL_PING}, {SENTINEL_WORKSPACE}]")
-    );
-    assert_eq!(rows.len(), 0);
 }
 
 #[test]
 fn settled_boxed_pi_refuses_before_any_tool_declaration() {
     let line = ready().lines().next().unwrap();
     let stdout = format!("{line}\n{{\"type\":\"agent_settled\",\"aborted\":false}}\n");
-    let (result, rows) =
-        synthetic(&stdout).drive_with_tools((FLASH, "high"), &[], Some(&[SENTINEL_WORKSPACE]));
+    let (result, rows) = synthetic(&stdout).drive_with_tools(
+        (FLASH, "high"),
+        Vec::new(),
+        Some(&[SENTINEL_WORKSPACE]),
+    );
     assert_eq!(
         words(&result.unwrap()),
         format!("hands_unconfirmed: pi declared tools [], expected [{SENTINEL_WORKSPACE}]")

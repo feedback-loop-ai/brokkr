@@ -1,0 +1,133 @@
+{
+  "provider": "grok",
+  "binary": "grok",
+  "trust_tier": "untrusted",
+  "egress": "uncontracted",
+  "harness_auth": {
+    "names": [],
+    "measured": "docs/evidence/adapters/grok-build-1-0.md, Host and versions: “each lab HOME holds .grok/auth.json as a symlink to the operator’s file”; “the first turn in an empty HOME signed in, fetched the model list and answered (l1-cold-toolless)”."
+  },
+  "hint": "Sign in to Grok Build on the host. Brokkr links ~/.grok/auth.json. It does not pass GROK_CODE_XAI_API_KEY and checks effort at launch only. docs/evidence/adapters/grok-build-1-0.md, Facts: “it is not in the stream’s usage nor in usage.json” refers to the observed grok-4.6-build side call during title generation. Turn accounting omits it.",
+  "driver": [
+    "{brokkr}",
+    "driver",
+    "grok",
+    "--"
+  ],
+  "models": {
+    "grok-47": {
+      "id": "grok-4.7",
+      "tier": "provisional"
+    },
+    "grok-47-fast": {
+      "id": "grok-4.7-build-fast",
+      "tier": "provisional"
+    },
+    "grok-46": {
+      "id": "grok-4.6",
+      "tier": "provisional"
+    },
+    "grok-45": {
+      "id": "grok-4.5",
+      "tier": "provisional"
+    }
+  },
+  "judges": [],
+  "model_flag": "-m",
+  "efforts": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+  ],
+  "effort_flag": "--reasoning-effort",
+  "tool_permissions": {
+    "flag": "--allow-bash",
+    "separator": ",",
+    "names": {
+      "cargo": "cargo",
+      "git": "git",
+      "ls": "ls",
+      "mkdir": "mkdir",
+      "node": "node",
+      "npm": "npm",
+      "npx": "npx",
+      "rg": "rg",
+      "gh-pr-view": "gh pr view",
+      "gh-run-view": "gh run view"
+    }
+  },
+  "mcp": {
+    "carriage": {
+      "unsupported": "docs/evidence/adapters/grok-build-1-0.md, MCP isolation (SI2): “the engine’s server goes in an agent file passed with --agent on every turn”; the level 1 seat uses the fresh HOME without that agent file."
+    },
+    "shapes": [
+      {
+        "invocation": "cold",
+        "hands": "none",
+        "measured_on": {
+          "harness": "grok",
+          "binary": "grok",
+          "version": "1.0.106",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/grok-build-1-0.md, MCP isolation (SI2): iso-04-engine-home-cold started “none”; “the engine must own HOME (or GROK_HOME)” and “Project scope (.grok/config.toml, .mcp.json, .cursor/mcp.json) loads only in a trusted folder”."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Sandbox: “off (default)”. The level 1 seat is unboxed."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Sandbox: “strict reads only the cwd, system paths and $HOME/.grok”. The level 1 turn uses the unboxed shape."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Level 3: “Tool shells are started in a new session (setsid)”. Process read confinement is unmeasured for the level 1 turn."
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "none",
+        "measured_on": {
+          "harness": "grok",
+          "binary": "grok",
+          "version": "1.0.106",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/grok-build-1-0.md, MCP isolation (SI2): “HOME scope ... is loaded in every headless turn and has no switch” and “Project scope ... loads only in a trusted folder”. A replacement uses the same fresh HOME as iso-04-engine-home-cold and omits the trust flag."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Level 1, l1-sandbox-workspace: “write in cwd ok; write to $HOME/outside.txt ‘Permission denied’”. The measured sandbox shape is outside the unboxed seat."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: “/etc/grok/managed_config.toml, a signed or unsigned requirements.toml”. The unboxed seat makes no store reach claim."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: “Background shells and the 10-minute background wait of a headless run.” The replacement makes no process reach claim."
+        }
+      }
+    ]
+  },
+  "native_capabilities": {
+    "known": {}
+  },
+  "hands": {
+    "unsupported": "docs/evidence/adapters/grok-build-1-0.md, Sandbox: “under strict the process cannot read the credential’s link target outside the lab HOME”. This adapter serves the unboxed level 1 seat."
+  },
+  "resume": {
+    "print-work-site": {
+      "status": "unsupported",
+      "identity": {
+        "unknown": "docs/evidence/adapters/grok-build-1-0.md, “The level 1 seat shape, measured by the controller”: the level 1 seat uses “a fresh HOME holding only a link to the account credential” before staging its hook."
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "not applicable"
+      ],
+      "hands": "none",
+      "reason": "The level 1 driver ends the lifetime of the private HOME with the turn. docs/evidence/adapters/grok-build-1-0.md, Level 2: “one directory per session, $HOME/.grok/sessions/<url-encoded cwd>/<session id>/”."
+    }
+  }
+}

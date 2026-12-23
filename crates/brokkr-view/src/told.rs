@@ -158,7 +158,7 @@ fn latest_session(part: &Build) -> Option<SessionState> {
     let mut by_id: BTreeMap<&str, Vec<&AttemptKey>> = BTreeMap::new();
     for rec in &part.checkpoints {
         let step = rec.checkpoint.get("step").and_then(Value::as_str);
-        if step.is_some_and(|step| step.ends_with("-session-finished")) {
+        if meter::is_finishing_step(step) {
             if let (_, Some(attempt_id), _) = &rec.attempt {
                 let keys = by_id.entry(attempt_id.as_str()).or_default();
                 for old in keys.drain(..).filter(|old| *old != &rec.attempt) {
@@ -235,7 +235,7 @@ fn session_usage(part: &Build) -> Option<TokenUsage> {
         let index = group.meters.len();
         group.meters.push(Meter::of(&rec.checkpoint));
         let step = rec.checkpoint.get("step").and_then(Value::as_str);
-        if !step.is_some_and(|step| step.ends_with("-session-finished")) {
+        if !meter::is_finishing_step(step) {
             continue;
         }
         group.session = Some(index);

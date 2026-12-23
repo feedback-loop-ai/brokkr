@@ -1,0 +1,41 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "unified diff against requests-shared/system-prompt.txt (patch it to get this text)",
+    "chars": 6735,
+    "sha256": "4bccd47ae18a91d431ec694780ecdd4d47bb5d5ad5c7f4a9aa973b1610fd0d62",
+    "diff": [
+     "--- requests-shared/system-prompt.txt\n",
+     "+++ this text\n",
+     "@@ -109,5 +109,5 @@\n",
+     " <env>\n",
+     "-  Working directory: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Workspace root folder: /var/tmp/probe-opencode2/work/cap\n",
+     "-  Is directory a git repo: no\n",
+     "+  Working directory: /var/tmp/probe-opencode2/work/cfg\n",
+     "+  Workspace root folder: /var/tmp/probe-opencode2/work/cfg\n",
+     "+  Is directory a git repo: yes\n",
+     "   Platform: linux\n"
+    ]
+   }
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

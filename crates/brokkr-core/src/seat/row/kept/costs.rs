@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{entries, kept};
-use crate::seat::costs::{Cost, EffectAccounting, ModelFold, ModelUsage, Usage};
+use super::{both, entries, kept};
+use crate::seat::costs::{Billing, Context, Cost, EffectAccounting, ModelFold, ModelUsage, Usage};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +24,8 @@ struct KeptModelUsage {
     reasoning_output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cost_bits: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credits_bits: Option<u64>,
 }
 
 impl KeptModelUsage {
@@ -35,22 +37,13 @@ impl KeptModelUsage {
             cache_write_tokens: usage.cache_write_tokens,
             reasoning_output_tokens: usage.reasoning_output_tokens,
             cost_bits: usage.cost_usd.map(|c| c.0.to_bits()),
+            credits_bits: usage.credits.map(|c| c.0.to_bits()),
         }
     }
 
     fn into_usage(self) -> Option<ModelUsage> {
-        let cost_usd = match self.cost_bits {
-            None => None,
-            Some(bits) => {
-                let value = f64::from_bits(bits);
-                // Summed per-model costs can overflow finite `f64` to `+inf`
-                // (just like `spent` and `costs_cost`), never to `NaN` or `< 0.0`.
-                if value.is_nan() || value < 0.0 {
-                    return None;
-                }
-                Some(Cost(value))
-            }
-        };
+        let cost_usd = summed(self.cost_bits, |cost| cost >= 0.0)?;
+        let credits = summed(self.credits_bits, |credits| credits > 0.0)?;
         let usage = ModelUsage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
@@ -58,10 +51,21 @@ impl KeptModelUsage {
             cache_write_tokens: self.cache_write_tokens,
             reasoning_output_tokens: self.reasoning_output_tokens,
             cost_usd,
+            credits,
             #[cfg(test)]
             clones: Default::default(),
         };
         (!usage.is_empty()).then_some(usage)
+    }
+}
+
+/// A summed figure by its bits, or `None` where `admits` refuses it. A sum
+/// can overflow finite `f64` to `+inf` (just like `spent` and `costs_cost`),
+/// never to `NaN`, which no comparison admits.
+fn summed(bits: Option<u64>, admits: fn(f64) -> bool) -> Option<Option<Cost>> {
+    match bits.map(f64::from_bits) {
+        Some(figure) if !admits(figure) => None,
+        figure => Some(figure.map(Cost)),
     }
 }
 
@@ -98,23 +102,54 @@ fn set(text: Option<String>) -> Option<BTreeSet<String>> {
     (kept(set.iter().map(String::as_str)) == text).then_some(set)
 }
 
+/// What a harness that bills in credits reported, as its columns hold it:
+/// the credits' bits, the billed requests, and the context ratio's seq and
+/// bits.
+pub(super) type Billed = [Option<u64>; 4];
+
+/// The billing columns' values, [`super::Put::costs`]' last four.
+pub(super) fn kept_billing(costs: &EffectAccounting) -> Billed {
+    let bits = |figure: Cost| figure.0.to_bits();
+    [
+        costs.billing.credits.map(bits),
+        costs.billing.billed_requests,
+        costs.context.map(|(seq, _)| seq),
+        costs.context.map(|(_, ratio)| bits(ratio)),
+    ]
+}
+
+/// Read [`kept_billing`]'s columns back: each amount above zero, and a
+/// ratio only beside the seq that stated it.
+fn billing([credits, billed_requests, seq, ratio]: Billed) -> Option<(Billing, Context)> {
+    let positive = |figure| figure > 0.0;
+    let billing = Billing {
+        credits: summed(credits, positive)?,
+        billed_requests,
+    };
+    Some((billing, both(seq, summed(ratio, positive)?)?))
+}
+
 /// The accounting its columns hold, [`super::Take::costs`]' read: its counts
-/// and cost, its sets' columns, its counters, and its per-model breakdown.
+/// and cost, its sets' columns, its counters, its per-model breakdown and
+/// its billing.
 pub(super) fn accounting(
     counted: Option<((u64, u64), f64)>,
     sets: [Option<String>; 3],
     usages: [Usage; 2],
     model_usage: Option<String>,
+    billed: Billed,
 ) -> Option<Option<EffectAccounting>> {
     let Some(((attempts, turns), cost)) = counted else {
         let none = [None, None, None];
         return (sets == none
             && usages == [Usage::default(), Usage::default()]
-            && model_usage.is_none())
-        .then_some(None);
+            && model_usage.is_none()
+            && billed == [None; 4])
+            .then_some(None);
     };
     let [models, efforts, boundaries] = sets;
     let [turns_usage, finishing_usage] = usages;
+    let (billing, context) = billing(billed)?;
     Some(Some(EffectAccounting {
         attempts,
         turns,
@@ -125,5 +160,7 @@ pub(super) fn accounting(
         turns_usage,
         finishing_usage,
         model_usage: ModelFold::from_kept(parse_model_usage(model_usage)?),
+        billing,
+        context,
     }))
 }

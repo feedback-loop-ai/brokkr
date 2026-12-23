@@ -683,8 +683,8 @@ fn effect_lifts_bound(
     effect_id: &str,
 ) -> Result<EffectLifts, StoreError> {
     match queue_stored(target.conn())? {
-        Some(Stored::V8) => {
-            judge_schema_bound(target, Stored::V8)?;
+        Some(stored @ (Stored::V8 | Stored::V9)) => {
+            judge_schema_bound(target, stored)?;
             judge_lift_constraints(target.conn(), !target.is_journal())?;
             let probes = decode_probes_bound(target)?;
             let answered = answered_grants(
@@ -748,7 +748,7 @@ pub(crate) fn effect_lifts_coordination(
 /// Read the highest `seq` of `provider_lifts` over a raw SQLite connection.
 pub(crate) fn lift_high_water_conn(conn: &Connection) -> Result<i64, StoreError> {
     match queue_stored(conn)? {
-        Some(Stored::V8) => {
+        Some(Stored::V8 | Stored::V9) => {
             let query = "SELECT COALESCE(MAX(seq), 0) FROM provider_lifts";
             Ok(conn.query_row(query, [], |row| row.get(0))?)
         }

@@ -233,7 +233,7 @@ fn journal_end_to_end_over_sqlite_references() {
     let dir = tempdir().unwrap();
     let store = Store::open(&dir.path().join("primary.db")).unwrap();
     let ports = SqlitePorts::new(&store);
-    let journal = Journal::new(&ports, &ports, &ports);
+    let journal = Journal::new(&ports, &ports, &ports).unwrap();
 
     let manifest = sample_manifest("e2e-sqlite");
     journal.create_run("e2e-1", &manifest).unwrap();
@@ -299,7 +299,7 @@ fn journal_end_to_end_over_sqlite_references() {
 
     let replica = Store::open(&dir.path().join("replica.db")).unwrap();
     let replica_ports = SqlitePorts::new(&replica);
-    let replica_journal = Journal::new(&replica_ports, &replica_ports, &replica_ports);
+    let replica_journal = Journal::new(&replica_ports, &replica_ports, &replica_ports).unwrap();
     assert_eq!(
         replica_journal
             .import_ndjson("e2e-1", &manifest, &ndjson)
@@ -589,6 +589,14 @@ fn colocated_apply_envelopes_verifies_local_stream_and_heals_projections() {
     assert_eq!(status.as_deref(), Some("completed"));
     assert_eq!(head_hash.as_deref(), Some(completed.event_hash.as_str()));
 
+    // Explicit null manifest refuses as InvalidManifest(NotAnObject) on co-located SQLite ports.
+    assert!(matches!(
+        ports.apply_envelopes("ca-1", Some(&serde_json::Value::Null), &[]),
+        Err(StoreError::InvalidManifest {
+            ref run_id,
+            reason: crate::ManifestRefusal::NotAnObject,
+        }) if run_id == "ca-1"
+    ));
     // Divergent manifest or batch still refuses after fold; terminal fence stays intact.
     assert!(matches!(
         ports.apply_envelopes("ca-1", Some(&sample_manifest("other")), &[]),

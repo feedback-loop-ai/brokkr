@@ -1,4 +1,5 @@
 use super::claude_fold::Source::Claude;
+use super::codex_fold::ColdUsage;
 use super::dsh_native::{owned_dsh_root, OwnedDshTargetError};
 use super::raw_fold_tests::claude_refusal;
 use super::start::{run_seat_unread as run_seat, run_seat_with};
@@ -86,11 +87,20 @@ pub(super) fn fold_codex_into(
     meta: &mut Map<String, Value>,
     transcript: &mut Transcript,
     echo: &mut CodexThreadEcho<'_>,
+    cold_usage: &mut ColdUsage,
     emitted: &mut Vec<Value>,
 ) -> Option<PreSessionRefusal> {
-    fold_codex_row(row, turn, meta, transcript, echo, &mut |value| {
-        emitted.push(value.row.clone());
-    })
+    fold_codex_row(
+        row,
+        turn,
+        meta,
+        transcript,
+        echo,
+        cold_usage,
+        &mut |value| {
+            emitted.push(value.row.clone());
+        },
+    )
     .refusal
 }
 
@@ -106,6 +116,7 @@ pub(super) struct CodexFold {
     pub(super) turn: u64,
     pub(super) meta: Map<String, Value>,
     pub(super) transcript: Transcript,
+    cold_usage: ColdUsage,
     pub(super) emitted: Vec<Value>,
 }
 
@@ -115,6 +126,7 @@ impl CodexFold {
             turn: 0,
             meta: Map::new(),
             transcript: Transcript::resolve(TranscriptKind::CodexThread).unwrap(),
+            cold_usage: ColdUsage::default(),
             emitted: Vec::new(),
         }
     }
@@ -127,6 +139,7 @@ impl CodexFold {
             &mut self.meta,
             &mut self.transcript,
             echo,
+            &mut self.cold_usage,
             &mut self.emitted,
         );
     }
@@ -164,17 +177,16 @@ pub(super) fn invoke_case(
     bindings: &[secret::BoundSecret],
     emit: &mut impl FnMut(&Value),
 ) -> Result<Invocation, String> {
-    let binary = crate::overrides::read(Override::of_driver(kind)).unwrap();
-    let pinned = Pinned::of(&binary, extra);
-    invoke_with_stager(
+    assert!(bindings.is_empty());
+    let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
+    super::start::tests::invoke_with_secrets(
         kind,
-        pinned,
+        extra,
         prompt,
-        &SeatStart::for_invocation(input, case.probe),
-        case.session,
-        bindings,
-        &mut |row| emit(&row.row),
-        stage_prompt,
+        input,
+        (case.session, case.probe),
+        secrets,
+        emit,
     )
 }
 
@@ -426,6 +438,7 @@ fn adapter_vocabulary_prompt_and_fold_edges_are_closed() {
 
     let mut codex_transcript = Transcript::resolve(TranscriptKind::CodexThread).unwrap();
     let mut echo = CodexThreadEcho::default();
+    let mut cold_usage = ColdUsage::default();
     for event in [
         json!({"type": "thread.started", "thread_id": "thread"}),
         // An empty thread id locates nothing rather than walking the
@@ -451,6 +464,7 @@ fn adapter_vocabulary_prompt_and_fold_edges_are_closed() {
             &mut meta,
             &mut codex_transcript,
             &mut echo,
+            &mut cold_usage,
             &mut emitted,
         );
     }
@@ -526,7 +540,7 @@ fn invoke_with_stager_exec_emits_checkpoints_before_staging_failure() {
         "prompt",
         &SeatStart::for_invocation(&json!({}), false),
         None,
-        &[],
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         &mut |d| steps.push(d.step),
         |_| {
             Err(PromptStageError::Create(std::io::Error::other(
@@ -4905,7 +4919,7 @@ pub(super) fn synthetic_dsh_composite(digest: &str) -> DshComposite {
 }
 
 #[cfg(unix)]
-pub(super) fn dsh_version_shim(dir: &Path, name: &str, version: &str) -> std::path::PathBuf {
+pub(crate) fn dsh_version_shim(dir: &Path, name: &str, version: &str) -> std::path::PathBuf {
     executable(
         dir,
         name,
@@ -7378,7 +7392,7 @@ fn a_qualified_dsh_child_confirms_the_root_and_folds_current_only() {
     });
     let (rejoined, boundary) = owned_dsh_root(dir.path(), &offered, "session-1", &dsh_session_file)
         .expect("the published address re-admits its own root");
-    assert_eq!(rejoined, root);
+    assert_eq!(rejoined, std::fs::canonicalize(&root).unwrap());
     assert_eq!(
         boundary, 28,
         "the current work is the next offer's baseline"
@@ -13020,7 +13034,7 @@ fn an_eighty_character_multibyte_dsh_locator_round_trips_through_warm_planning()
     assert!(!launch.command.contains(&"--new".to_string()));
     assert_eq!(
         launch.root,
-        dir.path().join(&locator),
+        std::fs::canonicalize(dir.path().join(&locator)).unwrap(),
         "the original root, not a replacement allocation"
     );
     assert_eq!(dsh_staging_calls(), 1);
@@ -14196,7 +14210,6 @@ fn a_bound_dsh_route_reaches_neither_the_composite_nor_the_launch_row_nor_the_jo
 fn every_model_harness_receives_its_bindings_and_masks_its_stderr() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
-    let bindings = [binding("API_TOKEN", "tok-3xample-value")];
     let body = "#!/bin/sh\n\
                 cat >/dev/null\n\
                 printf 'leaked %s\\n' \"$API_TOKEN\" >&2\n\
@@ -14208,13 +14221,17 @@ fn every_model_harness_receives_its_bindings_and_masks_its_stderr() {
     ] {
         let shim = executable(dir.path(), &format!("{variable}-shim"), body);
         env.set(variable, &shim);
-        let outcome = invoke(
+        let secrets = crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
+            "API_TOKEN",
+            "tok-3xample-value",
+        )]);
+        let outcome = super::start::tests::invoke_with_secrets(
             kind,
             &[],
             "the prompt",
             &json!({"workdir": dir.path()}),
-            None,
-            &bindings,
+            (None, false),
+            secrets,
             &mut |_| {},
         );
         let invocation = outcome.unwrap_or_else(|error| panic!("{kind:?}: {error}"));
@@ -18490,13 +18507,14 @@ fn a_codex_refusal_quoting_a_long_bound_value_leaks_no_prefix() {
     let store = dir.path().join("secrets.env");
     secret::store_set(&store, "API_TOKEN", &value).unwrap();
     let bindings = secret::resolve_bindings(&store, &["API_TOKEN".to_string()]).unwrap();
-    let outcome = invoke(
+    let secrets = crate::drivers::secret_mask::AttemptSecrets::new(bindings);
+    let outcome = super::start::tests::invoke_with_secrets(
         AdapterKind::Codex,
         &[],
         "the prompt",
         &json!({"workdir": dir.path()}),
-        None,
-        &bindings,
+        (None, false),
+        secrets,
         &mut |_| {},
     );
     let refusal = outcome

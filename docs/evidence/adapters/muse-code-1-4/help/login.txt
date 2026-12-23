@@ -1,0 +1,4 @@
+usage: muse login
+
+Log in with your Meta account: approve a code in your browser.
+META_API_KEY always takes priority over the account login.

@@ -100,3 +100,63 @@ fn reads_positional_kind_slot_and_raw_for_short_or_non_driver_commands() {
         );
     }
 }
+
+#[test]
+fn only_pi_and_opencode_on_the_exact_ultra_routes_require_boxed_hands() {
+    let pi = words(&["brokkr", "driver", "pi", "--"]);
+    let other = words(&["brokkr", "driver", "codex", "--"]);
+    let raw = words(&["pi"]);
+    let opencode = words(&["brokkr", "driver", "opencode", "--"]);
+    for (argv, pin, route) in [
+        (
+            &pi,
+            "google-ai-ultra/gemini-4-neon",
+            Some(BoxedRoute::PiUltra),
+        ),
+        (&pi, "google-ai-ultra/custom", Some(BoxedRoute::PiUltra)),
+        (&pi, "google-ai-ultra-test/gemini-4-neon", None),
+        (&pi, "google-ai-ultra", None),
+        (&pi, "google-ai-plan/gemini-4-neon", None),
+        (&pi, "deepseek/deepseek-flash", None),
+        (
+            &opencode,
+            "google-ai-plan/gemini-4-neon",
+            Some(BoxedRoute::OpencodeUltra),
+        ),
+        (
+            &opencode,
+            "google-ai-plan/gemini-helium",
+            Some(BoxedRoute::OpencodeUltra),
+        ),
+        (&opencode, "google-ai-plan-test/gemini-4-neon", None),
+        (&opencode, "google-ai-plan", None),
+        (&opencode, "google-ai-ultra/gemini-4-neon", None),
+        (&opencode, "deepseek/deepseek-flash", None),
+        (&other, "google-ai-ultra/gemini-4-neon", None),
+        (&other, "google-ai-plan/gemini-4-neon", None),
+        (&raw, "google-ai-ultra/gemini-4-neon", None),
+        (&raw, "google-ai-plan/gemini-4-neon", None),
+    ] {
+        let dispatch = DriverDispatch::parse(argv);
+        assert_eq!(dispatch.boxed_hands_route(pin), route);
+        assert_eq!(dispatch.requires_boxed_hands(pin), route.is_some());
+    }
+    assert_eq!(BoxedRoute::PiUltra.refusal(), super::super::PI_ULTRA_BOXING);
+    assert_eq!(
+        BoxedRoute::OpencodeUltra.refusal(),
+        super::super::OPENCODE_ULTRA_BOXING
+    );
+}
+
+#[test]
+fn only_opencode_spells_its_model_pin_on_a_short_flag() {
+    let opencode = words(&["brokkr", "driver", "opencode", "--"]);
+    let pi = words(&["brokkr", "driver", "pi", "--"]);
+    let raw = words(&["opencode"]);
+    assert_eq!(
+        DriverDispatch::parse(&opencode).model_pin_flag(),
+        Some("-m")
+    );
+    assert_eq!(DriverDispatch::parse(&pi).model_pin_flag(), None);
+    assert_eq!(DriverDispatch::parse(&raw).model_pin_flag(), None);
+}

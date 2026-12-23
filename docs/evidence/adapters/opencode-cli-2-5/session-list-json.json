@@ -1,0 +1,34 @@
+[
+  {
+    "id": "ses_d93c72b6affec3hlbDrLYqr8yR",
+    "title": "l2 (fork #1)",
+    "updated": 1797111994878,
+    "created": 1797111993627,
+    "projectId": "3b16b9f9fee2e82643acf13577216a7a9e50a0b6",
+    "directory": "/var/tmp/probe-opencode2/work/l2"
+  },
+  {
+    "id": "ses_d93c7d09dffeMItcDPT6eIL1Pc",
+    "title": "l2",
+    "updated": 1797111990681,
+    "created": 1797111951225,
+    "projectId": "3b16b9f9fee2e82643acf13577216a7a9e50a0b6",
+    "directory": "/var/tmp/probe-opencode2/work/l2"
+  },
+  {
+    "id": "ses_00000000000000000000000001",
+    "title": "Ready command reply",
+    "updated": 1797111980409,
+    "created": 1797111979752,
+    "projectId": "3b16b9f9fee2e82643acf13577216a7a9e50a0b6",
+    "directory": "/var/tmp/probe-opencode2/work/l2"
+  },
+  {
+    "id": "ses_00000000000000000000000000",
+    "title": "Code word query",
+    "updated": 1797111976837,
+    "created": 1797111967430,
+    "projectId": "3b16b9f9fee2e82643acf13577216a7a9e50a0b6",
+    "directory": "/var/tmp/probe-opencode2/work/l2"
+  }
+]

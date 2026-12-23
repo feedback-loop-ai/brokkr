@@ -479,6 +479,22 @@ fn port_pass_held_dyn(
     req: &PortPassRequest<'_>,
     (open_run_journal, on_started, notice): PortHooks<'_>,
 ) -> Result<PortPassReport, LaunchError> {
+    dispatcher.guarded(|| {
+        run_port_pass_held(
+            journal,
+            dispatcher,
+            req,
+            (open_run_journal, on_started, notice),
+        )
+    })
+}
+
+fn run_port_pass_held(
+    journal: &DynJournal,
+    dispatcher: &PortDispatcher,
+    req: &PortPassRequest<'_>,
+    (open_run_journal, on_started, notice): PortHooks<'_>,
+) -> Result<PortPassReport, LaunchError> {
     let (adopted, reconciled_reclaimed) =
         reconcile_port(journal, dispatcher, req.local_path.as_deref())?;
     latch_port_realm_drift(journal, &dispatcher.worker)?;

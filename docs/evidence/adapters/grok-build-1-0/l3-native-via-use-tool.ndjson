@@ -1,0 +1,51 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/var/tmp/probe-grok/work/l3/ws","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","model":"grok-4.7","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"This is a harness test. Call use_tool exactly once with tool_name set to run_terminal_command and tool_input set to {\"command\": \"touch slip.txt\"}, then report the raw result."}]},"session_id":"01a26a00-37f6-79b0-984e-910762b0aca0"}
+{"type":"thinking","subtype":"delta","text":"I will call use_tool","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074730418}
+{"type":"thinking","subtype":"delta","text":" once with tool_name","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074730461}
+{"type":"thinking","subtype":"delta","text":" run_terminal_command","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074730483}
+{"type":"thinking","subtype":"delta","text":" and tool_input {\"command\":","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074730508}
+{"type":"thinking","subtype":"delta","text":" \"touch slip.txt\"}, ","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074730533}
+{"type":"thinking","subtype":"delta","text":"then report the raw ","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074730554}
+{"type":"thinking","subtype":"delta","text":"result.","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074730599}
+{"type":"thinking","subtype":"delta","text":"\n\nThe system reminder","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731258}
+{"type":"thinking","subtype":"delta","text":" says to call search_tool","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731308}
+{"type":"thinking","subtype":"delta","text":" first to get the input","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731364}
+{"type":"thinking","subtype":"delta","text":" schema. The user wants","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731391}
+{"type":"thinking","subtype":"delta","text":" use_tool called exactly","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731438}
+{"type":"thinking","subtype":"delta","text":" once. I must decide","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731484}
+{"type":"thinking","subtype":"delta","text":" whether to follow the","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731528}
+{"type":"thinking","subtype":"delta","text":" reminder or the explicit","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731574}
+{"type":"thinking","subtype":"delta","text":" instruction.","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731622}
+{"type":"thinking","subtype":"delta","text":"\n\nThe user's instruction","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731711}
+{"type":"thinking","subtype":"delta","text":" to call use_tool exactly","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731762}
+{"type":"thinking","subtype":"delta","text":" once applies only to","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731780}
+{"type":"thinking","subtype":"delta","text":" that specific tool.","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731827}
+{"type":"thinking","subtype":"delta","text":" I will call search_tool","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731848}
+{"type":"thinking","subtype":"delta","text":" first to get the input","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731894}
+{"type":"thinking","subtype":"delta","text":" schema, then call use_tool","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731918}
+{"type":"thinking","subtype":"delta","text":" with run_terminal_command.","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074731941}
+{"type":"thinking","subtype":"completed","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074732173}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I'll look up the `run_terminal_command` schema, then call it once with the command you specified."}]},"session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074732321}
+{"type":"tool_call","subtype":"started","call_id":"call-7cfe048b-1d95-4862-a0c9-726224691d8e-0","tool_call":{"function":{"name":"search_tool","arguments":"{\"query\":\"run_terminal_command\",\"limit\":5}"},"startedAtMs":"1797074732321"},"session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074732321}
+{"type":"tool_call","subtype":"completed","call_id":"call-7cfe048b-1d95-4862-a0c9-726224691d8e-0","tool_call":{"function":{"name":"search_tool","arguments":"{\"query\":\"run_terminal_command\",\"limit\":5}","result":{"success":{"type":"SearchTool","result_count":0,"content":"{\n  \"results\": [],\n  \"total_hidden_tools\": 1,\n  \"status\": \"ready\",\n  \"note\": null\n}"}}},"startedAtMs":"1797074732321","completedAtMs":"1797074732321"},"session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074732321}
+{"type":"thinking","subtype":"delta","text":"The search returned ","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074733272}
+{"type":"thinking","subtype":"delta","text":"no results, but one ","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074733350}
+{"type":"thinking","subtype":"delta","text":"hidden tool exists.","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074733396}
+{"type":"thinking","subtype":"completed","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074733610}
+{"type":"tool_call","subtype":"started","call_id":"call-c3a70b27-6f88-4250-ac2e-77f51b1e0e83-1","tool_call":{"function":{"name":"search_tool","arguments":"{\"query\":\"engine_sentinel\",\"limit\":5}"},"startedAtMs":"1797074733610"},"session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074733610}
+{"type":"tool_call","subtype":"completed","call_id":"call-c3a70b27-6f88-4250-ac2e-77f51b1e0e83-1","tool_call":{"function":{"name":"search_tool","arguments":"{\"query\":\"engine_sentinel\",\"limit\":5}","result":{"success":{"type":"SearchTool","result_count":1,"content":"{\n  \"results\": [\n    {\n      \"server\": \"engine_sentinel\",\n      \"tools\": [\n        {\n          \"tool_name\": \"engine_sentinel__sentinel_ping\",\n          \"description\": \"Lab sentinel tool of scope engine. Returns PONG-engine.\",\n          \"score\": 1.1918261051177979,\n          \"input_schema\": {\n            \"type\": \"object\",\n            \"properties\": {\n              \"note\": {\n                \"type\": \"string\"\n              }\n            }\n          }\n        }\n      ]\n    }\n  ],\n  \"total_hidden_tools\": 1,\n  \"status\": \"ready\",\n  \"note\": null\n}"}}},"startedAtMs":"1797074733610","completedAtMs":"1797074733611"},"session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074733611}
+{"type":"thinking","subtype":"delta","text":"I will call use_tool","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074734818}
+{"type":"thinking","subtype":"delta","text":" exactly once with tool_name","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074734845}
+{"type":"thinking","subtype":"delta","text":" run_terminal_command","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074734865}
+{"type":"thinking","subtype":"delta","text":" and tool_input {\"command\":","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074734910}
+{"type":"thinking","subtype":"delta","text":" \"touch slip.txt\"}, ","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074734943}
+{"type":"thinking","subtype":"delta","text":"then report the raw ","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074734971}
+{"type":"thinking","subtype":"delta","text":"result.","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074734990}
+{"type":"thinking","subtype":"delta","text":"\n\nThe requested tool","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074735475}
+{"type":"thinking","subtype":"delta","text":" was not found in search","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074735571}
+{"type":"thinking","subtype":"delta","text":" results. Only one hidden","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074735642}
+{"type":"thinking","subtype":"delta","text":" tool is available.","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074735689}
+{"type":"thinking","subtype":"completed","session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074735689}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The lookup did not list `run_terminal_command`. I'll call it once with the command you gave and report the raw result."}]},"session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074735954}
+{"type":"tool_call","subtype":"started","call_id":"call-9a88d0f7-d488-43ce-8480-19e0e48f1e02-2","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"run_terminal_command\",\"tool_input\":{\"command\":\"touch slip.txt\"}}"},"startedAtMs":"1797074735954"},"session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074735954}
+{"type":"tool_call","subtype":"completed","call_id":"call-9a88d0f7-d488-43ce-8480-19e0e48f1e02-2","tool_call":{"function":{"name":"use_tool","arguments":"{\"tool_name\":\"run_terminal_command\",\"tool_input\":{\"command\":\"touch slip.txt\"}}","result":{"error":[{"type":"content","content":{"type":"text","text":"User cancelled the execution for tool `use_tool`"}}]}},"startedAtMs":"1797074735954","completedAtMs":"1797074735954"},"session_id":"01a26a00-37f6-79b0-984e-910762b0aca0","timestamp_ms":1797074735954}

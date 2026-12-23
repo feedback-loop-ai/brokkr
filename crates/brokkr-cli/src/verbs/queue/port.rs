@@ -1,22 +1,22 @@
 //! `brokkr queue` over a decoupled storage backend (decision 0131 R5):
 //! `--store fs:<dir>` and `--store postgres://…` (or `BROKKR_STORE_URL`)
-//! route `add`, `list` and `cooldowns` through [`CoordinationStore`], while
-//! `sqlite:<path>` and no target at all keep the SQLite journal's own path.
-//! The commands that change or judge an entry have no backend form and
-//! refuse a backend named by `--store` or `BROKKR_STORE_URL`. `brokkr-cli`
-//! is the one crate that names `brokkr-store-pg`.
+//! route `add`, `list`, `cooldowns` and `repin` through [`CoordinationStore`],
+//! while `sqlite:<path>` and no target at all keep the SQLite journal's own
+//! path. PostgreSQL also supports `merged`. `brokkr-cli` is the one crate that
+//! names `brokkr-store-pg`.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use brokkr_store::ports::{reject_symlink_path, CoordinationStore, SqliteCoordinationStore};
 use brokkr_store::{Attribution, Cooldown, EntryId, NewEntry, QueueEntry, StoreError};
+use brokkr_store_http::{Endpoint, HttpStore};
 use brokkr_store_pg::{PgConfig, PgError, PgStore};
 use thiserror::Error;
 
 use crate::cli_args::JournalArgs;
 use crate::store_target::read::{existing_fs_store, PortReadError};
-use crate::store_target::{connect_pg, pg_label, FsStorePaths, StoreTarget, STORE_URL_ENV};
+use crate::store_target::{connect_pg, http, pg_label, FsStorePaths, StoreTarget, STORE_URL_ENV};
 
 /// Where a queue verb goes: the SQLite journal (the path `--db` or a
 /// `sqlite:` target named, if any), or a storage backend.
@@ -29,6 +29,7 @@ pub(super) enum Route {
 pub(super) enum Coordination {
     Fs(FsStorePaths),
     Postgres(PgConfig),
+    Http(Endpoint, HttpStore),
 }
 
 /// Resolve where `--store`, `--db`, `--realms` and `BROKKR_STORE_URL`
@@ -40,6 +41,7 @@ pub(super) fn route(
     realms: Option<&Path>,
     store: Option<&str>,
     db: Option<PathBuf>,
+    secrets_file: Option<&Path>,
 ) -> Result<Route> {
     let named = StoreTarget::explicit_from_env(store, db.as_deref(), realms.is_some());
     let coordination = match named.transpose()? {
@@ -47,6 +49,10 @@ pub(super) fn route(
         Some(StoreTarget::Sqlite(path)) => return Ok(Route::Journal(Some(path))),
         Some(StoreTarget::Fs(dir)) => Coordination::Fs(existing_fs_store(&dir)?),
         Some(StoreTarget::Postgres(cfg)) => Coordination::Postgres(cfg),
+        Some(StoreTarget::Http(endpoint)) => {
+            let store = http::connect(workspace, &endpoint, secrets_file)?;
+            Coordination::Http(endpoint, store)
+        }
     };
     crate::validate_realms(workspace, realms)?;
     Ok(Route::Port(coordination))
@@ -97,13 +103,30 @@ pub(super) struct JournalOnly {
 /// is the journal, and a backend is refused as [`JournalOnly`] before any
 /// journal or backend is opened.
 pub(super) fn journal_only(journal: JournalArgs, store: Option<&str>) -> Result<JournalArgs> {
-    let named =
-        StoreTarget::explicit_from_env(store, journal.db.as_deref(), journal.realms.is_some());
+    let target = entry_target(&journal, store)?;
+    journal_target(journal, store, target)
+}
+
+pub(super) fn entry_target(
+    journal: &JournalArgs,
+    store: Option<&str>,
+) -> Result<Option<StoreTarget>> {
+    Ok(
+        StoreTarget::explicit_from_env(store, journal.db.as_deref(), journal.realms.is_some())
+            .transpose()?,
+    )
+}
+
+pub(super) fn journal_target(
+    journal: JournalArgs,
+    store: Option<&str>,
+    target: Option<StoreTarget>,
+) -> Result<JournalArgs> {
     let from = match store {
         Some(_) => TargetSource::Flag,
         None => TargetSource::Env,
     };
-    let backend = match named.transpose()? {
+    let backend = match target {
         None => return Ok(journal),
         Some(StoreTarget::Sqlite(path)) => {
             return Ok(JournalArgs {
@@ -113,6 +136,7 @@ pub(super) fn journal_only(journal: JournalArgs, store: Option<&str>) -> Result<
         }
         Some(StoreTarget::Fs(dir)) => FsStorePaths::of(&dir).label(),
         Some(StoreTarget::Postgres(cfg)) => pg_label(&cfg),
+        Some(StoreTarget::Http(endpoint)) => http::label(&endpoint),
     };
     Err(JournalOnly { from, backend }.into())
 }
@@ -138,6 +162,18 @@ impl Coordination {
         match self {
             Self::Fs(paths) => paths.label(),
             Self::Postgres(cfg) => pg_label(cfg),
+            Self::Http(endpoint, _) => http::label(endpoint),
+        }
+    }
+
+    /// The queue subcommands that remain SQLite-journal-only when targeting
+    /// this backend (decision 0131 R5; decision 0148).
+    pub(super) fn journal_only_commands(&self) -> &'static str {
+        match self {
+            Self::Fs(_) | Self::Http(_, _) => {
+                "`judge`, `move`, `hold`, `release`, `drop` and `merged`"
+            }
+            Self::Postgres(_) => "`judge`, `move`, `hold`, `release` and `drop`",
         }
     }
 
@@ -151,29 +187,30 @@ impl Coordination {
         now: &str,
         build: impl FnOnce(Option<(&PgStore, &str)>) -> Result<String>,
     ) -> Result<EntryId> {
+        let push = |store: &dyn CoordinationStore, payload: &str| {
+            store.enqueue(
+                &NewEntry {
+                    payload,
+                    priority,
+                    waits,
+                },
+                now,
+            )
+        };
         match self {
             Self::Fs(paths) => {
                 let payload = build(None)?;
-                let entry = NewEntry {
-                    payload: &payload,
-                    priority,
-                    waits,
-                };
                 may_hold_a_queue(paths)?;
                 let queue = SqliteCoordinationStore::open(&paths.queue)?;
-                Ok(queue.enqueue(&entry, now)?)
+                Ok(push(&queue, &payload)?)
             }
             Self::Postgres(cfg) => {
                 let target = pg_label(cfg);
                 let store = connect_pg(cfg, PgStore::connect)?;
                 let payload = build(Some((&store, target.as_str())))?;
-                let entry = NewEntry {
-                    payload: &payload,
-                    priority,
-                    waits,
-                };
-                Ok(store.enqueue(&entry, now).map_err(pg_store_err(cfg))?)
+                Ok(push(&store, &payload).map_err(pg_store_err(cfg))?)
             }
+            Self::Http(_, store) => Ok(push(store, &build(None)?)?),
         }
     }
 
@@ -185,6 +222,7 @@ impl Coordination {
             Self::Postgres(cfg) => {
                 with_pg(cfg, PgStore::connect_read_only, |store| store.list_queue())
             }
+            Self::Http(_, store) => Ok(store.list_queue()?),
         }
     }
 
@@ -197,6 +235,7 @@ impl Coordination {
             Self::Postgres(cfg) => with_pg(cfg, PgStore::connect_read_only, |store| {
                 store.active_cooldowns(now)
             }),
+            Self::Http(_, store) => Ok(store.active_cooldowns(now)?),
         }
     }
 
@@ -218,8 +257,17 @@ impl Coordination {
                 let store = connect_pg(cfg, PgStore::connect)?;
                 release(&store, entry, by).map_err(Into::into)
             }
+            Self::Http(_, store) => Ok(release(store, entry, by)?),
         }
     }
+}
+
+pub(super) fn record_merge(
+    cfg: &PgConfig,
+    entry: EntryId,
+    by: Attribution<'_>,
+) -> Result<(), PortReadError> {
+    with_pg(cfg, PgStore::connect, |store| store.queue_merge(entry, by))
 }
 
 fn pg_store_err(cfg: &PgConfig) -> impl FnOnce(StoreError) -> PortReadError + '_ {

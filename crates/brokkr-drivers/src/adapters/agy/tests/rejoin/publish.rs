@@ -139,6 +139,7 @@ fn direct_probe_with_eligible_version_is_stopped_by_publication_probe_guard() {
         exit_code: 0,
         session_meta: Map::new(),
         notes: String::new(),
+        failure_diagnostic: String::new(),
         stderr: String::new(),
         state: None,
         refusal: None,

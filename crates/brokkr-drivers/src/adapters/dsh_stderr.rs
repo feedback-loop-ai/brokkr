@@ -109,6 +109,7 @@ mod tests {
             exit_code,
             session_meta: Map::new(),
             notes: String::new(),
+            failure_diagnostic: String::new(),
             stderr: stderr.to_string(),
             state: None,
             refusal: None,

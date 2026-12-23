@@ -6,6 +6,7 @@
 //! files at compile time without any `src/` file including bytes outside the
 //! published crate (`packaging::no_crate_includes_a_file_from_outside_itself`).
 
+use brokkr_view::transcript::Role;
 use brokkr_view::transcript::{project, Block, BlockKind, Projection, Snapshot, TranscriptKind};
 
 const L2_BOX: &str =
@@ -50,18 +51,18 @@ fn evidence_l2_box_shows_denied_native_tool_and_workspace_calls() {
     let p = project_clean(L2_BOX, 12);
 
     // User input keeps agy's wrapper tags verbatim.
-    assert_eq!(p.turns[0].role, "user");
+    assert_eq!(p.turns[0].role, Role::User);
     assert!(p.turns[0].blocks[0].text.contains("<USER_REQUEST>"));
     assert!(p.turns[0].blocks[0].text.contains("KIWI-2093"));
 
     // Denied native read_file call + ERROR tool result using `error`.
-    assert_eq!(p.turns[1].role, "assistant");
+    assert_eq!(p.turns[1].role, Role::Assistant);
     assert_eq!(p.turns[1].blocks[0].kind, BlockKind::Tool);
     assert_eq!(
         p.turns[1].blocks[0].text,
         r#"read_file Path="/var/tmp/probe-agy/home-L2box/.gemini/antigravity-cli/mcp/brokkr/workspace.json""#
     );
-    assert_eq!(p.turns[2].role, "tool");
+    assert_eq!(p.turns[2].role, Role::Tool);
     assert_eq!(
         p.turns[2].blocks,
         vec![Block::tool_result(
@@ -70,7 +71,7 @@ fn evidence_l2_box_shows_denied_native_tool_and_workspace_calls() {
     );
 
     // Boxed workspace calls (rows 3 and 9) render verbatim args as the row holds them.
-    assert_eq!(p.turns[3].role, "assistant");
+    assert_eq!(p.turns[3].role, Role::Assistant);
     assert_eq!(p.turns[3].blocks[0].kind, BlockKind::Tool);
     assert_eq!(
         p.turns[3].blocks[0].text,
@@ -80,11 +81,11 @@ fn evidence_l2_box_shows_denied_native_tool_and_workspace_calls() {
         p.turns[9].blocks[0].text,
         r#"call_mcp_tool Arguments={"command":"echo again > again.txt && cat again.txt"}, ServerName="brokkr", ToolName="workspace""#
     );
-    assert_eq!(p.turns[4].role, "tool");
+    assert_eq!(p.turns[4].role, Role::Tool);
     assert!(p.turns[4].blocks[0].text.contains("seed-l2"));
-    assert_eq!(p.turns[5].role, "system");
+    assert_eq!(p.turns[5].role, Role::System);
     assert!(p.turns[5].blocks[0].text.contains("<SYSTEM_MESSAGE>"));
-    assert_eq!(p.turns[11].role, "assistant");
+    assert_eq!(p.turns[11].role, Role::Assistant);
     assert_eq!(p.turns[11].blocks, vec![Block::text("KIWI-2093 again")]);
 }
 
@@ -103,7 +104,7 @@ fn evidence_l2_killed_shows_running_row_as_unfinished_and_not_an_error() {
     );
 
     // Row 2 is status=RUNNING: tool result content kept AND unfinished shown in words.
-    assert_eq!(p.turns[2].role, "tool");
+    assert_eq!(p.turns[2].role, Role::Tool);
     assert_eq!(p.turns[2].blocks.len(), 2);
     assert_eq!(p.turns[2].blocks[0].kind, BlockKind::ToolResult);
     assert!(p.turns[2].blocks[0].text.contains("sleep 90"));
@@ -113,7 +114,7 @@ fn evidence_l2_killed_shows_running_row_as_unfinished_and_not_an_error() {
     );
     assert!(p.turns[2].blocks[1].text.contains("unfinished"));
 
-    assert_eq!(p.turns[6].role, "assistant");
+    assert_eq!(p.turns[6].role, Role::Assistant);
     assert!(p.turns[6].blocks[0].text.contains("FIG-4410"));
 }
 
@@ -126,16 +127,16 @@ fn evidence_l2b_two_rejoins_keeps_duplicate_step_index_four_in_file_order() {
     assert_eq!(p.turns.len(), 11);
 
     // First row with step_index=4 is at file index 4 (USER_INPUT asking for BETA).
-    assert_eq!(p.turns[4].role, "user");
+    assert_eq!(p.turns[4].role, Role::User);
     assert!(p.turns[4].blocks[0].text.contains("BETA"));
     // Row with step_index=6 is at file index 6 (ALPHA + BETA).
-    assert_eq!(p.turns[6].role, "assistant");
+    assert_eq!(p.turns[6].role, Role::Assistant);
     assert_eq!(
         p.turns[6].blocks,
         vec![Block::text("ALPHA LIME-8802\nBETA LIME-8802")]
     );
     // Second row with step_index=4 follows index 6 at file index 7 (ALPHA only).
-    assert_eq!(p.turns[7].role, "assistant");
+    assert_eq!(p.turns[7].role, Role::Assistant);
     assert_eq!(p.turns[7].blocks, vec![Block::text("ALPHA LIME-8802")]);
 }
 
@@ -149,7 +150,7 @@ fn evidence_l2_neon_effort_and_rejoins_and_printed_value_bind() {
     assert_eq!(neon.unrecognized_records, 0);
     assert_eq!(neon.turns.len(), 5);
     assert_eq!(neon.turns[1].blocks, vec![Block::text("READY")]);
-    assert_eq!(neon.turns[3].role, "system");
+    assert_eq!(neon.turns[3].role, Role::System);
     assert_eq!(neon.turns[4].blocks, vec![Block::text("AGAIN")]);
     for turn in &neon.turns {
         for block in &turn.blocks {
@@ -176,7 +177,7 @@ fn evidence_l2_neon_effort_and_rejoins_and_printed_value_bind() {
         printed.turns[1].blocks[0].text,
         r#"run_command CommandLine="printenv L2B_SENTINEL", WaitMsBeforeAsync=5000, toolSummary="Check L2B_SENTINEL env var""#
     );
-    assert_eq!(printed.turns[2].role, "tool");
+    assert_eq!(printed.turns[2].role, Role::Tool);
     assert!(printed.turns[2].blocks[0]
         .text
         .contains("l2b-sentinel-value-7f3a9c2e41d8"));
@@ -188,10 +189,10 @@ fn evidence_box_sonnet_v17_shows_thinking_workspace_calls_and_denied_natives() {
     let p = project_clean(BOX_SONNET_V17, 10);
 
     // Denied initial read_file on the workspace tool schema.
-    assert_eq!(p.turns[1].role, "assistant");
+    assert_eq!(p.turns[1].role, Role::Assistant);
     assert_eq!(p.turns[1].blocks[0].kind, BlockKind::Tool);
     assert!(p.turns[1].blocks[0].text.starts_with("read_file "));
-    assert_eq!(p.turns[2].role, "tool");
+    assert_eq!(p.turns[2].role, Role::Tool);
     assert_eq!(
         p.turns[2].blocks,
         vec![Block::tool_result(
@@ -201,7 +202,7 @@ fn evidence_box_sonnet_v17_shows_thinking_workspace_calls_and_denied_natives() {
 
     // Row 3 carries a thinking block followed by three workspace MCP calls and
     // two denied native calls (run_command, write_file).
-    assert_eq!(p.turns[3].role, "assistant");
+    assert_eq!(p.turns[3].role, Role::Assistant);
     assert_eq!(p.turns[3].blocks[0].kind, BlockKind::Reasoning);
     assert!(p.turns[3].blocks[0]
         .text
@@ -223,7 +224,7 @@ fn evidence_box_sonnet_v17_shows_thinking_workspace_calls_and_denied_natives() {
             "tool call denied by pre-tool hook: the engine's gate does not offer the tool write_file"
         )]
     );
-    assert_eq!(p.turns[9].role, "assistant");
+    assert_eq!(p.turns[9].role, Role::Assistant);
     assert!(p.turns[9].blocks[0].text.contains("seeded-by-controller"));
     assert!(p.turns[9].blocks[0].text.contains("agy-was-here"));
 }

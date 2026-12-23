@@ -1,0 +1,42 @@
+{
+  "text": "I'll run the three commands as separate shell calls and report each outcome.",
+  "stopReason": "cancelled",
+  "sessionId": "01a269f4-46f7-7fb3-a5d4-e9661915570c",
+  "requestId": "864ab691-62df-4d5f-8f2f-c43e55b0e33d",
+  "cwd": "/var/tmp/probe-grok/work/perm-default-json",
+  "thought": "I will execute three shell commands separately and continue even if one is refused.",
+  "usage": {
+    "input_tokens": 6545,
+    "cache_read_input_tokens": 10112,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 244,
+    "reasoning_tokens": 160,
+    "total_tokens": 16901,
+    "inputTokens": 6545,
+    "outputTokens": 244,
+    "cacheReadTokens": 10112,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 160
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.01961,
+  "total_cost_usd_ticks": 196100000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 6545,
+      "outputTokens": 244,
+      "cacheReadInputTokens": 10112,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.01961
+    }
+  },
+  "type": "result",
+  "subtype": "error",
+  "is_error": true,
+  "duration_ms": 2198,
+  "duration_api_ms": 2198,
+  "result": "I'll run the three commands as separate shell calls and report each outcome.",
+  "session_id": "01a269f4-46f7-7fb3-a5d4-e9661915570c",
+  "request_id": "864ab691-62df-4d5f-8f2f-c43e55b0e33d"
+}

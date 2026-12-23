@@ -646,11 +646,23 @@ fn check_images_and_renovate(
     Ok(pins)
 }
 
+/// Stage an executable stub via a child copy and atomic rename so this test
+/// process never holds a write descriptor on the executed inode (avoiding
+/// `ETXTBSY` / bash exit 126 when sibling test threads fork).
 fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    let mut perms = fs::metadata(path).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(path, perms).unwrap();
+    let dir = path.parent().expect("stub parent");
+    let name = path.file_name().expect("stub name").to_string_lossy();
+    let source = dir.join(format!(".{name}.src"));
+    let staged = dir.join(format!(".{name}.staged"));
+    fs::write(&source, body).unwrap();
+    let status = Command::new("/bin/cp")
+        .args([source.as_os_str(), staged.as_os_str()])
+        .status()
+        .expect("stage stub copy");
+    assert!(status.success(), "copying {}: {status}", path.display());
+    fs::remove_file(&source).unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&staged, path).unwrap();
 }
 
 fn run_script_in_dir(

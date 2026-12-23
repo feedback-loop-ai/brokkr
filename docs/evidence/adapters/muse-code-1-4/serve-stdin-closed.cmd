@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "$MUSE",
+  "serve",
+  "--provider",
+  "echo"
+ ],
+ "cwd": "/var/tmp/probe-muse/work/echo-pp",
+ "env": {
+  "HOME": "/var/tmp/probe-muse/homes/echo",
+  "PATH": "/usr/bin:/bin",
+  "TMPDIR": "/var/tmp/probe-muse/homes/echo/tmp"
+ },
+ "stdin": "none",
+ "timeout_s": 20,
+ "elapsed_s": 0.14,
+ "muse_processes_left_after_exit": []
+}

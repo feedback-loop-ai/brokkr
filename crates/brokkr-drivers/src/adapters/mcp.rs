@@ -55,7 +55,7 @@ use crate::transcript::{DshHome, DshHomeError};
 mod admit;
 mod agy;
 mod hands_command;
-mod host_config;
+pub(crate) mod host_config;
 mod qoder;
 use admit::admit;
 pub(crate) use admit::admits;
@@ -63,6 +63,7 @@ pub(super) use agy::{agy_boxing, agy_resumes, agy_set};
 use hands_command::boxed_command;
 pub(crate) use hands_command::boxed_hands;
 pub use host_config::host_config_root;
+pub(crate) use host_config::{create_ultra_stage_dir, StageRootError, UltraStageDir};
 pub(super) use qoder::qoder_set;
 
 /// The MCP document of the empty server set, exactly as U0 measured it
@@ -92,7 +93,7 @@ pub(super) const UNSEALED: &str =
      unit 15; design D6)";
 
 /// Whether the engine's invocation input marks the seat's hands as boxed.
-pub(super) fn hands_are_boxed(input: &Value) -> bool {
+pub(crate) fn hands_are_boxed(input: &Value) -> bool {
     input.get("hands").and_then(Value::as_str) == Some("boxed")
 }
 
@@ -410,6 +411,14 @@ pub(crate) enum McpRefusal {
     Strict(#[from] StrictCause),
     #[error("provider '{provider}' final MCP configuration is not the engine's sealed server set")]
     NotSealed { provider: &'static str },
+    /// Boxed hands the standing fence served unadmitted to a driver whose
+    /// launch no compiled fragment keeps boxed (#1235).
+    #[error(
+        "provider '{provider}' cannot be served the box's hands its sealed inputs declare: no \
+         measured strict MCP configuration admitted them, and no launch with the harness's own \
+         tools is served in their place"
+    )]
+    Unboxed { provider: &'static str },
     /// The `mcp__cap-` servers a launch's allow list names, each list
     /// rendered in order, are not its sealed brokers' (U9b1d; MB1).
     #[error(
@@ -484,6 +493,14 @@ impl Isolated {
         self.isolation
             .as_ref()
             .is_some_and(|isolation| admit(isolation, provider, Invocation::Resume(shape)).is_ok())
+    }
+
+    /// Whether admitted sealed isolation declares resume shapes and every one
+    /// satisfies `predicate`.
+    pub(crate) fn resumes_only_matching(&self, predicate: impl Fn(&str) -> bool) -> bool {
+        self.isolation.as_ref().is_some_and(|isolation| {
+            !isolation.resume.is_empty() && isolation.resume.keys().all(|shape| predicate(shape))
+        })
     }
 }
 

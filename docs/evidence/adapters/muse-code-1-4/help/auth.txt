@@ -1,0 +1,6 @@
+muse auth — store provider API credentials
+
+Usage: muse auth set [--provider <PROVIDER>] --api-key-stdin
+
+The API key is read from stdin (never taken as a command-line argument, so it
+never lands in shell history). Run `muse auth set --help` for provider options.

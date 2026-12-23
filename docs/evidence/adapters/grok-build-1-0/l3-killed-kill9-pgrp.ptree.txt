@@ -1,0 +1,7 @@
+# before kill (grok pid 3603921, pgid 3603921)
+3603921 3603914 3603921 3603921       7  |               \_ /var/tmp/probe-grok/inst/1.0.106/grok -p Run exactly this shell command in the foreground, unchanged, and wait for it: sleep 40 && echo slept > slept.txt --output-format stream-json -m grok-4.7 --always-approve
+3604944 3604940 3604940 3604940       2  |               |       \_ sleep 40
+# 1 s after grok exited
+3604944 3604940 3604940 3604940       3  \_ sleep 40
+# 46 s after grok exited
+slept.txt: /var/tmp/probe-grok/work/l3-killed-kill9-pgrp/slept.txt

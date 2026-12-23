@@ -1,0 +1,96 @@
+{
+  "info": {
+    "id": "ses_d94b98129ffeUvjKVLfzTpyACF",
+    "projectID": "21ef859c2edf2f9e2be5ea9a9dc59f487f0693da",
+    "model": {
+      "id": "glm-5.4",
+      "providerID": "alibaba-token-plan",
+      "variant": "max"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 4667,
+      "output": 3,
+      "reasoning": 23,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797096111846,
+      "updated": 1797096114269,
+      "busy": 1797096112322,
+      "idle": 1797096114282
+    },
+    "title": "named",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/named"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b467ef1001nlLHufPskflreX",
+      "time": {
+        "created": 1797096112334
+      },
+      "text": "Reply with exactly READY",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b4680d8001riHIfXDBydLS2C",
+      "time": {
+        "created": 1797096112350,
+        "firstToken": 1797096113593,
+        "streamed": 1797096114265,
+        "completed": 1797096114269
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "glm-5.4",
+        "providerID": "alibaba-token-plan",
+        "variant": "max"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user wants exactly \"READY\" as my reply. No tools needed here — just a simple, direct response.",
+          "native": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1797096113595,
+            "completed": 1797096114257
+          }
+        },
+        {
+          "type": "text",
+          "text": "READY"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 4667,
+        "output": 3,
+        "reasoning": 23,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26b46886a001I0hANjvRy3TVMs",
+      "time": {
+        "created": 1797096114282
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

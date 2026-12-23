@@ -13,10 +13,10 @@ fn listed(command: &clap::Command) -> Vec<&str> {
 }
 
 #[test]
-fn the_help_lists_fourteen_roots_and_each_family_its_verbs() {
+fn the_help_lists_the_roots_and_each_family_its_verbs() {
     let tree = Cli::command();
     // Decision 0113's twelve, decision 0119's `completions` beside
-    // `doctor`, and decision 0116's `orders` beside `queue`.
+    // `doctor`, decision 0116's `orders` beside `queue`, and the journal server.
     assert_eq!(
         listed(&tree),
         [
@@ -26,6 +26,7 @@ fn the_help_lists_fourteen_roots_and_each_family_its_verbs() {
             "watch",
             "tui",
             "doctor",
+            "serve",
             "completions",
             "runs",
             "journal",
@@ -46,6 +47,7 @@ fn the_help_lists_fourteen_roots_and_each_family_its_verbs() {
         "export import verify backup restore prune restore-drill verify-backup reindex migrate anchor keep-refs evidence"
     );
     assert_eq!(family("library"), "recipes agents compile");
+    assert_eq!(family("serve"), "token");
     assert_eq!(
         family("queue"),
         "add list cooldowns judge move hold release repin drop merged dispatch sweep"

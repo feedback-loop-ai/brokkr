@@ -1,0 +1,582 @@
+2912626 execve("/usr/bin/env", ["env", "-i", "HOME=/var/tmp/probe-grok/homes/iso-a", "PATH=/usr/bin:/bin", "TMPDIR=/var/tmp/probe-grok/tmp", "/var/tmp/probe-grok/inst/1.0.106/grok", "-p", "Reply with exactly the word: pong", "--output-format", "stream-json", "-m", "grok-4.7"], 0x7ffe3840e0c8 /* 65 vars */) = 0
+2912626 execve("/var/tmp/probe-grok/inst/1.0.106/grok", ["/var/tmp/probe-grok/inst/1.0.106/grok", "-p", "Reply with exactly the word: pong", "--output-format", "stream-json", "-m", "grok-4.7"], 0x5f95fbc79540 /* 3 vars */) = 0
+2912626 clone(child_stack=0x7e01497fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912818], tls=0x7e01497ffb38, child_tidptr=0x7e015622d4e8) = 2912818
+2912626 clone(child_stack=0x7e0148ffd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912873], tls=0x7e0148fffb38, child_tidptr=0x7e015622d4e8) = 2912873
+2912626 clone(child_stack=0x7e0148df80a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912875], tls=0x7e0148dfab38, child_tidptr=0x7e015622d4e8) = 2912875
+2912626 clone(child_stack=0x7e01485fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912876], tls=0x7e01485ffb38, child_tidptr=0x7e015622d4e8) = 2912876
+2912626 clone(child_stack=0x7e0147ffd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912878], tls=0x7e0147fffb38, child_tidptr=0x7e015622d4e8) = 2912878
+2912626 clone(child_stack=0x7e01475fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912880], tls=0x7e01475ffb38, child_tidptr=0x7e015622d4e8) = 2912880
+2912626 clone(child_stack=0x7e0146dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912882], tls=0x7e0146dffb38, child_tidptr=0x7e015622d4e8) = 2912882
+2912626 clone(child_stack=0x7e01465fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912885], tls=0x7e01465ffb38, child_tidptr=0x7e015622d4e8) = 2912885
+2912626 clone(child_stack=0x7e0145dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912887], tls=0x7e0145dffb38, child_tidptr=0x7e015622d4e8) = 2912887
+2912626 clone(child_stack=0x7e01451fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912888], tls=0x7e01451ffb38, child_tidptr=0x7e015622d4e8) = 2912888
+2912626 clone(child_stack=0x7e0144ff80a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912894], tls=0x7e0144ffab38, child_tidptr=0x7e015622d4e8) = 2912894
+2912626 clone(child_stack=0x7e01445fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912902], tls=0x7e01445ffb38, child_tidptr=0x7e015622d4e8) = 2912902
+2912626 clone(child_stack=0x7e0143ffd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912906], tls=0x7e0143fffb38, child_tidptr=0x7e015622d4e8) = 2912906
+2912626 clone(child_stack=0x7e01435fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912916], tls=0x7e01435ffb38, child_tidptr=0x7e015622d4e8) = 2912916
+2912626 clone(child_stack=0x7e0142ffd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912921], tls=0x7e0142fffb38, child_tidptr=0x7e015622d4e8) = 2912921
+2912626 clone(child_stack=0x7e01427fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912922], tls=0x7e01427ffb38, child_tidptr=0x7e015622d4e8) = 2912922
+2912626 clone(child_stack=0x7e0141dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912924], tls=0x7e0141dffb38, child_tidptr=0x7e015622d4e8) = 2912924
+2912626 clone(child_stack=0x7e01417fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912925], tls=0x7e01417ffb38, child_tidptr=0x7e015622d4e8) = 2912925
+2912626 clone(child_stack=0x7e0140dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912927], tls=0x7e0140dffb38, child_tidptr=0x7e015622d4e8) = 2912927
+2912626 clone(child_stack=0x7e01403fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912930], tls=0x7e01403ffb38, child_tidptr=0x7e015622d4e8) = 2912930
+2912626 clone(child_stack=0x7e013f9fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912931], tls=0x7e013f9ffb38, child_tidptr=0x7e015622d4e8) = 2912931
+2912626 clone(child_stack=0x7e013f1fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912933], tls=0x7e013f1ffb38, child_tidptr=0x7e015622d4e8) = 2912933
+2912626 clone(child_stack=0x7e013e9fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912935], tls=0x7e013e9ffb38, child_tidptr=0x7e015622d4e8) = 2912935
+2912626 clone(child_stack=0x7e013e1fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912937], tls=0x7e013e1ffb38, child_tidptr=0x7e015622d4e8) = 2912937
+2912626 clone(child_stack=0x7e013d9fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912940], tls=0x7e013d9ffb38, child_tidptr=0x7e015622d4e8) = 2912940
+2912626 clone(child_stack=0x7e013cdfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912943], tls=0x7e013cdffb38, child_tidptr=0x7e015622d4e8) = 2912943
+2912626 clone(child_stack=0x7e013c5fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2912962], tls=0x7e013c5ffb38, child_tidptr=0x7e015622d4e8) = 2912962
+2912626 clone(child_stack=0x7e013bdfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913039], tls=0x7e013bdffb38, child_tidptr=0x7e015622d4e8) = 2913039
+2913039 clone(child_stack=0x7e013b5fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913112], tls=0x7e013b5ffb38, child_tidptr=0x7e015622d4e8) = 2913112
+2912626 clone(child_stack=0x7e013bdfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913126], tls=0x7e013bdffb38, child_tidptr=0x7e015622d4e8) = 2913126
+2912626 clone(child_stack=0x7e013b3f80a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913168], tls=0x7e013b3fab38, child_tidptr=0x7e015622d4e8) = 2913168
+2912626 clone(child_stack=0x7e013abfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913196], tls=0x7e013abffb38, child_tidptr=0x7e015622d4e8) = 2913196
+2913196 clone(child_stack=0x7e013a3fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913199], tls=0x7e013a3ffb38, child_tidptr=0x7e015622d4e8) = 2913199
+2913196 clone(child_stack=0x7e013a1f80a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913200], tls=0x7e013a1fab38, child_tidptr=0x7e015622d4e8) = 2913200
+2913199 connect(19, {sa_family=AF_UNIX, sun_path="/var/run/dbus/system_bus_socket"}, 34) = 0
+2913196 clone(child_stack=0x7e01395fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913205], tls=0x7e01395ffb38, child_tidptr=0x7e015622d4e8) = 2913205
+2913196 clone(child_stack=0x7e0138dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913213], tls=0x7e0138dffb38, child_tidptr=0x7e015622d4e8) = 2913213
+2912626 clone(child_stack=0x7e013abfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913243], tls=0x7e013abffb38, child_tidptr=0x7e015622d4e8) = 2913243
+2913243 clone(child_stack=0x7e01385fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913247], tls=0x7e01385ffb38, child_tidptr=0x7e015622d4e8) = 2913247
+2913247 clone(child_stack=0x7e0137dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913252], tls=0x7e0137dffb38, child_tidptr=0x7e015622d4e8) = 2913252
+2913252 sendto(25, "\230\323\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\1\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2913252 sendto(25, "\231\354\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\34\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2913252 connect(25, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2913252 connect(25, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2913252 connect(25, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+2913252 connect(29, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+2913247 connect(25, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.28.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2913252 sendto(29, "\22<\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\1\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2913252 sendto(29, "\23\"\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\34\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2913252 connect(29, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2913252 connect(29, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2913252 connect(29, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+2913252 connect(29, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+2913247 connect(29, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.29.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2913243 clone(child_stack=0x7e01375fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2913947], tls=0x7e01375ffb38, child_tidptr=0x7e015622d4e8) = 2913947
+2912888 clone(child_stack=0x7e013abfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914032], tls=0x7e013abffb38, child_tidptr=0x7e015622d4e8) = 2914032
+2912626 clone(child_stack=0x7e0136dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914280], tls=0x7e0136dffb38, child_tidptr=0x7e015622d4e8) = 2914280
+2912894 sendto(30, "\223k\1\0\0\1\0\0\0\0\0\0\3api\10mixpanel\3com\0\0\1\0\1", 34, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 34
+2912894 sendto(30, "\224f\1\0\0\1\0\0\0\0\0\0\3api\10mixpanel\3com\0\0\34\0\1", 34, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 34
+2914280 clone(child_stack=0x7e013abfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914283], tls=0x7e013abffb38, child_tidptr=0x7e015622d4e8) = 2914283
+2914280 clone(child_stack=0x7e01375fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914287], tls=0x7e01375ffb38, child_tidptr=0x7e015622d4e8) = 2914287
+2914280 clone(child_stack=0x7e01365f80a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914290], tls=0x7e01365fab38, child_tidptr=0x7e015622d4e8) = 2914290
+2914280 clone(child_stack=0x7e0135dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914294], tls=0x7e0135dffb38, child_tidptr=0x7e015622d4e8) = 2914294
+2914280 clone(child_stack=0x7e01355fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914297], tls=0x7e01355ffb38, child_tidptr=0x7e015622d4e8) = 2914297
+2914280 clone(child_stack=0x7e0134dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914299], tls=0x7e0134dffb38, child_tidptr=0x7e015622d4e8) = 2914299
+2914280 clone(child_stack=0x7e01345fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914300], tls=0x7e01345ffb38, child_tidptr=0x7e015622d4e8) = 2914300
+2914280 clone(child_stack=0x7e0133dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914301], tls=0x7e0133dffb38, child_tidptr=0x7e015622d4e8) = 2914301
+2912887 connect(30, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("107.178.240.159")}, 16 <unfinished ...>
+2912906 sendto(29, "\240E\1\0\0\1\0\0\0\0\0\0\4grok\3com\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16 <unfinished ...>
+2914280 clone(child_stack=0x7e01335fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000 <unfinished ...>
+2912887 <... connect resumed>)          = -1 EINPROGRESS (Operation now in progress)
+2912906 <... sendto resumed>)           = 26
+2912902 sendto(35, "\34\270\1\0\0\1\0\0\0\0\0\0\4grok\3com\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16 <unfinished ...>
+2912906 sendto(29, "\2415\1\0\0\1\0\0\0\0\0\0\4grok\3com\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+2912902 <... sendto resumed>)           = 26
+2914280 <... clone resumed>, parent_tid=[2914304], tls=0x7e01335ffb38, child_tidptr=0x7e015622d4e8) = 2914304
+2912902 sendto(35, "\35\200\1\0\0\1\0\0\0\0\0\0\4grok\3com\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+2914280 clone(child_stack=0x7e0132bfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914306], tls=0x7e0132bffb38, child_tidptr=0x7e015622d4e8) = 2914306
+2914280 clone(child_stack=0x7e01325fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914309], tls=0x7e01325ffb38, child_tidptr=0x7e015622d4e8) = 2914309
+2914280 clone(child_stack=0x7e0131dfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914311], tls=0x7e0131dffb38, child_tidptr=0x7e015622d4e8) = 2914311
+2914280 clone(child_stack=0x7e01315fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914313], tls=0x7e01315ffb38, child_tidptr=0x7e015622d4e8) = 2914313
+2914280 clone(child_stack=0x7e0130bfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914314], tls=0x7e0130bffb38, child_tidptr=0x7e015622d4e8) = 2914314
+2914280 clone(child_stack=0x7e01305fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914315], tls=0x7e01305ffb38, child_tidptr=0x7e015622d4e8) = 2914315
+2914280 clone(child_stack=0x7e012fdfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914317], tls=0x7e012fdffb38, child_tidptr=0x7e015622d4e8) = 2914317
+2912902 connect(35, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+2912906 connect(37, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2912902 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+2912906 connect(35, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+2912902 connect(37, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2912902 connect(36, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+2912906 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+2912906 connect(35, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16 <unfinished ...>
+2912902 connect(29, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16 <unfinished ...>
+2912906 <... connect resumed>)          = 0
+2912906 connect(36, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+2912885 connect(36, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.28.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2912902 <... connect resumed>)          = 0
+2912885 connect(29, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.28.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2914287 sendto(39, "\231\220\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\1\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2914287 sendto(39, "\232\320\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\34\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2914287 connect(29, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2914287 connect(38, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2914287 connect(39, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+2914287 connect(29, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+2914280 connect(29, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.28.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2914283 clone(child_stack=0x7e012d9fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2914796], tls=0x7e012d9ffb38, child_tidptr=0x7e015622d4e8) = 2914796
+2914311 sendto(39, "\31\367\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\1\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2914311 sendto(39, "\33\17\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\34\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2914311 connect(39, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2914311 connect(39, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2914311 connect(39, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+2914311 connect(39, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+2914280 connect(39, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.28.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2914280 clone(child_stack=0x7e012d9fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915273], tls=0x7e012d9ffb38, child_tidptr=0x7e015622d4e8) = 2915273
+2914280 clone(child_stack=0x7e012d1fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915316], tls=0x7e012d1ffb38, child_tidptr=0x7e015622d4e8) = 2915316
+2914283 connect(45, {sa_family=AF_UNIX, sun_path="/var/tmp/probe-grok/homes/iso-a/.local/share/grove/run/control.sock"}, 110) = -1 ENOENT (No such file or directory)
+2913112 clone(child_stack=0x7e013a3fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915437], tls=0x7e013a3ffb38, child_tidptr=0x7e015622d4e8) = 2915437
+2915437 sendto(49, "\214\v\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\1\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2915437 sendto(49, "\215\17\1\0\0\1\0\0\0\0\0\0\16cli-chat-proxy\4grok\3com\0\0\34\0\1", 41, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 41
+2915437 connect(43, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1dea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2915437 connect(43, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1cea", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2915437 connect(43, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.28.234")}, 16) = 0
+2915437 connect(43, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.29.234")}, 16) = 0
+2913112 connect(43, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.28.234")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2915316 clone(child_stack=0x7e012c9f80a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915477], tls=0x7e012c9fab38, child_tidptr=0x7e015622d4e8) = 2915477
+2915316 clone(child_stack=0x7e012c7f30a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915480], tls=0x7e012c7f5b38, child_tidptr=0x7e015622d4e8) = 2915480
+2915316 clone(child_stack=0x7e012bffd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915481], tls=0x7e012bfffb38, child_tidptr=0x7e015622d4e8) = 2915481
+2915492 execve("/usr/bin/bash", ["/usr/bin/bash", "-lc", "source \"$HOME/.bashrc\" 2>/dev/null; builtin printf '%s%s' '__GROK_STATIC_' 'SHELL_MARKER__'; builtin alias -p 2>/dev/null; builtin declare -f 2>/dev/null; builtin printf '%s%s' '__GROK_STATIC_' 'SHELL"...], 0x7e013ac15080 /* 14 vars */) = 0
+2915492 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2915492 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915524
+2915517 execve("/usr/bin/bash", ["/usr/bin/bash", "-lc", "source \"$HOME/.bashrc\" 2>/dev/null; printf '\\x01%s\\x01' \"$PATH\"; command env -0 2>/dev/null; printf '\\x01'"], 0x7e013ac15080 /* 14 vars */ <unfinished ...>
+2915524 execve("/usr/bin/run-parts", ["run-parts", "--list", "--regex", "^[a-zA-Z0-9_][a-zA-Z0-9._-]*\\.sh$", "/etc/profile.d"], 0x6346dcda85b0 /* 17 vars */) = 0
+2915517 <... execve resumed>)           = 0
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915524, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915547
+2915517 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2915517 connect(3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2915547 execve("/usr/bin/locale-check", ["/usr/bin/locale-check", "C.UTF-8"], 0x6346dcda9630 /* 17 vars */) = 0
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915556
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915547, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915556 execve("/usr/bin/run-parts", ["run-parts", "--list", "--regex", "^[a-zA-Z0-9_][a-zA-Z0-9._-]*\\.sh$", "/etc/profile.d"], 0x61fe52956540 /* 17 vars */) = 0
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915575
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915578
+2915575 execve("/usr/bin/locale", ["locale"], 0x6346dcda4950 /* 17 vars */) = 0
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915556, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915593
+2915593 execve("/usr/bin/locale-check", ["/usr/bin/locale-check", "C.UTF-8"], 0x61fe529575c0 /* 17 vars */) = 0
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915593, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915608
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915611
+2915608 execve("/usr/bin/locale", ["locale"], 0x61fe52952860 /* 17 vars */) = 0
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915575, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915647
+2915647 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915653
+2915647 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915655
+2915647 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915661
+2915653 execve("/usr/bin/find", ["find", "/etc/debuginfod", "-name", "*.urls", "-print0"], 0x6346dcda9170 /* 18 vars */ <unfinished ...>
+2915655 execve("/usr/bin/xargs", ["xargs", "-0", "cat"], 0x6346dcda9170 /* 18 vars */ <unfinished ...>
+2915653 <... execve resumed>)           = 0
+2915661 execve("/usr/bin/tr", ["tr", "\\n", " "], 0x6346dcda9170 /* 18 vars */ <unfinished ...>
+2915655 <... execve resumed>)           = 0
+2915661 <... execve resumed>)           = 0
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915608, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915655 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7996359e4a10) = 2915675
+2915675 execve("/usr/bin/cat", ["cat", "/etc/debuginfod/elfutils.urls"], 0x7fffd3f33db8 /* 18 vars */) = 0
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915678
+2915678 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915681
+2915678 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915682
+2915678 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915687
+2915681 execve("/usr/bin/find", ["find", "/etc/debuginfod", "-name", "*.urls", "-print0"], 0x61fe52957100 /* 18 vars */) = 0
+2915682 execve("/usr/bin/xargs", ["xargs", "-0", "cat"], 0x61fe52957100 /* 18 vars */ <unfinished ...>
+2915687 execve("/usr/bin/tr", ["tr", "\\n", " "], 0x61fe52957100 /* 18 vars */ <unfinished ...>
+2915682 <... execve resumed>)           = 0
+2915687 <... execve resumed>)           = 0
+2915682 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7c3c5dcdfa10) = 2915709
+2915655 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915675, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915709 execve("/usr/bin/cat", ["cat", "/etc/debuginfod/elfutils.urls"], 0x7ffc6ed05338 /* 18 vars */) = 0
+2915647 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915653, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915647, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915718
+2915718 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915722
+2915718 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915723
+2915718 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915725
+2915722 execve("/usr/bin/find", ["find", "/etc/debuginfod", "-name", "*.certpath", "-print0"], 0x6346dcda8330 /* 19 vars */) = 0
+2915723 execve("/usr/bin/xargs", ["xargs", "-0", "cat"], 0x6346dcda8330 /* 19 vars */ <unfinished ...>
+2915725 execve("/usr/bin/tr", ["tr", "\\n", ":"], 0x6346dcda8330 /* 19 vars */ <unfinished ...>
+2915723 <... execve resumed>)           = 0
+2915725 <... execve resumed>)           = 0
+2915682 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915709, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915723 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x7bafc9a17a10) = 2915737
+2915678 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915681, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915737 execve("/usr/bin/cat", ["cat"], 0x7ffdaa33da38 /* 19 vars */ <unfinished ...>
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915678, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915737 <... execve resumed>)           = 0
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915742
+2915742 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915748
+2915742 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915749
+2915742 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915748 execve("/usr/bin/find", ["find", "/etc/debuginfod", "-name", "*.certpath", "-print0"], 0x61fe529562c0 /* 19 vars */ <unfinished ...>
+2915742 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2915753
+2915749 execve("/usr/bin/xargs", ["xargs", "-0", "cat"], 0x61fe529562c0 /* 19 vars */ <unfinished ...>
+2915748 <... execve resumed>)           = 0
+2915753 execve("/usr/bin/tr", ["tr", "\\n", ":"], 0x61fe529562c0 /* 19 vars */ <unfinished ...>
+2915749 <... execve resumed>)           = 0
+2915753 <... execve resumed>)           = 0
+2915723 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915737, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915749 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x731580fcda10) = 2915766
+2915766 execve("/usr/bin/cat", ["cat"], 0x7fffda5e5518 /* 19 vars */ <unfinished ...>
+2915718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915722, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915766 <... execve resumed>)           = 0
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915718, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915778
+2915778 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915781
+2915778 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915784
+2915781 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_DEFAULT_MODE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915784 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915781 <... execve resumed>)           = 0
+2915784 <... execve resumed>)           = 0
+2915749 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915766, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915742 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915748, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915742, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915778 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915781, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915778, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915823
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915825
+2915823 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915825 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915823 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2915826
+2915825 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2915827
+2915823 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915825 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915823 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2915829
+2915825 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2915830
+2915826 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_DEFAULT_MODE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2915827 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_DEFAULT_MODE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915829 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2915830 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915826 <... execve resumed>)           = 0
+2915827 <... execve resumed>)           = 0
+2915829 <... execve resumed>)           = 0
+2915830 <... execve resumed>)           = 0
+2914300 clone(child_stack=0x7e012b17d0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915846], tls=0x7e012b17fb38, child_tidptr=0x7e015622d4e8) = 2915846
+2914300 clone(child_stack=0x7e012a9fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915862], tls=0x7e012a9ffb38, child_tidptr=0x7e015622d4e8) = 2915862
+2915823 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915826, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915825 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915827, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915823, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915825, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915897
+2915517 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2915898
+2915897 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915898 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915901
+2915897 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2915900
+2915898 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915897 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915898 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2915904
+2915897 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2915905
+2915901 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_DEFAULT_MODE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2915900 execve("/usr/bin/grep", ["grep", "-e", "^CJKV_DEFAULT_DESKTOP=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915905 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915901 <... execve resumed>)           = 0
+2915900 <... execve resumed>)           = 0
+2915904 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2915905 <... execve resumed>)           = 0
+2915904 <... execve resumed>)           = 0
+2915897 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915900, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915897, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915935
+2915898 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915901, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915935 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915898, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915935 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2915938
+2915935 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915940
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915941
+2915938 execve("/usr/bin/grep", ["grep", "-e", "^CJKV_DEFAULT_DESKTOP=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915940 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915938 <... execve resumed>)           = 0
+2915941 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915944
+2915940 <... execve resumed>)           = 0
+2915941 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2915945
+2915944 execve("/usr/bin/grep", ["grep", "-e", "^CJKV_DEFAULT_DESKTOP=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2915945 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2915944 <... execve resumed>)           = 0
+2915945 <... execve resumed>)           = 0
+2915316 clone(child_stack=0x7e012a1fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915960], tls=0x7e012a1ffb38, child_tidptr=0x7e015622d4e8) = 2915960
+2915960 clone(child_stack=0x7e01299fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915967], tls=0x7e01299ffb38, child_tidptr=0x7e015622d4e8) = 2915967
+2915935 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915938, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915960 clone(child_stack=0x7e01291fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2915970], tls=0x7e01291ffb38, child_tidptr=0x7e015622d4e8) = 2915970
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915935, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915973
+2915941 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915944, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915941, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915973 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2915974
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915973 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915517 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2915976
+2915973 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2915977
+2915974 execve("/usr/bin/grep", ["grep", "-e", "^CJKV_LOCALES=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915976 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915977 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2915974 <... execve resumed>)           = 0
+2915976 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2915981
+2915976 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915977 <... execve resumed>)           = 0
+2915976 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2915982
+2915981 execve("/usr/bin/grep", ["grep", "-e", "^CJKV_DEFAULT_DESKTOP=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2915982 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2915981 <... execve resumed>)           = 0
+2915982 <... execve resumed>)           = 0
+2915973 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915974, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915973, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915976 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915981, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916010
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915976, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916010 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915517 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916014
+2916010 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916015
+2916010 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916017
+2916014 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916015 execve("/usr/bin/grep", ["grep", "-e", "^CJKV_LOCALES=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916014 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916020
+2916014 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916017 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916015 <... execve resumed>)           = 0
+2916014 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916023
+2916017 <... execve resumed>)           = 0
+2916020 execve("/usr/bin/grep", ["grep", "-e", "^CJKV_LOCALES=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916023 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916020 <... execve resumed>)           = 0
+2916023 <... execve resumed>)           = 0
+2916010 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916015, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916010, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2916014 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916020, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916014, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916041
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916042
+2916041 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916044
+2916042 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916046
+2916041 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916047
+2916042 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916050
+2916044 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_PREFERRED_RULE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916046 execve("/usr/bin/grep", ["grep", "-e", "^CJKV_LOCALES=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916044 <... execve resumed>)           = 0
+2916047 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916050 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916046 <... execve resumed>)           = 0
+2916047 <... execve resumed>)           = 0
+2916050 <... execve resumed>)           = 0
+2916042 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916046, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916042, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2916041 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916044, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916041, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916078
+2916078 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916080
+2916078 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916078 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916082
+2915492 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916084
+2916080 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_PREFERRED_RULE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916084 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916082 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916080 <... execve resumed>)           = 0
+2916084 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916087
+2916082 <... execve resumed>)           = 0
+2916084 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916089
+2916087 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_PREFERRED_RULE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916089 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916087 <... execve resumed>)           = 0
+2916089 <... execve resumed>)           = 0
+2916078 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916080, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916078, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2916084 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916087, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916084, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916105
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916109
+2916105 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916110
+2916105 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916109 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916105 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916114
+2916109 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916116
+2916109 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916118
+2916110 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_PREFERRED_RULE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */) = 0
+2916114 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916116 execve("/usr/bin/grep", ["grep", "-e", "^DESKTOP_SETUP_IBUS=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916114 <... execve resumed>)           = 0
+2916118 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916116 <... execve resumed>)           = 0
+2916118 <... execve resumed>)           = 0
+2916105 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916110, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916105, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2916109 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916116, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916134
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916109, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2916134 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916134 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916140
+2915492 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916142
+2916134 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916144
+2916140 execve("/usr/bin/grep", ["grep", "-e", "^DESKTOP_SETUP_IBUS=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916142 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916146
+2916140 <... execve resumed>)           = 0
+2916144 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916142 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916147
+2916144 <... execve resumed>)           = 0
+2916146 execve("/usr/bin/grep", ["grep", "-e", "^DESKTOP_SETUP_IBUS=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */) = 0
+2916147 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */) = 0
+2916134 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916140, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916134, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2916142 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916146, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916142, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916177
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916181
+2916177 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916186
+2916177 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916187
+2916181 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916188
+2916186 execve("/usr/bin/grep", ["grep", "-e", "^DESKTOP_SETUP_IBUS=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916181 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916191
+2916186 <... execve resumed>)           = 0
+2916187 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916188 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_SETMODE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916187 <... execve resumed>)           = 0
+2916188 <... execve resumed>)           = 0
+2916191 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */) = 0
+2915480 sendto(61, "\276/\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+2915480 sendto(61, "\277 \1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+2915481 sendto(60, "r\202\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+2915481 sendto(60, "s}\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+2915477 sendto(62, "\330\221\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\1\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 26
+2915477 sendto(62, "\331\252\1\0\0\1\0\0\0\0\0\0\3api\1x\2ai\0\0\34\0\1", 26, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16 <unfinished ...>
+2915480 connect(61, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1250", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+2915477 <... sendto resumed>)           = 26
+2915480 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+2915481 connect(60, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1350", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2915480 connect(60, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1350", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+2915481 connect(63, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1250", &sin6_addr), sin6_scope_id=0}, 28 <unfinished ...>
+2915480 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+2915477 connect(62, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1250", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2915480 connect(60, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.18.80")}, 16) = 0
+2915477 connect(62, {sa_family=AF_INET6, sin6_port=htons(65535), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "2606:4700::6812:1350", &sin6_addr), sin6_scope_id=0}, 28) = -1 ENETUNREACH (Network is unreachable)
+2915480 connect(60, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.19.80")}, 16 <unfinished ...>
+2915477 connect(62, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.18.80")}, 16) = 0
+2915477 connect(61, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.19.80")}, 16) = 0
+2915481 <... connect resumed>)          = -1 ENETUNREACH (Network is unreachable)
+2915481 connect(61, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.19.80")}, 16) = 0
+2915481 connect(59, {sa_family=AF_INET, sin_port=htons(65535), sin_addr=inet_addr("104.18.18.80")}, 16) = 0
+2915480 <... connect resumed>)          = 0
+2916181 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916188, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2916177 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916186, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916177, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916181, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916215
+2915517 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916216
+2916216 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916215 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916216 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916220
+2916215 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916221
+2916216 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916215 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916216 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916222
+2916215 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916223
+2916220 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_SETMODE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916221 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_SETMODE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916222 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916223 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916221 <... execve resumed>)           = 0
+2916220 <... execve resumed>)           = 0
+2916222 <... execve resumed>)           = 0
+2916223 <... execve resumed>)           = 0
+2915316 connect(59, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.18.80")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2915316 connect(62, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.19.80")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2915316 connect(63, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.18.80")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2916216 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916220, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2916215 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916221, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916216, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916215, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915517 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916253
+2915492 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916254
+2916253 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916254 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916253 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916256
+2916254 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916258
+2916253 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916260
+2916254 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916262
+2916256 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_SETMODE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916258 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_VERBOSE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916260 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916256 <... execve resumed>)           = 0
+2916262 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916258 <... execve resumed>)           = 0
+2916260 <... execve resumed>)           = 0
+2916262 <... execve resumed>)           = 0
+2916253 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916256, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2916254 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916258, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916253, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916254, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916284
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916285
+2916284 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916285 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916284 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916289
+2916285 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916292
+2916284 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916285 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2916284 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916295
+2916285 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916296
+2916289 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_VERBOSE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916292 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_VERBOSE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x6346dcdb4da0 /* 20 vars */) = 0
+2916295 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */ <unfinished ...>
+2916289 <... execve resumed>)           = 0
+2916296 execve("/usr/bin/head", ["head", "-1"], 0x6346dcdb4da0 /* 20 vars */) = 0
+2916295 <... execve resumed>)           = 0
+2916285 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916292, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2916284 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916289, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916285, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916284, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD <unfinished ...>
+2915517 <... clone resumed>, child_tidptr=0x776b53cb1a10) = 2916324
+2915492 <... clone resumed>, child_tidptr=0x75f60be39a10) = 2916325
+2916324 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916332
+2916325 execve("/usr/bin/id", ["id", "-u"], 0x6346dcdb3f60 /* 20 vars */ <unfinished ...>
+2916324 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916338
+2916325 <... execve resumed>)           = 0
+2916332 execve("/usr/bin/grep", ["grep", "-e", "^IM_CONFIG_VERBOSE=[\"']?[-a-zA-Z:_,][-a-zA-Z:_,]*.[\"']?$", "/etc/default/im-config"], 0x61fe52962d30 /* 20 vars */) = 0
+2916338 execve("/usr/bin/head", ["head", "-1"], 0x61fe52962d30 /* 20 vars */) = 0
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916325, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916360
+2916360 execve("/usr/bin/systemd-cat", ["/usr/bin/systemd-cat", "-p", "6", "-t", "im-config", "echo", "@ IM_CONFIG_ENTRY='profile' XDG_SESSION_TYPE ='' UID=1000 PID=2915492 PPID=2912626"], 0x6346dcdb4da0 /* 20 vars */ <unfinished ...>
+2916324 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916332, si_uid=1000, si_status=1, si_utime=0, si_stime=0} ---
+2916360 <... execve resumed>)           = 0
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916324, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916366
+2916366 execve("/usr/bin/id", ["id", "-u"], 0x61fe52961ef0 /* 20 vars */) = 0
+2916360 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+2916360 execve("/usr/bin/echo", ["echo", "@ IM_CONFIG_ENTRY='profile' XDG_SESSION_TYPE ='' UID=1000 PID=2915492 PPID=2912626"], 0x5b3583887030 /* 21 vars */) = 0
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916366, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916393
+2916393 execve("/usr/bin/systemd-cat", ["/usr/bin/systemd-cat", "-p", "6", "-t", "im-config", "echo", "@ IM_CONFIG_ENTRY='profile' XDG_SESSION_TYPE ='' UID=1000 PID=2915517 PPID=2912626"], 0x61fe52962d30 /* 20 vars */) = 0
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916360, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916401
+2916401 execve("/usr/bin/systemd-cat", ["/usr/bin/systemd-cat", "-p", "6", "-t", "im-config", "echo", "  GTK_IM_MODULE='' QT_IM_MODULE='' CLUTTER_IM_MODULE='' SDL_IM_MODULE='' XMODIFIERS=''"], 0x6346dcdb4da0 /* 20 vars */) = 0
+2916393 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+2916393 execve("/usr/bin/echo", ["echo", "@ IM_CONFIG_ENTRY='profile' XDG_SESSION_TYPE ='' UID=1000 PID=2915517 PPID=2912626"], 0x5c060cbfd030 /* 21 vars */) = 0
+2916401 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+2916401 execve("/usr/bin/echo", ["echo", "  GTK_IM_MODULE='' QT_IM_MODULE='' CLUTTER_IM_MODULE='' SDL_IM_MODULE='' XMODIFIERS=''"], 0x60dfec102030 /* 21 vars */) = 0
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916393, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916427
+2916427 execve("/usr/bin/systemd-cat", ["/usr/bin/systemd-cat", "-p", "6", "-t", "im-config", "echo", "  GTK_IM_MODULE='' QT_IM_MODULE='' CLUTTER_IM_MODULE='' SDL_IM_MODULE='' XMODIFIERS=''"], 0x61fe52962d30 /* 20 vars */) = 0
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916401, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915492 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x75f60be39a10) = 2916435
+2916435 execve("/usr/bin/systemd-cat", ["/usr/bin/systemd-cat", "-p", "6", "-t", "im-config", "echo", "  Set IM_CONFIG_CURRENT_DESKTOP <- 'UNDEFINED'"], 0x6346dcdb4da0 /* 20 vars */) = 0
+2916427 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+2916427 execve("/usr/bin/echo", ["echo", "  GTK_IM_MODULE='' QT_IM_MODULE='' CLUTTER_IM_MODULE='' SDL_IM_MODULE='' XMODIFIERS=''"], 0x5c5d901c4030 /* 21 vars */) = 0
+2916435 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+2916435 execve("/usr/bin/echo", ["echo", "  Set IM_CONFIG_CURRENT_DESKTOP <- 'UNDEFINED'"], 0x58f47b0d6030 /* 21 vars */) = 0
+2915492 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916435, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916427, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916469
+2916469 execve("/usr/bin/systemd-cat", ["/usr/bin/systemd-cat", "-p", "6", "-t", "im-config", "echo", "  Set IM_CONFIG_CURRENT_DESKTOP <- 'UNDEFINED'"], 0x61fe52962d30 /* 20 vars */) = 0
+2915316 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915492, si_uid=1000, si_status=0, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2915316 sendto(8, "\1", 1, MSG_NOSIGNAL, NULL, 0) = 1
+2916469 connect(3, {sa_family=AF_UNIX, sun_path="/run/systemd/journal/stdout"}, 30) = 0
+2916469 execve("/usr/bin/echo", ["echo", "  Set IM_CONFIG_CURRENT_DESKTOP <- 'UNDEFINED'"], 0x5c38fcba3030 /* 21 vars */) = 0
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916469, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915517 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x776b53cb1a10) = 2916510
+2916510 execve("/usr/bin/env", ["env", "-0"], 0x61fe52962d30 /* 20 vars */) = 0
+2915517 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2916510, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2915316 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2915517, si_uid=1000, si_status=0, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2915316 sendto(8, "\1", 1, MSG_NOSIGNAL, NULL, 0) = 1
+2921132 execve("/usr/bin/git", ["git", "--no-optional-locks", "branch", "--show-current"], 0x7e012d222100 /* 16 vars */) = 0
+2912626 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2921132, si_uid=1000, si_status=128, si_utime=0, si_stime=0} ---
+2912626 sendto(8, "\1", 1, MSG_NOSIGNAL, NULL, 0) = 1
+2912626 clone(child_stack=0x7e0126ffd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2921267], tls=0x7e0126fffb38, child_tidptr=0x7e015622d4e8) = 2921267
+2912626 clone(child_stack=0x7e013abfd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2922169], tls=0x7e013abffb38, child_tidptr=0x7e015622d4e8) = 2922169
+2922169 clone(child_stack=0x7e01375fd0a8, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|0x400000, parent_tid=[2922173], tls=0x7e01375ffb38, child_tidptr=0x7e015622d4e8) = 2922173

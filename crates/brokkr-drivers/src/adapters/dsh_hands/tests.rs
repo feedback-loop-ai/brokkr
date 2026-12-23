@@ -10,6 +10,7 @@ use super::super::route_overlay;
 use super::super::tests::{binding, dsh_version_shim};
 use super::*;
 use crate::env_guard::EnvGuard;
+use crate::fixtures_tests::DshLaunchFixture;
 use crate::hands::{HandsSpec, SEALED_REACH};
 use crate::native_controls::{SealedBoundary, SealedDialect, ARTIFACT_ROOT, SERVING_INPUTS};
 
@@ -476,11 +477,10 @@ fn a_boxed_seat_is_refused_before_its_rows_are_written() {
 #[cfg(unix)]
 #[test]
 fn a_dsh_launch_carries_the_hands_rows_only_where_its_office_declares_them() {
-    let mut env = EnvGuard::lock();
-    let dir = tempfile::tempdir().unwrap();
-    env.set("DSH_HOME", dir.path());
-    let workdir = dir.path().to_str().unwrap();
-    let dsh = dsh_version_shim(dir.path(), "dsh", "0.2.1-rc.3");
+    let fixture = DshLaunchFixture::new("dsh", "0.2.1-rc.3");
+    let workdir = fixture.workdir();
+    let dsh = &fixture.shim;
+
     let launch = |input: &Value| {
         super::super::dsh_launch_with(dsh.to_str().unwrap(), &[], workdir, None, input, |_| {
             panic!("a cold seat recomputes no composite")
@@ -502,7 +502,7 @@ fn a_dsh_launch_carries_the_hands_rows_only_where_its_office_declares_them() {
         std::fs::read_to_string(plain.overlay.path()).unwrap(),
         super::super::dsh_transcript_row(&plain.root).unwrap() + crate::fixtures_tests::OFF_ROW
     );
-    let unmeasured = dsh_version_shim(dir.path(), "old", "0.1.5-rc.1");
+    let unmeasured = dsh_version_shim(fixture.dir.path(), "old", "0.1.5-rc.1");
     let refused = super::super::dsh_launch_with(
         unmeasured.to_str().unwrap(),
         &[],

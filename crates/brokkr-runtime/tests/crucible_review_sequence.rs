@@ -429,9 +429,23 @@ fn drive(
     String,
     brokkr_runtime::DriveEnd,
 ) {
+    drive_in(workspace(), bundle)
+}
+
+/// [`drive`] over an explicit operated repository, for a fixture whose
+/// bundle needs no workspace inputs and must not depend on the checkout's
+/// Git topology.
+fn drive_in(
+    repo: PathBuf,
+    bundle: Bundle,
+) -> (
+    Vec<brokkr_core::envelope::EventEnvelope>,
+    String,
+    brokkr_runtime::DriveEnd,
+) {
     let dir = tempfile::tempdir().unwrap();
     let store = brokkr_store::Store::open(&dir.path().join("forge.db")).unwrap();
-    let mut engine = brokkr_runtime::Engine::start(store, bundle, "feature", Some(workspace()))
+    let mut engine = brokkr_runtime::Engine::start(store, bundle, "feature", Some(repo))
         .expect("the run starts");
     let run_id = engine.run_id.clone();
     let end = engine.drive().expect("the sequence runs");
@@ -1080,7 +1094,8 @@ fn an_ordinary_compiled_ending_names_its_step_and_why() {
         "`upstream` is not the phase's hard vocabulary"
     );
 
-    let (events, _, _) = drive(bundle);
+    let repo = tempfile::tempdir().unwrap();
+    let (events, _, _) = drive_in(repo.path().to_path_buf(), bundle);
 
     let succeeded = events
         .iter()

@@ -216,7 +216,10 @@ pub(super) fn hooks(brokkr: &Path, admitted: &[&str]) -> Result<String, LaunchEr
     let program = brokkr.to_str().ok_or(LaunchError::Unnamed)?;
     let mut words = vec![program, "driver", "agy", "--", GATE];
     words.extend_from_slice(admitted);
-    let quoted: Vec<String> = words.into_iter().map(quoted).collect();
+    let quoted: Vec<String> = words
+        .into_iter()
+        .map(crate::adapters::escapes::shell_word)
+        .collect();
     let hook = Hook {
         kind: "command",
         command: quoted.join(" "),
@@ -231,12 +234,6 @@ pub(super) fn hooks(brokkr: &Path, admitted: &[&str]) -> Result<String, LaunchEr
         },
     };
     Ok(serde_json::to_string(&hooks).expect("the hooks document serializes"))
-}
-
-/// `word` as one shell word: single-quoted, each `'` closed, escaped and
-/// reopened.
-fn quoted(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]

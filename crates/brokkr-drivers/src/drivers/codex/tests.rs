@@ -179,7 +179,7 @@ pub(crate) fn run_codex_on_hold(
     model_pin: Option<&str>,
     prompt: &str,
     workdir: &str,
-    bindings: &[crate::secret::BoundSecret],
+    secrets: crate::drivers::secret_mask::AttemptSecrets,
     hold: &mut LaunchHold,
     probe: &mut crate::adapters::probe::ProbeAnswer,
     emit: &mut impl FnMut(&Emitted),
@@ -194,7 +194,7 @@ pub(crate) fn run_codex_on_hold(
         workdir,
         input: &input,
         session: None,
-        bindings,
+        secrets,
         idempotency_key: None,
     };
     let mut forward = |data: &Emitted| emit(data);
@@ -250,7 +250,7 @@ fn codex_driver_mismatched_rejoin_fails_closed_on_prior_usage_baseline() {
         None,
         "continue",
         workdir,
-        &[],
+        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         &mut hold,
         &mut probe,
         &mut |e| emitted.push((e.step, e.row.clone())),

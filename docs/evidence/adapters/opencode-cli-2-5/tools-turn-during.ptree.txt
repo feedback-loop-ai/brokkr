@@ -1,0 +1,5 @@
+2026-12-12T17:07:52Z
+3124878 3124852 3124852 3124759 Sl         00:06 opencode run --standalone --format json -m deepseek/deepseek-flash Use your write tool to create a file named probe.txt containing the word hello. Then use your shell tool to run: ls -1 && id -u && sleep 3. Then reply DONE.
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=
+    env-names:

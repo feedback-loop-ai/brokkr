@@ -160,6 +160,19 @@ pub fn start() {
     });
 }
 
+/// Whether this process is a child subreaper with no held child handles and no
+/// descendants in its own `/proc` subtree.
+pub(super) fn tree_settled() -> bool {
+    let pid = getpid().as_raw_pid();
+    let subreaper = matches!(rustix::process::child_subreaper(), Ok(Some(_)));
+    let no_held = handled().held.is_empty();
+    tree_settled_from(subreaper, no_held, &|| table::own_tree_settled(pid))
+}
+
+fn tree_settled_from(subreaper: bool, no_held: bool, no_descendants: &dyn Fn() -> bool) -> bool {
+    subreaper && no_held && no_descendants()
+}
+
 /// The reaper thread's body: a sweep every [`INTERVAL`], for as long as
 /// the driver runs.
 fn run() {

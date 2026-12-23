@@ -1,0 +1,51 @@
+{
+ "model": "gemini-4-carbon",
+ "input": [
+  {
+   "type": "user_input",
+   "content": [
+    {
+     "type": "text",
+     "text": "Reply with exactly READY"
+    }
+   ]
+  }
+ ],
+ "stream": true,
+ "store": false,
+ "system_instruction": {
+  "elided": "unified diff against requests-shared/system-prompt.txt (patch it to get this text)",
+  "chars": 6744,
+  "sha256": "a235164d2b8b35819f61de76d8a65039b1abaec0fbfdf428d798acbca9278f93",
+  "diff": [
+   "--- requests-shared/system-prompt.txt\n",
+   "+++ this text\n",
+   "@@ -21,5 +21,5 @@\n",
+   " # Your Model\n",
+   "-- Name: DeepSeek V4.1 Flash 1017\n",
+   "-- Provider ID: deepseek\n",
+   "-- Model ID: deepseek-flash\n",
+   "+- Name: Gemini 4 Carbon\n",
+   "+- Provider ID: google-ai-plan\n",
+   "+- Model ID: gemini-4-carbon\n",
+   " # Code Mode\n",
+   "@@ -109,4 +109,4 @@\n",
+   " <env>\n",
+   "-  Working directory: /var/tmp/probe-opencode2/work/cap\n",
+   "-  Workspace root folder: /var/tmp/probe-opencode2/work/cap\n",
+   "+  Working directory: /var/tmp/probe-opencode2/work/ultra-cap\n",
+   "+  Workspace root folder: /var/tmp/probe-opencode2/work/ultra-cap\n",
+   "   Is directory a git repo: no\n"
+  ]
+ },
+ "tools": {
+  "elided": "same as requests-shared/tools-google.json",
+  "chars": 15273,
+  "sha256": "c8a44135dc19a900f1dcd85c732f384055916f21ed1d71262d3be8b052f5e5e2",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "generation_config": {
+  "max_output_tokens": 32768,
+  "thinking_summaries": "auto"
+ }
+}

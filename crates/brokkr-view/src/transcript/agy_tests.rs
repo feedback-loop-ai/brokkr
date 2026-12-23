@@ -79,7 +79,7 @@ fn planner_thinking_and_diagnostics_and_caps_follow_shared_rules() {
     assert_eq!(p.unrecognized_records, 3);
     assert_eq!(p.turns.len(), 2);
 
-    assert_eq!(p.turns[0].role, "assistant");
+    assert_eq!(p.turns[0].role, Role::Assistant);
     assert_eq!(p.turns[0].ts, "2026-11-24T00:00:00Z");
     assert_eq!(
         p.turns[0].blocks,
@@ -91,7 +91,7 @@ fn planner_thinking_and_diagnostics_and_caps_follow_shared_rules() {
     );
 
     // RUNNING with no content still shows unfinished in words.
-    assert_eq!(p.turns[1].role, "tool");
+    assert_eq!(p.turns[1].role, Role::Tool);
     assert_eq!(p.turns[1].blocks, vec![Block::text(UNFINISHED_NOTICE)]);
 
     // Display cap seals cleanly as for every other kind.
@@ -379,9 +379,9 @@ fn agy_timestamp_bounds_row_shapes_and_tool_arg_variants_bind() {
     assert_eq!(q.skipped_lines, 0);
     assert_eq!(q.unrecognized_records, 1);
     assert_eq!(q.turns.len(), 2);
-    assert_eq!(q.turns[0].role, "tool");
+    assert_eq!(q.turns[0].role, Role::Tool);
     assert_eq!(q.turns[0].blocks, vec![Block::tool_result("stopped")]);
-    assert_eq!(q.turns[1].role, "assistant");
+    assert_eq!(q.turns[1].role, Role::Assistant);
     assert_eq!(
         q.turns[1].blocks,
         vec![
@@ -409,12 +409,12 @@ fn generic_error_falls_back_to_content_and_omits_when_both_empty() {
     assert_eq!(p.skipped_lines, 0);
     assert_eq!(p.unrecognized_records, 0);
     assert_eq!(p.turns.len(), 2);
-    assert_eq!(p.turns[0].role, "tool");
+    assert_eq!(p.turns[0].role, Role::Tool);
     assert_eq!(
         p.turns[0].blocks,
         vec![Block::tool_result("fallback without error")]
     );
-    assert_eq!(p.turns[1].role, "tool");
+    assert_eq!(p.turns[1].role, Role::Tool);
     assert_eq!(
         p.turns[1].blocks,
         vec![Block::tool_result("fallback after empty error")]

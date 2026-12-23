@@ -101,8 +101,9 @@ fn resolve_subject(
         .is_none_or(|stamp| !stamp.same_subject(subject));
     let fresh = if force || subject.working || identity_changed {
         let pinned = pinned_for(kept, store, &subject.run, force);
-        Some(local_transcript::mask_run_secrets(
-            local_transcript::read_local(subject, projects_home),
+        Some(local_transcript::read_local_masked(
+            subject,
+            projects_home,
             pinned.as_ref().map(Option::as_deref),
             journal,
         ))

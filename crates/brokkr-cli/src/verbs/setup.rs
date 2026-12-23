@@ -598,6 +598,10 @@ pub(crate) fn expand_checked_command(
 /// `brokkr driver`: serve a built-in forge-driver/v1 adapter.
 pub(crate) fn driver(args: DriverArgs, argv: &[OsString]) -> Result<ExitCode> {
     let (kind, extra) = resolve_driver(args, argv)?;
+    if let Some(result) = brokkr_drivers::serve_grok_gate(kind, &extra) {
+        result?;
+        return Ok(Exit::Completed.into());
+    }
     brokkr_drivers::adapters::serve(kind, extra, confine)?;
     Ok(Exit::Completed.into())
 }

@@ -227,7 +227,7 @@ impl Tree {
 /// the doc (or the directory of docs, `""` for any), the path it names (or
 /// the start of it), and why. An allowance that covers nothing fails, so
 /// none outlives its text.
-const ABSENT: [(&str, &str, &str); 29] = [
+const ABSENT: [(&str, &str, &str); 30] = [
     (
         "",
         "credentials.toml",
@@ -332,6 +332,11 @@ const ABSENT: [(&str, &str, &str); 29] = [
         "docs/guides/journal-and-verification.md",
         "gc.log",
         "git's own gc log in a repository's `.git`",
+    ),
+    (
+        "docs/guides/provider-adapters.md",
+        "projects/<cwd-slug>/<UUID>.jsonl",
+        "a kept Qoder session transcript under its engine-owned config root",
     ),
     (
         "docs/guides/recipe-authoring.md",

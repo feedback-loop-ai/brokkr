@@ -1,0 +1,46 @@
+muse acp — serve the Agent Client Protocol (ACP v1) to an editor over stdio
+
+Usage: muse acp [--provider <PROVIDER>] [--model <MODEL>] [OPTIONS]
+
+The editor launches this process and owns its stdin and stdout, which carry
+ACP messages only. Sandbox posture and session durability are constructed here
+and apply to every session; approval mode is chosen per session with the
+editor's mode selector, so there is no approval flag here.
+
+Options:
+  -h, --help
+          Print this help
+      --no-session-log
+          Use memory-only sessions (no session load, resume or list)
+  -c, --config <KEY=VALUE>
+          Set one setting for this host (repeatable; values are JSON). Secrets
+          only as whole-value ${VAR}; unknown or clashing keys refuse the run.
+
+Provider selection (this process only; never rewrites settings):
+      --preset <PRESET>
+          Existing preset for this host (this process only; never rewrites
+          settings)
+      --provider <PROVIDER>
+          Startup provider for this host: echo, meta, or local (default: from
+          your settings, else meta)
+      --model <MODEL>
+          Model id for non-echo providers (default: your configured model, else
+          the provider's default)
+      --contributor-mode <on|off>
+          Per-process contributor mode override (this host only; never
+          persisted)
+      --disable-request-user-input
+          Withhold request_user_input from the main conversation of every served
+          session (side chats keep it)
+
+Sandbox posture (fixed for the host's lifetime):
+      --disable-sandbox
+          Disable shell filesystem/network sandboxing for this host
+      --sandbox-network <MODE>
+          Sandbox network mode (default: proxy-only)
+      --disable-write
+          Disable non-shell workspace filesystem writes
+      --disable-shell
+          Disable workspace shell execution
+      --trust-workspace
+          Load each session workspace's skills and rules

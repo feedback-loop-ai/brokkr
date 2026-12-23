@@ -1,0 +1,52 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as wt-remove-sibling-allowlist.requests/req-1.json $.messages[0].content",
+    "chars": 3700,
+    "sha256": "423b624736082a913089ca1f60cd9f5d1b804a48d74711273984cd04fe348444"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "opencode_worktree_remove",
+      "arguments": "{\"directory\":\"/var/tmp/probe-opencode2/work/wt/sibling\",\"force\":true}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "{\"error\":{\"type\":\"tool.execution\",\"message\":\"Unable to remove /var/tmp/probe-opencode2/work/wt/sibling: it is not a worktree of this project. Use worktree_list to see the project's worktrees.\"},\"content\":[]}"
+  }
+ ],
+ "tools": {
+  "elided": "same as pin-cap-seat-tools-allowlist.requests/req-1.json $.tools",
+  "chars": 8936,
+  "sha256": "62af606b8eb492d6bbf51a61756812269c0fc6bf9c34e246bef0b25b40057518",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000,
+ "reasoning_effort": "high",
+ "thinking": {
+  "type": "enabled"
+ }
+}

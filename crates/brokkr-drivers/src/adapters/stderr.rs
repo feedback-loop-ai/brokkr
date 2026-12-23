@@ -8,11 +8,13 @@
 //! INCOMPLETE. No one may mistake either for the end of the child's report
 //! (fix rounds 430s4a4 and 430s4a6 H1; decision 0071 rulings 3 and 9).
 
-use std::io::{ErrorKind, PipeReader, PipeWriter, Read};
+use std::io::{ErrorKind, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+
+use brokkr_protocol::process::MonoInstant;
 
 /// How long a stopped harness's stderr reader is given to reach EOF before
 /// the caller cancels it and takes what arrived. A descendant that inherited
@@ -22,8 +24,14 @@ use std::sync::{Arc, Condvar, Mutex};
 /// ruling 4).
 const STDERR_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// Maximum single condvar wait slice while waiting for stderr EOF toward an
+/// absolute `CLOCK_MONOTONIC` deadline. Mirrors `process::deadline::SLICE` so
+/// a scheduling stall before or during the wait re-checks the shared monotonic
+/// clock promptly rather than sleeping a full relative duration past the cutoff.
+const STDERR_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// Poll timeout slice used by [`wait_ready`] so `EINTR` or idle waits re-check
-/// cleanly while cancel-pipe closure wakes `poll` immediately.
+/// cleanly while a cancel-pipe event wakes `poll` immediately.
 const POLL_SLICE_MS: i32 = 50;
 
 /// Put a piped stdio descriptor into non-blocking mode so `read`/`write`
@@ -52,8 +60,8 @@ fn poll_fds(fds: &mut [libc::pollfd; 2]) -> (i32, std::io::Error) {
     (rc, std::io::Error::last_os_error())
 }
 
-/// Wait until `fd` is ready for `events` (or hung up/errored), `cancel_fd`
-/// closes, or `poll(2)` fails with a non-`EINTR` error.
+/// Wait until `fd` is ready for `events` (or hung up/errored), the cancel
+/// pipe has an event, or `poll(2)` fails with a non-`EINTR` error.
 pub(super) fn wait_ready(fd: i32, events: i16, cancel_fd: i32) -> WaitReady {
     wait_ready_with(fd, events, cancel_fd, &mut poll_fds)
 }
@@ -383,6 +391,30 @@ fn drain_reader_ready(
     }
 }
 
+fn wait_finished_until<'a>(
+    buffer: &'a StderrBuffer,
+    deadline: MonoInstant,
+    now: impl Fn() -> MonoInstant,
+    mut wait_slice: impl FnMut(
+        &'a StderrBuffer,
+        std::sync::MutexGuard<'a, StderrState>,
+        std::time::Duration,
+    ) -> std::sync::MutexGuard<'a, StderrState>,
+) -> (bool, Vec<u8>, StderrEnd) {
+    let mut state = buffer.state.lock().expect("stderr buffer");
+    while !state.finished {
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            break;
+        }
+        state = wait_slice(buffer, state, remaining.min(STDERR_WAIT_SLICE));
+    }
+    let finished = state.finished;
+    let bytes = state.bytes.clone();
+    let end = state.end();
+    (finished, bytes, end)
+}
+
 impl StderrCapture {
     /// Take the stderr one invocation keeps: bounded when the probe stopped
     /// its harness, complete when the harness ended on its own. The one
@@ -397,31 +429,62 @@ impl StderrCapture {
     }
 
     /// Wait a bounded moment for the reader to reach EOF, then take what it
-    /// has. If the reader ended within the bound, join it cleanly; otherwise
-    /// close its cancel pipe so `poll` wakes immediately and join it cleanly
-    /// without detaching a live thread (for non-fd test seams without a cancel
-    /// pipe, detach as before). A reader that has not reached EOF is named
+    /// has. Signal the cancel pipe before joining a reader still waiting for
+    /// EOF. The signal wakes `poll` even if a concurrent fork inherited
+    /// the write end. Non-fd test seams without a cancel pipe detach.
+    /// A reader that has not reached EOF is named
     /// [`StderrEnd::Incomplete`], never complete.
     fn settle(self) -> CapturedStderr {
-        let state = self.buffer.state.lock().expect("stderr buffer");
-        let (mut state, _) = self
-            .buffer
-            .finished
-            .wait_timeout_while(state, STDERR_SETTLE, |state| !state.finished)
-            .expect("stderr buffer");
-        let finished = state.finished;
-        let bytes = state.bytes.clone();
-        let end = state.end();
-        drop(state);
+        self.take_until(MonoInstant::now().saturating_add(STDERR_SETTLE))
+    }
+
+    /// Wait until `deadline` on `CLOCK_MONOTONIC` for the reader to reach EOF,
+    /// then take what arrived. Re-checks `CLOCK_MONOTONIC` in bounded slices
+    /// (`STDERR_WAIT_SLICE`) so a scheduling stall before or during the wait
+    /// cannot outlive the absolute cutoff (retaining reserved checkpoint and
+    /// retraction headroom ahead of the watchdog). Signals the cancel pipe
+    /// before joining if EOF has not been reached so a descendant holding
+    /// stderr open never hangs past the caller's deadline.
+    pub(crate) fn take_until(self, deadline: MonoInstant) -> CapturedStderr {
+        let (finished, bytes, end) = wait_finished_until(
+            &self.buffer,
+            deadline,
+            MonoInstant::now,
+            |buf, state, slice| {
+                buf.finished
+                    .wait_timeout(state, slice)
+                    .expect("stderr buffer")
+                    .0
+            },
+        );
+        self.finish_after_wait(finished, bytes, end)
+    }
+
+    fn finish_after_wait(self, finished: bool, bytes: Vec<u8>, end: StderrEnd) -> CapturedStderr {
         if finished {
             let _ = self.reader.join();
-        } else if let Some(cancel) = self.cancel {
-            drop(cancel);
+        } else if let Some(mut cancel) = self.cancel {
+            let _ = cancel.write_all(&[1]);
             let _ = self.reader.join();
         } else {
             drop(self.reader);
         }
         CapturedStderr { bytes, end }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_until_on_clock(
+        self,
+        deadline: MonoInstant,
+        now: impl Fn() -> MonoInstant,
+        mut on_wait: impl FnMut(std::time::Duration),
+    ) -> CapturedStderr {
+        let (finished, bytes, end) =
+            wait_finished_until(&self.buffer, deadline, now, |_buf, state, slice| {
+                on_wait(slice);
+                state
+            });
+        self.finish_after_wait(finished, bytes, end)
     }
 
     /// Wait for the reader to reach EOF and take everything it read. Used on
@@ -535,3 +598,6 @@ impl StderrCapture {
             .expect("stderr buffer");
     }
 }
+
+#[cfg(test)]
+mod tests;

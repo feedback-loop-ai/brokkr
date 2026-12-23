@@ -107,9 +107,21 @@ fn wipe(bytes: &mut [u8]) {
 pub struct BoundSecret {
     name: String,
     secret: Secret,
+    mask_only: bool,
 }
 
 impl BoundSecret {
+    /// A secret staged outside the child environment (for example a file
+    /// credential) that joins every masker without being injected by
+    /// [`bind_environment`].
+    pub fn mask_only(name: String, secret: Secret) -> Self {
+        Self {
+            name,
+            secret,
+            mask_only: true,
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -131,6 +143,9 @@ pub fn bind_environment(
     bindings: &[BoundSecret],
 ) -> Result<(), BindError> {
     for binding in bindings {
+        if binding.mask_only {
+            continue;
+        }
         let value = store::bindable(&binding.name, binding.secret.expose_for_spawn())?;
         command.env(&binding.name, value);
     }
@@ -373,7 +388,11 @@ fn write_store(path: &Path, entries: &[(String, Secret)]) -> Result<(), String> 
 /// `brokkr system secrets set`: validate, then read-modify-write atomically.
 /// Returns an optional warning (short value) on success.
 pub fn store_set(path: &Path, name: &str, value: &str) -> Result<Option<String>, String> {
-    validate_name(name)?;
+    // The operator may provision the storage credential. It remains
+    // reserved for seat, route and spawn bindings.
+    if name != STORE_TOKEN_NAME {
+        validate_name(name)?;
+    }
     let warning = validate_value(value)?;
     let mut entries = if path.exists() {
         read_store(path)?
@@ -444,6 +463,19 @@ pub fn resolve_optional_binding(
         }
     }
     open_store(path).map(|entries| store::bind_optional(entries, name))
+}
+
+/// The operator's dedicated HTTP storage credential.
+pub const STORE_TOKEN_NAME: &str = "BROKKR_STORE_TOKEN";
+
+/// Resolve the storage credential through the sealed store. The callback
+/// hands its bytes to the HTTP client's protected token type.
+pub fn with_store_token<T>(
+    path: &Path,
+    authorize: impl FnOnce(&[u8]) -> T,
+) -> Result<Option<T>, StoreError> {
+    Ok(resolve_optional_binding(path, STORE_TOKEN_NAME)?
+        .map(|binding| authorize(&binding.secret.bytes)))
 }
 
 // ---------------------------------------------------------------------
@@ -890,6 +922,7 @@ pub(crate) fn bound_for_test(name: &str, value: &[u8]) -> BoundSecret {
     BoundSecret {
         name: name.to_string(),
         secret: Secret::new(value.to_vec()),
+        mask_only: false,
     }
 }
 

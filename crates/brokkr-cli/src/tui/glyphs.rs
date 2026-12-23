@@ -317,17 +317,10 @@ pub(super) fn label_span(label: &str) -> usize {
 /// state wins, so a compacted fork never reads healthier than its
 /// members do, and a still-working member outranks a finished one.
 pub(super) fn worst(nodes: &[Node]) -> usize {
-    let rank = |node: &Node| match node.state_class.as_str() {
-        "on-halt" => 0,
-        "on-park" => 1,
-        "in-active" => 3,
-        "on-phosphor" => 4,
-        _ => 2,
-    };
     nodes
         .iter()
         .enumerate()
-        .min_by_key(|(_, node)| rank(node))
+        .min_by_key(|(_, node)| node.state)
         .map_or(0, |(index, _)| index)
 }
 

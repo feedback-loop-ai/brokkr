@@ -152,7 +152,7 @@ fn the_zero_fourteen_line_writes_v8_and_dispatch_never_chooses_v7() {
         ("0.15.2", SeatRecordVersion::V8),
         ("0.16.9", SeatRecordVersion::V8),
         ("0.17.0", SeatRecordVersion::V9),
-        ("1.0.0", SeatRecordVersion::V9),
+        ("1.0.0", SeatRecordVersion::V10),
     ] {
         assert_eq!(SeatRecordVersion::of_engine(engine), want, "{engine}");
     }

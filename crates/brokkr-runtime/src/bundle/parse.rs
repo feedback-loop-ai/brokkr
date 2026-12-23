@@ -10,8 +10,10 @@ use brokkr_core::findings::ResidualPair;
 use brokkr_core::policy::CHANGE;
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::HandsSpec;
+use brokkr_protocol::adapter_data::DriverDispatch;
 use serde_json::{Map, Value};
 
+use super::model_policy::{route_pin, ModelPin, MODEL_FLAG};
 use super::replay::{self, ReplaySiteContext};
 use super::site_form::{classify, CaseShape, MemberShape, SeatShape, CASE, MEMBER, SEAT};
 use super::{
@@ -435,6 +437,9 @@ impl<'a> SiteCompiler<'a> {
         seat: bool,
     ) -> Result<Vec<String>, CompileError> {
         let written = command_parts(raw);
+        if !self.boundary.is_boxed() || raw.get("hands").is_none() {
+            refuse_unboxed_ultra(what, &written)?;
+        }
         if raw.get("tools").is_some() {
             self.agents.adapters()?;
         }
@@ -474,6 +479,25 @@ impl<'a> SiteCompiler<'a> {
         record_hands(what, raw, agent_hands, at.secrets, &mut self.sites)?;
         Ok(class)
     }
+}
+
+fn refuse_unboxed_ultra(what: &str, parts: &[String]) -> Result<(), CompileError> {
+    let dispatch = DriverDispatch::parse(parts);
+    let mut flags = vec![MODEL_FLAG];
+    if let Some(flag) = dispatch.model_pin_flag() {
+        flags.push(flag);
+    }
+    for flag in flags {
+        if let ModelPin::Concrete(id) = route_pin(parts, flag) {
+            if let Some(route) = dispatch.boxed_hands_route(&id) {
+                return Err(CompileError::Invalid(format!(
+                    "seat '{what}': {}",
+                    route.refusal()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A select's closed vocabulary, judged before any case is parsed: its

@@ -1,6 +1,7 @@
 // A stand-in for the `brokkr` binary. It answers from `script.json` in
 // $BROKKR_STUB_DIR and appends each argv it was called with to `calls.ndjson`
-// there. A rule answers the first argv holding every word of its `match`;
+// there. A rule answers the first argv whose leading command words match its
+// non-flag `match` words exactly (when any are named) and holding every flag;
 // its `responses` are used in order, the last one repeating.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -10,7 +11,14 @@ const argv = process.argv.slice(2)
 appendFileSync(join(dir, 'calls.ndjson'), JSON.stringify(argv) + '\n')
 
 const script = JSON.parse(readFileSync(join(dir, 'script.json'), 'utf8'))
-const index = script.rules.findIndex((rule) => rule.match.every((word) => argv.includes(word)))
+const isFlag = (word) => word.startsWith('-')
+const argvCommand = argv.filter((word) => !isFlag(word))
+const index = script.rules.findIndex((rule) => {
+  const command = rule.match.filter((word) => !isFlag(word))
+  const flags = rule.match.filter(isFlag)
+  if (command.length > 0 && (command.length !== argvCommand.length || command.some((word, i) => argvCommand[i] !== word))) return false
+  return flags.every((word) => argv.includes(word))
+})
 if (index === -1) {
   process.stderr.write(`stub: no rule for ${argv.join(' ')}\n`)
   process.exit(97)

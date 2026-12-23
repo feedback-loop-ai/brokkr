@@ -10,6 +10,7 @@ use crate::adapters::row::Ident;
 use crate::adapters::step::Emitted;
 use crate::adapters::{AdapterKind, LaunchHold, LaunchPlan, RootSession};
 use crate::drivers::kept_rejoin::masks;
+use crate::drivers::secret_mask::AttemptSecrets;
 use crate::secret::BoundSecret;
 use crate::transcript::{Kind, Transcript};
 
@@ -47,14 +48,17 @@ impl Publication {
         &self,
         home: &Path,
         header: &Header,
-        bindings: &[BoundSecret],
+        secrets: &AttemptSecrets,
         emit: &mut dyn FnMut(&Emitted),
     ) -> Result<Option<Published>, LaunchError> {
         let session = Session::locate(home, header)?;
         if !self.transcript {
             return Ok(None);
         }
-        let published = self.prepared(&session, None, bindings)?;
+        let published = {
+            let bindings = secrets.current();
+            self.prepared(&session, None, &bindings)?
+        };
         if self.version.is_some() {
             session.keep_identity()?;
         }
@@ -67,7 +71,7 @@ impl Publication {
         header: Option<&Header>,
         early: Option<Published>,
         mut invocation: Invocation,
-        bindings: &[BoundSecret],
+        secrets: &AttemptSecrets,
         emit: &mut dyn FnMut(&Emitted),
     ) -> Result<Invocation, DriverError> {
         let Some(header) = header.filter(|_| invocation.refusal.is_none()) else {
@@ -81,9 +85,12 @@ impl Publication {
                 }
                 Some(published)
             }
-            (Start::Cold { home, .. }, None) => self.cold(home, header, bindings, emit)?,
+            (Start::Cold { home, .. }, None) => self.cold(home, header, secrets, emit)?,
             (Start::Rejoin(session), None) => {
-                let ready = self.prepared(session, start.rejoining(), bindings)?;
+                let ready = {
+                    let bindings = secrets.current();
+                    self.prepared(session, start.rejoining(), &bindings)?
+                };
                 Some(ready.send(None, emit))
             }
         };

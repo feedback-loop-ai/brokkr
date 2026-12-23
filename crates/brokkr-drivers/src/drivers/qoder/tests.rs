@@ -7,8 +7,10 @@ use std::io;
 use serde_json::json;
 
 use super::*;
+
+mod kept;
 use crate::adapter_data::{AdapterKind, TranscriptKind};
-use crate::adapters::qoder::{tests::tool_less_rows, ModelPin, QoderFold};
+use crate::adapters::qoder::{tests::tool_less_rows, Hands, ModelPin, QoderFold};
 use crate::adapters::spawn::{capture_reader_ready, spawn_fed_custom, StderrEnd, WaitReady};
 use crate::adapters::stream_turn::Observed;
 use crate::adapters::tests::binding;
@@ -32,10 +34,10 @@ impl QoderDriver {
                 fed,
                 stdout,
                 ctx.input,
-                ctx.bindings,
+                &ctx.secrets.current(),
                 &mut emit,
             ),
-            ctx.bindings,
+            &ctx.secrets.current(),
         )
     }
 }
@@ -102,7 +104,7 @@ fn qoder_driver_refuses_resume_masks_errors_and_classifies_provider_refusals() {
     };
     let err = QoderDriver.plan_launch(&resumed_ctx, false).err().unwrap();
     assert!(
-        matches!(err, DriverError::MaskedQoder(ref msg) if msg.contains("declares no resume")),
+        matches!(err, DriverError::MaskedQoder(ref msg) if msg.contains("engine-owned kept config root")),
         "{err:?}"
     );
 
@@ -114,7 +116,7 @@ fn qoder_driver_refuses_resume_masks_errors_and_classifies_provider_refusals() {
     let masked_ctx = LaunchContext {
         seat: &bad_seat,
         session: None,
-        bindings: &secret,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(secret.into()),
         ..resumed_ctx
     };
     let masked_err = QoderDriver.plan_launch(&masked_ctx, false).err().unwrap();
@@ -129,10 +131,11 @@ fn qoder_driver_refuses_resume_masks_errors_and_classifies_provider_refusals() {
     assert_eq!(classified.status(), Some(429));
     assert!(!classified.words().contains("raw secret"));
 
-    let fold = QoderFold::new(&ModelPin::parse("Fast").unwrap());
-    let unread = fold
+    let fold = QoderFold::new(&ModelPin::parse("Fast").unwrap(), &Hands::Native);
+    let (kind, unread) = fold
         .ended_reading(None, true, &Observed::of(b""), &StderrEnd::Eof, 0)
         .expect("unread stdout must refuse as stream_unmeasured");
+    assert_eq!(kind, crate::adapters::qoder::LateKind::Other);
     assert!(
         unread.words().starts_with("stream_unmeasured:"),
         "{unread:?}"
@@ -304,7 +307,7 @@ fn qoder_driver_execute_masks_bound_secrets_in_refusal_words_and_turn_errors() {
         "#!/bin/sh\ncat >/dev/null\nexit 0\n",
     );
     let ctx = LaunchContext {
-        bindings: &secret,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(secret.into()),
         ..launch_ctx(&silent, &seat, workdir, &input)
     };
     let (inv, _) = invoke_kind(AdapterKind::Qoder, &ctx, false).unwrap();

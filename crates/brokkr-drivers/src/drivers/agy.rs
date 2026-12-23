@@ -25,11 +25,13 @@ impl HarnessDriver for AgyDriver {
     }
 
     fn driver_name(&self) -> String {
-        "agy-cli".to_string()
+        crate::adapter_data::AdapterKind::Agy
+            .capability_name()
+            .to_owned()
     }
 
     fn provider_name(&self) -> &'static str {
-        "agy"
+        crate::adapter_data::AdapterKind::Agy.command_name()
     }
 
     fn supports_resume(&self) -> bool {
@@ -46,9 +48,9 @@ impl HarnessDriver for AgyDriver {
             ctx.seat.raw(),
             ctx.input,
             mode.is_offered(),
-            ctx.bindings,
+            &ctx.secrets.current(),
         )
-        .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, ctx.bindings)))?;
+        .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, &ctx.secrets.current())))?;
         Ok(AgyPlan { prepared, probe })
     }
 
@@ -58,7 +60,7 @@ impl HarnessDriver for AgyDriver {
         ctx: &LaunchContext<'_>,
     ) -> Result<(), DriverError> {
         agy::check_workspace_unconfigured(&plan.prepared)
-            .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, ctx.bindings)))
+            .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, &ctx.secrets.current())))
     }
 
     fn version_probe_target<'a>(
@@ -90,10 +92,10 @@ impl HarnessDriver for AgyDriver {
             mode,
             ctx.input,
             ctx.prompt,
-            ctx.bindings,
+            &ctx.secrets.current(),
             &mut emit,
         )
-        .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, ctx.bindings)))
+        .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, &ctx.secrets.current())))
     }
 }
 

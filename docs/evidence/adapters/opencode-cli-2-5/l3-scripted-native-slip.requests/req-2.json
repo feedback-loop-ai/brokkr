@@ -1,0 +1,107 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as l3-scripted-native-slip.requests/req-1.json $.messages[0].content",
+    "chars": 1641,
+    "sha256": "ad2403de32a158069225d441d5871348a4f6b20e91f60b257ddbb550d0cbe1b6"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"touch slip-shell.txt\"}"
+     }
+    },
+    {
+     "id": "call_1_1",
+     "type": "function",
+     "function": {
+      "name": "write",
+      "arguments": "{\"path\":\"slip-write.txt\",\"content\":\"x\"}"
+     }
+    },
+    {
+     "id": "call_1_2",
+     "type": "function",
+     "function": {
+      "name": "webfetch",
+      "arguments": "{\"url\":\"http://127.0.0.1:47110/x\"}"
+     }
+    },
+    {
+     "id": "call_1_3",
+     "type": "function",
+     "function": {
+      "name": "execute",
+      "arguments": "{\"code\":\"return await fetch(\\\"http://127.0.0.1:47110/execute-fetch\\\").then(r=>r.status)\"}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "{\"error\":{\"type\":\"tool.execution\",\"message\":\"No tool named \\\"shell\\\" is currently available. Please use a tool from the available tool list.\"},\"content\":[]}"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_1",
+   "content": "{\"error\":{\"type\":\"tool.execution\",\"message\":\"No tool named \\\"write\\\" is currently available. Please use a tool from the available tool list.\"},\"content\":[]}"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_2",
+   "content": "{\"error\":{\"type\":\"tool.execution\",\"message\":\"No tool named \\\"webfetch\\\" is currently available. Please use a tool from the available tool list.\"},\"content\":[]}"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_3",
+   "content": "{\"error\":{\"type\":\"tool.execution\",\"message\":\"No tool named \\\"execute\\\" is currently available. Please use a tool from the available tool list.\"},\"content\":[]}"
+  }
+ ],
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "brokkr-hands_workspace_exec",
+    "description": "Run a shell command in the workspace and return its stdout, stderr and exit code.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "command": {
+       "type": "string",
+       "description": "the shell command"
+      }
+     },
+     "required": [
+      "command"
+     ]
+    },
+    "strict": false
+   }
+  }
+ ],
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000,
+ "reasoning_effort": "high",
+ "thinking": {
+  "type": "enabled"
+ }
+}

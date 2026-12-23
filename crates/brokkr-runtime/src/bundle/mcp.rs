@@ -39,11 +39,13 @@ use super::{dispatch_driver, CapabilityAdapters, CompileError, SeatClass, SiteFa
 use crate::agents::ResumeStatus;
 use crate::agents::{Adapter, Candidate, Composition, Lowering, Uncarried};
 use crate::agents::{McpAxis, McpHands, McpHost, McpInvocation, McpIsolation};
-use crate::agents::{McpShape, McpUnmeasured};
+use crate::agents::{McpShape, McpSupport, McpUnmeasured};
 use crate::capabilities::{
     Authority, Implementation, McpFence, NativeInventory, Outcome, Requests, Serving, SiteAsks,
     SiteCapabilities, Strength, OPAQUE_HARNESS,
 };
+
+mod closed;
 
 /// The host this build serves on (decision 0063): a shape measured on the
 /// other qualifies nothing here.
@@ -132,11 +134,8 @@ fn strictness(
     class: SeatClass,
     adapter: Option<&Adapter>,
 ) -> Vec<(McpShape, McpAxis)> {
-    let hands = match intent {
-        Some(McpIntent::Hands | McpIntent::NetworkedHands | McpIntent::Brokered) => McpHands::Boxed,
-        Some(McpIntent::Empty) if harnessed => McpHands::Harness,
-        Some(McpIntent::Empty) => McpHands::NoHands,
-        Some(McpIntent::NoModelSurface) | None => return Vec::new(),
+    let Some(hands) = intent.and_then(|intent| intent.measured_hands(harnessed)) else {
+        return Vec::new();
     };
     let mut invocations = vec![McpInvocation::Cold];
     match class {
@@ -188,6 +187,28 @@ pub(crate) enum McpIntent {
 }
 
 impl McpIntent {
+    /// The hands its adapter's measured shapes are for: the box's where it
+    /// holds the hands server, the harness's own sandbox where harnessed
+    /// hands were composed, and none otherwise; `None` where the set has no
+    /// model surface or no intent was recorded.
+    fn measured_hands(self, harnessed: bool) -> Option<McpHands> {
+        match self {
+            McpIntent::Hands | McpIntent::NetworkedHands | McpIntent::Brokered => {
+                Some(McpHands::Boxed)
+            }
+            McpIntent::Empty if harnessed => Some(McpHands::Harness),
+            McpIntent::Empty => Some(McpHands::NoHands),
+            McpIntent::NoModelSurface => None,
+        }
+    }
+
+    /// Whether the set holds the box's hands server, or names it beside
+    /// brokers: the one classification the compile's SI2 shape and the
+    /// held-closed verdict share.
+    fn boxes_hands(self) -> bool {
+        matches!(self.measured_hands(false), Some(McpHands::Boxed))
+    }
+
     /// A model serving's set, from its typed hands intent and whether the
     /// boundary it is composed under boxes them: only boxed hands are served
     /// by the engine's hands server. Under `harness` the harness's own
@@ -206,23 +227,13 @@ impl McpIntent {
     /// harness's hands unboxed (decision 0046 ruling 4). An opaque command,
     /// which no adapter answers for, still intends the set its hands give.
     pub(super) fn inline(driver: Option<&str>, hands: Option<&HandsSpec>) -> McpIntent {
-        match driver.and_then(AdapterKind::parse) {
-            Some(AdapterKind::Exec) => McpIntent::NoModelSurface,
-            Some(
-                AdapterKind::Claude
-                | AdapterKind::Lanetally
-                | AdapterKind::Codex
-                | AdapterKind::Dsh
-                | AdapterKind::Qoder
-                | AdapterKind::Opencode
-                | AdapterKind::Pi
-                | AdapterKind::Agy,
-            )
-            | None => match hands {
-                Some(spec) if spec.network => McpIntent::NetworkedHands,
-                Some(_) => McpIntent::Hands,
-                None => McpIntent::Empty,
-            },
+        if McpSupport::no_model_surface(driver) {
+            return McpIntent::NoModelSurface;
+        }
+        match hands {
+            Some(spec) if spec.network => McpIntent::NetworkedHands,
+            Some(_) => McpIntent::Hands,
+            None => McpIntent::Empty,
         }
     }
 
@@ -749,17 +760,7 @@ fn resolved(
 /// carries no broker, because its broker grant is unmeasured (#1178), and
 /// neither does Agy's (#1200). Any other set meets none.
 fn unbrokered(set: McpIntent, harness: &str) -> Option<StrictCause> {
-    let carried = match AdapterKind::parse(harness) {
-        Some(
-            AdapterKind::Codex
-            | AdapterKind::Dsh
-            | AdapterKind::Qoder
-            | AdapterKind::Opencode
-            | AdapterKind::Agy
-            | AdapterKind::Pi,
-        ) => false,
-        Some(AdapterKind::Claude | AdapterKind::Lanetally | AdapterKind::Exec) | None => true,
-    };
+    let carried = AdapterKind::parse(harness).is_none_or(AdapterKind::carries_mcp_brokers);
     let (provider, shape) = (harness.to_string(), "brokers".to_string());
     (set == McpIntent::Brokered && !carried).then_some(StrictCause::Unmeasured { provider, shape })
 }
@@ -767,9 +768,9 @@ fn unbrokered(set: McpIntent, harness: &str) -> Option<StrictCause> {
 /// `asks` resolved by `resolve` against each serving in order, each outcome
 /// then given its own MCP contribution by its `sites` entry, refused past
 /// the fence where its brokered set rides a harness carrying no broker
-/// ([`unbrokered`]), and judged by that serving's SI2 verdict in `strict`,
-/// or the first refusal; the records are kept beside the outcomes, which
-/// way the fence stands.
+/// ([`unbrokered`]), and judged by that serving's SI2 verdict in `strict`
+/// ([`closed::admitted`]), or the first refusal; the records are kept
+/// beside the outcomes, which way the fence stands.
 fn sealed(
     authority: &Authority,
     (asks, resolve): (SiteAsks, Resolve<'_>),
@@ -789,7 +790,9 @@ fn sealed(
         let brokers = set.and_then(|set| unbrokered(set, serving.harness));
         (authority.fence.admit(brokers)).map_err(|cause| refused(&cause))?;
         outcomes.push(outcome);
-        (authority.fence.admit(verdict.clone())).map_err(|cause| refused(&cause))?;
+        let held = (site.intent, serving.harness);
+        (closed::admitted(authority.fence, held, verdict.clone())).map_err(|c| refused(&c))?;
+
         measured_versions.push(site.adapter.map_or_else(Vec::new, |adapter| {
             adapter
                 .mcp

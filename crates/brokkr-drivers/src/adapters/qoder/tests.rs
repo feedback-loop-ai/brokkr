@@ -6,12 +6,17 @@ use serde_json::{json, Map, Value};
 
 use super::*;
 use crate::adapters::escapes::without_ansi;
+use crate::adapters::mcp::McpRefusal;
 use crate::adapters::refusal::{advertises_probe, provider_name};
 use crate::adapters::{driver_name, supports, AdapterKind};
 use crate::RefusalClass;
 
+mod billing;
+mod boxed;
+pub(crate) mod kept;
 #[cfg(unix)]
 mod live;
+mod quota;
 
 macro_rules! recorded {
     ($file:literal) => {
@@ -64,7 +69,18 @@ fn fold_bound(
     stderr: &str,
     bindings: &[secret::BoundSecret],
 ) -> Folded {
-    let mut fold = QoderFold::new(&pin(pinned));
+    fold_under(&Hands::Native, stdout, pinned, stderr, bindings)
+}
+
+/// [`fold_bound`] for a launch whose hands are `hands`.
+fn fold_under(
+    hands: &Hands,
+    stdout: &[u8],
+    pinned: &str,
+    stderr: &str,
+    bindings: &[secret::BoundSecret],
+) -> Folded {
+    let mut fold = QoderFold::new(&pin(pinned), hands);
     let mut rows = Vec::new();
     let mut session_meta = Map::new();
     let mut transcript = Transcript::resolve(TranscriptKind::None).unwrap();
@@ -118,18 +134,32 @@ fn turn(turn: u64, model: &str) -> Value {
     json!({"step": "seat-turn", "turn": turn, "model": model, "effort": "not reported"})
 }
 
+/// `turn`, a turn's row, with its one request's charge at full price.
+fn charged(mut turn: Value, credits: f64, ratio: f64) -> Value {
+    turn["credits"] = json!(credits);
+    turn["original_credits"] = json!(credits);
+    turn["billed_requests"] = json!(1);
+    turn["context_usage_ratio"] = json!(ratio);
+    turn
+}
+
 #[test]
 fn the_tool_less_and_stdin_prompt_turns_fold_to_one_answered_turn_on_the_pin() {
-    for stdout in [TOOL_LESS, STDIN_PROMPT] {
+    for (stdout, credits, ratio) in [
+        (TOOL_LESS, 0.018466066114285713, 0.018415),
+        (STDIN_PROMPT, 0.0038729555428571425, 0.01389),
+    ] {
         let folded = fold(stdout, "Fast");
         assert_eq!(folded.outcome, Ok(None));
         assert_eq!(
             shown(&folded.rows),
-            vec![turn(1, "Fast"), none_transcript()]
+            vec![charged(turn(1, "Fast"), credits, ratio), none_transcript()]
         );
         assert_eq!(
             Value::Object(folded.session_meta),
-            json!({"model": "Fast", "num_turns": 1, "transcript": none_transcript()["transcript"]})
+            json!({"model": "Fast", "num_turns": 1, "transcript": none_transcript()["transcript"],
+                   "total_credits": credits, "billed_requests": 1, "context_usage_ratio": ratio,
+                   "model_usage": {"fast": {"credits": credits}}})
         );
         assert!(folded.fold.worked());
         let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
@@ -141,12 +171,13 @@ fn the_tool_less_and_stdin_prompt_turns_fold_to_one_answered_turn_on_the_pin() {
 fn the_named_model_turn_folds_on_its_pin_and_never_on_the_internal_code() {
     let folded = fold(NAMED_MODEL, "Qwen4-Max");
     assert_eq!(folded.outcome, Ok(None));
-    // Its thinking and its text are two rows of one message: one turn.
+    // Its thinking and its text are two rows of one message: one turn, and
+    // the last of them alone says what the message was billed.
     assert_eq!(
         shown(&folded.rows),
         vec![
             turn(1, "Qwen4-Max"),
-            turn(1, "Qwen4-Max"),
+            charged(turn(1, "Qwen4-Max"), 0.028207142857142858, 0.01396),
             none_transcript()
         ]
     );
@@ -228,7 +259,7 @@ fn the_denial_turns_fold_their_refused_call_and_are_not_refused() {
 }
 
 #[test]
-fn credits_dollars_and_tokens_of_zero_are_not_reported() {
+fn dollars_and_tokens_of_zero_are_not_reported_beside_the_credits_that_are() {
     for stdout in [TOOL_LESS, TOOLS_TURN, NAMED_MODEL] {
         let folded = fold(
             stdout,
@@ -244,7 +275,6 @@ fn credits_dollars_and_tokens_of_zero_are_not_reported() {
             "output_tokens",
             "cache_read_tokens",
             "cache_write_tokens",
-            "total_credits",
         ] {
             assert!(!folded.session_meta.contains_key(key), "{key}");
             assert!(
@@ -252,7 +282,25 @@ fn credits_dollars_and_tokens_of_zero_are_not_reported() {
                 "{key}"
             );
         }
+        let result: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            folded.session_meta["total_credits"],
+            result["total_credits"]
+        );
     }
+    let unbilled = TOOL_LESS
+        .replace("0.018466066114285713", "0")
+        .replace("0.018415", "0")
+        .replace("\"billable\":true", "\"billable\":false");
+    let folded = fold(&unbilled, "Fast");
+    assert_eq!(
+        shown(&folded.rows),
+        vec![turn(1, "Fast"), none_transcript()]
+    );
+    assert_eq!(
+        Value::Object(folded.session_meta),
+        json!({"model": "Fast", "num_turns": 1, "transcript": none_transcript()["transcript"]})
+    );
 }
 
 /// Z3 moves this golden: round six passed a row that is no object; it now
@@ -495,7 +543,7 @@ fn argv(parts: &[&str]) -> Vec<String> {
 /// The engine's empty set, its file at `/tmp/e/mcp.json`.
 const EMPTY: Engine<'static> = Engine {
     file: "/tmp/e/mcp.json",
-    grants: &[],
+    hands: &Hands::Native,
 };
 
 /// The launch of `extra` served `engine`, its command alone.
@@ -548,42 +596,8 @@ fn a_qoder_launch_is_the_print_head_the_seat_controls_the_isolation_and_the_fixe
         Launch {
             command: argv(&[&LEAD[..], &extra, &ISOLATED, &denied].concat()),
             pin: pin("Qwen4-Max"),
+            hands: Hands::Native,
         }
-    );
-}
-
-/// With one engine server: the meta-tools are kept, and its tool is granted
-/// in the seat's one `--allowed-tools` value beside its Bash pattern, or as
-/// that control where the seat grants nothing of its own (Q12 to Q15).
-#[test]
-fn an_engine_server_keeps_the_meta_tools_and_is_granted_in_the_one_allow_list() {
-    let grants = ["mcp__brokkr__workspace".to_string()];
-    let served = Engine {
-        file: "/tmp/e/mcp.json",
-        grants: &grants,
-    };
-    let golden = |seat: &[&str]| argv(&[&LEAD[..], seat, &ISOLATED].concat());
-    assert_eq!(
-        command(&["-m", "Fast", "--allowed-tools", "Bash(git:*)"], served),
-        golden(&[
-            "-m",
-            "Fast",
-            "--allowed-tools",
-            "Bash(git:*),mcp__brokkr__workspace"
-        ])
-    );
-    assert_eq!(
-        command(&["--allowed-tools", "Bash(ls:*)", "-m", "Fast"], served),
-        golden(&[
-            "--allowed-tools",
-            "Bash(ls:*),mcp__brokkr__workspace",
-            "-m",
-            "Fast"
-        ])
-    );
-    assert_eq!(
-        command(&["-m", "Fast"], served),
-        golden(&["-m", "Fast", "--allowed-tools", "mcp__brokkr__workspace"])
     );
 }
 
@@ -593,17 +607,17 @@ fn an_engine_server_keeps_the_meta_tools_and_is_granted_in_the_one_allow_list() 
 /// may write none of its flags.
 #[test]
 fn no_launch_carries_the_strict_flag_without_the_empty_setting_sources() {
-    let grants = ["mcp__brokkr__workspace".to_string()];
+    let boxed = Hands::Boxed(vec!["mcp__brokkr__workspace".to_string()]);
     let served = Engine {
         file: "/tmp/e/mcp.json",
-        grants: &grants,
+        hands: &boxed,
     };
-    let seats: [&[&str]; 2] = [
+    let native: [&[&str]; 2] = [
         &["-m", "Fast"],
         &["-m", "Fast", "--allowed-tools", "Bash(ls:*)"],
     ];
-    for engine in [EMPTY, served] {
-        for seat in seats {
+    for (engine, seats) in [(EMPTY, &native[..]), (served, &native[..1])] {
+        for &seat in seats {
             let command = command(seat, engine);
             let strict = command
                 .iter()
@@ -861,6 +875,9 @@ fn a_qoder_seat_runs_the_overridden_binary_and_finishes_on_its_pin() {
         json!({
             "step": "qoder-cli-session-finished", "exit_code": 0, "model": "Fast",
             "effort": "not reported", "num_turns": 1,
+            "total_credits": 0.018466066114285713, "billed_requests": 1,
+            "context_usage_ratio": 0.018415,
+            "model_usage": {"fast": {"credits": 0.018466066114285713}},
             "transcript": {"kind": "none", "locator": "", "home": ""},
         })
     );
@@ -1003,13 +1020,13 @@ fn a_fallback_line_with_no_init_is_a_refusal_to_start_or_no_result() {
     );
 }
 
-/// What the driver declares of itself: no resume receipt, no probe, its
-/// own name and provider, and no route.
+/// What the driver declares of itself: the resume receipt for its kept
+/// level-2 sessions, no probe, its own name and provider, and no route.
 #[test]
-fn a_qoder_driver_declares_no_resume_and_no_probe() {
+fn a_qoder_driver_declares_resume_and_no_probe() {
     let kind = AdapterKind::parse("qoder").unwrap();
     assert_eq!(kind, AdapterKind::Qoder);
-    assert_eq!(supports(kind), Vec::<String>::new());
+    assert_eq!(supports(kind), vec!["resume"]);
     assert!(!advertises_probe(kind));
     assert_eq!(driver_name(kind), "qoder-cli");
     assert_eq!(provider_name(kind), "qoder");
@@ -1122,26 +1139,21 @@ fn a_launch_the_admission_refuses_never_starts_its_harness() {
     }
 }
 
-/// A hands set the standing fence serves unmeasured is served the empty
-/// set: the engine's file is the empty document and the meta-tools are
-/// denied, so no hands and no ambient server start.
+/// A hands set the standing fence serves unmeasured is refused before the
+/// harness starts (#1235): the seat was sealed boxed, and the driver never
+/// launches it with Qoder's own tools in the box's place.
 #[cfg(unix)]
 #[test]
-fn an_unadmitted_hands_set_under_the_standing_fence_is_served_the_empty_set() {
+fn an_unadmitted_hands_set_under_the_standing_fence_never_starts_its_harness() {
     use crate::native_controls::SealedBoundary::Namespace;
-    let dir = tempfile::tempdir().unwrap();
-    let bin = fake_qoder(dir.path(), TOOL_LESS, "", None, 0);
     let serving = sealed(Namespace, "hands", json!("unmeasured"), "standing");
-    run_sealed(dir.path(), &bin, &["-m", "Fast"], Some(serving));
     assert_eq!(
-        std::fs::read_to_string(dir.path().join("mcp")).unwrap(),
-        r#"{"mcpServers":{}}"#
-    );
-    let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
-    let argv: Vec<&str> = argv.lines().collect();
-    assert_eq!(
-        argv[argv.len() - 2..],
-        ["--disallowed-tools", "mcp_call,mcp_get,mcp_list"]
+        refused_before_spawn(serving).as_deref(),
+        Some(
+            "refusing to invoke the agent CLI: provider 'qoder' cannot be served the box's hands \
+             its sealed inputs declare: no measured strict MCP configuration admitted them, and \
+             no launch with the harness's own tools is served in their place"
+        )
     );
 }
 
@@ -1535,13 +1547,13 @@ fn a_start_offered_a_resume_never_starts_its_harness() {
         error_of(&messages),
         Some((
             &crate::ResultStatus::Failed,
-            Some(LaunchError::Resumed.to_string())
+            Some(LaunchError::ResumeRoot.to_string())
         ))
     );
     assert_eq!(
-        LaunchError::Resumed.to_string(),
-        "refusing to invoke the agent CLI: the start offers a resume, and the qoder adapter \
-         declares no resume (#1178)"
+        LaunchError::ResumeRoot.to_string(),
+        "refusing to invoke the agent CLI: a qoder seat is offered a resume only under the \
+         engine-owned kept config root"
     );
     assert!(!dir.path().join("argv").exists(), "{messages:?}");
 }
@@ -1641,7 +1653,11 @@ fn a_binding_inside_or_equal_to_the_pin_still_confirms_it_and_masks_what_leaves(
         let unreported = super::super::MODEL_NOT_REPORTED;
         assert_eq!(
             shown(&folded.rows),
-            vec![turn(1, unreported), turn(1, unreported), none_transcript()]
+            vec![
+                turn(1, unreported),
+                charged(turn(1, unreported), 0.028207142857142858, 0.01396),
+                none_transcript()
+            ]
         );
         assert_eq!(folded.session_meta.get("model"), None);
     }

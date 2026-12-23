@@ -1,0 +1,3 @@
+{"toolName": "read_file", "toolInput": {"target_file": "/var/tmp/probe-grok/work/seat-read-edit/seed.txt"}, "toolInputTruncated": false, "permissionMode": "bypassPermissions"}
+{"toolName": "search_replace", "toolInput": {"file_path": "/var/tmp/probe-grok/work/seat-read-edit/seed.txt", "old_string": "seed", "new_string": "sprout"}, "toolInputTruncated": false, "permissionMode": "bypassPermissions"}
+{"toolName": "read_file", "toolInput": {"target_file": "/var/tmp/probe-grok/work/seat-read-edit/seed.txt"}, "toolInputTruncated": false, "permissionMode": "bypassPermissions"}
