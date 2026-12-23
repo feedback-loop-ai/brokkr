@@ -45,6 +45,19 @@
 //! absent: a kill that saw any descendant then parks, naming the means
 //! that was missing.
 //!
+//! A Git question (`Launched::question`, #1088) keeps all of that on fewer
+//! reads, since a dispatch asks many. Its leader's exit hands whatever is
+//! left of its tree to the engine before the exit can be seen, so a leader
+//! that exited, with no child of the engine unaccounted for, left nothing:
+//! those children, read whole, prove it with no read of the full table. A
+//! child that is not accounted for, a listing that was not whole, a leader
+//! that has to be killed and a host that refused a means all take the full
+//! reads and kills above. What ran before a question is what was born before
+//! its leader, and the engine's children read before the spawn. That leaves
+//! one instant like the read-to-fork one below: an orphan of the engine's
+//! own, born within the leader's own clock tick, still under its parent at
+//! that read, and adopted before the question ends, is ended with it.
+//!
 //! Two Linux residuals remain, both accepted by the operator's rulings of
 //! 2026-09-28 and closed by construction only by per-attempt cgroup
 //! containment (#472). The first is the table-read race. A Linux read is a
@@ -174,6 +187,10 @@ pub(super) struct Host {
     /// settlement. It names what ran before the attempt, so the tracker's
     /// narrower tick can never add a process this read excluded (#918).
     pub table: fn() -> Result<Vec<Entry>, TableError>,
+    /// The engine's own row and its children's, for a Git question's spawn
+    /// and end (`attempts::Registry::over`). `None` where they could not be
+    /// read whole, and always on macOS, which has no subreaper.
+    pub children: fn() -> Option<Vec<Entry>>,
     /// The tracker's periodic read, once per 100 ms while an attempt is
     /// live. On Linux it is a walk of the engine's own subtree that only
     /// says whether the full table needs reading; on macOS it is the full
@@ -193,6 +210,7 @@ impl Host {
         // Admission and the kill read the whole table, as on main; only
         // the tick takes the engine's own subtree on Linux (#918).
         table: table::snapshot,
+        children: table::own_children,
         #[cfg(target_os = "linux")]
         tick: table::own_tree,
         #[cfg(not(target_os = "linux"))]
@@ -257,8 +275,9 @@ pub(super) fn exited(group: Pid) -> bool {
     matches!(waitid(WaitId::Pid(group), options), Ok(Some(_)))
 }
 
-/// End the tree: wait until `grace` for the leader to exit on its own,
-/// read the table and kill the group and every identity the attempt owns,
+/// End the tree: wait until `grace` for the leader to exit on its own. A
+/// Git question of which that leaves nothing (`Attempt::over`) is reaped
+/// and over. For everything else, read the table and kill the group and every identity the attempt owns,
 /// reap the leader, wait up to `settle` for the table to read every part
 /// of it gone, and then refuse what still casts doubt on it.
 pub(super) fn end(
@@ -271,6 +290,9 @@ pub(super) fn end(
     let group = Pid::from_child(child);
     while !exited(group) && Instant::now() < grace {
         std::thread::sleep(POLL);
+    }
+    if exited(group) && attempt.over(host) {
+        return reap(child, Instant::now() + bounds.settle);
     }
     let closed = attempt.close(host);
     let settle = Instant::now() + bounds.settle;

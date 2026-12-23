@@ -58,7 +58,7 @@ fn closed(group: i32, recorded: &[Entry], before: &[Entry]) -> Live {
         group: Pid::from_raw(group).unwrap(),
         open: false,
         recorded: ids(recorded),
-        before: ids(before),
+        before: Before::table(before),
         doubted: BTreeSet::new(),
         ended: None,
         meter: Meter::new(),
@@ -1488,3 +1488,6 @@ fn the_watchdog_kills_at_its_deadline_while_the_registry_is_held() {
     let report = process.run_attempt("test", "effect", "attempt", "seat", input, |_| {});
     assert!(report.deadline_killed);
 }
+
+#[cfg(target_os = "linux")]
+mod questions;

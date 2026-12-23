@@ -51,6 +51,12 @@ pub fn children_of(pid: i32) -> Option<Vec<(i32, bool)>> {
     crate::process::child_states(pid)
 }
 
+/// How many times this process has read the host's full process table.
+#[cfg(target_os = "linux")]
+pub fn full_table_reads() -> usize {
+    crate::process::snapshots()
+}
+
 /// Serve the reaper's registry with no reaper started, so the spawn door
 /// holds each child and no sweep releases it.
 #[cfg(target_os = "linux")]

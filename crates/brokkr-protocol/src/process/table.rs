@@ -5,7 +5,9 @@
 //! changed since the last walk, and a new identity, a changed row, a doubt
 //! or no previous walk makes the tick read the whole table, which alone
 //! attributes; admission and every kill read the whole table too, so
-//! `before` names every process that already ran. Everything settlement can
+//! `before` names every process that already ran. A Git question reads the
+//! engine's own children instead, which can prove that nothing of it is
+//! left but attributes nothing (`own_children`, #1088). Everything settlement can
 //! attribute is a descendant of the engine, and a tick that walked the
 //! whole host would pay for every process on it. macOS reads the whole
 //! table with `ps`, where there is no subreaper. A process is named by its
@@ -159,7 +161,16 @@ impl Sighting {
         }
     }
 
-    /// The rows the walk read, for the meter alone (`attempts::Registry::meter`).
+    /// The sighting less the rows of the pids `asked` names: the leaders of
+    /// Git questions, which come and go without a snapshot.
+    pub(super) fn without(mut self, asked: impl Fn(i32) -> bool) -> Sighting {
+        self.entries.retain(|entry| !asked(entry.id.pid));
+        self
+    }
+
+    /// The rows the walk read. The meter reads them, and so does the tick
+    /// while only Git questions run (`attempts::Registry::track`); no
+    /// attribution does.
     pub(super) fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -305,6 +316,53 @@ fn children(proc: &std::path::Path, pid: i32) -> std::io::Result<(Vec<i32>, bool
     Ok((children, doubt))
 }
 
+/// How often [`own_children`] reads again when a child or a thread went
+/// while it read. A question's end races the engine's own reaps and the exit
+/// of the two threads that drained the question's pipes.
+#[cfg(target_os = "linux")]
+const WHOLE_READS: usize = 8;
+
+/// The engine's own row and its children's, read whole, or `None` when no
+/// try was.
+#[cfg(target_os = "linux")]
+pub(super) fn own_children() -> Option<Vec<Entry>> {
+    let me = rustix::process::getpid().as_raw_pid();
+    (0..WHOLE_READS).find_map(|_| own_children_in(std::path::Path::new(PROC), me))
+}
+
+/// One try at [`own_children`] in `proc`. A `children` file skips a child
+/// only when one it already listed goes while it is read, so a listing whose
+/// every child is still there after it is whole. A thread that exits hands
+/// its children to the process's first, so the first is read last. Any
+/// thread, child or row that went, or could not be read, fails the try.
+#[cfg(target_os = "linux")]
+fn own_children_in(proc: &std::path::Path, me: i32) -> Option<Vec<Entry>> {
+    let tasks = proc.join(me.to_string()).join("task");
+    let first = std::ffi::OsString::from(me.to_string());
+    let mut threads = std::fs::read_dir(&tasks)
+        .ok()?
+        .map(|task| task.map(|task| task.file_name()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .ok()?;
+    threads.retain(|thread| *thread != first);
+    threads.push(first);
+    let mut rows = vec![read(proc, me).ok()??];
+    for thread in threads {
+        let listed = std::fs::read_to_string(tasks.join(thread).join("children")).ok()?;
+        for child in listed.split_whitespace() {
+            let row = read(proc, child.parse().ok()?).ok()??;
+            rows.push((row.ppid == me).then_some(row)?);
+        }
+    }
+    Some(rows)
+}
+
+/// When `pid`, the engine's unreaped child, was born.
+#[cfg(target_os = "linux")]
+pub(super) fn birth(pid: Pid) -> Option<u64> {
+    stat_of(pid.as_raw_pid()).ok().flatten()?.id.born()
+}
+
 /// The rows of `pid`'s own children, for the driver's reaper (#1133). A
 /// row whose stat names another parent is a pid reused since its listing,
 /// and is left out, as is a row that cannot be read: the reaper reaps only
@@ -351,7 +409,20 @@ fn gone(error: &std::io::Error) -> bool {
 /// kill, and the tests that plant a `/proc` tree.
 #[cfg(target_os = "linux")]
 pub(super) fn snapshot() -> Result<Vec<Entry>, TableError> {
+    #[cfg(any(test, feature = "test-support"))]
+    SNAPSHOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     snapshot_in(std::path::Path::new(PROC))
+}
+
+/// How many times this process has read the full table.
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
+static SNAPSHOTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// [`SNAPSHOTS`], for the suites that bound the reads of a batch of Git
+/// questions (`crate::test_support`).
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
+pub(crate) fn snapshots() -> usize {
+    SNAPSHOTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Every process `proc` lists. A process that exits between the listing
@@ -538,6 +609,20 @@ pub(super) fn reap(pid: i32) {
 #[cfg(not(target_os = "linux"))]
 pub(super) fn snapshot() -> Result<Vec<Entry>, TableError> {
     listed(ps(&["-S", "-axo", COLUMNS])?)
+}
+
+/// launchd adopts every orphan on macOS, so the engine's children say
+/// nothing of what an attempt left: a Git question reads the full table
+/// there, as every attempt does.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn own_children() -> Option<Vec<Entry>> {
+    None
+}
+
+/// A `ps` stamp is a date, and orders no birth.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn birth(_pid: Pid) -> Option<u64> {
+    None
 }
 
 /// The row `parse_ps` reads, the meter's `rss` and `time` after the

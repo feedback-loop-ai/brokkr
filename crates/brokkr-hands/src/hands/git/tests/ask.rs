@@ -77,7 +77,7 @@ fn a_killed_git_retains_its_signal() {
     rustix::fs::mkfifoat(rustix::fs::CWD, &path, rustix::fs::Mode::RUSR).unwrap();
     let git = GitEnvironment::capture();
     let result = listing_with(&file(&git, &path), Limits::PRODUCTION, |invocation, _| {
-        let launched = Launched::spawn(&mut invocation.argv()).unwrap();
+        let launched = Launched::question(&mut invocation.argv()).unwrap();
         let status = launched.end().unwrap();
         Ran::Exited {
             status: status.into(),
@@ -89,6 +89,41 @@ fn a_killed_git_retains_its_signal() {
         result,
         Err(Unanswered::Failed(ExitStatusKind::Signal(libc::SIGKILL)))
     );
+}
+
+/// #1088: the full process-table reads of an arm and its close do not grow
+/// with the Git questions they ask, and stay within what one attempt takes.
+/// Reads are counted, never timed, and no count depends on the host.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_arm_and_its_close_read_the_process_table_no_more_for_more_questions() {
+    use crate::hands::git::corpus::Ordinary;
+    use brokkr_protocol::test_support::full_table_reads;
+    const ONE_ATTEMPT: usize = 4;
+    if !crate::process::in_its_own_engine(
+        "hands::git::ask::tests::an_arm_and_its_close_read_the_process_table_no_more_for_more_questions",
+    ) {
+        return;
+    }
+    let asked = [Ordinary::Plain, Ordinary::ManyModules].map(|layout| {
+        let f = Layout::Ordinary(layout).build();
+        let git = GitEnvironment::from(&f);
+        test_probe::start();
+        let read = full_table_reads();
+        let pins = GitPins::arm_in(&f.repo, GitPinTrust::Namespace, &git).unwrap();
+        pins.verify_entry().unwrap();
+        let (questions, reads) = (test_probe::take().len(), full_table_reads() - read);
+        assert!(
+            questions > 2 * ONE_ATTEMPT,
+            "{layout:?}: {questions} questions"
+        );
+        assert!(
+            reads <= ONE_ATTEMPT,
+            "{layout:?}: {reads} full reads for {questions} questions"
+        );
+        questions
+    });
+    assert!(asked[1] > 2 * asked[0], "{asked:?}");
 }
 
 #[test]
@@ -271,7 +306,7 @@ fn fifo_ignore_deadline_reaps_the_git_that_followed_the_stage() {
     };
     let result = data_with(&region, Stage::Close, limits, |invocation, limits| {
         launch_with(invocation.argv(), limits, |cmd| {
-            let child = Launched::spawn(cmd)?;
+            let child = Launched::question(cmd)?;
             seen.borrow_mut()
                 .push((invocation.question(), Pid::from_child(&child.child)));
             Ok(child)

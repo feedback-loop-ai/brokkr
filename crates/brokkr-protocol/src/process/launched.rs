@@ -25,6 +25,15 @@ impl Launched {
         Ok(Launched { child, attempt })
     }
 
+    /// [`Launched::spawn`] for one Git question. A dispatch asks many, one
+    /// after another, so where the host lets the engine adopt what a child
+    /// leaves, neither the spawn nor the end of a question that left
+    /// nothing reads the full process table (#1088).
+    pub fn question(builder: &mut Command) -> std::io::Result<Self> {
+        let (child, attempt) = Attempt::ask(builder, Host::REAL)?;
+        Ok(Launched { child, attempt })
+    }
+
     /// Has the leader exited? Observed without reaping it, so the group
     /// id stays the launch's.
     pub fn exited(&self) -> bool {

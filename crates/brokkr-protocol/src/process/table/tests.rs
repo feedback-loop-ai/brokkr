@@ -331,6 +331,80 @@ fn a_tree_walk_skips_what_exited_and_fails_what_it_cannot_read() {
     );
 }
 
+/// #1088: the engine's children are read from every thread's listing, its
+/// own row first, and a try during which a thread or a child went, or a
+/// listed pid came to name another's child, is no reading: a listing skips
+/// a child only when one it already listed goes.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_engines_children_are_read_whole_or_not_at_all() {
+    let tree = [(501, 500), (502, 500), (503, 501)];
+    let read = |change: &dyn Fn(&std::path::Path)| {
+        let proc = tree_proc(500, &tree, 3);
+        let other = proc.path().join("500/task/510");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(proc.path().join("500/task/500/children"), "501 ").unwrap();
+        std::fs::write(other.join("children"), "502 ").unwrap();
+        change(proc.path());
+        let rows = own_children_in(proc.path(), 500)?;
+        Some(rows.iter().map(|row| row.id.pid).collect::<Vec<_>>())
+    };
+    assert_eq!(read(&|_| ()), Some(vec![500, 502, 501]));
+    for gone in [
+        "501",
+        "502",
+        "500/stat",
+        "500/task",
+        "500/task/510/children",
+    ] {
+        let path = |proc: &std::path::Path| proc.join(gone);
+        let unread = read(&|proc| {
+            let path = path(proc);
+            std::fs::rename(&path, path.with_extension("gone")).unwrap();
+        });
+        assert_eq!(unread, None, "{gone} went");
+    }
+    let named = |children: &'static str| {
+        read(&move |proc| {
+            std::fs::write(proc.join("500/task/500/children"), children).unwrap();
+        })
+    };
+    assert_eq!(named("501 503 "), None, "another's child");
+    assert_eq!(named("x "), None, "not a pid");
+}
+
+/// #1088: on the host, a child is listed whichever thread spawned it, and
+/// its birth is the stamp its row holds.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_another_thread_spawned_is_among_the_engines_children() {
+    let spawn = || Guard(Command::new("sleep").arg("30").spawn().unwrap());
+    let (spawned, held) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        spawned.send(spawn()).unwrap();
+        let _ = wait.recv();
+    });
+    let child = held.recv().unwrap();
+    let pid = Pid::from_child(&child.0);
+    // Siblings spawn, reap and end threads beside this test: a busy
+    // moment is no whole reading.
+    let until = Instant::now() + Duration::from_secs(30);
+    let children = loop {
+        match own_children() {
+            Some(children) => break children,
+            None => assert!(Instant::now() < until, "never read whole"),
+        }
+    };
+    let found = children.iter().find(|row| row.id.pid == pid.as_raw_pid());
+    let found = found.expect("the thread's child is listed");
+    assert_eq!((children[0].id.pid, found.ppid), (me(), me()));
+    assert_eq!(birth(pid), found.id.born());
+    assert!(birth(pid).is_some());
+    drop(release);
+    thread.join().unwrap();
+}
+
 /// #1133: the driver's reaper reads the rows of its own children. A pid
 /// its listing names whose row names another parent, that is gone, or
 /// whose row it cannot read, is left out, and costs no other row; a
