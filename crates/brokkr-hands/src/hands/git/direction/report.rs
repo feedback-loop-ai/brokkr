@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use super::super::answers::{
     ConfigListing, ConfigOrigin, ConfigSource, CountObjects, GitVersion, WorktreeList,
 };
-use super::super::ask::{DiscoveryAnswers, Invocation, Limits, Ran, RouteQuestion, Routes};
+use super::super::ask::{DiscoveryAnswers, Invocation, Ran, RouteQuestion, Routes};
+use super::super::bounded::Limits;
 use super::super::config_record;
 use super::super::env::{GitEnvironment, ObservedEnv};
 use super::super::refusal::ArmRefusal;

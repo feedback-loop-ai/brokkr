@@ -52,7 +52,7 @@ fn artifact_root(dir: &Path) -> PathBuf {
 /// `home` as admission seals it, Git asked where its directories are
 /// (U8a2c).
 fn sealed(spec: &HandsSpec, work: &Path, home: &Path) -> Sealed {
-    seal(spec, home, work, &git_facts(work), None)
+    seal(spec, home, work, &git_facts(work).unwrap(), None)
 }
 
 /// A canonical temporary root holding an existing worktree, `work`. The
@@ -1380,7 +1380,7 @@ fn git_works_in_the_box_and_cannot_plant_a_hook() {
     std::fs::create_dir_all(&hooks).unwrap();
     std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexit 0\n").unwrap();
 
-    let facts = git_facts(&worktree);
+    let facts = git_facts(&worktree).unwrap();
     // Git names the common directory by its canonical path.
     let common = std::fs::canonicalize(main.join(".git")).unwrap();
     assert_eq!(facts.common_dir.as_deref(), Some(common.as_path()));
@@ -1395,14 +1395,15 @@ fn git_works_in_the_box_and_cannot_plant_a_hook() {
         .any(|(k, v)| k == "GIT_COMMITTER_EMAIL" && v == "host@example.invalid"));
     git(&main, &["config", "user.name", ""]);
     assert!(!git_facts(&worktree)
+        .unwrap()
         .identity
         .iter()
         .any(|(key, _)| key == "GIT_AUTHOR_NAME"));
     git(&main, &["config", "user.name", "Host Operator"]);
     // Not a repository: no git dir to mask (the identity is the host's
     // global one either way).
-    assert_eq!(git_facts(dir.path()).git_dir, None);
-    assert_eq!(git_facts(dir.path()).common_dir, None);
+    assert_eq!(git_facts(dir.path()).unwrap().git_dir, None);
+    assert_eq!(git_facts(dir.path()).unwrap().common_dir, None);
 
     let spec = HandsSpec::default();
     let owner = Session::placed_under(dir.path(), &worktree, "git");
@@ -1534,10 +1535,13 @@ fn git_directory_facts_preserve_newlines_in_checkout_paths() {
     std::fs::create_dir_all(&weird).unwrap();
     git(&weird, &["init", "-q", "-b", "main"]);
     let expected = weird.canonicalize().unwrap().join(".git");
-    let facts = git_facts(&weird);
+    let facts = git_facts(&weird).unwrap();
     assert_eq!(facts.git_dir.as_ref(), Some(&expected));
     assert_eq!(facts.common_dir, Some(expected));
-    assert_eq!(git_facts(&dir.path().join("missing")), GitFacts::default());
+    assert_eq!(
+        git_facts(&dir.path().join("missing")).unwrap(),
+        GitFacts::default()
+    );
 }
 
 #[test]

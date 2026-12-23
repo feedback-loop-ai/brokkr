@@ -3,6 +3,7 @@ use rustix::process::Pid;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::process::Child;
 
 mod attempt_correlation;
 mod direction;
@@ -1585,7 +1586,7 @@ fn engine(seats: &Seats, role: &str) -> Command {
 /// grandchild. It is registered as one of this process's attempts: in a
 /// group of its own and this process's child, it would otherwise read, to
 /// another test's attempt, as an orphan this process adopted.
-fn engine_in_its_own_group(seats: &Seats, role: &str) -> (Child, Attempt, [i32; 2]) {
+fn engine_in_its_own_group(seats: &Seats, role: &str) -> (Spawned, Attempt, [i32; 2]) {
     let (engine, registered) = Attempt::spawn(&mut engine(seats, role), Host::REAL).unwrap();
     let tree = seats.pids("seat");
     std::thread::sleep(Duration::from_millis(500));

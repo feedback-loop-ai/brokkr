@@ -34,7 +34,7 @@ fn reach_of(
     state: &Path,
 ) -> String {
     use brokkr_hands::hands::{git_facts, seal, StateKey};
-    let sealed = seal(spec, home, work, &git_facts(work), None);
+    let sealed = seal(spec, home, work, &git_facts(work).unwrap(), None);
     serde_json::to_string(&sealed.for_run_state(StateKey::of(state))).unwrap()
 }
 

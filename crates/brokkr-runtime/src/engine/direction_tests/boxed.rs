@@ -28,8 +28,9 @@ use crate::engine::Engine;
 
 /// The seat's body harness, run on the host like a model harness: it starts
 /// the engine's `brokkr hands serve` MCP server from the expanded
-/// `{hands_mcp_json}` document and makes one boxed `workspace` call per
-/// command, in order. Then it speaks the driver protocol through `execv`.
+/// `{hands_mcp_json}` document, runs each `pre` command on the host once the
+/// server answers, and makes one boxed `workspace` call per command, in
+/// order. Then it speaks the driver protocol through `execv`.
 const HARNESS: &str = r#"import json, os, subprocess, sys
 mcp = json.loads(sys.argv[1])
 trace = sys.argv[2]
@@ -49,9 +50,6 @@ def send(message):
     server.stdin.flush()
     return json.loads(server.stdout.readline())
 with open(trace, "a") as log:
-    for command in pre:
-        subprocess.run(command, shell=True, check=True)
-        log.write("pre ok\n")
     init = send({
         "jsonrpc": "2.0",
         "id": 1,
@@ -63,6 +61,9 @@ with open(trace, "a") as log:
         },
     })
     log.write("init " + ("ok" if "result" in init else "error") + "\n")
+    for command in pre:
+        subprocess.run(command, shell=True, check=True)
+        log.write("pre ok\n")
     for index, command in enumerate(commands):
         reply = send({
             "jsonrpc": "2.0",

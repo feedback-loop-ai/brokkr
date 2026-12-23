@@ -365,7 +365,7 @@ fn git_lockdown_refuses_primary_commondir_and_worktree_config_at_arm() {
     std::fs::write(evil.join("config"), "[core]\n\tbare = false\n").unwrap();
     let commondir_path = git_dir.join("commondir");
     std::fs::write(&commondir_path, "evil\n").unwrap();
-    let evil_facts = crate::hands::git_facts(&repo);
+    let evil_facts = crate::hands::git_facts(&repo).unwrap();
     let refusal = expect_primary_commondir_refusal(
         build_lockdown_box(
             &root,
@@ -449,7 +449,7 @@ fn git_lockdown_makes_dot_git_entry_a_mountpoint() {
         .status()
         .unwrap()
         .success());
-    let facts = crate::hands::git_facts(&sep_work);
+    let facts = crate::hands::git_facts(&sep_work).unwrap();
     let sep_box = build_lockdown_box(
         &root,
         &sep_work,
@@ -476,7 +476,7 @@ fn git_lockdown_makes_dot_git_entry_a_mountpoint() {
         .status()
         .unwrap()
         .success());
-    let facts = crate::hands::git_facts(&inside_work);
+    let facts = crate::hands::git_facts(&inside_work).unwrap();
     let inside_box = build_lockdown_box(
         &root,
         &inside_work,
@@ -626,7 +626,7 @@ fn direction_parent_chains_are_self_bound_before_leaves() {
         .status()
         .unwrap()
         .success());
-    let facts = crate::hands::git_facts(&work);
+    let facts = crate::hands::git_facts(&work).unwrap();
     let boxed = build_lockdown_box(
         &nested_root,
         &work,
@@ -688,7 +688,7 @@ fn linked_self_bind_is_a_read_only_self_bind() {
         .status()
         .unwrap()
         .success());
-    let facts = crate::hands::git_facts(&linked);
+    let facts = crate::hands::git_facts(&linked).unwrap();
     let linked_box = build_lockdown_box(
         &root,
         &linked,
@@ -747,7 +747,7 @@ fn nested_bare_worktree_gitfile_mounts_after_common_bind() {
         .status()
         .unwrap()
         .success());
-    let facts = crate::hands::git_facts(&work);
+    let facts = crate::hands::git_facts(&work).unwrap();
     let boxed = build_lockdown_box(
         &root,
         &work,
@@ -775,7 +775,7 @@ fn separate_git_dir_self_bind_is_a_read_only_self_bind() {
         .status()
         .unwrap()
         .success());
-    let facts = crate::hands::git_facts(&repo);
+    let facts = crate::hands::git_facts(&repo).unwrap();
     let sep_box = build_lockdown_box(
         &root,
         &repo,
@@ -812,7 +812,7 @@ fn in_worktree_git_dir_self_bind_precedes_direction() {
         .status()
         .unwrap()
         .success());
-    let facts = crate::hands::git_facts(&inside_work);
+    let facts = crate::hands::git_facts(&inside_work).unwrap();
     let inside_box = build_lockdown_box(
         &root,
         &inside_work,
@@ -862,7 +862,7 @@ fn git_lockdown_self_bind_targets_a_symlinked_workdir() {
     let git_dir = git_dir.canonicalize().unwrap();
     let link = root.join("link");
     symlink(&real, &link).unwrap();
-    let facts = crate::hands::git_facts(&real);
+    let facts = crate::hands::git_facts(&real).unwrap();
     let boxed = build_lockdown_box(
         &root,
         &link,
@@ -901,7 +901,7 @@ fn git_lockdown_self_bind_targets_a_symlinked_workdir() {
     let real_git = real_git.canonicalize().unwrap();
     let link = root.join("gitfile-link");
     symlink(&real, &link).unwrap();
-    let facts = crate::hands::git_facts(&real);
+    let facts = crate::hands::git_facts(&real).unwrap();
     let boxed = build_lockdown_box(
         &root,
         &link,
@@ -969,7 +969,7 @@ fn box_run(
     home: &Path,
     script: &str,
 ) -> crate::hands::Executed {
-    let reach = seal(spec, home, work, &git_facts(work), None);
+    let reach = seal(spec, home, work, &git_facts(work).unwrap(), None);
     let session = Session::placed_under(dir, work, "seat");
     execute(
         spec,
@@ -1477,7 +1477,7 @@ fn box_refuses_hidden_operated_store_links_and_alternates() {
     // Current Android `repo` form: `.git` is a symlink and `objects` names a
     // hidden store.
     let f = Layout::Ordinary(Ordinary::Shared(Store::Current)).build();
-    let facts = git_facts(&f.repo);
+    let facts = git_facts(&f.repo).unwrap();
     let objects_link = facts.common_dir.as_deref().unwrap().join("objects");
     let expected_link = objects_link
         .parent()
@@ -1504,7 +1504,7 @@ fn box_refuses_hidden_operated_store_links_and_alternates() {
     // refusal, not the store refusal.
     for store in [Store::NewWorkdir, Store::Classic] {
         let f = Layout::Ordinary(Ordinary::Shared(store)).build();
-        let facts = git_facts(&f.repo);
+        let facts = git_facts(&f.repo).unwrap();
         let config = facts
             .common_dir
             .as_deref()
@@ -1530,7 +1530,7 @@ fn box_refuses_hidden_operated_store_links_and_alternates() {
     // A `--reference` clone whose mirror no mount shows refuses, naming the
     // mirror's object directory; a declared read-only bind serves it.
     let f = Layout::Route(Route::Reference).build();
-    let facts = git_facts(&f.repo);
+    let facts = git_facts(&f.repo).unwrap();
     let mirror = f.root.join("mirror/objects").canonicalize().unwrap();
     let err = build_lockdown_box(
         &f.root,
@@ -1620,7 +1620,7 @@ fn corpus_boxes_mount_from_held_handles_and_observed_hook_directories() {
             continue;
         }
         let fixture = layout.build();
-        let facts = git_facts(&fixture.repo);
+        let facts = git_facts(&fixture.repo).unwrap();
         let common = facts
             .common_dir
             .as_deref()

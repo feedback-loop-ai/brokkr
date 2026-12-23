@@ -142,6 +142,9 @@ pub(super) enum Unprovisioned {
     /// the bootstrap it was started as.
     #[error("MCP server box survey gave no closed reply")]
     Unanswered,
+    /// Git gave no answer of the worktree the attempt's boxes are built in.
+    #[error(transparent)]
+    Git(Box<hands::GitPinError>),
     /// The operator's secret store's path does not resolve to one the
     /// broker can read.
     #[error("the secret store's path does not resolve")]
@@ -170,6 +173,12 @@ pub(super) enum Unprovisioned {
     /// from, or the lease could not be extended to them (U8a2b; MB3).
     #[error(transparent)]
     Unadmitted(#[from] admission::Unadmitted),
+}
+
+impl From<hands::GitPinError> for Unprovisioned {
+    fn from(refused: hands::GitPinError) -> Self {
+        Self::Git(Box::new(refused))
+    }
 }
 
 /// Each retaining plan's share of the attempt's budget: the budget divided
@@ -354,7 +363,7 @@ impl Engine {
             survey,
             deadline,
             control: control.join(attempt.attempt),
-            git: hands::git_facts_for(&workdir, self.hands_boundary()),
+            git: hands::git_facts_for(&workdir, self.hands_boundary())?,
             store: stored(&self.secrets_store_path())?,
             workdir,
             repo: repo.clone(),

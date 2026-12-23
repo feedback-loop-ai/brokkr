@@ -2168,6 +2168,7 @@ pub(crate) fn git_commit(repo: &Path, message: &str) -> String {
         .unwrap()
         .success());
     assert!(Command::new("git")
+        .args(["-c", "maintenance.auto=false"])
         .args(["commit", "-q", "-m", message])
         .current_dir(repo)
         .status()
@@ -4877,6 +4878,7 @@ fn chief_synthesis_carries_a_panel_security_hold_to_the_machine() {
 
 fn git(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(repo)
         .output()

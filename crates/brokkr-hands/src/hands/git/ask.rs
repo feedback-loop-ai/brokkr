@@ -1,25 +1,19 @@
 //! Git questions use one tracked launch. An answer must be complete and
 //! the whole process tree settled before any bytes pass to a parser.
 
-use std::io::{self, BufRead, BufReader, Read};
+use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::process::{Command, ExitStatus};
 
 use brokkr_protocol::process::{Launched, Unsettled};
 
 use super::answers::{self, CountObjects, GitVersion, WorktreeList};
 use super::answers::{AnswerShape, ConfigListing, Ignored, IndexStage};
+use super::bounded::{diagnostic, run, Limits};
 use super::env::{EngineReadEnv, ObservedEnv};
 use super::route::{destination, entry_io};
 use super::{ArmRefusal, CanonicalPath, GitEnvironment, GitPinError, GitPinTrust, GitPins};
-
-const GIT_QUESTION_DEADLINE: Duration = Duration::from_secs(120);
-const GIT_ANSWER_BOUND: usize = 64 * 1024 * 1024;
-const DRAIN: Duration = Duration::from_secs(5);
-const POLL: Duration = Duration::from_millis(2);
 
 /// Route-question answers already collected while resolving a checkout,
 /// reused by the arm's typed report (design DD7).
@@ -28,62 +22,6 @@ pub(super) struct DiscoveryAnswers {
     pub(super) git_dir: PathBuf,
     pub(super) common_dir: PathBuf,
     pub(super) toplevel: Option<PathBuf>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Limits {
-    deadline: Duration,
-    answer_bound: usize,
-}
-
-impl Limits {
-    const PRODUCTION: Self = Self {
-        deadline: GIT_QUESTION_DEADLINE,
-        answer_bound: GIT_ANSWER_BOUND,
-    };
-
-    /// The deadline production paths use, with a scoped test-support
-    /// override for tests that exercise a blocking answer without waiting
-    /// the production 120 seconds. The guard restores the previous value
-    /// on unwind.
-    fn production() -> Self {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(deadline) = TEST_QUESTION_DEADLINE.with(|slot| slot.get()) {
-            return Self {
-                deadline,
-                ..Self::PRODUCTION
-            };
-        }
-        Self::PRODUCTION
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static TEST_QUESTION_DEADLINE: std::cell::Cell<Option<Duration>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// A guard restoring the previous test deadline on drop, including panic.
-#[cfg(any(test, feature = "test-support"))]
-struct QuestionDeadlineGuard {
-    previous: Option<Duration>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for QuestionDeadlineGuard {
-    fn drop(&mut self) {
-        TEST_QUESTION_DEADLINE.with(|slot| slot.set(self.previous));
-    }
-}
-
-/// Run `body` with the Git question deadline set to `deadline` for this
-/// thread, restoring the prior override on return or unwind.
-#[cfg(any(test, feature = "test-support"))]
-pub fn with_question_deadline<T>(deadline: Duration, body: impl FnOnce() -> T) -> T {
-    let previous = TEST_QUESTION_DEADLINE.with(|slot| slot.replace(Some(deadline)));
-    let _guard = QuestionDeadlineGuard { previous };
-    body()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
@@ -119,8 +57,26 @@ pub enum Unanswered {
     ReadFailed(#[serde(serialize_with = "serialize_kind")] io::ErrorKind),
     #[error("git answer exceeds the byte limit")]
     OverBound,
+    #[error("git did not take its whole input: {0}")]
+    InputRefused(#[serde(serialize_with = "serialize_kind")] io::ErrorKind),
     #[error("malformed git answer: {0}")]
     Malformed(#[from] AnswerShape),
+}
+
+/// Keeps the cause as the error's source, for a seam that speaks
+/// `io::Result`.
+impl From<Unanswered> for io::Error {
+    fn from(cause: Unanswered) -> Self {
+        let kind = match &cause {
+            Unanswered::NotStarted(kind)
+            | Unanswered::ReadFailed(kind)
+            | Unanswered::InputRefused(kind) => *kind,
+            Unanswered::Deadline => io::ErrorKind::TimedOut,
+            Unanswered::OverBound | Unanswered::Malformed(_) => io::ErrorKind::InvalidData,
+            Unanswered::Failed(_) | Unanswered::Unsettled(_) => io::ErrorKind::Other,
+        };
+        Self::new(kind, cause)
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -130,11 +86,7 @@ pub(super) enum Ran {
         stdout: Vec<u8>,
         first_line: Option<String>,
     },
-    Deadline,
-    NotStarted(io::ErrorKind),
-    Unsettled(Unsettled),
-    ReadFailed(io::ErrorKind),
-    OverBound,
+    Unanswered(Unanswered),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error, serde::Serialize)]
@@ -371,80 +323,29 @@ fn engine_argv(invocation: &EngineInvocation<'_>) -> Command {
     cmd
 }
 
-fn read_answer(pipe: impl Read, bound: usize) -> Result<Vec<u8>, Ran> {
-    let mut bytes = Vec::new();
-    pipe.take(bound as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| Ran::ReadFailed(error.kind()))?;
-    if bytes.len() > bound {
-        return Err(Ran::OverBound);
-    }
-    Ok(bytes)
-}
-
-fn diagnostic(pipe: impl Read) -> Result<Option<String>, Ran> {
-    let mut pipe = BufReader::new(pipe);
-    let mut line = Vec::new();
-    pipe.read_until(b'\n', &mut line)
-        .and_then(|_| io::copy(&mut pipe, &mut io::sink()))
-        .map_err(|error| Ran::ReadFailed(error.kind()))?;
-    Ok((!line.is_empty())
-        .then(|| String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line)).into_owned()))
-}
-
-/// Send failures immediately so a writer still running after a broken
-/// read or an overrun cannot keep the question alive until its deadline.
-struct Drain<T> {
-    answer: Receiver<Result<T, Ran>>,
-    outstanding: Unsettled,
-}
-
-impl<T: Send + 'static> Drain<T> {
-    fn start(
-        outstanding: Unsettled,
-        stop: mpsc::Sender<()>,
-        read: impl FnOnce() -> Result<T, Ran> + Send + 'static,
-    ) -> Self {
-        let (sender, answer) = mpsc::channel();
-        let notify = stop.clone();
-        let writer = sender.clone();
-        if let Err(error) = std::thread::Builder::new().spawn(move || {
-            let result = read();
-            if result.is_err() {
-                let _ = notify.send(());
-            }
-            let _ = writer.send(result);
-        }) {
-            let _ = stop.send(());
-            let _ = sender.send(Err(Ran::ReadFailed(error.kind())));
-        }
-        Self {
-            answer,
-            outstanding,
-        }
-    }
-
-    fn finish(self, until: Instant) -> Result<Result<T, Ran>, Ran> {
-        self.answer
-            .recv_timeout(until.saturating_duration_since(Instant::now()))
-            .map_err(|_| Ran::Unsettled(self.outstanding))
-    }
-}
-
-#[cfg(test)]
-static QUESTION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 pub(super) fn launch_question(invocation: &Invocation<'_>, limits: Limits) -> Ran {
-    // The process tracker reads one table for the whole test process; a
-    // suite whose tests all arm concurrently lets one test's question edge
-    // another attempt's end. Questions stay one at a time in tests.
     #[cfg(test)]
-    let _serial = QUESTION_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _serial = super::bounded::question_lock();
     #[cfg(test)]
     test_probe::record(invocation.question());
     launch_with(invocation.argv(), limits, Launched::question)
+}
+
+fn launch_with(
+    mut command: Command,
+    limits: Limits,
+    spawn: impl FnOnce(&mut Command) -> io::Result<Launched>,
+) -> Ran {
+    #[cfg(any(test, feature = "test-support"))]
+    super::launch::record_attempt(&command);
+    match run(&mut command, limits, None, diagnostic, spawn) {
+        Ok(ended) => Ran::Exited {
+            status: ended.status.into(),
+            stdout: ended.stdout,
+            first_line: ended.stderr,
+        },
+        Err(cause) => Ran::Unanswered(cause),
+    }
 }
 
 #[cfg(test)]
@@ -467,58 +368,6 @@ pub(crate) mod test_probe {
     pub(crate) fn record(question: Question) {
         QUESTIONS.with(|questions| questions.borrow_mut().push(question));
     }
-}
-
-fn launch_with(
-    mut command: Command,
-    limits: Limits,
-    spawn: impl FnOnce(&mut Command) -> io::Result<Launched>,
-) -> Ran {
-    #[cfg(any(test, feature = "test-support"))]
-    super::launch::record_attempt(&command);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let started = Instant::now();
-    let mut launched = match spawn(&mut command) {
-        Ok(child) => child,
-        Err(error) => return Ran::NotStarted(error.kind()),
-    };
-    let stdout = launched.child.stdout.take().expect("piped stdout");
-    let stderr = launched.child.stderr.take().expect("piped stderr");
-    let (stop, failed) = mpsc::channel();
-    let out = Drain::start(Unsettled::Stdout, stop.clone(), move || {
-        read_answer(stdout, limits.answer_bound)
-    });
-    let err = Drain::start(Unsettled::Stderr, stop, move || diagnostic(stderr));
-    let deadline = loop {
-        if failed.try_recv().is_ok() || launched.exited() {
-            break false;
-        }
-        if started.elapsed() >= limits.deadline {
-            break true;
-        }
-        std::thread::sleep(POLL);
-    };
-    let status = launched.end();
-    let until = Instant::now() + DRAIN;
-    let stdout = out.finish(until);
-    let stderr = err.finish(until);
-    let outcome = || {
-        let status = status.map_err(Ran::Unsettled)?;
-        let stdout = stdout?;
-        let first_line = stderr?;
-        if deadline {
-            return Err(Ran::Deadline);
-        }
-        Ok(Ran::Exited {
-            status: status.into(),
-            stdout: stdout?,
-            first_line: first_line?,
-        })
-    };
-    outcome().unwrap_or_else(|failure| failure)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -559,11 +408,7 @@ fn ask_with<T>(
             cause: Unanswered::Failed(status),
             diagnostic: first_line,
         }),
-        Ran::Deadline => Err(Unanswered::Deadline.into()),
-        Ran::NotStarted(kind) => Err(Unanswered::NotStarted(kind).into()),
-        Ran::Unsettled(reason) => Err(Unanswered::Unsettled(reason).into()),
-        Ran::ReadFailed(kind) => Err(Unanswered::ReadFailed(kind).into()),
-        Ran::OverBound => Err(Unanswered::OverBound.into()),
+        Ran::Unanswered(cause) => Err(cause.into()),
     }
 }
 

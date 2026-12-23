@@ -641,24 +641,21 @@ fn write_patch_summary_propagates_git_and_create_dir_errors_fail_closed() {
     assert!(!blocked_path.exists());
 
     // Patch classification detects oversized, non-UTF-8, and binary notices without truncating.
+    assert_eq!(classify_patch(None), PatchObservation::ExceedsMaxBytes);
     assert_eq!(
-        classify_patch_bytes(&vec![b'a'; MAX_PATCH_BYTES + 1]),
-        PatchObservation::ExceedsMaxBytes
-    );
-    assert_eq!(
-        classify_patch_bytes(&[0xff, 0xfe]),
+        classify_patch(Some(&[0xff, 0xfe])),
         PatchObservation::IncompleteBinary
     );
     assert_eq!(
-        classify_patch_bytes(b"Binary files a/x and b/x differ\n"),
+        classify_patch(Some(b"Binary files a/x and b/x differ\n")),
         PatchObservation::IncompleteBinary
     );
     assert_eq!(
-        classify_patch_bytes(b"GIT binary patch\nliteral 4\n"),
+        classify_patch(Some(b"GIT binary patch\nliteral 4\n")),
         PatchObservation::IncompleteBinary
     );
     assert_eq!(
-        classify_patch_bytes(b"+Binary files a/x and b/x differ\n"),
+        classify_patch(Some(b"+Binary files a/x and b/x differ\n")),
         PatchObservation::Complete
     );
 }
@@ -854,7 +851,7 @@ fn observe_stubbed_git(
         ),
         run_git,
         |_, _| Ancestry::Proven,
-        |args| git_stdout(&run_git, args),
+        |args| git_stdout(&run_git, args).map(Some),
     )
 }
 
@@ -1573,18 +1570,25 @@ fn an_untracked_gitignore_hides_nothing_and_a_tracked_rule_admits() {
 
 #[test]
 fn bounded_patch_reader_stops_a_producer_at_the_first_excess_byte() {
-    let result = read_bounded_patch(Command::new("head").args([
-        "-c",
-        &(MAX_PATCH_BYTES * 4).to_string(),
-        "/dev/zero",
-    ]))
-    .unwrap();
-    assert_eq!(result.len(), MAX_PATCH_BYTES + 1);
+    let read = |bytes: usize| {
+        let bytes = bytes.to_string();
+        read_bounded_patch(Command::new("head").args(["-c", &bytes, "/dev/zero"])).unwrap()
+    };
+    let whole = read(MAX_PATCH_BYTES).map(|patch| patch.len());
+    assert_eq!(whole, Some(MAX_PATCH_BYTES), "a patch at the cap is whole");
+    assert_eq!(read(MAX_PATCH_BYTES + 1), None, "the first byte past it");
+    let result = read_bounded_patch(&mut Command::new("yes")).unwrap();
+    assert_eq!(result, None, "a producer that never ends is stopped there");
     let error =
         read_bounded_patch(&mut Command::new("/nonexistent-gate-read-program")).unwrap_err();
-    assert!(matches!(error, PatchReadError::Io(err) if err.kind() == std::io::ErrorKind::NotFound));
+    assert!(matches!(
+        error,
+        BoundedReadError::Unanswered(brokkr_hands::hands::Unanswered::NotStarted(
+            std::io::ErrorKind::NotFound
+        ))
+    ));
     assert_eq!(
-        classify_patch_bytes(&result),
+        classify_patch(result.as_deref()),
         PatchObservation::ExceedsMaxBytes
     );
 }
@@ -1694,20 +1698,35 @@ fn submodule_inventory_refuses_unreadable_worktrees() {
     let dir = canonical_tempdir();
     let repo = dir.path();
     assert_eq!(
-        observe_submodules(repo, GitTrust::Ownership, &|_| None, vec![b"submodule"]),
+        observe_submodules(
+            (repo, GitTrust::Ownership),
+            &Questions::default(),
+            &|_| None,
+            vec![b"submodule"]
+        ),
         WorktreeState::Unreadable
     );
 
     let read_root = |_: &[&str]| ok_out(repo.as_os_str().as_bytes());
     let long_component = vec![b'x'; 4096];
     assert_eq!(
-        observe_submodules(repo, GitTrust::Ownership, &read_root, vec![&long_component]),
+        observe_submodules(
+            (repo, GitTrust::Ownership),
+            &Questions::default(),
+            &read_root,
+            vec![&long_component]
+        ),
         WorktreeState::Unreadable
     );
 
     std::fs::create_dir_all(repo.join("submodule/.git")).unwrap();
     assert_eq!(
-        observe_submodules(repo, GitTrust::Ownership, &read_root, vec![b"submodule"]),
+        observe_submodules(
+            (repo, GitTrust::Ownership),
+            &Questions::default(),
+            &read_root,
+            vec![b"submodule"]
+        ),
         WorktreeState::Unreadable
     );
 }
@@ -1733,3 +1752,54 @@ fn gate_read_abort_propagates_a_journal_refusal() {
 }
 
 mod carry_tests;
+
+/// One observation of a repository that stalls waits once: every later
+/// question of it is unasked, the plan is a whole read, the worktree is not
+/// clean and no patch is written. Mutation: `Questions::ask` asking on past
+/// an unanswered question.
+fn waited_on_once(stall: fn(&Path), delta_reads_it: bool) {
+    use brokkr_hands::hands::corpus::stalled;
+    let (dir, repo, prior) = init_repo_on_main();
+    let head = commit_file(&repo, "base.txt", "changed\n", "change");
+    let events = env_with_prior_verdict("review", &prior);
+    let policy = delta_policy();
+    let trust = GitTrust::Ownership;
+    let plan = || plan_for_request(&repo, trust, &events, "review", &policy);
+    let delta = plan();
+    assert!(matches!(delta, GateReadPlan::Delta { .. }), "{delta:?}");
+    stall(&repo);
+
+    let (seen, waited) = stalled(|| observe_git_diff(&repo, Some(&prior), trust));
+    let read = matches!(seen, GitDiffObservation::Delta { .. });
+    assert_eq!((read, waited), (false, 1), "{seen:?}");
+    let (whole, waited) = stalled(plan);
+    let read = matches!(whole, GateReadPlan::Delta { .. });
+    assert_eq!((read, waited), (false, 1), "{whole:?}");
+    assert_eq!(stalled(|| is_worktree_clean(&repo, trust)), (false, 1));
+    if !delta_reads_it {
+        return;
+    }
+    let patch = dir.path().join("patch.md");
+    let (written, waited) = stalled(|| write_patch_summary(&repo, trust, &delta, &patch));
+    written.unwrap_err();
+    assert_eq!((patch.exists(), waited), (false, 1));
+    let blob = || objects::ObjectReader::new(&repo, trust).commit_blob(&head, "base.txt");
+    assert_eq!(stalled(blob), (None, 1));
+}
+
+#[test]
+fn a_stalled_included_config_is_waited_on_once_by_each_observation() {
+    use brokkr_hands::hands::corpus::stall_included_config;
+    waited_on_once(|repo| drop(stall_included_config(repo)), true);
+}
+
+/// A delta names both its commits, so no question of it reads the branch.
+#[test]
+fn a_stalled_branch_is_waited_on_once_by_each_observation() {
+    waited_on_once(brokkr_hands::hands::corpus::stall_branch, false);
+}
+
+#[test]
+fn a_stalled_object_store_is_waited_on_once_by_each_observation() {
+    waited_on_once(brokkr_hands::hands::corpus::stall_alternate_chain, true);
+}

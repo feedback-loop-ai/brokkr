@@ -496,6 +496,9 @@ pub brokkr_hands::hands::GitPinError::NonRegularIndex
 pub brokkr_hands::hands::GitPinError::NonRegularIndex::path: brokkr_hands::hands::CanonicalPath
 pub brokkr_hands::hands::GitPinError::PrimaryCommonDir
 pub brokkr_hands::hands::GitPinError::PrimaryCommonDir::path: brokkr_hands::hands::CanonicalPath
+pub brokkr_hands::hands::GitPinError::Unanswered
+pub brokkr_hands::hands::GitPinError::Unanswered::cause: brokkr_hands::hands::Unanswered
+pub brokkr_hands::hands::GitPinError::Unanswered::repository: brokkr_hands::hands::CanonicalPath
 pub brokkr_hands::hands::GitPinError::UnresolvableEntry
 pub brokkr_hands::hands::GitPinError::UnresolvableEntry::cause: brokkr_hands::hands::EntryCause
 pub brokkr_hands::hands::GitPinError::UnresolvableEntry::path: brokkr_hands::hands::CanonicalPath
@@ -723,11 +726,14 @@ pub fn alloc::string::String::from(brokkr_hands::hands::StoreError) -> Self
 pub enum brokkr_hands::hands::Unanswered
 pub brokkr_hands::hands::Unanswered::Deadline
 pub brokkr_hands::hands::Unanswered::Failed(brokkr_hands::hands::ExitStatusKind)
+pub brokkr_hands::hands::Unanswered::InputRefused(core::io::error::ErrorKind)
 pub brokkr_hands::hands::Unanswered::Malformed(brokkr_hands::hands::AnswerShape)
 pub brokkr_hands::hands::Unanswered::NotStarted(core::io::error::ErrorKind)
 pub brokkr_hands::hands::Unanswered::OverBound
 pub brokkr_hands::hands::Unanswered::ReadFailed(core::io::error::ErrorKind)
 pub brokkr_hands::hands::Unanswered::Unsettled(brokkr_protocol::process::tree::Unsettled)
+impl core::convert::From<brokkr_hands::hands::Unanswered> for core::io::error::Error
+pub fn core::io::error::Error::from(brokkr_hands::hands::Unanswered) -> Self
 pub struct brokkr_hands::hands::Anchor
 impl brokkr_hands::hands::Anchor
 pub fn brokkr_hands::hands::Anchor::narrowed(&self) -> core::option::Option<&brokkr_hands::hands::Narrowed>
@@ -938,6 +944,9 @@ pub const brokkr_hands::hands::SERVER_RESOLVER: &str
 pub const brokkr_hands::hands::UNHIDDEN_STORE: &str
 pub const brokkr_hands::hands::UNPROTECTED_EVIDENCE: &str
 pub fn brokkr_hands::hands::boundary_evidence_required() -> bool
+pub fn brokkr_hands::hands::bounded_output(&mut std::process::Command) -> core::result::Result<std::process::Output, brokkr_hands::hands::Unanswered>
+pub fn brokkr_hands::hands::bounded_output_with_input(&mut std::process::Command, &[u8]) -> core::result::Result<std::process::Output, brokkr_hands::hands::Unanswered>
+pub fn brokkr_hands::hands::bounded_output_within(&mut std::process::Command, usize) -> core::result::Result<std::process::Output, brokkr_hands::hands::Unanswered>
 pub fn brokkr_hands::hands::bwrap_on(&std::ffi::os_str::OsStr) -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_hands::hands::classify_content_filters(&brokkr_hands::hands::ConfigListing) -> brokkr_hands::hands::ContentFilterCheck
 pub fn brokkr_hands::hands::container_environment(&brokkr_hands::hands::ContainerEnvInput<'_>) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
@@ -945,17 +954,18 @@ pub fn brokkr_hands::hands::count_seat_tree(&std::path::Path) -> core::result::R
 pub fn brokkr_hands::hands::detect_linked_scope(&std::path::Path, &brokkr_hands::hands::GitFacts) -> core::result::Result<core::option::Option<brokkr_hands::hands::GitScope>, brokkr_hands::hands::ScopeRefusal>
 pub fn brokkr_hands::hands::detect_outer_container() -> core::option::Option<&'static str>
 pub fn brokkr_hands::hands::drain_bounded<R: alloc::io::read::Read>(R) -> (alloc::vec::Vec<u8>, bool)
-pub fn brokkr_hands::hands::drifted(&brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path) -> core::option::Option<std::path::PathBuf>
-pub fn brokkr_hands::hands::drifted_for(&brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, brokkr_protocol::hands_data::container::HandsBoundary) -> core::option::Option<std::path::PathBuf>
+pub fn brokkr_hands::hands::drifted(&brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path) -> core::result::Result<core::option::Option<std::path::PathBuf>, brokkr_hands::hands::GitPinError>
+pub fn brokkr_hands::hands::drifted_for(&brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, brokkr_protocol::hands_data::container::HandsBoundary) -> core::result::Result<core::option::Option<std::path::PathBuf>, brokkr_hands::hands::GitPinError>
 pub fn brokkr_hands::hands::engine_home(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> core::option::Option<std::path::PathBuf>
 pub fn brokkr_hands::hands::execute(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &brokkr_hands::hands::Session, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub fn brokkr_hands::hands::execute_container(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::container::EnvAllowlist, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub fn brokkr_hands::hands::execute_in(&std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &std::path::Path, &std::path::Path, &[(alloc::string::String, alloc::string::String)], &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub fn brokkr_hands::hands::expected_checkout(&std::path::Path) -> core::result::Result<brokkr_hands::hands::CheckoutDiscovery, brokkr_hands::hands::GitPinError>
 pub fn brokkr_hands::hands::expected_git_dirs(&std::path::Path) -> core::result::Result<(std::path::PathBuf, std::path::PathBuf), brokkr_hands::hands::GitPinError>
+pub fn brokkr_hands::hands::git_answer(&std::path::Path, &mut std::process::Command) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, brokkr_hands::hands::GitPinError>
 pub fn brokkr_hands::hands::git_command_for(&brokkr_hands::hands::GitPins, brokkr_hands::hands::GitPinTrust) -> std::process::Command
-pub fn brokkr_hands::hands::git_facts(&std::path::Path) -> brokkr_hands::hands::GitFacts
-pub fn brokkr_hands::hands::git_facts_for(&std::path::Path, brokkr_protocol::hands_data::container::HandsBoundary) -> brokkr_hands::hands::GitFacts
+pub fn brokkr_hands::hands::git_facts(&std::path::Path) -> core::result::Result<brokkr_hands::hands::GitFacts, brokkr_hands::hands::GitPinError>
+pub fn brokkr_hands::hands::git_facts_for(&std::path::Path, brokkr_protocol::hands_data::container::HandsBoundary) -> core::result::Result<brokkr_hands::hands::GitFacts, brokkr_hands::hands::GitPinError>
 pub fn brokkr_hands::hands::guard_listing(&brokkr_hands::hands::GitPins, brokkr_hands::hands::GitPinTrust) -> core::result::Result<brokkr_hands::hands::ConfigListing, brokkr_hands::hands::Unanswered>
 pub fn brokkr_hands::hands::handle(&str, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_hands::hands::Executor) -> core::option::Option<serde_json::value::Value>
 pub fn brokkr_hands::hands::has_git_entry(&std::path::Path) -> bool

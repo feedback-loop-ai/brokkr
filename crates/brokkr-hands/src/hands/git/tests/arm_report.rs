@@ -1,6 +1,7 @@
 use super::*;
 use crate::hands::git::answers::ConfigListing;
-use crate::hands::git::ask::{self, DiscoveryAnswers, Invocation, Limits, Ran, RouteQuestion};
+use crate::hands::git::ask::{self, DiscoveryAnswers, Invocation, Ran, RouteQuestion};
+use crate::hands::git::bounded::Limits;
 use crate::hands::git::corpus::{
     DestinationPair, Environment, Fixture, Include, Layout, NestedKind, Ordinary, RelativeFile,
     Route,

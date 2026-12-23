@@ -1940,7 +1940,7 @@ fn the_check_verdict_does_not_depend_on_hands_spec_home_or_git_facts() {
         let mut init = std::process::Command::new("git");
         let init = init.args(["init", "-q"]).current_dir(&work);
         assert!(!repository || init.status().unwrap().success());
-        let git = git_facts(&work);
+        let git = git_facts(&work).unwrap();
         // The launch that holds the box's handles (U8k), `echo` standing in
         // for bubblewrap; the call scratch's anchor is its parent, never /tmp.
         let echoed = execute_in(

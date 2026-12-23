@@ -958,7 +958,7 @@ fn configure_hostile_local_git(repo: &Path, root: &Path, since: &str, head: &str
         .unwrap();
     assert!(attributes_positive_control.status.success());
     assert_eq!(
-        super::super::classify_patch_bytes(&attributes_positive_control.stdout),
+        super::super::classify_patch(Some(&attributes_positive_control.stdout)),
         PatchObservation::IncompleteBinary,
         "positive control: the system-scoped core.attributesFile -diff rule must make the patch binary"
     );

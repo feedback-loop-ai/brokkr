@@ -9,7 +9,8 @@ use std::rc::Rc;
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_read::is_commit_id;
 
-use super::{diff_listing_args, git_commit_output, git_stdout, read_bounded_output, GitTrust};
+use super::questions::{pin_unanswered, read_bounded_output, BoundedReadError, Questions};
+use super::{diff_listing_args, git_commit_output, git_stdout, GitTrust};
 
 const MAX_COMMITS: usize = 1_000;
 const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
@@ -18,23 +19,32 @@ type ObjectBytes = Rc<[u8]>;
 
 pub(super) struct ObjectReader {
     trust: GitTrust,
-    pins: Result<brokkr_hands::hands::GitPins, brokkr_hands::hands::GitPinError>,
+    pins: Option<brokkr_hands::hands::GitPins>,
+    asked: Questions,
     remaining: Option<usize>,
     verified: HashMap<(&'static str, String), ObjectBytes>,
 }
 
 impl ObjectReader {
     pub(super) fn new(repo: &Path, trust: GitTrust) -> Self {
+        let asked = Questions::default();
+        let resolve = || crate::engine::worktree::resolve_pins(repo, trust);
         Self {
             trust,
-            pins: crate::engine::worktree::resolve_pins(repo, trust),
+            pins: asked.ask(resolve, pin_unanswered),
+            asked,
             remaining: Some(MAX_OBJECT_BYTES),
             verified: HashMap::new(),
         }
     }
 
+    /// The questions of this reader's observation, for its other readers.
+    pub(super) fn questions(&self) -> Questions {
+        self.asked.clone()
+    }
+
     pub(super) fn command(&self) -> Option<Command> {
-        let pins = self.pins.as_ref().ok()?;
+        let pins = self.pins.as_ref()?;
         let mut cmd = crate::engine::worktree::command_from_pins(pins, self.trust);
         cmd.env("GIT_NO_LAZY_FETCH", "1");
         Some(cmd)
@@ -48,7 +58,7 @@ impl ObjectReader {
         self.remaining?;
         let spec = format!("{commit}:{path}");
         let id = git_commit_output(
-            &|args| self.command()?.args(args).output().ok(),
+            &|args| self.asked.output(self.command()?.args(args)),
             &["rev-parse", "--verify", "--quiet", &spec],
         )?;
         self.read("blob", &id)
@@ -61,9 +71,10 @@ impl ObjectReader {
             return Some(Rc::clone(bytes));
         }
         let mut cmd = self.command()?;
-        let bytes = read_bounded_output(cmd.args(["cat-file", kind, id]), remaining).ok()?;
-        self.remaining = remaining.checked_sub(bytes.len());
-        self.remaining?;
+        let object = || read_bounded_output(cmd.args(["cat-file", kind, id]), remaining);
+        let bytes = self.asked.ask(object, BoundedReadError::stalled)?;
+        self.remaining = bytes.as_ref().map(|bytes| remaining - bytes.len());
+        let bytes = bytes?;
         let bytes = Rc::from(verified(bytes, kind, id)?);
         self.verified.insert(key, Rc::clone(&bytes));
         Some(bytes)
@@ -71,7 +82,7 @@ impl ObjectReader {
 
     /// Charge each version of a changed path, independent of finding placement.
     pub(super) fn charge_changed_blobs(&mut self, since: &str, head: &str) -> Option<()> {
-        let run_git = |args: &[&str]| self.command()?.args(args).output().ok();
+        let run_git = |args: &[&str]| self.asked.output(self.command()?.args(args));
         let raw = git_stdout(&run_git, &diff_listing_args("--raw", since, head))?;
         for entry in raw_entries(&raw)? {
             for (mode, id) in entry.sides {

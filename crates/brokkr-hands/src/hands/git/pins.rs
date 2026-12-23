@@ -17,8 +17,8 @@ use super::direction::DirectionManifest;
 use super::env::{EngineReadEnv, GitEnvironment, ObservedEnv};
 use super::refusal::{EntryCause, GitPinError};
 use super::route::{
-    canonical_target, destination, entry_io, gitfile_target, read_small_line, CanonicalPath,
-    NextStepFile,
+    canonical_target, destination, entry_io, gitfile_target, read_small_line, refuse_irregular,
+    CanonicalPath, NextStepFile,
 };
 use crate::hands::HandsBoundary;
 
@@ -149,14 +149,15 @@ impl GitPins {
                 return routes.directory(question).map(Some);
             }
             let command = EngineReadEnv(&git.inherited).command(&git.program);
-            let out = discovery_output(
+            let answer = discovery_answer(
                 command,
                 repo,
                 trust,
                 &["rev-parse", "--path-format=absolute", flag],
-            );
-            Ok(out.and_then(|out| super::parse_git_directory(&out.stdout)))
+            )?;
+            Ok(answer.and_then(|stdout| super::parse_git_directory(&stdout)))
         };
+        refuse_irregular_alternates(&expected.common_dir)?;
         let git_answer = ask(RouteQuestion::GitDir, "--git-dir")?;
         let common_answer = ask(RouteQuestion::CommonDir, "--git-common-dir")?;
         let (Some(git_dir), Some(common_dir)) = (&git_answer, &common_answer) else {
@@ -434,27 +435,45 @@ fn pin_git_dirs(cmd: &mut Command, worktree: Option<&Path>, git_dir: &Path, comm
     cmd.env("GIT_COMMON_DIR", common_dir);
 }
 
-fn discovery_output(
+/// Git from 2.56 opens the object store's alternates in every `rev-parse`,
+/// so one that is no regular file is refused before Git can wait on it. A
+/// file further along the chain it names is left to the question's deadline.
+fn refuse_irregular_alternates(common_dir: &Path) -> Result<(), GitPinError> {
+    refuse_irregular(&common_dir.join("objects/info/alternates"))
+}
+
+/// [`refuse_irregular_alternates`] at the checkout `workdir` lies in. An
+/// entry that cannot be classified is Git's to answer for.
+pub(super) fn refuse_irregular_alternates_at(workdir: &Path) -> Result<(), GitPinError> {
+    let workdir = canonical_target(workdir);
+    let toplevel = workdir.ancestors().find(|dir| super::has_local_git(dir));
+    match toplevel.map(|toplevel| classify_git_dirs(toplevel, true)) {
+        Some(Ok((_, common_dir))) => refuse_irregular_alternates(&common_dir),
+        Some(Err(_)) | None => Ok(()),
+    }
+}
+
+fn discovery_answer(
     mut cmd: Command,
     repo: &Path,
     trust: GitPinTrust,
     args: &[&str],
-) -> Option<std::process::Output> {
+) -> Result<Option<Vec<u8>>, GitPinError> {
     super::apply_trust(&mut cmd, repo, trust);
-    let out = crate::process::spawned::output(cmd.args(args)).ok()?;
-    out.status.success().then_some(out)
+    super::git_answer(repo, cmd.args(args))
 }
 
 fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitPinError> {
+    refuse_irregular_alternates(repo)?;
     let discover =
-        |args: &[&str]| discovery_output(super::scrubbed_git_command("git"), repo, trust, args);
+        |args: &[&str]| discovery_answer(super::scrubbed_git_command("git"), repo, trust, args);
     let probe = ["-c", "safe.bareRepository=all"];
     let mut git_args = probe.to_vec();
     git_args.extend(["rev-parse", "--path-format=absolute", "--git-dir"]);
-    let Some(out) = discover(&git_args) else {
+    let Some(out) = discover(&git_args)? else {
         return Ok(None);
     };
-    let Some(reported) = super::parse_git_directory(&out.stdout) else {
+    let Some(reported) = super::parse_git_directory(&out) else {
         return Ok(None);
     };
     let Some(canonical_repo) = std::fs::canonicalize(repo).ok() else {
@@ -465,10 +484,10 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
     }
     let mut bare_args = probe.to_vec();
     bare_args.extend(["rev-parse", "--is-bare-repository"]);
-    let Some(bare) = discover(&bare_args) else {
+    let Some(bare) = discover(&bare_args)? else {
         return Ok(None);
     };
-    if bare.stdout.trim_ascii() != b"true" {
+    if bare.trim_ascii() != b"true" {
         return Ok(None);
     }
     refuse_commondir_entry(&canonical_repo)?;

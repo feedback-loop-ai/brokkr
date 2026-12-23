@@ -24,6 +24,7 @@ mod ordinary;
 mod outside;
 mod refusals;
 mod routes;
+mod stalled;
 mod sweep;
 
 fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
@@ -34,13 +35,13 @@ fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
     }
 }
 
-/// #1091 ar18, L5: in a checkout, `toplevel_with` reports `Invoke` when Git
-/// cannot be run and `Answered` with status and trimmed stderr when Git exits
+/// #1091 ar18, L5: in a checkout, `toplevel_with` reports `Unanswered` when
+/// Git cannot be run and `Answered` with status and trimmed stderr when Git exits
 /// non-zero; outside a checkout both return `Ok(None)`; inside `.git`
 /// (`--is-inside-work-tree` prints `false`) it returns `Ok(None)`; a working
 /// checkout returns `Ok(Some(root))`. Both error variants' words are pinned
 /// once. Removal control: mapping invocation failure to `Ok(None)` fails the
-/// `Invoke` assertion.
+/// `Unanswered` assertion.
 #[test]
 fn toplevel_reports_typed_invoke_and_exit_errors() {
     let dir = tempfile::tempdir().unwrap();
@@ -56,7 +57,9 @@ fn toplevel_reports_typed_invoke_and_exit_errors() {
         Ok(None)
     );
     assert_eq!(
-        toplevel_with(&outside, |_| Err(std::io::Error::from(ErrorKind::NotFound))),
+        toplevel_with(&outside, |_| Err(Unanswered::NotStarted(
+            ErrorKind::NotFound
+        ))),
         Ok(None)
     );
 
@@ -107,14 +110,19 @@ fn toplevel_reports_typed_invoke_and_exit_errors() {
         format!("git rev-parse answered {status}: fatal: invalid gitfile")
     );
 
-    // In a checkout, an invocation failure returns `ToplevelError::Invoke`.
+    // In a checkout, an invocation failure returns `ToplevelError::Unanswered`.
     let invoke = toplevel_with(&checkout, |_| {
-        Err(std::io::Error::from(ErrorKind::NotFound))
+        Err(Unanswered::NotStarted(ErrorKind::NotFound))
     });
-    assert_eq!(invoke, Err(ToplevelError::Invoke(ErrorKind::NotFound)));
+    assert_eq!(
+        invoke,
+        Err(ToplevelError::Unanswered(Unanswered::NotStarted(
+            ErrorKind::NotFound
+        )))
+    );
     assert_eq!(
         invoke.unwrap_err().to_string(),
-        "git rev-parse could not be run: entity not found"
+        "git rev-parse gave no answer: git could not start: entity not found"
     );
 }
 

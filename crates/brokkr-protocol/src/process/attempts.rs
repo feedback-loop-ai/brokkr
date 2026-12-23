@@ -10,7 +10,7 @@
 //! The registry lock serializes table reads, so "the read before" names one read.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use super::before::Before;
+use super::spawned::{self, Spawned};
 use super::table::{self, Entry, Identity, TableError};
 use super::tree::{self, Bounds, GroupRefusal, Host, Unsettled};
 use super::usage::Meter;
@@ -133,7 +134,10 @@ impl Attempt {
     /// subreaper, and register its group under one lock, so the stop
     /// handler never misses a driver that is already running. The first
     /// attempt's `host` serves the tracker and the stop handler.
-    pub(super) fn spawn(builder: &mut Command, host: Host) -> Result<(Child, Attempt), Unspawned> {
+    pub(super) fn spawn(
+        builder: &mut Command,
+        host: Host,
+    ) -> Result<(Spawned, Attempt), Unspawned> {
         let (child, attempt, ()) = Attempt::spawn_at(builder, host, || Ok(()))?;
         Ok((child, attempt))
     }
@@ -145,7 +149,7 @@ impl Attempt {
         builder: &mut Command,
         host: Host,
         at_fork: impl FnOnce() -> Result<T, Unspawned>,
-    ) -> Result<(Child, Attempt, T), Unspawned> {
+    ) -> Result<(Spawned, Attempt, T), Unspawned> {
         ready(builder, host);
         let (child, key, forked) = live().admit_at(host, builder, at_fork)?;
         Ok((child, Attempt { key }, forked))
@@ -154,7 +158,7 @@ impl Attempt {
     /// [`Attempt::spawn`] for one Git question, whose spawn and proven end
     /// read the engine's own children in place of the full table
     /// (`Registry::ask`, [`Attempt::over`]).
-    pub(super) fn ask(builder: &mut Command, host: Host) -> Result<(Child, Attempt), Unspawned> {
+    pub(super) fn ask(builder: &mut Command, host: Host) -> Result<(Spawned, Attempt), Unspawned> {
         ready(builder, host);
         let (child, key) = live().ask(host, builder)?;
         Ok((child, Attempt { key }))
@@ -238,7 +242,7 @@ impl Registry {
     /// `before`, and were the driver to exit before the next read, it
     /// would be attributed to this attempt and killed with it. What
     /// remains is one born between this read and the fork itself.
-    fn admit(&mut self, host: Host, builder: &mut Command) -> Result<(Child, u64), Unspawned> {
+    fn admit(&mut self, host: Host, builder: &mut Command) -> Result<(Spawned, u64), Unspawned> {
         let (child, key, ()) = self.admit_at(host, builder, || Ok(()))?;
         Ok((child, key))
     }
@@ -251,7 +255,7 @@ impl Registry {
         host: Host,
         builder: &mut Command,
         at_fork: impl FnOnce() -> Result<T, Unspawned>,
-    ) -> Result<(Child, u64, T), Unspawned> {
+    ) -> Result<(Spawned, u64, T), Unspawned> {
         // The first tick after the registry was empty, or held only Git
         // questions, has no previous walk to compare, so it reads the table
         // even when every row is known.
@@ -269,7 +273,7 @@ impl Registry {
     /// read afresh under the same lock, and its leader's birth. On a host
     /// that refused the engine a means, or where the children could not be
     /// read whole, it is admitted as any other attempt.
-    fn ask(&mut self, host: Host, builder: &mut Command) -> Result<(Child, u64), Unspawned> {
+    fn ask(&mut self, host: Host, builder: &mut Command) -> Result<(Spawned, u64), Unspawned> {
         let whole = (host.missing)().is_none();
         match whole.then(host.children).flatten() {
             Some(children) => self.fork(builder, |leader| {
@@ -279,14 +283,15 @@ impl Registry {
         }
     }
 
-    /// Spawn `builder` and register its group, with what ran `before` its
+    /// Spawn `builder` through the one door (`spawned`), so a driver's reaper
+    /// leaves its status here, and register its group, with what ran `before` its
     /// leader.
     fn fork(
         &mut self,
         builder: &mut Command,
         before: impl FnOnce(Pid) -> Before,
-    ) -> Result<(Child, u64), Unspawned> {
-        let child = builder.spawn().map_err(Unspawned::Spawn)?;
+    ) -> Result<(Spawned, u64), Unspawned> {
+        let child = spawned::spawn(builder).map_err(Unspawned::Spawn)?;
         let group = Pid::from_child(&child);
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
         let attempt = Live {

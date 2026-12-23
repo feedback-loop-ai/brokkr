@@ -59,7 +59,7 @@ impl BoxFixture {
         let staged =
             stage_seat_store_for_box(&self.scope, Some(run_id), BranchPolicy::RequireBranch)
                 .unwrap();
-        let reach = self.seal_with_facts(&git_facts(&self.wt_a), staged.private_common());
+        let reach = self.seal_with_facts(&git_facts(&self.wt_a).unwrap(), staged.private_common());
         (staged, reach)
     }
 
@@ -199,13 +199,25 @@ fn workspace_host_mounts_covers_the_complete_box_mount_plan() {
         actual
     };
 
-    let private_reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None)
-        .with_private_common(staged.private_common());
+    let private_reach = seal(
+        &spec,
+        &fx.home,
+        &fx.wt_a,
+        &git_facts(&fx.wt_a).unwrap(),
+        None,
+    )
+    .with_private_common(staged.private_common());
     check_plan(&private_reach, false);
 
     // Cover the ordinary git branch (without private_common) so its
     // `common_outside` mount is compared too.
-    let ordinary_reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None);
+    let ordinary_reach = seal(
+        &spec,
+        &fx.home,
+        &fx.wt_a,
+        &git_facts(&fx.wt_a).unwrap(),
+        None,
+    );
     let common_outside = ordinary_reach
         .common_outside()
         .expect("linked worktree without private_common mounts common_outside");
@@ -336,22 +348,33 @@ fn workspace_box_refuses_drifted_or_unheld_private_common_dir() {
     let staged = stage_seat_store_for_box(&fx.scope, None, BranchPolicy::RequireBranch).unwrap();
 
     // 1. Unsealed identity on PrivateCommon refuses as Drifted::Unsealed.
-    let unsealed = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None).with_private_common(
-        PrivateCommon::new(
-            Source::new(staged.store_path().to_path_buf(), None),
-            Source::new(staged.trusted_path().to_path_buf(), None),
-        ),
-    );
+    let unsealed = seal(
+        &spec,
+        &fx.home,
+        &fx.wt_a,
+        &git_facts(&fx.wt_a).unwrap(),
+        None,
+    )
+    .with_private_common(PrivateCommon::new(
+        Source::new(staged.store_path().to_path_buf(), None),
+        Source::new(staged.trusted_path().to_path_buf(), None),
+    ));
     let err = fx.build_box(&unsealed).unwrap_err();
     assert_eq!(
         *err.into_inner().unwrap().downcast::<Drifted>().unwrap(),
         Drifted::Unsealed
     );
-    let no_trusted_id = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None)
-        .with_private_common(PrivateCommon::new(
-            staged.private_common().store().clone(),
-            Source::new(staged.trusted_path().to_path_buf(), None),
-        ));
+    let no_trusted_id = seal(
+        &spec,
+        &fx.home,
+        &fx.wt_a,
+        &git_facts(&fx.wt_a).unwrap(),
+        None,
+    )
+    .with_private_common(PrivateCommon::new(
+        staged.private_common().store().clone(),
+        Source::new(staged.trusted_path().to_path_buf(), None),
+    ));
     let err = fx.build_box(&no_trusted_id).unwrap_err();
     assert_eq!(
         *err.into_inner().unwrap().downcast::<Drifted>().unwrap(),
@@ -365,8 +388,14 @@ fn workspace_box_refuses_drifted_or_unheld_private_common_dir() {
     );
 
     // 2. Replacing `<store>/worktrees/wt-a` with a regular file refuses as Drifted::UnheldDir.
-    let reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None)
-        .with_private_common(staged.private_common());
+    let reach = seal(
+        &spec,
+        &fx.home,
+        &fx.wt_a,
+        &git_facts(&fx.wt_a).unwrap(),
+        None,
+    )
+    .with_private_common(staged.private_common());
     let wt_store = staged.store_path().join("worktrees/wt-a");
     std::fs::remove_dir_all(&wt_store).unwrap();
     std::fs::write(&wt_store, "not-a-dir").unwrap();
@@ -464,8 +493,14 @@ fn assert_concurrent_host_move_refuses_in_namespace(
 ) {
     // 3. Concurrent host branch move fails closed without clobbering host's new tip.
     let staged2 = stage_seat_store_for_box(&fx.scope, None, BranchPolicy::RequireBranch).unwrap();
-    let reach2 = seal(spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None)
-        .with_private_common(staged2.private_common());
+    let reach2 = seal(
+        spec,
+        &fx.home,
+        &fx.wt_a,
+        &git_facts(&fx.wt_a).unwrap(),
+        None,
+    )
+    .with_private_common(staged2.private_common());
     let ran2 = execute(
         spec,
         &fx.wt_a,
@@ -640,7 +675,7 @@ fn private_build_reaches_through_to_a_further_hidden_alternate() {
     let fx = BoxFixture::new();
     let staged =
         stage_seat_store_for_box(&fx.scope, Some("run-alt"), BranchPolicy::RequireBranch).unwrap();
-    let reach = fx.seal_with_facts(&git_facts(&fx.wt_a), staged.private_common());
+    let reach = fx.seal_with_facts(&git_facts(&fx.wt_a).unwrap(), staged.private_common());
     let mirror = fx.root.join("mirror-objects");
     std::fs::create_dir_all(&mirror).unwrap();
     let objects = fx.scope.common_dir.join("objects");
@@ -665,8 +700,14 @@ fn private_build_reaches_through_to_a_further_hidden_alternate() {
         mode: crate::hands::BindMode::Ro,
         mask: Vec::new(),
     });
-    let reach = seal(&spec, &fx.home, &fx.wt_a, &git_facts(&fx.wt_a), None)
-        .with_private_common(staged.private_common());
+    let reach = seal(
+        &spec,
+        &fx.home,
+        &fx.wt_a,
+        &git_facts(&fx.wt_a).unwrap(),
+        None,
+    )
+    .with_private_common(staged.private_common());
     let boxed = fx.build_box_with(&reach, &spec, None).unwrap();
     let mounts = describe_mounts(&boxed);
     assert!(mounts

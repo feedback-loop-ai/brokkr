@@ -354,20 +354,27 @@ fn a_vouched_head_is_one_full_recorded_object_id_or_nothing() {
 }
 
 #[test]
-fn git_spawn_and_run_errors_name_the_boundary() {
+fn a_git_that_never_starts_is_no_answer_and_a_failure_is_one() {
     let missing = Path::new("/forge/definitely/missing/repository");
-    assert!(matches!(
-        git(missing, &["hash-object", "-t", "tree", "--stdin"], Some("")),
-        Err(AnchorError::Git { verb: "spawn", .. })
-    ));
-    assert!(matches!(
-        git(missing, &["status"], None),
-        Err(AnchorError::Git { verb: "run", .. })
-    ));
-    assert!(matches!(
-        git_io::<()>(Err(std::io::Error::other("wait failed")), "wait"),
-        Err(AnchorError::Git { verb: "wait", .. })
-    ));
+    let never = |asked| {
+        matches!(
+            asked,
+            Err(AnchorError::Unanswered(Unanswered::NotStarted(
+                std::io::ErrorKind::NotFound
+            )))
+        )
+    };
+    let hash = ["hash-object", "-t", "tree", "--stdin"];
+    assert!(never(git(missing, &hash, Some(""))));
+    assert!(never(git(missing, &["status"], None)));
+    let unasked = answered(git(missing, &["status"], None)).unwrap_err();
+    assert_eq!(
+        unasked.to_string(),
+        "git gave no answer: git could not start: entity not found"
+    );
+    let dir = repo();
+    let absent = ["rev-parse", "--verify", "-q", "refs/heads/absent"];
+    assert_eq!(answered(git(dir.path(), &absent, None)).unwrap(), None);
 }
 
 #[test]
@@ -521,11 +528,19 @@ fn verify_supports_explicit_bare_repo_and_refuses_planted_non_bare_gitdir() {
         ),
     )
     .unwrap();
-    assert!(is_explicit_bare_repo(&planted, HandsBoundary::Namespace).is_none());
-    assert!(is_explicit_bare_repo(&planted_app, HandsBoundary::Namespace).is_none());
+    assert!(is_explicit_bare_repo(&planted, HandsBoundary::Namespace)
+        .unwrap()
+        .is_none());
+    assert!(
+        is_explicit_bare_repo(&planted_app, HandsBoundary::Namespace)
+            .unwrap()
+            .is_none()
+    );
     // Subdirectory inside a real bare repository is never treated as the bare repo itself.
     let bare_sub = bare.path().join("objects");
-    assert!(is_explicit_bare_repo(&bare_sub, HandsBoundary::Namespace).is_none());
+    assert!(is_explicit_bare_repo(&bare_sub, HandsBoundary::Namespace)
+        .unwrap()
+        .is_none());
     assert!(matches!(
         verify(&store, &planted, "run"),
         Err(AnchorError::NoAnchor(ref id)) if id == "run"
@@ -621,11 +636,15 @@ fn verify_handles_relative_bare_repo_path_and_preserves_namespace_ownership_refu
         let store = Store::open(Path::new(&db)).unwrap();
         let bare = Path::new(&bare_dir);
         assert!(
-            is_explicit_bare_repo(bare, HandsBoundary::Namespace).is_none(),
+            is_explicit_bare_repo(bare, HandsBoundary::Namespace)
+                .unwrap()
+                .is_none(),
             "foreign-owned bare repo must refuse implicit ownership probe under Namespace"
         );
         assert!(
-            is_explicit_bare_repo(bare, HandsBoundary::Container).is_some(),
+            is_explicit_bare_repo(bare, HandsBoundary::Container)
+                .unwrap()
+                .is_some(),
             "Container boundary scopes safe.directory to the explicit bare repo"
         );
         assert!(matches!(
@@ -807,22 +826,15 @@ fn verify_refuses_poisoned_commondir_and_never_runs_gpg_program() {
         ),
         "expected typed commondir pin refusal, got {outcome:?}"
     );
-    // The std::io::Result spawn boundary keeps the same typed refusal
-    // reachable by downcast for keep_refs (anchor.rs spawn_piped_git).
-    let spawn_error = spawn_piped_git(
-        &fx.repo,
-        HandsBoundary::Namespace,
-        &["log", "-1", "--format=%B", &fx.signed_commit],
-    )
-    .unwrap_err();
+    // Keep-refs, which ask through the same helper, keep the typed refusal.
+    let kept = crate::keep_refs::list(&fx.repo).unwrap_err();
     assert!(
         matches!(
-            spawn_error
-                .get_ref()
-                .and_then(|source| source.downcast_ref::<brokkr_hands::hands::GitPinError>()),
-            Some(GitPinError::PrimaryCommonDir { path }) if path.as_path() == expected
+            &kept,
+            crate::keep_refs::KeepRefsError::Pin(GitPinError::PrimaryCommonDir { path })
+                if path.as_path() == expected
         ),
-        "expected typed pin error inside io::Error, got {spawn_error:?}"
+        "expected typed pin error from keep-refs, got {kept:?}"
     );
 }
 
@@ -861,4 +873,53 @@ fn verify_never_lazy_fetches_through_repository_transport() {
             "{variant:?}: expected typed git failure, got {outcome:?}"
         );
     }
+}
+
+fn unanswered<T: std::fmt::Debug>((answer, waited): (Result<T, AnchorError>, usize), waits: usize) {
+    let error = answer.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            AnchorError::Unanswered(Unanswered::Deadline)
+                | AnchorError::Pin(GitPinError::Unanswered {
+                    cause: Unanswered::Deadline,
+                    ..
+                })
+        ),
+        "{error}"
+    );
+    assert_eq!(waited, waits);
+}
+
+/// A repository that stalls takes no anchor, keeps one it has from being
+/// called absent or forged, and is waited on once. Mutation: `answered`
+/// reading an unanswered question as no answer.
+#[test]
+fn a_stalled_repository_refuses_the_anchor_after_one_wait() {
+    use brokkr_hands::hands::corpus::{
+        stall_alternate_chain, stall_branch, stall_included_config, stalled,
+    };
+    let anchored = |stall: fn(&Path)| {
+        let dir = repo();
+        let store = empty_store(dir.path(), "run");
+        anchor(&store, dir.path(), "run").unwrap();
+        stall(dir.path());
+        (dir, store)
+    };
+    let stalls: [fn(&Path); 2] = [
+        |repo| drop(stall_included_config(repo)),
+        stall_alternate_chain,
+    ];
+    for stall in stalls {
+        let (dir, store) = anchored(stall);
+        unanswered(stalled(|| anchor(&store, dir.path(), "run")), 1);
+        unanswered(stalled(|| verify(&store, dir.path(), "run")), 1);
+    }
+
+    let dir = repo();
+    let head = crate::engine::tests::git_commit(dir.path(), "base");
+    let trust = GitPinTrust::Namespace;
+    let pins = GitPins::resolve(dir.path(), trust).unwrap();
+    stall_branch(dir.path());
+    unanswered(stalled(|| patch_identity(&pins, trust, &head)), 1);
 }

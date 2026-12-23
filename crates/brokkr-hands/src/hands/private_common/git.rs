@@ -1,10 +1,10 @@
 //! Git process invocations used to stage and promote a private common directory.
 
 use std::ffi::OsStr;
-use std::io::Write;
-use std::process::Stdio;
 
-use crate::hands::git::scrubbed_git_command;
+use crate::hands::git::{
+    bounded_output, bounded_output_with_input, scrubbed_git_command, Unanswered,
+};
 
 use super::errors::StoreError;
 
@@ -25,8 +25,7 @@ pub(super) fn run_git_with_env(
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let out = crate::process::spawned::output(&mut cmd)
-        .map_err(|error| could_not_run(program, args, error))?;
+    let out = bounded_output(&mut cmd).map_err(|cause| could_not_run(program, args, cause))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     Ok(GitRun {
@@ -81,21 +80,9 @@ pub(super) fn git_with_stdin(
     args: &[&str],
     stdin_bytes: &[u8],
 ) -> Result<String, StoreError> {
-    let out = scrubbed_git_command(program)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            // `Stdio::piped()` above always hands back a stdin handle. It
-            // is dropped before the wait so git reads end of input.
-            let mut stdin = child.stdin.take().expect("stdin is piped");
-            let _ = stdin.write_all(stdin_bytes);
-            drop(stdin);
-            child.wait_with_output()
-        })
-        .map_err(|error| could_not_run(program, args, error))?;
+    let mut cmd = scrubbed_git_command(program);
+    let out = bounded_output_with_input(cmd.args(args), stdin_bytes)
+        .map_err(|cause| could_not_run(program, args, cause))?;
     if !out.status.success() {
         return Err(StoreError::GitFailed {
             args: owned(args),
@@ -105,11 +92,11 @@ pub(super) fn git_with_stdin(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn could_not_run(program: &str, args: &[&str], error: std::io::Error) -> StoreError {
+fn could_not_run(program: &str, args: &[&str], cause: Unanswered) -> StoreError {
     StoreError::CouldNotRun {
         program: program.to_string(),
         args: owned(args),
-        cause: error.to_string(),
+        cause: cause.to_string(),
     }
 }
 

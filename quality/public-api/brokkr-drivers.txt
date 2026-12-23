@@ -195,6 +195,7 @@ pub brokkr_drivers::probe::OffControl::Argv(alloc::vec::Vec<alloc::string::Strin
 pub brokkr_drivers::probe::OffControl::Refused(alloc::string::String)
 pub enum brokkr_drivers::probe::ProbeError
 pub brokkr_drivers::probe::ProbeError::Credential(alloc::string::String)
+pub brokkr_drivers::probe::ProbeError::Git(brokkr_hands::hands::git::refusal::GitPinError)
 pub brokkr_drivers::probe::ProbeError::Io
 pub brokkr_drivers::probe::ProbeError::Io::source: core::io::error::Error
 pub brokkr_drivers::probe::ProbeError::Io::what: alloc::string::String

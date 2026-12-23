@@ -3,10 +3,11 @@
 //! attempts, so the tracker neither reaps it nor takes it for a stray, and
 //! its tree ends as a driver's does.
 
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Command, ExitStatus};
 use std::time::Instant;
 
 use super::attempts::Attempt;
+use super::spawned::Spawned;
 use super::{tree, Bounds, Host, Unsettled};
 
 /// A process run to its exit or a deadline outside the driver protocol:
@@ -14,7 +15,7 @@ use super::{tree, Bounds, Host, Unsettled};
 /// attempts, so the tracker neither reaps it nor takes it for a stray
 /// (`attempts`), and its tree ends as a driver's does (`tree::end`).
 pub struct Launched {
-    pub child: Child,
+    pub child: Spawned,
     attempt: Attempt,
 }
 

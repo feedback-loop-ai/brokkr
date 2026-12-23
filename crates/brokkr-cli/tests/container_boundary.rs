@@ -312,7 +312,7 @@ fn new_repo_with_artifacts() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
 
 fn sealed_reach_json(workdir: &Path) -> String {
     let spec = HandsSpec::default();
-    let facts = git_facts(workdir);
+    let facts = git_facts(workdir).unwrap();
     let reach = seal(&spec, Path::new("/nonexistent-home"), workdir, &facts, None);
     serde_json::to_string(&reach).unwrap()
 }
@@ -930,7 +930,7 @@ fn container_hands_exec_refuses_exposed_non_empty_secrets_store_unless_opted_in(
     let store_path = dir.path().join("populated-secrets.env");
     fs::write(&store_path, "SECRET_TOKEN=supersecret\n").unwrap();
     let spec = HandsSpec::default();
-    let facts = git_facts(&repo);
+    let facts = git_facts(&repo).unwrap();
     let reach = seal(
         &spec,
         Path::new("/nonexistent-home"),

@@ -5,6 +5,8 @@
 #[cfg(target_os = "linux")]
 #[path = "direction_tests/boxed.rs"]
 mod boxed;
+#[path = "direction_tests/stalled.rs"]
+mod stalled;
 
 use std::path::Path;
 use std::time::Duration;

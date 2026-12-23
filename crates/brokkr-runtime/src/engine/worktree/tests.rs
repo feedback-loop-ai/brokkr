@@ -30,7 +30,7 @@ fn the_four_readings_keep_the_ship_decision() {
     assert_eq!(git_head(repo), Some(head));
     assert_eq!(
         (
-            read_tree_under_pinned(repo, HandsBoundary::Namespace, None),
+            read_tree_pinned(repo, HandsBoundary::Namespace, None),
             git_dirty(repo)
         ),
         (TreeReading::Clean, false)
@@ -38,7 +38,7 @@ fn the_four_readings_keep_the_ship_decision() {
     std::fs::write(repo.join("base.txt"), "edited").unwrap();
     assert_eq!(
         (
-            read_tree_under_pinned(repo, HandsBoundary::Namespace, None),
+            read_tree_pinned(repo, HandsBoundary::Namespace, None),
             git_dirty(repo)
         ),
         (TreeReading::Dirty, true)
@@ -46,7 +46,7 @@ fn the_four_readings_keep_the_ship_decision() {
     std::fs::write(repo.join(".git/index"), "not an index").unwrap();
     assert_eq!(
         (
-            read_tree_under_pinned(repo, HandsBoundary::Namespace, None),
+            read_tree_pinned(repo, HandsBoundary::Namespace, None),
             git_dirty(repo)
         ),
         (TreeReading::Refused, true),
@@ -56,7 +56,7 @@ fn the_four_readings_keep_the_ship_decision() {
     let missing = absent_root.path().join("missing");
     assert_eq!(
         (
-            read_tree_under_pinned(&missing, HandsBoundary::Namespace, None),
+            read_tree_pinned(&missing, HandsBoundary::Namespace, None),
             git_dirty(&missing)
         ),
         (TreeReading::Unrun, true)
@@ -68,20 +68,20 @@ fn the_four_readings_keep_the_ship_decision() {
 fn no_repository_empty_repository_and_ignored_edits_read_gits_answer() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(
-        read_tree_under_pinned(dir.path(), HandsBoundary::Namespace, None),
+        read_tree_pinned(dir.path(), HandsBoundary::Namespace, None),
         TreeReading::Refused
     );
     assert_eq!(git_head(dir.path()), None);
     crate::realms::tests::initialised(dir.path());
     assert_eq!(
-        read_tree_under_pinned(dir.path(), HandsBoundary::Namespace, None),
+        read_tree_pinned(dir.path(), HandsBoundary::Namespace, None),
         TreeReading::Clean
     );
     std::fs::write(dir.path().join(".gitignore"), "ignored\n").unwrap();
     git_commit(dir.path(), "base");
     std::fs::write(dir.path().join("ignored"), "edited").unwrap();
     assert_eq!(
-        read_tree_under_pinned(dir.path(), HandsBoundary::Namespace, None),
+        read_tree_pinned(dir.path(), HandsBoundary::Namespace, None),
         TreeReading::Clean
     );
 }
@@ -178,15 +178,21 @@ fn safe_directory_is_omitted_for_non_opted_reads_and_scoped_when_opted_in() {
     git_commit(repo, "init");
     let head = git_head(repo).expect("unscoped git_head");
     assert_eq!(
-        git_head_scoped(repo, GitTrust::Ownership).as_deref(),
+        git_head_scoped(repo, GitTrust::Ownership)
+            .unwrap()
+            .as_deref(),
         Some(head.as_str())
     );
     assert_eq!(
-        git_head_scoped(repo, GitTrust::VerifySnapshot).as_deref(),
+        git_head_scoped(repo, GitTrust::VerifySnapshot)
+            .unwrap()
+            .as_deref(),
         Some(head.as_str())
     );
     assert_eq!(
-        git_head_scoped(repo, GitTrust::Container).as_deref(),
+        git_head_scoped(repo, GitTrust::Container)
+            .unwrap()
+            .as_deref(),
         Some(head.as_str())
     );
 
@@ -899,7 +905,7 @@ fn operated_bare_repository_refuses_candidate_and_ro_guard_never_no_commit() {
         "ro guard must refuse operated bare repository"
     );
     assert_eq!(
-        read_tree_under_pinned(&bare, HandsBoundary::Namespace, None),
+        read_tree_pinned(&bare, HandsBoundary::Namespace, None),
         TreeReading::Refused
     );
 }
@@ -978,11 +984,11 @@ fn read_tree_under_refuses_worktree_config_and_info_attributes_clean_filter() {
         .unwrap();
 
     assert_eq!(
-        read_tree_under_pinned(&app, HandsBoundary::Container, None),
+        read_tree_pinned(&app, HandsBoundary::Container, None),
         TreeReading::Refused
     );
     assert_eq!(
-        read_tree_under_pinned(&app, HandsBoundary::Namespace, None),
+        read_tree_pinned(&app, HandsBoundary::Namespace, None),
         TreeReading::Refused
     );
     assert_eq!(
@@ -1084,11 +1090,11 @@ fn adversarial_commondir_fsmonitor_layout_refuses_and_never_runs() {
     span.close_under(&repo, HandsBoundary::Namespace, Some(&pinned));
     assert_eq!(span.tree.at_end, TreeReading::Refused);
     assert_eq!(
-        read_tree_under_pinned(&repo, HandsBoundary::Namespace, None),
+        read_tree_pinned(&repo, HandsBoundary::Namespace, None),
         TreeReading::Refused
     );
     assert_eq!(
-        read_tree_under_pinned(&repo, HandsBoundary::Container, None),
+        read_tree_pinned(&repo, HandsBoundary::Container, None),
         TreeReading::Refused
     );
     let ro_err = git_dirs_for_ro_guard(&repo).unwrap_err();
@@ -1211,11 +1217,11 @@ fn adversarial_worktree_config_fsmonitor_layout_refuses_and_never_runs() {
         "snapshot refused because extensions.worktreeConfig is enabled"
     );
     assert_eq!(
-        read_tree_under_pinned(&wt_repo, HandsBoundary::Namespace, None),
+        read_tree_pinned(&wt_repo, HandsBoundary::Namespace, None),
         TreeReading::Refused
     );
     assert_eq!(
-        read_tree_under_pinned(&wt_repo, HandsBoundary::Container, None),
+        read_tree_pinned(&wt_repo, HandsBoundary::Container, None),
         TreeReading::Refused
     );
     assert!(
@@ -1234,6 +1240,7 @@ fn git_isolated(dir: &Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("GIT_CONFIG_COUNT")
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .output()
         .unwrap();
@@ -1298,12 +1305,12 @@ fn read_tree_preflights_initialized_submodule_lfs_clean_filter_before_status() {
 
     // Clean submodule without filter reads Clean; editing it reads Dirty.
     assert_eq!(
-        read_tree_under_pinned(&parent, HandsBoundary::Namespace, None),
+        read_tree_pinned(&parent, HandsBoundary::Namespace, None),
         TreeReading::Clean
     );
     std::fs::write(parent.join("sub/asset.bin"), "modified\n").unwrap();
     assert_eq!(
-        read_tree_under_pinned(&parent, HandsBoundary::Namespace, None),
+        read_tree_pinned(&parent, HandsBoundary::Namespace, None),
         TreeReading::Dirty
     );
     std::fs::write(parent.join("sub/asset.bin"), "lfs-payload\n").unwrap();
@@ -1329,11 +1336,11 @@ fn read_tree_preflights_initialized_submodule_lfs_clean_filter_before_status() {
         .unwrap();
 
     assert_eq!(
-        read_tree_under_pinned(&parent, HandsBoundary::Namespace, None),
+        read_tree_pinned(&parent, HandsBoundary::Namespace, None),
         TreeReading::Refused
     );
     assert_eq!(
-        read_tree_under_pinned(&parent, HandsBoundary::Container, None),
+        read_tree_pinned(&parent, HandsBoundary::Container, None),
         TreeReading::Refused
     );
     assert_eq!(
@@ -1355,7 +1362,7 @@ fn read_tree_preflights_initialized_submodule_lfs_clean_filter_before_status() {
     std::fs::remove_dir_all(parent.join("sub")).unwrap();
     std::fs::create_dir(parent.join("sub")).unwrap();
     assert_eq!(
-        read_tree_under_pinned(&parent, HandsBoundary::Namespace, None),
+        read_tree_pinned(&parent, HandsBoundary::Namespace, None),
         TreeReading::Clean
     );
 }
@@ -1571,3 +1578,5 @@ fn unpinnable_entry_refuses_and_unborn_repository_still_pins() {
         "a path with no `.git` entry between it and the root arms unchecked"
     );
 }
+
+mod stalled;

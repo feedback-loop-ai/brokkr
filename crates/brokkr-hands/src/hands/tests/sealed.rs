@@ -660,12 +660,12 @@ fn a_reach_without_an_absolute_home_refuses_before_any_reader_of_it() {
         let built = built(&spec, &work, &reach, &dir);
         assert_eq!(drifted_of(built), Drifted::Rootless(refused), "{spelled:?}");
         assert_eq!(
-            super::super::drifted(&reach, &spec, &work),
+            super::super::drifted(&reach, &spec, &work).unwrap(),
             Some(work.clone())
         );
     }
     let under = sealed(&spec, &work, &home);
-    assert_eq!(super::super::drifted(&under, &spec, &work), None);
+    assert_eq!(super::super::drifted(&under, &spec, &work).unwrap(), None);
 }
 
 #[test]

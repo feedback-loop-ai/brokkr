@@ -33,6 +33,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// A FIFO at `path` with `mode`, made by `mkfifo(1)`, because rustix offers
 /// `mkfifoat` on Linux alone.
@@ -43,6 +44,74 @@ pub fn fifo(path: &Path, mode: u32) {
         .status()
         .unwrap();
     assert!(made.success(), "mkfifo {}", path.display());
+}
+
+/// A question deadline for a test whose every question stalls: short, and
+/// long enough for the questions a loaded host answers before the first.
+const STALL_DEADLINE: Duration = Duration::from_secs(3);
+
+/// Have `repo`'s own configuration include a FIFO nothing writes, which
+/// every Git reading that configuration waits on for good.
+pub fn stall_included_config(repo: &Path) -> PathBuf {
+    let included = repo.join(".git/inc.cfg");
+    let config = repo.join(".git/config");
+    let mut text = std::fs::read(&config).unwrap();
+    text.extend(b"[include]\n\tpath = inc.cfg\n");
+    std::fs::write(&config, text).unwrap();
+    fifo(&included, 0o600);
+    included
+}
+
+/// Give `repo`'s object store an `alternates` that is a FIFO nothing
+/// writes, which every Git opening that store waits on for good.
+pub fn stall_alternates(repo: &Path) -> PathBuf {
+    let alternates = repo.join(".git/objects/info/alternates");
+    std::fs::create_dir_all(alternates.parent().unwrap()).unwrap();
+    fifo(&alternates, 0o600);
+    alternates
+}
+
+/// [`stall_alternates`] one store further: the pins read the regular file
+/// `repo` names its alternate in, and a Git opening the store waits.
+pub fn stall_alternate_chain(repo: &Path) {
+    let store = repo.join(".git/objects");
+    let alternate = store.join("alternate");
+    std::fs::create_dir_all(alternate.join("info")).unwrap();
+    std::fs::create_dir_all(store.join("info")).unwrap();
+    fifo(&alternate.join("info/alternates"), 0o600);
+    std::fs::write(store.join("info/alternates"), "alternate\n").unwrap();
+}
+
+/// Put a FIFO nothing writes where `repo`'s checked out branch keeps its
+/// commit: a Git resolving `HEAD` waits on it, and discovery does not.
+pub fn stall_branch(repo: &Path) {
+    let head = std::fs::read_to_string(repo.join(".git/HEAD")).unwrap();
+    let branch = repo
+        .join(".git")
+        .join(head.strip_prefix("ref: ").unwrap().trim());
+    std::fs::remove_file(&branch).unwrap();
+    fifo(&branch, 0o600);
+}
+
+/// Make every loose object of `repo` a FIFO nothing writes, which a Git
+/// reading a commit's tree waits on and discovery never opens.
+pub fn stall_loose_objects(repo: &Path) {
+    for fan in std::fs::read_dir(repo.join(".git/objects")).unwrap() {
+        let fan = fan.unwrap().path();
+        if fan.file_name().unwrap().len() != 2 {
+            continue;
+        }
+        for object in std::fs::read_dir(fan).unwrap() {
+            let object = object.unwrap().path();
+            std::fs::remove_file(&object).unwrap();
+            fifo(&object, 0o600);
+        }
+    }
+}
+
+/// `body` under [`STALL_DEADLINE`], with how many questions ran it out.
+pub fn stalled<T>(body: impl FnOnce() -> T) -> (T, usize) {
+    crate::hands::counting_question_deadlines(STALL_DEADLINE, body)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

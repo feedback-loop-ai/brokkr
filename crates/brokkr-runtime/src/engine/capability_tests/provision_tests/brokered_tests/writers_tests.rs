@@ -344,7 +344,7 @@ fn dispatched(claude: &mut Claude, case: &str, (spec, attack): (&HandsSpec, &str
     let artifacts = crate::engine::boxed::artifact_root(&engine.run_local());
     let exec = ["brokkr", "driver", "exec", "--", "/bin/sh", "-c", attack].map(String::from);
     // Its reach sealed as its admission seals it, under the fixture's HOME.
-    let git = brokkr_hands::hands::git_facts(&work);
+    let git = brokkr_hands::hands::git_facts(&work).unwrap();
     let home = claude.fixture.root.join("home");
     let reach = brokkr_hands::hands::seal(spec, &home, &work, &git, None);
     let key = brokkr_hands::hands::StateKey::of(&engine.run_local());

@@ -1,8 +1,10 @@
 use super::*;
+use crate::hands::git::bounded::read_answer;
 use crate::hands::git::corpus::{Layout, Refusal};
 use crate::hands::namespace::workspace::GitArmRefusal;
 use std::cell::RefCell;
 use std::fs;
+use std::time::Duration;
 
 fn file<'a>(git: &'a GitEnvironment, path: &'a Path) -> Invocation<'a> {
     Invocation::Engine(EngineInvocation::File {
@@ -42,7 +44,7 @@ fn answers_are_whole_and_only_a_success_can_supply_them() {
     let read = fs::File::open(dir.path()).unwrap();
     let failed = read_answer(read, limits.answer_bound).unwrap_err();
     assert_eq!(
-        listing_with(&invocation, limits, |_, _| failed),
+        listing_with(&invocation, limits, |_, _| Ran::Unanswered(failed)),
         Err(Unanswered::ReadFailed(io::ErrorKind::IsADirectory))
     );
     let nonzero = Ran::Exited {
@@ -54,7 +56,7 @@ fn answers_are_whole_and_only_a_success_can_supply_them() {
         listing_with(&invocation, limits, |_, _| nonzero),
         Err(Unanswered::Failed(ExitStatusKind::Code(128)))
     );
-    let unsettled = Ran::Unsettled(Unsettled::Stderr);
+    let unsettled = Ran::Unanswered(Unanswered::Unsettled(Unsettled::Stderr));
     assert_eq!(
         listing_with(&invocation, limits, |_, _| unsettled),
         Err(Unanswered::Unsettled(Unsettled::Stderr))
@@ -168,7 +170,7 @@ fn file_deadlines_identify_the_listing_and_stop_at_first_failure() {
         let error = check_file_with(&config, |invocation, limits| {
             seen.borrow_mut().push(invocation.question());
             if failed == Listing::OwnFile {
-                Ran::Deadline
+                Ran::Unanswered(Unanswered::Deadline)
             } else {
                 launch_question(
                     invocation,
