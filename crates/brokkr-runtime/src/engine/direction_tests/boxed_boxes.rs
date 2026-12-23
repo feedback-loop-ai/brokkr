@@ -256,23 +256,9 @@ fn boxed_seat_other_successful_writes_refuse_at_their_paths() {
     replay_same_park(&mut engine, &events, None);
     drop(dir);
 
-    let fixture = Layout::Ordinary(Ordinary::Linked).build();
-    let git_dir = fixture.root.join("R/.git/worktrees/linked");
-    let route_dir = fixture.repo.join("x/y");
-    std::fs::create_dir_all(&route_dir).unwrap();
-    std::fs::write(route_dir.join("cd"), "../..\n").unwrap();
-    std::fs::remove_file(git_dir.join("commondir")).unwrap();
-    std::os::unix::fs::symlink(
-        fixture.root.join("linked/x/y/cd"),
-        git_dir.join("commondir"),
-    )
-    .unwrap();
-    let (dir, mut engine) = boxed_engine(&fixture, &brokkr, "rm -rf x/y\nln -s . x/y\n");
-    let (events, parked) = drive_parked(&mut engine);
-    assert!(ran_marker(&fixture).exists());
-    assert_settled(&events, &parked, &route_dir);
-    replay_same_park(&mut engine, &events, None);
-    drop(dir);
+    // A `commondir` routed through the worktree by a symlink has no case here:
+    // the box refuses that leaf at build (decision 0168 ruling 3), as
+    // `gitfile_and_commondir_route_directories_refuse_at_x_y` checks.
 
     let fixture = Layout::Ordinary(Ordinary::Hooks(Hooks::Relative)).build();
     let hook = fixture.repo.join(".githooks/pre-commit");

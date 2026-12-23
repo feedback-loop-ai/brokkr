@@ -301,7 +301,7 @@ fn system_config_creation_refuses_at_the_canonical_file() {
             &["config", "--list", "--show-origin", "--show-scope"],
         );
         let text = String::from_utf8_lossy(&listing.stdout);
-        let row = format!("system file:{}", system.display());
+        let row = format!("system\tfile:{}", system.display());
         assert_eq!(
             text.lines().any(|line| line.starts_with(&row)),
             !with_nosystem,
@@ -443,11 +443,12 @@ fn nested_file_case(gitfile: bool) {
             git_dir.join("commondir"),
         )
         .unwrap();
-        let pins = arm(&fixture);
-        let ran = run_box(&fixture, "set -e\nrm -rf x/y\nln -s . x/y\n");
-        assert_eq!(ran.exit_code, 0, "{}", ran.render());
-        assert_eq!(std::fs::read_link(&route_dir).unwrap(), PathBuf::from("."));
-        assert_refused_at(&pins, &route_dir);
+        // The box refuses a symlinked `worktrees/<name>/commondir` at build
+        // (decision 0168 ruling 3), so nothing in it can re-point the route.
+        let error = build_error(&fixture, "rm -rf x/y\nln -s . x/y\n");
+        assert!(error.contains("worktrees/linked/commondir"), "{error}");
+        assert!(error.contains("is not one regular file"), "{error}");
+        assert!(route_dir.join("cd").is_file());
     }
 }
 
@@ -1001,7 +1002,16 @@ fn boxed_ordinary_operation_table_runs_every_buildable_pair() {
             private_root(&fixture);
             let pins = arm(&fixture);
             let script = boxed_operation_script(&fixture, layout, operation);
-            let ran = run_box(&fixture, &script);
+            let mut spec = HandsSpec::default();
+            if layout == Layout::Ordinary(Ordinary::Shallow) {
+                // The clone fetches from the repository it was made of.
+                spec.binds.push(crate::hands::Bind {
+                    path: fixture.root.join("R").display().to_string(),
+                    mode: crate::hands::BindMode::Ro,
+                    mask: Vec::new(),
+                });
+            }
+            let ran = run_box_with(&fixture, spec, &script);
             assert_eq!(
                 ran.exit_code,
                 0,

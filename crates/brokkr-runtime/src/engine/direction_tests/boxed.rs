@@ -131,12 +131,13 @@ fn ran_marker(fixture: &Fixture) -> PathBuf {
 }
 
 fn boxed_body(brokkr: &Path, script: &str, marker: &Path) -> SeatBody {
-    let driver_script = driver(&json!({"result": "complete"}))[2].clone();
+    // The exec driver's contract: the result goes to the path its prompt
+    // file names on a line of its own.
     let body = format!(
-        "set -e\n{}\ntouch '{}'\n{}",
-        script,
+        "set -e\n{script}\ntouch '{}'\n\
+         result=$(sed -n 's/^    \\(\\/.*\\)$/\\1/p' \"$1\" | head -n 1)\n\
+         printf '{{\"result\":\"complete\"}}' > \"$result\"\n",
         marker.display(),
-        driver_script
     );
     let command = vec![
         brokkr.display().to_string(),
@@ -146,6 +147,8 @@ fn boxed_body(brokkr: &Path, script: &str, marker: &Path) -> SeatBody {
         "sh".into(),
         "-c".into(),
         body,
+        "sh".into(),
+        "{prompt_file}".into(),
     ];
     single_body(command)
 }
@@ -231,8 +234,11 @@ fn drive_parked(engine: &mut Engine) -> (Vec<brokkr_core::EventEnvelope>, serde_
     (events, parked)
 }
 
+/// The entry's own path under its canonical parent: a changed link is
+/// refused at the link, never at what it names.
 fn canonical(path: &Path) -> String {
-    maybe_canonical(path).display().to_string()
+    let parent = maybe_canonical(path.parent().unwrap());
+    parent.join(path.file_name().unwrap()).display().to_string()
 }
 
 fn maybe_canonical(path: &Path) -> PathBuf {

@@ -1191,6 +1191,41 @@ fn judge_destinations(
     }
 }
 
+/// Git's own file monitor, started untraced for a layout that configures
+/// it. A `git status` that finds none starts it as a daemon where the host's
+/// Git supports it, and `strace -f` then waits for the daemon, which never
+/// ends. A Git without a monitor for this host refuses the start.
+struct Monitor<'a> {
+    fixture: &'a Fixture,
+    git: &'a Path,
+}
+
+impl<'a> Monitor<'a> {
+    fn of(layout: Layout, fixture: &'a Fixture, git: &'a Path) -> Option<Self> {
+        (layout == Layout::Route(Route::FsMonitor)).then(|| {
+            let monitor = Self { fixture, git };
+            monitor.ask("start");
+            monitor
+        })
+    }
+
+    /// Asked of the Git the census traces, whichever the fixture's own is.
+    fn ask(&self, verb: &str) {
+        let mut command = Command::new(self.git);
+        command
+            .current_dir(&self.fixture.repo)
+            .env_clear()
+            .envs(&self.fixture.env);
+        Fixture::output_command(command, &["fsmonitor--daemon", verb]);
+    }
+}
+
+impl Drop for Monitor<'_> {
+    fn drop(&mut self) {
+        self.ask("stop");
+    }
+}
+
 fn census_layout(layout: Layout, strace: &Path, classifier: &ProgramClassifier) -> CensusResult {
     let _guard = crate::hands::git::tests::DIRECTION_PROCESS_LOCK
         .lock()
@@ -1207,6 +1242,7 @@ fn census_layout(layout: Layout, strace: &Path, classifier: &ProgramClassifier) 
         &GitEnvironment::from(&fixture),
     )
     .unwrap_or_else(|error| panic!("{layout:?}: arm refused {error}"));
+    let _monitor = Monitor::of(layout, &fixture, &git);
     let manifest = pins.direction_manifest().unwrap();
     let old_entries: BTreeSet<PathBuf> = manifest.entries().keys().cloned().collect();
     let scope: BTreeSet<PathBuf> = manifest.scope().clone();

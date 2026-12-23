@@ -392,6 +392,7 @@ fn fsmonitor_status_creates_the_daemon_ipc_socket_when_supported() {
     );
     assert!(daemon.is_dir());
     pins.verify_entry().unwrap();
+    fixture.run(&fixture.repo, &["fsmonitor--daemon", "stop"]);
 }
 
 #[test]

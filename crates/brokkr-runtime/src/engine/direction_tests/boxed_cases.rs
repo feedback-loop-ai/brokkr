@@ -314,7 +314,7 @@ fn boxed_seat_system_file_creations_refuse_at_the_canonical_file() {
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
             text.lines()
-                .any(|line| line.starts_with(&format!("system file:{}", control_system.display()))),
+                .any(|line| line.starts_with(&format!("system\tfile:{}", control_system.display()))),
             !with_nosystem,
             "{text}"
         );
@@ -409,7 +409,7 @@ fn boxed_seat_branch_switches_refuse_at_the_selected_path() {
     control.run(&control.repo, &["branch", "feat/x"]);
     assert_eq!(
         control
-            .run(&control.repo, &["config", "--get", "core.hooksPath"])
+            .run(&control.repo, &["rev-parse", "--git-path", "hooks"])
             .trim(),
         ".git/hooks"
     );
