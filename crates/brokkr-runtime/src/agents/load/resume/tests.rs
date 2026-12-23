@@ -4,8 +4,8 @@
 
 use serde_json::{json, Map, Value};
 
-use super::{enablement, status, ResumeRefusal};
-use crate::agents::{ResumeEvidence, ResumeIdentity, ResumeStatus};
+use super::{enablement, identity, status, ResumeRefusal};
+use crate::agents::{LibraryError, ResumeEvidence, ResumeIdentity, ResumeStatus};
 
 const WHAT: &str = "adapter 'claude' 'resume' 'session'";
 
@@ -21,6 +21,7 @@ fn measured() -> ResumeIdentity {
         version: "2.1.0".to_owned(),
         applies_to: "2.1.0".to_owned(),
         wrapper_digest: None,
+        semver_compatible: false,
     }
 }
 
@@ -163,5 +164,40 @@ fn every_resume_refusal_reads_as_it_always_has() {
              'reason'; \"we looked and it cannot\" is a different statement from \
              \"nobody looked\"",
         ]
+    );
+}
+
+/// The range is declared by a boolean, is absent from the driver's data
+/// unless declared, and reads back from that data as it was written.
+#[test]
+fn a_declared_semver_range_is_a_boolean_and_travels_only_when_true() {
+    let versions = json!({"version": "2.1.0", "applies_to": "2.1.0"});
+    for (declared, compatible) in [(None, false), (Some(false), false), (Some(true), true)] {
+        let mut written = versions.clone();
+        if let Some(declared) = declared {
+            written["semver_compatible"] = json!(declared);
+        }
+        let read = identity(&raw(json!({"identity": written})), WHAT).unwrap();
+        let ResumeIdentity::Measured {
+            semver_compatible, ..
+        } = &read
+        else {
+            panic!("a measured identity, not {read:?}");
+        };
+        assert_eq!(*semver_compatible, compatible, "{declared:?}");
+        let mut carried = versions.clone();
+        if compatible {
+            carried["semver_compatible"] = json!(true);
+        }
+        assert_eq!(read.value(), carried, "{declared:?}");
+    }
+
+    let mut worded = versions;
+    worded["semver_compatible"] = json!("yes");
+    let refused = identity(&raw(json!({"identity": worded})), WHAT).unwrap_err();
+    assert!(
+        matches!(&refused, LibraryError::Invalid(text)
+            if text == "adapter 'claude' 'resume' 'session' 'identity' 'semver_compatible' must be true or false"),
+        "{refused}"
     );
 }

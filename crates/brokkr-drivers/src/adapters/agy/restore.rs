@@ -31,10 +31,10 @@ use super::rejoin::{
     REJOIN_BRAIN_DIR, REJOIN_DB_FILE, REJOIN_DEPTH_CAP, REJOIN_DIR,
 };
 use super::{Prepared, StartMode};
-use crate::adapter_data::AGY_REJOIN_STANDINGS;
+use crate::adapter_data::{ResumePin, ResumeVersion, UnmeasuredResume, AGY_REJOIN_STANDINGS};
 use crate::adapters::{
-    originating_harness_version, resume_assessment, resume_gate, spawn, version_qualifies,
-    LaunchPlan, ResumeGate,
+    originating_harness_version, resume_assessment, resume_gate, spawn, LaunchHold, LaunchPlan,
+    ResumeGate,
 };
 use crate::secret::BoundSecret;
 
@@ -244,7 +244,7 @@ fn pre_version_gate(
     prepared: &Prepared,
     offered: &str,
     input: &Value,
-) -> Result<(String, PathBuf), PreVersionDecline> {
+) -> Result<(ResumePin, PathBuf), PreVersionDecline> {
     if resume_assessment(input).is_none() {
         return Err(PreVersionDecline::Gate("unsupported-resume"));
     }
@@ -253,9 +253,9 @@ fn pre_version_gate(
             AgyResumeRefusal::RestrictionsUnavailable,
         ));
     };
-    let applies_to = match resume_gate(input, shape) {
+    let pin = match resume_gate(input, shape) {
         ResumeGate::Disabled(reason) => return Err(PreVersionDecline::Gate(reason)),
-        ResumeGate::Enabled { applies_to } => applies_to,
+        ResumeGate::Enabled { pin } => pin,
     };
     if !prepared.declared_root {
         return Err(PreVersionDecline::Agy(AgyResumeRefusal::UnsupportedResume));
@@ -270,13 +270,13 @@ fn pre_version_gate(
     }
     let parent = check_owned_target(input, offered, prepared.operator_home.as_deref())
         .map_err(|err| PreVersionDecline::Agy(err.refusal()))?;
-    Ok((applies_to, parent))
+    Ok((pin, parent))
 }
 
 /// Settle whether this invocation runs cold or rejoins an offered
 /// conversation, checking the shared `resume_gate`, MCP isolation, UUID
 /// syntax, `owned_target`, installed version (via the shared
-/// [`version_qualifies`] predicate), exclusive lock, whole-state restore, and
+/// [`ResumePin`] rule), exclusive lock, whole-state restore, and
 /// live-path take-out.
 pub(super) fn plan_launch_with(
     prepared: &Prepared,
@@ -297,7 +297,7 @@ pub(super) fn plan_launch_with(
             restore_notice: None,
         };
     };
-    let (applies_to, parent) = match pre_version_gate(prepared, offered, input) {
+    let (pin, parent) = match pre_version_gate(prepared, offered, input) {
         Ok(checked) => checked,
         Err(reason) => return declined_cold(prepared, owned_env, bindings, reason, None, None),
     };
@@ -313,20 +313,31 @@ pub(super) fn plan_launch_with(
             restore_notice: None,
         };
     };
-    let qualifying = originating_harness_version(input)
-        .filter(|v| !v.is_empty())
-        .is_some_and(|originating| version_qualifies(&version, &applies_to, Some(originating)));
-    if !qualifying {
-        return declined_cold(
-            prepared,
-            owned_env,
-            bindings,
-            unverified,
-            Some(version),
-            None,
-        );
-    }
-    if resumed_rows_would_mask(offered, &version, &parent, bindings) {
+    let judged = originating_harness_version(input)
+        .map_or(ResumeVersion::Unverified, |originating| {
+            pin.judge(&version, Some(originating))
+        });
+    let unmeasured = match judged {
+        ResumeVersion::Measured => None,
+        ResumeVersion::Compatible(versions) => Some(versions),
+        ResumeVersion::Unverified => {
+            return declined_cold(
+                prepared,
+                owned_env,
+                bindings,
+                unverified,
+                Some(version),
+                None,
+            );
+        }
+    };
+    let mut command = prepared.launch.command.clone();
+    command.extend(["--conversation".to_string(), offered.to_string()]);
+    let hold = LaunchHold::new(
+        "agy",
+        rejoin_plan(command, offered.to_string(), version.clone(), unmeasured),
+    );
+    if resumed_rows_would_mask(&hold, offered, &version, &parent, bindings) {
         return declined_cold(
             prepared,
             owned_env,
@@ -355,10 +366,8 @@ pub(super) fn plan_launch_with(
             );
         }
     };
-    let mut command = prepared.launch.command.clone();
-    command.extend(["--conversation".to_string(), offered.to_string()]);
     PlannedLaunch {
-        plan: rejoin_plan(command, offered.to_string(), version),
+        plan: hold.plan,
         lock: Some(lease),
         restore_notice: None,
     }
@@ -380,10 +389,16 @@ fn cold_plan(
         persistent: true,
         confirms_from_locator: true,
         effort: None,
+        unmeasured: None,
     }
 }
 
-fn rejoin_plan(command: Vec<String>, offered: String, harness_version: String) -> LaunchPlan {
+fn rejoin_plan(
+    command: Vec<String>,
+    offered: String,
+    harness_version: String,
+    unmeasured: Option<UnmeasuredResume>,
+) -> LaunchPlan {
     LaunchPlan {
         command,
         rejoining: Some(offered),
@@ -395,6 +410,7 @@ fn rejoin_plan(command: Vec<String>, offered: String, harness_version: String) -
         persistent: true,
         confirms_from_locator: true,
         effort: None,
+        unmeasured,
     }
 }
 

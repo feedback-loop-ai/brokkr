@@ -101,7 +101,7 @@ impl<'a> Row<'a> {
         self.value(path).is_some()
     }
 
-    pub(super) fn is_init(&self) -> bool {
+    pub(crate) fn is_init(&self) -> bool {
         self.is("/type", "system") && self.is("/subtype", "init")
     }
 
@@ -193,7 +193,7 @@ impl<'a> Row<'a> {
         Some(Self::new(self.value(path)?, self.bindings))
     }
 
-    pub(super) fn items(&self, path: &str) -> Option<impl Iterator<Item = Row<'a>>> {
+    pub(crate) fn items(&self, path: &str) -> Option<impl Iterator<Item = Row<'a>>> {
         let bindings = self.bindings;
         Some(
             self.value(path)?

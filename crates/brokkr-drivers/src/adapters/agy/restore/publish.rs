@@ -10,7 +10,7 @@ use super::super::effort;
 use super::super::fold::Conversation;
 use super::super::keep;
 use super::super::rejoin::{self, RejoinCaps, RejoinNotice, TurnKeep};
-use super::{rejoin_plan, replace_rejoin};
+use super::replace_rejoin;
 use crate::adapters::{Emitted, Invocation, LaunchHold, LaunchTerminal, RootSession};
 use crate::secret::BoundSecret;
 
@@ -149,6 +149,7 @@ fn publish_root_session(
 }
 
 pub(super) fn resumed_rows_would_mask(
+    hold: &LaunchHold,
     offered: &str,
     version: &str,
     parent: &Path,
@@ -157,10 +158,6 @@ pub(super) fn resumed_rows_would_mask(
     if bindings.is_empty() {
         return false;
     }
-    let hold = LaunchHold::new(
-        "agy",
-        rejoin_plan(Vec::new(), offered.to_string(), version.to_string()),
-    );
     let address = crate::transcript::Transcript::agy(parent.to_path_buf(), offered).value();
     let persistent = RootSession::new(
         AGY_TRANSCRIPT_KIND,

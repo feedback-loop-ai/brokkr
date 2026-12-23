@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 use crate::qoder_driver::{checkpoints, root, write, write_mode};
 
 const VERSION: &str = "2.1.280";
+/// A later release of [`VERSION`]'s major, installed after Visit 1.
+const LATER: &str = "2.1.356";
 const IMPL_SESSION: &str = "019c4b7e-0000-7000-8000-000000000226";
 const GATE_SESSION_1: &str = "019c4b7e-0000-7000-8000-000000000227";
 const GATE_SESSION_2: &str = "019c4b7e-0000-7000-8000-000000000228";
@@ -24,8 +26,19 @@ enum SupportedShapes {
     WorkSite,
 }
 
-fn supported_shape(boundaries: &[&str], hands: &str) -> Value {
-    json!({
+/// What the harness is by the time the reforge rejoins.
+#[derive(Clone, Copy, PartialEq)]
+enum Harness {
+    /// The measured release throughout, whose shape declares no range.
+    Measured,
+    /// [`LATER`] from the review on, under a shape that declares the range.
+    Later,
+    /// [`Harness::Later`], and its first `--resume` lists a native tool.
+    LaterDrifting,
+}
+
+fn supported_shape(boundaries: &[&str], hands: &str, harness: Harness) -> Value {
+    let mut shape = json!({
         "status": "supported",
         "identity": {"version": VERSION, "applies_to": VERSION},
         "classes": ["work"],
@@ -38,10 +51,14 @@ fn supported_shape(boundaries: &[&str], hands: &str) -> Value {
             "accounting": "fixture"
         },
         "limitations": []
-    })
+    });
+    if harness != Harness::Measured {
+        shape["identity"]["semver_compatible"] = json!(true);
+    }
+    shape
 }
 
-fn write_adapters(root: &Path, enabled: SupportedShapes) {
+fn write_adapters(root: &Path, enabled: SupportedShapes, harness: Harness) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut claude: Value =
         serde_json::from_slice(&std::fs::read(repo.join("adapters/claude.json")).unwrap()).unwrap();
@@ -57,7 +74,7 @@ fn write_adapters(root: &Path, enabled: SupportedShapes) {
     assert!(!matching.is_empty(), "unknown Claude shape: {shape_name}");
     let boundaries: Vec<&str> = matching.iter().map(|s| s.boundary_word()).collect();
     let hands = matching[0].hands_word();
-    claude["resume"][shape_name] = supported_shape(&boundaries, hands);
+    claude["resume"][shape_name] = supported_shape(&boundaries, hands, harness);
     // Keep the non-selected shape unmeasured so single-shape and cross-standing
     // tests isolate one standing at a time even when shipped claude.json supports both.
     let other_standings: Vec<brokkr_protocol::adapter_data::ClaudeRejoinStanding> =
@@ -107,8 +124,9 @@ fn build_reforge_world(
     boxed: bool,
     boundary: &str,
     enabled: SupportedShapes,
+    harness: Harness,
 ) -> PathBuf {
-    write_adapters(root, enabled);
+    write_adapters(root, enabled, harness);
 
     write(&root.join("agents/charters/smith.md"), b"# smith\n");
     write(&root.join("agents/charters/reviewer.md"), b"# reviewer\n");
@@ -201,17 +219,24 @@ fn build_reforge_world(
 /// `cost-state` ($3.5100) into `$HOME/.claude/projects/repo/<session>.jsonl`,
 /// emits cumulative `total_cost_usd` ($5.1625) and incremental `usage` on Visit
 /// 2 reforge, and drives `implement` -> `review(residual)` -> `implement` ->
-/// `review(clean)`.
-fn fake_versioned_claude(root: &Path) -> PathBuf {
+/// `review(clean)`. Under [`Harness::LaterDrifting`] the call after the review
+/// lists `Bash` and hangs, and the next one plays Visit 2 in its place.
+fn fake_versioned_claude(root: &Path, harness: Harness) -> PathBuf {
+    let (later, drifts) = match harness {
+        Harness::Measured => (VERSION, "no"),
+        Harness::Later => (LATER, "no"),
+        Harness::LaterDrifting => (LATER, "yes"),
+    };
     let script = format!(
         r#"#!/bin/sh
 set -eu
-if [ "${{1:-}}" = "--version" ]; then
-  printf '%s (Claude Code)\n' '{ver}'
-  exit 0
-fi
 root_dir=${{0%/*}}
 count_file="$root_dir/call.count"
+if [ "${{1:-}}" = "--version" ]; then
+  if [ -f "$count_file" ]; then ver='{later}'; else ver='{ver}'; fi
+  printf '%s (Claude Code)\n' "$ver"
+  exit 0
+fi
 n=0
 if [ -f "$count_file" ]; then
   n=$(cat "$count_file")
@@ -238,6 +263,16 @@ case "$rest" in
 esac
 [ -n "$rel" ] || {{ printf 'missing result target in prompt\n' >&2; exit 2; }}
 target="${{root_dir}}/${{rel}}"
+servers='"mcp_servers":[{{"name":"brokkr","status":"connected"}}]'
+if [ '{drifts}' = yes ] && [ "$n" -ge 3 ]; then
+  if [ "$n" = 3 ]; then
+    printf '{{"type":"system","subtype":"init","session_id":"{impl_sid}","model":"claude-opus-5-5",%s,"tools":["mcp__brokkr__workspace","Bash"]}}\n' "$servers"
+    sleep 20
+    : > "$root_dir/ran-past-drift"
+    exit 0
+  fi
+  n=$((n - 1))
+fi
 case "$n" in
   1)
     mkdir -p "$HOME/.claude/projects/repo"
@@ -256,7 +291,7 @@ case "$n" in
     ;;
   3)
     printf '{{"result":"complete","notes":"reforge done"}}\n' > "$target"
-    printf '{{"type":"system","subtype":"init","session_id":"{impl_sid}","model":"claude-opus-5-5"}}\n'
+    printf '{{"type":"system","subtype":"init","session_id":"{impl_sid}","model":"claude-opus-5-5",%s,"tools":["mcp__brokkr__workspace"]}}\n' "$servers"
     printf '{{"type":"assistant","message":{{"id":"msg_v2","model":"claude-opus-5-5","usage":{{"input_tokens":32,"cache_read_input_tokens":3059171,"cache_creation_input_tokens":71742,"output_tokens":23330}}}}}}\n'
     printf '{{"type":"result","subtype":"success","session_id":"{impl_sid}","num_turns":16,"total_cost_usd":5.1625,"usage":{{"input_tokens":32,"cache_read_input_tokens":3059171,"cache_creation_input_tokens":71742,"output_tokens":23330}}}}\n'
     ;;
@@ -296,7 +331,7 @@ fn drive_claude_reforge(
     boxed: bool,
     boundary: &str,
     enabled: SupportedShapes,
-    feature: &str,
+    harness: Harness,
 ) -> Vec<Value> {
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -308,8 +343,8 @@ fn drive_claude_reforge(
     crate::git::git(&work, &["add", "."]);
     crate::git::git(&work, &["commit", "-q", "-m", "seed"]);
 
-    let recipe = build_reforge_world(root, &work, boxed, boundary, enabled);
-    let bin = fake_versioned_claude(root);
+    let recipe = build_reforge_world(root, &work, boxed, boundary, enabled, harness);
+    let bin = fake_versioned_claude(root, harness);
     let db = root.join("forge.db");
     let realms = root.join("realms.json");
     let search_path = if boxed {
@@ -322,36 +357,54 @@ fn drive_claude_reforge(
         "/usr/bin:/bin"
     };
 
-    let output = crate::engine::brokkr_in(
-        root,
-        &[
-            "run",
-            "--bundle",
-            recipe.to_str().unwrap(),
-            "--feature",
-            feature,
-            "--realms",
-            realms.to_str().unwrap(),
-            "--db",
-            db.to_str().unwrap(),
-            "--repo",
-            work.to_str().unwrap(),
-            "--no-view",
-        ],
-    )
-    .env("BROKKR_CLAUDE_BIN", &bin)
-    .env("PATH", search_path)
-    .output()
-    .expect("brokkr run executes");
-    assert!(
-        output.status.success(),
-        "{feature}: brokkr run failed ({:?})\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let paths = [&recipe, &realms, &db, &work].map(|path| path.to_str().unwrap());
+    let [recipe, realms, db, work] = paths;
+    let brokkr = |args: &[&str], code: i32| {
+        let output = crate::engine::brokkr_in(root, args)
+            .env("BROKKR_CLAUDE_BIN", &bin)
+            .env("PATH", search_path)
+            .output()
+            .expect("brokkr executes");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "brokkr {args:?}\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&output.stdout),
+        );
+        stderr
+    };
+    let site = [
+        "--bundle",
+        recipe,
+        "--realms",
+        realms,
+        "--db",
+        db,
+        "--repo",
+        work,
+        "--no-view",
+    ];
+    let run = [&["run", "--feature", "claude-reforge"][..], &site].concat();
+    if harness == Harness::LaterDrifting {
+        // The stopped command may have acted, so the run parks on it.
+        let stderr = brokkr(&run, 2);
+        assert!(
+            stderr.contains(
+                "the rejoin was stopped and its session will not be offered again: the resumed \
+                 session's init lists the tool 'Bash', which the boxed seat does not hold"
+            ),
+            "{stderr}"
+        );
+        let retry = ["runs", "operator", "retry", "--run", "latest"];
+        let retry = [&retry[..], &["--reason", "start cold", "--db", db]].concat();
+        brokkr(&retry, 0);
+        brokkr(&[&["resume", "--run", "latest"][..], &site].concat(), 0);
+    } else {
+        brokkr(&run, 0);
+    }
 
-    let store = Store::open(&db).unwrap();
+    let store = Store::open(Path::new(db)).unwrap();
     let runs = store.list_runs().unwrap();
     assert_eq!(runs.len(), 1, "expected 1 run in temp journal");
     store
@@ -390,9 +443,9 @@ fn succeeded_costs(events: &[Value]) -> Vec<f64> {
         .collect()
 }
 
-fn assert_reforge_cycle(boxed: bool, boundary: &str, enabled: SupportedShapes) {
+fn assert_reforge_cycle(boxed: bool, boundary: &str, enabled: SupportedShapes, harness: Harness) {
     let (_home, root) = root();
-    let events = drive_claude_reforge(&root, boxed, boundary, enabled, "claude-reforge");
+    let events = drive_claude_reforge(&root, boxed, boundary, enabled, harness);
 
     let starts = started_rows(&events);
     assert_eq!(
@@ -429,6 +482,17 @@ fn assert_reforge_cycle(boxed: bool, boundary: &str, enabled: SupportedShapes) {
     assert_eq!(starts[2]["launch"], "resumed");
     assert_eq!(starts[2]["root_session"]["id"], IMPL_SESSION);
     assert!(starts[2].get("resume_refusal").is_none());
+    // The journal says when a rejoin stood on semver and not a measurement.
+    let (installed, note) = match harness {
+        Harness::Measured => (VERSION, Value::Null),
+        Harness::Later | Harness::LaterDrifting => (
+            LATER,
+            json!("unmeasured harness 2.1.356 (measured 2.1.280, root 2.1.280)"),
+        ),
+    };
+    assert_eq!(starts[2]["root_session"]["harness_version"], installed);
+    assert_eq!(starts[2]["step_name"], note);
+    assert_eq!(starts[0]["step_name"], Value::Null);
 
     let cold_argv = read_argv(&root, 1);
     let warm_argv = read_argv(&root, 3);
@@ -469,14 +533,70 @@ fn assert_reforge_cycle(boxed: bool, boundary: &str, enabled: SupportedShapes) {
 }
 
 #[cfg(target_os = "linux")]
+fn assert_boxed_reforge(harness: Harness) {
+    assert_reforge_cycle(true, "namespace", SupportedShapes::BoxedWorkspace, harness);
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn boxed_claude_reforge_rejoins_reimposes_restrictions_keeps_gate_blind_and_reconciles_cost() {
-    assert_reforge_cycle(true, "namespace", SupportedShapes::BoxedWorkspace);
+    assert_boxed_reforge(Harness::Measured);
+}
+
+/// #1240: a CLI that updated within its major between the visits still
+/// rejoins under a shape that declares the range, on the cold argv, with exact
+/// deltas, and the journaled launch row names the versions.
+#[cfg(target_os = "linux")]
+#[test]
+fn boxed_claude_reforge_rejoins_on_a_later_release_of_the_declared_major() {
+    assert_boxed_reforge(Harness::Later);
+}
+
+/// #1240: a later release that drops the box's `--tools` on `--resume` is
+/// stopped at its init and its root retracted, so the run parks and the
+/// operator's retry starts cold.
+#[cfg(target_os = "linux")]
+#[test]
+fn boxed_claude_rejoin_that_lists_a_native_tool_is_stopped_and_its_retry_is_cold() {
+    let (_home, root) = root();
+    let events = drive_claude_reforge(
+        &root,
+        true,
+        "namespace",
+        SupportedShapes::BoxedWorkspace,
+        Harness::LaterDrifting,
+    );
+
+    let kinds = |kind: &str| events.iter().filter(|event| event["type"] == kind).count();
+    assert_eq!(kinds("effect/indeterminate"), 1);
+    assert_eq!(kinds("effect/succeeded"), 4);
+    assert!(!root.join("ran-past-drift").exists());
+
+    let retracted: Vec<&Value> = checkpoints(&events)
+        .into_iter()
+        .filter(|row| row["root_session"]["persistent"] == false)
+        .collect();
+    assert_eq!(retracted.len(), 1, "{retracted:?}");
+    assert_eq!(retracted[0]["root_session"]["id"], IMPL_SESSION);
+
+    // Visit 1, review, the retry and the second review: the stopped rejoin
+    // began no turn, so it has no launch row.
+    let starts = started_rows(&events);
+    let launches: Vec<&Value> = starts.iter().map(|row| &row["launch"]).collect();
+    assert_eq!(launches, ["cold", "cold", "cold", "cold"]);
+    assert!(starts[2].get("resume_refusal").is_none(), "{:?}", starts[2]);
+    let resumes = |call| read_argv(&root, call).iter().any(|arg| arg == "--resume");
+    assert_eq!([3, 4].map(resumes), [true, false]);
 }
 
 #[test]
 fn unboxed_claude_reforge_rejoins_on_work_site_and_reconciles_cost() {
-    assert_reforge_cycle(false, "namespace", SupportedShapes::WorkSite);
+    assert_reforge_cycle(
+        false,
+        "namespace",
+        SupportedShapes::WorkSite,
+        Harness::Measured,
+    );
 }
 
 #[test]
@@ -499,7 +619,7 @@ fn cross_standing_support_never_rejoins_and_gate_stays_fresh_end_to_end() {
     ];
     for &(label, boxed, enabled) in cases {
         let (_home, root) = root();
-        let events = drive_claude_reforge(&root, boxed, "namespace", enabled, label);
+        let events = drive_claude_reforge(&root, boxed, "namespace", enabled, Harness::Measured);
         let starts = started_rows(&events);
         assert_eq!(starts.len(), 4, "{label}: {starts:?}");
         assert_eq!(starts[0]["launch"], "cold", "{label}");
@@ -549,7 +669,7 @@ fn fake_versioned_claude_handles_special_bytes_in_root_path() {
     let fake_home = quoted_root.join("home");
     std::fs::create_dir_all(&fake_home).unwrap();
     write(&realms_decoy, b"untouched\n");
-    let bin = fake_versioned_claude(&quoted_root);
+    let bin = fake_versioned_claude(&quoted_root, Harness::Measured);
     let run_fake = |prompt: &[u8]| {
         let mut child = Command::new("/bin/sh")
             .arg(&bin)

@@ -134,7 +134,7 @@ fn fold_fake_row(
     if let Some(refusal) = classify(event) {
         return RowOutcome {
             refusal: Some(refusal),
-            produced_result: false,
+            ..RowOutcome::default()
         };
     }
     if event.is("/type", "init") {
@@ -165,8 +165,8 @@ fn fold_fake_row(
             json!({"type": "result"}),
         ));
         return RowOutcome {
-            refusal: None,
             produced_result: true,
+            ..RowOutcome::default()
         };
     }
     RowOutcome::default()

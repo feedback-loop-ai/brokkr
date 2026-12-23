@@ -101,8 +101,8 @@ impl Rule {
             Err(Decline::Restrictions)
         } else if let Some(home) = home {
             match resume_gate(input, shape.expect("checked above")) {
-                ResumeGate::Enabled { applies_to } => {
-                    self.exact_version(Some(&applies_to)).map(|()| home)
+                ResumeGate::Enabled { pin } => {
+                    self.exact_version(Some(&pin.applies_to)).map(|()| home)
                 }
                 ResumeGate::Disabled(token) => Err(Decline::Gate(token)),
             }

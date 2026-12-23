@@ -592,6 +592,7 @@ fn count_and_classify(
     RowOutcome {
         refusal: classify(row),
         produced_result: row.is("/type", "result"),
+        drift: None,
     }
 }
 
@@ -673,8 +674,11 @@ fn read_stream_rows_skips_noise_and_invalid_utf8_latches_refusal_and_stops_on_pr
         fold_row: count_and_classify,
     };
     let err = read_stream_rows(&driver, &mut failing, &mut err_sink, &mut |_| {}).unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::Other);
-    assert_eq!(err.to_string(), "broken stdout pipe");
+    assert!(matches!(
+        err,
+        DriverError::StdoutRead(ref io_err)
+            if io_err.kind() == io::ErrorKind::Other && io_err.to_string() == "broken stdout pipe"
+    ));
     assert_eq!(err_seen, 0);
 }
 

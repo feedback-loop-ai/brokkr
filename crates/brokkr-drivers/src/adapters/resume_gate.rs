@@ -4,13 +4,28 @@
 
 use serde_json::{Map, Value};
 
+use crate::adapter_data::ResumePin;
+
 /// What the engine's private start context says about resuming one named
 /// execution shape of this adapter.
 pub(crate) enum ResumeGate {
     /// Measured, enabled, and qualified against this installed version.
-    Enabled { applies_to: String },
+    Enabled { pin: ResumePin },
     /// Not enabled, with the bounded v5 token that says why.
     Disabled(&'static str),
+}
+
+#[cfg(test)]
+impl ResumeGate {
+    /// The open gate of a shape measured on `version` that declares no range.
+    pub(crate) fn exact(version: &str) -> ResumeGate {
+        ResumeGate::Enabled {
+            pin: ResumePin {
+                applies_to: version.into(),
+                semver_compatible: false,
+            },
+        }
+    }
 }
 
 /// The non-empty assessment object carried in `input`'s private start
@@ -112,7 +127,13 @@ pub(crate) fn resume_gate(input: &Value, shape: &str) -> ResumeGate {
         .and_then(Value::as_str)
     {
         Some(version) => ResumeGate::Enabled {
-            applies_to: version.to_string(),
+            pin: ResumePin {
+                applies_to: version.to_string(),
+                semver_compatible: entry
+                    .pointer("/identity/semver_compatible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
         },
         // A supported entry without a measured identity cannot load —
         // the adapter loader refuses it — so this arm is reached only by

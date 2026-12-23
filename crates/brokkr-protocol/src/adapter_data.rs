@@ -15,6 +15,7 @@ mod dsh_rejoin;
 mod kind;
 mod mcp;
 mod notice;
+mod resume_pin;
 mod route;
 mod route_credential;
 mod serving_shape;
@@ -33,6 +34,7 @@ pub use notice::{
     tool_identifier, HandsNotice, NoticeRefusal, ToolIdentifierRefusal, ACCESS,
     TOOL_IDENTIFIER_LIMIT,
 };
+pub use resume_pin::{ResumePin, ResumeVersion, UnmeasuredResume};
 pub(crate) use route::route_form;
 pub use route::{
     dsh_route, split_route, BoxedRoute, OPENCODE_ULTRA_BOXING, OPENCODE_ULTRA_ROUTE,
