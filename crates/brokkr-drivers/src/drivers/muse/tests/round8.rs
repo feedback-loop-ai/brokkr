@@ -102,7 +102,7 @@ impl ObservedObject {
                 continue;
             }
             match member.role {
-                Field::Object(child) => {
+                Field::Object(child) | Field::Settled(child) => {
                     let sub = self
                         .nested
                         .get(key)
@@ -851,6 +851,32 @@ fn observe_export_recording(name: &str, corpus: &mut ObservedCorpus) {
     corpus.observe_rows(&rows, JsonSource::Export);
 }
 
+/// The one admitted row no recording shows: the durable twin of a recorded
+/// `task.lifecycle.failed`, in the envelope of a recorded durable task row
+/// (decision 0173 ruling 9). The first capture of it must replace this row.
+fn observe_ruled_task_failure(corpus: &mut ObservedCorpus) {
+    let key = ("runtime.session".into(), "task".into(), "failed".into());
+    assert!(
+        !corpus.rows.contains_key(&key),
+        "a recording now shows the durable task failure: drop the ruled row"
+    );
+    let failure = iter_ndjson_rows(&recording("cap-perm-readonly.ndjson"))
+        .into_iter()
+        .find(|row| row["payload_type"] == "task.lifecycle.failed")
+        .unwrap();
+    let mut durable = iter_ndjson_rows(&recording("seat-hook-gate-updated.session.jsonl"))
+        .into_iter()
+        .find(|row| {
+            row["payload_type"] == "runtime.session"
+                && row["payload"]["kind"] == "task"
+                && row["payload"]["event"]["kind"] == "completed"
+        })
+        .unwrap();
+    durable["payload"]["task_id"] = failure["payload"]["task_id"].clone();
+    durable["payload"]["event"] = failure["payload"]["event"].clone();
+    corpus.observe_rows(&[durable], JsonSource::SessionLog);
+}
+
 fn assert_gate_and_decisions_equal_record() {
     let mut obs_hook = ObservedObject::default();
     let mut obs_decisions = ObservedObject::default();
@@ -912,6 +938,7 @@ fn assert_gate_and_decisions_equal_record() {
 fn muse_tables_equal_the_record() {
     let mut corpus = ObservedCorpus::default();
     observe_recorded_sources(&mut corpus);
+    observe_ruled_task_failure(&mut corpus);
 
     corpus
         .env
@@ -979,7 +1006,7 @@ fn muse_tables_equal_the_record() {
     let observed_kinds: BTreeSet<(String, String, String)> = corpus.rows.keys().cloned().collect();
     assert_eq!(
         table_kinds, observed_kinds,
-        "schema::all_rows kinds must equal every recorded row kind in both directions"
+        "schema::all_rows kinds must equal every recorded or ruled row kind in both directions"
     );
     for spec in schema::all_rows() {
         if let Some(reason) = spec.ignored_reason {
@@ -1806,11 +1833,5 @@ pub(super) fn rewrite_ls1_result_in_turn(
     correlation: Option<&str>,
     edit: impl Fn(&mut Value),
 ) {
-    rewrite_ls1_result_in_ndjson(&mut turn.stdout, correlation, &edit);
-    rewrite_ls1_result_in_ndjson(&mut turn.session, correlation, &edit);
-    for ev in turn.events() {
-        if let Some(env) = ev.get_mut("envelope") {
-            rewrite_ls1_result_in_row(env, correlation, &edit);
-        }
-    }
+    turn.edit_rows(|row| rewrite_ls1_result_in_row(row, correlation, &edit));
 }

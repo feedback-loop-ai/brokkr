@@ -99,13 +99,13 @@ static TERMINAL: Shape = Shape {
 static COMPLETION: Shape = Shape {
     members: &[
         req!("kind", Outcome(OutcomeSite::TaskCompletion), Types::STR),
-        opt!("terminal", Object(&TERMINAL), Types::OBJECT),
+        opt!("terminal", Settled(&TERMINAL), Types::OBJECT),
     ],
 };
 
 static EFFECT_OUTCOME: Shape = Shape {
     members: &[
-        req!("kind", Outcome(OutcomeSite::Completed), Types::STR),
+        req!("kind", Outcome(OutcomeSite::Effect), Types::STR),
         ign_req!("output_ref_count", Types::INT, "number of stored artifacts"),
         req!("task_completion", Object(&COMPLETION), Types::OBJECT),
     ],
@@ -442,7 +442,7 @@ pub(super) static COMPLETED: Shape = Shape {
 pub(super) static FAILED: Shape = Shape {
     members: &[
         req!("kind", FixedTask(TaskTerminal::Failed), Types::STR),
-        ign_req!("reason", Types::STR, "task failure explanation"),
+        req!("reason", FailureReason, Types::STR),
         req!("task_id", TaskId, Types::STR),
     ],
 };
@@ -584,4 +584,4 @@ pub(super) static EFFECT_START: Shape = effect_shape!(
 );
 
 pub(super) static EFFECT_END: Shape =
-    effect_shape!(req!("outcome", Object(&EFFECT_OUTCOME), Types::OBJECT),);
+    effect_shape!(req!("outcome", Settled(&EFFECT_OUTCOME), Types::OBJECT),);

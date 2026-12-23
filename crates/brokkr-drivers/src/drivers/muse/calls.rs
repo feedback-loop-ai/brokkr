@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use super::gate;
-use super::wire::{self, JsonSource};
+use super::wire::{self, JsonSource, ToolFailure};
 use super::Error;
 use extract::{
     check_artifact_path, check_empty_list, check_envelopes, check_member, check_required,
@@ -67,6 +67,7 @@ pub(super) struct Evidence {
     idempotency_bindings: BTreeMap<String, String>,
     task_requires_call: BTreeSet<String>,
     non_tool_tasks: BTreeSet<String>,
+    failed_tasks: BTreeMap<String, String>,
     unadmitted_args: BTreeMap<String, BTreeSet<String>>,
     results: BTreeSet<String>,
     outputs: BTreeSet<String>,
@@ -93,6 +94,9 @@ pub(super) fn verify_all<'a>(
     for &(source, evidence) in sources {
         if evidence.hidden_call {
             return Err(Error::Hidden);
+        }
+        if let Some(reason) = evidence.failure_outside_tools() {
+            return Err(Error::Failed(reason.into()));
         }
         evidence.merge_source(source, call_exists, is_blocked, story)?;
     }
@@ -195,6 +199,18 @@ impl Evidence {
             _ => return Err(source.error()),
         }
         Ok(())
+    }
+
+    /// The reason of a failed task that is no tool call's. The model reads a
+    /// failed call and goes on; a failed model step is the turn's own failure,
+    /// whatever terminal row follows it.
+    pub(super) fn failure_outside_tools(&self) -> Option<&str> {
+        self.failed_tasks
+            .iter()
+            .find(|(task, _)| {
+                !self.task_requires_call.contains(*task) && !self.task_bindings.contains_key(*task)
+            })
+            .map(|(_, reason)| reason.as_str())
     }
 
     fn bind_task(&mut self, task: &str, call: &str, source: JsonSource) -> Result<(), Error> {
@@ -318,6 +334,7 @@ impl Evidence {
                 self.read(value, shape, scope.target, source).map(|_| ())
             }
             Field::Object(_) => Ok(()),
+            Field::Settled(shape) => self.settled(value, shape, scope.target, source),
             Field::List(shape) => self.list_items(value, shape, scope.target, source),
             Field::ObjectOrList(obj_shape, list_shape) => {
                 if value.is_object() {
@@ -334,6 +351,27 @@ impl Evidence {
             Field::OutputChunk => self.output_chunk(value, scope.task_id, source),
             _ => self.task_or_fact(value, rule, scope, source),
         }
+    }
+
+    /// No capture shows how a failed call's effect settles. Its body is read as
+    /// that failure alone, which every other source must then agree with, and it
+    /// may name no call or task.
+    fn settled(
+        &mut self,
+        value: &Value,
+        shape: &Shape,
+        target: Option<Target<'_>>,
+        source: JsonSource,
+    ) -> Result<(), Error> {
+        if value["kind"] != "failed" {
+            return self.read(value, shape, target, source).map(|_| ());
+        }
+        if has_call(value) || has_task(value) {
+            return Err(source.call_error("failed", Problem::UnknownMember));
+        }
+        let target = target.ok_or(source.error())?;
+        self.note_fact(target, Fact::TaskTerminal(TaskTerminal::Failed));
+        Ok(())
     }
 
     fn list_items(
@@ -362,6 +400,7 @@ impl Evidence {
             Field::Operation => self.operation(value, scope, source),
             Field::PolicyDecision => self.policy_decision(value, source),
             Field::Phase => self.mark_phase(value, scope.task_id, source),
+            Field::FailureReason => self.task_failed(value, scope.task_id, source),
             _ => self.fact(value, rule, scope.target, source),
         }
     }
@@ -475,10 +514,14 @@ impl Evidence {
         target: Target<'_>,
         source: JsonSource,
     ) -> Result<(), Error> {
-        if text.starts_with("tool failed: environment failure:") {
-            // Recorded for bash on task.lifecycle.output and tool.result
-            // (cap-bash-default.ndjson:21, :23), paired with task.lifecycle.failed.
-            self.note_fact(target, Fact::Tool("bash".into()));
+        if let Some(failure) = ToolFailure::read(text) {
+            // Recorded on task.lifecycle.output and tool.result, paired with
+            // task.lifecycle.failed: an environment failure for bash
+            // (cap-bash-default.ndjson:21, :23), any other reason for
+            // write_file (cap-perm-readonly.ndjson:27, :49).
+            if failure == ToolFailure::Environment {
+                self.note_fact(target, Fact::Tool("bash".into()));
+            }
             self.note_fact(target, Fact::Outcome(Outcome::Failure));
             self.note_fact(target, Fact::TaskTerminal(TaskTerminal::Failed));
         } else if let Some(file) = reported_file(text) {
@@ -499,6 +542,18 @@ impl Evidence {
             let parsed = wire::checked_json(text.as_bytes(), source)?;
             self.read(&parsed, &schema::RESULT_TEXT, Some(target), source)?;
         }
+        Ok(())
+    }
+
+    fn task_failed(
+        &mut self,
+        value: &Value,
+        task_id: Option<&str>,
+        source: JsonSource,
+    ) -> Result<(), Error> {
+        let task = task_id.ok_or(source.error())?;
+        let reason = value.as_str().ok_or(source.error())?;
+        self.failed_tasks.insert(task.into(), reason.into());
         Ok(())
     }
 

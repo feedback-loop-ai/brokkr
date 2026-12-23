@@ -625,6 +625,25 @@ pub(super) struct ToolResult {
     pub(super) edit_facts: Option<EditFacts>,
 }
 
+/// What Muse's `tool failed: <reason>` text reports of one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolFailure {
+    /// The execution environment is broken, so no later call can run either.
+    Environment,
+    /// This call failed. The model reads the reason and the turn goes on.
+    Call,
+}
+
+impl ToolFailure {
+    pub(super) fn read(text: &str) -> Option<Self> {
+        let reason = text.strip_prefix("tool failed: ")?;
+        if reason.starts_with("environment failure:") {
+            return Some(Self::Environment);
+        }
+        (!reason.trim().is_empty()).then_some(Self::Call)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct Correlation {
     pub(super) tool_name: Option<String>,

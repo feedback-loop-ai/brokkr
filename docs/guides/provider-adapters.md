@@ -789,7 +789,8 @@ Without `scratch_dir`, they are staged in a private temporary directory
 under `/tmp`, as opencode and pi stage theirs; an unboxed seat can still
 read that directory through `HOME`.
 The fail-closed `PreToolUse` hook invokes the engine's own binary and
-answers `deny` with a reason on every unreadable or malformed event.
+answers `deny` with a reason on every unreadable or malformed event. It
+leaves an event member it does not know unread.
 It shares one admitted-tool table with the stream decoder and admits only
 the local workspace tools whose `stream-json` call
 shape is recorded (`read_file` with an optional `offset` and `limit`,
@@ -942,7 +943,10 @@ arguments and value types, and have an unambiguous `completed` (`rewrite_selecte
 for an unadmitted tool) is permitted only when every source records the denial
 with no output, success outcome, or ran-shaped task row. A granted command that
 exits nonzero answers when every source agrees on its exit code and terminal
-status. Unreadable logs, unbound tool task rows, conflicting cross-source
+status. So does a turn in which a tool failed (`tool failed: <reason>`), when
+every source agrees that it did: the model reads the reason and goes on. A
+broken execution environment, a failed model step and a failed run each still
+refuse the turn. Unreadable logs, unbound tool task rows, conflicting cross-source
 task-to-call bindings, unknown call-bearing, task-bearing or hook-terminal rows
 or fields, wrong value types, location-invalid outcome words, and conflicting
 tool, argument or outcome evidence refuse the turn. The audit binds a

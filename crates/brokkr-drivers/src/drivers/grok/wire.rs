@@ -267,6 +267,7 @@ impl<'a> Object<'a> {
         Ok(())
     }
 
+    /// Check every member except `skip`, which names members outside `fields`.
     pub(super) fn check_except(&self, skip: &[&str], fields: &[FieldSchema]) -> Result<(), Error> {
         for (key, value) in &self.0 {
             if skip.contains(&key.as_str()) {
@@ -278,9 +279,20 @@ impl<'a> Object<'a> {
             field.schema.check(value.get())?;
         }
         for field in fields {
-            if field.required && !skip.contains(&field.name) && !self.0.contains_key(field.name) {
+            if field.required && !self.0.contains_key(field.name) {
                 return Err(Error::Missing);
             }
+        }
+        Ok(())
+    }
+
+    /// Hold `fields`, all of them required, to their schemas and leave every
+    /// other member unread. Only for an object no whole capture shows.
+    pub(super) fn check_known(&self, skip: &[&str], fields: &[FieldSchema]) -> Result<(), Error> {
+        for field in fields.iter().filter(|field| !skip.contains(&field.name)) {
+            field
+                .schema
+                .check(self.get(field.name).ok_or(Error::Missing)?)?;
         }
         Ok(())
     }

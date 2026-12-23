@@ -40,9 +40,13 @@ impl Types {
 pub(in super::super) enum OutcomeSite {
     /// `tool.result.correlation_facts.outcome`: `"success"` or `"failure"`.
     Correlation,
-    /// `RESULT_TEXT.terminal_status`, `tool_batch.effect.terminal.outcome.kind`,
-    /// and `task_completion.terminal.kind`: `"completed"`.
+    /// `RESULT_TEXT.terminal_status` and `task_completion.terminal.kind`:
+    /// `"completed"`.
     Completed,
+    /// `tool_batch.effect.terminal.outcome.kind`: `"completed"`. It says that the
+    /// effect ran to its end; the `task_completion` beside it, which is required,
+    /// says how the task ended.
+    Effect,
     /// `tool_batch.effect.terminal.outcome.task_completion.kind`:
     /// `"complete"` or `"terminal"` (whose nested `terminal.kind` carries the outcome).
     TaskCompletion,
@@ -58,6 +62,7 @@ pub(in super::super) enum Field {
     Operation,
     PolicyDecision,
     Phase,
+    FailureReason,
     Command,
     Path,
     Workdir,
@@ -75,6 +80,9 @@ pub(in super::super) enum Field {
     StringList,
     EmptyList,
     Object(&'static Shape),
+    /// An object read by its shape unless its `kind` is `failed`, a body no
+    /// capture shows (decision 0173 ruling 9).
+    Settled(&'static Shape),
     List(&'static Shape),
     ObjectOrList(&'static Shape, &'static Shape),
     Ignored(&'static str),
@@ -627,6 +635,9 @@ static AUDITED_ROWS: &[RowSpec] = &[
         "completed",
         &COMPLETED,
     ),
+    // Not captured: the durable twin of the stream row below, as each of the
+    // other task rows has one (decision 0173 ruling 9).
+    audited_row!("runtime.session", "task", "failed", &FAILED),
     audited_row!("task.lifecycle.failed", "task_lifecycle", "failed", &FAILED),
     audited_row!(
         "task.stream.linked",

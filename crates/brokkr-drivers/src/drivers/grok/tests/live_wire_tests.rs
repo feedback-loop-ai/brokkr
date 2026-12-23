@@ -52,10 +52,11 @@ fn defined_grep_arguments() -> [Value; 3] {
 
 /// The shapes decision 0172's addenda admit by ruling, each laid over a
 /// recorded row: the parameters of `grep` its one live call left out, the
-/// error of every admitted tool in both spellings, a shell success with
+/// error of every admitted tool in its three spellings, a shell success with
 /// `stderr` and `exitCode`, and a `grep` success with `stderr` bytes. Of these
-/// the live rows hold only `read_file`'s `errorMessage`; the rest wait for a
-/// capture.
+/// the live rows hold only `read_file`'s `errorMessage`, and
+/// `l1-perm-acceptedits.ndjson` a `search_replace` ended by error blocks; the
+/// rest wait for a capture.
 pub(super) fn ruled_tool_rows(row: &Value) -> Vec<Value> {
     let mut ruled = Vec::new();
     if row["tool_call"]["function"]["name"] == "grep" {
@@ -71,10 +72,18 @@ pub(super) fn ruled_tool_rows(row: &Value) -> Vec<Value> {
     ruled
 }
 
+/// The `error` of a hook-denied `function` call, as live 1.0.106 reviews
+/// reported it on 2026-12-23.
+fn hook_denied_error() -> Value {
+    let text = "Hook denied: brokkr gate: unreadable hook event";
+    json!([{"type": "content", "content": {"type": "text", "text": text}}])
+}
+
 fn ruled_results(row: &Value) -> Vec<Value> {
     let mut results = vec![
         json!({"error": {"errorMessage": "Error: no"}}),
         json!({"error": "Error: no"}),
+        json!({"error": hook_denied_error()}),
     ];
     let shell = &row["tool_call"]["shellToolCall"]["result"];
     if shell["success"].is_object() {
@@ -211,7 +220,11 @@ fn grok_every_admitted_tool_may_end_in_an_error_and_the_turn_goes_on() {
             row["tool_call"][wrapper]["result"] = result;
             serde_json::to_vec(&row).unwrap()
         };
-        for error in [json!({"errorMessage": "Error: no"}), json!("Error: no")] {
+        for error in [
+            json!({"errorMessage": "Error: no"}),
+            json!("Error: no"),
+            hook_denied_error(),
+        ] {
             let raw = with_result(json!({ "error": error }));
             let (fold, emitted) = fold_lines_for(&[&raw, &last], default_pin());
             assert_eq!(fold.finish(0, b"", &[]).unwrap().answer, "pong");
@@ -224,6 +237,13 @@ fn grok_every_admitted_tool_may_end_in_an_error_and_the_turn_goes_on() {
             json!({"error": {"errorMessage": 1}}),
             json!({"error": {"errorMessage": "no", "extra": 1}}),
             json!({"error": ["no"]}),
+            json!({"error": [{"type": "text", "text": "no"}]}),
+            json!({"error": [{"type": "content"}]}),
+            json!({"error": [{"type": "content", "content": "no"}]}),
+            json!({"error": [{"type": "content", "content": {"type": "image", "text": "no"}}]}),
+            json!({"error": [{"type": "content", "content": {"type": "text", "text": 1}}]}),
+            json!({"error": [{"type": "content", "content": {"type": "text", "text": "no"}, "extra": 1}]}),
+            json!({"error": hook_denied_error()[0]}),
             json!({"error": 1}),
             json!({"error": "no", "success": null}),
         ] {

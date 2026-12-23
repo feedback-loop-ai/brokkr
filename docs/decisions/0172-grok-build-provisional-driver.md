@@ -100,3 +100,26 @@ recorded call. Both calls are now recorded
     `file_matches` entry. The entries are admitted unread, and the driver uses
     no part of a tool result. A capture that holds one must replace this with
     its shape.
+
+## Addendum — 2026-12-23, proposed: the hook envelope and denied calls
+
+### Context
+
+A live review turn's `list_dir` call was denied with "unreadable hook event",
+and the row that completed the denied call was then refused as malformed. The
+hook held each event to the four members `.gate.txt` shows. The lab hook that
+wrote that file logged those four and dropped the rest, so it never showed the
+whole envelope
+([the hook's event](../evidence/adapters/grok-build-1-0.md#the-hooks-event-and-a-denied-calls-error)).
+
+### Rulings
+
+12. The hook leaves an event member it does not know unread. It still denies
+    an event that is not one JSON object, repeats a member, or lacks a readable
+    `toolName` or `permissionMode`, a `toolInputTruncated` other than `false`,
+    a tool outside the table, and any argument its table does not hold. That
+    the unknown members caused the denial is inferred: no whole live event is
+    recorded. The first one must replace this ruling with the envelope's shape.
+13. Every admitted tool may also complete with `error` as a list of content
+    blocks, each holding only `type: "content"` and a `content` of `type:
+    "text"` and `text`. This adds to ruling 8. Any other block is refused.

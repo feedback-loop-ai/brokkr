@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::wire::{
     Command, Correlation, EditFacts, Envelope, Event, Facet, JsonSource, PreWorkState, Record,
-    Status, ToolResult, Totals,
+    Status, ToolFailure, ToolResult, Totals,
 };
 use super::Error;
 use crate::adapters::escapes::without_ansi;
@@ -134,7 +134,7 @@ impl Fold {
     fn tool(&mut self, tool: ToolResult) -> Result<(), Error> {
         let text = without_ansi(&tool.text);
         if (text.starts_with("tool denied:") && text.contains("headless run"))
-            || text.starts_with("tool failed: environment failure:")
+            || ToolFailure::read(&text) == Some(ToolFailure::Environment)
         {
             self.denial = Some(text);
         } else if self.ran.contains_key(&tool.call_id) || self.blocked.contains_key(&tool.call_id) {
@@ -186,7 +186,11 @@ impl Fold {
         if self.evidence.hidden_call {
             return Err(Error::Hidden);
         }
-        self.terminal_answer()
+        let answer = self.terminal_answer()?;
+        match self.evidence.failure_outside_tools() {
+            Some(reason) => Err(Error::Failed(reason.into())),
+            None => Ok(answer),
+        }
     }
 
     fn terminal_answer(&self) -> Result<&str, Error> {
@@ -216,7 +220,10 @@ fn parse_ran_tool(
     if edit_tool.is_some() && edit_tool != tool_name {
         return Err(Error::ShellResult);
     }
-    let command = if tool_name.as_deref().is_some_and(super::gate::is_shell_tool) {
+    let command = if ToolFailure::read(&text).is_some() {
+        // A failed call reports its reason in place of its result.
+        None
+    } else if tool_name.as_deref().is_some_and(super::gate::is_shell_tool) {
         Some(
             serde_json::from_str::<Command>(&text)
                 .map_err(|_| Error::ShellResult)?

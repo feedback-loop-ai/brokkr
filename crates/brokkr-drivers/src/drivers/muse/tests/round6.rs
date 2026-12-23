@@ -59,6 +59,25 @@ impl RecordedTurn {
     pub(super) fn events(&mut self) -> &mut Vec<Value> {
         self.export["events"].as_array_mut().unwrap()
     }
+
+    /// Apply one edit to every row of the stream, the session log and the export.
+    pub(super) fn edit_rows(&mut self, edit: impl Fn(&mut Value)) {
+        for raw in [&mut self.stdout, &mut self.session] {
+            *raw = raw
+                .lines()
+                .map(|line| {
+                    let mut row = serde_json::from_str(line).unwrap();
+                    edit(&mut row);
+                    format!("{row}\n")
+                })
+                .collect();
+        }
+        for event in self.events() {
+            if let Some(envelope) = event.get_mut("envelope") {
+                edit(envelope);
+            }
+        }
+    }
 }
 
 pub(super) fn line_with(
@@ -273,43 +292,29 @@ pub(super) fn edit_committed_call(
 }
 
 fn rename_blocked_call_to_monitor(turn: &mut RecordedTurn) -> (&'static str, &'static str) {
+    rename_blocked_call(turn, "monitor")
+}
+
+/// Give the recorded blocked `date` call another tool's name in every source.
+pub(super) fn rename_blocked_call(
+    turn: &mut RecordedTurn,
+    tool: &str,
+) -> (&'static str, &'static str) {
     const DATE_CALL: &str = "call_01a26cb146f975bd863c04e6b72251e9";
     const DATE_TASK: &str = "01a26cb1-4c69-73c0-becb-bd27526922fc";
     let rename_proposed = |row: &mut Value| {
         if row["payload"]["event"]["kind"] == "proposed"
             && row["payload"]["event"]["task_id"] == DATE_TASK
         {
-            row["payload"]["event"]["task_kind"] = json!("tool.monitor");
+            row["payload"]["event"]["task_kind"] = json!(format!("tool.{tool}"));
         }
     };
-    edit_committed_call(turn, DATE_CALL, |call| call["name"] = json!("monitor"));
-    line_with(
-        &mut turn.stdout,
-        |row| {
-            row["payload_type"] == "task.lifecycle.proposed"
-                && row["payload"]["task_id"] == DATE_TASK
-        },
-        rename_proposed,
-    );
-    line_with(
-        &mut turn.session,
-        |row| {
-            row["payload"]["event"]["kind"] == "proposed"
-                && row["payload"]["event"]["task_id"] == DATE_TASK
-        },
-        rename_proposed,
-    );
-    for envelope in turn
-        .events()
-        .iter_mut()
-        .filter_map(|row| row.get_mut("envelope"))
-    {
-        rename_proposed(envelope);
-    }
+    edit_committed_call(turn, DATE_CALL, |call| call["name"] = json!(tool));
+    turn.edit_rows(rename_proposed);
     line_with(
         &mut turn.decisions,
         |row| row["call"] == DATE_CALL,
-        |row| row["tool"] = json!("monitor"),
+        |row| row["tool"] = json!(tool),
     );
     (DATE_CALL, DATE_TASK)
 }
