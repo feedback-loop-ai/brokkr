@@ -207,7 +207,7 @@ The box SHALL place a mount of this class only on a host path that exists when t
 
 ### Requirement: The box claims no pin a mount cannot make
 
-The box SHALL emit no bind for a symlink, because mount(2), and so bubblewrap, follows a symlink at a mount's destination. A symlink on a route, every nested repository, and every entry a seat creates SHALL be held by the close check. The box's documentation, decision 0166 and every test name SHALL say so, and none SHALL claim an immovability the mounts do not deliver.
+The box SHALL emit no bind for a symlink, because mount(2), and so bubblewrap, follows a symlink at a mount's destination. A symlink on a route, every nested repository, and every entry a seat creates SHALL be held by the close check. The box's documentation, decision 0168 and every test name SHALL say so, and none SHALL claim an immovability the mounts do not deliver.
 
 #### Scenario: A symlinked nested `.git` re-pointed in the box (round 19, adversarial finding 3 and correctness finding 3)
 

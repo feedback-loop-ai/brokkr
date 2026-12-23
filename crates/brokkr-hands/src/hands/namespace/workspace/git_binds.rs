@@ -1,6 +1,6 @@
 //! Git directory mount helpers for the namespace workspace box: the bind
 //! scope, read-only direction leaves and parent-chain self binds of the
-//! operated repository's git and common directories (decision 0166; design
+//! operated repository's git and common directories (decision 0168; design
 //! DD12).
 
 use super::*;

@@ -629,7 +629,7 @@ provisioning hashes the whole running binary.
   above are read-only mounts, `extensions.worktreeConfig` is refused at
   build and at arm on every repository the arm records and on the host
   common `config` (decision [0164](decisions/0164-pin-git-observations.md)
-  ruling 4, [0166](decisions/0166-nested-git-indirections.md) ruling 7),
+  ruling 4, [0168](decisions/0168-nested-git-indirections.md) ruling 7),
   and any changed or created direction file — including a
   `config.worktree`, `hooks/*`, `info/*`, `worktrees/**` or nested
   repository entry, or a newly written `core.hooksPath` route — refuses at

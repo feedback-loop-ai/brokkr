@@ -38,7 +38,7 @@ The production tree, docs, quality baselines and workflows still match
    between two possible arms. `sequence.rs:383` arms each step after start.
    The journal admits different responses on either side of start.
 
-Decisions 0164–0166 are proposed. Their current descriptions of read-only
+Decisions 0164–0168 are proposed. Their current descriptions of read-only
 module configuration and immovable links need revision together. Git rewrites
 a module's `config` by lock and rename during an ordinary update (item 58).
 A mount at a symlink can cover its target while the link remains replaceable.
@@ -1901,9 +1901,9 @@ keep each increment buildable (0071 rulings 4–6, 8, 9, 11).
    `evidence.md`. Group 8 checks CC12's shared functions, typed
    `SkipError::Git` I/O kinds and runtime documentation. Preserve
    platform-specific accepted errnos by variant.
-6. Group 9 amends **0164 ruling 4, 0165 rulings 2 and 4, and 0166 in
+6. Group 9 amends **0164 ruling 4, 0167 rulings 2 and 4, and 0168 in
    place** as `proposed`. Preserve the operator's words. Correct every
-   nested-bind claim, including 0166's subdirectory description, the
+   nested-bind claim, including 0168's subdirectory description, the
    module marker, link identity, hooks conditions and widened worktree
    judgement. Update the index, security model, guide, CLI opener
    inventory and doc-truth tests. The operator alone accepts decisions.

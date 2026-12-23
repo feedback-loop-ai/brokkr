@@ -694,7 +694,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - For the two settlement controls, require the child-start observation, process exit and unchanged host route after the write window. For `Engine::drive` require the process gone and the route unchanged when the call returns. Record the two results separately and compare with 5.5 and 6.4. Use the existing per-probe deadline and fail the baseline step if either observation is skipped or missing. Track the corresponding compiling removal-control results with their own run IDs (CL3, MS6).
   - Preserve the baseline command, revision, host, Git version, run ID and per-case results for 11.8. Edit the existing action or shards only where needed for the planned checks.
   - Serves: CL3, BX7, MS3, MS6, MS7.
-  - Evidence 7.7: added `scripts/direction-ci.sh`, `tests/round19/{r19_census,r19_namespace_baseline,r19_container_baseline_settlement}.rs`, and Linux CI job `direction-boundaries` in `.github/workflows/ci.yml` using `setup-bubblewrap`/`strace`; staged drivers compile against fresh `d089a694b3` exports, both `brokkr-hands` and `brokkr-runtime` checks passed; `bash scripts/test-shards.sh plan test` exits 0 and its library shard covers in-box and census tests; workflow/decision pins updated (job lists, bubblewrap count 5, ci.yml digest, decision 0166/0165 reciprocal Supersedes lines with Status still proposed). Actual CI job run and captured round-19 traces pending 11.8.
+  - Evidence 7.7: added `scripts/direction-ci.sh`, `tests/round19/{r19_census,r19_namespace_baseline,r19_container_baseline_settlement}.rs`, and Linux CI job `direction-boundaries` in `.github/workflows/ci.yml` using `setup-bubblewrap`/`strace`; staged drivers compile against fresh `d089a694b3` exports, both `brokkr-hands` and `brokkr-runtime` checks passed; `bash scripts/test-shards.sh plan test` exits 0 and its library shard covers in-box and census tests; workflow/decision pins updated (job lists, bubblewrap count 5, ci.yml digest, decision 0168/0167 reciprocal Supersedes lines with Status still proposed). Actual CI job run and captured round-19 traces pending 11.8.
 - [x] 7.8 Compare the implementation head with 1.3 using the same inert cases and the equivalent public boundary where it exists. Record the observed revision, host, Git version, starting state, commands, controls and exact typed location and result. Keep changed verdict, changed path, preserved outcome, new internal observation and pending CI rows distinct. Compare Q150's two arms and clean closes, old changed-close result, new canonical `mods` result and the preserved gitfile rewrite separately. Include `.hk2`, `.hk3`, both held writes for deinitialized `lib` and both `vendor/lib` spellings, Q83 and the separate write, selection, copy, activation, launch and replay facts. Pair each of the eight 6.4 namespace component results with its 7.7 Linux baseline. Compare each CL3 settlement control with its 7.7 baseline when both observations exist. No historical execution report supplies a test result. Check the evidence against MS7's instrument limits.
   - Serves: CL3, MS1, MS2, MS6, MS7, CC4, CC10.
   - Evidence 7.8: added MS6 comparison section to `evidence.md` with distinct local-observed and pending-CI rows for both Q150 arms, old changed-close, new canonical `mods`, gitfile rewrite, `.hk/.hk2/.hk3/tl`, six held writes, Q83/separate write, selection/copy/activation/launch/replay, eight component baselines, both CL3 settlements, census cases and sweep; no historical execution report used as a result; pending rows carry no invented run ID.
@@ -716,7 +716,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
 
 ## 9. Records: decisions, the guide and the security model (checks: the doc-truth tests green; `scripts/docs-lane.sh` or its tests where it applies)
 
-- [x] 9.1 Amend decision 0166 in place, keeping its number and `proposed`. It states:
+- [x] 9.1 Amend decision 0168 in place, keeping its number and `proposed`. It states:
   - the class;
   - the predicate;
   - the supported layouts by boundary;
@@ -726,10 +726,10 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - the box's claims for the operated repository, including mounts from an operated subdirectory, real default hooks, the module marker and linked configuration, link identity and the widened per-worktree configuration judgement.
 
   It supersedes its ruling 2 (a pinned link, nested binds, out-of-root refusals) and ruling 3 (a symlinked data name's target walked). DD18's three readings are named as `proposed`. Serves: CL8, CL7.
-- [x] 9.2 Amend decisions 0164 and 0165 in place, each naming 0166 and keeping `proposed`:
+- [x] 9.2 Amend decisions 0164 and 0167 in place, each naming 0168 and keeping `proposed`:
   - 0164 ruling 4's box bullet: a tmpfs only on a real `hooks`, and `modules/*/config` removed from the paths it binds read-only, on item 58's reason (Q79). Its opening operator words of 2026-12-15 stay verbatim.
-  - 0165 ruling 2: no nested repository is bound, with item 58 and the threat model's reason.
-  - 0165 ruling 4: a symlink records its link, and what it names is recorded in its own right.
+  - 0167 ruling 2: no nested repository is bound, with item 58 and the threat model's reason.
+  - 0167 ruling 4: a symlink records its link, and what it names is recorded in its own right.
   - 0164 ruling 4's refusal of `extensions.worktreeConfig` at arm: every repository the arm records, judged on its own `config` and on the scopes Git lists, with an unconditional step 2 check and the independent build preflight over the host common file before either store path (DD23–DD24).
 
   Update the decision index row. Serves: CL8.
@@ -771,7 +771,7 @@ Focused checks are the test-only corpus build and the bounded baseline probes in
   - Serves: all codes (house gates).
 - [x] 11.2 Run `cargo test --workspace --all-features --locked`, split by crate or target around the seat's command limit. A failure is fixed if it is this change's, and recorded by signature if not.
   - Serves: all codes.
-  - Evidence 11.2: compiled every workspace target and ran tests split by crate/target/name around this seat's 60 s limit; doctests passed. Final counts and fixed failures are in evidence.md section 11.2: hands all new suites green (two `hands::tests::sealed` failures reproduced identically on unchanged `8c91a6dd40`), runtime 3,464/3,466 lib plus 464 integration passed with one signature failure and one >50 s test, CLI lib 1,960 passed with 14 >50 s pages tests, CLI `it` 1,437 passed with the six workflow/decision failures fixed and six remaining signatures recorded, drivers 1,588 passed, store/store-pg nearly all passed with heavy tests over local limit. Fixed: workflow job/digest/step pins for the new Linux job, decision 0166 supersedes header and 0165 reciprocal pointer, and the guide fence-looking prose line. Remaining long/CI-only tests and unrelated signatures are recorded for 11.8.
+  - Evidence 11.2: compiled every workspace target and ran tests split by crate/target/name around this seat's 60 s limit; doctests passed. Final counts and fixed failures are in evidence.md section 11.2: hands all new suites green (two `hands::tests::sealed` failures reproduced identically on unchanged `8c91a6dd40`), runtime 3,464/3,466 lib plus 464 integration passed with one signature failure and one >50 s test, CLI lib 1,960 passed with 14 >50 s pages tests, CLI `it` 1,437 passed with the six workflow/decision failures fixed and six remaining signatures recorded, drivers 1,588 passed, store/store-pg nearly all passed with heavy tests over local limit. Fixed: workflow job/digest/step pins for the new Linux job, decision 0168 supersedes header and 0167 reciprocal pointer, and the guide fence-looking prose line. Remaining long/CI-only tests and unrelated signatures are recorded for 11.8.
 - [x] 11.3 Run `cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self` and `… recipes/verify`.
   - Serves: all codes (house gates).
 - [x] 11.4 Run the quality gates by their own invocations (Q103).

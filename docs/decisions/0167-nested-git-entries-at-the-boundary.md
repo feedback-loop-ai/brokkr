@@ -1,8 +1,8 @@
-# 0165 — Nested `.git` entries at the boundary
+# 0167 — Nested `.git` entries at the boundary
 
 Status: proposed
 Built: built
-Superseded in part by: 0166
+Superseded in part by: 0168
 
 ## Context
 
@@ -25,7 +25,7 @@ closed the class inside `.git`, but not the worktree's nested entries.
    boundary, not one file at a time.
 2. No nested repository is bound by the namespace workspace box: a
    submodule's `.git`, a nested clone, its git directory, configuration or
-   hooks are held by the close check alone (decision 0166 ruling 3).
+   hooks are held by the close check alone (decision 0168 ruling 3).
    Binding them broke ordinary work (`git submodule update` rewrites the
    module `config` by lock and rename) and held nothing the close does not
    (item 58; design DD12). The container boundary builds no mount namespace
@@ -45,7 +45,7 @@ closed the class inside `.git`, but not the worktree's nested entries.
    directories never match file patterns. It includes ordinary `FETCH_HEAD`,
    cherry-pick/revert/squash/bisect state and new back-pointing worktrees.
    Regular entries record the executable bit; a symlink records its link,
-   and what it names is recorded in its own right (decision 0166 ruling 7),
+   and what it names is recorded in its own right (decision 0168 ruling 7),
    never refusing an operator's legitimate git-new-workdir or dotfile-managed
    config layout. Module git dirs under `modules/**` are found by holding
    `HEAD` at any depth independently of `config` kind (Q152), and hashing is

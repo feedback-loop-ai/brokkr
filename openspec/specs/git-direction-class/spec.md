@@ -456,7 +456,7 @@ A class member SHALL be direction whether or not the worktree tracks it: a track
 
 ### Requirement: What lies outside the class is named, with its reason
 
-The class SHALL leave out exactly the following, and decision 0166 SHALL name each with its reason:
+The class SHALL leave out exactly the following, and decision 0168 SHALL name each with its reason:
 
 1. **What a configured command line or a hook executes or reads in turn.** The command line and the hook are in the class. What a shell command runs is no path Git resolves, and an operator who configures one has delegated that work to the work product, as `make` does.
 2. **Data Git reads from the worktree, and attribute and ignore rules of every scope:** `.gitignore`, `.gitattributes`, `.mailmap`, `.gitmodules`, and the global and system attributes and excludes files. They select among programs the configuration names, and name none themselves. `.gitmodules` names URLs, paths and names: a URL fetches objects, a path is walked content, and a name selects a directory beneath a recorded `modules/`. A path also places a held module's worktree when Git activates it, and a URL fills a new module's. Neither names direction, since every relative hooks path that a repository with no region reads refuses (`git-direction-close-check`, refusal 8, clarify Q110). Git ignores a name that would leave it, and refuses an `update = !command` taken from `.gitmodules`.
@@ -525,7 +525,7 @@ The class SHALL leave out exactly the following, and decision 0166 SHALL name ea
 
 ### Requirement: The class is recorded where operators read it
 
-Decision 0166 SHALL be amended in place, keeping its number and its `proposed` status. It SHALL state:
+Decision 0168 SHALL be amended in place, keeping its number and its `proposed` status. It SHALL state:
 
 - the class;
 - the predicate: a shape refuses the arm exactly when the general rules cannot hold its routes, and every other shape is supported by those rules;
@@ -537,12 +537,12 @@ Decision 0166 SHALL be amended in place, keeping its number and its `proposed` s
 
 It SHALL supersede its own ruling 2 where it claimed a pinned link and a refusal of every out-of-root indirection, and its ruling 3 where it walked a symlinked data name's target.
 
-Decisions 0164 and 0165 SHALL be amended in place where they say otherwise. Each amendment says so and names decision 0166, both keep `proposed`, and decision 0164 ruling 4 keeps verbatim the operator's words of 2026-12-15 it opens with. The amendments:
+Decisions 0164 and 0167 SHALL be amended in place where they say otherwise. Each amendment says so and names decision 0168, both keep `proposed`, and decision 0164 ruling 4 keeps verbatim the operator's words of 2026-12-15 it opens with. The amendments:
 
 - decision 0164 ruling 4's box bullet: the default `hooks` gets a tmpfs only where it is a directory and not a symlink, and `modules/*/config` leaves its list of read-only binds, since the box binds no nested repository (analyze Q79);
 - decision 0164 ruling 4's refusal of `extensions.worktreeConfig`: the arm refuses it in every repository it records, judged on that repository's own `config` and on the scopes Git lists, with an unconditional operated check at arm and an independent check of the operated common file before either store is mounted (clarify Q115, analyze Q118–Q120);
-- decision 0165 ruling 2: the box binds no nested repository, whose direction the close check holds at both boundaries (design DD12);
-- decision 0165 ruling 4: a symlink entry records its link bytes, and what it names is recorded in its own right, a regular file by its digest and executable bit, never its inode.
+- decision 0167 ruling 2: the box binds no nested repository, whose direction the close check holds at both boundaries (design DD12);
+- decision 0167 ruling 4: a symlink entry records its link bytes, and what it names is recorded in its own right, a regular file by its digest and executable bit, never its inode.
 
 The decision index row, the direction paragraph of `docs/guides/journal-and-verification.md` and the box's claims in `docs/security-model.md` SHALL say the same. The guide SHALL name each shape the arm refuses with its remedy, and these costs and limits:
 
@@ -581,14 +581,14 @@ This round SHALL take no new decision number.
 #### Scenario: The records after this change
 
 - **WHEN** this change lands
-- **THEN** decision 0166 names the supported layouts, the refused shapes, and that the box pins no symlink and no nested repository, while the close check holds a symlink's re-point, every nested repository and every entry a seat creates
+- **THEN** decision 0168 names the supported layouts, the refused shapes, and that the box pins no symlink and no nested repository, while the close check holds a symlink's re-point, every nested repository and every entry a seat creates
 - **AND** the journal guide names each refused shape with its remedy, and the git-new-workdir and `repo` box refusal with its follow-up
 - **AND** the security model's paragraph on the writable git common directory names what the close check refuses, in place of the `extensions.worktreeConfig` route it calls known-open, which decision 0164 now refuses
 
 #### Scenario: The amended neighbours (clarify Q27)
 
 - **WHEN** this change lands
-- **THEN** decision 0164 ruling 4 and decision 0165 rulings 2 and 4 each carry, in place, an amendment that names decision 0166 and states the rule above
+- **THEN** decision 0164 ruling 4 and decision 0167 rulings 2 and 4 each carry, in place, an amendment that names decision 0168 and states the rule above
 - **AND** decision 0164 ruling 4's box bullet no longer lists `modules/*/config` among the paths the box binds read-only (analyze Q79)
 - **AND** decision 0164 ruling 4 still opens with the operator's words of 2026-12-15, and both decisions keep `proposed`
 
