@@ -2526,8 +2526,8 @@ filter except where named below.
   were fixed by adding `direction-boundaries` to the merge-queue job
   inventory and workflow-pin job list, updating the bubblewrap step count
   to 5, recording the new `ci.yml` digest in `.github/workflow-digests.txt`,
-  and declaring `Supersedes in part: 0165` on decision 0166 with the
-  reciprocal `Superseded in part by: 0166` on 0165 (both decisions remain
+  and declaring `Supersedes in part: 0167` on decision 0168 with the
+  reciprocal `Superseded in part by: 0168` on 0167 (both decisions remain
   `Status: proposed`); these six tests passed after the fix. The remaining
   six integration failures are recorded by signature:
   `machine_proof::panel_carry::{a_moved_head_refuses_at_the_command_and_again_at_the_drive,a_plain_retry_starts_as_today_and_the_verb_prints_the_views_refusal_on_a_concluded_run,a_retried_security_residual_returns_through_implement_verify_and_a_full_panel,one_member_runs_and_the_aggregate_and_readouts_keep_the_settled_verdict,the_member_verb_forwards_the_same_secret_store_that_resume_uses}`
@@ -3407,7 +3407,7 @@ dispatch where the smallest here asks 34. The questions asked did not change.
 
 `Launched::question` admits a question on the engine's own children and its
 leader's birth, and ends one that left nothing on those children alone. DD7
-gives the argument and decision 0166 ruling 9 the departure from 0099. A
+gives the argument and decision 0168 ruling 9 the departure from 0099. A
 question that leaves nothing now takes no full read. The reads that remain
 belong to the drivers: admission, ticks that saw a change, the kill and the
 settlement.

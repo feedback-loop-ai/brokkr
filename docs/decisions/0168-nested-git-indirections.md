@@ -1,12 +1,12 @@
-# 0166 — Follow every nested `.git` indirection at the boundary
+# 0168 — Follow every nested `.git` indirection at the boundary
 
 Status: proposed
 Built: built
-Supersedes in part: 0099, 0165
+Supersedes in part: 0099, 0167
 
 ## Context
 
-Decision 0165 closed nested `.git` entries as plain directories or gitfiles,
+Decision 0167 closed nested `.git` entries as plain directories or gitfiles,
 but Git also follows a nested `.git` that is a symlink and a `commondir`
 named by a nested git directory or linked-worktree administration directory.
 A boxed seat could point a symlinked nested `.git` at an in-worktree git
@@ -127,7 +127,7 @@ required `<box worktree>/.git`, and ordinary layouts — large LFS objects and
    is widened to every repository the arm records and every build judges the
    host common `config` on its own listing and then its include-aware
    listing, independently of a staged copy.
-8. **Supersession.** This decision supersedes ruling 2 of decision 0165 (a
+8. **Supersession.** This decision supersedes ruling 2 of decision 0167 (a
    pinned link, nested binds and out-of-root refusals) and its ruling 3's
    reading that a symlinked data name's target is walked as direction of its
    own. The three readings of design DD18 remain `proposed` for the
@@ -154,3 +154,8 @@ mounts only operated objects and refuses only at build where no mount can
 serve, and ordinary LFS, submodule and shared-store layouts work. Unboxed
 findings remain defence in depth (Medium at most); the boxed reach is the
 security boundary.
+
+## Operator's acceptance of ruling 9 — 2026-12-23
+
+The operator accepted ruling 9 in chat on 2026-12-23. The other rulings,
+and with them this decision's status, stay proposed.

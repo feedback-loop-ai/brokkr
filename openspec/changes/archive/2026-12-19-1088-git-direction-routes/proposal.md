@@ -3,7 +3,7 @@
 Status: proposed. The commission is intent, not a specification (operator ruling, 2026-12-18); this record decides what to build.
 Change: `2026-12-19-1088-git-direction-routes`.
 Issue: refs [#1088](https://github.com/feedback-loop-ai/brokkr/issues/1088). Base `d089a694b3`, the head of round `1088b19`.
-Decision: [0166](../../../docs/decisions/0166-nested-git-indirections.md), amended in place and kept `proposed` (D16). No new number is taken: main's `0166` is another decision, and landing renumbers this branch's, not this round.
+Decision: [0168](../../../docs/decisions/0168-nested-git-indirections.md), amended in place and kept `proposed` (D16). No new number is taken: main's `0168` is another decision, and landing renumbers this branch's, not this round.
 
 ## Visits
 
@@ -14,7 +14,7 @@ Decision: [0166](../../../docs/decisions/0166-nested-git-indirections.md), amend
     - the whole change against ruling 2, "refuse by default", which the commission applies to the whole specification.
   - **What it read:**
     - the commission and its framing, `.forge/tasks/git-direction-routes-1088b23.md`;
-    - `README.md`, and decisions 0004, 0005, 0071 and 0164 to 0166;
+    - `README.md`, and decisions 0004, 0005, 0071 and 0164 to 0168;
     - the change at `5c739554f3`;
     - the round-19 code at that commit: the pins, the direction manifest and its walker, the nested walk and its snapshot walker, the box's Git binds, and the engine's span arm, close and dispatch (`engine/heads.rs`, `engine/worktree.rs`, `engine/dispatch.rs`, `engine/sequence.rs`).
   - **What it found besides.** At `d089a694b3`, a span whose arm refuses still launches its seat, and parks only at the close (`arm_span_checkout`, `check_gate_span`). A refused layout would then give the seat one span the class does not watch. D3 closes that.
@@ -64,7 +64,7 @@ Decision: [0166](../../../docs/decisions/0166-nested-git-indirections.md), amend
     - at `d089a694b3`, the engine's scrubbed Git environment (`keep_inherited_env`), the box's declared binds (`sealed::mount_binds`) and its private-common mounts (`git_private`).
 - **The same run's sixth clarify visit, and its design visit, at `d6bf8e811f`.** The visit read the change at `0cb5395670` and cleared it, with three Lows and four Infos, Q68 to Q74. Under the operator's ruling of 2026-12-19 they were carried into design, not parked.
   - **What the design visit answers:** each of the seven (`design.md`, DD17), under Clarifications. Every answer is encoded as scenarios marked `(clarify Qn)`.
-  - **What it found besides.** The box's read-only `config` of every module git directory makes boxed `git submodule update` fail (measured item 58), though the measurement requires that command to close clean in the box. The nested pins guard no reach the close does not hold, so the box now pins the operated repository alone (D9, amended in design, DD12), and decision 0165 ruling 2 is amended for it.
+  - **What it found besides.** The box's read-only `config` of every module git directory makes boxed `git submodule update` fail (measured item 58), though the measurement requires that command to close clean in the box. The nested pins guard no reach the close does not hold, so the box now pins the operated repository alone (D9, amended in design, DD12), and decision 0167 ruling 2 is amended for it.
   - **What it amended in place:** D3, D5, D6, D7, D8, D9, D10, D13, D14 and D16, the route table, the refusals table, What Changes, Impact, Not changed, the round-19 dispositions, and Supersession rows S9 and S39. Each amendment names its question or its DD.
   - **What it measured:** Git 2.53.0, items 57 to 61, among them the order in which Git reads the command scope and the engine's `-c` pins (item 57), which the council's robustness position asked to have measured.
   - **What it read:** the council's two positions (`.forge/design/positions/`), and at `d089a694b3` the walker, the pins, the box's Git binds, the engine's span arm and park, and the carry panel span.
@@ -153,7 +153,7 @@ Brokkr's delta reads (#1088 slice 1) hold only if the engine's own Git reads are
   - independent checks of plain Git’s selections, selected content, template copies and module activation, paired with actual engine launches and settlement (DD15),
   - ordinary work in every layout, and round 19 baselines for changed outcomes with removal controls for preserved successes (Q128);
   - the limits of each instrument, and exact coverage of 100%.
-- **Records.** Decision 0166 is amended in place, status `proposed`. Decision 0164 ruling 4 and decision 0165 rulings 2 and 4 are amended in place where they say otherwise. The guide and the security model follow.
+- **Records.** Decision 0168 is amended in place, status `proposed`. Decision 0164 ruling 4 and decision 0167 rulings 2 and 4 are amended in place where they say otherwise. The guide and the security model follow.
 
 ## Capabilities
 
@@ -600,7 +600,7 @@ Five clarify visits returned Q1 to Q44, each answered by the chief architect. Th
 | Q24 | deadline-value-unstated | Low | Kept: 120 seconds. |
 | Q25 | per-repository-budget-worktree-item-undefined | Low | Kept. |
 | Q26 | ordinary-git-state-missing-from-data-list | Low | Kept. |
-| Q27 | decisions-0164-0165-amendment-unstated | Low | Kept. |
+| Q27 | decisions-0164-0167-amendment-unstated | Low | Kept. |
 | Q28 | walk-scope-set-depends-on-traversal-order | Medium | Superseded by ruling 2. The walk follows no symlink, so its scope cannot depend on its order. A symlink into the unwalked checkout refuses, so discovery's way up from a target needs no test. |
 | Q29 | arm-git-check-for-repositories-without-a-reachable-toplevel | Medium | Kept: held repositories are recorded by Brokkr's resolution, and `git gc`'s prune is ordinary work, including removal of an eligible parent (Q121). Changed by ruling 2: a `.git` entry naming no directory refuses (refusal 1). |
 | Q30 | engine-environment-git-config-variables-inconsistent | Low | Kept. Q156 covers relative command includes under both encodings, including an inactive condition. |
@@ -652,7 +652,7 @@ Five clarify visits returned Q1 to Q44, each answered by the chief architect. Th
 | Q76 | empty-shared-template-value | Low | Answered: an empty `init.templateDir` in the shared configuration names no template directory and arms, as D5 says. Git copies nothing under it (measured item 49). Refusal 8's template form read "any form but absolute or under `~/`", which took the empty value in. It now refuses a value that is not empty, in any other form. A scenario and a corpus layout pin it: the expectation `Arms`, and no template directory in the arm's record. |
 | Q77 | unreadable-location-mutation | Medium | Answered: the test asserts the arm's record directly, `Unreadable` at each location's canonical form. A seat's removal of the location also refuses at close: the file by `rm`, the directory by `chmod` and then `rm -r`. Under the mutation that records an unreadable location as absent, the record assertion fails, and the removal closes clean. A location made readable refuses under both, so it shows the refusal but is not the binding (D14). |
 | Q78 | include-loop-mutation-budget | Low | Answered: the test asserts what the arm did, not a timeout. It counts the configuration-file questions through the `ask_with` seam, and asserts that `.git/a.cfg` is listed once for the base `.git` and that the arm arms. In this single-owner fixture each new pair in the spelled-text mutant reserves one entry, so refusal 11 fires as soon as the owner’s 512 slots are full (Q141). That fails both assertions, before any spelled path nears `PATH_MAX`. The timeout only guards against a hang (D14). |
-| Q79 | nested-config-decision-amendment | Low | Answered: D16 amends decision 0164 ruling 4's box bullet in two places. Its `hooks` gets a tmpfs only on a real directory, and `modules/*/config` leaves its list of read-only binds, on measured item 58's reason, as decision 0165 ruling 2's amendment states it. |
+| Q79 | nested-config-decision-amendment | Low | Answered: D16 amends decision 0164 ruling 4's box bullet in two places. Its `hooks` gets a tmpfs only on a real directory, and `modules/*/config` leaves its list of read-only binds, on measured item 58's reason, as decision 0167 ruling 2's amendment states it. |
 | Q80 | box-owner-of-worktree-config-refusal | High | Answered: the box keeps decision 0164's refusals at build, in every box, a span's or not (D9).<br>- **The checks.** A primary `commondir` is read without Git. Read the host common `config` independently and then with includes before store selection (Q118, Q120).<br>- **What design DD12 removed.** Only this class's build-time work: the nested walk, its Git questions, and refusals 1, 2, 3, 5 and 6 judged again.<br>- **Why no arm's evidence stands in.** The box is also built where no arm runs, for `brokkr exec` and the doctor's probe (by reading).<br>- **The deadline.** Both file listings (Q118) run through the class's question launch under the 120-second deadline. A FIFO an include names cannot hold the build, and any outcome but answered refuses the build, typed.<br>- **What is restated.** CC2's "none of these", the box delta's "asks Git nothing", the "runs no Git" of D6 and CC5, and DD12. A box scenario and an in-box test pin the refusal. |
 | Q81 | arm-refusal-precedence | Low | Answered: one order, stated once in the close-check delta, which design DD10 implements (D8). Refusal 7 comes first, judged on the inherited environment before any file is read or any Git runs. Then come decision 0164's refusals, then 10 and 11 as observation meets them, then 1, 2, 3, 6, 4, 5 and 8 by canonical path, and 9 last. CC2's "checked first" now reads "checked right after refusal 7". A combined scenario, a primary `commondir` with `GIT_DIR` set, refuses with refusal 7, naming `GIT_DIR`. |
 | Q82 | symlinked-leaf-corpus-expectation | Medium | Answered: the fixtures stay where their route kind lives, and each layout states its expected outcome under each boundary. Under the namespace box, a layout whose operated repository holds a pinned leaf that is a symlink expects U8k's refusal at build, naming that leaf, as git-new-workdir does. Two such layouts are the symlinked `info/` and the symlinked `commondir`, which is a `worktrees/<name>/commondir` of the operated repository. Their routes are tested through the pins and `Engine::drive`. The measurement's list of boxed layouts that refuse to build now names every layout whose expectation is a box refusal (D10). |
@@ -735,7 +735,7 @@ Five clarify visits returned Q1 to Q44, each answered by the chief architect. Th
 
 ## Outside the class, and why
 
-Each item is restated as a requirement in `git-direction-class`, and named in decision 0166 (D15).
+Each item is restated as a requirement in `git-direction-class`, and named in decision 0168 (D15).
 
 1. **What a configured command line or a hook runs or reads in turn,** such as `tools/fsmon` or the `.husky/pre-commit` husky's hook runs. The command line and the hook are in the class. What a shell command executes is no path Git resolves, and an operator who configures one has delegated it to the work product, as `make` does.
 2. **Data Git reads from the worktree, and attribute and ignore rules of every scope:** `.gitignore`, `.gitattributes`, `.mailmap`, `.gitmodules`, and the global and system attributes and excludes. They select among programs the configuration names and name none themselves. `.gitmodules` names URLs, paths and names. A URL fetches data, a path is walked content, and a name selects a directory beneath a recorded `modules/`. A path also places a held module's worktree when Git activates it (measured item 74), and a URL fills a new module's. Neither names direction, since every relative hooks path that a repository with no region reads refuses (refusal 8, Q110). Git ignores a name that would leave `modules/`, and refuses an `update = !command` from `.gitmodules` (measured item 12).
@@ -767,9 +767,9 @@ Each item is restated as a requirement in `git-direction-class`, and named in de
   - the scrubbed environment and the `-c` pins;
   - the refusals of the operated repository's `extensions.worktreeConfig` and primary `commondir`, at arm and at the box's build. The checks now cover all arms and both build paths, with independent file readings under the class’s deadline (Q80, Q118–Q120). The arm also refuses the extension in every other repository it records, which no box judges (Q115).
 - **Decision 0138's lanes, and the container boundary (decision 0142).** Private-common lanes, promotion and what the private store copies stay as they are. The container boundary builds no mount namespace, and its read-only seats keep the full-tree snapshot.
-- **The box's pins of the operated repository's own leaves** (decision 0164), and its refusal of a leaf that is a symlink (U8k). Its pins of nested repositories (decision 0165 ruling 2) are removed (D9, design DD12), and so are the read-only binds of every `modules/*/config` that decision 0164 ruling 4 lists (Q79).
+- **The box's pins of the operated repository's own leaves** (decision 0164), and its refusal of a leaf that is a symlink (U8k). Its pins of nested repositories (decision 0167 ruling 2) are removed (D9, design DD12), and so are the read-only binds of every `modules/*/config` that decision 0164 ruling 4 lists (Q79).
 - **The cap values:** 512 entries and 8 MiB per budget, 1 MiB per file. Budgets are named per record (D8), and no value changes.
-- **The allowed in-progress state** (`rebase-merge/git-rebase-todo`, `sequencer/todo`), with decision 0165's reason.
+- **The allowed in-progress state** (`rebase-merge/git-rebase-todo`, `sequencer/todo`), with decision 0167's reason.
 - **Delta-read semantics** beyond what honest reads require.
 - **Frozen surfaces:** `contracts/`, `policy/phase-machine.json`, `reference/` and `fixtures/`. A direction refusal reaches the journal as an opaque `TreeEvidence` string, and the park of a refused arm carries the same string.
 - **Review and gates:** the review severity table, and every gate, ratchet and coverage threshold.
@@ -817,7 +817,7 @@ The design (`design.md`) names the modules and types.
 - **`crates/brokkr-cli`:** the opener inventory and doc truth stay true, and the errno tests match a typed kind.
 - **`quality/public-api/brokkr-hands.txt`:** regenerated with CI's pinned `cargo-public-api` wherever a public item changes, or recorded as pending.
 - **Docs:**
-  - decision 0166, amended in place; decision 0164 ruling 4 and decision 0165 rulings 2 and 4, amended in place; its index row;
+  - decision 0168, amended in place; decision 0164 ruling 4 and decision 0167 rulings 2 and 4, amended in place; its index row;
   - the direction paragraph and box notes of `docs/guides/journal-and-verification.md`, with the refused shapes, their remedies, and the costs and limits;
   - the box claims in `docs/security-model.md`.
 - **CI:** the sweep may need a job of its own to fit its 15-minute bound. `strace` is installed on the Linux engine machines by `setup-bubblewrap`, and git-lfs is on the hosted images.
@@ -1311,7 +1311,7 @@ A held module’s own files belong to its git directory. A template’s own file
 
 ### D9 — The box claims what its mounts deliver: the operated repository's own direction objects (amended in design, DD12)
 
-**What it pins.** Where the box shows the seat a writable host path, it pins the operated repository's own direction objects, as decisions 0164 and 0165 did:
+**What it pins.** Where the box shows the seat a writable host path, it pins the operated repository's own direction objects, as decisions 0164 and 0167 did:
 
 - its `.git` entry: a directory self-bound read-write, a gitfile read-only, and a git or common directory the gitfile names inside the worktree self-bound;
 - the read-only leaves `config`, `config.worktree`, `commondir`, `gitdir`, `info/` and `worktrees/*/{commondir,config.worktree,gitdir}`;
@@ -1330,12 +1330,12 @@ Each bind is made from a handle opened beneath the sealed reach (U8k).
 - a route directory that is no pinned object's parent;
 - configuration-named worktree content, which tools regenerate (D13).
 
-**Why no nested repository (design DD12).** Through round 19 the box also pinned each nested repository's git directory beneath read-only leaves (decision 0165 ruling 2, decision 0166).
+**Why no nested repository (design DD12).** Through round 19 the box also pinned each nested repository's git directory beneath read-only leaves (decision 0167 ruling 2, decision 0168).
 - **It broke ordinary work.** `git submodule update` rewrites each initialized module's `config`, and fails, exit 128, where it cannot (measured item 58). So the read-only `config` made that command fail in the box, though `git-direction-measurement` requires it to close clean there.
 - **It guarded no reach.** The close records every nested route and refuses any change at both boundaries before any engine read (D12), and the container boundary never had these pins.
 - **It cost.** It caused three of round 19's four box findings, and asked Git at every boxed call.
 
-So the box binds no nested repository, and decision 0165 ruling 2 is amended in place (D16).
+So the box binds no nested repository, and decision 0167 ruling 2 is amended in place (D16).
 
 **Where it mounts.** Only on what exists, with the type it expects, never on or through a symlink, and it creates nothing on the host. Every mount of this class is one of the operated repository's own, opened beneath the sealed reach, so no entry or symlink a seat makes in the tree steers one.
 
@@ -1552,12 +1552,12 @@ The seven items above are the whole of what the class leaves out, so a review th
 
 ### D16 — Records
 
-- **Decision 0166** is amended in place and keeps its number and `proposed`. It states the class, the supported layouts, the refusals, the close check's rules and the box's claims. It supersedes its own ruling 2 where it claimed a pinned link, bound nested repositories in the box and refused every out-of-root indirection, and ruling 3 where it walked a symlinked data name's target.
-- **Decisions 0164 and 0165** are amended in place where they say otherwise, each naming decision 0166 and keeping `proposed`:
+- **Decision 0168** is amended in place and keeps its number and `proposed`. It states the class, the supported layouts, the refusals, the close check's rules and the box's claims. It supersedes its own ruling 2 where it claimed a pinned link, bound nested repositories in the box and refused every out-of-root indirection, and ruling 3 where it walked a symlinked data name's target.
+- **Decisions 0164 and 0167** are amended in place where they say otherwise, each naming decision 0168 and keeping `proposed`:
   - 0164 ruling 4's box bullet: `hooks` gets a tmpfs only where it is a real directory, and `modules/*/config` leaves its list of read-only binds, on measured item 58's reason (amended for Q79);
   - 0164 ruling 4's refusal of `extensions.worktreeConfig` at arm: every repository the arm records, not the operated one alone, judged on its own `config` and on the scopes Git lists. The operated check is unconditional and the build checks its host config before either mount path (DD23–DD24, Q118–Q120);
-  - 0165 ruling 2: the box binds no nested repository, whose direction the close check holds at both boundaries (design DD12, measured item 58);
-  - 0165 ruling 4: a symlink records its link, and what it names is recorded in its own right.
+  - 0167 ruling 2: the box binds no nested repository, whose direction the close check holds at both boundaries (design DD12, measured item 58);
+  - 0167 ruling 4: a symlink records its link, and what it names is recorded in its own right.
 
   0164 ruling 4 keeps verbatim the operator's words of 2026-12-15 it opens with.
 - **No new number** is taken this round.
@@ -1608,7 +1608,7 @@ Each decision of `5c739554f3`, and where it now stands.
 | S13 | what lies outside the class | D15 |
 | S14 | round 19's Low and Info findings | D17 |
 | S15 | the in-box `ENOENT` | D18 |
-| S16 | decision 0166 amended in place | D16 |
+| S16 | decision 0168 amended in place | D16 |
 | S17 | object integrity named, not claimed | D15 |
 | S18 | compare before Git; a deadline on every question | D6 |
 | S19 | global locations, present or absent | D5 |
@@ -1625,7 +1625,7 @@ Each decision of `5c739554f3`, and where it now stands.
 | S30 | identity by type | D1 |
 | S31 | the deadline is 120 seconds | D6 |
 | S32 | a split index and the built-in FSMonitor are data | D7 |
-| S33 | decisions 0164 and 0165 amended in place | D16 |
+| S33 | decisions 0164 and 0167 amended in place | D16 |
 | S34 | the scope by tree; discovery's way up tested | superseded by D4 and refusal 6 |
 | S35 | entered and held repositories; `git gc`'s prune | D4, D6, D7; a tolerated failure became refusals 1 and 10; a held module's own configuration is listed (D5, Q110) |
 | S36 | the command scope | D5 |
