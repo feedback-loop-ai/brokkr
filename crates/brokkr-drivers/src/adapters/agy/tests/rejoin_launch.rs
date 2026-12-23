@@ -26,6 +26,7 @@ use super::*;
 use crate::adapters::stream_turn::Line;
 use crate::adapters::{LaunchHold, LaunchPlan, LaunchTerminal, Step};
 
+mod compatible;
 pub(crate) mod support;
 use support::*;
 

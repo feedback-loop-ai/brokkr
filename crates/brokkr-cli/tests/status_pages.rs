@@ -413,8 +413,12 @@ fn resume_shapes(provider: &str, resume: &ResumeAssessment, gaps: &mut Vec<Strin
                 version,
                 applies_to: _,
                 wrapper_digest: _,
-            } => version.as_str(),
-            ResumeIdentity::Unknown { reason: _ } => "version unknown",
+                semver_compatible,
+            } => match semver_compatible {
+                true => format!("{version} and later releases of its major version"),
+                false => version.clone(),
+            },
+            ResumeIdentity::Unknown { reason: _ } => "version unknown".into(),
         };
         cells.push(format!(
             "`{name}`: {} ({version}); classes {}; boundaries {}; hands `{hands}`; evidence {}",

@@ -636,16 +636,27 @@ const AGY_BOXED_RESUME_CITATIONS: [(&str, &[Row]); 4] = [
 
 /// #1227, #1492: each of the example's resume shapes names one version, each
 /// of its evidence members cites that version's recorded turns, and its
-/// limitation says the version is matched exactly.
+/// limitation says which other versions may rejoin: none unboxed, a later
+/// release of the major boxed.
 #[test]
 fn the_agy_examples_resume_shape_cites_the_version_it_names() {
     let files = evidence_files();
     let (_dir, adapters) = agy_example();
     let agy = adapters.adapter("agy").unwrap();
     let version = "1.5.20";
-    for (shape_name, citations) in [
-        ("stream-work-site", &AGY_RESUME_CITATIONS),
-        ("stream-work-site-boxed", &AGY_BOXED_RESUME_CITATIONS),
+    for (shape_name, citations, semver_compatible, versions) in [
+        (
+            "stream-work-site",
+            &AGY_RESUME_CITATIONS,
+            false,
+            "version is matched exactly to Antigravity CLI 1.5.20;",
+        ),
+        (
+            "stream-work-site-boxed",
+            &AGY_BOXED_RESUME_CITATIONS,
+            true,
+            "measured on Antigravity CLI 1.5.20; semver_compatible also admits a later 1.x",
+        ),
     ] {
         let shape = agy.resume.shape(shape_name).unwrap();
         assert_eq!(
@@ -654,6 +665,7 @@ fn the_agy_examples_resume_shape_cites_the_version_it_names() {
                 version: version.into(),
                 applies_to: version.into(),
                 wrapper_digest: None,
+                semver_compatible,
             },
             "{shape_name}"
         );
@@ -678,9 +690,8 @@ fn the_agy_examples_resume_shape_cites_the_version_it_names() {
                 "{shape_name} {member}"
             );
         }
-        let exact = format!("version is matched exactly to Antigravity CLI {version};");
         let naming: Vec<&String> = (shape.limitations.iter())
-            .filter(|limit| limit.starts_with(&exact))
+            .filter(|limit| limit.starts_with(versions))
             .collect();
         assert_eq!(naming.len(), 1, "{shape_name}: {:?}", shape.limitations);
     }

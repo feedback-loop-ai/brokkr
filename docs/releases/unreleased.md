@@ -93,6 +93,20 @@ Changes merged since v0.20.0 that the next release's notes carry.
 
 ## Changed
 
+- **A boxed seat keeps its session when Claude Code or Antigravity CLI
+  updates within its major version** (#1240). A returned work seat used to
+  start cold after every CLI update until the new release was measured. A
+  resume shape can now declare `"semver_compatible": true` in its `identity`,
+  and Claude's `boxed-workspace` (from 2.1.336) and the example `agy`
+  adapter's `stream-work-site-boxed` (from 1.5.20) do. The launch row's
+  `step_name` says when a rejoin ran on a version nobody measured. If a later
+  Claude Code release resumes with a tool or MCP server the box does not
+  allow, the driver stops it and the run parks; `brokkr runs operator retry`
+  then starts the seat cold. Older versions, other majors, prereleases and
+  `0.x` harnesses such as Codex still need the exact version, and so do both
+  adapters' unboxed shapes. If you keep your own copy of an adapter, add the
+  field to opt in ([which versions a shape
+  admits](../guides/provider-adapters.md#which-versions-a-shape-admits)).
 - **`brokkr stats costs` and `brokkr runs compare` print `not reported` for
   a figure nobody reported.** A seat's `cost_usd`, `input_tokens` and
   `output_tokens`, a run's `total_cost_usd` and the comparison's

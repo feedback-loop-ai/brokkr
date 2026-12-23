@@ -162,14 +162,14 @@ pub(super) fn qualify_launch(
             wrapper_digest: None,
             refusal: ctx.session.map(|_| *reason),
         },
-        ResumeGate::Enabled { applies_to } => {
+        ResumeGate::Enabled { pin } => {
             let Some(standing) = standing else {
                 return declined_unverified(ctx.session, None);
             };
             if let Some(raw) = legacy_wrapper_digest(ctx.input, standing) {
-                qualify_legacy(ctx, applies_to, raw, composite)
+                qualify_legacy(ctx, &pin.applies_to, raw, composite)
             } else {
-                qualify_native(ctx, standing, applies_to)
+                qualify_native(ctx, standing, &pin.applies_to)
             }
         }
     }

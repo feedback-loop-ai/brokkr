@@ -8,8 +8,8 @@
 use serde_json::{Map, Value};
 
 use super::{
-    bounded_reason, named, object, only_keys, resume_evidence, resume_identity, string,
-    string_array, LibraryError, ResumeEvidence, ResumeIdentity, ResumeShape, ResumeStatus,
+    bounded_reason, invalid, named, object, only_keys, resume_evidence, string, string_array,
+    LibraryError, ResumeEvidence, ResumeIdentity, ResumeShape, ResumeStatus,
 };
 
 /// One named shape, read whole.
@@ -30,7 +30,7 @@ pub(super) fn shape(value: &Value, what: &str) -> Result<ResumeShape, LibraryErr
         what,
     )?;
     let status = status(raw, what).map_err(refused)?;
-    let identity = resume_identity(raw, what)?;
+    let identity = identity(raw, what)?;
     let classes = string_array(raw, "classes", what)?;
     named(&classes, "classes", what)?;
     let boundaries = string_array(raw, "boundaries", what)?;
@@ -90,6 +90,74 @@ fn status<'a>(raw: &Map<String, Value>, what: &'a str) -> Result<ResumeStatus, R
         Some("supported") => Ok(ResumeStatus::Supported),
         _ => Err(ResumeRefusal::Status { what }),
     }
+}
+
+/// Exactly one of the two identity forms, and nothing between them.
+fn identity(raw: &Map<String, Value>, what: &str) -> Result<ResumeIdentity, LibraryError> {
+    let what = format!("{what} 'identity'");
+    let Some(identity) = raw.get("identity").and_then(Value::as_object) else {
+        return invalid(format!(
+            "{what} is required: either the measured form \
+             {{\"version\": ..., \"applies_to\": ...}} or the explicit \
+             {{\"unknown\": \"<measured reason>\"}}"
+        ));
+    };
+    if identity.contains_key("unknown") {
+        only_keys(identity, &["unknown"], &what)?;
+        let reason = string(identity, "unknown", &what)?;
+        bounded_reason(&reason, "unknown", &what)?;
+        return Ok(ResumeIdentity::Unknown { reason });
+    }
+    only_keys(
+        identity,
+        &[
+            "version",
+            "applies_to",
+            "wrapper_digest",
+            "semver_compatible",
+        ],
+        &what,
+    )?;
+    let wrapper_digest = match identity.get("wrapper_digest") {
+        None => None,
+        Some(_) => {
+            let digest = string(identity, "wrapper_digest", &what)?;
+            if !is_lower_hex_64(&digest) {
+                return invalid(format!(
+                    "{what} 'wrapper_digest' must be 64 lowercase hexadecimal characters — \
+                     the declared composite identity design D6 writes at enablement; \
+                     '{digest}' is not"
+                ));
+            }
+            Some(digest)
+        }
+    };
+    let semver_compatible = match identity.get("semver_compatible") {
+        None => false,
+        Some(Value::Bool(declared)) => *declared,
+        Some(_) => {
+            return Err(LibraryError::Invalid(format!(
+                "{what} 'semver_compatible' must be true or false"
+            )))
+        }
+    };
+    Ok(ResumeIdentity::Measured {
+        version: string(identity, "version", &what)?,
+        applies_to: string(identity, "applies_to", &what)?,
+        wrapper_digest,
+        semver_compatible,
+    })
+}
+
+/// Seat record v5's digest grammar: exactly 64 lowercase hexadecimal
+/// characters. Kept here rather than shared with the store so the loader
+/// refuses a malformed declaration by name at load, before any site
+/// compiles (design D6, 8.8's loader amendment).
+fn is_lower_hex_64(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// The measured limitations, each a bounded line; absent is none.

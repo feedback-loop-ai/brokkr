@@ -38,7 +38,7 @@ fn resume_gate_refuses_each_covering_member_alone() {
     let baseline = boxed_work_input();
     assert!(matches!(
         resume_gate(&baseline, SHAPE),
-        ResumeGate::Enabled { ref applies_to } if applies_to == "1.5.20"
+        ResumeGate::Enabled { ref pin } if pin.applies_to == "1.5.20"
     ));
 
     let mut wrong_class = baseline.clone();
@@ -75,6 +75,26 @@ fn resume_gate_refuses_each_covering_member_alone() {
             }
             ResumeGate::Enabled { .. } => panic!("{label}: must decline"),
         }
+    }
+}
+
+/// Only the literal `true` opens the semver range; anything else is exact.
+#[test]
+fn resume_gate_reads_the_declared_range_and_nothing_else_as_one() {
+    const SHAPE: &str = "stream-work-site-boxed";
+    for (declared, compatible) in [
+        (json!(true), true),
+        (json!(false), false),
+        (json!("true"), false),
+        (Value::Null, false),
+    ] {
+        let mut input = boxed_work_input();
+        input["resume_context"]["assessment"][SHAPE]["identity"]["semver_compatible"] =
+            declared.clone();
+        let ResumeGate::Enabled { pin } = resume_gate(&input, SHAPE) else {
+            panic!("{declared}: the shape is supported");
+        };
+        assert_eq!(pin.semver_compatible, compatible, "{declared}");
     }
 }
 

@@ -33,6 +33,9 @@ pub(crate) fn bounded_wire_line(text: &str, limit: usize) -> String {
         .collect()
 }
 
+/// The bound the seat-record contract sets on a checkpoint's `step_name`.
+pub(crate) const STEP_NAME_LIMIT: usize = 80;
+
 /// The token's own bound: a machine token is a short identifier.
 pub(super) const REFUSAL_TOKEN_LIMIT: usize = 80;
 

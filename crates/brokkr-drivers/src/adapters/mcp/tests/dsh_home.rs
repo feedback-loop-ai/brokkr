@@ -743,13 +743,11 @@ fn the_public_served_home_decision_is_the_one_a_launch_is_served_by() {
 /// every closed gate keeps its own reason.
 #[test]
 fn an_engine_home_closes_only_a_gate_its_rejoin_is_not_admitted_through() {
-    let open = || ResumeGate::Enabled {
-        applies_to: "0.1.5-rc.1".into(),
-    };
+    let open = || ResumeGate::exact("0.1.5-rc.1");
     let reason = |gate: ResumeGate| match gate {
         ResumeGate::Disabled(reason) => Some(reason),
-        ResumeGate::Enabled { applies_to } => {
-            assert_eq!(applies_to, "0.1.5-rc.1");
+        ResumeGate::Enabled { pin } => {
+            assert_eq!(pin.applies_to, "0.1.5-rc.1");
             None
         }
     };

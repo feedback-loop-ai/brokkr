@@ -1283,7 +1283,8 @@ fn the_qoder_example_declares_record_kinds_and_both_resume_shapes() {
                 crate::agents::ResumeIdentity::Measured {
                     version,
                     applies_to,
-                    wrapper_digest: None
+                    wrapper_digest: None,
+                    semver_compatible: false,
                 } if version == "1.2.1" && applies_to == "1.2.1"
             ),
             "{name}"

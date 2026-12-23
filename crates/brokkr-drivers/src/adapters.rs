@@ -64,6 +64,8 @@ mod reaper_tests;
 pub(crate) mod refusal;
 pub(crate) mod vibe;
 use refusal::masked_refusal;
+mod qualify;
+pub(crate) use qualify::qualify;
 mod result_artifact;
 mod result_record;
 pub(crate) use result_record::{insert_positive, insert_subset_positive, subset_admitted};
@@ -107,7 +109,7 @@ use crate::adapter_data::CLAUDE_SELECTORS_BARE;
 pub use crate::adapter_data::{
     split_route, AdapterKind, HandsNotice, StrictCause, ACCESS, AGY_REJOIN_STANDINGS,
 };
-use crate::adapter_data::{tool_identifier, ServingShape};
+use crate::adapter_data::{tool_identifier, ServingShape, UnmeasuredResume};
 pub use crate::drivers::claude::{claude_command, lanetally_command};
 #[cfg(test)]
 use crate::drivers::claude::{
@@ -818,6 +820,9 @@ pub(crate) struct LaunchPlan {
     /// checkpoint (decision 0035 addendum 2026-09-11); the harnesses
     /// whose rows take it from the fold leave this `None`.
     pub(crate) effort: Option<String>,
+    /// The versions this rejoin stands on where semver admits it and no
+    /// measurement does; `None` for a measured version or a cold launch.
+    pub(crate) unmeasured: Option<UnmeasuredResume>,
 }
 
 impl LaunchPlan {
@@ -841,6 +846,7 @@ impl LaunchPlan {
             persistent: true,
             confirms_from_locator: true,
             effort: None,
+            unmeasured: None,
         }
     }
 }
@@ -1080,6 +1086,13 @@ impl LaunchHold {
                 row.insert("transcript".into(), address.clone());
             }
         }
+        // Only a rejoin stands on a version, and the operator can tell one
+        // that stands on semver alone from the row itself (decision 0056
+        // addendum of 2026-12-23).
+        if let Some(versions) = self.plan.unmeasured.as_ref().filter(|_| resumed) {
+            let note = refusal::bounded_wire_line(&versions.to_string(), refusal::STEP_NAME_LIMIT);
+            row.insert("step_name".into(), Value::String(note));
+        }
         // A refusal reason names a declined OFFER, so it appears exactly
         // beside the cold launch that decline produced. No offer, no
         // reason; a resumed launch, no reason.
@@ -1099,6 +1112,15 @@ impl LaunchHold {
         let emitted =
             self.build_launch_row(resumed, self.confirmed.as_ref(), self.address.as_ref());
         emit(&emitted);
+    }
+
+    /// Retract the root this launch was offered, so no later attempt is
+    /// offered it again. The rejoin stopped before it could be trusted, so
+    /// the retraction is its only record.
+    pub(crate) fn retract_offer(&self, emit: &mut dyn FnMut(&Emitted)) {
+        if let (Some(id), Some(version)) = (self.rejoining(), self.harness_version()) {
+            emit(&RootSession::new(self.plan.kind, id.into(), version.into(), true).retract());
+        }
     }
 
     /// Retract a published root using the existing non-persistent root record.
@@ -1133,65 +1155,6 @@ impl LaunchHold {
             // unconfirmed is the fail-closed reading if that ever changes.
             Some(Confirmation::Fresh) | None => LaunchTerminal::Unconfirmed,
         }
-    }
-}
-
-/// What this invocation observed about its own harness, and whether
-/// that observation lets it rejoin.
-pub(crate) struct Qualification {
-    /// The version actually observed, recorded on a confirmed root so a
-    /// later invocation has something to compare against. Absent where
-    /// no probe ran or the probe answered nothing readable.
-    pub(crate) observed: Option<String>,
-    /// The bounded reason resume is off for this invocation, or `None`
-    /// when it is on.
-    pub(crate) refusal: Option<&'static str>,
-}
-
-/// Qualify one invocation against its assessment and the installed CLI.
-///
-/// The probe runs only where the gate is already open, which is what
-/// keeps an unmeasured shape's cold invocation spawning exactly what it
-/// spawned before this ruling. A version that is missing, unreadable or
-/// different from the one the assessment was measured against disables
-/// resume; so does a version different from the one the ORIGINATING root
-/// was opened under, because a session opened by another CLI is not a
-/// session this one measured (proposed decision 0056 ruling 5).
-/// Whether an observed harness version matches both the assessment's
-/// `applies_to` version and any originating root's recorded version
-/// (proposed decision 0056 ruling 5).
-fn version_qualifies(observed: &str, applies_to: &str, originating: Option<&str>) -> bool {
-    observed == applies_to && originating.is_none_or(|opened_under| opened_under == observed)
-}
-
-pub(crate) fn qualify(
-    gate: &ResumeGate,
-    probe: &[String],
-    originating: Option<&str>,
-    (workdir, bindings): (&str, &[secret::BoundSecret]),
-) -> Qualification {
-    let applies_to = match gate {
-        ResumeGate::Disabled(reason) => {
-            return Qualification {
-                observed: None,
-                refusal: Some(reason),
-            }
-        }
-        ResumeGate::Enabled { applies_to } => applies_to,
-    };
-    let probe_dir = probe
-        .first()
-        .map_or(workdir, |bin| spawn::planning_probe_workdir(bin, workdir));
-    let Some(observed) = spawn::observed_version_in(probe, probe_dir, &[], bindings) else {
-        return Qualification {
-            observed: None,
-            refusal: Some("unverified-harness"),
-        };
-    };
-    let drifted = !version_qualifies(&observed, applies_to, originating);
-    Qualification {
-        observed: Some(observed),
-        refusal: drifted.then_some("unverified-harness"),
     }
 }
 
@@ -2697,6 +2660,7 @@ impl DshLaunch {
             // (proposed decision 0056 ruling 3). The invocation drives
             // `LaunchHold::confirm` itself on that event.
             confirms_from_locator: false,
+            unmeasured: None,
         }
     }
 }

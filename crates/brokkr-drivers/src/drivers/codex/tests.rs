@@ -241,6 +241,7 @@ fn codex_driver_mismatched_rejoin_fails_closed_on_prior_usage_baseline() {
         persistent: true,
         confirms_from_locator: true,
         effort: None,
+        unmeasured: None,
     };
     let mut hold = LaunchHold::new("codex", plan);
     let mut probe = crate::adapters::probe::ProbeAnswer::new(false);

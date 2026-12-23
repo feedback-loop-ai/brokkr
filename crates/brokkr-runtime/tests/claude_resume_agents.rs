@@ -14,9 +14,19 @@ fn shipped_claude_adapter_declares_qualified_resume_shapes() {
     let adapters = Adapters::load(&adapters_dir).expect("shipped adapters load");
     let claude = adapters.adapter("claude").expect("claude adapter");
 
-    for (name, expected_boundaries, expected_hands) in [
-        ("boxed-workspace", vec!["namespace".to_string()], "boxed"),
-        ("work-site", vec!["not applicable".to_string()], "none"),
+    for (name, expected_boundaries, expected_hands, semver_compatible) in [
+        (
+            "boxed-workspace",
+            vec!["namespace".to_string()],
+            "boxed",
+            true,
+        ),
+        (
+            "work-site",
+            vec!["not applicable".to_string()],
+            "none",
+            false,
+        ),
     ] {
         let entry = claude
             .resume
@@ -29,6 +39,7 @@ fn shipped_claude_adapter_declares_qualified_resume_shapes() {
                 version: "2.1.336".into(),
                 applies_to: "2.1.336".into(),
                 wrapper_digest: None,
+                semver_compatible,
             },
             "{name}"
         );

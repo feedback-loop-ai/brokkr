@@ -122,6 +122,10 @@ pub brokkr_protocol::adapter_data::ResumeBoundary::NoHands
 impl brokkr_protocol::adapter_data::ResumeBoundary
 pub fn brokkr_protocol::adapter_data::ResumeBoundary::from_recorded(&str) -> core::option::Option<Self>
 pub const fn brokkr_protocol::adapter_data::ResumeBoundary::word(self) -> &'static str
+pub enum brokkr_protocol::adapter_data::ResumeVersion
+pub brokkr_protocol::adapter_data::ResumeVersion::Compatible(brokkr_protocol::adapter_data::UnmeasuredResume)
+pub brokkr_protocol::adapter_data::ResumeVersion::Measured
+pub brokkr_protocol::adapter_data::ResumeVersion::Unverified
 pub enum brokkr_protocol::adapter_data::RouteCredentialDelivery
 pub brokkr_protocol::adapter_data::RouteCredentialDelivery::DeclaredNotDelivered(brokkr_protocol::adapter_data::NotDeliveredReason)
 pub brokkr_protocol::adapter_data::RouteCredentialDelivery::Delivered
@@ -196,6 +200,14 @@ impl brokkr_protocol::adapter_data::ObservedVersionReader
 pub fn brokkr_protocol::adapter_data::ObservedVersionReader::finish(self) -> core::option::Option<alloc::string::String>
 pub fn brokkr_protocol::adapter_data::ObservedVersionReader::new() -> Self
 pub fn brokkr_protocol::adapter_data::ObservedVersionReader::push(&mut self, &[u8])
+pub struct brokkr_protocol::adapter_data::ResumePin
+pub brokkr_protocol::adapter_data::ResumePin::applies_to: alloc::string::String
+pub brokkr_protocol::adapter_data::ResumePin::semver_compatible: bool
+impl brokkr_protocol::adapter_data::ResumePin
+pub fn brokkr_protocol::adapter_data::ResumePin::judge(&self, &str, core::option::Option<&str>) -> brokkr_protocol::adapter_data::ResumeVersion
+pub struct brokkr_protocol::adapter_data::UnmeasuredResume
+impl core::fmt::Display for brokkr_protocol::adapter_data::UnmeasuredResume
+pub fn brokkr_protocol::adapter_data::UnmeasuredResume::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub const brokkr_protocol::adapter_data::ACCESS: &str
 pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
 pub const brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS: &str

@@ -3709,6 +3709,7 @@ fn the_launch_hold_bounds_its_facts_and_publishes_exactly_once() {
         persistent: true,
         confirms_from_locator: true,
         effort: None,
+        unmeasured: None,
     };
     let confirm = |hold: &mut LaunchHold, id: &str, rows: &mut Vec<Value>| {
         hold.confirm(&Ident::from_offered(id), id, &mut |row| {
@@ -3849,9 +3850,7 @@ fn qualify_refuses_an_originating_version_drift() {
         "#!/bin/sh\nprintf '0.153.4\\n'\n",
     );
     let probe = vec![shim.to_string_lossy().into_owned()];
-    let gate = ResumeGate::Enabled {
-        applies_to: "0.153.4".to_string(),
-    };
+    let gate = ResumeGate::exact("0.153.4");
 
     // The version probe can fail transiently under load; retry without
     // changing what is asserted.
@@ -3910,9 +3909,7 @@ fn qualify_refuses_a_current_version_stale_origin() {
         "#!/bin/sh\nprintf '0.154.0\\n'\n",
     );
     let current_probe = vec![current_shim.to_string_lossy().into_owned()];
-    let current_gate = ResumeGate::Enabled {
-        applies_to: "0.154.0".to_string(),
-    };
+    let current_gate = ResumeGate::exact("0.154.0");
     let mut current_same = qualify(&current_gate, &current_probe, Some("0.154.0"), ("", &[]));
     for _ in 0..7 {
         if current_same.observed.is_some() {

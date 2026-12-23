@@ -254,6 +254,7 @@ fn hold(stream: &Stream, kind: &'static str, offer: Option<&str>) -> LaunchHold 
             persistent: true,
             confirms_from_locator: true,
             effort: None,
+            unmeasured: None,
         },
     )
 }

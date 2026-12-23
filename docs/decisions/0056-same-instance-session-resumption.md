@@ -887,3 +887,68 @@ without modifying earlier rulings or removing legacy history:
   unsupported` (its `workspace-write` sandbox reads `0600`
   `.forge/secrets.env`). Post-build live `brokkr run` corroboration remains
   pending.
+
+## Addendum — 2026-12-23, a resume shape may admit later releases of its major version (`#1240`)
+
+Addendum status: proposed
+
+Ruling 5 compares the installed CLI and the offered root's opening version with
+the pinned assessment for equality. A CLI that updates itself therefore turns
+every returned seat cold until somebody measures the new release, while a cold
+launch on the same release goes ahead: decision 0149 lets a same-major version
+launch. The operator ruled that a return may stand on the same promise.
+
+The commission of `#1240` states the evidence, taken live on 2026-12-22 on
+Linux with Brokkr 0.20.0 in the `namespace` box. A seat on Claude Code 2.1.356
+(measured on 2.1.336) and one on Antigravity CLI 1.6.2 (measured on 1.5.20)
+each resumed boxed, held `mcp__brokkr__workspace` alone from the server
+`brokkr` alone, were denied their native tools, and reported exact accounting
+deltas. No record of those turns is under `docs/evidence/` yet, so the shapes'
+measured versions do not move.
+
+This amends the version comparison of ruling 5 and nothing else of it:
+
+1. **A shape opts in.** `identity.semver_compatible: true` beside `version` and
+   `applies_to` declares the range. Absent or `false`, the comparison stays
+   equality. The loader refuses any value that is not a boolean.
+2. **The range.** A version is admitted if it equals `applies_to`, or if both
+   are plain `major.minor.patch` releases of the same major version, that major
+   is 1 or above, and the version is not older than `applies_to`. The rule is
+   asked of the installed version and of the version the root was opened under,
+   and both must pass.
+3. **What stays exact.** Semver promises nothing for major `0` or for a
+   prerelease, so a shape pinned to either (Codex `0.166.0`, DSH `0.2.2-rc.5`)
+   is matched exactly even if it declares the range. An older release, another
+   major version, a version with a prerelease or build suffix and one that does
+   not parse are declined with `unverified-harness`. So is a root whose opening
+   version the offer does not name, unless the installed CLI is the measured
+   version.
+4. **One rule.** `brokkr_protocol::adapter_data::ResumePin` holds it. The shared
+   driver qualifier and the `agy` planner both ask it (decision 0071 ruling 5).
+5. **The journal says so.** A rejoin on versions that were not both measured
+   carries `step_name` on its `harness-started` row, for example
+   `unmeasured harness 2.1.356 (measured 2.1.336, root 2.1.336)`. The field is
+   in `seat-record/v10` already, bounded at 80 characters, so no contract
+   changes. A rejoin on the measured version carries no note.
+6. **Claude shows its restrictions before its first turn.** The driver re-passes
+   the box's flags, and nothing promises that a later release still applies them
+   beside `--resume`. On a boxed rejoin that stands on this addendum, every
+   `system/init` must list the MCP server `brokkr` and no other, and no tool but
+   the engine's and those the launch named in `--tools`. A turn that begins
+   before such an init counts as drift too. On drift the driver stops the
+   process, journals the root as not persistent and sends no result, so the run
+   parks as it does for any stopped command (decision 0006, addendum of
+   2026-10-11). The operator's retry finds no root to offer and starts cold. The
+   driver spends no cold replacement within the attempt (ruling 8).
+7. **Which shapes declare it.** Claude's `boxed-workspace` and the `agy`
+   example's `stream-work-site-boxed`: the two the evidence covers. Both
+   adapters' unboxed shapes stay exact. So do Qoder, Vibe, Pi and OpenCode,
+   whose kept-root rejoins keep their own exact comparison whatever a shape
+   declares.
+
+**The known gap for `agy`.** Antigravity CLI 1.5.25 lets a tool call through
+when the driver's `PreToolUse` hook crashes, where 1.5.13 stopped it
+(`docs/evidence/adapters/agy-cli-1-5.md`, Fifteenth measurement). That was the
+reason to hold the shape at 1.5.20. The operator's ruling lifts the hold; it
+does not close the gap, which a cold boxed launch on the same release has as
+well.

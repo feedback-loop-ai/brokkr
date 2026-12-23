@@ -1874,11 +1874,13 @@ script; alternate `brokkr driver` spellings like `driver -- agy` no longer run
 the `agy` driver and are refused before launch,
 [#1481](https://github.com/feedback-loop-ai/brokkr/issues/1481)) can be
 offered a session, which the driver declines cold with `resume_refusal:
-"restrictions-unavailable"`. Version matching stays exact per shape: when
-another `agy` version is installed (including after a self-update), the
-driver's gate declines that shape cold with `resume_refusal:
-"unverified-harness"` until the new version is measured and the shape is
-updated. A declined offer records `resume_refusal` on its `harness-started`
+"restrictions-unavailable"`. Versions are matched per shape. The unboxed
+shape takes exactly `1.5.20`: when another `agy` version is installed
+(including after a self-update), the driver's gate declines it cold with
+`resume_refusal: "unverified-harness"` until the new version is measured and
+the shape is updated. The boxed shape declares `semver_compatible`, so it
+also rejoins on a later 1.x release, and the launch row's `step_name` names
+the versions ([what the range admits](#which-versions-a-shape-admits)). A declined offer records `resume_refusal` on its `harness-started`
 checkpoint when the cold turn is not refused before work; a cold turn refused
 before work (for instance when cold `init` names a substitute model) emits no
 `harness-started` checkpoint. `agy-conversation`
@@ -2272,8 +2274,15 @@ supported `namespace` standing.
 Other restriction failures include unsealed input, an unlisted standing, a
 cross-standing borrow, or a standing-to-hands mismatch. The driver reports
 `unsupported-resume` when the assessment or paired shape is absent or
-unmeasured, and `unverified-harness` when the installed version does not match
-`2.1.336`.
+unmeasured, and `unverified-harness` when a version does not qualify: `work-site` takes
+exactly `2.1.336`, and `boxed-workspace` also takes a later 2.x release
+([what the range admits](#which-versions-a-shape-admits)).
+
+On such a later release the driver also reads what the resumed session
+says it holds. If `system/init` lists an MCP server beside `brokkr` or a tool
+the launch did not name, or a turn begins before any init, the driver stops
+Claude, retracts the session and sends no result. The run parks, the reason
+is on stderr, and `brokkr runs operator retry` starts the seat cold.
 
 Qualifying another Claude CLI version or an omitted boundary (`seatbelt`,
 `container`) requires live host qualification against the installed `claude`
@@ -2780,7 +2789,7 @@ declaration's `resume` key:
 | Field | Meaning |
 |---|---|
 | `status` | `unmeasured`, `unsupported` or `supported`. Only `supported` ever enables a rejoin. |
-| `identity` | Either `{"version": …, "applies_to": …}` — what was measured, and the installed version it is claimed to apply to — or `{"unknown": "<reason>"}`. Only a measured identity can support enablement. |
+| `identity` | Either `{"version": …, "applies_to": …}` — what was measured, and the installed version it is claimed to apply to — or `{"unknown": "<reason>"}`. Only a measured identity can support enablement. `"semver_compatible": true` beside them also admits later releases of the same major version ([below](#which-versions-a-shape-admits)). |
 | `classes`, `boundaries`, `hands` | The site facts the measurement covers. A shape measured under another boundary or hands mode is not measured *here*. |
 | `evidence` | Four independent references: `interface`, `restrictions`, `root`, `accounting`. A `supported` entry names all four. |
 | `reason`, `limitations` | Bounded prose. Required of every `unsupported` entry. |
@@ -2807,8 +2816,8 @@ A measurement also expires with its version — for a shape Brokkr has not
 shipped. Each invocation of an enabled shape probes its executable's
 version once, through that harness's measured version interface, and
 compares it with the pinned assessment *and* with the version the offered
-root was opened under. A missing, unreadable or changed identity disables
-that new rejoin with `unverified-harness`. A rejoin main already performs
+root was opened under. A missing or unreadable identity, or one the shape
+does not admit, disables that new rejoin with `unverified-harness`. A rejoin main already performs
 is preserved instead: the operator's 2026-09-15 ruling, “keep decision
 0030's rejoin live, do not regress codex,” held Codex's `work-site`
 rejoin live through its 0.148.0 -> 0.154.0 reconciliation, and the
@@ -2818,6 +2827,29 @@ advances `work-site` and enables `boxed-workspace` on **codex-cli 0.166.0**
 boundary, hands, confinement, and cumulative-delta accounting check still
 binding.
 
+### Which versions a shape admits
+
+Without `semver_compatible`, exactly
+`applies_to`. With `"semver_compatible": true`, also every later release of
+the same major version:
+
+| Installed, or the version the root was opened under | `applies_to: "2.1.336"` with `semver_compatible` |
+|---|---|
+| `2.1.336`, `2.1.356`, `2.2.0` | admitted |
+| `2.1.335`, `3.0.0` | `unverified-harness` |
+| `2.2.0-rc.1`, `2.2.0+build`, unreadable | `unverified-harness` |
+
+Both versions must be admitted. A `0.x` or prerelease `applies_to` is always
+matched exactly, whatever the shape declares, because semver promises
+nothing there. Only the Claude, Codex and Antigravity CLI drivers read the
+field; DSH, Qoder, Vibe, Pi and OpenCode match exactly.
+
+A rejoin on a version nobody measured says so in the journal: its
+`harness-started` row carries `step_name`, for example
+`unmeasured harness 2.1.356 (measured 2.1.336, root 2.1.336)`. Declare the
+field only where you have seen a later release keep the seat's restrictions
+on a resume. It is a promise by the harness's maker, not a measurement.
+
 ### What the adapters declare
 
 Only `exec` and `grok` and `muse` declare no `resume` receipt.
@@ -2826,7 +2858,7 @@ Only `exec` and `grok` and `muse` declare no `resume` receipt.
 |---|---|---|---|
 | `codex` | `work-site` | `supported` | Qualified on **codex-cli 0.166.0** on Linux (with **0.174.0** also measured beside it; `0.174.0` switches to `approval_policy=on-request` with a non-fatal stderr warning advising `--config 'approval_policy="never"'`, whereas `0.166.0` preserves `approval_policy=never` with zero stderr warnings — [`docs/evidence/adapters/codex-resume-0-166.md`](../evidence/adapters/codex-resume-0-166.md)). Scoped to `boundaries: ["harness", "not applicable"]` with `hands: "none"`, re-imposing the store-denying `permissions.brokkr` profile (with U8i's `.forge=write` move-pin on `workspace-write`), `-c model_reasoning_effort`, `--ignore-user-config --disable apps --disable plugins`, and `-c web_search="disabled"` (all four MCP/confinement axes and resumed `web_search="disabled"` live-measured). Because `codex exec resume --json` emits session-cumulative `turn.completed.usage` on `0.166.0` and `0.174.0`, the driver snapshots the pre-resume rollout's last `token_count` `total_token_usage` before spawn and journals strict `u64` incremental deltas (failing closed on missing, duplicate, symlinked, malformed, or regressing data). Observed identity must still equal the declared applicability **0.166.0** and the root's opening version; `--ephemeral` and `--output-schema` remain unqualified on resume, and macOS remains unmeasured. |
 | `codex` | `boxed-workspace` | `supported` | Qualified on **codex-cli 0.166.0** on Linux (`bubblewrap 0.11.1`, with **0.174.0** also measured beside it with the same `approval_policy=on-request` stderr caveat while `default_tools_approval_mode="approve"` continues to auto-approve `mcp__brokkr__workspace`; [`docs/evidence/adapters/codex-resume-0-166.md`](../evidence/adapters/codex-resume-0-166.md)). Scoped strictly to `boundaries: ["namespace"]` with `hands: "boxed"`: requires sealed serving inputs, sealed `namespace` boxed hands, the `read-only` sandbox class, and verified engine-origin `Origin::Hands` provenance for the three `mcp_servers.brokkr.*` `-c` pairs (`codex_resume_blocker` stays unchanged for all non-hands tokens, and `check_final` / `serving_command` rebuilds the exact boxed `exec resume` command). All four MCP/confinement axes (`ambient`, `native_write`, `store_read`, `process_read`) and resumed `-c web_search="disabled"` are live-measured; macOS and `--ephemeral` / `--output-schema` remain unmeasured, and a separate live post-build `brokkr run` boxed check is owed to corroborate the driver wiring end to end. |
-| `claude` | `boxed-workspace` | `supported` | Measured for boxed Linux work seats (`classes: ["work"]`, `boundaries: ["namespace"]`, `hands: "boxed"`, `bwrap` 0.11.1) on Claude Code **2.1.336** ([`claude-resume-2-1-336.md`](../evidence/adapters/claude-resume-2-1-336.md)): `c-box-01-cold` and `c-box-02-rejoin` re-passed identical cold argv (`--tools "" --strict-mcp-config --mcp-config hands --allowedTools mcp__brokkr__workspace --disallowedTools WebFetch,WebSearch`) plus `--resume <id>`, kept one root (`fce22f21-0d19-4a80-8e74-5cc05987a17a`) and one JSONL, recalled nonce `482917`, listed `mcp__brokkr__workspace` alone, preserved box confinement (`proc: 4`, `pid1: bwrap`, store/journal denied, host outside-worktree canary untouched), and reconciled incremental USD deltas. Exact version match to `2.1.336` (any other version declines cold with `unverified-harness`). `container` (built per decision 0142) and unbuilt macOS `seatbelt` remain unmeasured and omitted from `boundaries`: boxed `seatbelt` runs are refused with `EngineError::UnbuiltBoundary` before launch. A fresh, unoffered visit that reaches the driver on an omitted boundary retains no root and launches cold with no offer or `resume_refusal`. The driver declines an offered kept root and launches cold with `resume_refusal: "restrictions-unavailable"` on an omitted boundary or when a restriction prerequisite is missing, such as the MCP isolation row on a supported `namespace` standing. `c-pos-control` ran bare `2.1.336 -p` without `--strict-mcp-config` and proved user-scope `ambient_user` only (with `claude.ai Claude Docs` listed as `pending`, not connected); project-level MCP file exclusion was observed without a project-scope positive control, plugin MCP servers were neither planted nor measured, and `/etc/claude-code/managed-mcp.json` was not re-planted on rejoin. |
+| `claude` | `boxed-workspace` | `supported` | Measured for boxed Linux work seats (`classes: ["work"]`, `boundaries: ["namespace"]`, `hands: "boxed"`, `bwrap` 0.11.1) on Claude Code **2.1.336** ([`claude-resume-2-1-336.md`](../evidence/adapters/claude-resume-2-1-336.md)): `c-box-01-cold` and `c-box-02-rejoin` re-passed identical cold argv (`--tools "" --strict-mcp-config --mcp-config hands --allowedTools mcp__brokkr__workspace --disallowedTools WebFetch,WebSearch`) plus `--resume <id>`, kept one root (`fce22f21-0d19-4a80-8e74-5cc05987a17a`) and one JSONL, recalled nonce `482917`, listed `mcp__brokkr__workspace` alone, preserved box confinement (`proc: 4`, `pid1: bwrap`, store/journal denied, host outside-worktree canary untouched), and reconciled incremental USD deltas. Declares `semver_compatible`: a later 2.x release rejoins too, held to its `system/init` before the first turn; an older version or another major declines cold with `unverified-harness`. `container` (built per decision 0142) and unbuilt macOS `seatbelt` remain unmeasured and omitted from `boundaries`: boxed `seatbelt` runs are refused with `EngineError::UnbuiltBoundary` before launch. A fresh, unoffered visit that reaches the driver on an omitted boundary retains no root and launches cold with no offer or `resume_refusal`. The driver declines an offered kept root and launches cold with `resume_refusal: "restrictions-unavailable"` on an omitted boundary or when a restriction prerequisite is missing, such as the MCP isolation row on a supported `namespace` standing. `c-pos-control` ran bare `2.1.336 -p` without `--strict-mcp-config` and proved user-scope `ambient_user` only (with `claude.ai Claude Docs` listed as `pending`, not connected); project-level MCP file exclusion was observed without a project-scope positive control, plugin MCP servers were neither planted nor measured, and `/etc/claude-code/managed-mcp.json` was not re-planted on rejoin. |
 | `claude` | `work-site` | `supported` | Measured for unboxed Linux work seats (`classes: ["work"]`, `boundaries: ["not applicable"]`, `hands: "none"`) on Claude Code **2.1.336** ([`claude-resume-2-1-336.md`](../evidence/adapters/claude-resume-2-1-336.md)): `c-ws-01-cold` and `c-ws-02-rejoin` re-passed identical cold argv (`--permission-mode acceptEdits --allowedTools Bash(git:*),Bash(mkdir:*) --disallowedTools WebFetch,WebSearch --strict-mcp-config --mcp-config '{"mcpServers":{}}'`) plus `--resume <id>`, kept one root (`dc66e40a-c0e2-4e2a-bd20-cb2584393f91`) and one JSONL, recalled nonce `482917`, kept `system/init.mcp_servers = []` and excluded `WebFetch`/`WebSearch` (`c-restrict-control` proved bare `--resume` restores both while re-passing flags strips them and denies `python3`), and reconciled incremental USD deltas. Exact version match to `2.1.336`. Unboxed seats carry no Brokkr hands box (`native_write` and `process_read` unmeasured, `store_read` unsupported), `--permission-mode acceptEdits` auto-approves simple read-only commands and in-cwd `touch` outside `--allowedTools`, `c-pos-control` ran bare `2.1.336 -p` without `--strict-mcp-config` and proved user-scope `ambient_user` only (project-level MCP file exclusion was observed without a project-scope positive control; plugin MCP servers were neither planted nor measured), and `/etc/claude-code/managed-mcp.json` was not re-planted on rejoin. |
 | `dsh` | `headless-boxed` | `supported` (Linux, **0.2.2-rc.5**) | Native `dsh 0.2.2-rc.5` `--json --session-id <id> --approval-policy never` over a fresh empty engine-only `DSH_HOME` per visit, with 102-row `--dump-config` composition (`tool-agent-team`, `tool-executor-ptc`, and 10 native tool rows disabled; `mcp__brokkr__workspace` active inside `bwrap 0.11.1`) and post-run `startup_gate` on cold and warm launches (`docs/evidence/adapters/dsh-resume-0-2-2.md`). Requires the explicit `deepseek-official/deepseek-flash` pin on the built-in route and a sealed namespace. |
 | `dsh` | `headless-work` | `supported` (Linux, **0.2.2-rc.5**) | Native `dsh 0.2.2-rc.5` `--json --session-id <id> --approval-policy never` over a fresh empty engine-only `DSH_HOME` per visit without overriding inherited `DSH_PERMISSION_MODE` (decision 0054 ruling 2), folding `session.v4.jsonl` strictly past `first_seq` (`docs/evidence/adapters/dsh-resume-0-2-2.md`). Also admits `dashscope/qwen4-max` with the byte-identical measured overlay. `store_read` remains `unsupported` (`work_store: read`). The obsolete `0.1.5-rc.1` `extensions/dsh/plugin-cli-session/` route is preserved only when `identity.wrapper_digest` is declared. |
@@ -2840,20 +2872,21 @@ Only `exec` and `grok` and `muse` declare no `resume` receipt.
 | `vibe` (example) | `vibe-work-site` | `supported` (unboxed, **3.2.7**) | The driver rejoins the exact engine-chosen UUID with `--resume` in the kept private VIBE_HOME. OIDC-backed seats are boxed-only; boxed rejoin and macOS are unmeasured and refused. |
 | `pi` (example) | `print-work-site` | `supported` (unboxed, **1.9.0**) | The driver rejoins the exact retained session file and checks the ID, creation timestamp and working directory. Rejoin under the boxed shape is unmeasured and refused. |
 | `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.20** on Linux (eleventh measurement `l4-01`, `l4-02`, `l4-11` and `l4-12`, with seventh and ninth measurements; the tenth, `l3-01` through `l3-06`, was taken on 1.5.19): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. Paired with `("not applicable", "none")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6); exact version match per shape, so another `agy` version declines cold with `unverified-harness`. |
-| `agy` (example) | `stream-work-site-boxed` | `supported` | Measured for boxed work seats (`class: "work"`, `boundary: "namespace"`, `hands: "boxed"`) on Antigravity CLI **1.5.20** on Linux with no network and no binds (twelfth measurement `l4-03` to `l4-10`, `l4-13` and `l4-14`; the standing does not read network or binds — the box's reach is the engine's and is rebuilt on every visit from the site — while a boxed rejoin with network or binds is not measured): `brokkr driver agy` rejoins with `--conversation <id>`, same `--settings` (`mcp(brokkr/workspace)` alone, no `--mode`), fresh HOME naming only `brokkr`, same `agy-conversation` root confirmation, and gate and box enforcement (`l4-14`), beside the `l4-09`/`l4-10` cold control. Paired with `("namespace", "boxed")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6): no third standing is offered or rejoined, another shape name buys nothing, and exact version match holds per shape. |
+| `agy` (example) | `stream-work-site-boxed` | `supported` | Measured for boxed work seats (`class: "work"`, `boundary: "namespace"`, `hands: "boxed"`) on Antigravity CLI **1.5.20** on Linux with no network and no binds (twelfth measurement `l4-03` to `l4-10`, `l4-13` and `l4-14`; the standing does not read network or binds — the box's reach is the engine's and is rebuilt on every visit from the site — while a boxed rejoin with network or binds is not measured): `brokkr driver agy` rejoins with `--conversation <id>`, same `--settings` (`mcp(brokkr/workspace)` alone, no `--mode`), fresh HOME naming only `brokkr`, same `agy-conversation` root confirmation, and gate and box enforcement (`l4-14`), beside the `l4-09`/`l4-10` cold control. Paired with `("namespace", "boxed")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6): no third standing is offered or rejoined, another shape name buys nothing. Declares `semver_compatible`: a later 1.x release rejoins too, and an older version or another major declines cold with `unverified-harness`. |
 
 So today the remaining unmeasured shipped shape (`lanetally`'s
 `wrapper-work-site`) spawns cold **and says so** (recording `launch: "cold"`,
 with `resume_refusal` recorded when an offered retry is declined and omitted
 on a cold visit that carried no offer), while Codex's `work-site` and
 `boxed-workspace` shapes rejoin on 0.166.0, Claude's `boxed-workspace` (Linux
-`namespace`) and `work-site` shapes rejoin on 2.1.336, DSH's `headless-boxed`
+`namespace`) and `work-site` shapes rejoin on 2.1.336 (the boxed one on later
+2.x releases too), DSH's `headless-boxed`
 and `headless-work` shapes rejoin on 0.2.2-rc.5 (non-Linux hosts,
 cross-standing offers and unlisted routes decline cold with
 `resume_refusal: "restrictions-unavailable"`, and an absent or different model
 pin on an admitted route or an unverified overlay declines with
 `unverified-harness`), and Antigravity CLI's example unboxed and boxed work
-seats rejoin on 1.5.20. That is the part of issue #226 that no measurement was
+seats rejoin on 1.5.20 (the boxed one on later 1.x releases too). That is the part of issue #226 that no measurement was
 waiting on: before this, claude and dsh reported no `launch` field at all, and
 an operator could not tell a warm retry from a cold one.
 
