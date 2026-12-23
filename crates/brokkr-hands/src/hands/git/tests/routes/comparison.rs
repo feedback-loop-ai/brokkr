@@ -160,7 +160,7 @@ fn a_closed_location_refuses_any_other_kind_and_a_searchable_directory() {
     symlink(&readable, &own).unwrap();
     assert_changed(&pins, &own);
     std::fs::remove_file(&own).unwrap();
-    rustix::fs::mkfifoat(rustix::fs::CWD, &own, rustix::fs::Mode::empty()).unwrap();
+    crate::hands::git::corpus::fifo(&own, 0o000);
     assert_changed(&pins, &own);
     std::fs::remove_file(&own).unwrap();
     std::fs::create_dir(&own).unwrap();

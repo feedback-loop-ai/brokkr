@@ -191,7 +191,7 @@ Verbatim. They bind the spec, the build and the review.
 - 2026-12-15: "lock down .git: close the class at the boundary, not one file at a time".
 - 2026-12-18, the threat model: "A seat without a boundary is already the operator: for it, .git direction findings are defence in depth (Medium at most), and a security hold needs a boxed (namespace/container) reach."
 - 2026-12-18: "try to get it through end-to-end".
-- 2026-12-18, on commissions: "you should NEVER write specs, the comission is a discussion, intent, that should go through a spec round!!!"
+- 2026-12-18, on commissions: "you should NEVER write specs, the commission is a discussion, intent, that should go through a spec round!!!"
 - 2026-12-19, ruling 1, on the open question: "Refuse that layout": "Typed refusal to arm when Git names a worktree inside the operated worktree that it doesn't enter, so the class closes by refusing the layout."
 - 2026-12-19, ruling 2: "Yes, refuse by default": "Turns 'close the class' into: support the named ordinary layouts, refuse anything else that routes Git's direction through seat-writable paths. Stops the one-corner-at-a-time growth." The commission applies it to the whole specification.
 - Standing rule: refusals keep the canonical path.

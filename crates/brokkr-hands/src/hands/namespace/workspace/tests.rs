@@ -1679,7 +1679,7 @@ fn alternates_comments_are_skipped_and_a_fifo_refuses_without_blocking() {
 
     let alternates = objects.join("info/alternates");
     std::fs::remove_file(&alternates).unwrap();
-    rustix::fs::mkfifoat(rustix::fs::CWD, &alternates, rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::corpus::fifo(&alternates, 0o400);
     let (send, receive) = std::sync::mpsc::channel();
     let (root, repo, git_dir) = (root.clone(), repo.clone(), git_dir.clone());
     std::thread::spawn(move || {

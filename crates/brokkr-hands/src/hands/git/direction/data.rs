@@ -21,7 +21,7 @@ pub(super) enum FileKind {
     Dir,
     File,
     Symlink,
-    Special(u32),
+    Special(libc::mode_t),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

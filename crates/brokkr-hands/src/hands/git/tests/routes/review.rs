@@ -106,7 +106,7 @@ fn post_arm_fifos_in_bounded_direction_reads_refuse_without_blocking() {
     let admin = f.repo.join(".git/worktrees/stuck");
     std::fs::create_dir_all(&admin).unwrap();
     let commondir = admin.join("commondir");
-    rustix::fs::mkfifoat(rustix::fs::CWD, &commondir, rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::corpus::fifo(&commondir, 0o400);
     // The new container is the first addition, before the FIFO beneath it.
     assert_eq!(
         close_in_thread(pins),
@@ -120,7 +120,7 @@ fn post_arm_fifos_in_bounded_direction_reads_refuse_without_blocking() {
     let objects = f.repo.join(".git/objects");
     std::fs::create_dir_all(objects.join("info")).unwrap();
     let alternates = objects.join("info/alternates");
-    rustix::fs::mkfifoat(rustix::fs::CWD, &alternates, rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::corpus::fifo(&alternates, 0o400);
     assert_eq!(
         close_in_thread(pins),
         Err(GitPinError::DirectionChanged {

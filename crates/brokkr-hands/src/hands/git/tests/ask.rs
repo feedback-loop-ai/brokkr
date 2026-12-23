@@ -74,7 +74,7 @@ fn answers_are_whole_and_only_a_success_can_supply_them() {
 fn a_killed_git_retains_its_signal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config");
-    rustix::fs::mkfifoat(rustix::fs::CWD, &path, rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::corpus::fifo(&path, 0o400);
     let git = GitEnvironment::capture();
     let result = listing_with(&file(&git, &path), Limits::PRODUCTION, |invocation, _| {
         let launched = Launched::question(&mut invocation.argv()).unwrap();
@@ -156,7 +156,7 @@ fn file_deadlines_identify_the_listing_and_stop_at_first_failure() {
     let root = dir.path().canonicalize().unwrap();
     let config = root.join("config");
     fs::write(&config, "[include]\n path = fifo\n").unwrap();
-    rustix::fs::mkfifoat(rustix::fs::CWD, root.join("fifo"), rustix::fs::Mode::RUSR).unwrap();
+    crate::hands::git::corpus::fifo(&root.join("fifo"), 0o400);
     for (failed, expected) in [
         (Listing::OwnFile, vec![Listing::OwnFile]),
         (
@@ -288,12 +288,7 @@ fn fifo_ignore_deadline_reaps_the_git_that_followed_the_stage() {
     let git = GitEnvironment::from(&f);
     let trust = GitPinTrust::Namespace;
     let pins = GitPins::resolve(&f.repo, trust).unwrap();
-    rustix::fs::mkfifoat(
-        rustix::fs::CWD,
-        f.repo.join(".gitignore"),
-        rustix::fs::Mode::RUSR,
-    )
-    .unwrap();
+    crate::hands::git::corpus::fifo(&f.repo.join(".gitignore"), 0o400);
     let region = Region {
         git: &git,
         pins: &pins,
