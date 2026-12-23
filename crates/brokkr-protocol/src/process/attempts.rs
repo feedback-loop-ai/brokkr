@@ -15,10 +15,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+use rustix::process::getpgrp;
 use rustix::process::{getpid, Pid};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
+use super::before::Before;
 use super::table::{self, Entry, Identity, TableError};
 use super::tree::{self, Bounds, GroupRefusal, Host, Unsettled};
 use super::usage::Meter;
@@ -39,9 +42,9 @@ struct Live {
     /// by `close`, before the reap, under the lock the stop handler takes.
     open: bool,
     recorded: BTreeSet<Identity>,
-    /// Every process the table listed before this attempt began: none of
-    /// them is its.
-    before: BTreeSet<Identity>,
+    /// What ran before this attempt began: none of it is its. It also says
+    /// whether the attempt is a Git question (`Live::asks`).
+    before: Before,
     /// Orphans the engine adopted that this attempt and another could
     /// each have left: ended with it, and it parks on them.
     doubted: BTreeSet<Identity>,
@@ -138,12 +141,26 @@ impl Attempt {
         host: Host,
         at_fork: impl FnOnce() -> Option<T>,
     ) -> Result<(Child, Attempt, T), Unspawned> {
-        START.call_once(|| start(host));
-        // SAFETY: `detach` runs between fork and exec, and makes system
-        // calls and allocates nothing.
-        unsafe { std::os::unix::process::CommandExt::pre_exec(builder, detach) };
+        ready(builder, host);
         let (child, key, forked) = live().admit_at(host, builder, at_fork)?;
         Ok((child, Attempt { key }, forked))
+    }
+
+    /// [`Attempt::spawn`] for one Git question, whose spawn and proven end
+    /// read the engine's own children in place of the full table
+    /// (`Registry::ask`, [`Attempt::over`]).
+    pub(super) fn ask(builder: &mut Command, host: Host) -> Result<(Child, Attempt), Unspawned> {
+        ready(builder, host);
+        let (child, key) = live().ask(host, builder)?;
+        Ok((child, Attempt { key }))
+    }
+
+    /// Is this a Git question of which nothing is left, now that its leader
+    /// has exited? Then its group is closed to signals, its leader to be
+    /// reaped, and no read of the full table is owed. Anything else is
+    /// ended by [`Attempt::close`] and the reads after it.
+    pub(super) fn over(&self, host: Host) -> bool {
+        live().over(self.key, host)
     }
 
     /// The deadline's kill, for the watchdog: read the table, then kill
@@ -216,7 +233,6 @@ impl Registry {
     /// `before`, and were the driver to exit before the next read, it
     /// would be attributed to this attempt and killed with it. What
     /// remains is one born between this read and the fork itself.
-    #[cfg(test)]
     fn admit(&mut self, host: Host, builder: &mut Command) -> Result<(Child, u64), Unspawned> {
         let (child, key, ()) = self.admit_at(host, builder, || Some(()))?;
         Ok((child, key))
@@ -231,28 +247,83 @@ impl Registry {
         builder: &mut Command,
         at_fork: impl FnOnce() -> Option<T>,
     ) -> Result<(Child, u64, T), Unspawned> {
-        // The first tick after the registry was empty has no previous walk
-        // to compare, so it reads the table even when every row is known.
+        // The first tick after the registry was empty, or held only Git
+        // questions, has no previous walk to compare, so it reads the table
+        // even when every row is known.
         #[cfg(target_os = "linux")]
-        if self.attempts.is_empty() {
+        if self.attempts.values().all(Live::asks) {
             self.walk = None;
         }
         let before = self.read(host.table).map_err(Unspawned::Table)?;
         let forked = at_fork().ok_or(Unspawned::Late)?;
+        let (child, key) = self.fork(builder, |_| Before::table(&before))?;
+        Ok((child, key, forked))
+    }
+
+    /// Admit a Git question. Its `before` is the engine's own children,
+    /// read afresh under the same lock, and its leader's birth. On a host
+    /// that refused the engine a means, or where the children could not be
+    /// read whole, it is admitted as any other attempt.
+    fn ask(&mut self, host: Host, builder: &mut Command) -> Result<(Child, u64), Unspawned> {
+        let whole = (host.missing)().is_none();
+        match whole.then(host.children).flatten() {
+            Some(children) => self.fork(builder, |leader| {
+                Before::children(&children, table::birth(leader))
+            }),
+            None => self.admit(host, builder),
+        }
+    }
+
+    /// Spawn `builder` and register its group, with what ran `before` its
+    /// leader.
+    fn fork(
+        &mut self,
+        builder: &mut Command,
+        before: impl FnOnce(Pid) -> Before,
+    ) -> Result<(Child, u64), Unspawned> {
         let child = builder.spawn().map_err(Unspawned::Spawn)?;
+        let group = Pid::from_child(&child);
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
         let attempt = Live {
-            group: Pid::from_child(&child),
+            group,
             open: true,
             recorded: BTreeSet::new(),
-            before: before.into_iter().map(|entry| entry.id).collect(),
+            before: before(group),
             doubted: BTreeSet::new(),
             ended: None,
             meter: Meter::new(),
             spawned: Instant::now(),
         };
         self.attempts.insert(key, attempt);
-        Ok((child, key, forked))
+        Ok((child, key))
+    }
+
+    /// Is nothing left of the Git question `key`, whose leader has exited?
+    /// The kernel hands the running children of a subreaper that exits to
+    /// the next one before it shows the exit, so whatever is left of the
+    /// tree is under a child of the engine by now, whatever its group or
+    /// session. The question is over when each of those children is
+    /// another's: the engine's own, another attempt's, or one that ran
+    /// before. A question the tracker saw a descendant of, or doubted an
+    /// orphan for, and children that could not be read whole prove nothing.
+    fn over(&mut self, key: u64, host: Host) -> bool {
+        let this = &self.attempts[&key];
+        let unseen = this.asks() && this.recorded.is_empty() && this.doubted.is_empty();
+        let children = unseen.then(host.children).flatten();
+        let over = children.is_some_and(|children| {
+            adopted(&children).all(|child| {
+                child.id.pid == this.group.as_raw_pid()
+                    || this.before.holds(&child.id)
+                    || self.unowned.contains(&child.id)
+                    || self
+                        .attempts
+                        .iter()
+                        .any(|(other, live)| *other != key && live.explains(child))
+            })
+        });
+        let this = self.attempts.get_mut(&key).expect("a registered attempt");
+        this.open &= !over;
+        over
     }
 
     /// Read the table, and observe what it shows.
@@ -292,6 +363,9 @@ impl Registry {
     /// attempt's end by. The walk's rows are never observed, so it can
     /// only cause an extra snapshot, never an attribution. On macOS the
     /// full table itself is the tick, as main reads it.
+    ///
+    /// A Git question's leader is no change: its end reads what it left
+    /// (`Registry::over`).
     fn track(&mut self, host: Host) {
         if self.attempts.is_empty() {
             return;
@@ -299,8 +373,13 @@ impl Registry {
         #[cfg(target_os = "linux")]
         {
             match (host.tick)() {
+                Ok(sighting) if self.attempts.values().all(Live::asks) => {
+                    self.meter(sighting.entries());
+                    self.track_questions(sighting.entries(), host.table);
+                }
                 Ok(sighting) => {
                     self.meter(sighting.entries());
+                    let sighting = sighting.without(|pid| self.asked(pid));
                     let sighted = sighting.sighted();
                     // A snapshot the walk owes stays owed until a full
                     // read succeeds: a change is never remembered as
@@ -326,6 +405,27 @@ impl Registry {
             let read = self.read(host.tick);
             read.iter().for_each(|entries| self.meter(entries));
         }
+    }
+
+    /// A tick while only Git questions run. It reads the table for a
+    /// process running outside the engine's own group that the registry does
+    /// not know, so a descendant is still recorded under its leader, and for
+    /// nothing else.
+    #[cfg(target_os = "linux")]
+    fn track_questions(&mut self, entries: &[Entry], table: Table) {
+        let mine = getpgrp().as_raw_pid();
+        let strange = |entry: &Entry| !entry.zombie && entry.pgid != mine && !self.knows(&entry.id);
+        if entries.iter().any(strange) {
+            drop(self.read(table));
+        }
+    }
+
+    /// Is `pid` the leader of a live Git question?
+    #[cfg(target_os = "linux")]
+    fn asked(&self, pid: i32) -> bool {
+        self.attempts
+            .values()
+            .any(|live| live.asks() && live.group.as_raw_pid() == pid)
     }
 
     /// The meter's own read of a tick's rows (decision 0112 ruling 1):
@@ -368,7 +468,7 @@ impl Registry {
         id.pid == getpid().as_raw_pid()
             || self.unowned.contains(id)
             || self.attempts.values().any(|live| {
-                live.before.contains(id)
+                live.before.lists(id)
                     || live.recorded.contains(id)
                     || live.doubted.contains(id)
                     || (live.open && live.group.as_raw_pid() == id.pid)
@@ -413,8 +513,8 @@ impl Registry {
     /// grandchild holds its pid until the engine exits. An adopted orphan
     /// that exits in an idle interval waits for the next attempt's read,
     /// for the tracker reads only while an attempt is live and each spawn
-    /// reads first (`admit`); only when no attempt follows does it hold
-    /// its pid until the engine exits (#470).
+    /// but a Git question's reads first (`admit`); only when no attempt
+    /// follows does it hold its pid until the engine exits (#470).
     fn reap(&self, entries: &[Entry]) {
         let leads = |entry: &Entry| {
             let pid = entry.id.pid;
@@ -452,6 +552,11 @@ impl Registry {
 }
 
 impl Live {
+    /// Is this a Git question, admitted on the engine's own children?
+    fn asks(&self) -> bool {
+        matches!(self.before, Before::Children { .. })
+    }
+
     /// SIGKILL the group while its leader is unreaped, and every identity
     /// recorded or doubted. The first refusal, once every kill was tried.
     /// A group refusal is read against the table (`tree::group_refused`),
@@ -524,7 +629,7 @@ impl Live {
             .ended
             .zip(id.born())
             .is_none_or(|(ended, born)| born <= ended);
-        !self.before.contains(id) && !self.leading(entries) && born_before_the_end
+        !self.before.holds(id) && !self.leading(entries) && born_before_the_end
     }
 
     /// Note, after attribution, whether `entries` shows anything of the
@@ -681,6 +786,15 @@ fn strays<'a>(entries: &'a [Entry], registry: &'a Registry) -> impl Iterator<Ite
 /// first attempt starts.
 pub(super) fn missing() -> Option<Unsettled> {
     MISSING.get().cloned().flatten()
+}
+
+/// Start what the engine's attempts need, once, and have `builder`'s child
+/// lead a session and its own tree.
+fn ready(builder: &mut Command, host: Host) {
+    START.call_once(|| start(host));
+    // SAFETY: `detach` runs between fork and exec, and makes system calls
+    // and allocates nothing.
+    unsafe { std::os::unix::process::CommandExt::pre_exec(builder, detach) };
 }
 
 /// Once per engine, before its first attempt.

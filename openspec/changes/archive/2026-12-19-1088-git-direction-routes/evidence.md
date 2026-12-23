@@ -3143,8 +3143,12 @@ children, and each group fails through that sharing:
   cause: a concurrent fork keeps the lock's file description until its exec.
 
 The export of `d089a694b3` takes as long as this branch on the resume tests
-(42 s against 37 to 69 s at 64 threads, 64 s against 36 to 59 s at one), so the
-wait is older than this change. Every one of these tests now plays through the
+(42 s against 37 to 69 s at 64 threads, 64 s against 36 to 59 s at one).
+**Corrected in round 11:** this section concluded that the wait is older than
+this change. That held only for those tests against that commit. Against the
+branch point `170db98ecf`, the branch had made a dispatch 7 to 15 times slower,
+because each Git question read the full process table about four times (see
+"Round 11"). Every one of these tests now plays through the
 existing `in_its_own_engine`, alone in its process. No production code,
 assertion, deadline or API changed.
 
@@ -3376,3 +3380,121 @@ Pending: the full workspace suite, which the verify seat runs next. More than a
 hundred other library tests still admit an attempt in the shared process, in
 `dispatch::deadline_tests`, `notice_tests`, `kinds_tests`, `effect_replay` and
 `seat_tree` among others. They passed in the verify run and were left alone.
+
+## Round 11: the process-table reads of the Git questions
+
+### Cause, confirmed before the change
+
+Each Git question was an ordinary attempt. It read the host's full process
+table before its fork, at its kill, at its settlement and at most tracker ticks,
+all under the registry's lock. A trace counted opens of `/proc` itself (full
+reads) and `setsid` calls (attempts and questions together). Every test passed
+in every traced run, with about 300 processes in the table. The
+last column is two runs, which differ by the ticks a run happens to meet.
+
+| Test | Attempts at `170db98ecf` | Full reads there | Attempts and questions at `c79c034ac2` | Full reads there | Full reads now |
+|---|---|---|---|---|---|
+| `undeclared_result_parks_with_schema_evidence` | 3 | 8 | 37 | 140 | 10 |
+| `a_realm_with_no_journal_yet_...` | 4 | 12 | 46 | 181 | 13–15 |
+| `the_overseer_reads_crossings_...` | 5 | 18 | 47 | 171 | 18 |
+| `vanished_driver_parks_...` | 8 | 29 | 167 | 635 | 34 |
+| `triage_selection_serves_...` | 12 | 41 | 209 | 806 | 44–46 |
+
+The commission's account holds, except that it named about 14 questions a
+dispatch where the smallest here asks 34. The questions asked did not change.
+
+### What changed
+
+`Launched::question` admits a question on the engine's own children and its
+leader's birth, and ends one that left nothing on those children alone. DD7
+gives the argument and decision 0166 ruling 9 the departure from 0099. A
+question that leaves nothing now takes no full read. The reads that remain
+belong to the drivers: admission, ticks that saw a change, the kill and the
+settlement.
+
+These safety properties still cost full reads:
+
+- **Attribution and the kill.** A question that left something, or was stopped
+  at its deadline or its answer bound, takes the kill and settlement reads. Only
+  the snapshot attributes (0099).
+- **A tracked descendant.** One seen by a tick costs that tick's read.
+- **An unproven listing.** Children not read whole in eight tries, and a kernel
+  that refuses the subreaper or a pidfd, take every read an attempt takes.
+- **macOS.** It has no subreaper, so an orphan never comes to the engine and only
+  the table can show one. Every question there reads the table as before. This
+  was not measured, and the target is not met on that host.
+
+One instant remains, named in `process/tree.rs`: an orphan of the engine's own,
+born in the question leader's 10 ms clock tick and adopted during the question,
+is ended with it. It takes the place of the read-to-fork instant for questions.
+
+### Before and after
+
+Debug builds in the seat box, 2,208 processes in the table, each test alone in
+its process. Loads were 47 to 58. Ranges are two runs.
+
+| Test | `170db98ecf` | `c79c034ac2` | Now |
+|---|---|---|---|
+| `undeclared_result_parks_with_schema_evidence` | 1.1–1.2 s | 9.9 s | 1.7 s |
+| `a_realm_with_no_journal_yet_...` | 1.4–1.5 s | 12.4 s | 1.8–2.1 s |
+| `the_overseer_reads_crossings_...` | 1.8–2.1 s | 12.7 s | 2.3–2.8 s |
+| `vanished_driver_parks_...` | 3.5–4.0 s | 44.9 s | 7.5–8.6 s |
+| `triage_selection_serves_...` | 4.2–4.6 s | 63.0 s | 7.6–9.8 s |
+
+All 7 tests the verify run failed, side by side in one process over that table:
+
+| | `170db98ecf` | `c79c034ac2` | Now |
+|---|---|---|---|
+| four rounds, alternating | 4.1–4.5 s | 56.4–58.6 s | 6.5–7.2 s |
+| three rounds of the final tree | not run | not run | 7.8–8.5 s |
+| an earlier four rounds | none failed | 2, 6 and 7 tests failed in three of them | none failed |
+
+One earlier run of the changed tree took 41 s and passed. It was not explained
+and did not recur. What is left above the branch point was not profiled; the
+direction checks still run a Git process for each question.
+
+No test was given a process or HOME of its own for this: none needs it now. The
+new tests that end real trees or count the process's reads do run in their own.
+
+### The regression test and the mutations
+
+`an_arm_and_its_close_read_the_process_table_no_more_for_more_questions` arms and
+closes two real repositories, the second asking more than twice the questions.
+It bounds the full reads of each by 4, one attempt's. It counts, never times. It
+passed 30 of 30 repeated runs.
+
+Each mutation compiled, was applied alone, and was restored:
+
+| Mutation | Failing test |
+|---|---|
+| each question is an ordinary attempt again | `an_arm_and_its_close_read_the_process_table_no_more_for_more_questions` |
+| a question is always admitted on the full table; always ends on full reads | the same test, for each |
+| any child is taken for another's | `a_descendant_a_question_leaves_is_ended_with_it`, `a_question_that_may_have_left_something_is_not_over` |
+| ignore a zombie child, a member of the question's group, a recorded descendant, or a doubted orphan | `a_question_that_may_have_left_something_is_not_over`, for each |
+| take a birth in the leader's own tick for older | the same test, `a_descendant_a_question_leaves_is_ended_with_it` |
+| forget the children before the spawn, births, the engine's orphans, or another attempt's children; leave the group open | `a_question_that_left_nothing_is_over_without_a_full_read`, for each |
+| end a driver's attempt as a question | `an_attempt_whose_end_cannot_be_proven_parks` |
+| take a running leader for exited | `a_killed_git_retains_its_signal` |
+| ignore a refused means; read no birth | `a_question_is_admitted_on_the_engines_children_or_the_full_table` |
+| a tick never reads for questions, always reads, or reads for a zombie or the engine's own group | `a_tick_reads_the_table_for_a_questions_descendant_alone`, for each |
+| a process older than some question's leader is known to a tick | `a_tick_reads_the_table_for_a_descendant_older_than_another_questions_leader` |
+| a question's leader is a change beside a driver | `a_questions_leader_is_no_change_beside_a_driver` |
+| keep the walk from before the questions | `a_driver_admitted_beside_questions_alone_starts_with_no_walk` |
+| the engine's stop spares questions | `a_stop_ends_a_running_question` |
+| do not check a listed child's parent; skip a child or thread that went; read the first thread first, or alone | `the_engines_children_are_read_whole_or_not_at_all`, for each |
+
+### Gates observed
+
+- `brokkr-protocol` `process::`: 180 passed, 1 ignored. Older tests of real trees
+  fail at times: over 155 repeated runs, 4 runs failed one each, and over 80
+  runs of `c79c034ac2`, 2 did. None of the new tests failed.
+- `brokkr-hands` `hands::git`: 303 passed. `brokkr-runtime`
+  `engine::direction_tests engine::arm_refusal_tests`: 19 passed.
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+  --all-features --locked --offline -- -D warnings` and `bash quality/ratchet.sh
+  files`: clean.
+- `quality/public-api/brokkr-protocol.txt` gained `Launched::question` by hand:
+  `cargo public-api` is not installed here.
+
+Pending: the full workspace suite, which the verify seat runs next, exact
+coverage, `jscpd`, macOS, and `quality/ratchet.sh api`.

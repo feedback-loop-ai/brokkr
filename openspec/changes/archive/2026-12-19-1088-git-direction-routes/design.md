@@ -516,8 +516,9 @@ launchers, earlier versions, failed reads, a `blob:` origin or other
 complete answers. Pin the production constants `GIT_QUESTION_DEADLINE`
 (120 seconds) and `GIT_ANSWER_BOUND` (64 MiB). Neither is configurable.
 
-1. Use `brokkr_protocol::process::Launched::spawn` so the attempt tracker
-   owns the session. Drain both pipes concurrently. Bound stdout by
+1. Use `brokkr_protocol::process::Launched::question` so the attempt tracker
+   owns the session. It is `Launched::spawn` on fewer reads of the process
+   table (amended in round 11, see below). Drain both pipes concurrently. Bound stdout by
    detecting the first byte past the limit. Keep the first stderr line for
    display, draining the rest. The box display helper keeps only 262,144
    bytes and cannot supply an answer (Q90).
@@ -545,6 +546,33 @@ complete answers. Pin the production constants `GIT_QUESTION_DEADLINE`
 Map failures once to `Unanswered` (DD10). Report the failing question at
 its own stage. The first failure ends observation, including a failed
 nested `IndexStage` with a regular file (DD27 scenario 1).
+
+**Process-table reads (round 11).** `Launched::spawn` reads the host's full
+process table before the fork, at the kill, at settlement and at most tracker
+ticks. The smallest dispatch measured asks 34 questions, so that made a dispatch 7 to
+15 times slower. On Linux a question now takes none of those reads while it leaves
+nothing behind:
+
+- **Spawn.** `before` is the engine's own children, read under the registry's
+  lock, and the leader's start stamp. A process born before the leader is not
+  its descendant.
+- **End.** The leader is its tree's subreaper and the engine is the next one.
+  The kernel moves a dying leader's children to the engine before the exit can
+  be observed. So once the leader has exited, whatever is left of the tree is
+  under a direct child of the engine. If each child is accounted for, the
+  question is over and only its leader is left to reap.
+- **Whole reads.** A `children` file skips an entry only when an entry it
+  already listed goes. Every listed child's row is therefore read afterwards,
+  and a child or thread that went fails the try. After eight failed tries the
+  question takes the full reads.
+- **Everything else** takes the existing path, with its full reads and kills:
+  a child not accounted for, a descendant the tracker saw, a doubted orphan, a
+  leader stopped at a deadline or an overrun, a host that refused the
+  subreaper or a pidfd, and macOS.
+
+The children only say whether something may be left. They never attribute, so
+decision 0099's rule that the snapshot attributes still holds. No answer is
+cached and no question was dropped.
 
 ### DD8 — One captured environment and two invocation policies
 

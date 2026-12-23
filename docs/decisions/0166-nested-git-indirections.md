@@ -2,7 +2,7 @@
 
 Status: proposed
 Built: built
-Supersedes in part: 0165
+Supersedes in part: 0099, 0165
 
 ## Context
 
@@ -135,6 +135,17 @@ required `<box worktree>/.git`, and ordinary layouts — large LFS objects and
    route under the general rules; namespace serving of a second mutable
    repository is out of scope; and an operated linked worktree whose main
    worktree no record names refuses at the common directory.
+9. **What a question costs.** On Linux, a Git question that leaves nothing
+   running reads the engine's own children in place of the host's process
+   table, at its spawn and at its end. This supersedes decision 0099's ruling
+   3 for these questions alone, and ruling 2 where only questions are live or
+   the change is a question's own leader. The children can prove that nothing
+   is left, because a leader that exits hands what it leaves to the engine.
+   They never attribute: anything unaccounted for takes 0099's full reads.
+   One instant remains, as 0099's read-to-fork does: an orphan of the
+   engine's own that is born in the question leader's clock tick, was still
+   under its parent when the children were read, and is adopted before the
+   question ends is ended with it. Drivers, probes and macOS are unchanged.
 
 ## Consequences
 

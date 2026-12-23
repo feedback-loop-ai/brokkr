@@ -1166,6 +1166,7 @@ pub brokkr_protocol::process::Launched::child: std::process::Child
 impl brokkr_protocol::process::Launched
 pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<std::process::ExitStatus, brokkr_protocol::process::Unsettled>
 pub fn brokkr_protocol::process::Launched::exited(&self) -> bool
+pub fn brokkr_protocol::process::Launched::question(&mut std::process::Command) -> core::io::error::Result<Self>
 pub fn brokkr_protocol::process::Launched::spawn(&mut std::process::Command) -> core::io::error::Result<Self>
 pub mod brokkr_protocol::seat_input
 pub enum brokkr_protocol::seat_input::SeatBody

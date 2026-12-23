@@ -444,7 +444,7 @@ pub(super) fn launch_question(invocation: &Invocation<'_>, limits: Limits) -> Ra
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     #[cfg(test)]
     test_probe::record(invocation.question());
-    launch_with(invocation.argv(), limits, Launched::spawn)
+    launch_with(invocation.argv(), limits, Launched::question)
 }
 
 #[cfg(test)]
