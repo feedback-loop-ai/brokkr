@@ -31,8 +31,8 @@ fn boxed_seat_external_mods_repoint_settles_and_replays() {
     let starts = launcher.decode().unwrap();
     assert_eq!(
         data_question_starts(&starts),
-        2,
-        "no close data query runs after the early refusal"
+        4,
+        "the arm asks its pair of the checkout and of the module; no close data query runs after the early refusal"
     );
     replay_same_park(&mut engine, &events, Some(&launcher));
     drop(dir);
@@ -224,9 +224,10 @@ fn boxed_seat_untouched_control_observes_build_and_body_launches() {
     assert!(
         starts.iter().any(|start| {
             let argv = start.argv_strings();
-            argv.contains(&"rev-parse".to_string()) && argv.contains(&"HEAD".to_string())
+            argv.contains(&"rev-parse".to_string())
+                && argv.contains(&"--absolute-git-dir".to_string())
         }),
-        "the matched clean control records gate HEAD reads: {starts:?}"
+        "the matched clean control records the arm's discovery: {starts:?}"
     );
     assert!(
         starts.iter().any(|start| {

@@ -67,18 +67,21 @@ fn boxed_seat_administration_additions_build_two_boxes_and_refuse() {
             fixture.repo.join(".git/modules")
         };
         let config = std::fs::read(fixture.repo.join(".git/config")).unwrap();
+        // The submodule fetches from its source, which the box must be shown.
+        let url = fixture.run(&fixture.repo, &["config", "--get", "submodule.lib.url"]);
+        let source = url.trim().trim_start_matches("file://");
+        let mut spec = HandsSpec::default();
+        spec.binds.push(Bind {
+            path: maybe_canonical(Path::new(source)).display().to_string(),
+            mode: BindMode::Ro,
+            mask: Vec::new(),
+        });
         let first = "git -c protocol.file.allow=always submodule update lib && printf 'first\\n' >> .boxed-trace".to_string();
         let second = format!(
             "test -e '{}' && test -f lib/.git && printf 'second\\n' >> .boxed-trace",
             expected.strip_prefix(&fixture.repo).unwrap().display()
         );
-        let mut harness = boxed_harness(
-            &fixture,
-            &brokkr,
-            &[first, second],
-            &[],
-            HandsSpec::default(),
-        );
+        let mut harness = boxed_harness(&fixture, &brokkr, &[first, second], &[], spec);
         let (events, parked) = drive_parked(&mut harness.engine);
         assert_settled(&events, &parked, &expected);
         assert_eq!(
