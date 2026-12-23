@@ -128,8 +128,17 @@ Changes merged since v0.20.0 that the next release's notes carry.
   The hook and the stream accept `read_file` with `offset` and `limit`, a
   tool call that ends in an `error`, and a shell success without `stdout` or
   with `stderr` and `exitCode`, and the `grep` and `list_dir` tools; each
-  used to end the turn as indeterminate
+  used to end the turn as indeterminate. The hook no longer denies a call
+  because its event has a member the hook does not know, and a denied call's
+  error, which arrives as a list of content blocks, no longer ends the turn
   ([the live rows](../evidence/adapters/grok-build-1-0.md#live-tool-rows-2026-12-22)).
+- **A failed tool call no longer ends a Muse Code turn.** A call that Muse
+  answers with `tool failed: <reason>`, such as a read of a bad path, is now a
+  result the model reads and moves on from. It used to refuse the whole turn
+  as indeterminate. A failed model step now refuses the turn even when the run
+  then reports that it completed. Muse's `search` tool is still denied
+  ([provider
+  adapters](../guides/provider-adapters.md#muse-code-a-provisional-harness)).
 - **Muse Code seats launch under `boundary: namespace`.** The driver refused
   every start without a `scratch_dir`, which the runtime supplies only under
   `boundary: container` with `workspace_scratch` enabled. With none supplied,

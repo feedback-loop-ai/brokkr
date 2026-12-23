@@ -253,7 +253,6 @@ fn gate_answers_deny_on_unreadable_events_and_io_errors() {
         "",
         "[",
         r#"["write",false,{"file_path":"note.txt"}]"#,
-        r#"{"toolName":"write","toolInputTruncated":false,"permissionMode":"bypassPermissions","toolInput":{},"unknown":true}"#,
         r#"{"toolName":"write","toolInputTruncated":true,"toolInputTruncated":false,"permissionMode":"bypassPermissions","toolInput":{}}"#,
         "{}",
         r#"{"toolName":2,"permissionMode":"bypassPermissions"}"#,
@@ -452,4 +451,71 @@ fn assert_bad_native_inputs() {
             "{tool}: {input}"
         );
     }
+}
+
+/// Every recorded event under an envelope with more members. The recorder kept
+/// four members of each event, so what else Grok sends is not in this record
+/// and these names stand in for it.
+#[test]
+fn gate_judges_a_live_envelope_by_the_members_it_knows() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/evidence/adapters/grok-build-1-0");
+    let enveloped = |mut event: Value| {
+        event["hookEventName"] = json!("PreToolUse");
+        event["sessionId"] = json!("01a29f71-f0bb-7c63-948d-08692fd93655");
+        event["extra"] = json!({"nested": [1, null]});
+        event
+    };
+    let mut allowed = 0;
+    for name in ["seat-hook-gate.gate.txt", "seat-read-edit.gate.txt"] {
+        for line in std::fs::read_to_string(dir.join(name)).unwrap().lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            let bare = reply(&["ls"], event.clone());
+            assert_eq!(reply(&["ls"], enveloped(event)), bare, "{line}");
+            allowed += usize::from(bare["permissionDecision"] == "allow");
+        }
+    }
+    assert_eq!(allowed, 5);
+
+    let list = json!({
+        "toolName": "list_dir",
+        "toolInput": {"target_directory": "/work"},
+        "toolInputTruncated": false,
+        "permissionMode": "bypassPermissions"
+    });
+    let live = reply(&[], enveloped(list.clone()));
+    assert_eq!(live["permissionDecision"], "allow");
+    let unreadable = "brokkr gate: unreadable hook event";
+    let bad_input = "brokkr gate: unreadable or missing tool input";
+    for (key, value, reason) in [
+        ("toolName", json!(null), unreadable),
+        ("permissionMode", json!(null), unreadable),
+        (
+            "toolName",
+            json!("web_fetch"),
+            "brokkr gate: tool 'web_fetch' is not admitted",
+        ),
+        (
+            "toolInputTruncated",
+            json!(true),
+            "brokkr gate: toolInputTruncated must be false",
+        ),
+        ("toolInput", json!({}), bad_input),
+        (
+            "toolInput",
+            json!({"target_directory": "/work", "extra": 1}),
+            bad_input,
+        ),
+    ] {
+        let mut event = enveloped(list.clone());
+        event[key] = value;
+        let output = reply(&[], event.clone());
+        assert_eq!(output["permissionDecision"], "deny", "{event}");
+        assert_eq!(output["permissionDecisionReason"], reason, "{event}");
+    }
+    let twice = enveloped(list)
+        .to_string()
+        .replacen('{', r#"{"sessionId":"other","#, 1);
+    let output = reply_bytes(&[], twice.as_bytes());
+    assert_eq!(output["permissionDecisionReason"], unreadable);
 }

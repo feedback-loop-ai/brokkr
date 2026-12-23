@@ -512,7 +512,7 @@ fn parse_outcome(text: &str, site: OutcomeSite, source: JsonSource) -> Result<Op
         (OutcomeSite::Completed, "completed") | (OutcomeSite::TaskCompletion, "complete") => {
             Ok(Some(Fact::TaskTerminal(TaskTerminal::Completed)))
         }
-        (OutcomeSite::TaskCompletion, "terminal") => Ok(None),
+        (OutcomeSite::TaskCompletion, "terminal") | (OutcomeSite::Effect, "completed") => Ok(None),
         _ => Err(source.error()),
     }
 }

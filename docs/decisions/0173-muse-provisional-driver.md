@@ -70,3 +70,32 @@ boundary.
 3. The runtime is unchanged. Under `boundary: container`, `scratch_dir` is
    still supplied only with `workspace_scratch`, and without it
    `.brokkr/work/scratch` is not touched.
+
+## Addendum — 2026-12-23, proposed: a failed tool call is a result
+
+A live 1.4.28 review turn called a tool on a bad path. Muse reported `tool
+failed: Not a directory (os error 20)`, failed the task, handed the text to the
+model and went on, and the driver refused the whole turn. The rulings continue
+the main list
+([what is recorded](../evidence/adapters/muse-code-1-4.md#failed-tool-calls)).
+
+7. A call whose result is `tool failed: <reason>` ran and failed, and the turn
+   goes on. Every source must agree on the failure: a success, an exit code of
+   zero or a completed task beside it refuses the turn, and so does a failed
+   tool task without its result. `tool failed: environment failure:` still
+   ends the turn, because no later call can run either.
+8. A failed task that belongs to no tool call is the turn's own failure, even
+   when `run.terminal.completed` follows it. `run.terminal.failed` and a
+   nonzero exit refuse as before.
+9. The session log and export forms of a failed call are not recorded. The
+   durable `task` row is taken to carry the recorded stream event, as every
+   other task row does. A `tool_batch.effect.terminal` outcome, or the task
+   completion inside it, whose `kind` is `failed` is read as that failure
+   alone, and may name no call or task. The first capture must replace both.
+10. `search` stays denied under ruling 4. It is offered to the model but was
+    never recorded running, so its result text, its effect rows and its
+    artifacts are unknown. A denied call costs the model one call; an admitted
+    call whose rows the audit cannot read would cost the whole turn. Its
+    `paths` and `glob` lists also need an argument type the gate does not have.
+    Admitting it needs one seat-shaped turn in which `search` ran, kept as hook
+    event, stream, session log and export.

@@ -150,9 +150,19 @@ const SPAWN_ERROR_SCHEMA: Schema =
 /// The outcome of a tool that ran and failed, or that the provider refused:
 /// the turn goes on past it, so it is one result shape of every admitted tool.
 const TOOL_ERROR_DETAIL: Schema = Schema::Object(&[req!("errorMessage", &Schema::Str)]);
+/// A `function` call that was denied or cancelled reports its error as content
+/// blocks (`l1-perm-acceptedits.ndjson`, decision 0172 ruling 13).
+const TOOL_ERROR_BLOCK: Schema = Schema::Object(&[
+    req!("type", &Schema::Str),
+    req!("content", &TEXT_CONTENT_TAGGED),
+]);
+const TOOL_ERROR_BLOCKS: Schema = Schema::Array(&Schema::Tagged {
+    tag: "type",
+    variants: &[("content", &TOOL_ERROR_BLOCK)],
+});
 const TOOL_ERROR_OUTCOME: Schema = Schema::Object(&[req!(
     "error",
-    &Schema::OneOf(&[&TOOL_ERROR_DETAIL, &Schema::Str])
+    &Schema::OneOf(&[&TOOL_ERROR_DETAIL, &Schema::Str, &TOOL_ERROR_BLOCKS])
 )]);
 
 /// `stdout` is absent when the command printed nothing (live 1.0.106).

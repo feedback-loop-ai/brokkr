@@ -1225,14 +1225,15 @@ fn grok_d1_d2_format_and_unadmitted_start_refusals() {
         fold_record("l1-fmt-streaming-messages-json.ndjson").finish(0, b"", &[]),
         Err(fold::Error::MalformedRow { line: 1, kind, .. }) if kind == "system"
     ));
-    // D1: non-seat launch shapes (--sandbox failure outcome, --permission-mode acceptEdits) refuse.
+    // D1: non-seat launch shapes refuse: the --sandbox failure outcome, and the
+    // --permission-mode acceptEdits turn, which a cancelled call ended without a result row.
     assert!(matches!(
         fold_record("l1-sandbox-enabled.ndjson").finish(0, b"", &[]),
         Err(fold::Error::MalformedRow { kind, .. }) if kind == "tool_call"
     ));
     assert!(matches!(
         fold_record("l1-perm-acceptedits.ndjson").finish(0, b"", &[]),
-        Err(fold::Error::MalformedRow { line: 19, kind, .. }) if kind == "tool_call"
+        Err(fold::Error::Unfinished(last)) if last == "tool_call/completed"
     ));
 
     // D2: a search_tool start refuses at that row with no checkpoint, whatever follows.

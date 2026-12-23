@@ -29,6 +29,7 @@ pub(super) struct Obs {
     obj_count: usize,
     fields: BTreeMap<String, (usize, Obs)>,
     item: Option<Box<Obs>>,
+    blocks: BTreeMap<String, Obs>,
     pub(super) json_str: Option<Box<Obs>>,
 }
 
@@ -69,9 +70,37 @@ impl Obs {
                         .entry(key.clone())
                         .or_insert_with(|| (0, Obs::default()));
                     entry.0 += 1;
-                    entry.1.feed(val);
+                    match val {
+                        Value::Array(blocks) if key == "error" => entry.1.feed_error(blocks),
+                        _ => entry.1.feed(val),
+                    }
                 }
             }
+        }
+    }
+
+    /// The content blocks of a tool's `error`.
+    fn feed_error(&mut self, blocks: &[Value]) {
+        self.types.insert("array");
+        let inner = self.item.get_or_insert_with(|| Box::new(Obs::default()));
+        for block in blocks {
+            inner.feed_block(block);
+        }
+    }
+
+    /// A content block is told apart by its `type`, as is a block inside one.
+    fn feed_block(&mut self, value: &Value) {
+        let (Some(block), Some(kind)) = (value.as_object(), value["type"].as_str()) else {
+            return self.feed(value);
+        };
+        self.types.insert("block");
+        let seen = self.blocks.entry(kind.to_owned()).or_default();
+        seen.types.insert("object");
+        seen.obj_count += 1;
+        for (key, val) in block {
+            let entry = seen.fields.entry(key.clone()).or_default();
+            entry.0 += 1;
+            entry.1.feed_block(val);
         }
     }
 
@@ -101,6 +130,14 @@ impl Obs {
             "array" => Shape::Array(Box::new(self.item.as_ref().unwrap().to_shape())),
             "json_str" => Shape::JsonStr(Box::new(self.json_str.as_ref().unwrap().to_shape())),
             "object" => self.object_shape(),
+            "block" => Shape::Tagged {
+                tag: "type".to_owned(),
+                variants: self
+                    .blocks
+                    .iter()
+                    .map(|(kind, seen)| (kind.clone(), seen.to_shape()))
+                    .collect(),
+            },
             other => panic!("unexpected observed type {other}"),
         }
     }

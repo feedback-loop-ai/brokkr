@@ -395,6 +395,21 @@ Capture turns with markers planted in a lab HOME and in a git workspace (`cap-ct
 - `muse serve` exits when its stdin closes (`serve-stdin-closed`: `exit reason recorded:
   stdin_closed`, exit 0).
 
+### Failed tool calls
+
+- **A tool that fails is a result, not the end of the turn.** `cap-perm-readonly.ndjson`:
+  `write_file` gives `task.lifecycle.output` with the chunk `tool failed: tool policy denied
+  filesystem write` (line 27), `task.lifecycle.failed` with the bare `reason` (line 28) and a
+  `tool.result` with that text and `correlation_facts.outcome: "failure"` (line 49). The run ends
+  in `run.terminal.completed`.
+- **A failed model step ends the run.** In every stream here that has a `task.lifecycle.failed`
+  for a task other than a tool's, `run.terminal.failed` follows.
+- The controller reported the same three rows from a live 1.4.28 turn on 2026-12-23, with the
+  reason `Not a directory (os error 20)`, and no capture. **Not recorded**: a failed call in a
+  session log or an export, `tool_batch.effect.terminal` included.
+- `search` was reported as called and denied in live read-only reviews. Its definition is in
+  `requests-shared/tools.json`; no turn here ran it.
+
 ## MCP isolation (SI2)
 
 `muse-code-1-4/tools/sentinel_mcp.py <scope>` is a stdio MCP server. It appends `start <scope> pid ppid cwd` to

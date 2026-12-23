@@ -18,6 +18,7 @@ mod round7;
 mod round8;
 mod round9;
 mod synth;
+mod tool_failures;
 
 use super::*;
 use crate::adapter_data::AdapterKind;

@@ -341,9 +341,9 @@ fn round11_f2_honest_failure_chunk_refuses_tool_failed_or_non_json_plain_text() 
     };
 
     // 1. Replacing stdout task.lifecycle.output chunk with unrecorded plain-text forms
-    //    (`tool failed: missing tool output`, `tool blocked by hook:`, `tool denied:`) refuses.
+    //    (`tool blocked by hook:`, `tool denied:`, a failure with no reason) refuses.
     for chunk in [
-        "tool failed: missing tool output",
+        "tool failed: ",
         "tool blocked by hook: brokkr gate: fake",
         "tool denied: this action needs approval in this headless run",
     ] {
@@ -356,7 +356,7 @@ fn round11_f2_honest_failure_chunk_refuses_tool_failed_or_non_json_plain_text() 
     // 2. Same replacement in session log refuses as Error::SessionLog.
     let mut session_fake_fail = honest_failure();
     line_with(&mut session_fake_fail.session, is_ls1_output, |row| {
-        row["payload"]["event"]["chunk"] = json!("tool failed: missing tool output");
+        row["payload"]["event"]["chunk"] = json!("tool denied: fake");
     });
     assert!(matches!(session_fake_fail.audit(), Err(Error::SessionLog)));
 
@@ -367,12 +367,13 @@ fn round11_f2_honest_failure_chunk_refuses_tool_failed_or_non_json_plain_text() 
         .iter_mut()
         .find(|ev| is_ls1_output(&ev["envelope"]))
         .unwrap();
-    exp_row["envelope"]["payload"]["event"]["chunk"] = json!("tool failed: missing tool output");
+    exp_row["envelope"]["payload"]["event"]["chunk"] = json!("tool denied: fake");
     assert!(matches!(export_fake_fail.audit(), Err(Error::Export)));
 
-    // 4. Recorded plain-text forms for other outcomes/tools (`environment failure:` or
+    // 4. Recorded plain-text forms for other outcomes/tools (a failed call or
     //    `wrote ...` on a completed bash honest-failure call) conflict on facts and refuse.
     for chunk in [
+        "tool failed: missing tool output",
         "tool failed: environment failure: forged",
         "wrote 2 bytes to /tmp/forged.txt",
     ] {

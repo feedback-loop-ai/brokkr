@@ -364,10 +364,16 @@ fn round9_c1_wrapper_body_and_call_id_invariants_hold() {
                 Field::Args | Field::ResultText => {
                     assert!(req_id, "shape with {} must require Field::Id", m.key);
                 }
-                Field::OutputChunk | Field::TaskKind | Field::IdempotencyKey | Field::Phase => {
+                Field::OutputChunk
+                | Field::TaskKind
+                | Field::IdempotencyKey
+                | Field::Phase
+                | Field::FailureReason => {
                     assert!(req_task, "shape with {} must require Field::TaskId", m.key);
                 }
-                Field::Object(child) | Field::List(child) => check_shape(child, req_id, req_task),
+                Field::Object(child) | Field::Settled(child) | Field::List(child) => {
+                    check_shape(child, req_id, req_task);
+                }
                 Field::ObjectOrList(a, b) => {
                     check_shape(a, req_id, req_task);
                     check_shape(b, req_id, req_task);
@@ -486,7 +492,7 @@ fn round9_c2_task_terminal_invariants_hold() {
         for m in shape.members {
             out.push(m.role);
             match m.role {
-                Field::Object(c) | Field::List(c) => collect_roles(c, out),
+                Field::Object(c) | Field::Settled(c) | Field::List(c) => collect_roles(c, out),
                 Field::ObjectOrList(a, b) => {
                     collect_roles(a, out);
                     collect_roles(b, out);
@@ -502,7 +508,7 @@ fn round9_c2_task_terminal_invariants_hold() {
         let has_terminal = roles.iter().any(|r| {
             matches!(
                 r,
-                Field::FixedTask(_) | Field::Outcome(OutcomeSite::Completed)
+                Field::FixedTask(_) | Field::Settled(_) | Field::Outcome(OutcomeSite::Completed)
             )
         });
         assert!(
