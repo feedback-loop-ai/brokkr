@@ -1,20 +1,77 @@
-//! The live 1.0.106 additions of decision 0172's addendum: a paged read, a
-//! tool that failed, a command that printed nothing, and a binary installed
-//! outside the child's own PATH.
+//! The live 1.0.106 additions of decision 0172's addenda: a paged read, a
+//! tool that failed, a command that printed nothing, a `grep`, a `list_dir`,
+//! and a binary installed outside the child's own PATH.
 
 use std::{collections::BTreeSet, ffi::OsStr, os::unix::fs::PermissionsExt};
 
 use super::*;
 
-/// The live 1.0.106 `tool_call` rows of decision 0172's addendum. They reached
+/// The live 1.0.106 `tool_call` rows of decision 0172's addenda. They reached
 /// this record as rows alone, without the `.cmd` a whole recording has.
 pub(super) const LIVE_TOOL_ROWS: &str = "live-tool-rows";
 
-/// The result shapes decision 0172's addendum admits by ruling, each laid over
-/// a recorded completion: the error of every admitted tool in both spellings,
-/// and a shell success with `stderr` and `exitCode`. Of these the live rows
-/// hold only `read_file`'s `errorMessage`; the rest wait for a capture.
+/// The recorded `list_dir` call. Its turn ran outside the seat's argv, so only
+/// these two rows of it are read.
+pub(super) fn list_dir_rows() -> Vec<Value> {
+    let text = String::from_utf8(record("l1-perm-acceptedits.ndjson")).unwrap();
+    let rows: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row["tool_call"]["function"]["name"] == "list_dir")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    rows
+}
+
+/// Three `grep` argument sets built from Grok's own recorded tool definition:
+/// every parameter holding a value, every nullable parameter null, and the
+/// required parameter alone.
+fn defined_grep_arguments() -> [Value; 3] {
+    let defs: Vec<Value> =
+        serde_json::from_slice(&record("session-store-l2-colour/tool_definitions.json")).unwrap();
+    let grep = defs.iter().find(|def| def["function"]["name"] == "grep");
+    let parameters = &grep.unwrap()["function"]["parameters"];
+    assert_eq!(parameters["required"], json!(["pattern"]));
+    let mut filled = json!({});
+    let mut nulled = json!({});
+    for (name, spec) in parameters["properties"].as_object().unwrap() {
+        let nullable = spec["type"] == json!(["string", "null"]);
+        let value = match spec["type"].as_str() {
+            Some("integer") => json!(2),
+            Some("boolean") => json!(true),
+            Some("string") => json!("a"),
+            _ if nullable => json!("a"),
+            other => panic!("{name}: {other:?}"),
+        };
+        nulled[name] = if nullable { json!(null) } else { value.clone() };
+        filled[name] = value;
+    }
+    let required = json!({"pattern": filled["pattern"]});
+    [filled, nulled, required]
+}
+
+/// The shapes decision 0172's addenda admit by ruling, each laid over a
+/// recorded row: the parameters of `grep` its one live call left out, the
+/// error of every admitted tool in both spellings, a shell success with
+/// `stderr` and `exitCode`, and a `grep` success with `stderr` bytes. Of these
+/// the live rows hold only `read_file`'s `errorMessage`; the rest wait for a
+/// capture.
 pub(super) fn ruled_tool_rows(row: &Value) -> Vec<Value> {
+    let mut ruled = Vec::new();
+    if row["tool_call"]["function"]["name"] == "grep" {
+        for arguments in defined_grep_arguments() {
+            let mut row = row.clone();
+            row["tool_call"]["function"]["arguments"] = json!(arguments.to_string());
+            ruled.push(row);
+        }
+    }
+    if row["type"] == "tool_call" && row["subtype"] == "completed" {
+        ruled.extend(ruled_results(row));
+    }
+    ruled
+}
+
+fn ruled_results(row: &Value) -> Vec<Value> {
     let mut results = vec![
         json!({"error": {"errorMessage": "Error: no"}}),
         json!({"error": "Error: no"}),
@@ -24,6 +81,12 @@ pub(super) fn ruled_tool_rows(row: &Value) -> Vec<Value> {
         let mut success = shell.clone();
         success["success"]["stderr"] = json!("warning");
         success["success"]["exitCode"] = json!(0);
+        results.push(success);
+    }
+    let function = &row["tool_call"]["function"];
+    if function["name"] == "grep" {
+        let mut success = function["result"].clone();
+        success["success"]["stderr"] = json!([119]);
         results.push(success);
     }
     let laid_over = |result: Value| {
@@ -37,7 +100,7 @@ pub(super) fn ruled_tool_rows(row: &Value) -> Vec<Value> {
     results.into_iter().map(laid_over).collect()
 }
 
-/// The controller's live capture of 2026-12-22, ended by a recorded result.
+/// The controller's live rows, ended by a recorded result.
 fn live_turn() -> Vec<Value> {
     let text = String::from_utf8(record(&format!("{LIVE_TOOL_ROWS}.ndjson"))).unwrap();
     let mut rows: Vec<Value> = text
@@ -75,6 +138,8 @@ fn grok_live_tool_rows_answer_and_page_arguments_bind_the_history() {
             (Step::ItemCompleted, "read_file"),
             (Step::ItemCompleted, "read_file"),
             (Step::ItemCompleted, "run_terminal_command"),
+            (Step::ItemStarted, "grep"),
+            (Step::ItemCompleted, "grep"),
         ]
     );
 
@@ -135,6 +200,8 @@ fn grok_every_admitted_tool_may_end_in_an_error_and_the_turn_goes_on() {
         ("seat-read-edit.ndjson", 9, "function"),
         ("seat-hook-gate.ndjson", 11, "shellToolCall"),
         ("seat-hook-gate.ndjson", 31, "function"),
+        ("live-tool-rows.ndjson", 5, "function"),
+        ("l1-perm-acceptedits.ndjson", 11, "function"),
     ] {
         let text = String::from_utf8(record(name)).unwrap();
         let mut row: Value = serde_json::from_str(text.lines().nth(line).unwrap()).unwrap();
@@ -190,6 +257,112 @@ fn grok_shell_success_may_omit_its_stdout_and_no_other_recorded_key() {
             ),
             "{key}"
         );
+    }
+}
+
+/// One `function` turn: both rows of a call, ended by a recorded result.
+fn function_turn(rows: &[Value]) -> Vec<Value> {
+    let mut turn = rows.to_vec();
+    let mut result = recorded_result_json("t1.ndjson");
+    result["session_id"] = rows[0]["session_id"].clone();
+    turn.push(result);
+    turn
+}
+
+fn live_grep_rows() -> Vec<Value> {
+    live_turn()
+        .into_iter()
+        .filter(|row| row["tool_call"]["function"]["name"] == "grep")
+        .collect()
+}
+
+#[test]
+fn grok_function_tool_arguments_bind_the_history() {
+    let [filled, nulled, required] = defined_grep_arguments();
+    for (mut rows, args) in [
+        (live_grep_rows(), filled),
+        (live_grep_rows(), nulled),
+        (live_grep_rows(), required),
+        (list_dir_rows(), json!({"target_directory": "/work"})),
+    ] {
+        let name = rows[0]["tool_call"]["function"]["name"].clone();
+        let id = rows[0]["call_id"].clone();
+        for row in &mut rows {
+            row["tool_call"]["function"]["arguments"] = json!(args.to_string());
+        }
+        let (fold, _) = fold_rows(&function_turn(&rows));
+        let finished = fold.finish(0, b"", &[]).unwrap();
+        let check = |args: &Value| {
+            let mut row: Value = serde_json::from_str(&assistant_history_line(SERVED)).unwrap();
+            row["tool_calls"] = json!([{"id": id, "name": name, "arguments": args.to_string()}]);
+            session::check_history(row.to_string().as_bytes(), SERVED, &finished.calls)
+        };
+        check(&args).unwrap();
+        for (key, value) in args.as_object().unwrap() {
+            let mut changed = args.clone();
+            changed[key] = match value {
+                Value::Bool(_) => json!(false),
+                Value::Number(_) => json!(3),
+                _ => json!("other"),
+            };
+            assert!(
+                matches!(
+                    check(&changed),
+                    Err(session::Error::ToolCallMismatch { tool, .. }) if json!(tool) == name
+                ),
+                "{changed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn grok_grep_that_matched_answers_and_every_other_result_shape_is_refused() {
+    let rows = live_grep_rows();
+    let turn = |change: &dyn Fn(&mut Value)| {
+        let mut rows = rows.clone();
+        change(&mut rows[1]["tool_call"]["function"]["result"]["success"]);
+        fold_rows(&function_turn(&rows)).0.finish(0, b"", &[])
+    };
+    // No capture shows a match entry, so its shape is not read.
+    let matched = turn(&|success| {
+        success["exit_code"] = json!(0);
+        success["match_count"] = json!(2);
+        success["file_matches"] = json!([{"path": "a.rs"}, "b.rs"]);
+    });
+    assert_eq!(matched.unwrap().answer, "pong");
+    for (key, bad) in [
+        ("stdout", json!("text")),
+        ("stdout", json!(["a"])),
+        ("stderr", json!([-1])),
+        ("exit_code", json!(null)),
+        ("match_count", json!("0")),
+        ("file_matches", json!({})),
+        ("extra", json!(1)),
+    ] {
+        assert!(
+            matches!(
+                turn(&|success| success[key] = bad.clone()),
+                Err(fold::Error::MalformedRow { line: 2, kind, .. }) if kind == "tool_call"
+            ),
+            "{key}: {bad}"
+        );
+    }
+}
+
+#[test]
+fn grok_unrecorded_function_tools_stay_refused_at_their_start() {
+    for name in ["glob", "write_file", "todo_write", "web_fetch"] {
+        let mut rows = live_grep_rows();
+        for row in &mut rows {
+            row["tool_call"]["function"]["name"] = json!(name);
+        }
+        let (fold, emitted) = fold_rows(&function_turn(&rows));
+        assert!(emitted.is_empty(), "{name}");
+        assert!(matches!(
+            fold.finish(0, b"", &[]),
+            Err(fold::Error::UnadmittedTool(tool)) if tool == name
+        ));
     }
 }
 

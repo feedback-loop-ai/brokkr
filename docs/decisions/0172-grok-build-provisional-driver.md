@@ -76,3 +76,27 @@ stream schema of ruling 5 refused three standard shapes as malformed
    `errorMessage` or as a string. A shell success may omit `stdout` and may
    carry `stderr` and `exitCode`. Every other key and shape is still refused,
    and the admitted-tool table is unchanged.
+
+## Addendum — 2026-12-23, proposed: search and list tools
+
+### Context
+
+A review turn calls `grep` and `list_dir`, which ruling 3 denied for want of a
+recorded call. Both calls are now recorded
+([live rows](../evidence/adapters/grok-build-1-0.md#live-tool-rows-2026-12-22)).
+
+### Rulings
+
+9. The admitted-tool table gains `grep` and `list_dir`, in the hook, the stream
+   and the session history. This supersedes ruling 3 where it names those two.
+   Both only read, and `read_file` can already read any path they can.
+   `grep` takes the parameters of Grok's recorded tool definition and
+   `list_dir` takes `target_directory`; the history check of ruling 4 compares
+   all of them.
+10. Every other `function` name is still an unadmitted tool, `glob` and
+    `write_file` included: Grok 1.0.106 offers no tool of either name, and no
+    call of one is recorded. An unknown wrapper key is still refused.
+11. The one recorded `grep` result matched nothing, so it shows no
+    `file_matches` entry. The entries are admitted unread, and the driver uses
+    no part of a tool result. A capture that holds one must replace this with
+    its shape.

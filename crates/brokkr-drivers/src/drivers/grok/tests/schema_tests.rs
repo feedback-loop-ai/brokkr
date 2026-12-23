@@ -11,153 +11,18 @@ use serde_json::{json, Value};
 
 use super::{
     assert_malformed_bytes, default_pin, fold_lines_for, fold_record,
-    live_wire_tests::{ruled_tool_rows, LIVE_TOOL_ROWS},
-    record, split_record, ID, SERVED,
+    live_wire_tests::{list_dir_rows, ruled_tool_rows, LIVE_TOOL_ROWS},
+    record,
+    shape::{fields_to_shape, schema_to_shape, Obs, Shape},
+    split_record, ID, SERVED,
 };
 use crate::{
     adapters::stream_turn::Line,
     drivers::grok::{
         fold, gate, launch, rows, session,
-        wire::{FieldSchema, Object, Schema},
+        wire::{Object, Schema},
     },
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Shape {
-    Str,
-    Bool,
-    Uint,
-    Array(Box<Shape>),
-    Object(BTreeMap<String, (bool, Shape)>),
-    OneOf(BTreeSet<Shape>),
-    JsonStr(Box<Shape>),
-    Tagged {
-        tag: String,
-        variants: BTreeMap<String, Shape>,
-    },
-}
-
-#[derive(Default)]
-struct Obs {
-    types: BTreeSet<&'static str>,
-    obj_count: usize,
-    fields: BTreeMap<String, (usize, Obs)>,
-    item: Option<Box<Obs>>,
-    json_str: Option<Box<Obs>>,
-}
-
-impl Obs {
-    fn feed(&mut self, value: &Value) {
-        match value {
-            Value::Null => {
-                self.types.insert("null");
-            }
-            Value::Bool(_) => {
-                self.types.insert("bool");
-            }
-            Value::Number(num) => {
-                if num.is_u64() {
-                    self.types.insert("uint");
-                } else if num.is_i64() {
-                    self.types.insert("int");
-                } else {
-                    self.types.insert("num");
-                }
-            }
-            Value::String(_) => {
-                self.types.insert("str");
-            }
-            Value::Array(items) => {
-                self.types.insert("array");
-                let inner = self.item.get_or_insert_with(|| Box::new(Obs::default()));
-                for elem in items {
-                    inner.feed(elem);
-                }
-            }
-            Value::Object(map) => {
-                self.types.insert("object");
-                self.obj_count += 1;
-                for (key, val) in map {
-                    let entry = self
-                        .fields
-                        .entry(key.clone())
-                        .or_insert_with(|| (0, Obs::default()));
-                    entry.0 += 1;
-                    entry.1.feed(val);
-                }
-            }
-        }
-    }
-
-    fn feed_json_str(&mut self, raw: &str) {
-        self.types.insert("json_str");
-        let parsed: Value = serde_json::from_str(raw).expect("recorded JSON string arguments");
-        self.json_str
-            .get_or_insert_with(|| Box::new(Obs::default()))
-            .feed(&parsed);
-    }
-
-    /// One observed type is that type's shape; several are the exact union.
-    fn to_shape(&self) -> Shape {
-        let mut shapes: BTreeSet<Shape> = self.types.iter().map(|t| self.type_shape(t)).collect();
-        match shapes.len() {
-            1 => shapes.pop_first().unwrap(),
-            _ => Shape::OneOf(shapes),
-        }
-    }
-
-    fn type_shape(&self, observed: &str) -> Shape {
-        match observed {
-            "str" => Shape::Str,
-            "bool" => Shape::Bool,
-            "uint" => Shape::Uint,
-            "array" => Shape::Array(Box::new(self.item.as_ref().unwrap().to_shape())),
-            "json_str" => Shape::JsonStr(Box::new(self.json_str.as_ref().unwrap().to_shape())),
-            "object" => self.object_shape(),
-            other => panic!("unexpected observed type {other}"),
-        }
-    }
-
-    fn object_shape(&self) -> Shape {
-        let mut out = BTreeMap::new();
-        for (key, (count, child)) in &self.fields {
-            out.insert(key.clone(), (*count == self.obj_count, child.to_shape()));
-        }
-        Shape::Object(out)
-    }
-}
-
-fn fields_to_shape(fields: &[FieldSchema]) -> Shape {
-    let mut out = BTreeMap::new();
-    for field in fields {
-        let prev = out.insert(
-            field.name.to_owned(),
-            (field.required, schema_to_shape(*field.schema)),
-        );
-        assert!(prev.is_none(), "duplicate field {}", field.name);
-    }
-    Shape::Object(out)
-}
-
-fn schema_to_shape(schema: Schema) -> Shape {
-    match schema {
-        Schema::Str => Shape::Str,
-        Schema::Bool => Shape::Bool,
-        Schema::Uint => Shape::Uint,
-        Schema::Array(item) => Shape::Array(Box::new(schema_to_shape(*item))),
-        Schema::Object(fields) => fields_to_shape(fields),
-        Schema::OneOf(options) => {
-            Shape::OneOf(options.iter().map(|s| schema_to_shape(**s)).collect())
-        }
-        Schema::Tagged { tag, variants } => Shape::Tagged {
-            tag: tag.to_owned(),
-            variants: variants
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), schema_to_shape(**v)))
-                .collect(),
-        },
-    }
-}
 
 fn evidence_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/evidence/adapters/grok-build-1-0")
@@ -950,18 +815,21 @@ fn for_each_recorded_row(dir: &Path, files: &[&str], mut visit: impl FnMut(Strin
     }
 }
 
-/// The seat recordings, the live rows, and the ruled results over them.
+/// The seat recordings, the live rows, the recorded `list_dir` rows, and the
+/// ruled shapes over them.
 fn collect_stream_json(dir: &Path, files: &[&str]) -> StreamObs {
     let mut obs = StreamObs::default();
     let files = [files, &[LIVE_TOOL_ROWS]].concat();
-    for_each_recorded_row(dir, &files, |kind_str, val| {
-        if kind_str == "tool_call" && val["subtype"] == "completed" {
-            for ruled in ruled_tool_rows(&val) {
-                feed_stream_row(&mut obs, kind_str.clone(), ruled);
-            }
+    let mut feed = |kind_str: String, val: Value| {
+        for ruled in ruled_tool_rows(&val) {
+            feed_stream_row(&mut obs, kind_str.clone(), ruled);
         }
         feed_stream_row(&mut obs, kind_str, val);
-    });
+    };
+    for_each_recorded_row(dir, &files, &mut feed);
+    for row in list_dir_rows() {
+        feed("tool_call".into(), row);
+    }
     obs
 }
 
@@ -1242,6 +1110,21 @@ fn check_gate_recordings(dir: &Path, stream_files: &[&str], obs_admitted: &BTree
         fields_to_shape(gate::EVENT_ENVELOPE_FIELDS),
         env_obs.to_shape()
     );
+    // Ruled, not captured: no hook event of a `grep` or `list_dir` call reached
+    // the record. Both recorded `function` tools show the hook the keys of
+    // their stream arguments, so these two are held to theirs.
+    let mut fn_args: BTreeMap<String, Obs> = collect_stream_json(dir, stream_files)
+        .fn_args
+        .into_iter()
+        .map(|(tool, args)| (tool, *args.json_str.unwrap()))
+        .collect();
+    for tool in ["write", "search_replace"] {
+        assert_eq!(by_tool[tool].to_shape(), fn_args[tool].to_shape(), "{tool}");
+    }
+    for tool in ["grep", "list_dir"] {
+        let uncaptured = by_tool.insert(tool.into(), fn_args.remove(tool).unwrap());
+        assert!(uncaptured.is_none(), "{tool} now has a hook capture");
+    }
     let gate_tools: BTreeSet<String> = by_tool.keys().cloned().collect();
     assert_eq!(gate_tools, *obs_admitted);
     // F2: every admitted tool's hook_args equals its recorded .gate.txt shape
@@ -1349,7 +1232,7 @@ fn grok_d1_d2_format_and_unadmitted_start_refusals() {
     ));
     assert!(matches!(
         fold_record("l1-perm-acceptedits.ndjson").finish(0, b"", &[]),
-        Err(fold::Error::UnadmittedTool(tool)) if tool == "list_dir"
+        Err(fold::Error::MalformedRow { line: 19, kind, .. }) if kind == "tool_call"
     ));
 
     // D2: a search_tool start refuses at that row with no checkpoint, whatever follows.
@@ -1466,7 +1349,7 @@ fn grok_d3_d4_d5_d6_table_history_tokens_and_variant_sets() {
     let (t1_prefix, t1_last) = split_record("t1.ndjson");
 
     // D3: gate's admitted set equals decoder's actual admitted set (probed through Fold,
-    // not just reading ADMITTED_TOOLS); neither admits grep or list_dir.
+    // not just reading ADMITTED_TOOLS), out of every tool Grok offers.
     let defs: Vec<Value> = serde_json::from_str(
         &fs::read_to_string(dir.join("session-store-l2-colour/tool_definitions.json")).unwrap(),
     )
@@ -1479,17 +1362,17 @@ fn grok_d3_d4_d5_d6_table_history_tokens_and_variant_sets() {
         .collect();
     assert_eq!(gate_admitted, decoder_admitted);
     assert_eq!(decoder_admitted, table_names);
-    assert!(!gate_admitted.contains("grep"));
-    assert!(!gate_admitted.contains("list_dir"));
+    assert!(!gate_admitted.contains("todo_write"));
+    assert!(!gate_admitted.contains("web_fetch"));
 
-    // D4: use_tool tool_input.command and unadmitted tool names (grep) in chat_history.jsonl refuse.
+    // D4: use_tool tool_input.command and unadmitted tool names (web_fetch) in chat_history.jsonl refuse.
     let bad_use_hist = format!(
         r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"c1","name":"use_tool","arguments":"{{\"tool_name\":\"engine__ping\",\"tool_input\":{{\"command\":\"ls\"}}}}"}}]}}"#
     );
-    let unadmitted_grep_hist = format!(
-        r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"c1","name":"grep","arguments":"{{\"pattern\":\"x\"}}"}}]}}"#
+    let unadmitted_fetch_hist = format!(
+        r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"c1","name":"web_fetch","arguments":"{{\"url\":\"x\"}}"}}]}}"#
     );
-    for bad_hist in [&bad_use_hist, &unadmitted_grep_hist] {
+    for bad_hist in [&bad_use_hist, &unadmitted_fetch_hist] {
         assert!(matches!(
             session::check_history(bad_hist.as_bytes(), SERVED, &BTreeMap::new()),
             Err(session::Error::History(_))
@@ -1807,7 +1690,7 @@ fn decoder_accepts_args(tool: &rows::AdmittedTool, input: Value) -> bool {
 #[test]
 fn grok_f1_argv_equality_and_seat_admitted_tools() {
     // F1: matches_seat_argv enforces argv equality, rejecting t1 and l1-read-outside-default,
-    // and ADMITTED_TOOLS equals the four seat tools (excluding list_dir recorded outside the corpus).
+    // and ADMITTED_TOOLS equals the four seat tools and the two decision 0172 ruling 9 adds.
     let dir = evidence_dir();
     let spec = seat_argv_spec();
     for name in ["t1", "l1-read-outside-default"] {
@@ -1828,10 +1711,17 @@ fn grok_f1_argv_equality_and_seat_admitted_tools() {
     let admitted_names: BTreeSet<&str> = rows::ADMITTED_TOOLS.iter().map(|t| t.name).collect();
     assert_eq!(
         admitted_names,
-        BTreeSet::from([gate::SHELL_TOOL, "write", gate::READ_TOOL, "search_replace"])
+        BTreeSet::from([
+            gate::SHELL_TOOL,
+            "write",
+            gate::READ_TOOL,
+            "search_replace",
+            "grep",
+            "list_dir",
+        ])
     );
-    assert!(rows::admitted_tool("list_dir").is_none());
-    assert!(!gate_allows("list_dir", json!({"path": "."})));
+    assert!(rows::admitted_tool("exit_plan_mode").is_none());
+    assert!(!gate_allows("exit_plan_mode", json!({"path": "."})));
 }
 
 #[test]
@@ -1848,6 +1738,8 @@ fn grok_f2_two_column_hook_and_stream_args() {
             "search_replace",
             json!({"file_path": "a.txt", "old_string": "a", "new_string": "b"}),
         ),
+        ("grep", json!({"pattern": "a"})),
+        ("list_dir", json!({"target_directory": "."})),
     ]);
     let mut stream_samples = hook_samples.clone();
     stream_samples.insert(gate::READ_TOOL, json!({"path": "seed.txt"}));

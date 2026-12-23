@@ -120,7 +120,8 @@ Changes merged since v0.20.0 that the next release's notes carry.
   `BROKKR_GROK_BIN`) and keeps the child's own `PATH` at `/usr/bin:/bin`.
   The hook and the stream accept `read_file` with `offset` and `limit`, a
   tool call that ends in an `error`, and a shell success without `stdout` or
-  with `stderr` and `exitCode`; each used to end the turn as indeterminate
+  with `stderr` and `exitCode`, and the `grep` and `list_dir` tools; each
+  used to end the turn as indeterminate
   ([the live rows](../evidence/adapters/grok-build-1-0.md#live-tool-rows-2026-12-22)).
 - **Muse Code seats launch under `boundary: namespace`.** The driver refused
   every start without a `scratch_dir`, which the runtime supplies only under

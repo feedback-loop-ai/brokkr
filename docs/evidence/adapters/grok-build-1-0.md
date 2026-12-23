@@ -481,10 +481,15 @@ The `--rules` text in these turns asked for a marker word; it is visible in each
 
 ## Live tool rows (2026-12-22)
 
-`live-tool-rows.ndjson` holds four `tool_call` rows the controller captured from live `grok 1.0.106` multi-tool turns, with the workdir written as `/work`. They came as rows alone: no `.cmd`, no `.gate.txt` and no `result` row, so they are not a seat recording. They show:
+`live-tool-rows.ndjson` holds six `tool_call` rows the controller captured from live `grok 1.0.106` multi-tool turns: four from 2026-12-22, with the workdir written as `/work`, and a `grep` call from 2026-12-23. They came as rows alone: no `.cmd`, no `.gate.txt` and no `result` row, so they are not a seat recording. They show:
 
 - `readToolCall` carries `args.offset` and `args.limit` beside `args.path` when the model pages a read.
 - A read that fails completes with `result.error.errorMessage`, and the turn goes on.
 - A shell command that prints nothing completes with a `result.success` that has no `stdout` key.
+- `grep` streams as a `function` call. Its `success` gives `stdout` and `stderr` as byte arrays, with `exit_code`, `match_count` and `file_matches`. This call matched nothing, so `file_matches` is empty and no entry's shape is recorded.
 
-Decision 0172's addendum also admits shapes these rows do not show: the same `error` object on `shellToolCall`, `write` and `search_replace`, a plain string `error`, `stderr` and `exitCode` in a shell `success`, and `offset` and `limit` in the hook's `toolInput`. The commission reports them from live turns; no capture of them is in this record.
+The `grep` rows reached this record through a report that elided three values, and the file holds stand-ins for them: `call_id` is `call-elided-grep`, `session_id` is the one of the other four rows, and `stdout` ends after the two bytes the report gave. Every other value is as reported.
+
+`list_dir` is recorded in `l1-perm-acceptedits.ndjson` and `l1-perm-plan.ndjson`, whose turns did not run the seat's argv: `arguments` holds `target_directory`, and `success` holds `type` and `Content` with `content` and `absolute_root_path`.
+
+Decision 0172's addenda also admit shapes these rows do not show: the same `error` object on `shellToolCall`, `write` and `search_replace`, a plain string `error`, `stderr` and `exitCode` in a shell `success`, and `offset` and `limit` in the hook's `toolInput`. The commission reports them from live turns; no capture of them is in this record. Also uncaptured are the hook's `toolInput` for `grep` and `list_dir`, taken to carry the same keys as the stream as it does for `write` and `search_replace`; the `grep` parameters other than `pattern` and `path`, taken from the recorded `tool_definitions.json`; bytes in a `grep` `stderr`; and the `error` of both tools.

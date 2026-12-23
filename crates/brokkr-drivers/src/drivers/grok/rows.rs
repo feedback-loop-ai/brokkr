@@ -32,6 +32,22 @@ pub(super) const SEARCH_REPLACE_ARGS: &[FieldSchema] = &[
     req!("old_string", &Schema::Str),
     req!("new_string", &Schema::Str),
 ];
+const NULLABLE_STR: Schema = Schema::OneOf(&[&Schema::Str, &Schema::Null]);
+/// The live row carries `pattern` and `path`; the rest are the recorded
+/// `tool_definitions.json` parameters (decision 0172 ruling 9).
+pub(super) const GREP_ARGS: &[FieldSchema] = &[
+    req!("pattern", &Schema::Str),
+    opt!("path", &NULLABLE_STR),
+    opt!("glob", &NULLABLE_STR),
+    opt!("type", &NULLABLE_STR),
+    opt!("-A", &Schema::Uint),
+    opt!("-B", &Schema::Uint),
+    opt!("-C", &Schema::Uint),
+    opt!("-i", &Schema::Bool),
+    opt!("head_limit", &Schema::Uint),
+    opt!("multiline", &Schema::Bool),
+];
+pub(super) const LIST_DIR_ARGS: &[FieldSchema] = &[req!("target_directory", &Schema::Str)];
 
 const TEXT_CONTENT: Schema =
     Schema::Object(&[req!("type", &Schema::Str), req!("text", &Schema::Str)]);
@@ -195,6 +211,32 @@ const EDITS_APPLIED_SUCCESS: Schema = Schema::Object(&[
 const EDITS_SUCCESS_OUTCOME: Schema = Schema::Object(&[req!("success", &EDITS_APPLIED_SUCCESS)]);
 const EDITS_RESULT_SCHEMA: Schema = Schema::OneOf(&[&EDITS_SUCCESS_OUTCOME, &TOOL_ERROR_OUTCOME]);
 
+const BYTES: Schema = Schema::Array(&Schema::Uint);
+/// The one live row matched nothing, so it shows no `file_matches` entry.
+const GREP_SUCCESS_SCHEMA: Schema = Schema::Object(&[
+    req!("type", &Schema::Str),
+    req!("stdout", &BYTES),
+    req!("stderr", &BYTES),
+    req!("exit_code", &Schema::Uint),
+    req!("match_count", &Schema::Uint),
+    req!("file_matches", &Schema::Array(&Schema::Uncaptured)),
+]);
+const GREP_SUCCESS_OUTCOME: Schema = Schema::Object(&[req!("success", &GREP_SUCCESS_SCHEMA)]);
+const GREP_RESULT_SCHEMA: Schema = Schema::OneOf(&[&GREP_SUCCESS_OUTCOME, &TOOL_ERROR_OUTCOME]);
+
+const LIST_DIR_CONTENT_SCHEMA: Schema = Schema::Object(&[
+    req!("content", &Schema::Str),
+    req!("absolute_root_path", &Schema::Str),
+]);
+const LIST_DIR_SUCCESS_SCHEMA: Schema = Schema::Object(&[
+    req!("type", &Schema::Str),
+    req!("Content", &LIST_DIR_CONTENT_SCHEMA),
+]);
+const LIST_DIR_SUCCESS_OUTCOME: Schema =
+    Schema::Object(&[req!("success", &LIST_DIR_SUCCESS_SCHEMA)]);
+const LIST_DIR_RESULT_SCHEMA: Schema =
+    Schema::OneOf(&[&LIST_DIR_SUCCESS_OUTCOME, &TOOL_ERROR_OUTCOME]);
+
 const UNADMITTED_STARTED_FIELDS: &[FieldSchema] =
     &[req!("name", &Schema::Str), req!("arguments", &Schema::Str)];
 
@@ -212,6 +254,8 @@ pub(super) enum ToolKind {
     Read,
     Write,
     SearchReplace,
+    Grep,
+    ListDir,
 }
 
 pub(super) struct AdmittedTool {
@@ -229,7 +273,7 @@ pub(super) struct AdmittedTool {
 /// (`stream_args`, matching `.ndjson`): only tools recorded in the exact
 /// level 1 seat-shape corpus (`seat-hook-gate`, `seat-hook-missing`,
 /// `seat-read-edit`), with the live 1.0.106 additions of decision 0172's
-/// addendum.
+/// addenda: `grep` and `list_dir` read only what `read_file` already can.
 pub(super) const ADMITTED_TOOLS: &[AdmittedTool] = &[
     AdmittedTool {
         name: SHELL_TOOL,
@@ -263,7 +307,55 @@ pub(super) const ADMITTED_TOOLS: &[AdmittedTool] = &[
         wire: WireForm::Function,
         result: EDITS_RESULT_SCHEMA,
     },
+    AdmittedTool {
+        name: "grep",
+        kind: ToolKind::Grep,
+        hook_args: GREP_ARGS,
+        stream_args: GREP_ARGS,
+        wire: WireForm::Function,
+        result: GREP_RESULT_SCHEMA,
+    },
+    AdmittedTool {
+        name: "list_dir",
+        kind: ToolKind::ListDir,
+        hook_args: LIST_DIR_ARGS,
+        stream_args: LIST_DIR_ARGS,
+        wire: WireForm::Function,
+        result: LIST_DIR_RESULT_SCHEMA,
+    },
 ];
+
+/// Every recorded `grep` parameter, so the history check compares them all.
+#[derive(PartialEq, Eq)]
+pub(super) struct GrepArgs {
+    pattern: String,
+    path: Option<String>,
+    glob: Option<String>,
+    file_type: Option<String>,
+    after: Option<u64>,
+    before: Option<u64>,
+    context: Option<u64>,
+    ignore_case: Option<bool>,
+    head_limit: Option<u64>,
+    multiline: Option<bool>,
+}
+
+impl GrepArgs {
+    fn from_checked(object: &Object<'_>) -> Self {
+        Self {
+            pattern: object.read_opt("pattern").unwrap_or_default(),
+            path: object.read_opt("path"),
+            glob: object.read_opt("glob"),
+            file_type: object.read_opt("type"),
+            after: object.read_opt("-A"),
+            before: object.read_opt("-B"),
+            context: object.read_opt("-C"),
+            ignore_case: object.read_opt("-i"),
+            head_limit: object.read_opt("head_limit"),
+            multiline: object.read_opt("multiline"),
+        }
+    }
+}
 
 #[derive(PartialEq, Eq)]
 pub(super) enum ToolArgs {
@@ -284,6 +376,10 @@ pub(super) enum ToolArgs {
         file_path: String,
         old_string: String,
         new_string: String,
+    },
+    Grep(GrepArgs),
+    ListDir {
+        target_directory: String,
     },
 }
 
@@ -333,6 +429,10 @@ impl ToolArgs {
                 file_path: object.read_opt("file_path").unwrap_or_default(),
                 old_string: object.read_opt("old_string").unwrap_or_default(),
                 new_string: object.read_opt("new_string").unwrap_or_default(),
+            },
+            ToolKind::Grep => Self::Grep(GrepArgs::from_checked(object)),
+            ToolKind::ListDir => Self::ListDir {
+                target_directory: object.read_opt("target_directory").unwrap_or_default(),
             },
         }
     }

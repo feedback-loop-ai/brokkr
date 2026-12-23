@@ -247,6 +247,8 @@ with plain text, which the CLI counts as no answer and retries three times.
 
 ### Hidden model calls
 
+The controller reported three kinds of row from live 1.4.28 turns on 2026-12-23, without a capture: a branch row with `probe_degraded_reason: "skipped_untrusted"`, a `run.usage` allowance with `tier: null`, and the goal reminder's task rows. `live-01-default-json` already holds all of them, except a `task.lifecycle.status` of the reminder. The report does not give the argv of its turns.
+
 - **Goal reminder** (`reminder.agent.goal-reminder`): after each stop of the main agent, a side
   agent judges whether the user's task is finished and can send the main agent back to work. It
   is on by default and cost 5,118 tokens on a one-word turn (`live-01`). `--disable-reminders`

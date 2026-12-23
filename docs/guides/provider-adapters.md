@@ -791,12 +791,12 @@ read that directory through `HOME`.
 The fail-closed `PreToolUse` hook invokes the engine's own binary and
 answers `deny` with a reason on every unreadable or malformed event.
 It shares one admitted-tool table with the stream decoder and admits only
-the local workspace tools whose level 1 seat-shape `stream-json` call
+the local workspace tools whose `stream-json` call
 shape is recorded (`read_file` with an optional `offset` and `limit`,
-`search_replace`, `write`, and
+`search_replace`, `write`, `grep`, `list_dir`, and
 `run_terminal_command` against granted literal prefixes without shell
 operators) after validating each `toolInput` against its recorded schema.
-Tools without a recorded seat-shape call (`grep`, `list_dir`, `todo_write`,
+Tools without a recorded call shape (`todo_write`,
 `get_command_or_subagent_output` and `kill_command_or_subagent`) and every
 other tool are denied by name, as is any unrecorded input key (including
 `command` on a native tool). A denied call becomes a tool error and the
