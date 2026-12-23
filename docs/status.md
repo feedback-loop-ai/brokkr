@@ -96,9 +96,11 @@ file.
 - `lanetally` resume `wrapper-work-site`: main does not perform this rejoin: a wrapper is qualified on its own wrapper, never on what it wraps; claude's captured interface says nothing about what this wrapper forwards, and support by analogy is exactly what this field refuses, so the unknown wrapper identity and forwarding stay unmeasured
 <!-- adapter-gaps:end -->
 
-The dsh hands rows were measured on 0.2.1-rc.2 and rc.3 (2026-10-26) and on
-0.2.2-rc.1 (2026-11-11); the 0.2.2 record is
-[here](evidence/adapters/dsh-hands-0-2-2.md).
+The dsh hands rows were measured on 0.2.1-rc.2 and rc.3 (2026-10-26), on
+0.2.2-rc.1 (2026-11-11) and rc.5 (2026-11-19), and on 0.3.0-rc.4
+(2026-12-23, composed rows only; no tool list yet). The records are
+[0.2.2](evidence/adapters/dsh-hands-0-2-2.md) and
+[0.3.0](evidence/adapters/dsh-hands-0-3-0.md).
 
 DSH native resume on `0.2.2-rc.5` is Linux-only. Both standings admit an
 explicit `deepseek-official/deepseek-flash` pin on the built-in route.
