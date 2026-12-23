@@ -42,6 +42,7 @@ fn numbered(key: &str, prefix: &str) -> bool {
 pub(crate) fn run(dir: &Path, args: &[&str]) -> Output {
     let mut command = Command::new("git");
     command
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")

@@ -133,12 +133,17 @@ pub(super) fn hands(
 type Declared = Option<Vec<String>>;
 
 /// What the office declares of its verdicts: the inputs it reads and the
-/// results it may report, each where it names them.
+/// results it may report, each where it names them, and whether they are a
+/// security office's.
 pub(super) fn declared(
     map: &Map<String, Value>,
     what: &str,
-) -> Result<(Declared, Declared), LibraryError> {
-    Ok((inputs(map, what)?, results(map, what)?))
+) -> Result<(Declared, Declared, bool), LibraryError> {
+    Ok((
+        inputs(map, what)?,
+        results(map, what)?,
+        security(map, what)?,
+    ))
 }
 
 /// The inputs the office reads, where it names them.

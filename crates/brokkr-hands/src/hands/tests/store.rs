@@ -83,7 +83,7 @@ impl Stored {
     /// walk resolves is sealed as spelled, as no engine seals it, so the box
     /// is shown judging such a reach on its own.
     fn reseal(&mut self, store: PathBuf) {
-        let (home, git) = (self.root.join("home"), git_facts(&self.work));
+        let (home, git) = (self.root.join("home"), git_facts(&self.work).unwrap());
         let place = store_place(&store).unwrap_or_else(|_| store.clone());
         self.reach = seal(&self.spec, &home, &self.work, &git, Some((&place, &store)));
         self.store = store;

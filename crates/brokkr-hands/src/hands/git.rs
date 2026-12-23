@@ -11,10 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use crate::process::spawned::output;
-
 mod answers;
 mod ask;
+mod bounded;
 mod checkout;
 mod config_record;
 #[cfg(any(test, feature = "test-support"))]
@@ -32,13 +31,14 @@ pub(in crate::hands) use answers::unquote as answers_unquote;
 pub use answers::{AnswerShape, ConfigListing, IndexStage};
 #[cfg(test)]
 pub(crate) use ask::test_probe;
-#[cfg(any(test, feature = "test-support"))]
-pub use ask::with_question_deadline;
 pub(in crate::hands) use ask::{config_file_enables_worktree_config, Listing};
 pub use ask::{
     guard_listing, DataQuestion, EngineQuestion, ExitStatusKind, Question, RouteQuestion,
     Unanswered,
 };
+pub use bounded::{bounded_output, bounded_output_with_input, bounded_output_within};
+#[cfg(any(test, feature = "test-support"))]
+pub use bounded::{counting_question_deadlines, with_question_deadline};
 pub use checkout::{expected_checkout, CheckoutDiscovery};
 pub use env::GitEnvironment;
 pub use filter::{classify_content_filters, ContentFilterCheck};
@@ -73,20 +73,38 @@ pub struct GitFacts {
     pub identity: Vec<(String, String)>,
 }
 
-/// Read the git facts from the host. Never errors: a workdir that is not
-/// a repository simply carries none, and the box then has no git to
-/// mask.
-pub fn git_facts(workdir: &Path) -> GitFacts {
+/// Read the git facts from the host. A workdir that is not a repository
+/// carries none, and the box then has no git to mask. A Git that gave no
+/// answer refuses: it says nothing about whether one stands there.
+pub fn git_facts(workdir: &Path) -> Result<GitFacts, GitPinError> {
     git_facts_for(workdir, super::HandsBoundary::Namespace)
 }
 
 /// Read the host's Git facts using the repository trust of this boundary.
-pub fn git_facts_for(workdir: &Path, boundary: super::HandsBoundary) -> GitFacts {
-    let (git_dir, common_dir) = git_dirs_for(workdir, boundary);
-    GitFacts {
+pub fn git_facts_for(
+    workdir: &Path,
+    boundary: super::HandsBoundary,
+) -> Result<GitFacts, GitPinError> {
+    let (git_dir, common_dir) = git_dirs_for(workdir, boundary)?;
+    Ok(GitFacts {
         git_dir,
         common_dir,
-        identity: git_identity_for(workdir, boundary),
+        identity: git_identity_for(workdir, boundary)?,
+    })
+}
+
+/// What the Git `command` answers of `repository` on a success, or nothing
+/// where it exits otherwise. A Git that gave no answer refuses with its
+/// cause, except one that never started where no `.git` entry stands: no
+/// repository is there for it to have read.
+pub fn git_answer(
+    repository: &Path,
+    command: &mut Command,
+) -> Result<Option<Vec<u8>>, GitPinError> {
+    match bounded_output(command) {
+        Ok(out) => Ok(out.status.success().then_some(out.stdout)),
+        Err(Unanswered::NotStarted(_)) if !in_a_checkout(repository) => Ok(None),
+        Err(cause) => Err(GitPinError::unanswered(repository, cause)),
     }
 }
 
@@ -549,28 +567,33 @@ fn git_identity_command(workdir: &Path, boundary: super::HandsBoundary) -> Comma
 
 /// The two Git directories Git names for `workdir` under `boundary`:
 /// the shared observation for sealing and rechecking a box's reach (U8a2c).
-/// Both are absent where Git names no repository.
+/// Both are absent where Git names no repository. The second is asked only
+/// once the first is answered, so a stalled repository is waited on once.
 pub(super) fn git_dirs_for(
     workdir: &Path,
     boundary: super::HandsBoundary,
-) -> (Option<PathBuf>, Option<PathBuf>) {
+) -> Result<(Option<PathBuf>, Option<PathBuf>), GitPinError> {
+    pins::refuse_irregular_alternates_at(workdir)?;
     let discovery = |question: &str| {
         let mut cmd = match boundary {
             super::HandsBoundary::Container => scoped_git_command(workdir),
             super::HandsBoundary::Namespace => base_git_command(workdir),
         };
-        let out = output(cmd.args(["rev-parse", "--path-format=absolute", question])).ok()?;
-        out.status.success().then_some(out.stdout)
+        cmd.args(["rev-parse", "--path-format=absolute", question]);
+        git_answer(workdir, &mut cmd)
     };
-    let Some((git, common)) = discovery("--git-dir").zip(discovery("--git-common-dir")) else {
-        return (None, None);
+    let Some(git) = discovery("--git-dir")? else {
+        return Ok((None, None));
     };
-    parse_git_dirs(&git, &common)
+    let Some(common) = discovery("--git-common-dir")? else {
+        return Ok((None, None));
+    };
+    Ok(parse_git_dirs(&git, &common))
 }
 
 /// Who the seat commits as in `workdir`, as the host resolves it (plain `git`
 /// without `safe.directory` bypass for `namespace` mode).
-pub(super) fn git_identity(workdir: &Path) -> Vec<(String, String)> {
+pub(super) fn git_identity(workdir: &Path) -> Result<Vec<(String, String)>, GitPinError> {
     git_identity_for(workdir, super::HandsBoundary::Namespace)
 }
 
@@ -579,31 +602,27 @@ pub(super) fn git_identity(workdir: &Path) -> Vec<(String, String)> {
 pub(super) fn git_identity_for(
     workdir: &Path,
     boundary: super::HandsBoundary,
-) -> Vec<(String, String)> {
-    let git = |args: &[&str]| -> Option<String> {
-        let out = output(git_identity_command(workdir, boundary).args(args)).ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-            .filter(|text| !text.is_empty())
-    };
+) -> Result<Vec<(String, String)>, GitPinError> {
     let mut identity = Vec::new();
     for (env, key) in [("NAME", "user.name"), ("EMAIL", "user.email")] {
-        if let Some(value) = git(&["config", key]) {
+        let mut cmd = git_identity_command(workdir, boundary);
+        let answer = git_answer(workdir, cmd.args(["config", key]))?.unwrap_or_default();
+        let value = String::from_utf8_lossy(&answer).trim().to_string();
+        if !value.is_empty() {
             identity.push((format!("GIT_AUTHOR_{env}"), value.clone()));
             identity.push((format!("GIT_COMMITTER_{env}"), value));
         }
     }
-    identity
+    Ok(identity)
 }
 
 /// Why `git rev-parse --show-toplevel` did not name a worktree in a
 /// checkout (#1091 ar18, L5).
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(super) enum ToplevelError {
-    /// Git itself could not be invoked in the workdir.
-    #[error("git rev-parse could not be run: {0}")]
-    Invoke(std::io::ErrorKind),
+    /// Git gave no answer in the workdir.
+    #[error("git rev-parse gave no answer: {0}")]
+    Unanswered(Unanswered),
     /// The successful answer did not name an absolute path.
     #[error("git rev-parse --show-toplevel returned a malformed absolute path")]
     MalformedPath,
@@ -637,32 +656,37 @@ pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, ToplevelError>
         return Ok(Some(toplevel.to_path_buf()));
     }
     toplevel_with(workdir, |question| {
-        git_command_for(&pins, GitPinTrust::Namespace)
-            .args(["rev-parse", question])
-            .output()
+        bounded_output(git_command_for(&pins, GitPinTrust::Namespace).args(["rev-parse", question]))
     })
 }
 
-/// [`toplevel`] with a substitutable Git invocation seam so both
-/// [`ToplevelError`] variants are exercised without mutating `PATH`.
+/// [`toplevel`] with a substitutable Git invocation seam so every
+/// [`ToplevelError`] variant is exercised without mutating `PATH`. A
+/// question that went unanswered in a checkout refuses, and the next one is
+/// not asked.
 fn toplevel_with(
     workdir: &Path,
-    mut ask: impl FnMut(&str) -> std::io::Result<std::process::Output>,
+    mut ask: impl FnMut(&str) -> Result<std::process::Output, Unanswered>,
 ) -> Result<Option<PathBuf>, ToplevelError> {
-    let inside = ask("--is-inside-work-tree");
-    if inside.is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"false")) {
+    let mut answer = |question| match ask(question) {
+        Err(Unanswered::NotStarted(_)) if !in_a_checkout(workdir) => Ok(None),
+        answer => answer.map(Some).map_err(ToplevelError::Unanswered),
+    };
+    let Some(inside) = answer("--is-inside-work-tree")? else {
+        return Ok(None);
+    };
+    if inside.status.success() && inside.stdout.starts_with(b"false") {
         return Ok(None);
     }
-    match ask("--show-toplevel") {
-        Ok(out) if out.status.success() => parse_git_directory(&out.stdout)
+    match answer("--show-toplevel")? {
+        Some(out) if out.status.success() => parse_git_directory(&out.stdout)
             .map(Some)
             .ok_or(ToplevelError::MalformedPath),
-        _ if !in_a_checkout(workdir) => Ok(None),
-        Ok(out) => Err(ToplevelError::Answered {
+        Some(out) if in_a_checkout(workdir) => Err(ToplevelError::Answered {
             status: out.status,
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         }),
-        Err(cause) => Err(ToplevelError::Invoke(cause.kind())),
+        _ => Ok(None),
     }
 }
 

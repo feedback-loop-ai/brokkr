@@ -105,6 +105,7 @@ fn gate(commands: &str, with_head: bool) -> (tempfile::TempDir, Engine) {
 
 fn git(repo: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(repo)
         .output()
@@ -766,7 +767,7 @@ fn container_read_only_span_refuses_planted_bare_repository_without_running_filt
         "safe.bareRepository=explicit must refuse direct status on planted bare repo"
     );
     let reading =
-        worktree::read_tree_under_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None);
+        worktree::read_tree_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None);
     assert!(
         !marker.exists(),
         "planted bare-repository clean filter must never execute"
@@ -992,7 +993,7 @@ fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_a
         "the direction manifest must refuse .git/config.worktree naming that path"
     );
     assert_eq!(
-        worktree::read_tree_under_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None),
+        worktree::read_tree_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None),
         worktree::TreeReading::Clean
     );
     assert!(
@@ -1018,7 +1019,7 @@ fn container_read_only_span_refuses_worktree_config_and_info_attributes_filter_a
         "expected GATE-CHANGED-TREE when extensions.worktreeConfig is set at arm, got: {armed_defect:?}"
     );
     assert_eq!(
-        worktree::read_tree_under_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None),
+        worktree::read_tree_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None),
         worktree::TreeReading::Refused
     );
     assert!(
@@ -1085,7 +1086,7 @@ fn container_read_only_span_catches_seat_created_commondir_and_never_runs_fsmoni
         ))
     ));
     assert_eq!(
-        worktree::read_tree_under_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None),
+        worktree::read_tree_pinned(&app, brokkr_hands::hands::HandsBoundary::Container, None),
         worktree::TreeReading::Refused
     );
     assert!(

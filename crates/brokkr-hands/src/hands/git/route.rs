@@ -333,6 +333,25 @@ pub(super) fn read_small_file(path: &Path) -> Result<Option<Vec<u8>>, GitPinErro
     Ok((bytes.len() as u64 <= DIRECTION_FILE_BYTE_LIMIT).then_some(bytes))
 }
 
+fn irregular(path: &Path) -> GitPinError {
+    entry_io(
+        path,
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "direction file is not a regular file",
+        ),
+    )
+}
+
+/// Refuse a file Git opens at `path`, a final symlink followed, where what
+/// stands there is not regular, without opening it.
+pub(super) fn refuse_irregular(path: &Path) -> Result<(), GitPinError> {
+    match fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => Err(irregular(path)),
+        _ => Ok(()),
+    }
+}
+
 /// Read a regular file without blocking, following a final symlink as Git
 /// does, with the direction file cap enforced before reading its bytes.
 /// A FIFO or other non-regular file refuses immediately.
@@ -348,13 +367,7 @@ pub(in crate::hands) fn read_regular_bounded(path: &Path) -> Result<Option<Vec<u
     };
     let meta = file.metadata().map_err(|error| entry_io(path, error))?;
     if !meta.file_type().is_file() {
-        return Err(entry_io(
-            path,
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "direction file is not a regular file",
-            ),
-        ));
+        return Err(irregular(path));
     }
     if meta.len() > DIRECTION_FILE_BYTE_LIMIT {
         return Err(GitPinError::DirectionEntryTooLarge {

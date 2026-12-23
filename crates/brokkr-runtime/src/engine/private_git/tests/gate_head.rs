@@ -320,3 +320,28 @@ fn a_host_commit_is_a_moved_head_for_a_span_armed_before_admission() {
     );
     assert_eq!(eng.checked_head_of("e-moved"), None);
 }
+
+/// A private tree the arm cannot read is a defect at the close before any
+/// host reading is judged, so the arm does not wait on the same objects
+/// again for the host's. Mutation: `read_gate_start` reading the host beside
+/// an unread tree.
+#[test]
+fn an_arm_that_cannot_read_the_private_tree_does_not_wait_on_the_host() {
+    own_engine!();
+    use brokkr_hands::hands::corpus::{stall_loose_objects, stalled};
+    let fx = LinkedFixture::new();
+    let (mut eng, _) = fx.stage_engine("stalled", "run-stalled", BranchPolicy::AllowDetached);
+    stall_loose_objects(&fx.main);
+    let (armed, waited) = stalled(|| eng.begin_effect_span(true, true, false).is_ok());
+    assert_eq!((armed, waited), (true, 1));
+    let span = crate::engine::heads::Span::Effect;
+    let (defect, waited) = stalled(|| eng.check_gate_span(span, "stalled"));
+    let evidence: serde_json::Value = gate_moved_head::decode_tree(&defect.unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        evidence,
+        json!({"start_unreadable": true, "end_unreadable": true})
+    );
+    assert_eq!(waited, 1);
+}

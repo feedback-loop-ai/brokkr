@@ -73,17 +73,17 @@ use git::git_identity;
 pub use git::launch::{with_launch_attempts, LaunchAttempt};
 #[cfg(test)]
 use git::parse_git_dirs;
-#[cfg(any(test, feature = "test-support"))]
-pub use git::with_question_deadline;
 pub use git::{
-    classify_content_filters, expected_checkout, expected_git_dirs, git_command_for, git_facts,
-    git_facts_for, guard_listing, has_git_entry, has_local_git, parse_git_directory,
-    refuse_primary_commondir, safe_directory_value, AnswerShape, ArmRefusal, ArmRefusalKind,
-    CanonicalPath, CheckoutDiscovery, ConfigListing, ContentFilterCheck, DataQuestion,
-    Decision0164Kind, EngineQuestion, EntryCause, ExitStatusKind, GitEnvironment, GitFacts,
-    GitPinError, GitPinTrust, GitPins, IndexStage, Question, RefusalKind, RouteOrigin,
-    RouteQuestion, Unanswered,
+    bounded_output, bounded_output_with_input, bounded_output_within, classify_content_filters,
+    expected_checkout, expected_git_dirs, git_answer, git_command_for, git_facts, git_facts_for,
+    guard_listing, has_git_entry, has_local_git, parse_git_directory, refuse_primary_commondir,
+    safe_directory_value, AnswerShape, ArmRefusal, ArmRefusalKind, CanonicalPath,
+    CheckoutDiscovery, ConfigListing, ContentFilterCheck, DataQuestion, Decision0164Kind,
+    EngineQuestion, EntryCause, ExitStatusKind, GitEnvironment, GitFacts, GitPinError, GitPinTrust,
+    GitPins, IndexStage, Question, RefusalKind, RouteOrigin, RouteQuestion, Unanswered,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use git::{counting_question_deadlines, with_question_deadline};
 pub use snapshot::{
     parse_gitfile_target, snapshot_workspace, snapshot_workspace_excluding,
     snapshot_workspace_with_git_dirs, snapshot_workspace_with_ledger, SnapshotError,

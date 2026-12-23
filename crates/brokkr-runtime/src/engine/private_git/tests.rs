@@ -29,6 +29,7 @@ fn run_git_env(cwd: &Path, extra_env: &[(&str, &Path)], args: &[&str]) -> String
     let mut cmd = Command::new("git");
     for pair in [
         "commit.gpgsign=false",
+        "maintenance.auto=false",
         "tag.gpgsign=false",
         "user.name=Host",
         "user.email=host@example.invalid",
@@ -64,7 +65,7 @@ fn prepare_req(
 > {
     prepare_for_attempt(
         workdir,
-        &git_facts(workdir),
+        &git_facts(workdir).unwrap(),
         run_id,
         BranchPolicy::RequireBranch,
     )
@@ -171,9 +172,10 @@ impl LinkedFixture {
     fn stage_engine(&self, label: &str, run_id: &str, policy: BranchPolicy) -> (Engine, PathBuf) {
         let mut engine =
             self.boxed_engine(&self.wt_a, &self.root.join(format!("{label}.db")), label);
-        let staged = prepare_for_attempt(&self.wt_a, &git_facts(&self.wt_a), run_id, policy)
-            .unwrap()
-            .unwrap();
+        let staged =
+            prepare_for_attempt(&self.wt_a, &git_facts(&self.wt_a).unwrap(), run_id, policy)
+                .unwrap()
+                .unwrap();
         let path = staged.1.store_path().to_path_buf();
         engine.private_git = Some(staged);
         (engine, path)
@@ -295,7 +297,7 @@ fn apply_to_single_promotes_commits_refuses_concurrent_move_and_unsettled_cleanu
 
     let staged = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-s",
         BranchPolicy::RequireBranch,
     )
@@ -312,7 +314,7 @@ fn apply_to_single_promotes_commits_refuses_concurrent_move_and_unsettled_cleanu
 
     let staged = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-ok",
         BranchPolicy::RequireBranch,
     )
@@ -350,7 +352,7 @@ fn apply_to_single_refuses_concurrent_move_and_unsettled_cleanup() {
     let seat_tip = fx.base_oid.clone();
     let staged = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-race",
         BranchPolicy::RequireBranch,
     )
@@ -380,7 +382,7 @@ fn apply_to_single_refuses_concurrent_move_and_unsettled_cleanup() {
 
     let staged = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-live",
         BranchPolicy::RequireBranch,
     )
@@ -528,7 +530,7 @@ fn stage_raced_commit(
 ) {
     let (scope, store) = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         run_id,
         BranchPolicy::RequireBranch,
     )
@@ -786,7 +788,7 @@ fn sequence_promotes_work_step_and_refuses_gate_step_that_commits() {
         let mut eng = fx.boxed_engine(&fx.wt_a, &db, tag);
         let (scope, store) = prepare_for_attempt(
             &fx.wt_a,
-            &git_facts(&fx.wt_a),
+            &git_facts(&fx.wt_a).unwrap(),
             tag,
             BranchPolicy::RequireBranch,
         )
@@ -859,7 +861,7 @@ fn panel_unsettled_member_preserves_store_without_promoting_and_lets_caller_park
     let mut eng = fx.boxed_engine(&fx.wt_a, &db, "pan-unsettled");
     let (scope, store) = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-pan-u",
         BranchPolicy::RequireBranch,
     )
@@ -1012,7 +1014,7 @@ fn mixed_sequence_catches_gate_commit_before_promotion_and_preserves_host_branch
     let mut eng = fx.boxed_engine(&fx.wt_a, &db, "mixed-gate-commit");
     let (scope, store) = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-mgc",
         BranchPolicy::RequireBranch,
     )
@@ -1208,7 +1210,7 @@ fn apply_to_single_does_not_overwrite_indeterminate_outcome_with_failed() {
     let fx = LinkedFixture::new();
     let staged = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-ind",
         BranchPolicy::RequireBranch,
     )
@@ -1252,7 +1254,7 @@ fn linked_worktree_verify_snapshot_resyncs_private_store_to_post_snapshot_head()
 
     let (scope, mut store) = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-snap",
         BranchPolicy::AllowDetached,
     )
@@ -1296,7 +1298,7 @@ fn detached_head_linked_worktree_admits_gate_seat_and_refuses_work_seat() {
     // Work seat (RequireBranch) refuses with NoBranch.
     let err = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-det-work",
         BranchPolicy::RequireBranch,
     )
@@ -1309,7 +1311,7 @@ fn detached_head_linked_worktree_admits_gate_seat_and_refuses_work_seat() {
     // Read-only gate seat (AllowDetached) stages cleanly and promotes Ok(None).
     let (scope, store) = prepare_for_attempt(
         &fx.wt_a,
-        &git_facts(&fx.wt_a),
+        &git_facts(&fx.wt_a).unwrap(),
         "run-det-gate",
         BranchPolicy::AllowDetached,
     )

@@ -7,9 +7,9 @@ use brokkr_core::{EventEnvelope, EventType};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::super::worktree::{read_tree_under_pinned, TreeReading};
+use super::super::worktree::TreeReading;
 use super::super::{site_kinds, site_label};
-use super::record::{CarriedEntry, Head, PanelRecord, RetryArgs, Tag};
+use super::record::{read_end, CarriedEntry, Head, PanelRecord, RetryArgs, Tag};
 use super::{CarryRefusal, Engine, ExecutableBody, Invocation, RecordId, Refusal, StepBody};
 use crate::agents::kinds::{SeatKinds, UndeclaredKind, UNDECLARED};
 
@@ -342,8 +342,7 @@ impl Engine {
             _ => Vec::new(),
         };
         let (boundary, pin) = (self.hands_boundary(), self.span_pin());
-        let head = Head::observe_pinned(&self.repo, boundary, pin);
-        let tree = read_tree_under_pinned(&self.repo, boundary, pin);
+        let (tree, head) = read_end(&self.repo, boundary, pin);
         CarryFacts {
             repo: self.repo.clone(),
             shape,

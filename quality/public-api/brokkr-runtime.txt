@@ -657,6 +657,7 @@ pub brokkr_runtime::anchor::AnchorError::Mismatch(alloc::string::String)
 pub brokkr_runtime::anchor::AnchorError::NoAnchor(alloc::string::String)
 pub brokkr_runtime::anchor::AnchorError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
 pub brokkr_runtime::anchor::AnchorError::Store(brokkr_store::error::StoreError)
+pub brokkr_runtime::anchor::AnchorError::Unanswered(brokkr_hands::hands::git::ask::Unanswered)
 pub struct brokkr_runtime::anchor::AnchorMessage
 pub brokkr_runtime::anchor::AnchorMessage::journal_head_hash: alloc::string::String
 pub brokkr_runtime::anchor::AnchorMessage::run_id: alloc::string::String
@@ -2416,9 +2417,12 @@ pub brokkr_runtime::engine::SettleRefusal::Unacknowledged::run: alloc::string::S
 pub brokkr_runtime::engine::SettleRefusal::Unadmitted(brokkr_runtime::engine::Unadmitted)
 pub enum brokkr_runtime::engine::Unadmitted
 pub brokkr_runtime::engine::Unadmitted::Evidence(brokkr_runtime::engine::Conflict)
+pub brokkr_runtime::engine::Unadmitted::Git(alloc::boxed::Box<brokkr_hands::hands::git::refusal::GitPinError>)
 pub brokkr_runtime::engine::Unadmitted::Identity(brokkr_runtime::engine::Unknown)
 pub brokkr_runtime::engine::Unadmitted::PrivateGit(brokkr_runtime::engine::PrivateGitError)
 pub brokkr_runtime::engine::Unadmitted::Unrooted(brokkr_runtime::engine::Unrooted)
+impl core::convert::From<brokkr_hands::hands::git::refusal::GitPinError> for brokkr_runtime::engine::Unadmitted
+pub fn brokkr_runtime::engine::Unadmitted::from(brokkr_hands::hands::git::refusal::GitPinError) -> Self
 impl core::convert::From<brokkr_runtime::engine::Unknown> for brokkr_runtime::engine::Unadmitted
 pub fn brokkr_runtime::engine::Unadmitted::from(brokkr_runtime::engine::Unknown) -> brokkr_runtime::engine::Unadmitted
 pub enum brokkr_runtime::engine::Unknown
@@ -2621,6 +2625,7 @@ pub brokkr_runtime::keep_refs::KeepRefsError::Git::detail: alloc::string::String
 pub brokkr_runtime::keep_refs::KeepRefsError::Git::verb: &'static str
 pub brokkr_runtime::keep_refs::KeepRefsError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
 pub brokkr_runtime::keep_refs::KeepRefsError::Store(brokkr_store::error::StoreError)
+pub brokkr_runtime::keep_refs::KeepRefsError::Unanswered(brokkr_hands::hands::git::ask::Unanswered)
 pub brokkr_runtime::keep_refs::KeepRefsError::UnusableRunId(alloc::string::String)
 pub struct brokkr_runtime::keep_refs::Planted
 pub brokkr_runtime::keep_refs::Planted::absent: alloc::vec::Vec<alloc::string::String>
@@ -3138,6 +3143,7 @@ pub brokkr_runtime::AnchorError::Mismatch(alloc::string::String)
 pub brokkr_runtime::AnchorError::NoAnchor(alloc::string::String)
 pub brokkr_runtime::AnchorError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
 pub brokkr_runtime::AnchorError::Store(brokkr_store::error::StoreError)
+pub brokkr_runtime::AnchorError::Unanswered(brokkr_hands::hands::git::ask::Unanswered)
 pub enum brokkr_runtime::ApprovalCompileError
 pub brokkr_runtime::ApprovalCompileError::InvalidRule
 pub brokkr_runtime::ApprovalCompileError::InvalidRule::detail: alloc::string::String
@@ -3328,6 +3334,7 @@ pub brokkr_runtime::KeepRefsError::Git::detail: alloc::string::String
 pub brokkr_runtime::KeepRefsError::Git::verb: &'static str
 pub brokkr_runtime::KeepRefsError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
 pub brokkr_runtime::KeepRefsError::Store(brokkr_store::error::StoreError)
+pub brokkr_runtime::KeepRefsError::Unanswered(brokkr_hands::hands::git::ask::Unanswered)
 pub brokkr_runtime::KeepRefsError::UnusableRunId(alloc::string::String)
 pub enum brokkr_runtime::LibraryError
 pub brokkr_runtime::LibraryError::Charter(brokkr_runtime::agents::charter_data::CharterRefusal)

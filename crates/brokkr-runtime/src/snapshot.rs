@@ -16,11 +16,12 @@ use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_hands::hands::{
-    classify_content_filters, ConfigListing, ContentFilterCheck, GitPinTrust, GitPins,
+    bounded_output, bounded_output_with_input, classify_content_filters, ConfigListing,
+    ContentFilterCheck, GitPinTrust, GitPins, Unanswered,
 };
 use thiserror::Error;
 
@@ -94,11 +95,11 @@ pub(crate) enum SnapshotError {
         path.display()
     )]
     UnbornHead { path: PathBuf },
-    #[error("snapshot git `{step}` could not start: {source}")]
-    Spawn {
+    #[error("snapshot git `{step}` gave no answer: {source}")]
+    Unanswered {
         step: &'static str,
         #[source]
-        source: io::Error,
+        source: Unanswered,
     },
     #[error("snapshot git `{step}` failed (exit {code:?}): {stderr}")]
     GitFailed {
@@ -218,7 +219,7 @@ fn run_after_stage(
     let (git_dir, pins) = preflight_pinned(repo)?;
     let trust = GitPinTrust::VerifySnapshot;
     let real_index = git_dir.join("index");
-    let old_head = head_in_snapshot(&pins, trust);
+    let old_head = head_in_snapshot(&pins, trust)?;
     let temp_index = TempIndex::from_existing(repo, &real_index)?;
     stage_excluding_scratch(&pins, trust, temp_index.path(), &config.ignore)?;
     after_stage();
@@ -234,7 +235,7 @@ fn run_after_stage(
         let head = old_head.ok_or_else(|| SnapshotError::UnbornHead {
             path: repo.to_path_buf(),
         })?;
-        let current_head = head_in_snapshot(&pins, trust);
+        let current_head = head_in_snapshot(&pins, trust)?;
         if current_head.as_deref() != Some(head.as_str()) {
             return Err(SnapshotError::HeadMoved {
                 before: head,
@@ -259,14 +260,13 @@ fn run_after_stage(
     })
 }
 
-fn head_in_snapshot(pins: &GitPins, trust: GitPinTrust) -> Option<String> {
-    let out = git_in_worktree_pinned(pins, trust)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// `HEAD`, or none where Git answers that it is unborn or unreadable. No
+/// answer refuses: a commit made on none would drop the history.
+fn head_in_snapshot(pins: &GitPins, trust: GitPinTrust) -> Result<Option<String>, SnapshotError> {
+    let mut cmd = git_in_worktree_pinned(pins, trust);
+    cmd.args(["rev-parse", "HEAD"]);
+    let out = git_output(cmd, "rev-parse")?;
+    Ok((out.status.success()).then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
 }
 
 fn temp_index_err(source: io::Error) -> SnapshotError {
@@ -787,8 +787,8 @@ fn update_head_cas(
     run_git_command(cmd, "update-ref")
 }
 
-fn map_spawn(result: io::Result<Output>, step: &'static str) -> Result<Output, SnapshotError> {
-    result.map_err(|source| SnapshotError::Spawn { step, source })
+fn unanswered(step: &'static str) -> impl FnOnce(Unanswered) -> SnapshotError {
+    move |source| SnapshotError::Unanswered { step, source }
 }
 
 fn checked_stdout(out: Output, step: &'static str) -> Result<Vec<u8>, SnapshotError> {
@@ -803,34 +803,20 @@ fn checked_stdout(out: Output, step: &'static str) -> Result<Vec<u8>, SnapshotEr
 }
 
 fn git_output(mut cmd: Command, step: &'static str) -> Result<Output, SnapshotError> {
-    map_spawn(cmd.output(), step)
+    bounded_output(&mut cmd).map_err(unanswered(step))
 }
 
 fn git_stdout(cmd: Command, step: &'static str) -> Result<Vec<u8>, SnapshotError> {
     checked_stdout(git_output(cmd, step)?, step)
 }
 
-pub(crate) fn run_with_stdin(mut cmd: Command, input: &[u8]) -> io::Result<Output> {
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().expect("stdin piped");
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _ = stdin.write_all(input);
-        });
-        child.wait_with_output()
-    })
-}
-
 fn git_stdout_with_stdin(
-    cmd: Command,
+    mut cmd: Command,
     input: &[u8],
     step: &'static str,
 ) -> Result<Vec<u8>, SnapshotError> {
-    checked_stdout(map_spawn(run_with_stdin(cmd, input), step)?, step)
+    let out = bounded_output_with_input(&mut cmd, input).map_err(unanswered(step))?;
+    checked_stdout(out, step)
 }
 
 fn run_git_command(cmd: Command, step: &'static str) -> Result<(), SnapshotError> {

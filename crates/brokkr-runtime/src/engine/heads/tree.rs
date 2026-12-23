@@ -180,8 +180,9 @@ fn apply_tree_flags(command: &mut Command) {
     ]);
 }
 
+/// A success's answer, or none: every reader stops at the first none.
 fn stdout(command: &mut Command) -> Option<Vec<u8>> {
-    let output = command.output().ok()?;
+    let output = brokkr_hands::hands::bounded_output(command).ok()?;
     output.status.success().then_some(output.stdout)
 }
 
@@ -418,6 +419,10 @@ pub(crate) enum ArmCause<'a> {
     Resolution {
         errno: Option<i32>,
     },
+    /// A read outside the direction questions that Git left unanswered.
+    Unanswered {
+        unanswered: &'a Unanswered,
+    },
 }
 
 pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> serde_json::Value {
@@ -519,6 +524,26 @@ pub(super) fn encode_arm_resolution(path: &CanonicalPath, errno: Option<i32>) ->
     })
 }
 
+pub(super) fn encode_arm_unanswered(
+    repository: &CanonicalPath,
+    cause: &Unanswered,
+) -> serde_json::Value {
+    encode_value(&TreeEvidence::ArmRefused {
+        arm_refused: RefusalLocation::Path(repository),
+        cause: ArmCause::Unanswered { unanswered: cause },
+    })
+}
+
+pub(super) fn encode_close_unanswered(
+    repository: &CanonicalPath,
+    cause: &Unanswered,
+) -> serde_json::Value {
+    encode_value(&TreeEvidence::CloseUnanswered {
+        close_unanswered: show(repository.as_path().as_os_str().as_bytes()),
+        cause,
+    })
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum TreeEvidence<'a> {
@@ -529,6 +554,10 @@ pub(crate) enum TreeEvidence<'a> {
     CloseQuestion {
         close_question: String,
         cause: QuestionEvidence<'a>,
+    },
+    CloseUnanswered {
+        close_unanswered: String,
+        cause: &'a Unanswered,
     },
     Changed {
         omitted: usize,

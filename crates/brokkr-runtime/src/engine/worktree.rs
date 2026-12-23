@@ -7,9 +7,9 @@ use std::process::Command;
 
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
-    expected_checkout, expected_git_dirs, git_command_for, guard_listing, refuse_primary_commondir,
-    CheckoutDiscovery, ConfigListing, GitEnvironment, GitPinError, GitPinTrust, GitPins,
-    HandsBoundary, SnapshotError, SnapshotGitScope, Unanswered,
+    bounded_output, expected_checkout, expected_git_dirs, git_answer, git_command_for,
+    guard_listing, refuse_primary_commondir, CheckoutDiscovery, ConfigListing, GitEnvironment,
+    GitPinError, GitPinTrust, GitPins, HandsBoundary, SnapshotError, SnapshotGitScope, Unanswered,
 };
 use serde::{Deserialize, Serialize};
 
@@ -64,22 +64,6 @@ pub(super) enum Untracked {
     All,
 }
 
-/// [`read_tree_under`] through an arm-time checkout pin: a replaced `.git`
-/// entry refuses with [`TreeReading::Refused`] before any status read.
-pub(super) fn read_tree_under_pinned(
-    repo: &Path,
-    boundary: HandsBoundary,
-    pinned: Option<&PinnedCheckout>,
-) -> TreeReading {
-    read_tree_with_pinned(
-        repo,
-        Untracked::AsConfigured,
-        &[],
-        GitTrust::for_boundary_and_excludes(boundary, &[]),
-        pinned,
-    )
-}
-
 /// Arm-time repository coordinates pinned onto subsequent engine Git commands
 /// so a seat-written `commondir` cannot redirect config, refs, or objects
 /// (decision 0164 ruling 4). The arm-time [`GitPins`] also carries the
@@ -109,6 +93,7 @@ impl PinnedCheckout {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CheckoutError {
+    /// Git gave no answer: it never started, or it stalled.
     Spawn,
     Refused,
 }
@@ -188,7 +173,8 @@ pub(super) fn resolve_checkout_pin(
         Err(GitPinError::Io {
             kind: std::io::ErrorKind::NotFound,
             ..
-        }) => return Err(CheckoutError::Spawn),
+        })
+        | Err(GitPinError::Unanswered { .. }) => return Err(CheckoutError::Spawn),
         Err(_) => return Err(CheckoutError::Refused),
     };
     if !pins.is_repository() {
@@ -265,12 +251,12 @@ fn preflight_pinned_tree(
     }
     match preflight_content_filters(&pinned.pins, trust) {
         Ok(()) => {}
-        Err(crate::snapshot::SnapshotError::Spawn { .. }) => return Err(CheckoutError::Spawn),
+        Err(crate::snapshot::SnapshotError::Unanswered { .. }) => return Err(CheckoutError::Spawn),
         Err(_) => return Err(CheckoutError::Refused),
     }
     let mut ls = pinned_git_command(repo, trust, pinned);
     ls.args(["ls-files", "--stage", "-z", "--full-name", "--", ":/"]);
-    let out = ls.output().map_err(|_| CheckoutError::Spawn)?;
+    let out = bounded_output(&mut ls).map_err(|_| CheckoutError::Spawn)?;
     if !out.status.success() {
         return Err(CheckoutError::Refused);
     }
@@ -310,6 +296,9 @@ fn status_command_scoped(
     with_status_args(status, untracked, excludes)
 }
 
+/// Read the worktree's status through an arm-time checkout pin where one is
+/// given: a replaced `.git` entry refuses with [`TreeReading::Refused`]
+/// before any status read.
 pub(super) fn read_tree_pinned(
     repo: &Path,
     boundary: HandsBoundary,
@@ -364,7 +353,7 @@ fn read_tree_with_pinned(
         Err(CheckoutError::Refused) => return TreeReading::Refused,
     }
     let mut status = status_command_scoped(repo, untracked, excludes, trust, pinned);
-    match status.output() {
+    match bounded_output(&mut status) {
         Ok(out) if excludes.is_empty() => {
             if !out.stdout.is_empty() {
                 TreeReading::Dirty
@@ -410,14 +399,23 @@ fn classify_porcelain_z(stdout: &[u8], excludes: &[String]) -> TreeReading {
 /// git tree there. Public because `brokkr system realms` reads out the same
 /// fact the ship gate compares against — one reader, not two.
 pub fn git_head(repo: &Path) -> Option<String> {
-    git_head_scoped(repo, GitTrust::Ownership)
+    head_or_none(git_head_scoped(repo, GitTrust::Ownership))
+}
+
+/// The head for a reader to whom one that did not read is no head: each
+/// treats none as the refusal.
+pub(super) fn head_or_none(head: Result<Option<String>, GitPinError>) -> Option<String> {
+    head.ok().flatten()
 }
 
 /// Read `HEAD` under `boundary`, blocking upward discovery past a local
 /// `<repo>/.git` without relying on colon-splittable `GIT_CEILING_DIRECTORIES`
 /// (#1570).
 pub(super) fn git_head_under(repo: &Path, boundary: HandsBoundary) -> Option<String> {
-    git_head_scoped(repo, GitTrust::for_boundary_and_excludes(boundary, &[]))
+    head_or_none(git_head_scoped(
+        repo,
+        GitTrust::for_boundary_and_excludes(boundary, &[]),
+    ))
 }
 
 pub(super) fn git_head_pinned(
@@ -429,7 +427,7 @@ pub(super) fn git_head_pinned(
         return git_head_under(repo, boundary);
     };
     let trust = GitTrust::for_boundary_and_excludes(boundary, &[]);
-    git_head_pinned_trust(repo, trust, dirs)
+    head_or_none(git_head_pinned_trust(repo, trust, dirs))
 }
 
 /// Read `HEAD` through an arm-time checkout pin under `trust`.
@@ -437,17 +435,17 @@ pub(super) fn git_head_pinned_trust(
     repo: &Path,
     trust: GitTrust,
     pinned: &PinnedCheckout,
-) -> Option<String> {
-    pinned.verify_entry().ok()?;
+) -> Result<Option<String>, GitPinError> {
+    pinned.verify_entry()?;
     let mut cmd = pinned_git_command(repo, trust, pinned);
-    cmd.args(["rev-parse", "HEAD"]);
-    let out = command_stdout_bytes(cmd)?;
-    Some(String::from_utf8_lossy(&out).trim().to_string())
+    let out = git_answer(repo, cmd.args(["rev-parse", "HEAD"]))?;
+    Ok(out.map(|out| String::from_utf8_lossy(&out).trim().to_string()))
 }
 
 /// Read `HEAD` under `trust`, never climbing above a local `<repo>/.git` entry
-/// (even when a parent directory contains `:`).
-pub(super) fn git_head_scoped(repo: &Path, trust: GitTrust) -> Option<String> {
+/// (even when a parent directory contains `:`). None where Git answers that
+/// it reads no `HEAD`; a Git that gave no answer refuses.
+pub(super) fn git_head_scoped(repo: &Path, trust: GitTrust) -> Result<Option<String>, GitPinError> {
     rev_parse_bounded(repo, &["HEAD"], trust)
 }
 
@@ -537,20 +535,19 @@ fn bounded_tail(repo: &Path, stdout: Option<&[u8]>, tail_lines: usize) -> Option
     same_canonical_dir(repo, top).then_some(tail)
 }
 
-fn command_stdout_bytes(mut cmd: Command) -> Option<Vec<u8>> {
-    let out = cmd.output().ok()?;
-    out.status.success().then_some(out.stdout)
-}
-
 fn rev_parse_command(repo: &Path, specs: &[&str], trust: GitTrust) -> Result<Command, GitPinError> {
     let mut cmd = git_command(repo, trust)?;
     cmd.arg("rev-parse").args(specs);
     Ok(cmd)
 }
 
-fn rev_parse_scoped(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<String> {
-    let out = command_stdout_bytes(rev_parse_command(repo, specs, trust).ok()?)?;
-    Some(String::from_utf8_lossy(&out).trim().to_string())
+fn rev_parse_scoped(
+    repo: &Path,
+    specs: &[&str],
+    trust: GitTrust,
+) -> Result<Option<String>, GitPinError> {
+    let out = git_answer(repo, &mut rev_parse_command(repo, specs, trust)?)?;
+    Ok(out.map(|out| String::from_utf8_lossy(&out).trim().to_string()))
 }
 
 fn nearest_enclosing_checkout(repo: &Path) -> Option<PathBuf> {
@@ -566,17 +563,19 @@ fn nearest_enclosing_checkout(repo: &Path) -> Option<PathBuf> {
 /// symlink), prepend `--show-toplevel` in the same invocation and verify Git
 /// did not walk upward past a corrupt or unreadable nearest `.git` into an
 /// enclosing repository (#1570, decision 0164).
-fn rev_parse_bounded(repo: &Path, specs: &[&str], trust: GitTrust) -> Option<String> {
+fn rev_parse_bounded(
+    repo: &Path,
+    specs: &[&str],
+    trust: GitTrust,
+) -> Result<Option<String>, GitPinError> {
     let Some(expected_top) = nearest_enclosing_checkout(repo) else {
         return rev_parse_scoped(repo, specs, trust);
     };
     let mut full = Vec::with_capacity(specs.len() + 1);
     full.push("--show-toplevel");
     full.extend_from_slice(specs);
-    let stdout = rev_parse_command(repo, &full, trust)
-        .ok()
-        .and_then(command_stdout_bytes);
-    bounded_tail(&expected_top, stdout.as_deref(), specs.len())
+    let stdout = git_answer(repo, &mut rev_parse_command(repo, &full, trust)?)?;
+    Ok(bounded_tail(&expected_top, stdout.as_deref(), specs.len()))
 }
 
 fn fatal_line(stderr: &[u8]) -> Option<&[u8]> {
@@ -606,7 +605,7 @@ fn rev_parse_output_full(
     let mut cmd = git_command(repo, trust).map_err(std::io::Error::other)?;
     cmd.args(args);
     cmd.env("LC_ALL", "C");
-    cmd.output()
+    Ok(bounded_output(&mut cmd)?)
 }
 
 fn rev_parse_output(
@@ -666,18 +665,20 @@ fn probe_presence_with(
     classify_missing_git_dir(ask(&["rev-parse", "--git-dir"]), false)
 }
 
+/// Unborn only where Git answered both questions so: one it left unanswered
+/// says nothing of the head, and the next is not asked.
 fn probe_missing_candidate_with(
     mut ask: impl FnMut(&[&str]) -> std::io::Result<std::process::Output>,
 ) -> MissingCandidateProbe {
-    let head_missing = !matches!(
-        ask(&["rev-parse", "--verify", "HEAD"]),
-        Ok(out) if out.status.success()
-    );
-    let symref = ask(&["symbolic-ref", "-q", "HEAD"])
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-    if head_missing && is_unborn_symref(symref.as_deref()) {
+    let Ok(head) = ask(&["rev-parse", "--verify", "HEAD"]) else {
+        return MissingCandidateProbe::Unreadable;
+    };
+    let Ok(symref) = ask(&["symbolic-ref", "-q", "HEAD"]) else {
+        return MissingCandidateProbe::Unreadable;
+    };
+    let symref = (symref.status.success())
+        .then(|| String::from_utf8_lossy(&symref.stdout).trim().to_string());
+    if !head.status.success() && is_unborn_symref(symref.as_deref()) {
         MissingCandidateProbe::UnbornHead
     } else {
         MissingCandidateProbe::Unreadable
@@ -698,8 +699,10 @@ fn probe_missing_candidate(repo: &Path, trust: GitTrust) -> MissingCandidateProb
 /// names a verified candidate and the immutable content it binds. Never
 /// climbing above a local `<repo>/.git` entry.
 pub(super) fn git_candidate_scoped(repo: &Path, trust: GitTrust) -> GitCandidate {
-    let both = rev_parse_bounded(repo, &["HEAD", "HEAD^{tree}"], trust);
-    parse_candidate(both.as_deref(), || probe_missing_candidate(repo, trust))
+    match rev_parse_bounded(repo, &["HEAD", "HEAD^{tree}"], trust) {
+        Ok(both) => parse_candidate(both.as_deref(), || probe_missing_candidate(repo, trust)),
+        Err(_) => GitCandidate::UnreadableTree,
+    }
 }
 
 /// The candidate commit and tree read through an arm-time checkout pin, so a
@@ -714,8 +717,10 @@ pub(super) fn git_candidate_pinned(
         return GitCandidate::UnreadableTree;
     }
     let mut cmd = pinned_git_command(repo, trust, pinned);
-    cmd.args(["rev-parse", "HEAD", "HEAD^{tree}"]);
-    let both = command_stdout_bytes(cmd).map(|bytes| {
+    let Ok(both) = git_answer(repo, cmd.args(["rev-parse", "HEAD", "HEAD^{tree}"])) else {
+        return GitCandidate::UnreadableTree;
+    };
+    let both = both.map(|bytes| {
         let text = String::from_utf8_lossy(&bytes);
         text.trim_end().to_string()
     });
@@ -733,7 +738,7 @@ fn pinned_output(
     let mut cmd = pinned_git_command(repo, trust, pinned);
     cmd.args(args);
     cmd.env("LC_ALL", "C");
-    cmd.output()
+    Ok(bounded_output(&mut cmd)?)
 }
 
 fn probe_missing_candidate_pinned(

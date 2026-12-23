@@ -119,7 +119,8 @@ fn probe_in_box(spec: &HandsSpec, workdir: &Path, program: &str) -> Result<Optio
     let home = crate::hands::home();
     let placed = crate::hands::placed("doctor", workdir, &home);
     let (session, artifacts) = placed.map_err(|e| unbuilt(e.to_string()))?;
-    let reach = seal(spec, &home, workdir, &git_facts(workdir), None);
+    let git = git_facts(workdir).map_err(|e| unbuilt(e.to_string()))?;
+    let reach = seal(spec, &home, workdir, &git, None);
     let (root, at) = (&artifacts, &session);
     match execute(spec, workdir, root, &reach, at, &command, PROBE_TIMEOUT) {
         Ok(executed) => box_answer(&executed),

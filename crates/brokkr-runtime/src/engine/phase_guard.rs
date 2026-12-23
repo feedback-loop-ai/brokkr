@@ -219,14 +219,10 @@ pub(super) fn docs_class(
 ) -> Option<Vec<regex::Regex>> {
     let trust = brokkr_hands::hands::GitPinTrust::from(boundary);
     let pins = brokkr_hands::hands::GitPins::resolve(repo, trust).ok()?;
-    let out = brokkr_hands::hands::git_command_for(&pins, trust)
-        .args(["cat-file", "blob", &format!("{head}:{DELIVERY_CLASSES}")])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let value: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let blob = format!("{head}:{DELIVERY_CLASSES}");
+    let mut command = brokkr_hands::hands::git_command_for(&pins, trust);
+    let class = brokkr_hands::hands::git_answer(repo, command.args(["cat-file", "blob", &blob]));
+    let value: Value = serde_json::from_slice(&class.ok()??).ok()?;
     value["classes"]["docs"]["paths"]
         .as_array()?
         .iter()

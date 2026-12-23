@@ -51,7 +51,8 @@ impl Bounded<'_> {
         let identity = match self.identity {
             Some(identity) => identity,
             None => {
-                computed = super::git_identity(self.workdir);
+                computed = super::git_identity(self.workdir)
+                    .map_err(|error| format!("namespace: {error}"))?;
                 &computed
             }
         };
@@ -230,7 +231,8 @@ impl Passed<'_> {
         let identity = match self.identity {
             Some(identity) => identity,
             None => {
-                computed = super::git_identity(self.workdir);
+                computed = super::git_identity(self.workdir)
+                    .map_err(|error| format!("namespace: {error}"))?;
                 &computed
             }
         };

@@ -10,6 +10,18 @@ use super::*;
 use crate::hands::git::{safe_directory_arg, safe_directory_value, scoped_git_command};
 use crate::secret::{DENYLIST, DENYLIST_PREFIXES};
 
+/// A container's child leads a group of its own and may leave a session of
+/// its own behind, so a Git question another test asks in this process would
+/// reap the one and doubt the other: a test that runs one runs it alone.
+macro_rules! own_engine {
+    ($test:literal) => {
+        if !brokkr_protocol::process::in_its_own_engine(concat!("hands::container::tests::", $test))
+        {
+            return;
+        }
+    };
+}
+
 fn sample_engine_env() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("PATH".into(), "/usr/bin:/bin".into()),
@@ -201,6 +213,7 @@ fn run_default_container(work: &Path, session: &Path, cmd: &str, timeout: Durati
 
 #[test]
 fn execute_and_run_container_work_without_bwrap_under_isolated_home() {
+    own_engine!("execute_and_run_container_work_without_bwrap_under_isolated_home");
     let dir = tempfile::tempdir().unwrap();
     let (work, session) = work_and_session(dir.path());
     let executed = run_default_container(
@@ -228,6 +241,7 @@ fn execute_and_run_container_work_without_bwrap_under_isolated_home() {
 
 #[test]
 fn container_timeout_kills_entire_process_group_including_grandchildren() {
+    own_engine!("container_timeout_kills_entire_process_group_including_grandchildren");
     let dir = tempfile::tempdir().unwrap();
     let (work, session) = work_and_session(dir.path());
     let started = std::time::Instant::now();
@@ -507,6 +521,7 @@ fn validate_container_hands_fails_closed_for_unverified_host_binds_and_exposed_s
 
 #[test]
 fn execute_container_kills_backgrounded_grandchildren_on_shell_exit() {
+    own_engine!("execute_container_kills_backgrounded_grandchildren_on_shell_exit");
     let dir = tempfile::tempdir().unwrap();
     let session = dir.path().join("session");
     let started = std::time::Instant::now();
@@ -686,6 +701,7 @@ fn container_helpers_cover_absent_store_forbidden_forwards_and_empty_command() {
 
 #[test]
 fn execute_container_enforces_deadline_even_when_setsid_grandchild_holds_pipes_open() {
+    own_engine!("execute_container_enforces_deadline_even_when_setsid_grandchild_holds_pipes_open");
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().join("repo");
     let session = dir.path().join("session");
@@ -755,6 +771,7 @@ fn recv_before_clamps_strictly_to_deadline_without_extra_grace_floor() {
 
 #[test]
 fn container_timeout_kill_preserves_partial_stdout_and_stderr() {
+    own_engine!("container_timeout_kill_preserves_partial_stdout_and_stderr");
     // Deterministic binding proof: expired deadline grants a bounded 100ms
     // flush grace ONLY on the timeout-kill path (`timed_out == true`) and keeps
     // strict clamping on the non-killed path (`timed_out == false`).

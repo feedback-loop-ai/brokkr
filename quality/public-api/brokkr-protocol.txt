@@ -1220,7 +1220,7 @@ pub fn brokkr_protocol::process::Evidence::of(&[u8]) -> Self
 impl core::fmt::Display for brokkr_protocol::process::Evidence
 pub fn brokkr_protocol::process::Evidence::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_protocol::process::Launched
-pub brokkr_protocol::process::Launched::child: std::process::Child
+pub brokkr_protocol::process::Launched::child: brokkr_protocol::process::spawned::Spawned
 impl brokkr_protocol::process::Launched
 pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<std::process::ExitStatus, brokkr_protocol::process::Unsettled>
 pub fn brokkr_protocol::process::Launched::exited(&self) -> bool

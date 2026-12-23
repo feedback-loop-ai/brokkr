@@ -29,6 +29,7 @@ pub(crate) fn git_ok(repo: &Path, args: &[&str]) -> String {
         .unwrap()
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .output()
         .unwrap();
@@ -1058,7 +1059,7 @@ fn snapshot_temp_index_lock_lifecycle_and_linked_worktree() {
     );
     assert!(matches!(
         run(&dir.path().join("missing-repo"), &SnapshotConfig::default()),
-        Err(SnapshotError::Spawn {
+        Err(SnapshotError::Unanswered {
             step: "rev-parse",
             ..
         })
@@ -1267,7 +1268,7 @@ fn classify_content_filters_handles_scopes_sentinels_and_non_utf8_keys() {
     );
     assert!(matches!(
         git_stdout_with_stdin(Command::new("/nonexistent-git-1571"), b"", "check-attr"),
-        Err(SnapshotError::Spawn {
+        Err(SnapshotError::Unanswered {
             step: "check-attr",
             ..
         })
@@ -1998,4 +1999,49 @@ fn preflight_refuses_sentinel_filter_driver_names_unset_and_unspecified() {
         matches!(unspec_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.unspecified.clean"),
         "expected ContentFilterConfigured(filter.unspecified.clean), got {unspec_err:?}"
     );
+}
+
+/// Where a stall meets the snapshot, it is that step's unanswered question
+/// and no other is asked: no commit, and no `HEAD` taken for unborn.
+/// Mutation: `head_in_snapshot` reading an unanswered question as unborn.
+#[test]
+fn a_stalled_repository_refuses_the_snapshot_at_the_step_that_waited() {
+    use brokkr_hands::hands::corpus::{
+        fifo, stall_alternate_chain, stall_alternates, stall_branch, stall_included_config, stalled,
+    };
+    type Stall = fn(&Path);
+    let stalls: [(Stall, usize, &str); 5] = [
+        (
+            |repo| drop(stall_included_config(repo)),
+            1,
+            "git gave no answer at",
+        ),
+        (
+            |repo| drop(stall_alternates(repo)),
+            0,
+            "objects/info/alternates",
+        ),
+        (stall_branch, 1, "snapshot git `rev-parse` gave no answer"),
+        (stall_alternate_chain, 1, "gave no answer"),
+        (
+            |repo| {
+                std::fs::create_dir_all(repo.join(".git/info")).unwrap();
+                fifo(&repo.join(".git/info/attributes"), 0o600);
+            },
+            1,
+            "snapshot git `check-attr` gave no answer",
+        ),
+    ];
+    for (stall, waits, told) in stalls {
+        let dir = test_tempdir();
+        let repo = dir.path().canonicalize().unwrap();
+        crate::engine::tests::git_commit(&repo, "base");
+        std::fs::write(repo.join("new.txt"), "new").unwrap();
+        stall(&repo);
+        let (outcome, waited) = stalled(|| run(&repo, &SnapshotConfig::default()));
+        let error = outcome.unwrap_err().to_string();
+        assert!(error.contains(told), "{told}: {error}");
+        assert_eq!(waited, waits, "{told}: {error}");
+        assert!(!repo.join(".git/index.lock").exists(), "{told}");
+    }
 }

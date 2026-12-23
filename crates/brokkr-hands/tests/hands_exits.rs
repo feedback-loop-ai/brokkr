@@ -102,7 +102,13 @@ fn artifact_root(dir: &Path) -> PathBuf {
 /// in force (U8a2c). Its HOME, `home`, stands outside `dir`: a box whose
 /// writable view holds HOME is refused before it spawns (#1091 ar14, W4).
 fn sealed(dir: &Path, home: &Path) -> Sealed {
-    seal(&HandsSpec::default(), home, dir, &git_facts(dir), None)
+    seal(
+        &HandsSpec::default(),
+        home,
+        dir,
+        &git_facts(dir).unwrap(),
+        None,
+    )
 }
 
 /// A box killed by a signal has no exit code, and says so as `-1`, both
@@ -224,7 +230,7 @@ fn a_failed_rev_parse_names_no_git_directory() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
     env.set("PATH", stand_ins(dir.path(), 0));
-    let facts = git_facts(dir.path());
+    let facts = git_facts(dir.path()).unwrap();
     assert_eq!(
         (facts.git_dir, facts.common_dir),
         (
@@ -234,5 +240,5 @@ fn a_failed_rev_parse_names_no_git_directory() {
         "the stand-in is the git the facts are read from"
     );
     env.set("PATH", stand_ins(dir.path(), 1));
-    assert_eq!(git_facts(dir.path()), GitFacts::default());
+    assert_eq!(git_facts(dir.path()).unwrap(), GitFacts::default());
 }

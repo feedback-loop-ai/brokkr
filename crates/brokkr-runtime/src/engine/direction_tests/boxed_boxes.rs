@@ -116,9 +116,12 @@ fn boxed_seat_included_fifo_build_failure_closes_at_the_include() {
     let include = fixture.repo.join(".git/inc.cfg");
     fixture.run(&fixture.repo, &["config", "include.path", "inc.cfg"]);
     assert!(!include.exists());
+    // The box server is a process of its own, which this test's question
+    // deadline does not reach. A writer that answers every open keeps its
+    // Git from waiting the whole production deadline out: each read of the
+    // include ends in a malformed section.
     let pre = vec![format!(
-        "mkfifo '{}'; (printf '[bad' > '{}') &",
-        include.display(),
+        "mkfifo '{0}'; (trap '' PIPE; while :; do printf '[bad' > '{0}'; done) >/dev/null 2>&1 &",
         include.display()
     )];
     let mut harness = boxed_harness(
@@ -128,7 +131,10 @@ fn boxed_seat_included_fifo_build_failure_closes_at_the_include() {
         &pre,
         HandsSpec::default(),
     );
-    let (events, parked) = drive_parked(&mut harness.engine);
+    let (events, parked) =
+        brokkr_hands::hands::with_question_deadline(FIFO_QUESTION_DEADLINE, || {
+            drive_parked(&mut harness.engine)
+        });
     assert_settled(&events, &parked, &include);
     let log = std::fs::read_to_string(&harness.trace).unwrap();
     assert!(
@@ -144,7 +150,10 @@ fn boxed_seat_included_fifo_build_failure_closes_at_the_include() {
         include.symlink_metadata().is_ok(),
         "the changed include path remains on disk"
     );
-    replay_same_park(&mut harness.engine, &events, None);
+    // The replay is a drive of its own, and its run anchor asks Git again.
+    brokkr_hands::hands::with_question_deadline(FIFO_QUESTION_DEADLINE, || {
+        replay_same_park(&mut harness.engine, &events, None);
+    });
 }
 
 #[test]

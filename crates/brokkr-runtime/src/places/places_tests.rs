@@ -1659,3 +1659,30 @@ fn git_ignored_refuses_unclassifiable_git_entry_and_poisoned_commondir() {
         "expected typed FIFO pin refusal, got {outcome:?}"
     );
 }
+
+/// A stalled bundle repository is refused by name, before or at the ignore
+/// question, and never read as "not ignored". Mutation: `run` answering
+/// a stall with a failed status.
+#[test]
+fn a_stalled_bundle_repository_refuses_the_ignore_question_after_one_wait() {
+    use brokkr_hands::hands::corpus::{fifo, stall_included_config, stalled};
+    let stalls: [fn(&Path); 2] = [
+        |repo| drop(stall_included_config(repo)),
+        |repo| {
+            let exclude = repo.join(".git/info/exclude");
+            let _ = std::fs::remove_file(&exclude);
+            std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+            fifo(&exclude, 0o600);
+        },
+    ];
+    for stall in stalls {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap();
+        crate::engine::tests::git_commit(&repo, "base");
+        stall(&repo);
+        let (ignored, waited) = stalled(|| super::git_ignored(&repo, "file"));
+        let told = ignored.unwrap_err().to_string();
+        assert!(told.contains("git question reached its deadline"), "{told}");
+        assert_eq!(waited, 1, "{told}");
+    }
+}

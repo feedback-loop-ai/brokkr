@@ -993,7 +993,7 @@ fn the_sealed_reach_names_each_hands_root_where_the_hands_box_binds_it() {
     let command = ["true".to_string()];
     let artifacts = fixture.root.join("artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
-    let observed = brokkr_hands::hands::git_facts(&workdir);
+    let observed = brokkr_hands::hands::git_facts(&workdir).unwrap();
     let boxed = brokkr_hands::hands::seal(&spec, &home, &workdir, &observed, None);
     // The launch that holds the box's handles (U8k), `echo` standing in
     // for bubblewrap: what it prints is the argv bubblewrap would read.

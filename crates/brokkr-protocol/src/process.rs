@@ -19,7 +19,7 @@
 //! `Cleanup` beside the outcome and parks.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
@@ -68,6 +68,7 @@ pub(crate) use {attempts::detach, table::child_states, table::snapshots};
 // launches must see no other test's orphan through this one helper.
 #[doc(hidden)]
 pub use own_engine::{in_its_own_engine, in_its_own_engine_relaying_stderr};
+use spawned::Spawned;
 pub use tree::Unsettled;
 use tree::{Bounds, Host};
 
@@ -178,7 +179,7 @@ struct FinishParts {
 
 pub struct DriverProcess {
     /// The leader of the attempt's process group; reaped only by `finish`.
-    child: Child,
+    child: Spawned,
     /// The attempt among the engine's live ones (`attempts`).
     attempt: Attempt,
     stdin: Box<dyn Write + Send>,
@@ -365,7 +366,7 @@ impl DriverProcess {
             limits.stderr_bytes,
         );
         let timed_out = Arc::new(AtomicBool::new(false));
-        let watched = (&child, attempt.key(), host);
+        let watched = (&*child, attempt.key(), host);
         let watchdog = deadline.map(|deadline| deadline.watch(&timed_out, watched));
         Ok(DriverProcess {
             child,

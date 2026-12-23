@@ -91,7 +91,7 @@ fn a_separate_git_dir_inside_the_workspace_is_standalone() {
         format!("gitdir: {}", real.display())
     );
     assert_eq!(
-        detect_linked_scope(&layout.ws, &crate::hands::git_facts(&layout.ws)),
+        detect_linked_scope(&layout.ws, &crate::hands::git_facts(&layout.ws).unwrap()),
         Ok(None)
     );
 }
@@ -101,7 +101,7 @@ fn a_relative_gitfile_spelled_from_cur_dir_is_a_linked_scope() {
     let pair = LinkedPair::new();
     let gitfile = pair.wt_a.join(".git");
     fs::write(&gitfile, "gitdir: ./../main/.git/worktrees/wt-a\n").unwrap();
-    let reported = crate::hands::git_facts(&pair.wt_a);
+    let reported = crate::hands::git_facts(&pair.wt_a).unwrap();
     let scope = detect_linked_scope(&pair.wt_a, &reported).unwrap().unwrap();
     assert_eq!(scope.workspace, pair.wt_a);
     assert_eq!(Some(scope.git_dir), reported.git_dir);

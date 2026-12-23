@@ -126,6 +126,20 @@ fn heads_absent(head: &Ends<Option<Head>>) -> bool {
     head.at_start.is_none() && head.at_end.is_none()
 }
 
+/// One end's tree and head. A tree Git gave no answer for holds no carry,
+/// so its head is not asked for.
+pub(super) fn read_end(
+    repo: &Path,
+    boundary: HandsBoundary,
+    pinned: Option<&PinnedCheckout>,
+) -> (TreeReading, Option<Head>) {
+    let tree = read_tree_pinned(repo, boundary, pinned);
+    let head = (tree != TreeReading::Unrun)
+        .then(|| Head::observe_pinned(repo, boundary, pinned))
+        .flatten();
+    (tree, head)
+}
+
 impl PanelSpan {
     #[cfg(test)]
     pub(crate) fn open(repo: &Path) -> Self {
@@ -139,8 +153,7 @@ impl PanelSpan {
         boundary: HandsBoundary,
         pinned: Option<&PinnedCheckout>,
     ) -> Self {
-        let tree = read_tree_pinned(repo, boundary, pinned);
-        let head = Head::observe_pinned(repo, boundary, pinned);
+        let (tree, head) = read_end(repo, boundary, pinned);
         Self {
             tree: Ends {
                 at_start: tree,
@@ -161,8 +174,7 @@ impl PanelSpan {
         boundary: HandsBoundary,
         pinned: Option<&PinnedCheckout>,
     ) {
-        self.tree.at_end = read_tree_pinned(repo, boundary, pinned);
-        self.head.at_end = Head::observe_pinned(repo, boundary, pinned);
+        (self.tree.at_end, self.head.at_end) = read_end(repo, boundary, pinned);
     }
 
     pub(crate) fn holds(&self, admitted: &Head) -> bool {

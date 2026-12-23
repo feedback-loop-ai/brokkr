@@ -91,7 +91,7 @@ fn a_seats_box_is_built_from_the_reach_its_admission_sealed() {
             &spec,
             &host.home,
             &work,
-            &hands::git_facts(&work),
+            &hands::git_facts(&work).unwrap(),
             Some(store.sealed()),
         );
         assert_ne!(now, held, "a reach sealed now differs");
@@ -111,7 +111,7 @@ fn a_seats_box_is_built_from_the_reach_its_admission_sealed() {
             "{leased}"
         );
         assert_eq!(
-            hands::drifted(&held, &spec, &work),
+            hands::drifted(&held, &spec, &work).unwrap(),
             Some(pad.clone()),
             "{leased}"
         );

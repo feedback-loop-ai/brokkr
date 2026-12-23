@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use brokkr_hands::hands::{git_command_for, GitPinTrust, GitPins, HandsBoundary};
+use brokkr_hands::hands::{bounded_output, git_command_for, GitPinTrust, GitPins, HandsBoundary};
 
 use super::{SkipError, GIT};
 
@@ -65,9 +65,8 @@ pub(crate) fn git_ignored_under(
     let trust = GitPinTrust::from(boundary);
     let pins = GitPins::resolve(dir, trust)?;
     let run = |args: &[&str]| -> Result<std::process::Output, SkipError> {
-        git_command_for(&pins, trust)
-            .args(args)
-            .output()
+        bounded_output(git_command_for(&pins, trust).args(args))
+            .map_err(std::io::Error::from)
             .map_err(|error| SkipError::Git {
                 bundle: dir.to_path_buf(),
                 kind: Some(error.kind()),

@@ -53,7 +53,7 @@ fn run_box_with(fixture: &Fixture, spec: HandsSpec, script: &str) -> crate::hand
         &spec,
         &fixture.root.join("home"),
         &fixture.repo,
-        &git_facts(&fixture.repo),
+        &git_facts(&fixture.repo).unwrap(),
         None,
     );
     let session = Session::placed_under(
@@ -834,7 +834,7 @@ fn build_error_with(
 
 fn build_error(fixture: &Fixture, script: &str) -> String {
     let spec = HandsSpec::default();
-    let facts = git_facts(&fixture.repo);
+    let facts = git_facts(&fixture.repo).unwrap();
     build_error_with(fixture, &spec, &facts, script)
 }
 
@@ -845,7 +845,7 @@ fn build_preflight_refuses_0164_shapes_and_symlinked_leaves_before_bwrap() {
     {
         let fixture = Layout::Ordinary(Ordinary::Plain).build();
         let spec = HandsSpec::default();
-        let facts = git_facts(&fixture.repo);
+        let facts = git_facts(&fixture.repo).unwrap();
         let config = fixture.repo.join(".git/config");
         let mut current = std::fs::read_to_string(&config).unwrap();
         current.push_str("[extensions]\n\tworktreeConfig = true\n");
@@ -863,7 +863,7 @@ fn build_preflight_refuses_0164_shapes_and_symlinked_leaves_before_bwrap() {
     {
         let fixture = Layout::Ordinary(Ordinary::Plain).build();
         let spec = HandsSpec::default();
-        let facts = git_facts(&fixture.repo);
+        let facts = git_facts(&fixture.repo).unwrap();
         private_root(&fixture);
         let dir = fixture.root.join("direction-session");
         std::fs::create_dir_all(&dir).unwrap();
@@ -891,7 +891,7 @@ fn build_preflight_refuses_0164_shapes_and_symlinked_leaves_before_bwrap() {
     {
         let fixture = Layout::Ordinary(Ordinary::Plain).build();
         let spec = HandsSpec::default();
-        let facts = git_facts(&fixture.repo);
+        let facts = git_facts(&fixture.repo).unwrap();
         private_root(&fixture);
         let dir = fixture.root.join("direction-session");
         std::fs::create_dir_all(&dir).unwrap();

@@ -140,7 +140,8 @@ pub enum EntryCause {
     SnapshotRegularFile(PathBuf),
 }
 
-/// Why an engine Git invocation was refused before running.
+/// Why an engine Git invocation was refused before running, or gave no
+/// answer once it ran.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitPinError {
     #[error("primary git directory carries a commondir file at '{}'", .path.as_path().display())]
@@ -154,6 +155,13 @@ pub enum GitPinError {
     },
     #[error(transparent)]
     Arm(#[from] ArmRefusal),
+    /// An engine read outside an arm and its close, which name their own
+    /// question.
+    #[error("git gave no answer at '{}': {cause}", .repository.as_path().display())]
+    Unanswered {
+        repository: CanonicalPath,
+        cause: Unanswered,
+    },
     #[error("git close question {question} at '{}': {cause}", .repository.as_path().display())]
     CloseQuestion {
         repository: CanonicalPath,
@@ -280,6 +288,13 @@ impl GitPinError {
     pub(super) fn entry(path: &Path, cause: EntryCause) -> Self {
         match CanonicalPath::of(path) {
             Ok(path) => Self::UnresolvableEntry { path, cause },
+            Err(failure) => failure,
+        }
+    }
+
+    pub(super) fn unanswered(repository: &Path, cause: Unanswered) -> Self {
+        match CanonicalPath::of(repository) {
+            Ok(repository) => Self::Unanswered { repository, cause },
             Err(failure) => failure,
         }
     }

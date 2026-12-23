@@ -80,6 +80,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .output()
         .expect("git must run");
@@ -623,4 +624,30 @@ fn unborn_orphan_branch_in_non_empty_repo_refuses_default_branch_missing() {
         stub_err,
         BaseCommitError::DefaultBranchMissing { ref branch, .. } if branch == "main"
     ));
+}
+
+/// A repository that stalls is neither no repository nor one without the
+/// branch: it refuses after one wait. Mutation: `printed` answering
+/// `Ok(None)` for every error.
+#[test]
+fn a_stalled_repository_gives_no_base_commit_and_is_waited_on_once() {
+    use brokkr_hands::hands::corpus::{stall_branch, stall_included_config, stalled};
+    let stalls: [fn(&Path); 2] = [|repo| drop(stall_included_config(repo)), stall_branch];
+    for stall in stalls {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap();
+        init_git_repo(&repo, "main");
+        stall(&repo);
+        for (explicit, declared) in [(None, Some("main")), (None, None), (Some("main"), None)] {
+            let (base, waited) = stalled(|| resolve_base_commit(&repo, explicit, declared));
+            let error = base.unwrap_err();
+            assert!(matches!(error, BaseCommitError::GitIo { .. }), "{error}");
+            let told = error.to_string();
+            assert!(
+                told.ends_with("git question reached its deadline"),
+                "{told}"
+            );
+            assert_eq!(waited, 1, "{explicit:?} {declared:?}");
+        }
+    }
 }

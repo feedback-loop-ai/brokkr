@@ -9,7 +9,7 @@ fn reach(work: &std::path::Path) -> String {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (spec, home) = (hands::HandsSpec::default(), home.canonicalize().unwrap());
-    let sealed = hands::seal(&spec, &home, work, &hands::git_facts(work), None);
+    let sealed = hands::seal(&spec, &home, work, &hands::git_facts(work).unwrap(), None);
     let key = hands::StateKey::of(&work.parent().unwrap().join("state"));
     serde_json::to_string(&sealed.for_run_state(key)).unwrap()
 }

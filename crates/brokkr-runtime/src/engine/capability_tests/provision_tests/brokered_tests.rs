@@ -361,7 +361,7 @@ fn cold(program: &str, document: &str) -> Vec<String> {
 fn document(workdir: &Path, broker: Option<&SealedBroker>) -> String {
     let exe = std::env::current_exe().unwrap();
     let home = workdir.parent().unwrap().join("home");
-    let git = brokkr_hands::hands::git_facts(workdir);
+    let git = brokkr_hands::hands::git_facts(workdir).unwrap();
     let store = crate::places::run_local(None, workdir).join(crate::places::SECRETS);
     let (spec, place) = (
         HandsSpec::default(),

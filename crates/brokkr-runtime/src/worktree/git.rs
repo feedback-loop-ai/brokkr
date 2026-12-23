@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::worktree::{CommitOid, TreeKey};
-use brokkr_hands::hands::{GitPinError, GitPinTrust, GitPins, HandsBoundary};
+use brokkr_hands::hands::{GitPinError, GitPinTrust, GitPins, HandsBoundary, Unanswered};
 use brokkr_store::TreeRecord;
 use thiserror::Error;
 
@@ -53,7 +53,7 @@ pub fn refuse_active_content_filters(
             | SnapshotError::HostConfigUnreadable { .. }
             | SnapshotError::InProgressOperation { .. }
             | SnapshotError::UnbornHead { .. }
-            | SnapshotError::Spawn { .. }
+            | SnapshotError::Unanswered { .. }
             | SnapshotError::GitFailed { .. }
             | SnapshotError::TempIndex { .. }
             | SnapshotError::IndexLocked { .. }
@@ -122,11 +122,13 @@ pub(super) struct GitOutput {
 
 fn run_git(repo: &Path, args: &[&str]) -> io::Result<GitOutput> {
     let trust = brokkr_hands::hands::GitPinTrust::Namespace;
-    let pins = brokkr_hands::hands::GitPins::resolve(repo, trust)
-        .map_err(|err| io::Error::new(io::ErrorKind::PermissionDenied, err))?;
-    let output = brokkr_hands::hands::git_command_for(&pins, trust)
-        .args(args)
-        .output()?;
+    let pins =
+        brokkr_hands::hands::GitPins::resolve(repo, trust).map_err(|refused| match refused {
+            GitPinError::Unanswered { cause, .. } => cause.into(),
+            refused => io::Error::new(io::ErrorKind::PermissionDenied, refused),
+        })?;
+    let mut command = brokkr_hands::hands::git_command_for(&pins, trust);
+    let output = brokkr_hands::hands::bounded_output(command.args(args))?;
     Ok(GitOutput {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
@@ -167,25 +169,38 @@ fn resolve_explicit_with(
     })
 }
 
-fn repo_has_no_commits(
+/// What a successful Git prints, or none where it refuses, cannot be run or
+/// may not read the repository. One that started and gave no answer says
+/// none of these, and refuses before the next question.
+fn printed(
     repo: &Path,
+    args: &[&str],
     git: &impl Fn(&Path, &[&str]) -> io::Result<GitOutput>,
-) -> bool {
-    git(repo, &["rev-list", "--all", "--max-count=1"])
-        .ok()
-        .is_some_and(|out| out.code == Some(0) && out.stdout.is_empty())
+) -> Result<Option<String>, BaseCommitError> {
+    let unanswered = |source: &io::Error| {
+        let cause = source
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<Unanswered>());
+        cause.is_some_and(|cause| !matches!(cause, Unanswered::NotStarted(_)))
+    };
+    match git(repo, args) {
+        Ok(out) => Ok((out.code == Some(0)).then_some(out.stdout)),
+        Err(source) if unanswered(&source) => Err(BaseCommitError::GitIo {
+            repo: repo.to_path_buf(),
+            source,
+        }),
+        Err(_) => Ok(None),
+    }
 }
 
 fn try_rev_parse_commit(
     repo: &Path,
     spec: &str,
     git: &impl Fn(&Path, &[&str]) -> io::Result<GitOutput>,
-) -> Option<CommitOid> {
+) -> Result<Option<CommitOid>, BaseCommitError> {
     let target = format!("{spec}^{{commit}}");
-    let out = git(repo, &["rev-parse", "--verify", "--quiet", &target]).ok()?;
-    (out.code == Some(0))
-        .then(|| CommitOid::parse(&out.stdout).ok())
-        .flatten()
+    let oid = printed(repo, &["rev-parse", "--verify", "--quiet", &target], git)?;
+    Ok(oid.and_then(|oid| CommitOid::parse(&oid).ok()))
 }
 
 pub(super) fn resolve_base_commit_with(
@@ -197,30 +212,31 @@ pub(super) fn resolve_base_commit_with(
     if let Some(rev) = explicit_base {
         return resolve_explicit_with(repo, rev, &git).map(Some);
     }
-    let inside = git(repo, &["rev-parse", "--is-inside-work-tree"])
-        .ok()
-        .is_some_and(|out| out.code == Some(0) && out.stdout == "true");
-    if !inside {
+    let inside = printed(repo, &["rev-parse", "--is-inside-work-tree"], &git)?;
+    if inside.as_deref() != Some("true") {
         return Ok(None);
     }
     if let Some(branch) = default_branch {
         let local_ref = format!("refs/heads/{branch}");
-        if let Some(oid) = try_rev_parse_commit(repo, &local_ref, &git) {
+        if let Some(oid) = try_rev_parse_commit(repo, &local_ref, &git)? {
             return Ok(Some(oid));
         }
         let remote_ref = format!("refs/remotes/origin/{branch}");
-        if let Some(oid) = try_rev_parse_commit(repo, &remote_ref, &git) {
+        if let Some(oid) = try_rev_parse_commit(repo, &remote_ref, &git)? {
             return Ok(Some(oid));
         }
-        if try_rev_parse_commit(repo, "HEAD", &git).is_none() && repo_has_no_commits(repo, &git) {
-            return Ok(None);
+        if try_rev_parse_commit(repo, "HEAD", &git)?.is_none() {
+            let commits = printed(repo, &["rev-list", "--all", "--max-count=1"], &git)?;
+            if commits.is_some_and(|commits| commits.is_empty()) {
+                return Ok(None);
+            }
         }
         return Err(BaseCommitError::DefaultBranchMissing {
             repo: repo.to_path_buf(),
             branch: branch.to_string(),
         });
     }
-    Ok(try_rev_parse_commit(repo, "HEAD", &git))
+    try_rev_parse_commit(repo, "HEAD", &git)
 }
 
 /// Resolve the base commit OID for `brokkr queue add` (decision 0138 ruling 3):

@@ -373,25 +373,24 @@ fn a_batch_larger_than_the_pipe_buffer_does_not_wedge() {
 #[test]
 fn git_failures_name_their_boundary() {
     let missing = Path::new("/forge/definitely/missing/repository");
-    assert!(matches!(
-        git(missing, &["cat-file", "--batch-check"], Some("")),
-        Err(KeepRefsError::Git { verb: "spawn", .. })
-    ));
-    assert!(matches!(
-        git(missing, &["for-each-ref"], None),
-        Err(KeepRefsError::Git { verb: "run", .. })
-    ));
-    assert!(matches!(
-        git_io::<()>(Err(std::io::Error::other("wait failed")), "wait"),
-        Err(KeepRefsError::Git { verb: "wait", .. })
-    ));
-    assert!(matches!(list(missing), Err(KeepRefsError::Git { .. })));
+    let never = |error: &KeepRefsError| {
+        matches!(
+            error,
+            KeepRefsError::Unanswered(Unanswered::NotStarted(std::io::ErrorKind::NotFound))
+        )
+    };
+    let batch = git(missing, &["cat-file", "--batch-check"], Some(""));
+    assert!(never(&batch.unwrap_err()));
+    let listed = git(missing, &["for-each-ref"], None).unwrap_err();
+    assert!(never(&listed));
+    assert_eq!(
+        listed.to_string(),
+        "git gave no answer: git could not start: entity not found"
+    );
+    assert!(never(&list(missing).unwrap_err()));
     // Releasing exhibits from a repository that is not one fails at the
     // same boundary: the listing that would name the refs to delete.
-    assert!(matches!(
-        delete(missing, "run-a"),
-        Err(KeepRefsError::Git { .. })
-    ));
+    assert!(never(&delete(missing, "run-a").unwrap_err()));
 }
 
 /// git refusing a BATCH is reported with git's own complaint, not the
@@ -505,6 +504,42 @@ fn keep_refs_never_lazy_fetches_through_repository_transport() {
                 assert_eq!(planted.absent, vec![fx.deleted_commit.clone()]);
             }
             other => panic!("{variant:?}: expected absent exhibit, got {other:?}"),
+        }
+    }
+}
+
+/// A stalled repository holds back what it keeps: refused after one wait,
+/// never listed empty or called absent. Mutation: `git_under` answering an
+/// unanswered question with an empty output.
+#[test]
+fn a_stalled_repository_refuses_every_keep_ref_question_after_one_wait() {
+    use brokkr_hands::hands::corpus::{stall_alternate_chain, stall_included_config, stalled};
+    // A Git that lists the names of refs alone opens no object store.
+    type Stall = fn(&Path);
+    let stalls: [(Stall, usize); 2] = [
+        (|repo| drop(stall_included_config(repo)), 3),
+        (stall_alternate_chain, 1),
+    ];
+    for (stall, asked) in stalls {
+        let dir = repo();
+        let head = commit(dir.path(), "a");
+        let mut store = store(dir.path());
+        journal(&mut store, "run-a", &[&head], &[]);
+        plant(&store, dir.path(), "run-a").unwrap();
+        stall(dir.path());
+        let ask: [&dyn Fn() -> Result<(), KeepRefsError>; 3] = [
+            &|| plant(&store, dir.path(), "run-a").map(drop),
+            &|| list(dir.path()).map(drop),
+            &|| delete(dir.path(), "run-a").map(drop),
+        ];
+        for ask in &ask[..asked] {
+            let (answer, waited) = stalled(ask);
+            let told = answer.unwrap_err().to_string();
+            assert!(
+                told.ends_with("git question reached its deadline"),
+                "{told}"
+            );
+            assert_eq!(waited, 1, "{told}");
         }
     }
 }

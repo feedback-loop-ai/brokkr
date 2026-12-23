@@ -30,7 +30,7 @@ pub(crate) fn git_candidate_under(
 }
 
 pub(crate) fn git_dirty(repo: &Path) -> bool {
-    crate::engine::decide::dirty_reading(worktree::read_tree_under_pinned(
+    crate::engine::decide::dirty_reading(worktree::read_tree_pinned(
         repo,
         brokkr_hands::hands::HandsBoundary::Namespace,
         None,

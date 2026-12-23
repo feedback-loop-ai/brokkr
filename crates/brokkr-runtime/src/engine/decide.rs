@@ -409,9 +409,11 @@ impl Engine {
             }
         }
         if local_phase == phase_name::SHIP {
-            let head = self.host_head();
-            let excludes = self.verified_scratch_excludes();
-            let dirty = self.ship_dirty(excludes);
+            // A tree whose `HEAD` refused is dirty, and is not asked about.
+            let (head, dirty) = match self.observe_host_head() {
+                Ok(head) => (head, self.ship_dirty(self.verified_scratch_excludes())),
+                Err(_) => (None, true),
+            };
             ship_inputs(state, (head, dirty), realm.as_deref(), inputs);
         }
         Ok(())
