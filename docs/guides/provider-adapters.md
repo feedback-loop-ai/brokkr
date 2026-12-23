@@ -823,11 +823,15 @@ undercount. [Grok Build 1.0.106 record](../evidence/adapters/grok-build-1-0.md)
 Copy the [example adapter](../examples/adapters/muse.json) into the world's
 adapters directory. Set `binary` and both `measured_on.binary` fields to the path of the
 versioned `muse-bin-<version>` that Meta's launcher installs. The launcher checks hourly and can update both
-itself and the binary. `BROKKR_MUSE_BIN` can override the adapter's binary.
-Register the work or review office under `provisional_offices`, and under
-`boundary: container` enable `"workspace_scratch": true` in
-`.brokkr/container.json` (or `$XDG_CONFIG_HOME/brokkr/container.json`) so the
-runtime supplies `scratch_dir` under `<workdir>/.brokkr/work/scratch`. Level 1
+itself and the binary. A bare name such as `muse-bin-<version>` is looked up on
+the host's `PATH`, and `BROKKR_MUSE_BIN` can override the adapter's binary.
+Register the work or review office under `provisional_offices`. Under
+`boundary: namespace` nothing more is needed: Brokkr stages Muse's private HOME
+under the host's `/tmp`. Under `boundary: container`, enable
+`"workspace_scratch": true` in `.brokkr/container.json` (or
+`$XDG_CONFIG_HOME/brokkr/container.json`) to stage it in the workspace instead:
+the runtime then supplies `scratch_dir` under
+`<workdir>/.brokkr/work/scratch`. Level 1
 serves unboxed seats and all five aliases are provisional. Gates refuse
 them. Each turn starts fresh, without a retained transcript or rejoin.
 [Controller's record](../evidence/adapters/muse-code-1-4.md)
@@ -851,13 +855,24 @@ including a contributor model, or an unreadable export.
 
 Run `muse login` on the host. Brokkr checks that the operator's `HOME` is an
 existing absolute directory, resolves `~/.config/muse/auth.json` to its
-canonical path, and links it into a fresh engine HOME staged exclusively inside
-the runtime-managed `scratch_dir` supplied when `workspace_scratch` is enabled
-(an absent `scratch_dir` refuses before spawn, and the driver never stages under
-`.forge/scratch` or anywhere outside `scratch_dir`), with its
-own XDG directories (including a `0700` `XDG_RUNTIME_DIR`) and `TMPDIR`.
+canonical path, and links it into a fresh engine HOME with its
+own XDG directories (including a `0700` `XDG_RUNTIME_DIR`) and `TMPDIR`. Where
+that HOME stands depends on whether the runtime supplies `scratch_dir`:
+
+- Supplied, under `boundary: container` with `workspace_scratch` enabled: the
+  HOME is staged only inside that directory. An empty, relative or non-string
+  `scratch_dir`, one that leaves the workspace, and one that follows a symlink
+  each refuse before spawn.
+- Absent, under every other configuration, `boundary: namespace` included: the
+  HOME is a fresh `0700` directory `brokkr-muse-<id>` under the host's `/tmp`,
+  so staging leaves the worktree unchanged. Brokkr refuses when `/tmp` lies
+  inside the seat's own paths.
+
+The driver never stages under `.forge/scratch`, and removes the HOME when the
+turn ends; a driver killed outright leaves it behind.
 Immediately before spawn, after every wait (including the login lock), Brokkr
-re-opens the staged HOME component by component from the workspace root with
+re-opens the staged HOME component by component from the workspace root, or from
+the temporary root, with
 `O_NOFOLLOW | O_DIRECTORY`, confirms it matches the held stage descriptor's
 device and inode, confirms every managed directory (`.config`, `.config/muse`,
 `.local`, `.local/share`, `.local/state`, `.cache`, `tmp`, and `runtime`) keeps

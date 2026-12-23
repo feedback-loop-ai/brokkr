@@ -30,15 +30,15 @@ use crate::native_controls::{
     SERVING_INPUTS,
 };
 
-struct StageFixture {
+pub(super) struct StageFixture {
     dir: tempfile::TempDir,
-    workspace: PathBuf,
+    pub(super) workspace: PathBuf,
     scratch: PathBuf,
     operator: PathBuf,
 }
 
 impl StageFixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("workspace");
         let scratch = workspace.join(".brokkr/work/scratch");
@@ -55,7 +55,7 @@ impl StageFixture {
         }
     }
 
-    fn plan(&self, bin: &str, input: &Value) -> (SeatArgv, Plan) {
+    pub(super) fn plan(&self, bin: &str, input: &Value) -> (SeatArgv, Plan) {
         let extra = strings(&[MODEL_FLAG, PIN, EFFORT_FLAG, "low"]);
         let seat = SeatArgv::parse_for(AdapterKind::Muse, &extra);
         let ctx = launch_ctx(bin, &seat, self.workspace.to_str().unwrap(), input);

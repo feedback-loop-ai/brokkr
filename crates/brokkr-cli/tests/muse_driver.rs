@@ -971,19 +971,8 @@ cat '__FIX__/stream.ndjson'
     (recipe, fake_bin)
 }
 
-fn stage_container_world(
-    root: &Path,
-    work: &Path,
-) -> (
-    brokkr_runtime::realms::World,
-    brokkr_hands::hands::ContainerProfile,
-) {
-    fs::create_dir_all(work.join(".brokkr")).unwrap();
-    fs::write(
-        work.join(".brokkr/container.json"),
-        r#"{"workspace_scratch":true}"#,
-    )
-    .unwrap();
+/// The realm the registered office runs in, under `boundary`.
+fn stage_world(root: &Path, boundary: &str) -> brokkr_runtime::realms::World {
     fs::write(
         root.join("realms.json"),
         json!({
@@ -994,36 +983,43 @@ fn stage_container_world(
                 "name": "muse",
                 "path": "work",
                 "default_branch": "main",
-                "boundary": "container"
+                "boundary": boundary
             }]
         })
         .to_string(),
     )
     .unwrap();
-    let world = brokkr_runtime::realms::World::load(&root.join("realms.json")).unwrap();
-    let profile = brokkr_runtime::container::load_container_profile(work, None, None).unwrap();
-    assert!(profile.workspace_scratch());
-    (world, profile)
+    brokkr_runtime::realms::World::load(&root.join("realms.json")).unwrap()
 }
 
-#[test]
-fn muse_registered_office_carries_runtime_scratch_dir_and_absent_refuses() {
-    let name = "muse_driver::muse_registered_office_carries_runtime_scratch_dir_and_absent_refuses";
-    if !process::in_its_own_engine(name) {
-        return;
-    }
+fn stage_scratch_profile(work: &Path) -> brokkr_hands::hands::ContainerProfile {
+    fs::create_dir_all(work.join(".brokkr")).unwrap();
+    fs::write(
+        work.join(".brokkr/container.json"),
+        r#"{"workspace_scratch":true}"#,
+    )
+    .unwrap();
+    let profile = brokkr_runtime::container::load_container_profile(work, None, None).unwrap();
+    assert!(profile.workspace_scratch());
+    profile
+}
+
+/// Drive the registered office once in `world` and return the run's journal.
+fn drive_registered_office(
+    root: &Path,
+    recipe: &Path,
+    world: brokkr_runtime::realms::World,
+    profile: Option<brokkr_hands::hands::ContainerProfile>,
+) -> Vec<Value> {
     use brokkr_runtime::bundle::RealmLaw;
     use brokkr_runtime::{Bundle, Engine};
     use brokkr_store::Store;
 
-    let (_temp, root) = crate::qoder_driver::root();
-    let (recipe, fake_bin) = stage_registered_muse_office(&root);
     let work = root.join("work");
-    let (world, profile) = stage_container_world(&root, &work);
     let law = RealmLaw::of(Some(&world), world.realm_for(&work));
-    let capabilities = brokkr_runtime::capabilities::CapabilityContext::no_grants("muse", &root);
+    let capabilities = brokkr_runtime::capabilities::CapabilityContext::no_grants("muse", root);
     let mut bundle = Bundle::compile_with_capabilities(
-        &recipe,
+        recipe,
         &root.join("agents"),
         &root.join("adapters"),
         Some("muse"),
@@ -1032,30 +1028,83 @@ fn muse_registered_office_carries_runtime_scratch_dir_and_absent_refuses() {
         &capabilities,
     )
     .expect("a muse seat in a listed office compiles");
-    bundle.pin_container_profile(profile.clone());
+    if let Some(profile) = &profile {
+        bundle.pin_container_profile(profile.clone());
+    }
     crate::qoder_driver::patch(&mut bundle);
 
-    let mut env = crate::qoder_driver::env_guard::EnvGuard::lock();
-    env.set("BROKKR_MUSE_BIN", &fake_bin);
-    env.set("HOME", &root);
     let store = Store::open(&root.join("forge.db")).unwrap();
     let mut engine =
-        Engine::start_in_world(store, bundle, "muse", Some(work.clone()), Some(world), None)
-            .unwrap();
-    engine.set_container_profile(profile);
-    let driven = engine.drive().unwrap();
-    let events: Vec<Value> = engine
+        Engine::start_in_world(store, bundle, "muse", Some(work), Some(world), None).unwrap();
+    if let Some(profile) = profile {
+        engine.set_container_profile(profile);
+    }
+    let _ = engine.drive().unwrap();
+    engine
         .store
         .load(&engine.run_id)
         .unwrap()
         .iter()
         .map(|event| serde_json::to_value(event).unwrap())
-        .collect();
+        .collect()
+}
 
+fn assert_office_served_and_advanced(events: &[Value]) {
     let work_requested = events
         .iter()
         .find(|event| event["type"] == "effect/requested" && event["payload"]["phase"] == "work")
         .unwrap_or_else(|| panic!("missing work effect/requested: {events:?}"));
+    let work_effect = work_requested["payload"]["effect_id"].as_str().unwrap();
+    let work_succeeded = events
+        .iter()
+        .find(|event| {
+            event["type"] == "effect/succeeded" && event["payload"]["effect_id"] == work_effect
+        })
+        .unwrap_or_else(|| panic!("expected work seat to succeed: {events:?}"));
+    assert_eq!(work_succeeded["payload"]["result"]["model"], PIN);
+    assert_eq!(work_succeeded["payload"]["result"]["result"], "complete");
+    assert!(
+        events.iter().any(|event| {
+            event["type"] == "transition/decided"
+                && event["payload"]["from"] == "work"
+                && event["payload"]["next"] == "review"
+        }),
+        "expected work -> review transition: {events:?}"
+    );
+    assert!(
+        crate::qoder_driver::checkpoints(events)
+            .iter()
+            .any(|cp| cp["model"] == PIN),
+        "expected served model {PIN} in checkpoints: {events:?}"
+    );
+}
+
+fn registered_office_fixture(
+    test_name: &str,
+) -> Option<(tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf)> {
+    if !process::in_its_own_engine(test_name) {
+        return None;
+    }
+    let (temp, root) = crate::qoder_driver::root();
+    let (recipe, fake_bin) = stage_registered_muse_office(&root);
+    let work = root.join("work");
+    Some((temp, root, recipe, fake_bin, work))
+}
+
+#[test]
+fn muse_registered_office_under_container_stages_inside_the_workspace_scratch() {
+    let Some((_temp, root, recipe, fake_bin, work)) = registered_office_fixture(
+        "muse_driver::muse_registered_office_under_container_stages_inside_the_workspace_scratch",
+    ) else {
+        return;
+    };
+    let profile = stage_scratch_profile(&work);
+    let world = stage_world(&root, "container");
+    let mut env = crate::qoder_driver::env_guard::EnvGuard::lock();
+    env.set("BROKKR_MUSE_BIN", &fake_bin);
+    env.set("HOME", &root);
+    let events = drive_registered_office(&root, &recipe, world, Some(profile));
+
     let expected_scratch = work.join(".brokkr/work/scratch");
     assert!(
         expected_scratch.is_dir(),
@@ -1071,34 +1120,45 @@ fn muse_registered_office_carries_runtime_scratch_dir_and_absent_refuses() {
         staged_home.starts_with(expected_scratch.canonicalize().unwrap()),
         "Muse HOME must stage inside scratch_dir: {staged_home:?} vs {expected_scratch:?}"
     );
-    let work_effect = work_requested["payload"]["effect_id"].as_str().unwrap();
-    let work_succeeded = events
-        .iter()
-        .find(|event| {
-            event["type"] == "effect/succeeded" && event["payload"]["effect_id"] == work_effect
-        })
-        .unwrap_or_else(|| {
-            panic!("expected work seat to succeed with runtime scratch_dir: {events:?}")
-        });
-    assert_eq!(work_succeeded["payload"]["result"]["model"], PIN);
-    assert_eq!(work_succeeded["payload"]["result"]["result"], "complete");
-    let _ = driven;
-    assert!(
-        events.iter().any(|event| {
-            event["type"] == "transition/decided"
-                && event["payload"]["from"] == "work"
-                && event["payload"]["next"] == "review"
-        }),
-        "expected work -> review transition: {events:?}"
-    );
-    assert!(
-        crate::qoder_driver::checkpoints(&events)
-            .iter()
-            .any(|cp| cp["model"] == PIN),
-        "expected served model {PIN} in checkpoints: {events:?}"
-    );
+    assert_office_served_and_advanced(&events);
+}
 
-    assert_absent_scratch_dir_refuses_before_spawn();
+/// The example adapter names its binary `muse`, bare: with no override it is
+/// found on the host's `PATH`.
+#[test]
+fn muse_registered_office_under_namespace_stages_outside_the_worktree() {
+    let Some((_temp, root, recipe, fake_bin, work)) = registered_office_fixture(
+        "muse_driver::muse_registered_office_under_namespace_stages_outside_the_worktree",
+    ) else {
+        return;
+    };
+    fs::create_dir_all(&work).unwrap();
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::rename(&fake_bin, bin.join("muse")).unwrap();
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let world = stage_world(&root, "namespace");
+    let mut env = crate::qoder_driver::env_guard::EnvGuard::lock();
+    env.remove("BROKKR_MUSE_BIN");
+    env.set("PATH", &path);
+    env.set("HOME", &root);
+    let events = drive_registered_office(&root, &recipe, world, None);
+
+    assert_office_served_and_advanced(&events);
+    let staged_home = PathBuf::from(fs::read_to_string(work.join("staged-home")).unwrap());
+    assert_eq!(
+        staged_home.parent().unwrap(),
+        Path::new("/tmp").canonicalize().unwrap()
+    );
+    assert!(!staged_home.exists(), "the private HOME outlived its turn");
+    for scratch in [".forge/scratch", ".brokkr"] {
+        assert!(
+            !work.join(scratch).exists(),
+            "staging dirtied the worktree at {scratch}"
+        );
+    }
 }
 
 fn send_direct_start_refused(fake: &Fake, start: &Value, expected_error: &str) {
@@ -1125,13 +1185,11 @@ fn send_direct_start_refused(fake: &Fake, start: &Value, expected_error: &str) {
     );
 }
 
-fn assert_absent_scratch_dir_refuses_before_spawn() {
+#[test]
+fn muse_driver_empty_scratch_dir_refuses_before_spawn() {
     let fake = Fake::new();
     let mut start = direct_start_msg(&fake, "unused", false);
-    start["input"]
-        .as_object_mut()
-        .unwrap()
-        .remove("scratch_dir");
+    start["input"]["scratch_dir"] = json!("");
     send_direct_start_refused(
         &fake,
         &start,

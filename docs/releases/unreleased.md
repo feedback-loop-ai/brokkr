@@ -108,6 +108,15 @@ Changes merged since v0.20.0 that the next release's notes carry.
   tool call that ends in an `error`, and a shell success without `stdout` or
   with `stderr` and `exitCode`; each used to end the turn as indeterminate
   ([the live rows](../evidence/adapters/grok-build-1-0.md#live-tool-rows-2026-12-22)).
+- **Muse Code seats launch under `boundary: namespace`.** The driver refused
+  every start without a `scratch_dir`, which the runtime supplies only under
+  `boundary: container` with `workspace_scratch` enabled. With none supplied,
+  it now stages Muse's private HOME in a `0700` directory under the host's
+  `/tmp`, outside the worktree, and removes it when the turn ends. A supplied
+  `scratch_dir` keeps its containment checks, and an empty or relative one
+  still refuses ([provider
+  adapters](../guides/provider-adapters.md#muse-code-a-provisional-harness);
+  decision 0173's addendum, proposed).
 - **Driver seat records omit zero counters and zero cost.** pi, grok,
   opencode and codex write token counts, `num_turns` and checkpoint `turn`
   only when positive, and opencode omits a zero `total_cost_usd`. Tool
