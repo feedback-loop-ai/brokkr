@@ -274,6 +274,10 @@ fn system_config_creation_refuses_at_the_canonical_file() {
             .insert("GIT_CONFIG_SYSTEM".into(), system.as_os_str().to_owned());
         if with_nosystem {
             fixture.env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+        } else {
+            fixture
+                .env
+                .remove(std::ffi::OsStr::new("GIT_CONFIG_NOSYSTEM"));
         }
         let pins = arm(&fixture);
         let prefix = if with_nosystem {
